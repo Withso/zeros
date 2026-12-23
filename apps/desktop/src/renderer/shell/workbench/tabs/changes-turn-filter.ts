@@ -13,6 +13,7 @@
 // turns list, so its files/duration stay current and a turn that was since
 // reset/deleted away degrades to "No turns" instead of a stale row.
 
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 export interface TurnFilterId {
   chatId: string;
   turnId: string;
@@ -69,7 +70,7 @@ export function saveTurnFilterId(
   workspaceId: string,
   id: TurnFilterId | null,
 ): void {
-  if (!workspaceId) return;
+  if (!workspaceId || isRemoteDestinationValue(workspaceId)) return;
   try {
     const map = readMap();
     delete map[workspaceId];

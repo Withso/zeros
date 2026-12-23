@@ -1,3 +1,5 @@
+import { HostAdminChannel } from "../admin-channel";
+import { runDeviceCli, runHostCli } from "../cli";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import * as fs from "node:fs";
@@ -262,17 +264,20 @@ async function connect(host: Host, who: "arun" | "priya", announce = ["authority
   cleanups.push(() => client.close());
   const frames = () => client.frames.filter(frame => frame.type === "access") as unknown as RemoteAccessFrame[];
   const moved = () => frames().flatMap(frame => [...frame.changed.map(row => ({ changed: row.workspaceId })), ...frame.removed.map(id => ({ removed: id }))]);
-  const read = async (operation: string, workspaceId?: string) => {
-    const reply = await client.call("read", { request: { principal, operation, ...(workspaceId ? { destination: workspaceDestination(workspaceId) } : {}) } });
+  const ask = (operation: string, workspaceId?: string, params?: object) =>
+    client.call("read", { request: { principal, operation, ...(workspaceId ? { destination: workspaceDestination(workspaceId) } : {}), ...(params && { params }) } });
+  const must = async (operation: string, workspaceId?: string, params?: object) => {
+    const reply = await ask(operation, workspaceId, params);
     if (!reply.ok) throw new Error(reply.reason);
     return reply.result as never;
   };
+  const read = must;
   const access = (workspaceId: string) => read("workspace.access", workspaceId) as Promise<RemoteWorkspaceAccess>;
   const change = (name: string, workspaceId: string, params: object) => client.call("operate", operation(principal, name, workspaceDestination(workspaceId), params)) as
     Promise<{ ok: boolean; reason?: string; error?: { code: string } }>;
   const share = async (workspaceId: string, visibility: "private" | "shared" | "project", accounts: string[] = []) =>
     change("workspace.share", workspaceId, { visibility, accounts, expectedRevision: (await access(workspaceId)).sharing!.revision });
-  return { client, frames, moved, read, access, change, share, listed: async () => ((await read("workspace.list")) as { workspaces: { workspaceId: string; access: { accessRevision: string } }[] }).workspaces };
+  return { client, frames, moved, read, ask, must, access, change, share, listed: async () => ((await read("workspace.list")) as { workspaces: { workspaceId: string; access: { accessRevision: string } }[] }).workspaces };
 }
 
 describe("what a device is told", () => {
@@ -301,6 +306,47 @@ describe("what a device is told", () => {
     host.plane.publish({ members: [host.arun] });
     await vi.waitFor(() => expect(priya.moved().at(-1)).toEqual({ removed: shared }));
     expect(priya.frames().at(-1)!.account).toBeNull();
+  });
+
+  it("tells only a workspace's owner, and only when asked, who they could share it with: names in its project and nothing else", async () => {
+    const host = await enrolledHost();
+    const project = host.priya.projects[0]!;
+    const other = (accountId: string, name: string, projects: typeof host.priya.projects) => ({ ...host.priya, accountId, name, devices: [], projects });
+    const elsewhere = randomUUID();
+    const publish = (...members: typeof host.priya[]) => host.plane.publish({ projects: [...host.plane.facts.projects, { projectId: elsewhere, name: "Elsewhere" }].slice(0, 2), members });
+    const people = [host.arun, host.priya, other(SAM, "Sam", [project]), other(randomUUID(), "Own only", [{ ...project, otherWorkspaces: false }]),
+      other(randomUUID(), "No read", [{ ...project, capabilities: ["edit"] }]), other(randomUUID(), "Elsewhere", [{ ...project, projectId: elsewhere }])];
+    publish(...people);
+    await answered(host);
+    const id = await workspaceOf(host, host.people.arun), arun = await connect(host, "arun"), priya = await connect(host, "priya");
+    const asked = (who: typeof arun) => who.ask("workspace.access", id, { candidates: true });
+    const { candidates, ...plain } = await arun.must("workspace.access", id, { candidates: true }) as RemoteWorkspaceAccess;
+    expect(candidates).toEqual({ project: host.plane.facts.projects[0]!.name, people: [{ accountId: PRIYA, name: "Priya" }, { accountId: SAM, name: "Sam" }], cut: false });
+    expect(plain).toEqual(await arun.access(id));
+    expect(await asked(priya)).toMatchObject({ ok: false, reason: "unknown-workspace" });
+    await arun.share(id, "project");
+    expect(await asked(priya)).toMatchObject({ ok: false, reason: "owner-required" });
+    expect(await arun.ask("workspace.access", id, { candidates: true, email: true })).toMatchObject({ ok: false, reason: "invalid-params" });
+
+    publish(host.arun, host.priya, ...Array.from({ length: 198 }, (_, n) => other(randomUUID(), `P${n}`, [project])));
+    await vi.waitFor(async () => expect(((await arun.must("workspace.access", id, { candidates: true })) as RemoteWorkspaceAccess).candidates!.people).toHaveLength(199));
+    publish(host.arun, host.priya);
+    await vi.waitFor(async () => expect(await arun.change("workspace.share", id, { visibility: "shared", accounts: [SAM], expectedRevision: (await arun.access(id)).sharing!.revision }))
+      .toMatchObject({ ok: false, error: { code: "access-changed" } }));
+  });
+
+  it("hears of the GitHub repository its workspaces' owner names while it is connected, and keeps what it had", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    const mine = await workspaceOf(host, host.people.arun), { repositories } = host.services;
+    const arun = await connect(host, "arun"), priya = await connect(host, "priya");
+    const { accessRevision, github } = await arun.access(mine);
+    expect(github).toBeNull();
+    repositories.confirmGithub(repositories.list()[0]!.repositoryId, "acme/web");
+    await vi.waitFor(() => expect(arun.frames().flatMap(frame => frame.changed)).toEqual([{ workspaceId: mine, accessRevision }]));
+    expect(await arun.access(mine)).toMatchObject({ github: "acme/web", accessRevision });
+    await priya.listed();
+    expect(priya.moved()).toEqual([]);
   });
 
   it("is told nothing moved while the host only can't tell who has access", async () => {
@@ -740,6 +786,159 @@ it.each([403, 410])("asks at least every five minutes while it is refused with %
 });
 
 describe("a personal machine", () => {
+  it("keeps personal projects bound to the same device, owner, machine and workspace restriction across restart", async () => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { controllers, repositories } = host.services;
+    const other = generateDeviceKey().signer.publicKey;
+    host.plane.publish({ members: [{ ...host.plane.facts.members[0]!, devices: [host.devices.arun, other] }] });
+    await answered(host);
+    const device = controllers.register({ deviceKey: other, displayName: "Phone", repositories: { web: ["read"] }, ownWorkspaces: true });
+    const id = device.controllerId;
+    controllers.personalProjects(id, { preview: controllers.personalProjects(id).preview, capabilities: ["read"] });
+    const repo = tempDir("zhd-owned-");
+    cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+    execFileSync("git", ["init", "-q", repo]);
+    repositories.approve("notes", repo);
+    expect(controllers.grant(host.people.arun.controllerId)?.repositories).not.toHaveProperty("notes");
+    await host.running.stop();
+    const restarted = await host.serve();
+    const grants = restarted.services.controllers;
+    const extra = () => grants.grant(id)?.repositories.notes;
+    expect(extra()).toEqual(["read"]);
+    expect(grants.list().find(row => row.controllerId === id)?.ownWorkspaces).toBe(true);
+    const db = restarted.profile.hostDb;
+    for (const [column, original] of [["machine_id", MACHINE], ["owner_id", ARUN]]) {
+      db.prepare(`UPDATE host_personal_projects SET ${column} = ?`).run(randomUUID());
+      expect(extra()).toBeUndefined();
+      db.prepare(`UPDATE host_personal_projects SET ${column} = ?`).run(original);
+      expect(extra()).toEqual(["read"]);
+    }
+    db.prepare("UPDATE host_personal_projects SET capabilities = ?").run(JSON.stringify(["read", "edit"]));
+    expect(extra()).toBeUndefined();
+    new HostDirectoryStore(db).release(Date.now());
+    expect(db.prepare("SELECT 1 FROM host_personal_projects").get()).toBeUndefined();
+  });
+
+  it("previews all personal projects before accepting a yes on the host, preserving narrower grants", async () => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { controllers, repositories } = host.services;
+    for (const name of ["notes", "private"]) {
+      const repo = tempDir("zhd-personal-");
+      cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+      execFileSync("git", ["init", "-q", repo]);
+      repositories.approve(name, repo);
+    }
+    const id = host.people.arun.controllerId;
+    controllers.regrant(id, { repositories: { web: ALL, private: ["read"] } });
+    const channel = new HostAdminChannel({ profileRoot: host.dir, runtimeDir: host.profile.layout.runtimeDir,
+      admin: host.services.admin, status: () => { throw new Error("Unexpected status"); } });
+    await channel.start();
+    cleanups.push(() => channel.stop());
+    const output: string[] = [];
+    const command = (args: string[], answer = "") => runHostCli(["devices", "projects", id, "--profile", host.dir, ...args], {
+      io: { out: line => output.push(line), err: line => output.push(line) },
+      prompt: async () => {
+        expect(output.join(" ")).toContain("notes");
+        expect(output.join(" ")).toContain("later");
+        expect(controllers.grant(id)?.repositories).not.toHaveProperty("notes");
+        return answer;
+      },
+    });
+    const enable = ["--all-personal", "--grant", "read,edit"];
+    expect(await command(enable, "no")).not.toBe(0);
+    expect(controllers.grant(id)?.repositories).not.toHaveProperty("notes");
+    expect(await command(enable, "yes")).toBe(0);
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL, private: ["read"], notes: ["read", "edit"] });
+    controllers.regrant(id, { repositories: { web: ALL, private: ["read", "create-workspace"] } });
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL, private: ["read", "create-workspace"], notes: ["read", "edit"] });
+    expect(await command([])).toBe(0);
+    const checkLists = async (enabled: boolean) => {
+      for (const [cli, args] of [[runDeviceCli, ["devices"]], [runHostCli, ["grants", "list"]]] as const) {
+        let list = "";
+        const io = { out: (line: string) => { list = line; }, err: () => {} };
+        expect(await cli([...args, "--profile", host.dir], { io })).toBe(0);
+        expect(list.split("\n").find(line => line.startsWith(id))?.includes("all personal projects, now and later (read, edit)")).toBe(enabled);
+        expect(await cli([...args, "--profile", host.dir, "--json"], { io })).toBe(0);
+        const grants = JSON.parse(list).grants;
+        expect(grants.find((g: { controllerId: string }) => g.controllerId === id).allPersonalProjects)
+          .toEqual(enabled ? ["read", "edit"] : undefined);
+        expect(grants.filter((g: { allPersonalProjects?: unknown }) => g.allPersonalProjects)).toHaveLength(enabled ? 1 : 0);
+      }
+    };
+    await checkLists(true);
+    expect(await command(["--selected"])).toBe(0);
+    await checkLists(false);
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL, private: ["read", "create-workspace"] });
+    expect(await command(enable, "yes")).toBe(0);
+    controllers.regrant(id, { repositories: { web: ["read"] } });
+    expect(controllers.personalProjects(id).capabilities).toBeNull();
+    controllers.regrant(id, { repositories: { web: ALL } });
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL });
+  });
+
+  it("limits all personal projects to the owner's listed device and ends only the turns it added", async () => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { controllers, repositories } = host.services;
+    const principal = host.people.arun, id = principal.controllerId;
+    const approve = (name: string) => {
+      const repo = tempDir("zhd-project-");
+      cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+      execFileSync("git", ["init", "-q", repo]);
+      repositories.approve(name, repo);
+    };
+    approve("notes");
+    const preview = controllers.personalProjects(id);
+    expect(preview).toMatchObject({ covered: ["notes"], selected: ["web"], capabilities: null });
+    expect(() => controllers.personalProjects(host.people.priya.controllerId)).toThrow(/listed/);
+    approve("later");
+    expect(() => controllers.personalProjects(id, { preview: preview.preview, capabilities: ALL })).toThrow(/changed/);
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL });
+    controllers.personalProjects(id, { preview: controllers.personalProjects(id).preview, capabilities: ALL });
+    approve("new");
+    expect(controllers.grant(id)).toMatchObject({ epoch: 1, repositories: { web: ALL, notes: ALL, later: ALL, new: ALL } });
+    expect(controllers.grant(host.people.priya.controllerId)?.repositories).toEqual({ web: ALL });
+    const existing = await turnOf(host, principal, await workspaceOf(host, principal));
+    const made = await run(host, principal, "workspace.create", repoDestination("new"), {});
+    if (!made.ok) throw new Error(made.reason);
+    const extra = await turnOf(host, principal, (made.result as { workspaceId: string }).workspaceId);
+    controllers.personalProjects(id, null);
+    await vi.waitFor(() => expect(host.port.cancels).toEqual([extra.turnId]));
+    expect(host.port.turns.get(existing.turnId)?.running).toBe(true);
+    expect(controllers.grant(id)).toMatchObject({ epoch: 1, repositories: { web: ALL } });
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL });
+  });
+
+  it("rejects all personal projects on an organization machine", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    expect(() => host.services.controllers.personalProjects(host.people.arun.controllerId)).toThrow(/organization/);
+  });
+
+  it("never expands a pairing or carries all personal projects past removal and re-registration", async () => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { controllers } = host.services, id = host.people.arun.controllerId;
+    controllers.regrant(id, { repositories: { web: ["read"] } });
+    const preview = controllers.personalProjects(id).preview;
+    expect(() => controllers.personalProjects(id, { preview, capabilities: ["read", "edit"] })).toThrow(/pairing/);
+    controllers.personalProjects(id, { preview, capabilities: ["read"] });
+    const saved = () => host.profile.hostDb.prepare("SELECT count(*) FROM host_personal_projects").pluck().get();
+    expect(saved()).toBe(1);
+    const members = host.plane.facts.members;
+    host.plane.publish({ members: [{ ...members[0]!, devices: [] }] });
+    await answered(host);
+    expect(saved()).toBe(0);
+    host.plane.publish({ members });
+    await answered(host);
+    expect(controllers.personalProjects(id).capabilities).toBeNull();
+    controllers.personalProjects(id, { preview: controllers.personalProjects(id).preview, capabilities: ["read"] });
+    controllers.revoke(id);
+    expect(saved()).toBe(0);
+  });
+
   it("gives its owner every workspace it had, for all their devices, and never runs out", async () => {
     const earlier = randomUUID();
     const host = await enrolledHost({
@@ -846,4 +1045,56 @@ it.each(["personal", "organization"] as const)("allows agent choices and the log
   expect(await read("PTY_LIST", {})).toMatchObject({ ok: false });
   expect(await run(host, principal, "PTY_WRITE", destination, { terminalId: randomUUID(), data: "x" })).toMatchObject({ ok: false });
   expect(await run(host, principal, "PTY_CREATE", destination, size)).toMatchObject({ ok: false, reason: "isolation-unavailable" });
+});
+
+it("does not look up every placed repository for every text fragment on a directory-only device", async () => {
+  const host = await enrolledHost();
+  await answered(host);
+  const { controllers } = host.services, db = host.profile.hostDb;
+  const workspace = await workspaceOf(host, host.people.arun);
+  const { turnId } = await turnOf(host, host.people.arun, workspace);
+  const members = Array.from({ length: 10 }, () => ({ ...host.priya, accountId: randomUUID(), devices: [generateDeviceKey().signer.publicKey] }));
+  host.plane.publish({ members: [host.arun, ...members] });
+  await answered(host);
+  const devices = members.map(person => controllers.register({ organizationMachine: MACHINE, takesEmptyGrant: true,
+    deviceKey: person.devices[0]!, displayName: "Mac", repositories: {} }));
+  const add = db.prepare("INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, approved_at) VALUES (?, ?, ?, '1', ?, 1)");
+  const store = new HostDirectoryStore(db);
+  for (let n = 1; n < 20; n++) {
+    const id = "repo-" + n;
+    add.run(id, "/" + id, "/" + id + "/.git", String(n));
+    store.place(id, WEB, Date.now());
+  }
+  const sql = vi.spyOn(db, "prepare");
+  try {
+    const reads = () => sql.mock.calls.filter(([text]) => /FROM host_repositor(?:ies|y_projects)/i.test(text)).length;
+    expect(controllers.activeControllerIds()).toContain(devices[0]!.controllerId);
+    const enumerated = reads();
+    sql.mockClear();
+    expect(Object.keys(controllers.grant(devices[0]!.controllerId)!.repositories)).toHaveLength(20);
+    const single = reads();
+    sql.mockClear();
+    host.port.text(turnId, "one piece");
+    expect({ enumerated, single }).toEqual({ enumerated: 0, single: 1 });
+    expect(reads()).toBeGreaterThanOrEqual(devices.length);
+    expect(reads()).toBeLessThan(100);
+  } finally { sql.mockRestore(); }
+  db.prepare("UPDATE host_repositories SET retired_at = 2 WHERE repository_id = 'repo-1'").run();
+  expect(controllers.grant(devices[0]!.controllerId)!.repositories).not.toHaveProperty("repo-1");
+});
+
+it("refuses a clone permission without turning off a device's organization projects", async () => {
+  const host = await enrolledHost();
+  await answered(host);
+  const key = generateDeviceKey().signer.publicKey;
+  host.plane.publish({ members: [{ ...host.arun, devices: [...host.arun.devices, key] }] });
+  await answered(host);
+  const { controllers } = host.services;
+  const { controllerId } = controllers.register({ organizationMachine: MACHINE, takesEmptyGrant: true, deviceKey: key, displayName: "Mac", repositories: {} });
+  const original = controllers.grant(controllerId);
+  expect(original?.repositories).toEqual({ web: ALL });
+  expect(() => controllers.allowPreparation(controllerId, { sources: ["https://example.test/web"], capabilities: ["read", "create-workspace"] }))
+    .toThrow(/organization/);
+  expect(controllers.withdrawPreparation(controllerId)).toEqual(original);
+  expect(controllers.grant(controllerId)).toEqual(original);
 });

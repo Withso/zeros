@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
       ) => Promise<{ kind?: string; dataUrl?: string } | null>
     >(),
   ghRepositoryOwnerAvatar: vi.fn<() => Promise<null>>(),
+  listWorkspaceFileListing: vi.fn<(cwd: string) => Promise<{ files: string[]; truncated: boolean }>>(),
   bridge: { connected: true },
 }));
 
@@ -18,6 +19,7 @@ vi.mock("../../platform/files", () => ({
 }));
 vi.mock("../../platform/git", () => ({
   ghRepositoryOwnerAvatar: () => mocks.ghRepositoryOwnerAvatar(),
+  listWorkspaceFileListing: (cwd: string) => mocks.listWorkspaceFileListing(cwd),
 }));
 vi.mock("../../platform/bridge/active-bridge", () => ({
   getActiveBridge: () =>
@@ -25,6 +27,7 @@ vi.mock("../../platform/bridge/active-bridge", () => ({
   onActiveBridgeConnected: () => () => {},
 }));
 
+import { notifyRemoteRouter, setRemoteRouter, type RemoteRouter } from "../../platform/bridge/remote-router";
 import {
   automaticRepositoryIconStateCountForTests,
   automaticRepositoryIconStateLimit,
@@ -32,6 +35,7 @@ import {
   getAutomaticRepositoryIcon,
   refreshAutomaticRepositoryIcon,
   resetAutomaticRepositoryIconsForTest,
+  subscribeAutomaticRepositoryIconForTests,
   warmAutomaticRepositoryIcons,
 } from "../../features/repositories/repository-icons";
 
@@ -205,6 +209,32 @@ describe("automatic repository icon cache", () => {
     expect(getAutomaticRepositoryIcon("/repo", "origin")?.imageUrl).toBe(
       NEXT.dataUrl,
     );
+  });
+
+  it("asks another computer once it is connected, once, and saves nothing of its", async () => {
+    const folder = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    let connected = false;
+    setRemoteRouter({ connected: () => connected } as unknown as RemoteRouter);
+    mocks.listWorkspaceFileListing.mockRejectedValueOnce(new Error("dropped")).mockResolvedValue({ files: ["favicon.png"], truncated: false });
+    mocks.readWorkspaceFile.mockResolvedValue(FAVICON);
+    const stop = subscribeAutomaticRepositoryIconForTests(folder, "origin");
+    ensureAutomaticRepositoryIcon(folder, "origin");
+    expect(mocks.listWorkspaceFileListing).not.toHaveBeenCalled();
+
+    connected = true;
+    notifyRemoteRouter();
+    await vi.waitFor(() => expect(mocks.listWorkspaceFileListing).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setImmediate(resolve));
+    // A list that didn't arrive says nothing about its icon.
+    notifyRemoteRouter();
+    await vi.waitFor(() => expect(getAutomaticRepositoryIcon(folder, "origin")?.imageUrl).toBe(FAVICON.dataUrl));
+    await new Promise(resolve => setImmediate(resolve));
+    notifyRemoteRouter();
+    expect(mocks.readWorkspaceFile).toHaveBeenCalledTimes(1);
+    resetAutomaticRepositoryIconsForTest();
+    expect(getAutomaticRepositoryIcon(folder, "origin")).toBeNull();
+    stop();
+    setRemoteRouter(null);
   });
 
   it("caches distinct origins separately for the same local path", async () => {

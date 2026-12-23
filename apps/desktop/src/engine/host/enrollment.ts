@@ -5,6 +5,7 @@ import {
 } from "@zeros/protocol/remote-machines";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { VerifiedCliAccount } from "../../cli-account";
+import type { HostDirectory } from "./host-directory";
 import { HostDirectoryStore } from "./directory-store";
 import { withImmediate, type HostIdentity } from "./host-db";
 import { canEdit, mayReceive } from "./launch-decision";
@@ -20,6 +21,7 @@ export interface EnrollmentView {
   /** From the directory it holds. Null until the first one. */
   kind: "personal" | "organization" | null;
   revision: number | null;
+  directoryExpired?: true;
   repositories: Array<{ repositoryId: string; projectId: string | null }>;
 }
 export interface EditableWorkspace { workspaceId: string; repositoryId: string }
@@ -34,7 +36,8 @@ export class HostEnrollments {
   onChanged: () => void = () => undefined;
   private readonly store: HostDirectoryStore;
 
-  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {
+  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now,
+    private readonly directory?: Pick<HostDirectory, "expired"> | null) {
     this.store = new HostDirectoryStore(db);
   }
 
@@ -44,6 +47,7 @@ export class HostEnrollments {
     const placed = this.store.placed();
     return {
       machineId: held.machineId, origin: held.origin, kind: held.directory?.machine.kind ?? null, revision: held.directory?.revision ?? null,
+      ...(this.directory?.expired && { directoryExpired: true }),
       repositories: this.approved().map(repositoryId => ({ repositoryId, projectId: placed.get(repositoryId) ?? null })),
     };
   }

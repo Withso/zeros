@@ -33,7 +33,9 @@ import {
   useTeams,
 } from "../features/team/team-store";
 import { canOpenPathLocally, revealInFinder } from "../platform/app";
+import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
+import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
 import type { Workspace } from "../platform/git";
 import {
   FINDER_APP_ID,
@@ -406,6 +408,10 @@ function CommandPaletteSession({
         activeAt,
         islandOf: (workspace) =>
           getPrIslandKind(pullRequestTarget(workspace), workspace.prNumber),
+        computerOf: (workspace) => {
+          const target = remoteTargetForValue(workspace.path);
+          return target ? activeRemoteHostBridge()?.host(target.hostId)?.name : undefined;
+        },
         canRestore: workspaceCanManage,
       },
     );

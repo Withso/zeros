@@ -15,6 +15,7 @@
 // the user picks a scope it's remembered per workspace until they change it.
 // Branch retains the persisted "all" kind and its full-branch comparison.
 
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import {
   changesHistoryKey,
   changesHistorySchema,
@@ -111,7 +112,7 @@ export function loadChangesScope(target: string): Scope | null {
  *  changes" is stored explicitly too, so an EXPLICIT return to the default is
  *  remembered as a deliberate choice rather than re-defaulted on a later visit. */
 export function saveChangesScope(target: string, scope: Scope): void {
-  if (!target) return;
+  if (!target || isRemoteDestinationValue(target)) return;
   try {
     const map = readMap();
     delete map[target];

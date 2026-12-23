@@ -4,6 +4,7 @@ import { ChevronRight, Cloud, Laptop, Lock, Plus } from "lucide-react";
 import { cn } from "@/renderer/shared/ui/cn";
 import { badgeVariants } from "@/renderer/shared/ui/primitives/badge";
 import { Button } from "@/renderer/shared/ui/primitives/button";
+import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 import { ListRow } from "@/renderer/shared/ui/primitives/list-row";
 
 const NAME_CLS = "text-fg1 text-xs leading-4.5 font-medium";
@@ -266,22 +267,27 @@ export function SettingsAddRow({
   label,
   onClick,
   disabled,
+  disabledReason,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  /** Why it is off, as its tooltip. */
+  disabledReason?: string | null;
 }) {
-  return (
+  const row = (
     <Button
       variant="ghost"
       className="text-fg2 [&_svg]:text-fg3 w-full justify-start gap-2 px-0 hover:bg-transparent"
-      onClick={onClick}
+      onClick={disabledReason ? undefined : onClick}
       disabled={disabled}
+      aria-disabled={!!disabledReason || undefined}
     >
       <Plus aria-hidden />
       {label}
     </Button>
   );
+  return disabledReason ? <Tooltip label={disabledReason}>{row}</Tooltip> : row;
 }
 
 export function SettingsEmpty({

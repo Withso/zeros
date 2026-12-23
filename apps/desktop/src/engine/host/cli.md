@@ -120,7 +120,21 @@ To limit a new pairing, run `zeros host pair <comparison-code> --profile <host-d
 
 For a foreground Relay host, `zeros host start --relay <origin> --profile <host-directory> --own-workspaces` applies this limit to every new pairing approved during that run, including approvals from another terminal. Restarting preserves the limit on those pairings. The option limits workspace visibility in the host protocol. Git history remains shared, and approved commands and agents still run as the host user. Only grant those capabilities to trusted devices.
 
-The devices and grants lists mark a restricted pairing as `own workspaces only` and include `ownWorkspaces: true` in its JSON entry. The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
+On an enrolled personal host, choose **All my personal projects, now and later** for one of the owner's listed devices. Use the controller id from `zeros devices`. Run these commands on the host.
+
+```sh
+zeros host devices projects <controller-id> --profile <host-directory>
+zeros host devices projects <controller-id> --all-personal --grant read,create-workspace --profile <host-directory>
+zeros host devices projects <controller-id> --selected --profile <host-directory>
+```
+
+The first command shows the current choice. The second lists the repositories it adds and asks for confirmation. It includes later approvals and repositories cloned by the owner’s other devices. Choose permissions the pairing already has together on one repository. Explicit grants and workspace restrictions stay in force. On the device that cloned a repository, its separate permissions for that clone take precedence. Both listings show the continuing choice and its permissions under `allPersonalProjects` in JSON. The third command ends the additional access and stops work that depended on it.
+
+On an enrolled host, a device that got Terminal is asked about once more right after it is paired: whether it may have a full terminal, which runs commands as the host user outside the separated terminal. Anything but `yes` keeps it limited. Change it later with `zeros host grants full-terminal (allow | withdraw | show) <controller-id> --profile <host-directory>`. On an organization's computer the person also needs `--full-terminal` in `zeros host people set`.
+
+Use `zeros host grants untracked-files (allow | withdraw | show) <controller-id> --profile <host-directory>` for files Git does not track. The owner confirms each permission on the host computer. An unlocked Mac app attached to that host can show the question. Otherwise the command asks in the terminal. Closing the app while answering leaves access unchanged. Withdrawing a full terminal ends commands that require it.
+
+`zeros host devices --profile <host-directory>` lists active devices, permissions granted here and the last missing permission requested during this host session. The devices and grants lists mark a restricted pairing as `own workspaces only` and include `ownWorkspaces: true` in its JSON entry. The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
 
 ## Let a device bring its own repositories
 
@@ -134,9 +148,22 @@ zeros host preparation withdraw <controller-id> --profile <host-directory>
 
 The folder must exist, belong to this account with no one else able to write to it, and be outside the host profile and every desktop profile. On Windows an ordinary folder takes its access from its parent, so name one that doesn't exist yet: the command makes it private to this account. `zeros host preparation show` reports it, and `folder --none` stops offering preparation. Once a folder is set, `zeros host pair` and `zeros host pairing review` ask for the same addresses and capabilities, so a host with no approved repository can pair. A device on an older version of Zeros can't take that pairing: it is refused, and the terminal says to update Zeros there or approve a repository first.
 
-An address allows itself and everything below it, compared by server, port and whole path parts: `https://git.example/org` doesn't allow `https://git.example/org-evil`. A `file:///<folder>` address needs its own `--source`. Plain HTTP works only for this computer. The host doesn't clone over SSH: clone such a repository by hand and approve its folder with `zeros host repositories approve`.
+An address allows itself and everything below it, compared by server, port and whole path parts: `https://git.example/org` doesn't allow `https://git.example/org-evil`. A `file:///<folder>` address needs its own `--source`. Plain HTTP works only for this computer. An organization machine reuses approved checkouts only. An enrolled personal machine can also clone over SSH when its owner selects a key and grants an SSH source.
 
-The host reuses a checkout the device may already start workspaces in when its `origin` is the same address, or the same host and path over SSH as `git@<server>:<path>`, and asks the device once when several match. Otherwise it clones into a new folder named after the repository. The clone follows no redirect and runs no hook, template or submodule. It signs in only with what the host profile's own Git configuration holds, `state/git-home/gitconfig` in the profile: name a credential helper there by its absolute path, and a proxy if the host needs one. It never uses the account's own Git configuration, keychain settings, environment or agent. A shallow or empty repository is refused, and so is a `file://` folder whose repository is somewhere else, such as a linked worktree.
+The host reuses a checkout the device may already work in and asks once when several match. An explicit request for another copy creates a separate folder where cloning is allowed. An HTTPS address can also match an existing checkout with a corresponding SSH origin. The clone follows no redirect and runs no hook, template or submodule. For HTTPS, put any credential helper or proxy in the profile’s own `state/git-home/gitconfig`. A shallow or empty repository is refused, as is a `file://` folder whose repository is somewhere else, such as a linked worktree.
+
+On an enrolled personal machine, run these commands on the host. Verify the Git server’s host key independently and add it to the host account’s `~/.ssh/known_hosts` first. Unknown or changed keys stop the clone.
+
+```sh
+zeros host clone-key set <key-file> --profile <host-directory>
+zeros host clone-key show --profile <host-directory>
+zeros host preparation allow <controller-id> --source git@git.example:org/web.git --grant read,create-workspace --profile <host-directory>
+zeros host clone-key clear --profile <host-directory>
+```
+
+The host stores the file path. `show` reports only whether a key is selected. Clearing it stops SSH clones in progress and leaves the key file alone. For an encrypted key, load it into an SSH agent available to the host process before cloning. Zeros never prompts for the passphrase. A background service might have no access to the agent in your login session.
+
+Grant the exact SSH account, server and path prefix. An SSH URL such as `ssh://git@git.example:2222/org/web.git` uses an absolute path. The relative path in `git@git.example:org/web.git` needs a separate grant. SSH clones ignore SSH configuration aliases and Git URL rewrites.
 
 The device then has the `--grant` capabilities in what it brought. `zeros host grants list` marks those repositories and shows the permission. Allowing other addresses or capabilities takes effect at once, on the connection the device has, and disturbs none of its work: it keeps everything it brought from an address still allowed. Withdrawing the permission, no longer allowing an address, or revoking the device ends that access, its agents there and a clone still running, and nothing of an unfinished clone is kept. Finished clones stay on disk and stay approved for the owner to grant or retire.
 
@@ -323,6 +350,8 @@ zeros host start --relay <origin> --profile <absolute-folder> --preview <slot>/<
 The account must hold the developer or platform owner role on that preview, and the Relay must bind the preview's issuer keys. A staff session reads them from `GET /v1/remote-hosts/relay/issuer`. Each account holds at most three rooms and ten reservations an hour. Rooms are staging rooms and end at the Relay's run deadline. `http://127.0.0.1:<port>` reaches a local Relay running the staging environment with the same keys.
 
 With `--repository` the run prints a pairing invitation for one device, valid for 10 minutes. When the device asks to pair, compare the code it shows, then type that code to grant each listed repository the `--grant` capabilities (read by default). Press Enter or a different code to refuse. A new invitation follows each outcome. Stop with Ctrl-C.
+
+On a computer already serving Relay, run `zeros host invite` in a terminal and paste the single invitation into Add machine on the Mac. If several profiles are installed, use `zeros host invite --profile <absolute-folder>`. On a personal computer, choose approved repository IDs and capabilities. Enter `=` to repeat a displayed choice. On an organization computer the signed project directory decides access. Type the Mac’s code on the host to approve that device. Cancelling before approval gives it no access. Treat the invitation as private.
 
 A running Relay host also opens the owner-only admin channel that `host start` uses. From another terminal of the same user, `zeros host status`, `zeros host stop`, the grant and repository commands and `zeros host workspaces` reach it. Its admin requests `relay.invite` (with an optional `mode` of `pair` or `reentry`), `relay.review`, `relay.approve` and `relay.refuse` take the same pairing steps as this terminal: approval needs the device's confirmed request and its code, and one wrong code refuses the request. A request answered there withdraws this terminal's prompt.
 

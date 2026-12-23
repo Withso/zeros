@@ -14,6 +14,8 @@ import { resolveBridgeWorkspaceIdForCwd } from "./workspace-id-resolver";
 import { runtimeExecutionKey } from "./ws-client";
 import { codeReviewAvailable, codeReviewTarget } from "./code-review-availability";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "./cloud-workspace-key";
+import { namesRemote } from "./cloud-runtime-wire";
+import { remoteUnsupportedError } from "./remote-unavailable";
 import { cloudRepositoryLayout } from "./cloud-repository-routing";
 
 export { mergeCodeReviewThreads } from "@zeros/protocol/code-review";
@@ -26,6 +28,7 @@ async function reviewOperation<Input extends { workspaceId: string }, Output ext
   op: string, schema: z.ZodType<Input>, resultSchema: z.ZodType<Output>, raw: ReviewInput<Input>,
 ): Promise<Output> {
   const { cwd, ...wire } = raw;
+  if (namesRemote(cwd) || namesRemote(raw.workspaceId)) throw remoteUnsupportedError(op);
   const requiredCapability = op === "codeReview.deleteComment" ? CODE_REVIEW_DELETE_CAPABILITY
     : op === "codeReview.editComment" || (op === "codeReview.create" && (raw as { anchor?: { scope?: string } }).anchor?.scope === "file")
       ? CODE_REVIEW_FILE_EDIT_CAPABILITY : undefined;

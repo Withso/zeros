@@ -11,7 +11,7 @@ import { requestTiming } from "../request-timing.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
-import { remoteMachineDeviceProof, remoteMachineHostProof, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
+import { remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineListSchema, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes, DIRECTORY_PATH } from "./machine-routes.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
@@ -322,6 +322,71 @@ suite("computers people control from another device", () => {
     await vi.waitFor(async () => expect((await pool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE state = 'idle in transaction' AND datname = current_database()")).rows[0].n).toBe(0));
   });
 
+  it("refuses a change made from an old view of a person or a rule, so two administrators never overwrite each other", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled(), path = `/${machineId}/people/${w.priya}`;
+    const stale = { status: 409, body: { error: { code: "machine_changed" } } };
+    const detail = async () => (await w.as(w.admin, "GET", `/${machineId}`)).body as RemoteMachineDetail;
+    const seen = async () => {
+      const { trusted, fullTerminal, projects } = (await detail()).people.find(row => row.accountId === w.priya)!;
+      return { trusted, fullTerminal, projects };
+    };
+
+    expect((await w.as(w.admin, "PUT", path, { ...plain(project(w.web)), expected: null })).status).toBe(204);
+    expect(await w.as(w.owner, "PUT", path, { ...plain(project(w.api)), expected: null })).toMatchObject(stale);
+    const first = await seen();
+    // The same access said in another order is the same access.
+    expect((await w.as(w.owner, "PUT", path, { ...plain(project(w.web), project(w.api)),
+      expected: { ...first, projects: first.projects.map(row => ({ ...row, capabilities: [...row.capabilities].reverse() })) } })).status).toBe(204);
+    expect(await w.as(w.admin, "PUT", path, { ...plain(project(w.web, { capabilities: ["read"] })), expected: first })).toMatchObject(stale);
+    expect((await seen()).projects.map(row => row.projectId).sort()).toEqual([w.web, w.api].sort());
+    const both = await seen();
+    await w.as(w.owner, "DELETE", path);
+    expect(await w.as(w.admin, "PUT", path, { ...plain(project(w.web)), expected: both })).toMatchObject(stale);
+    expect((await detail()).people).toEqual([]);
+
+    const rule = (who: string, body: unknown) => w.as(who, "PATCH", `/${machineId}`, body);
+    expect((await rule(w.admin, { maxAgeMs: 3_600_000, expected: { maxAgeMs: 86_400_000 } })).status).toBe(204);
+    expect(await rule(w.owner, { maxAgeMs: 900_000, expected: { maxAgeMs: 86_400_000 } })).toMatchObject(stale);
+    // Another rule changed at the same time stays as it was made.
+    expect((await rule(w.owner, { offlineHistory: "allowed", expected: { offlineHistory: "prohibited" } })).status).toBe(204);
+    expect((await detail()).settings).toEqual({ trustedPeople: false, offlineHistory: "allowed", maxAgeMs: 3_600_000 });
+    expect((await rule(w.owner, { expected: { maxAgeMs: 3_600_000 } })).status).toBe(400);
+  });
+
+  it("allows trust on the machine in the same step as the first person trusted, and never against an administrator who has since ended it", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled(), path = `/${machineId}/people/${w.priya}`;
+    const trusted = { trusted: true, fullTerminal: false, projects: [project(w.web)] };
+    const allowed = async () => ((await w.as(w.admin, "GET", `/${machineId}`)).body as RemoteMachineDetail).settings.trustedPeople;
+    expect((await w.as(w.admin, "PUT", path, trusted)).body).toMatchObject({ error: { code: "machine_trust_off" } });
+    expect((await w.as(w.admin, "PUT", path, { ...plain(project(w.web)), allowTrust: true })).status).toBe(400);
+    expect((await w.as(w.priya, "PUT", path, { ...trusted, allowTrust: true })).status).toBe(404);
+    expect(await allowed()).toBe(false);
+    expect((await w.as(w.admin, "PUT", path, { ...trusted, allowTrust: true, expected: null })).status).toBe(204);
+    expect(await directory(w)).toMatchObject({ machine: { trustedPeople: true }, members: [{ accountId: w.priya, trusted: true }] });
+    await w.as(w.owner, "PATCH", `/${machineId}`, { trustedPeople: false });
+    expect(await w.as(w.admin, "PUT", path, { ...trusted, allowTrust: true, expected: { trusted: true, fullTerminal: false, projects: trusted.projects } }))
+      .toMatchObject({ status: 409, body: { error: { code: "machine_changed" } } });
+    expect(await allowed()).toBe(false);
+    // Turning trust on is recorded as its own change.
+    expect((await pool.query("SELECT subject->'fields' AS fields FROM audit_log WHERE org_id = $1 AND action = 'remote_machine.changed' ORDER BY id LIMIT 1", [w.org])).rows)
+      .toEqual([{ fields: ["trustedPeople"] }]);
+  });
+
+  it("keeps the last person who can administer the computer among its people", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled(), path = (who: string) => `/${machineId}/people/${who}`;
+    for (const who of [w.owner, w.admin, w.priya]) await w.as(w.admin, "PUT", path(who), plain(project(w.web)));
+    expect((await w.as(w.admin, "DELETE", path(w.owner))).status).toBe(204);
+    expect(await w.as(w.admin, "DELETE", path(w.admin))).toMatchObject({ status: 409, body: { error: { code: "machine_last_administrator" } } });
+    expect((await w.as(w.admin, "DELETE", path(w.priya))).status).toBe(204);
+    expect((await directory(w)).members.map(row => row.accountId)).toEqual([w.admin]);
+    // Losing the role or leaving the organization always counts, whoever is left.
+    await pool.query("DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2", [w.org, w.admin]);
+    expect((await directory(w)).members).toEqual([]);
+  });
+
   it("ends every trust when the machine stops allowing it, and keeps settings to an organization's machines", async () => {
     const w = await setup();
     const machineId = await w.enrolled();
@@ -333,6 +398,39 @@ suite("computers people control from another device", () => {
     expect((await w.as(w.priya, "PATCH", `/${machineId}`, { trustedPeople: false })).status).toBe(403);
     expect((await w.as(w.admin, "PATCH", `/${machineId}`, { trustedPeople: false })).status).toBe(204);
     expect(await directory(w)).toMatchObject({ machine: { trustedPeople: false, offlineHistory: "allowed" }, members: [{ trusted: false, fullTerminal: false }] });
+  });
+
+  it("tells a person which projects are theirs on a computer, only when asked, and never someone else's", async () => {
+    const w = await setup(), machineId = await w.enrolled();
+    const set = (...ids: string[]) => w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(...ids.map(id => project(id))));
+    const listed = async (who: string, query = "?projects=1") => (await w.as(who, "GET", query)).body!.machines as Record<string, unknown>[];
+    expect((await set(w.web, w.api)).status).toBe(204);
+    expect((await listed(w.priya))[0]!.projects).toEqual([w.web, w.api].sort());
+    RemoteMachineListSchema.parse({ machines: await listed(w.priya) });
+
+    // An app from before asks without it and reads the answer strictly.
+    for (const query of ["", "?projects=0", "?projects"]) {
+      const [machine] = await listed(w.priya, query);
+      expect(Object.keys(machine!)).toEqual(["machineId", "kind", "organizationId", "name", "hostId", "profileId", "hostKey", "lastAnsweredAt", "administer", "devices"]);
+    }
+    // They administer it without being one of its people.
+    for (const who of [w.owner, w.admin]) expect((await listed(who))[0]).toMatchObject({ administer: true, devices: null });
+    for (const who of [w.owner, w.admin]) expect((await listed(who))[0]).not.toHaveProperty("projects");
+
+    expect((await set(w.web)).status).toBe(204);
+    expect((await listed(w.priya))[0]!.projects).toEqual([w.web]);
+    await pool.query("DELETE FROM cloud_projects WHERE id = $1", [w.web]);
+    expect((await listed(w.priya))[0]!.projects).toEqual([]);
+    expect((await w.as(w.admin, "DELETE", `/${machineId}/people/${w.priya}`)).status).toBe(204);
+    expect(await listed(w.priya)).toEqual([]);
+  });
+
+  it("names no projects on a personal machine", async () => {
+    const w = await setup();
+    await w.enrolled(w.priya, null);
+    const [machine] = (await w.as(w.priya, "GET", "?projects=1")).body!.machines;
+    expect(machine).toMatchObject({ kind: "personal", devices: [] });
+    expect(machine).not.toHaveProperty("projects");
   });
 
   it("gives a personal machine its owner and nobody else", async () => {

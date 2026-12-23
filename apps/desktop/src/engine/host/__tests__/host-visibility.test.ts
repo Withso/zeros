@@ -71,7 +71,7 @@ describe("a workspace someone can't see", () => {
   itDirectHost("answers every read and operation as one that never existed, and does no work in it", async () => {
     const w = await world();
     expect(Object.keys(w.ask.reads).sort()).toEqual(Object.keys(HOST_READ_PARAMS).filter(name => name !== "workspace.list" && name !== "agents.list").sort());
-    expect(Object.keys(w.ask.operations).sort()).toEqual(Object.keys(HOST_OPERATION_PARAMS).filter(name => !["workspace.create", "repository.prepare", "repository.cancelPrepare"].includes(name)).sort());
+    expect(Object.keys(w.ask.operations).sort()).toEqual(Object.keys(HOST_OPERATION_PARAMS).filter(name => !["workspace.create", "workspace.createFromBranch", "repository.prepare", "repository.cancelPrepare"].includes(name)).sort());
     const all = [
       ...Object.entries(w.ask.reads).map(([name, params]) => ({ name, send: (id: string) => w.read("priya", name, id, params) })),
       ...Object.entries(w.ask.operations).map(([name, params]) => ({ name, send: (id: string) => w.operate("priya", name, id, params) })),
@@ -87,8 +87,8 @@ describe("a workspace someone can't see", () => {
       if ("reason" in hidden.answer && hidden.answer.reason === "not-available") skipped.push(name);
       else if ("reason" in hidden.answer) expect(hidden.answer.reason, name).toBe("unknown-workspace");
     }
-    // This host runs no agent, so it has neither for anyone.
-    expect(skipped).toEqual(["AGENT_SET_MODE", "AGENT_SET_MODEL"]);
+    // This host runs no agent.
+    expect(skipped).toEqual(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_SET_MODE", "AGENT_SET_MODEL"]);
     expect(w.db.prepare("SELECT count(*) FROM remote_receipts WHERE controller_id = ?").pluck().get(w.principals.priya.controllerId)).toBe(1);
   }, 120_000);
 
@@ -123,7 +123,8 @@ describe("a workspace someone can see", () => {
     const asked = Object.entries(w.ask.reads).filter(([name]) => name !== "PTY_LIST" && name !== "agents.signIn");
     for (const [name, params] of asked) {
       const his = await w.read("arun", name, w.his, params), hers = await w.read("priya", name, w.his, params);
-      expect(his, name).toMatchObject({ ok: true });
+      expect(his, name).toMatchObject(name === "workspace.runLog" ? { ok: false, reason: "full-terminal-required" }
+        : ["AGENT_BACKGROUND_TASK_OUTPUT", "chats.history", "chats.historyChanges"].includes(name) ? { ok: false, reason: "not-available" } : { ok: true });
       if (name === "workspace.access") expect(hers).toMatchObject({ ok: true, result: { may: { share: false } } });
       else if (!["git.branches", "git.listAllBranches"].includes(name)) expect({ name, answer: hers }).toEqual({ name, answer: his });
       expect(await w.read("sam", name, w.his, params), name).toEqual({ ok: false, reason: "unknown-workspace" });

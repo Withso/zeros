@@ -38,10 +38,10 @@ export async function connectDevice(socketPath: string, key: ReturnType<typeof g
 }
 
 /**
- * An enrolled organization machine with the host's own engine and real Git,
+ * An enrolled machine with the host's own engine and real Git,
  * its directory asked over loopback, and named people who each paired a device.
  */
-export async function peopleOnOneHost<N extends string>(names: readonly N[], after: (clean: () => unknown) => void, options: Pick<Parameters<typeof composeHostServices>[1], "createPort"> = {}) {
+export async function peopleOnOneHost<N extends string>(names: readonly N[], after: (clean: () => unknown) => void, personal = false, options: Pick<Parameters<typeof composeHostServices>[1], "createPort"> = {}) {
   const parent = fs.realpathSync(tempDir("zhp-")), repo = path.join(parent, "web"), remote = path.join(parent, "origin.git"), root = path.join(parent, "host");
   after(() => fs.rmSync(parent, { recursive: true, force: true }));
   fs.mkdirSync(repo);
@@ -65,25 +65,30 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     projects: [{ projectId, revision: 1, capabilities: EVERYTHING, otherWorkspaces: true, workspaceLimit: null }], ...change,
   });
   let plane!: Awaited<ReturnType<typeof loopbackDirectory>>, hostKey = "";
+  const personalOwner = personal ? people[names[0]!].accountId : null;
   const setup = steps.openProfile();
   try {
     const identity = ensureHostIdentity(setup.hostDb);
     hostKey = hostDeviceSigner(setup.hostDb, store).publicKey;
-    plane = await loopbackDirectory({ ...identity, hostKey }, {
+    plane = await loopbackDirectory({ ...identity, hostKey }, personalOwner ? {
+      revision: 1, maxAgeMs: null, projects: [], members: [member(names[0]!, { trusted: false, projects: [] })],
+      machine: { machineId, kind: "personal", ownerId: personalOwner, trustedPeople: false, offlineHistory: "prohibited" },
+    } : {
       revision: 1, maxAgeMs: 86_400_000, projects: [{ projectId, name: "Web" }], members: names.map(name => member(name)),
       machine: { machineId, kind: "organization", ownerId: randomUUID(), trustedPeople: true, offlineHistory: "prohibited" },
     });
     after(() => plane.close());
-    new HostDirectoryStore(setup.hostDb).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: null }, Date.now());
+    new HostDirectoryStore(setup.hostDb).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner }, Date.now());
   } finally { setup.release(); }
 
-  const running = await serveHost({ ...steps, composeServices: profile => composeHostServices(profile, {
+  const boot = () => serveHost({ ...steps, composeServices: profile => composeHostServices(profile, {
     ...profile.identity, ...options, deviceAdmission: { store }, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
   }) });
+  const running = await boot();
   after(() => running.stop());
   const { services } = running, db: Database.Database = running.profile.hostDb;
   services.repositories.approve("web", repo);
-  new HostDirectoryStore(db).place("web", projectId, Date.now());
+  if (!personal) new HostDirectoryStore(db).place("web", projectId, Date.now());
   const heard = () => vi.waitFor(() => expect(db.prepare("SELECT revision FROM host_directory").pluck().get()).toBe(plane.facts.revision), { timeout: 5_000, interval: 10 });
   await heard();
   const principals = Object.fromEntries(names.map(name => {
@@ -117,5 +122,5 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     const { sharing } = await must<{ sharing: { revision: number } }>(read(name, "workspace.access", workspaceId));
     await must(operate(name, "workspace.share", workspaceId, { visibility, accounts: to.map(other => people[other].accountId), expectedRevision: sharing.revision }));
   };
-  return { running, services, db, plane, heard, people, principals, member, repo, parent, projectId, read, operate, must, workspace, checkout, share, connect, hostId };
+  return { boot, running, services, db, plane, heard, people, principals, member, repo, parent, projectId, read, operate, must, workspace, checkout, share, connect, hostId };
 }

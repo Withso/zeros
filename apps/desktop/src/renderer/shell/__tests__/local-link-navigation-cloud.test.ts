@@ -13,6 +13,7 @@ const fixture = vi.hoisted(() => ({
   navigate: vi.fn(),
   readLocal: vi.fn(),
   open: vi.fn(),
+  openRemote: vi.fn(),
   owners: new Set<() => void>(),
   generation: 0,
   cancelChat: vi.fn(),
@@ -50,6 +51,7 @@ vi.mock("../../features/team/active-team", () => ({
 }));
 vi.mock("../../features/team/control-plane", () => ({ CONTROL_PLANE_URL: "https://control.test" }));
 vi.mock("../../platform/runtime", () => ({ isLocalDevelopment: () => false }));
+vi.mock("../../features/remote-hosts/open-remote-workspace", () => ({ openRemoteWorkspace: fixture.openRemote }));
 vi.mock("../../state/use-open-workspace", () => ({ useOpenWorkspace: () => fixture.open }));
 vi.mock("../../state/use-projects", () => ({
   peekProjects: () => [],
@@ -119,6 +121,13 @@ it("waits for the account's organizations, then opens a cloud link once, whateve
   await render();
   expect(fixture.navigate).toHaveBeenCalledOnce();
   expect(fixture.readLocal).not.toHaveBeenCalled();
+});
+
+it("opens a paired computer's link at once, without the account, the Local engine or a cloud read", async () => {
+  const destination = "remote://5d2f8c1a-3b7e-4f90-a6d4-9c1e2b7f8a35/6e3a9d2b-4c8f-4a01-b7e5-0d2f3c8a9b46";
+  await act(async () => fixture.deliver!({ kind: "remote", destination }));
+  expect(fixture.openRemote).toHaveBeenCalledExactlyOnceWith(destination);
+  for (const other of [fixture.open, fixture.navigate, fixture.readLocal]) expect(other).not.toHaveBeenCalled();
 });
 
 it("retires a cloud link's read when the owner changes, and a newer link replaces it", async () => {

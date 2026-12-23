@@ -26,6 +26,8 @@ const fx = vi.hoisted(() => ({
   },
 }));
 
+vi.mock("../../use-git-refresh-key", () => ({ useGitRefreshKey: () => 0, triggerGitRefresh: vi.fn() }));
+vi.mock("../../../features/settings/internal-features", () => ({ useInternalFeatureActive: () => false }));
 vi.mock("../../../platform/runtime", () => ({
   nativeListen: async (_event: string, callback: () => void) => {
     fx.listeners.add(callback);

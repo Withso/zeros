@@ -3,6 +3,7 @@ import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-cli
 import { useBridgeStatus } from "../platform/bridge/use-bridge";
 import { useReadRecovery, useReadRecoveryRetry } from "./use-read-recovery";
 import { isCloudOwnedSlug, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "./remote-destination";
 import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
 import { forgetLastRunActions } from "../shell/terminal/last-run-action";
 // React bindings for the persisted projects registry and per-project workspace
@@ -354,6 +355,7 @@ function stableWorkspaceRows(
  * create settlement so both paths participate in the same cache generation. */
 async function fetchLiveWorkspaceRows(repoSlug: string): Promise<Workspace[]> {
   const prior = workspaceCache.getSnapshot(repoSlug).data;
+  if (isRemoteDestinationValue(repoSlug)) return stableWorkspaceRows(prior, [await workspaceGet(repoSlug)]);
   const { workspaces: fresh, confirmedCloudWorkspaces, confirmedLocalWorkspaces } = await workspaceListSnapshot({
     repoSlug,
     archived: false,
@@ -399,6 +401,8 @@ function finalizeWorkspaceRows(repoSlug: string, rows: Workspace[]): boolean {
   if (snapshot.data !== rows || snapshot.loading || snapshot.refreshing) {
     return false;
   }
+  // A remote workspace is listed by its machine, never among Local rows or saved.
+  if (isRemoteDestinationValue(repoSlug)) return true;
   // The empty guard deliberately retained a seed. Callers waiting to reveal a
   // new workspace must keep waiting for the scheduled authoritative confirm.
   if (provisionalEmptyGuardHeld.has(repoSlug)) return false;
@@ -728,7 +732,7 @@ function collectLiveSlugs(): string[] {
   for (const project of getProjectsSnapshot()) {
     if (project.repoSlug) set.add(project.repoSlug);
   }
-  for (const key of workspaceCache.keys()) set.add(key);
+  for (const key of workspaceCache.keys()) if (!isRemoteDestinationValue(key)) set.add(key);
   return [...set].sort();
 }
 
@@ -785,6 +789,7 @@ function runDiscovery(force: boolean): Promise<void> {
         ...bySlug.keys(),
       ]);
       for (const slug of known) {
+        if (isRemoteDestinationValue(slug)) continue;
         const cloudOwner = [...(bySlug.get(slug) ?? []), ...(workspaceCache.peekSnapshot(slug).data ?? [])]
           .some(row => isCloudWorkspace(row.path)) || getProjectsSnapshot()
           .some(project => project.repoSlug === slug && isCloudWorkspace(project.repoRoot));
@@ -1121,6 +1126,15 @@ export function forgetWorkspacesFor(repoSlug: string): void {
   notifyLiveUnion();
 }
 
+/** The row a remote workspace opened with, so its panels never wait for it. */
+export function publishRemoteWorkspaceRow(row: Workspace): void {
+  workspaceCache.setData(row.repoSlug, stableWorkspaceRows(workspaceCache.peekSnapshot(row.repoSlug).data, [row]));
+}
+
+export function forgetRemoteWorkspaceRow(key: string): void {
+  workspaceCache.forget(key);
+}
+
 /** Tell every `useWorkspacesFor(slug)` consumer to refetch. Pass `*`
  *  to invalidate all consumers (used after sweeping operations like
  *  backfill). */
@@ -1169,6 +1183,7 @@ export function notifyWorkspacesChangedForIds(ids: readonly string[]): void {
   const owners = new Map<string, string[]>();
   for (const id of ids) {
     const cloud = isCloudWorkspace(id);
+    if (isRemoteDestinationValue(id)) { notifyWorkspacesChanged(id); continue; }
     const slug = workspaceSlugById.get(id) ?? (cloud ? cloudProjectForFolder(id)?.repoSlug : undefined);
     if (!slug) {
       // An unobserved/retired cloud owner says nothing about Local. Catalog

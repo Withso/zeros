@@ -1,3 +1,5 @@
+import { HostScripts } from "./scripts";
+import { HostCredentialTripwire } from "./credential-sources";
 import type Database from "better-sqlite3";
 import { setChatWorkspaceResolver } from "../db/chats";
 import { getWorkspaceByPath } from "../git/state";
@@ -60,7 +62,7 @@ export interface HostServeProfile {
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
   port?: HostEnginePort;
-  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "recoverPrompts">>;
+  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "stopScripts" | "recoverPrompts">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
   /** Present only on an enrolled host. */
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
@@ -135,6 +137,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     await services?.directoryRequests?.stop();
     services?.adapter.stopQueuedTurns?.();
     if (transportStarted && services) await services.transport.stop();
+    await services?.adapter.stopScripts?.();
     await services?.port?.stopTurns?.();
     // A controlled edit runs on after the request that raised it: it settles
     // (and is recorded) before its Git, databases or profile are released.
@@ -303,7 +306,9 @@ export function composeHostServices(
   const db = profile.hostDb;
   const repositories = new HostRepositories(db, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots ?? [] }, now);
   const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
+  let directory: HostDirectory | null = null;
   const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
+    directory: () => directory,
     now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
     derived: controllerId => attachment?.derived(controllerId),
     retired: repositoryId => repositories.isRetired(repositoryId),
@@ -316,8 +321,14 @@ export function composeHostServices(
     inUse: controllerId => (sink.transport?.connected(controllerId) ?? 0) > 0 || sink.adapter?.hasTurnFor(controllerId) === true,
   }) : null;
   // Each device's sessions hear what it may do now, and its agents in a retired repository end: nobody could approve or stop them.
-  repositories.onChange = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
-  const directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
+  repositories.onChange = named => {
+    for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId);
+    // `workspace.access` answers with it, so who has one of its workspaces open asks again.
+    if (named) try {
+      for (const { repositoryId, workspaceId } of bindings.list(options.hostId, options.profileId)) if (repositoryId === named) transport.workspaceChanged(workspaceId);
+    } catch { /* A failed notification cannot undo the owner's choice. */ }
+  };
+  directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
     isolatedTerminal: () => port.terminalIsolation ?? "none" }) : null;
   // Its grants alone would say more than its people may do.
   if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");
@@ -327,13 +338,17 @@ export function composeHostServices(
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(
     repositories, event => sink.adapter?.onAgentEvent(event), signer,
   );
+  const detector = access && port instanceof RealHostEnginePort ? port.scriptDetector ?? new HostCredentialTripwire() : undefined;
+  detector?.useRuntime?.(profile.layout.runtimeDir);
   const adapter = sink.adapter = new HostAdapter({
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
+    scripts: detector && new HostScripts(detector),
     ...(access ? { access } : {}),
     github: directory && signer ? new HostGithubAccess({
       signer, deviceKey: id => controllers.deviceKey(id), project: id => repositories.github(id), ask: askGithubAt(directory.origin),
     }) : undefined,
     grant: controllerId => controllers.grant(controllerId),
+    noteMissing: (id, consent) => controllers.noteMissing(id, consent),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
@@ -358,6 +373,12 @@ export function composeHostServices(
       },
     } : {}),
   });
+  if (directory) bindings.onChange = workspaceId => {
+    try {
+      const binding = bindings.get(workspaceId);
+      transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
+    } catch { /* A failed notification cannot undo a committed workspace change. */ }
+  };
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
   // Deferred, so every device a new directory changes is told before any of their turns ends.
   controllers.onChange(controllerId => void Promise.resolve().then(() => adapter.endTurnsWithoutAccess(controllerId)).catch(() => undefined));
@@ -367,7 +388,7 @@ export function composeHostServices(
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
   }) : null;
-  const enrollment = new HostEnrollments(db, now);
+  const enrollment = new HostEnrollments(db, now, directory);
   enrollment.onChanged = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   return {
     adapter, transport, controllers, repositories, port, pairings,

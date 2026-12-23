@@ -1,9 +1,10 @@
+import { FULL_TERMINAL_WORDING } from "./full-terminal";
 import { createHash, randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
 import { withImmediate } from "./host-db";
 import type { z } from "zod";
 import type {
-  RemoteAccessFrame, RemoteAuthorityRefusal, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
+  RemoteAccessFrame, RemoteAuthorityRefusal, RemoteShareCandidates, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
 } from "@zeros/protocol/remote-authority";
 import {
   REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_FORMATS, RemoteDirectoryReplySchema,
@@ -89,13 +90,30 @@ export class HostDirectory implements HostAccessDirectory {
     return this.held ? { kind: this.held.machine.kind, id: this.held.machine.ownerId } : null;
   }
 
+  get expired(): boolean {
+    return !!this.held && !this.age.within(this.held.maxAgeMs);
+  }
+
   /** `directory-required` and `directory-expired` are everyone's: nobody lost access, the host just can't tell who has it. */
   refusal(controllerId: string): RemoteAuthorityRefusal | null {
     if (!this.held) return "directory-required";
-    if (!this.age.within(this.held.maxAgeMs)) return "directory-expired";
+    if (this.expired) return "directory-expired";
     if (this.person(controllerId)) return null;
     // An app deletes what it saved at `not-a-member`, so only a device that was listed and no longer is hears it.
     return this.listed.has(this.deps.devices.deviceKey(controllerId) ?? "") ? "not-a-member" : "device-not-listed";
+  }
+
+  acceptsOrganization(machineId: string): boolean {
+    return this.held?.machine.kind === "organization" && this.machineId === machineId && !this.expired;
+  }
+
+  organizationProjects(controllerId: string) {
+    if (this.held?.machine.kind !== "organization" || this.refusal(controllerId)) return {};
+    const allowed = new Map(this.person(controllerId)!.projects.map(row => [row.projectId, row.capabilities]));
+    return Object.fromEntries([...this.store.placed(true)].flatMap(([id, project]) => {
+      const capabilities = allowed.get(project);
+      return capabilities ? [[id, [...capabilities]]] : [];
+    }));
   }
 
   member(controllerId: string, repositoryId: string): HostMember | undefined {
@@ -172,6 +190,16 @@ export class HostDirectory implements HostAccessDirectory {
         visibility: sharing.visibility, sharedWith: sharing.sharedWith.map(id => this.named(id)), revision: row.revision,
       },
     };
+  }
+
+  /** Never cut: a directory names 200 people at most, its owner among them. */
+  candidates(controllerId: string, binding: RemoteWorkspaceBinding): RemoteShareCandidates | null {
+    const sharing = this.sharing(binding), members = this.held?.members ?? [];
+    if (!sharing?.projectId || this.refusal(controllerId) || this.person(controllerId)?.accountId !== sharing.owner) return null;
+    const { projectId, owner } = sharing;
+    const people = members.filter(({ accountId }) => accountId !== owner && mayReceive(members, accountId, projectId))
+      .map(({ accountId, name }) => ({ accountId, name })).sort((a, b) => a.name.localeCompare(b.name));
+    return { project: this.held!.projects.find(row => row.projectId === projectId)?.name ?? "", people, cut: false };
   }
 
   /** By its owner alone. Whoever loses sight of it is told, and what they run there ends. */
@@ -267,7 +295,8 @@ export class HostDirectory implements HostAccessDirectory {
   }
 
   private accepted(controllerId: string, consent: "untracked-files" | "full-terminal"): boolean {
-    return this.deps.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = ?").get(controllerId, consent) !== undefined;
+    return this.deps.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = ? AND wording = ?")
+      .get(controllerId, consent, consent === "full-terminal" ? FULL_TERMINAL_WORDING : 1) !== undefined;
   }
 
   launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities"> {

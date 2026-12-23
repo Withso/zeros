@@ -4,6 +4,7 @@
 // and the app's main service. A courier carries each handover, as slowly as
 // a person would. Needs the official Node 24 distribution and the network
 // for OpenCode's own download.
+import { REMOTE_HOSTS_ARGS } from "../../ipc/commands/remote-hosts-args";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -45,11 +46,13 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
   });
   // What the window itself does with the same events, a new connection included.
   const view = new RemoteHostBridge({ active: () => true, commands: {
-    list: async () => service.hosts(caller), connect: hostId => service.connect(caller, hostId), resync: hostId => service.resync(caller, hostId),
-    read: () => { throw new Error("The window asked by itself."); }, operate: () => { throw new Error("The window acted by itself."); },
+    list: async () => service.hosts(caller), connect: hostId => service.connect(caller, hostId), disconnect: async hostId => service.disconnect(caller, hostId), resync: hostId => service.resync(caller, hostId),
+    open: () => { throw new Error("The window asked by itself."); }, operations: () => { throw new Error("The window asked by itself."); }, read: () => { throw new Error("The window asked by itself."); }, operate: () => { throw new Error("The window acted by itself."); },
     answer: () => { throw new Error("The window answered by itself."); }, pending: hostId => service.pending(caller, hostId),
     uncertain: async hostId => service.uncertain(caller, hostId), checkStatus: (hostId, id) => service.checkStatus(caller, hostId, id),
     retry: () => { throw new Error("The window retried by itself."); }, dismiss: async () => ({ ok: true }),
+    prompts: () => { throw new Error("Unused"); },
+    history: () => { throw new Error("Unused"); },
   } });
   expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
   type Args = Record<string, never>;
@@ -66,7 +69,10 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
   };
   return {
     events,
-    invoke: async <T>(command: string, args = {}) => await commands[command]!(args) as T,
+    invoke: async <T>(command: string, args = {}) => {
+      REMOTE_HOSTS_ARGS[command]?.parse(args);
+      return await commands[command]!(args) as T;
+    },
     wire: async input => relayWire(undefined, input),
     close() { service.contentsEnded(caller.contents); controller.shutdown(); },
   };

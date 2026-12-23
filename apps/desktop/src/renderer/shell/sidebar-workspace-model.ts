@@ -178,7 +178,7 @@ function finiteTimestamp(value: number | null | undefined): number {
 /** Project the live workspace union and in-flight creates into sidebar
  * entries. Inputs are never mutated; ordering is deterministic. */
 /** The sidebar's This Mac / Cloud view filter. Returns the same array when nothing is hidden. */
-export function rowsShownForPlacements<T extends { placement?: "local" | "cloud"; path?: string | null; organizationId?: string | null }>(
+export function rowsShownForPlacements<T extends { placement?: Workspace["placement"]; path?: string | null; organizationId?: string | null }>(
   rows: readonly T[],
   hidden: readonly ("local" | "cloud")[],
 ): readonly T[] {

@@ -13,6 +13,7 @@ import type {
 } from "@/renderer/platform/git";
 
 export interface ChangedFile {
+  discardRemote?: () => Promise<void>;
   /** Repo-relative POSIX path (the b-side / destination). */
   path: string;
   /** Rename/copy source, if any. */

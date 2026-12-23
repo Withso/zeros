@@ -4,16 +4,22 @@
 // document for an account it entitles, and refuses every remote_hosts_* call
 // and closes every session otherwise. Turning it off uninstalls the router first, so a
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
-import { useEffect } from "react";
+import { createElement, useEffect, useSyncExternalStore } from "react";
+import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
 import { isElectron, nativeInvoke, nativeListen } from "../../platform/runtime";
 import { setRemoteRouter } from "../../platform/bridge/remote-router";
 import {
+  activeRemoteHostBridge,
   RemoteHostBridge,
   type RemoteHostCommands,
   type RemoteHostsMessage,
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
+import { myUserId } from "../../platform/team-sharing-state";
+import { forgetTyped, retainCreates } from "./remote-create-here";
+import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
+import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces } from "./open-remote-workspace";
 import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
@@ -22,10 +28,15 @@ type CallResult = { ok: boolean; reason?: string; result?: unknown };
 export const nativeRemoteHostCommands: RemoteHostCommands = {
   list: () => nativeInvoke<{ enabled: boolean; revalidating?: boolean; hosts: RemoteHostView[] }>("remote_hosts_list"),
   connect: hostId => nativeInvoke<CallResult>("remote_hosts_connect", { hostId }),
+  disconnect: hostId => nativeInvoke<CallResult>("remote_hosts_disconnect", { hostId }),
+  open: (hostId, workspaceId) => nativeInvoke<CallResult>("remote_hosts_open_workspace", { hostId, workspaceId }),
+  operations: hostId => nativeInvoke<CallResult>("remote_hosts_read", { hostId, operation: REMOTE_OPERATION_CATALOG_READ, params: {} }),
   read: (hostId, operation, destination, params) =>
     nativeInvoke<CallResult>("remote_hosts_read", { hostId, operation, ...(destination ? { destination } : {}), params }),
   operate: (hostId, operation, destination, params) =>
     nativeInvoke<CallResult>("remote_hosts_operate", { hostId, operation, destination, params }),
+  prompts: (chat, action) => nativeInvoke<CallResult>("remote_hosts_prompts", { ...chat, action }),
+  history: action => nativeInvoke<CallResult>("remote_hosts_history", { ...action }),
   answer: (hostId, answer, response) => nativeInvoke<CallResult>("remote_hosts_answer", { hostId, answer, response }),
   pending: hostId => nativeInvoke<CallResult>("remote_hosts_pending", { hostId }),
   resync: hostId => nativeInvoke<CallResult>("remote_hosts_resync", { hostId }),
@@ -45,7 +56,7 @@ export const nativeRemotePairingCommands: RemotePairingCommands = {
   pairings: () => nativeInvoke<CallResult>("remote_hosts_pairings"),
   recover: (alias, controllerId) => nativeInvoke<CallResult>("remote_hosts_pair_recover", { alias, controllerId }),
   abandon: alias => nativeInvoke<CallResult>("remote_hosts_pair_abandon", { alias }),
-  forget: hostId => nativeInvoke<CallResult>("remote_hosts_forget", { hostId }),
+  forget: (hostId, pairing) => nativeInvoke<CallResult>("remote_hosts_forget", { hostId, ...(pairing && { pairing }) }),
 };
 
 export function reportRemoteWorkspacesGate(enabled: boolean): Promise<{ enabled: boolean }> {
@@ -72,6 +83,33 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
   active: () => isInternalFeatureActive("remoteWorkspaces"),
 };
 
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "historyProhibited">;
+const empty: readonly RemoteMachine[] = [];
+let machines = empty;
+const machineListeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  machineListeners.add(listener);
+  return () => { machineListeners.delete(listener); };
+};
+
+export const remoteMachines = () => machines;
+export function useRemoteMachines() {
+  const active = useInternalFeatureActive("remoteWorkspaces");
+  const rows = useSyncExternalStore(subscribe, remoteMachines, () => empty);
+  return active ? rows : empty;
+}
+
+export async function connectMachine(machine: RemoteMachine) {
+  if (machine.connected || !machines.includes(machine)) return;
+  return activeRemoteHostBridge()?.connect(machine.hostId);
+}
+
+/** For one that is connected, or that the app would connect by itself. */
+export async function disconnectMachine(machine: RemoteMachine): Promise<{ ok: boolean; reason?: string } | undefined> {
+  if (!(machine.connected || machine.reconnects) || !machines.includes(machine)) return;
+  return activeRemoteHostBridge()?.disconnect(machine.hostId);
+}
+
 /**
  * Starts routing for one gate-on period and returns its teardown. The router
  * is installed before main is told, and removed before main is told it is
@@ -79,7 +117,19 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
  */
 export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeRuntime): () => void {
   let live = true;
-  const bridge = new RemoteHostBridge({ commands: runtime.commands, active: () => live && runtime.active() });
+  const bridge = new RemoteHostBridge({
+    commands: runtime.commands,
+    active: () => live && runtime.active(),
+    hostsChanged(listed) {
+      const hosts = [...listed];
+      if (activeRemoteHostBridge() !== bridge) return;
+      retainCreates(new Set(hosts.map(host => host.hostId)));
+      machines = hosts.filter(host => host.carrier !== "local")
+        .map(({ hostId, pairing, name, connected, reconnects, historyProhibited }) =>
+          ({ hostId, pairing, name, connected, ...(reconnects && { reconnects }), ...(historyProhibited && { historyProhibited }) }));
+      for (const listener of machineListeners) listener();
+    },
+  });
   const pairing = new RemotePairingClient({ commands: runtime.pairing, active: () => live && runtime.active() });
   setRemoteRouter(bridge);
   setActivePairing(pairing);
@@ -87,6 +137,14 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   void runtime.listen(message => {
     if (!live) return;
     bridge.apply(message);
+    // Forgetting a computer, or losing one workspace on it, takes what it sent out of the window.
+    if (message.kind === "hosts") {
+      forgetTyped(myUserId(), message.enabled ? message.hosts : null);
+      forgetRemoteWorkspaces(({ hostId }) => bridge.host(hostId) !== undefined);
+      hideExpiredRemoteWorkspaces(bridge);
+      void confirmRemoteWorkspaces(bridge);
+    }
+    if (message.kind === "access") forgetRemoteWorkspaces(({ hostId, workspaceId }) => hostId !== message.hostId || !message.removed.includes(workspaceId));
     pairing.apply(message);
   }).then(stop => {
     if (live) unlisten = stop;
@@ -129,6 +187,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     bridge.close();
     pairing.close();
     setRemoteRouter(null);
+    forgetRemoteWorkspaces();
     setActivePairing(null);
     unlisten?.();
     void runtime.report(false).catch(() => {});
@@ -154,8 +213,7 @@ export function subscribeActiveRemotePairing(listener: () => void): () => void {
   return () => pairingListeners.delete(listener);
 }
 
-/** Renders nothing; mounted once in the app shell. */
-export function RemoteWorkspacesSync(): null {
+export function RemoteWorkspacesSync() {
   const active = useInternalFeatureActive("remoteWorkspaces");
   useEffect(() => {
     if (!isElectron()) return;
@@ -166,5 +224,5 @@ export function RemoteWorkspacesSync(): null {
     }
     return startRemoteWorkspaces();
   }, [active]);
-  return null;
+  return active && isElectron() ? createElement(MachinePermissionPrompt) : null;
 }

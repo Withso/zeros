@@ -15,6 +15,14 @@ import { ComposerTray } from "../../features/agent/composer-tray";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { requestProviderSettings, requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { machineShownHere } from "../../features/remote-hosts/machine-owner";
+import { createDrafts, lastCreateMachine, machineOwner, pickForCreate, rememberCreateMachine } from "../../features/remote-hosts/remote-create-here";
+import { remoteMachines, useRemoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
+import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { useMyUserId } from "../../platform/team-sharing-state";
+import { RemoteCreatePage } from "./remote-create-page";
+import { RunOnMenu } from "./run-on-menu";
 import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
 import { connectCloudAgentMessage, createTrayState } from "./create-tray";
 import { recordCloudProjectAccess } from "./cloud-project-access";
@@ -158,8 +166,51 @@ function resolveInitialProjectId(
 
 export function DispatcherPage(props: DispatcherPageProps) {
   const paused = useOrganizationCloudPaused();
+  const { active, initialProjectId } = props;
+  const machines = useRemoteMachines(), account = useMyUserId(), { projects } = useOrganizationProjects();
+  // The organization chosen now decides which computers show.
+  useActiveOrganization();
+  // From a workspace on another computer, Create starts there, with its repository.
+  const there = () => {
+    const target = initialProjectId ? parseRemoteWorkspaceKey(initialProjectId) : null, machine = target && remoteMachines().find(row => row.hostId === target.hostId);
+    if (!machine) return null;
+    const repositoryId = activeRemoteHostBridge()?.rows.view().find(row => row.key === initialProjectId)?.repository.repositoryId;
+    if (repositoryId) pickForCreate(machine, { repositoryId });
+    return machine.pairing;
+  };
+  const [pairing, setPairing] = useState(() => initialProjectId ? there() : lastCreateMachine());
+  const dispatch = useWorkspaceDispatch();
+  const choose = (next: string | null) => {
+    rememberCreateMachine(next);
+    setPairing(next);
+    // Create comes back to the computer, not to the repository it was opened from.
+    if (next && initialProjectId) dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
+  };
+  // A repository chosen in the sidebar is on this Mac or in Cloud.
+  const routed = useRef<string | null | undefined>(null);
+  useLayoutEffect(() => {
+    if (initialProjectId && routed.current !== initialProjectId) {
+      const next = there();
+      rememberCreateMachine(next);
+      setPairing(next);
+      if (next) dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
+    }
+    routed.current = initialProjectId;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each place it is opened from
+  }, [initialProjectId]);
   if (paused) return <main className="p-8"><CloudWorkspacePausedNotice /></main>;
-  return <ActiveDispatcherPage {...props} />;
+  const machine = machines.find(row => row.pairing === pairing), owner = machine && machineOwner(machine);
+  if (machine && account && (owner === undefined || machineShownHere(owner))) return (
+    <RemoteCreatePage key={machine.pairing} account={account} machine={machine} active={active} projects={projects}
+      picker={<RunOnMenu machines={machines} value={machine} disabled={!active} onMachine={next => choose(next.pairing)}
+        onPlacement={placement => { rememberCreatePlacement(placement); choose(null); }} />} />
+  );
+  return <ActiveDispatcherPage {...props} onRunOnMachine={(next, text) => {
+    // A copy. What was written stays where it was.
+    const scope = { account: account ?? "", hostId: next.hostId, repositoryId: null };
+    if (text.trim() && !createDrafts.get(scope)) createDrafts.set(scope, { text });
+    choose(next.pairing);
+  }} />;
 }
 
 /** Where "Manage repositories" leads: the Cloud Computer before connection levels; the
@@ -173,10 +224,11 @@ export function githubManageSection(leveled: boolean, connections: { solo: boole
 function ActiveDispatcherPage({
   active,
   initialProjectId,
+  onRunOnMachine,
   onOpenProject,
   onOpenGithubProject,
   onQuickStart,
-}: DispatcherPageProps) {
+}: DispatcherPageProps & { onRunOnMachine(machine: RemoteMachine, text: string): void }) {
   const { projects: ownerProjects } = useOrganizationProjects();
   // unified-workspaces lists cloud repositories under an organization too; the
   // This Mac side shows local projects only.
@@ -286,6 +338,7 @@ function ActiveDispatcherPage({
   const preferredCloudRepository = contextDocument ? `${contextDocument.repository.owner}/${contextDocument.repository.name}`.toLowerCase() : null;
   // A sidebar route into Create names its project's side; otherwise the last
   // choice, or the cloud when this Mac has no projects yet.
+  const machines = useRemoteMachines();
   const savedPlacement = useSavedCreatePlacement();
   const activeOrganization = useActiveOrganization();
   const { me } = useTeams();
@@ -1004,7 +1057,10 @@ function ActiveDispatcherPage({
               />
             )}
 
-            {unified && cloudFeature && (
+            {unified && cloudFeature && (machines.length ? (
+              <RunOnMenu machines={machines} value={placement} disabled={busy || !active}
+                onPlacement={choosePlacement} onMachine={next => onRunOnMachine(next, (draftKey && createComposerDrafts.get(draftKey)?.draft.text) || "")} />
+            ) : (
               <Tabs
                 className="ml-auto"
                 value={placement}
@@ -1031,7 +1087,7 @@ function ActiveDispatcherPage({
                   </Tooltip>
                 </TabsList>
               </Tabs>
-            )}
+            ))}
           </div>
 
           {!unified && computerCreateNotice?.owner === cloud.computerOwner && cloud.computerOwner && (

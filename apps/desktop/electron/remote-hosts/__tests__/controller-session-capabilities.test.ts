@@ -95,6 +95,28 @@ describe("a controller's session capabilities", () => {
     expect(signIn).not.toMatchObject({ reason: "not-available" });
   });
 
+  it("reads what a host supports, and asks one that never offered to say nothing", async () => {
+    const { sent, connect } = await setup();
+    const asked = () => sent.filter(frame => (frame.request as { operation?: string } | undefined)?.operation === "session.operations").length;
+    const session = await connect({ announce: ["operation-catalog"] });
+    const catalog = await session.read("session.operations");
+    expect(catalog).toMatchObject({ ok: true, result: { operations: expect.arrayContaining([{ operation: "git.diff", revision: 2, state: "available" }]) } });
+    expect(asked()).toBe(1);
+    expect(await session.read("session.operations", workspaceDestination(crypto.randomUUID()))).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await session.read("session.operations", undefined, { all: true })).toEqual({ ok: false, reason: "invalid-request" });
+    session.close();
+
+    const earlier = await setup({ host: { sessionCapabilities: ["agent-sessions"] } });
+    const older = await earlier.connect({ announce: ["agent-sessions", "operation-catalog"] });
+    expect(older.agentSessions).toBe(true);
+    expect(await older.read("session.operations")).toEqual({ ok: false, reason: "not-available" });
+    expect(earlier.sent.filter(frame => frame.type === "read")).toHaveLength(1);
+    expect(asked()).toBe(1);
+
+    const paused = await setup({ inbound: frame => frame.type === "result" && frame.id === "c3" ? [{ ...frame, result: { ok: false, reason: "not-available" } }] : "pass" });
+    expect(await (await paused.connect({ announce: ["operation-catalog"] })).read("session.operations")).toEqual({ ok: false, reason: "no-answer" });
+  });
+
   it("carries on with nothing accepted when the host never answers, without asking again", async () => {
     // Every answer to the announcement is lost; the host itself accepted it.
     const { h, sent, connect } = await setup({
@@ -241,7 +263,7 @@ describe("a controller's session capabilities", () => {
     const lost = await first.operate(operation, destination, params);
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
     const id = lost.operationId!;
-    const original = sent.at(-1)!;
+    const original = sent.filter(frame => frame.type === "operate").at(-1)!;
     expect(await first.statusOf(id)).toMatchObject({ ok: true, result: { state: "unconfirmed", operationId: id } });
     first.close();
     await first.ended;
@@ -378,4 +400,25 @@ describe("agent sessions are negotiated, never read from a version", () => {
     expect(app.length).toBeGreaterThan(50);
     for (const file of app) expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/\bannounce\s*:/);
   });
+});
+
+it("sends only the observed chat, turn and task after the host accepts provider sessions", async () => {
+  const { h, connect } = await setup();
+  Object.assign(h.port, { sessionCommand: async (_native: string, _id: string, command: { operation: string; params: object }) => ({
+    ...command.params, ...(command.operation === "AGENT_COMPACT" ? { started: true } :
+      command.operation === "AGENT_STOP_BACKGROUND_TASK" ? { stopped: true } : { output: "tail", totalBytes: 4, truncated: false }),
+  }) });
+  const session = await connect({ announce: ["agent-sessions"] });
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const destination = workspaceDestination(workspaceId);
+  const turn = { chatId: crypto.randomUUID(), turnId: crypto.randomUUID() };
+  const task = { ...turn, taskId: "job" };
+  await session.operate("chats.upsert", destination, { chat: { chatId: turn.chatId } });
+  expect(await session.read("AGENT_BACKGROUND_TASK_OUTPUT", destination, { ...task, sessionId: "foreign" }))
+    .toEqual({ ok: false, reason: "invalid-params" });
+  expect(await session.read("AGENT_BACKGROUND_TASK_OUTPUT", destination, task))
+    .toMatchObject({ ok: true, result: { ...task, output: "tail" } });
+  expect(await session.operate("AGENT_STOP_BACKGROUND_TASK", destination, task))
+    .toMatchObject({ ok: true, result: { ...task, stopped: true } });
+  expect(await session.operate("AGENT_COMPACT", destination, turn)).toMatchObject({ ok: true, result: { ...turn, started: true } });
 });

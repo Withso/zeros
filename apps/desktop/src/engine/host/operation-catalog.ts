@@ -1,0 +1,54 @@
+import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
+import {
+  REMOTE_EXCLUDED_OPERATIONS, type OperationCatalog, type UnsupportedOperation,
+} from "@zeros/protocol/remote-operation-catalog";
+import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "./operation-params";
+
+/**
+ * The revision this host serves, where it is above 1 (`REMOTE_OPERATION_REVISIONS`
+ * says what each means). Raised with the handler that serves it, never before:
+ * a client then sends params an earlier handler would ignore.
+ */
+export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object.freeze({
+  "repository.prepare": 2,
+  "git.merge": 2, "git.abort": 2, "git.continue": 2, "git.fetch": 2, "git.push": 2,
+  "git.branches": 2, "git.tagList": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "chats.queue": 2, "workspace.access": 2, AGENT_PROMPT: 2,
+});
+
+type Missing = Pick<UnsupportedOperation, "reason" | "detail">;
+const absent: Missing = { reason: "not-in-this-version" };
+const notSetUp = (detail: string): Missing => ({ reason: "not-set-up", detail });
+
+/** What a host may lack, the operations that need it, and how a client is told. */
+export const HOST_FEATURE_OPERATIONS = {
+  scripts: { missing: absent, operations: [...Object.keys(REMOTE_SCRIPT_CHANGES), ...Object.keys(REMOTE_SCRIPT_READS)] },
+  publishing: { missing: notSetUp("github"), operations: ["git.fetch", "git.push", "git.merge"] },
+  preparation: { missing: notSetUp("clone-folder"), operations: ["repository.prepare", "repository.cancelPrepare"] },
+  terminals: { missing: absent, operations: ["PTY_CREATE"] },
+  /** Also for a provider's sign-in terminal, on a host that opens no other. */
+  terminalUse: { missing: absent, operations: ["PTY_WRITE", "PTY_RESIZE", "PTY_KILL", "PTY_LIST"] },
+  agents: { missing: absent, operations: ["agents.list"] },
+  choices: { missing: absent, operations: ["AGENT_SET_MODE", "AGENT_SET_MODEL"] },
+  signIn: { missing: absent, operations: ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"] },
+  storedHistory: { missing: { reason: "not-on-this-placement" }, operations: ["chats.history", "chats.historyChanges"] },
+  history: { missing: absent, operations: ["messages.window", "messages.search", "chats.titleSeeds", "chats.summariesForFolder"] },
+  checkoutReads: { missing: absent, operations: Object.keys(checkoutReads) },
+  checkoutWrites: { missing: absent, operations: Object.keys(checkoutWrites) },
+} as const satisfies Record<string, { missing: Missing; operations: readonly string[] }>;
+export type HostFeature = keyof typeof HOST_FEATURE_OPERATIONS;
+
+/** The same for every caller: what a person may do is decided when they ask for it. */
+export function hostOperationCatalog(features: ReadonlySet<HostFeature>): OperationCatalog {
+  const missing = new Map<string, Missing>();
+  for (const [feature, { missing: why, operations }] of Object.entries(HOST_FEATURE_OPERATIONS))
+    if (!features.has(feature as HostFeature)) for (const operation of operations) if (!missing.has(operation)) missing.set(operation, why);
+  return { operations: [
+    ...[...Object.keys(HOST_OPERATION_PARAMS), ...Object.keys(HOST_READ_PARAMS)].map(operation => {
+      const row = { operation, revision: HOST_OPERATION_REVISIONS[operation] ?? 1 };
+      const why = missing.get(operation);
+      return why ? { ...row, state: "unavailable" as const, ...why } : { ...row, state: "available" as const };
+    }),
+    ...REMOTE_EXCLUDED_OPERATIONS.map(operation => ({ operation, revision: 1, state: "unavailable" as const, reason: "not-on-this-placement" as const })),
+  ] };
+}

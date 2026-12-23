@@ -10,6 +10,7 @@ import { shellOpenUrl } from "../../platform/app";
 import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
 import { toast } from "../../shared/ui/primitives/elements";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { selectActiveFolder, useWorkspaceStore } from "../../state/store";
 import { selectWorkbench, workbenchScopeKey } from "../../state/workspace-store";
 import { requestWorkbenchReveal } from "../workbench/workbench-visibility-controller";
@@ -146,7 +147,8 @@ export interface GitShortcutTarget {
 export function gitShortcutsFor(target: GitShortcutTarget | null): ReadonlySet<GitShortcut> {
   if (!target) return new Set();
   // Local main is the merge target: it has Changes but never a pull request.
-  if (isLocalMainWorkspace(target.workspace)) return new Set(["show-uncommitted"]);
+  // Another computer's Git row has its own button, and no pull request yet.
+  if (isLocalMainWorkspace(target.workspace) || isRemoteDestinationValue(target.workspace.path)) return new Set(["show-uncommitted"]);
   const hasPr = target.workspace.prNumber != null;
   const shortcuts: GitShortcut[] = ["show-uncommitted"];
   if (hasPr) shortcuts.push("commit-and-push", "pull", "merge", "fix-checks");

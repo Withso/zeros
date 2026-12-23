@@ -1055,7 +1055,7 @@ export interface RebaseResult {
   conflicts: string[];
 }
 
-export async function rebase(opts: RebaseOptions): Promise<RebaseResult> {
+export async function rebase(opts: RebaseOptions, beforeSpawn?: () => void): Promise<RebaseResult> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.ontoBranch, "rebase.ontoBranch");
   const ontoCommit = await prepareDesignSafeIntegration({
@@ -1068,12 +1068,23 @@ export async function rebase(opts: RebaseOptions): Promise<RebaseResult> {
     rejectAnyDirtyDesign: opts.autoStash === true,
   });
   const args = ["rebase"];
+  if (beforeSpawn) {
+    args.push("--merge", "--no-autostash", "--no-rebase-merges", "--no-fork-point", "--no-rerere-autoupdate");
+    // Older Git has neither updateRefs nor its negating flag.
+    const updateRefs = await runGit(ws.path, ["config", "--bool", "--get", "rebase.updateRefs"], { readOnly: true })
+      .then(({ stdout }) => stdout.trim() === "true", error => {
+        if (error instanceof GitError && error.context?.exitCode === 1) return false;
+        throw error;
+      });
+    if (updateRefs) args.push("--no-update-refs");
+  }
   if (opts.autoStash) args.push("--autostash");
   args.push(ontoCommit);
   // How many commits we have AHEAD of the target branch — that's the
   // number we'll replay.
   const before = await aheadBehind(ws.path, ontoCommit, "HEAD");
   const result = await runGit(ws.path, args, {
+    beforeSpawn,
     treatAsExpected: ["conflict", "nothing-to-do"] as ExpectedCategory[],
   });
   if (result.expectedError === "conflict") {
@@ -1098,35 +1109,42 @@ export interface StashSaveResult {
 
 export async function stashSave(
   opts: StashSaveOptions,
+  reviewed?: { paths: string[]; includeUntracked: boolean; beforeSpawn(): void },
 ): Promise<StashSaveResult> {
   const ws = getWorkspace(opts.workspaceId);
   // `stash push` is the modern name; `stash save` was the legacy. Use
   // `push -m` since it doesn't conflict with --include-untracked behavior.
-  const args = ["stash", "push", "--include-untracked"];
+  const args = ["stash", "push"];
+  if (!reviewed || reviewed.includeUntracked) args.push("--include-untracked");
   if (opts.message) {
     args.push("-m", opts.message);
   }
-  const designDirectories = await semanticDesignDirectories({
-    workspaceId: opts.workspaceId,
-    path: ws.path,
-    repoRoot: ws.repoRoot,
-  });
-  // A generic stash is a Code-lane operation. Positive `.` selects the whole
-  // checkout, then literal exclusions subtract every semantic Design root so
-  // staged, unstaged, and untracked draft work remains live.
-  args.push(
-    "--",
-    ".",
-    ...designDirectories.map(
-      (candidate) => `:(top,exclude,literal)${candidate}`,
-    ),
-  );
+  if (reviewed) {
+    args.push("--pathspec-from-file=-", "--pathspec-file-nul");
+  } else {
+    const designDirectories = await semanticDesignDirectories({
+      workspaceId: opts.workspaceId,
+      path: ws.path,
+      repoRoot: ws.repoRoot,
+    });
+    // A generic stash is a Code-lane operation. Positive `.` selects the whole
+    // checkout, then literal exclusions subtract every semantic Design root so
+    // staged, unstaged, and untracked draft work remains live.
+    args.push(
+      "--",
+      ".",
+      ...designDirectories.map(
+        (candidate) => `:(top,exclude,literal)${candidate}`,
+      ),
+    );
+  }
   // Serialize push + `rev-parse stash@{0}` per repository so a concurrent stash
   // op on another worktree of the SAME repo can't shift the stack between them
   // (which would resolve the WRONG stash SHA → wrong restore later).
   return withStashLock(ws.repoRoot, async () => {
     const before = await currentStashTip(ws.path);
-    await runGit(ws.path, args);
+    const input = reviewed?.paths.map(candidate => `:(top,literal)${candidate}\0`).join("");
+    await runGit(ws.path, args, { input, beforeSpawn: reviewed?.beforeSpawn });
     // `stash@{0}` is the freshest stash; resolve to a SHA so the caller has a
     // stable handle even if more stashes pile up.
     const { stdout } = await runGit(ws.path, ["rev-parse", "stash@{0}"]);
@@ -1224,7 +1242,7 @@ export interface StashPopResult {
   conflicts: string[];
 }
 
-export async function stashPop(opts: StashPopOptions): Promise<StashPopResult> {
+export async function stashPop(opts: StashPopOptions, beforeSpawn?: () => void): Promise<StashPopResult> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.stashRef, "stashPop.stashRef");
   // `git stash pop` doesn't accept SHAs — only `stash@{N}` indices. We
@@ -1259,6 +1277,7 @@ export async function stashPop(opts: StashPopOptions): Promise<StashPopResult> {
         : ["stash", "apply", stableRef];
 
     const result = await runGit(ws.path, applyArgs, {
+      beforeSpawn,
       treatAsExpected: ["conflict"] as ExpectedCategory[],
       mapErrorCode: () => "STASH_FAILED",
     });
@@ -1370,6 +1389,7 @@ export interface CherryPickOptions {
 
 export async function cherryPick(
   opts: CherryPickOptions,
+  beforeSpawn?: () => void,
 ): Promise<{ conflicts: string[] }> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.sha, "cherryPick.sha");
@@ -1381,7 +1401,10 @@ export async function cherryPick(
     operation: "Cherry-pick",
     comparison: "single-commit-apply",
   });
-  const result = await runGit(ws.path, [...NO_EDITOR, "cherry-pick", target], {
+  const args = [...NO_EDITOR, "cherry-pick"];
+  if (beforeSpawn) args.push("--no-rerere-autoupdate");
+  const result = await runGit(ws.path, [...args, target], {
+    beforeSpawn,
     treatAsExpected: ["conflict"] as ExpectedCategory[],
   });
   if (result.expectedError === "conflict") {
@@ -1392,6 +1415,7 @@ export async function cherryPick(
 
 export async function revert(
   opts: CherryPickOptions,
+  beforeSpawn?: () => void,
 ): Promise<{ conflicts: string[] }> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.sha, "revert.sha");
@@ -1403,7 +1427,10 @@ export async function revert(
     operation: "Revert",
     comparison: "single-commit-revert",
   });
-  const result = await runGit(ws.path, [...NO_EDITOR, "revert", target], {
+  const args = [...NO_EDITOR, "revert"];
+  if (beforeSpawn) args.push("--no-rerere-autoupdate");
+  const result = await runGit(ws.path, [...args, target], {
+    beforeSpawn,
     treatAsExpected: ["conflict"] as ExpectedCategory[],
   });
   if (result.expectedError === "conflict") {
@@ -1418,6 +1445,7 @@ export async function revert(
  *  remaining conflicts as data (not thrown). */
 export async function continueOperation(
   workspaceId: string,
+  beforeSpawn?: (kind: string) => void,
 ): Promise<{ conflicts: string[]; kind: string }> {
   const ws = getWorkspace(workspaceId);
   const kind = await getInProgressState(ws.path);
@@ -1432,6 +1460,7 @@ export async function continueOperation(
   const staged = await runGit(ws.path, ["diff", "--cached", "--name-only", "-z"], { readOnly: true });
   await assertDesignCommitMetadata(ws.path, {}, staged.stdout.split("\0").filter(Boolean));
   const result = await runGit(ws.path, [...NO_EDITOR, kind, "--continue"], {
+    beforeSpawn: beforeSpawn && (() => beforeSpawn(kind)),
     treatAsExpected: ["conflict"] as ExpectedCategory[],
   });
   if (result.expectedError === "conflict") {
@@ -1443,6 +1472,7 @@ export async function continueOperation(
 /** Abort the in-progress merge/rebase/cherry-pick/revert. */
 export async function abortOperation(
   workspaceId: string,
+  beforeSpawn?: (kind: string) => void,
 ): Promise<{ kind: string }> {
   const ws = getWorkspace(workspaceId);
   const kind = await getInProgressState(ws.path);
@@ -1452,7 +1482,7 @@ export async function abortOperation(
       message: "No merge/rebase/cherry-pick/revert is in progress",
     });
   }
-  await runGit(ws.path, [kind, "--abort"]);
+  await runGit(ws.path, [kind, "--abort"], { beforeSpawn: beforeSpawn && (() => beforeSpawn(kind)) });
   return { kind };
 }
 
@@ -1494,7 +1524,7 @@ export async function listStashes(workspaceId: string): Promise<StashEntry[]> {
 export async function applyStash(opts: {
   workspaceId: string;
   stashRef: string;
-}): Promise<{ conflicts: string[] }> {
+}, beforeSpawn?: () => void): Promise<{ conflicts: string[] }> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.stashRef, "applyStash.stashRef"); // (Low) parity with stashPop
   return withStashLock(ws.repoRoot, async () => {
@@ -1512,6 +1542,7 @@ export async function applyStash(opts: {
       operation: "Stash apply",
     });
     const result = await runGit(ws.path, ["stash", "apply", stableRef], {
+      beforeSpawn,
       treatAsExpected: ["conflict"] as ExpectedCategory[],
       mapErrorCode: () => "STASH_FAILED",
     });
@@ -1525,7 +1556,7 @@ export async function applyStash(opts: {
 export async function dropStash(opts: {
   workspaceId: string;
   stashRef: string;
-}): Promise<void> {
+}, beforeSpawn?: () => void): Promise<void> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.stashRef, "dropStash.stashRef");
   await withStashLock(ws.repoRoot, async () => {
@@ -1552,6 +1583,7 @@ export async function dropStash(opts: {
       ref = `stash@{${idx}}`;
     }
     await runGit(ws.path, ["stash", "drop", ref], {
+      beforeSpawn,
       mapErrorCode: () => "STASH_FAILED",
     });
   });
@@ -1597,8 +1629,8 @@ export async function listTags(workspaceId: string): Promise<string[]> {
 export async function deleteTag(opts: {
   workspaceId: string;
   name: string;
-}): Promise<void> {
+}, beforeSpawn?: () => void): Promise<void> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.name, "deleteTag.name"); // (Low) reject "-"-leading / NUL
-  await runGit(ws.path, ["tag", "-d", opts.name]);
+  await runGit(ws.path, ["tag", "-d", opts.name], { beforeSpawn });
 }

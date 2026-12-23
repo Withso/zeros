@@ -153,7 +153,7 @@ import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
-import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal } from "./ipc/commands/remote-hosts";
+import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsReachable, showRemoteNotices } from "./ipc/commands/remote-hosts";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
@@ -1236,6 +1236,7 @@ app.whenReady().then(async () => {
   const keepAwake = installKeepAwake();
   installQuitConfirm(profileOwnerStop());
   const notifyUser = installNotifyUser();
+  showRemoteNotices(notifyUser.remote);
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
   // Running commands end with their process groups; the journal reports them as interrupted next start.
   const workspaceSync = installWorkspaceSync(localCommands);
@@ -1955,6 +1956,7 @@ app.whenReady().then(async () => {
     setCommand("auth_security_revalidate", (_args, event) => {
       trustedBrowserWindow(event);
       void authSecurityMonitor.revalidate("online", true);
+      remoteHostsReachable();
       return true;
     });
     const onAuthWindowFocus = () => {
@@ -1963,6 +1965,7 @@ app.whenReady().then(async () => {
     const onAuthResume = () => {
       accountStreamResumed();
       void authSecurityMonitor.revalidate("resume");
+      remoteHostsReachable();
     };
     app.on("browser-window-focus", onAuthWindowFocus);
     powerMonitor.on("resume", onAuthResume);

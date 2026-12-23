@@ -13,6 +13,8 @@ import { useSyncExternalStore } from "react";
 import { getActiveTeamId, subscribeActiveTeam } from "../features/team/active-team";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "../state/remote-destination";
+import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { useWorkspaceStore, type WorkspaceState } from "../state/store";
 import { onConversationRatioCommit, requestConversationRatio } from "./conversation/pane-sizing";
@@ -77,6 +79,23 @@ function load(key: string): ShellTabsState {
   } catch {
     return EMPTY_SHELL_TABS;
   }
+}
+
+/** Strips left with another computer's workspaces open. Those are never
+ * saved, so an organization switch keeps the strip here and drops the tabs
+ * the window no longer holds. */
+const left = new Map<string, ShellTabsState>();
+const remoteFolder = ({ destination }: ShellTab): string | null =>
+  destination.kind === "workspace" && isRemoteDestinationValue(destination.folder) ? destination.folder : null;
+
+function returnTo(key: string): ShellTabsState {
+  const kept = left.get(key);
+  if (!kept) return load(key);
+  const tabs = kept.tabs.filter((tab) => {
+    const folder = remoteFolder(tab);
+    return !folder || !!remoteProjectForFolder(folder);
+  });
+  return { tabs, activeId: tabs.some((tab) => tab.id === kept.activeId) ? kept.activeId : tabs.at(-1)?.id ?? null };
 }
 
 function save(): void {
@@ -149,8 +168,10 @@ function followOrganization(): void {
   }, 0);
   lastWorkspaceTabId = null;
   lastWorkspaceDestination = null;
+  if (state.tabs.some(remoteFolder)) left.set(organizationKey, state);
+  else left.delete(organizationKey);
   organizationKey = next;
-  state = load(next);
+  state = returnTo(next);
   pendingOpenId = null;
   for (const listener of [...listeners]) listener();
   applyLayout(activeShellTab(state));

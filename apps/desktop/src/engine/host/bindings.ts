@@ -87,6 +87,8 @@ const reservationOf = (row: ReservationRow): WorkspaceReservation => ({
  * under the old mapping no longer match it.
  */
 export class HostWorkspaceBindings {
+  onChange?: (workspaceId: string) => void;
+
   /** `reserved` runs in the reservation's own transaction: if it throws, nothing is held and nothing is created. */
   constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now,
     private readonly reserved: (reservation: Pick<WorkspaceReservation, "operationId" | "workspaceId" | "repositoryId">) => void = () => undefined) {}
@@ -119,6 +121,7 @@ export class HostWorkspaceBindings {
       if (isUniqueViolation(error)) throw new WorkspaceBindingConflictError("That remote workspace or native workspace is already bound.");
       throw error;
     }
+    this.onChange?.(next.workspaceId);
     return next;
   }
 
@@ -176,13 +179,15 @@ export class HostWorkspaceBindings {
   /** Preserve both IDs and the reservation so recovery cannot recreate or rebind the workspace. */
   retire(expected: RemoteWorkspaceBinding): boolean {
     const b = RemoteWorkspaceBindingSchema.parse(expected);
-    return withImmediate(this.db, () => this.db.prepare(`
+    const retired = withImmediate(this.db, () => this.db.prepare(`
       INSERT INTO remote_workspace_retirements (workspace_id, retired_at)
       SELECT b.workspace_id, ? FROM remote_workspace_bindings b
       WHERE b.workspace_id = ? AND b.generation = ? AND b.host_id = ? AND b.profile_id = ?
         AND b.repository_id = ? AND b.native_workspace_id = ?
         AND NOT EXISTS (SELECT 1 FROM remote_workspace_retirements r WHERE r.workspace_id = b.workspace_id)
     `).run(this.now(), b.workspaceId, b.generation, b.hostId, b.profileId, b.repositoryId, b.nativeWorkspaceId).changes === 1);
+    if (retired) this.onChange?.(b.workspaceId);
+    return retired;
   }
 
   /** The owner's view only, never a controller's. Never include native identifiers or transcript content. */
@@ -237,10 +242,12 @@ export class HostWorkspaceBindings {
 
   /** Null records that the branch outcome is unknown, after an interrupted run already deleted the workspace. */
   finishRemoval(workspaceId: string, branchRemoved: boolean | null): boolean {
-    return withImmediate(this.db, () => this.db.prepare(`
+    const removed = withImmediate(this.db, () => this.db.prepare(`
       UPDATE remote_workspace_removals SET state = 'removed', branch_removed = ?, finished_at = ?
       WHERE workspace_id = ? AND state = 'removing'
     `).run(branchRemoved === null ? null : branchRemoved ? 1 : 0, this.now(), workspaceId).changes === 1);
+    if (removed) this.onChange?.(workspaceId);
+    return removed;
   }
 
   /** Unreadable rows read as absent, which the acceptance boundary refuses. */

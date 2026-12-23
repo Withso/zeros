@@ -227,6 +227,9 @@ export async function testController(
   const controller = new RemoteHostController({
     ...(options.account ? { account: options.account } : {}),
     promptQueue: () => createWorkspaceStorage(profile.root, sealing).queue,
+    historyCache: () => createWorkspaceStorage(profile.root, sealing, options.now).cache,
+    workspaceNames: () => createWorkspaceStorage(profile.root, sealing, options.now).names,
+    clearHistory: hostId => createWorkspaceStorage(profile.root, sealing).forgetHost({ accountId: options.account ?? "", hostId }),
     profile, store, keys, notices, open, timeoutMs: options.timeoutMs ?? 5_000, ...(options.now ? { now: options.now } : {}),
   });
   await controller.restoreUncertain();

@@ -14,6 +14,7 @@ import type { PrIslandActionKind } from "./pr-status";
 import { withRepositoryInstructions } from "./repository-prompt-text";
 
 export interface PrActionContext {
+  commitOnly?: boolean;
   /** The PR base / target branch (e.g. `main`) — the only required workspace
    *  value interpolated into prompt wording. */
   baseBranch: string;
@@ -58,10 +59,12 @@ export function buildActionPrompt(
   const fork = forkNotice(ctx.fork);
   switch (kind) {
     case "resolve":
+      if (ctx.commitOnly) return "Resolve the merge conflicts in this workspace. Then, commit your changes.";
       return fork
         ? `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit your changes.${fork}`
         : `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit and push your changes${publish ? "." + publish : ""}`;
     case "commit-and-push":
+      if (ctx.commitOnly) return "Commit all changes.";
       return fork ? `Commit all changes.${fork}` : `Commit and push all changes${publish ? "." + publish : ""}`;
     case "update-from-base":
       return fork

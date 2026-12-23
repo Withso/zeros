@@ -47,7 +47,7 @@ export function firstPanelOwner(
   workspace:
     | {
         organizationId?: string | null;
-        placement?: "local" | "cloud";
+        placement?: "local" | "cloud" | "remote";
         path?: string;
       }
     | null

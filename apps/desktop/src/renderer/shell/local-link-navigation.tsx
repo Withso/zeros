@@ -25,7 +25,8 @@ import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { useBridge, useBridgeStatus } from "../platform/bridge/use-bridge";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { readLocalLinkSnapshot } from "../platform/local-link-snapshot";
-import { onLocalNavigation, type LocalNotificationLink, type NavigationLink } from "../platform/local-links";
+import { onLocalNavigation, type LocalNotificationLink, type NavigationLink, type RemoteNavigationLink } from "../platform/local-links";
+import { openRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
 import { isLocalDevelopment } from "../platform/runtime";
 import { toast } from "../shared/ui/primitives/elements";
 import { resolveLocalLinkDestination } from "../state/local-link-navigation";
@@ -43,7 +44,7 @@ import { navigateCloudWorkspaceLink } from "./cloud-workspace-link-navigation";
 import { requestCreateLink } from "./dispatcher/create-link-request";
 
 type ReadChat = (row: ChatRowWire) => ChatThread;
-type WorkspaceNavigationLink = Exclude<NavigationLink, CreateLink>;
+type WorkspaceNavigationLink = Exclude<NavigationLink, CreateLink | RemoteNavigationLink>;
 
 /** Create in the selected owner, pre-filled; only the Create button creates. */
 export function openCreateLink(link: CreateLink): void {
@@ -222,6 +223,11 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
       if (link.kind === CREATE_LINK_ACTION) {
         setPending(null);
         openCreateLink(link);
+        return;
+      }
+      if (link.kind === "remote") {
+        setPending(null);
+        void openRemoteWorkspace(link.destination);
         return;
       }
       setPending({

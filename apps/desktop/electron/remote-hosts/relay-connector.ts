@@ -3,6 +3,7 @@
 // the room signing key, connector token and opaque routing metadata.
 import { relayEndpoint, relayHeaders, type TestRelayTarget } from "./relay-target";
 import { WebSocket } from "ws";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Duplex } from "node:stream";
 import type { RelayChildLink } from "../../src/engine/transport/relay-child";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
@@ -51,18 +52,30 @@ function endpoint(options: DevConnectorOptions) {
 }
 
 /** Only a ticket minted for this room and its public key can register it. */
-export async function registerDevRoom(options: DevConnectorOptions, ticket: string) {
+export async function registerDevRoom(options: DevConnectorOptions, ticket: string, expiresAt?: number) {
   const target = endpoint(options);
   const [version, environment, , id, key, slot] = ticket.split(".");
   if (version !== "v1" || environment !== target.environment || id !== options.roomId || key !== options.roomKey.publicKey ||
     slot !== options.slot || ticket.length > 1024 || !/^[A-Za-z0-9._-]+$/.test(ticket)) throw unavailable();
   const proof = options.roomKey.sign(Buffer.from("zeros.relay.v1/host-register\0" + ticket));
-  const response = await fetch(target.origin + "/register", {
-    method: "POST", redirect: "error", signal: AbortSignal.any([options.signal, AbortSignal.timeout(5000)]),
-    headers: relayHeaders(options, "/register", { Authorization: "Bearer " + ticket, "X-Zeros-Room-Proof": proof }),
-  });
-  await response.body?.cancel();
-  if (response.status !== 201 && response.status !== 204) throw unavailable();
+  const headers = relayHeaders(options, "/register", { Authorization: "Bearer " + ticket, "X-Zeros-Room-Proof": proof });
+  for (const pause of [0, 500, 1500]) {
+    if (pause && (expiresAt === undefined || Date.now() + pause >= expiresAt)) break;
+    if (pause) await sleep(pause, undefined, { signal: options.signal });
+    if (options.signal.aborted || (expiresAt !== undefined && Date.now() >= expiresAt)) break;
+    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(5000)]);
+    let response: Response;
+    try {
+      response = await fetch(target.origin + "/register", { method: "POST", redirect: "manual", signal, headers });
+    } catch (error) {
+      if (options.signal.aborted || (!(error instanceof TypeError) && !signal.aborted)) throw error;
+      continue;
+    }
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 201 || response.status === 204) return;
+    if (response.status !== 503) break;
+  }
+  throw unavailable();
 }
 
 type Reply = { id: string; pass?: Pass };

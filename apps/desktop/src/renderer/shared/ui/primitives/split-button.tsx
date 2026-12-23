@@ -4,12 +4,13 @@ import { ChevronDown } from "lucide-react";
 import { cn } from "@/renderer/shared/ui/cn";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading/zeros-spinner";
 import { DropdownMenu, DropdownMenuTrigger } from "./dropdown-menu";
+import { Tooltip } from "./tooltip";
 
 // Two bordered halves with no clipping shell, so each half draws Button's own
 // outer focus ring. The halves overlap by their 1px border; the hovered, open
 // or focused half rises above its neighbour so its whole border shows.
 const HALF =
-  "relative inline-flex items-center justify-center border border-transparent whitespace-nowrap text-xs leading-4.5 font-medium outline-none transition-colors duration-fast ease-out focus-visible:z-2 focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress [&_svg]:pointer-events-none [&_svg]:shrink-0";
+  "relative inline-flex items-center justify-center border border-transparent whitespace-nowrap text-xs leading-4.5 font-medium outline-none transition-colors duration-fast ease-out focus-visible:z-2 focus-visible:border-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-busy:cursor-progress [&_svg]:pointer-events-none [&_svg]:shrink-0";
 
 const SIZE = {
   default: {
@@ -88,6 +89,8 @@ export interface SplitButtonProps {
   variant?: SplitButtonVariant;
   size?: SplitButtonSize;
   disabled?: boolean;
+  /** Why neither half can run now: both stay in place, dimmed, with it as their tooltip. */
+  disabledReason?: string | null;
   /** Defaults to `disabled`. */
   menuDisabled?: boolean;
   /** Busy: the spinner takes the action icon's place and the menu waits. */
@@ -108,6 +111,7 @@ export function SplitButton({
   variant = "secondary",
   size = "default",
   disabled = false,
+  disabledReason,
   menuDisabled = disabled,
   loading = false,
   open,
@@ -115,6 +119,12 @@ export function SplitButton({
   className,
 }: SplitButtonProps) {
   const classes = splitButtonClasses(variant, size);
+  if (disabledReason) return (
+    <div data-slot="split-button" className={cn(classes.shell, className)}>
+      <Tooltip label={disabledReason}><button type="button" className={classes.action} aria-disabled>{children}</button></Tooltip>
+      <Tooltip label={disabledReason}><button type="button" className={classes.chevron} aria-disabled aria-label={menuLabel}><ChevronDown aria-hidden /></button></Tooltip>
+    </div>
+  );
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
       <div data-slot="split-button" className={cn(classes.shell, className)}>

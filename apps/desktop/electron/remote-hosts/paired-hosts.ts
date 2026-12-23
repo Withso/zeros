@@ -224,6 +224,15 @@ export class PairedHostStore {
     this.write({ ...store, pending: store.pending.filter(entry => entry.pairingAlias !== alias), hosts: [...store.hosts, record] }, record.carrier);
   }
 
+  relayDeadline(alias: string, deadline: number) {
+    const store = this.read();
+    const pending = store.pending.find(row => row.pairingAlias === alias && row.carrier === "relay");
+    if (!pending) throw new PairedHostStoreError("That relay pairing is not waiting.");
+    if (deadline >= pending.expiresAt) return;
+    pending.expiresAt = deadline;
+    this.write(store, "relay");
+  }
+
   removePending(alias: string): PendingPairing | undefined {
     const store = this.read();
     const removed = store.pending.find(entry => entry.pairingAlias === alias);

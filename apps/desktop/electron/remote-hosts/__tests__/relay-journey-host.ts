@@ -5,12 +5,17 @@
 //
 //   node --import tsx apps/desktop/electron/remote-hosts/__tests__/relay-journey-host.ts
 //     --name <linux|windows> --relay <origin> --preview <slot>/<lease> --handover <private folder>
-//     [--wait-minutes 40] [--window-seconds 315]
+//     [--wait-minutes 40] [--window-seconds 315] [--clicks [--windows 2]]
+//
+// With --clicks the computer is enrolled for the person who signs in, their
+// device is paired with `zeros host invite`, and every change comes from
+// someone clicking in the app. Pairing then takes the first window and the
+// work the second, which opens once the first has closed.
 //
 // Progress goes to stderr, one JSON summary to stdout. Neither ever holds an
 // invitation, a code, a phrase or a sign-in address.
 import { execFileSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -22,8 +27,8 @@ import { callHostAdmin } from "../../../src/engine/host/admin-channel";
 import { managedOpenCode } from "../../../src/engine/host/agent-cli";
 import { createPrivateWindowsProfile } from "../../../src/engine/host/windows-profile";
 import { stagingTarget } from "../../../../relay/src/staging-proof";
-import { before, CUES, GRANT, handover, pause, REPOSITORY, type Confirmed, type Invited } from "./relay-journey-handover";
-import { EDITED, offlineOpenCode, scriptedOpenCodeModel } from "./scripted-opencode-model";
+import { before, CUES, GRANT, handover, pause, printOf, REPOSITORY, TYPED, type Confirmed, type Invited, type Pasted } from "./relay-journey-handover";
+import { EDITED, offlineOpenCode, promptFor, scriptedOpenCodeModel } from "./scripted-opencode-model";
 
 const checkout = fileURLToPath(new URL("../../../../../", import.meta.url));
 const windows = process.platform === "win32";
@@ -32,19 +37,24 @@ const seconds = 1000, minutes = 60 * seconds;
 const CLOSING = 25 * seconds;
 /** How long a revoked device can still reach the host, to be refused by it. */
 const LINGER = 10 * seconds;
+/** How long the computer is off, and then how long the person has to disconnect or forget it. */
+const AWAY = 15 * seconds, LAST = 25 * seconds;
 
 const { values: options } = parseArgs({ options: {
   name: { type: "string" }, relay: { type: "string" }, preview: { type: "string" }, handover: { type: "string" },
   "wait-minutes": { type: "string", default: "40" }, "window-seconds": { type: "string", default: "315" },
+  clicks: { type: "boolean", default: false }, windows: { type: "string", default: "1" },
 } });
 
+/** What the person's clicks left. The prints are compared with the app's own. */
+interface Clicked { repositoryUntouched: boolean; workspaces: number; committed: boolean; clean: boolean; note: string | null; saved: string | null; setup: boolean; run: boolean }
 interface Disk {
   repository: { untouched: boolean };
   workspaces: { files: Record<string, string>; edited: "original" | "written" | "denied" | "approved" | "other" }[];
 }
 const report = {
   name: options.name ?? "", platform: process.platform, arch: process.arch, ok: false, step: "arguments",
-  reason: undefined as string | undefined, seconds: {} as Record<string, number>, disk: null as Disk | null,
+  reason: undefined as string | undefined, seconds: {} as Record<string, number>, disk: null as Disk | null, clicked: null as Clicked | null, released: undefined as boolean | undefined,
   modelRequests: 0, room: "none" as "none" | "removed" | "left to expire", signedOut: false, cleaned: false,
 };
 const started = Date.now();
@@ -65,7 +75,7 @@ async function main() {
   const { name, relay, preview } = options;
   const wait = Number(options["wait-minutes"]) * minutes, window = Number(options["window-seconds"]) * seconds;
   if (!name || !/^[a-z0-9-]{1,32}$/.test(name) || !relay || !preview || !/^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/.test(preview) ||
-      !options.handover || !(wait > 0) || !(window > 2 * CLOSING)) throw new Failed("Check the arguments.");
+      !options.handover || !["1", "2"].includes(options.windows) || !(wait > 0) || !(window > 2 * CLOSING)) throw new Failed("Check the arguments.");
   const origin = stagingTarget(relay);
   const files = handover(resolve(options.handover));
   const interrupted = new AbortController();
@@ -92,7 +102,8 @@ async function main() {
     ...offlineOpenCode, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp,
     ...(windows && { USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local") }),
     // The rehearsal answers for the preview and its sign-in on loopback.
-    ...(process.env.ZEROS_JOURNEY_PRELOAD && { NODE_OPTIONS: `--import=${process.env.ZEROS_JOURNEY_PRELOAD}`, ZEROS_JOURNEY_PREVIEW: process.env.ZEROS_JOURNEY_PREVIEW! }),
+    ...(process.env.ZEROS_JOURNEY_PRELOAD && { NODE_OPTIONS: `--import=${process.env.ZEROS_JOURNEY_PRELOAD}`, ZEROS_JOURNEY_PREVIEW: process.env.ZEROS_JOURNEY_PREVIEW!,
+      ...(options.clicks && { ZEROS_JOURNEY_HOSTNAME: options.name! }) }),
   };
   const run = (file: string, args: string[], timeout: number, cwd = home) => {
     try { return execFileSync(file, args, { cwd, env, timeout, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }); }
@@ -107,7 +118,7 @@ async function main() {
   /** The CLI at a terminal, answering its hidden prompts. */
   const open = new Set<ReturnType<typeof spawn>>();
   function terminal(args: string[], answers: [string, string][]) {
-    const child = spawn(node, [...script, ...args], { cwd: home, env, cols: 400 });
+    const child = spawn(node, [...script, ...args], { cwd: home, env, cols: 4000 });
     open.add(child);
     let log = "", at = 0;
     child.onData(chunk => {
@@ -119,6 +130,7 @@ async function main() {
     });
     const exit = new Promise<number>(done => child.onExit(({ exitCode }) => { open.delete(child); done(exitCode); }));
     return {
+      type: (line: string) => child.write(line + "\r"),
       exit, kill: () => { if (open.has(child)) child.kill(); },
       // Escape sequences of a Windows console would split what is looked for.
       text: () => stripVTControlCharacters(log),
@@ -135,8 +147,10 @@ async function main() {
 
   let model: Awaited<ReturnType<typeof scriptedOpenCodeModel>> | undefined;
   let host: ReturnType<typeof terminal> | undefined;
-  let signedIn = false, reserved = false, head = "";
+  let signedIn = false, enrolled = false, reserved = false, head = "";
   let wrote: string | undefined;
+  /** By clicks: what the agent writes here, and nowhere else. */
+  const written = randomUUID();
 
   const trees = () => git("worktree", "list", "--porcelain").split(/\r?\n/).filter(line => line.startsWith("worktree "))
     .map(line => realpathSync.native(line.slice(9))).filter(tree => tree !== realpathSync.native(repo));
@@ -153,6 +167,18 @@ async function main() {
             : text === wrote ? "written" : "other",
         };
       }),
+    };
+  }
+
+  function clicked(): Clicked {
+    const [tree, ...others] = trees();
+    const text = (file: string) => tree && existsSync(join(tree, file)) ? readFileSync(join(tree, file), "latin1") : null;
+    const said = (...args: string[]) => run("git", args, 30 * seconds, tree).trim(), note = text(TYPED.note);
+    return {
+      repositoryUntouched: disk().repository.untouched, workspaces: others.length + (tree ? 1 : 0),
+      committed: !!tree && said("log", "-1", "--format=%s") === "Walk" && said("show", `HEAD:${EDITED}`) === written,
+      clean: !!tree && !said("status", "--porcelain", "-uno"),
+      note: note && printOf(note), saved: wrote ? printOf(wrote) : null, setup: !!text("setup-ran.txt"), run: !!text("run-ran.txt"),
     };
   }
 
@@ -210,7 +236,10 @@ async function main() {
     run(shell, [...(windows ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] : []), bootstrap, release, join(release, "issuer.pub")], 5 * minutes);
     step("install managed OpenCode and its loopback model");
     cli(["agents", "install", "opencode"], 5 * minutes);
-    model = await scriptedOpenCodeModel({ folder: home, profile, executable: managedOpenCode(home)!.executable });
+    const shellCommand = (command: string) => windows ? `cmd.exe /d /c "${command}"` : command;
+    model = await scriptedOpenCodeModel({ folder: home, profile, executable: managedOpenCode(home)!.executable }, options.clicks ? message =>
+      message.includes(promptFor("allow")) ? { command: windows ? shellCommand(`<nul set /p=${written}>${EDITED}`) : `printf %s ${written} > ${EDITED}`, lines: 0 }
+        : message.includes("Commit all changes.") ? { command: shellCommand(`git add ${EDITED} && git commit -q -m Walk`), lines: 0 } : { command: "", lines: 1 } : undefined);
     step("make a repository and a host profile");
     mkdirSync(repo);
     git("init", "-b", "main");
@@ -218,6 +247,15 @@ async function main() {
     git("config", "user.email", "test@example.invalid");
     git("config", "core.autocrlf", "false");
     writeFileSync(join(repo, EDITED), "original");
+    if (options.clicks) {
+      writeFileSync(join(repo, "work.mjs"), `import { writeFileSync } from "node:fs";
+const [, , name] = process.argv;
+writeFileSync(name + "-ran.txt", "ran");
+console.log(name + " output");
+setInterval(() => {}, 1000);
+`);
+      git("add", "work.mjs");
+    }
     git("add", EDITED);
     git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed");
     head = git("rev-parse", "HEAD").trim();
@@ -230,6 +268,8 @@ async function main() {
       chmodSync(executable, 0o755);
       cli(["host", "bubblewrap", "set", ...atProfile, "--executable", executable, "--sha256", createHash("sha256").update(readFileSync(executable)).digest("hex")]);
     }
+    // The computer's own settings, which its owner edits as a file.
+    if (options.clicks) writeFileSync(join(profile, "state", "settings.toml"), `[scripts]\nsetup='${node} work.mjs setup'\nrun='${node} work.mjs run'\n`, { flag: "wx", mode: 0o600 });
     step("wait for the sign-in");
     const request = `sign-in-${name}.json`;
     while (!signedIn) {
@@ -255,19 +295,41 @@ async function main() {
       if (!signedIn && !handed) throw new Failed("The sign-in could not start.");
     }
 
+    if (options.clicks) {
+      step("enroll the computer for the person who signed in");
+      const command = async (args: string[], answers: [string, string][]) => { if (await before(waiting, terminal(args, answers).exit) !== 0) throw new Failed(`A command failed while: ${report.step}.`); };
+      await command(["host", "enroll", "--personal", "--name", name!, "--preview", preview!, ...atProfile], [hostPrompt, loginPrompt]);
+      enrolled = true;
+      cli(["host", "repositories", "approve", REPOSITORY, repo, ...atProfile]);
+      cli(["host", "repositories", "github", REPOSITORY, "acme/web", ...atProfile]);
+    }
+
     step("wait for Relay");
-    for (let answers = 0; answers < 2; ) {
-      // An unsigned reservation has no effect. Only the serving Worker calls it unauthenticated.
+    const poll = () => origin.startsWith("https:") ? 5 * seconds : 1000;
+    /** Whether the Worker serves now. An unsigned reservation has no effect: only the serving Worker calls it unauthenticated. */
+    async function serves() {
       const reply = await fetch(origin + "/issuer/reserve", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" }, redirect: "error",
         signal: AbortSignal.any([waiting, AbortSignal.timeout(5 * seconds)]) }).catch(() => undefined);
       await reply?.body?.cancel().catch(() => {});
       waiting.throwIfAborted();
-      answers = reply?.status === 401 ? answers + 1 : 0;
-      if (answers === 1) opened = Date.now();
-      // A disabled Worker counts every question against its account's day.
-      await pause(answers ? 300 : origin.startsWith("https:") ? 5 * seconds : 1000, waiting);
+      return reply?.status === 401;
     }
-    const closes = opened + window;
+    // By clicks the first pairing decides everything after it: a Worker just deployed answers in one place before another.
+    const everywhere = options.clicks && origin.startsWith("https:");
+    async function relayOpens() {
+      for (let answers = 0; answers < (everywhere ? 3 : 2); ) {
+        const all = await Promise.all(Array.from({ length: everywhere && answers ? 6 : 1 }, serves));
+        answers = all.every(Boolean) ? answers + 1 : 0;
+        if (answers === 1) opened = Date.now();
+        // A disabled Worker counts every question against its account's day.
+        await pause(answers ? (everywhere ? 1500 : 300) : poll(), waiting);
+      }
+      return opened + window;
+    }
+    const closes = await relayOpens();
+    if (options.clicks) return clicksJourney(closes, relayOpens, async () => {
+      for (let silent = 0; silent < 3; await pause(poll(), waiting)) silent = await serves() ? 0 : silent + 1;
+    });
     const signal = until(closes - CLOSING, "The window closed first.");
     step("start the host through Relay");
     let serving = await serve(true, signal);
@@ -317,6 +379,62 @@ async function main() {
     await pause(LINGER, signal);
   }
 
+  async function clicksJourney(first: number, relayOpens: () => Promise<number>, relayCloses: () => Promise<void>) {
+    let signal = until(first - CLOSING, "The window closed first.");
+    step("start the host through Relay");
+    let serving = await serve(true, signal);
+    const asked = terminal(["host", "invite", ...atProfile], [["Which repositories?", REPOSITORY], ["What may this device do?", [...GRANT, "commit-local", "push-publish"].join(", ")],
+      ["Type yes to allow a full terminal", "yes"]]);
+    const says = async (wanted: string | RegExp) => {
+      let code: number | undefined;
+      void asked.exit.then(value => { code = value; });
+      for (;; await pause(200, signal)) {
+        const line = asked.text().split(/\r?\n/).find(text => typeof wanted === "string" ? text.includes(wanted) : wanted.test(text));
+        if (line) return line.trim();
+        if (code !== undefined) throw new Failed(asked.said() ?? "The invitation ended.");
+      }
+    };
+    files.write(`invitation-${name}.json`, { text: await says(/^\{.*\}\s*$/), platform: process.platform, until: first } satisfies Pasted);
+    say(`invitation-${name}.json is ready`);
+    step("wait for the code");
+    const { code } = await files.take<Confirmed>(`code-${name}.json`, signal, say);
+    step("approve the device");
+    await says("Type the code");
+    asked.type(code);
+    await says("Allowed a full terminal.");
+    if (options.windows === "2") {
+      step("wait for the first window to close");
+      await relayCloses();
+      step("wait for the second window");
+      signal = until(await relayOpens() + window - CLOSING, "The second window closed first.");
+      step("start the host again");
+      await stop();
+      serving = await serve(false, signal);
+    }
+    step("serve the device");
+    let ended = false, away = false;
+    const watch = () => { ended = false; void serving.exit.then(() => { ended = true; }); };
+    for (watch(); ; await pause(250, signal)) {
+      if (ended) throw new Failed(serving.said() ?? "The host stopped.");
+      const tree = trees()[0];
+      if (!tree) continue;
+      const text = readFileSync(join(tree, EDITED), "utf8");
+      if (text && text !== "original" && text !== written) wrote = text;
+      if (!away && existsSync(join(tree, TYPED.away))) {
+        away = true;
+        step("go offline");
+        await stop();
+        await pause(AWAY, signal);
+        step("come back");
+        serving = await serve(false, signal);
+        watch();
+      }
+      if (existsSync(join(tree, TYPED.finish))) break;
+    }
+    step("let the person disconnect or forget it");
+    await pause(LAST, signal);
+  }
+
   let failure: unknown;
   try { await journey(); } catch (error) { failure = error; }
   // A second interruption ends it at once.
@@ -328,7 +446,7 @@ async function main() {
   };
   await attempt("stop the host", stop);
   if (opened) report.seconds["host stopped"] = Math.round((Date.now() - opened) / 100) / 10;
-  if (head) await attempt("read what is on disk", () => { report.disk = disk(); });
+  if (head) await attempt("read what is on disk", () => { if (options.clicks) report.clicked = clicked(); else report.disk = disk(); });
   report.modelRequests = model?.seen.context.length ?? 0;
   const finish = async (args: string[], answers: [string, string][]) => {
     const child = terminal(args, answers);
@@ -340,6 +458,7 @@ async function main() {
       finish(["host", "remove-room", "--relay", origin, ...atProfile, "--preview", preview], [hostPrompt, loginPrompt])) ? "removed" : "left to expire";
     report.seconds["room freed"] = Math.round((Date.now() - opened) / 100) / 10;
   }
+  if (enrolled) report.released = await attempt("release the computer", () => finish(["host", "release", "--preview", preview, ...atProfile], [loginPrompt]));
   if (signedIn) report.signedOut = await attempt("sign out", () => finish(["logout", "--preview", preview], [loginPrompt]));
   files.discard(`invitation-${name}.json`);
   report.cleaned = await attempt("remove this run's home", () => {
@@ -351,11 +470,14 @@ async function main() {
   });
   report.step = reached;
   if (failure) throw failure;
+  const did = report.clicked;
+  if (did && !(did.repositoryUntouched && did.workspaces === 1 && did.committed && did.clean && did.note && did.saved && did.setup && did.run))
+    throw new Failed("What is on disk is not what the clicks left.");
   const [workspace, ...others] = report.disk?.workspaces ?? [];
-  if (!report.disk?.repository.untouched || !workspace || others.length || workspace.edited !== "approved" || workspace.files["denied.txt"] ||
-      report.modelRequests !== 2) throw new Failed("What is on disk is not what the journey left.");
+  if (!did && (!report.disk?.repository.untouched || !workspace || others.length || workspace.edited !== "approved" || workspace.files["denied.txt"] ||
+      report.modelRequests !== 2)) throw new Failed("What is on disk is not what the journey left.");
   report.step = "done";
-  report.ok = report.room === "removed" && report.signedOut && report.cleaned;
+  report.ok = report.room === "removed" && report.signedOut && report.cleaned && report.released !== false;
 }
 
 main().catch((error: unknown) => {

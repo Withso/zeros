@@ -80,6 +80,13 @@ export class HostPromptQueue {
     return { chatId: input.chatId, waiting, paused: chat ? this.paused(chat) : null };
   }
 
+  /** Has everyone who shows this chat read its queue again. */
+  announce(input: PromptChat): void {
+    const chat = this.chats.get(promptQueueKey(input));
+    try { this.hooks.pauseChanged?.(input, chat ? this.paused(chat) : null); }
+    catch { /* The change is saved; the next chats.queue read has it. */ }
+  }
+
   // A provider can report completion on wake before the first timer tick.
   private observe() {
     if (this.closed || !this.store.observe?.(this.hooks.now?.() ?? Date.now())) return;

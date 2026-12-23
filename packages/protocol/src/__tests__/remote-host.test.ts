@@ -305,7 +305,8 @@ describe('remote operation registry', () => {
   it('offers exactly the expected operations, each with its one capability', () => {
     const expected: Record<RemoteCapability, string[]> = {
       read: [
-        'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'workspace.access', 'workspace.share', 'workspace.reassign', 'chats.list', 'chats.queue', 'chats.titleSeeds', 'chats.summariesForFolder',
+        'workspace.setupInfo', 'workspace.runInfo', 'workspace.stopSetup', 'workspace.stopRun',
+        'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'workspace.access', 'workspace.share', 'workspace.reassign', 'chats.list', 'chats.queue', 'chats.history', 'chats.historyChanges', 'chats.titleSeeds', 'chats.summariesForFolder',
         'messages.window', 'messages.windowOlder', 'messages.search', 'git.status', 'git.changeCounts',
         'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
         'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList',
@@ -319,15 +320,16 @@ describe('remote operation registry', () => {
       ],
       'push-publish': ['git.fetch', 'git.push'],
       'run-agent': [
+        'mcp.resolveComposed', 'mcp.gateway.status',
         'AGENT_PROMPT', 'AGENT_CANCEL', 'AGENT_STEER', 'AGENT_UNQUEUE', 'AGENT_RESUME_QUEUE', 'AGENT_NEW_SESSION', 'AGENT_LOAD_SESSION', 'AGENT_CLOSE_SESSION',
         'AGENT_SET_MODE', 'AGENT_SET_MODEL', 'AGENT_COMPACT', 'AGENT_STOP_BACKGROUND_TASK', 'AGENT_BACKGROUND_TASK_OUTPUT', 'chats.upsert', 'chats.createChild',
         'agents.list', 'AGENT_SIGN_IN', 'AGENT_SIGN_IN_LINK', 'AGENT_SIGN_IN_CANCEL', 'agents.signIn',
       ],
-      terminal: ['PTY_CREATE', 'PTY_WRITE', 'PTY_RESIZE', 'PTY_KILL', 'PTY_LIST'],
+      terminal: ['workspace.rerunSetup', 'workspace.startRun', 'workspace.runLog', 'PTY_CREATE', 'PTY_WRITE', 'PTY_RESIZE', 'PTY_KILL', 'PTY_LIST'],
     };
     const matrix = Object.fromEntries(Object.entries(expected).flatMap(([capability, ops]) => ops.map(op => [op, capability])));
     expect({ ...REMOTE_OPERATIONS }).toEqual(matrix);
-    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(88);
+    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(99);
     for (const capability of RemoteCapabilitySchema.options) expect(expected[capability].length).toBeGreaterThan(0);
     for (const name of [
       'agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString',
@@ -499,7 +501,8 @@ describe('remote operation digest', () => {
     class Box { value = 1; }
     const cycle: Record<string, unknown> = {};
     cycle.self = cycle;
-    const sparse = [1, , 3];
+    const sparse = [1];
+    sparse[2] = 3;
     for (const bad of [
       { a: undefined }, [undefined], { f: () => 1 }, { s: Symbol('x') }, { n: 1n }, { d: new Date(0) }, { b: new Box() },
       { m: new Map() }, cycle, { n: Number.NaN }, { n: Infinity }, sparse, { [Symbol('k')]: 1 },

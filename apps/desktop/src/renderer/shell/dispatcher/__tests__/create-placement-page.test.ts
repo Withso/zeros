@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const ORG = "11111111-1111-4111-8111-111111111111";
 const s = vi.hoisted(() => ({
   unified: true,
+  machines: [] as Array<{ name: string; hostId: string; pairing: string; connected: boolean }>,
+  pick: vi.fn(),
+  rows: [] as unknown[],
+  owners: {} as Record<string, string | null | undefined>,
   cloudFeature: true,
   settings: new Map<string, unknown>(),
   organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso", isPersonal: false, workspaceCapabilities: { local: false, cloud: true } } as { id: string; name: string; isPersonal: boolean; workspaceCapabilities?: { local: boolean; cloud: boolean } },
@@ -26,6 +30,18 @@ const s = vi.hoisted(() => ({
   goBack: vi.fn(() => true),
   createCloud: vi.fn(),
   watchOutcome: vi.fn(),
+}));
+vi.mock("../../../features/remote-hosts/remote-workspaces-sync", () => ({
+  useRemoteMachines: () => s.machines,
+  remoteMachines: () => s.machines,
+}));
+vi.mock("../../../platform/team-sharing-state", async (original) => ({ ...(await original<object>()), useMyUserId: () => "me" }));
+vi.mock("../../../features/remote-hosts/remote-create-here", async (original) => ({
+  ...(await original<object>()), pickForCreate: s.pick, machineOwner: ({ hostId }: { hostId: string }) => s.owners[hostId],
+}));
+vi.mock("../../../platform/bridge/remote-host-bridge", async (original) => ({ ...(await original<object>()), activeRemoteHostBridge: () => ({ rows: { view: () => s.rows } }) }));
+vi.mock("../remote-create-page", () => ({
+  RemoteCreatePage: (props: { machine: { name: string }; picker: React.ReactNode }) => createElement("main", { "data-remote": props.machine.name }, props.picker),
 }));
 vi.mock("../../../state/cloud-workspace-create", () => ({
   createCloudWorkspaceWithPending: (...args: unknown[]) => s.createCloud(...args),
@@ -148,6 +164,7 @@ vi.mock("../cloud-create", () => ({
 }));
 
 import { DispatcherPage } from "../dispatcher-modal";
+import { createDrafts, rememberCreateMachine } from "../../../features/remote-hosts/remote-create-here";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { createComposerDrafts, createComposerDraftKey, createComposerDraftOwner } from "../../../state/create-composer-drafts";
 import { CONTROL_PLANE_URL } from "../../../features/team/control-plane";
@@ -188,6 +205,9 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+  s.machines = [];
+  s.owners = {};
+  rememberCreateMachine(null);
   s.unified = true;
   s.cloudFeature = true;
   s.settings.clear();
@@ -223,6 +243,69 @@ afterEach(() => {
 });
 
 describe("Create placement control", () => {
+  it("uses Run on with a machine, without sending the Local draft or choosing an offline namesake", () => {
+    const online = { hostId: "host-a", pairing: "pair-a", name: "Studio", connected: true };
+    s.machines = [online, { ...online, hostId: "host-b", pairing: "pair-b", connected: false }, { ...online, hostId: "host-c", pairing: "pair-c", name: "Mine" }];
+    s.owners = { "host-a": ORG, "host-b": ORG, "host-c": null };
+    createComposerDrafts.set(localDraft, { text: "Fix the menu", json: null, attachments: [] });
+    render();
+    expect(control()).toBeNull();
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Run on"]');
+    expect(trigger?.textContent).toBe("This Mac");
+    act(() => { trigger!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(items.map(item => item.textContent)).toEqual(["This Mac", "Cloud", "Studio", "StudioOffline", "MineIn Personal"]);
+    // Its workspaces would not show under this organization.
+    expect(items[4]!.getAttribute("aria-disabled")).toBe("true");
+    expect(items[3]!.getAttribute("aria-disabled")).toBe("true");
+    act(() => items[2]!.click());
+    expect(container.querySelector("[data-remote]")?.getAttribute("data-remote")).toBe("Studio");
+    expect(createDrafts.get({ account: "me", hostId: "host-a", repositoryId: null })).toEqual({ text: "Fix the menu" });
+    expect(createComposerDrafts.get(localDraft)?.draft.text).toBe("Fix the menu");
+    expect(s.createCloud).not.toHaveBeenCalled();
+    expect(s.settings.has("create:placement:v1")).toBe(false);
+    // The computer is gone: Create is what it was, and has sent nothing.
+    s.machines = [];
+    render();
+    expect(control()).not.toBeNull();
+    createDrafts.clear();
+  });
+
+  it("comes back to the chosen computer after Settings, also when Create was opened from a repository", () => {
+    s.machines = [{ hostId: "host-a", pairing: "pair-a", name: "Studio", connected: true }];
+    s.owners = { "host-a": ORG };
+    let project: string | null = "local-zeros";
+    s.dispatch.mockImplementation((action: { type: string; projectId?: string | null }) => { if (action.type === "OPEN_CREATE_PAGE") project = action.projectId ?? null; });
+    render(project);
+    act(() => { container.querySelector('[aria-label="Run on"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    act(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].at(-1)!.click());
+    act(() => root!.unmount());
+    root = createRoot(container);
+    render(project);
+    expect(container.querySelector("[data-remote]")?.getAttribute("data-remote")).toBe("Studio");
+    // A repository opened from the sidebar after that is on this Mac again.
+    render("local-zeros");
+    expect(container.querySelector("[data-remote]")).toBeNull();
+    s.dispatch.mockReset();
+  });
+
+  it("starts on the computer and repository of the workspace it is opened from", () => {
+    const hostId = "33333333-3333-4333-8333-333333333333", key = `remote://${hostId}/44444444-4444-4444-8444-444444444444`;
+    const studio = { hostId, pairing: "pair-a", name: "Studio", connected: true };
+    s.machines = [{ ...studio, hostId: "host-b", pairing: "pair-b", name: "Other" }, studio];
+    s.owners = { [hostId]: ORG };
+    s.rows = [{ key, repository: { repositoryId: "web" } }];
+    render(key);
+    expect(container.querySelector("[data-remote]")?.getAttribute("data-remote")).toBe("Studio");
+    expect(s.pick).toHaveBeenLastCalledWith(studio, { repositoryId: "web" });
+    expect(s.dispatch).toHaveBeenCalledWith({ type: "OPEN_CREATE_PAGE", projectId: null });
+    // Not paired any more: Create is what it was.
+    s.machines = [];
+    render(key);
+    expect(container.querySelector("[data-remote]")).toBeNull();
+    s.rows = [];
+  });
+
   it("is a two-state This Mac / Cloud control at the end of the project row", () => {
     render();
     const list = control();

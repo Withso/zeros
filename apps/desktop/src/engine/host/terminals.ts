@@ -11,6 +11,7 @@ export interface IsolatedPty {
 }
 export type IsolatedShell = (directory: string, size: { cols: number; rows: number }, authorized: () => boolean) => IsolatedPty;
 export interface HostTerminalScope {
+  fullTerminal?: true;
   controllerId: string;
   grantEpoch: number;
   workspaceId: string;
@@ -38,7 +39,13 @@ export class HostTerminals {
   /** Each shell's folder until its process exits, closed or not. */
   private readonly running = new Map<Promise<void>, string>();
   private stopped = false;
-  constructor(private readonly spawn: IsolatedShell) {}
+  constructor(private readonly spawn?: IsolatedShell) {}
+
+  get hasIsolatedShell() { return !!this.spawn; }
+
+  recheck() {
+    for (const session of this.sessions.values()) session.live();
+  }
 
   /**
    * `options.spawn` starts something other than this registry's shell (a
@@ -54,7 +61,9 @@ export class HostTerminals {
     const terminalId = randomUUID();
     let pty: IsolatedPty;
     try {
-      pty = (options.spawn ?? this.spawn)(directory, size, authorized);
+      const spawn = options.spawn ?? this.spawn;
+      if (!spawn) throw unavailable();
+      pty = spawn(directory, size, authorized);
     } catch {
       options.exited?.();
       throw unavailable();

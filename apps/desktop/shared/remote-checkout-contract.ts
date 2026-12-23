@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { REMOTE_GIT_CHANGE_PARAMS, RemoteCheckoutPathSchema, RemoteGitInProgressParamsSchema, RemoteRefListParamsSchema, RemoteRefTargetsSchema } from "@zeros/protocol/remote-operation-catalog";
 import { RemoteGithubProjectSchema, RemoteSignedIntentSchema } from "@zeros/protocol/remote-github";
-import { RemoteCheckoutPathSchema } from "@zeros/protocol/remote-operation-catalog";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
 // Older controllers reject binary replies above 512 KiB. Larger reads require an explicit limit.
@@ -33,6 +33,13 @@ const indexPaths = z.strictObject({ paths });
 const page = z.strictObject({ offset: z.int().min(0).max(1_000_000).optional(), limit: z.int().min(1).max(MAX_ENTRIES).optional() });
 const ref = z.string().min(1).max(2048);
 const names = z.strictObject({ names: z.array(ref).max(MAX_ENTRIES), truncated: z.boolean() });
+const refList = names.extend({ targets: RemoteRefTargetsSchema.optional() })
+  .refine(list => !list.targets || list.targets.length === list.names.length);
+
+export function answersRefList(params: unknown, result: unknown) {
+  return !!(params as { includeTargets?: boolean } | undefined)?.includeTargets === Object.hasOwn(result as object, "targets");
+}
+
 const file = z.strictObject({ path: checkoutPath, digest });
 
 const revisionFile = z.strictObject({ sha: oid, path: checkoutPath });
@@ -59,22 +66,53 @@ export const checkoutReads = {
     path: checkoutPath, encoding: encoding.optional(), maxBytes: z.int().positive().max(MAX_TRANSFER_BYTES).optional(),
     offset: z.int().min(0).max(MAX_RESUMABLE_BYTES).optional(),
   }).refine(params => (params.maxBytes === undefined && params.offset === undefined) || params.encoding === "base64"),
-  "git.status": page.extend({ includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional() }),
+  "git.status": page.extend({
+    includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional(), includeUntracked: z.literal(true).optional(),
+  }),
   "git.hasChanges": empty,
   "git.log": page,
   "git.stashList": page,
-  "git.branches": empty,
-  "git.tagList": empty,
+  "git.branches": RemoteRefListParamsSchema,
+  "git.tagList": RemoteRefListParamsSchema,
 };
 
-const abortable = z.enum(["merge", "cherry-pick", "revert"]);
+export const checkoutSwitches = new Set(["git.checkoutBranch", "git.merge", "git.continue", "git.abort",
+  "git.stashApply", "git.stashPop", "git.stashSave", "git.renameBranch", "git.reset", "git.cherryPick", "git.rebase", "git.revert"]);
+const abortable = z.enum(["merge", "cherry-pick", "revert", "rebase"]);
 const conflicts = { conflicts: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() };
 
 const publishProject = RemoteGithubProjectSchema;
+/** A fetch as a window asks for it. The host's own rule below wants the intent main signs for it. */
+export const unsignedFetch = z.strictObject({ project: publishProject.optional() });
 const publishedBranch = z.string().regex(/^zeros\/[a-f0-9-]{36}$/);
 const remoteBranch = { branch: publishedBranch, project: publishProject };
 
+export const checkoutFileChanges = {
+  "git.discard": REMOTE_GIT_CHANGE_PARAMS["git.discard"],
+  "git.restore": REMOTE_GIT_CHANGE_PARAMS["git.restore"],
+  "git.clean": REMOTE_GIT_CHANGE_PARAMS["git.clean"],
+  "git.discardHunk": REMOTE_GIT_CHANGE_PARAMS["git.discardHunk"],
+  "git.stageHunk": REMOTE_GIT_CHANGE_PARAMS["git.stageHunk"],
+  "git.unstageHunk": REMOTE_GIT_CHANGE_PARAMS["git.unstageHunk"],
+  "git.reset": REMOTE_GIT_CHANGE_PARAMS["git.reset"],
+};
+
+export const checkoutRefChanges = {
+  "git.deleteBranch": REMOTE_GIT_CHANGE_PARAMS["git.deleteBranch"],
+  "git.renameBranch": REMOTE_GIT_CHANGE_PARAMS["git.renameBranch"],
+  "git.tagDelete": REMOTE_GIT_CHANGE_PARAMS["git.tagDelete"],
+  "git.stashSave": REMOTE_GIT_CHANGE_PARAMS["git.stashSave"],
+  "git.stashApply": REMOTE_GIT_CHANGE_PARAMS["git.stashApply"],
+  "git.stashPop": REMOTE_GIT_CHANGE_PARAMS["git.stashPop"],
+  "git.stashDrop": REMOTE_GIT_CHANGE_PARAMS["git.stashDrop"],
+};
+
 export const checkoutWrites = {
+  ...checkoutRefChanges,
+  ...checkoutFileChanges,
+  "git.cherryPick": REMOTE_GIT_CHANGE_PARAMS["git.cherryPick"],
+  "git.revert": REMOTE_GIT_CHANGE_PARAMS["git.revert"],
+  "git.rebase": REMOTE_GIT_CHANGE_PARAMS["git.rebase"],
   // `intent` is required on an enrolled host. Every other host refuses it, so it is sent only after an `access` frame that names a machine.
   "git.fetch": z.strictObject({ project: publishProject, intent: RemoteSignedIntentSchema }).partial()
     .refine(params => (params.project === undefined) === (params.intent === undefined)),
@@ -85,8 +123,8 @@ export const checkoutWrites = {
     mode: z.enum(["ff-only", "merge"]), expectedHead: oid, expectedTarget: oid, includeUntracked: z.literal(true).optional(),
   }),
   // Both name the in-progress operation and the index the controller reviewed, as `git.status` reported them.
-  "git.continue": z.strictObject({ kind: z.literal("merge"), expectedTarget: oid, expectedIndexFingerprint: digest }),
-  "git.abort": z.strictObject({ kind: abortable, expectedTarget: oid, expectedIndexFingerprint: digest }),
+  "git.continue": RemoteGitInProgressParamsSchema,
+  "git.abort": RemoteGitInProgressParamsSchema,
   "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject, intent: RemoteSignedIntentSchema.optional() }),
   "git.checkoutBranch": createRef.extend({ expectedTarget: oid }),
   "git.createBranch": createRef,
@@ -118,6 +156,8 @@ export const checkoutWrites = {
 const status = z.strictObject({
   indexFingerprint: digest, truncated: z.boolean(),
   files: z.array(z.strictObject({ path: checkoutPath, index: z.string().length(1), worktree: z.string().length(1) })).max(MAX_ENTRIES),
+  /** Only when asked for. `offset`, `limit` and `truncated` count these on from `files`, in one list. */
+  untracked: z.array(checkoutPath).max(MAX_ENTRIES).optional(),
 });
 
 export const checkoutReadResults = {
@@ -150,8 +190,8 @@ export const checkoutReadResults = {
     }).refine(row => row.ref === `stash@{${row.index}}`)).max(MAX_ENTRIES),
     truncated: z.boolean(),
   }),
-  "git.branches": names,
-  "git.tagList": names,
+  "git.branches": refList,
+  "git.tagList": refList,
 } satisfies Record<keyof typeof checkoutReads, z.ZodType>;
 
 export type StashPage = z.infer<(typeof checkoutReadResults)["git.stashList"]>;
@@ -164,7 +204,33 @@ export function answersStashPage(params: unknown, { stashes, truncated }: StashP
     stashes.every((row, i) => row.index === offset + i);
 }
 
+const sequenceResult = (state: string) => z.union([
+  z.strictObject({ state: z.enum([state, "dirty"]), sha: oid }),
+  z.strictObject({ state: z.literal("conflicted"), sha: oid, ...conflicts }),
+]);
+
+const stashResult = z.strictObject({ stashRef: oid });
+const appliedStash = stashResult.extend(conflicts);
+const deletedRef = z.strictObject({ name: ref, sha: oid });
+
 export const checkoutWriteResults = {
+  "git.deleteBranch": deletedRef,
+  "git.renameBranch": createdRef,
+  "git.tagDelete": deletedRef,
+  "git.stashSave": stashResult,
+  "git.stashPop": appliedStash,
+  "git.stashApply": appliedStash,
+  "git.stashDrop": stashResult,
+  "git.discard": indexPaths,
+  "git.restore": indexPaths,
+  "git.clean": z.strictObject({ removed: paths }),
+  "git.discardHunk": indexPaths,
+  "git.stageHunk": indexPaths,
+  "git.unstageHunk": indexPaths,
+  "git.reset": z.strictObject({ sha: oid }),
+  "git.cherryPick": sequenceResult("picked"),
+  "git.revert": sequenceResult("reverted"),
+  "git.rebase": sequenceResult("rebased"),
   // `conflicted`: the merge stopped with HEAD unchanged and these paths unmerged.
   // `untracked`: refused untouched, because it would overwrite these files Git does not track here, ignored ones included.
   "git.merge": z.union([
@@ -173,7 +239,7 @@ export const checkoutWriteResults = {
     z.strictObject({ state: z.literal("untracked"), sha: oid, paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
   ]),
   "git.continue": z.union([
-    z.strictObject({ state: z.literal("merged"), sha: oid }),
+    z.strictObject({ state: z.enum(["merged", "continued"]), sha: oid }),
     z.strictObject({ state: z.literal("conflicted"), sha: oid, ...conflicts }),
   ]),
   "git.abort": z.strictObject({ state: z.literal("aborted"), kind: abortable, sha: oid }),
@@ -208,12 +274,16 @@ type Command<T extends Record<string, z.ZodType>> = {
   [K in keyof T]: { operation: K; params: z.infer<T[K]> }
 }[keyof T];
 export type CheckoutRead = Command<typeof checkoutReads>;
+export type CheckoutRefChange = Command<typeof checkoutRefChanges>;
+export type CheckoutFileChange = Command<typeof checkoutFileChanges>;
 export type CheckoutWrite = Command<typeof checkoutWrites>;
 
 export class CheckoutUncertain extends Error {}
 
 /** Why the host refused a write before changing anything, when the person can fix it on the host. Recorded as its failure. */
 export const CHECKOUT_REFUSALS = {
+  "private-files-staged": "Unstage private files on the host before saving a stash.",
+  "untracked-files-not-granted": "This device doesn't have access to new files on the host.",
   "git-identity-missing": "This repository has no Git author on the host. Set user.name and user.email in its Git config there, then try again.",
 } as const;
 

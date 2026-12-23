@@ -3,6 +3,7 @@ import type { ChatThread } from "../../state/store";
 import { useWorkspaceStore } from "../../state/store";
 import { threadToRow } from "../../state/chat-row-wire";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { dbCreateChildChat } from "./agent-history-client";
 import { loadTranscriptSnapshot, transcriptPillLabel } from "./chat-transcript-attach";
@@ -12,11 +13,12 @@ import {
 } from "./composer-text-attachment-delivery";
 import { buildForkTranscriptAttachment, createForkedChat } from "./fork-chat";
 
-/** Add child session is Local only: Cloud workspaces have no Local
- *  orchestration links to nest the child with. A side chat is not a session,
+/** Add child session is Local only: Cloud workspaces and those on another
+ *  computer have no Local orchestration links to nest the child with. A side chat is not a session,
  *  so it never parents one. */
 export function canAddChildSession(parent: ChatThread | null | undefined): parent is ChatThread {
-  return !!parent && parent.kind !== "terminal" && !isSideChat(parent) && !parent.archived && !!parent.folder && !isCloudWorkspace(parent.folder);
+  return !!parent && parent.kind !== "terminal" && !isSideChat(parent) && !parent.archived && !!parent.folder &&
+    !isCloudWorkspace(parent.folder) && !isRemoteDestinationValue(parent.folder);
 }
 
 export function createChildChat(parent: ChatThread, id?: string, now?: number): ChatThread {

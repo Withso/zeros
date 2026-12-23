@@ -9,7 +9,7 @@ import type {
 import { refreshDetectedOpenApps } from "./open-apps";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
-import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
+import { refuseRemoteValues, routesToRemote } from "./bridge/cloud-runtime-wire";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
 import { readCloudPr, readCloudPrCheckAnnotations, readCloudPrCheckLog } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
@@ -255,7 +255,7 @@ export interface Workspace {
   /** Null or omitted owner means Personal. */
   organizationId?: string | null;
   /** Omitted placement on a legacy row means Local. */
-  placement?: "local" | "cloud";
+  placement?: "local" | "cloud" | "remote";
   /** Permanent within the owner; older engines and control planes omit it. */
   number?: number | null;
   /** Null means Untitled; omission from an older engine keeps the branch label. */
@@ -318,6 +318,9 @@ export interface WorkspaceRepository {
 }
 
 export interface WorkspaceSetupInfo {
+  operationId?: string;
+  mayStop?: boolean;
+  blocked?: string;
   hasCommand: boolean;
   /** Prefer the most recent run's command over today's settings. */
   command: string | null;
@@ -339,6 +342,8 @@ export interface DiffFileSummary extends FileChange {
   additions: number;
   deletions: number;
   binary: boolean;
+  /** Set when nothing counted this file's lines: 0 says nothing then. */
+  lineCountsKnown?: false;
 }
 
 export interface Hunk {
@@ -1273,7 +1278,7 @@ export async function workspaceRerunSetup(args: {
 }
 
 /** A user stop is recorded as stopped, not failed. */
-export async function workspaceStopSetup(args: {
+export async function workspaceStopSetup(args: { operationId?: string;
   workspaceId: string;
   repoRoot?: string;
 }): Promise<{ ok: boolean }> {
@@ -1290,7 +1295,7 @@ export async function workspaceRunInfo(args: {
   workspaceId: string;
   repoRoot?: string;
   sessionIds: string[];
-}): Promise<{ actions: Record<string, WorkspaceRunActionStatus> }> {
+}): Promise<{ actions: Record<string, WorkspaceRunActionStatus> } & Partial<import("./bridge/remote-panel-scripts").RemoteRuns>> {
   return bridgeWorkspaceRunInfo(requireBridge("read run status"), args);
 }
 
@@ -1306,7 +1311,7 @@ export async function workspaceStartRun(args: {
 }
 
 /** A user stop is recorded as stopped, not failed. */
-export async function workspaceStopRun(args: {
+export async function workspaceStopRun(args: { operationId?: string; actionId?: string;
   workspaceId: string;
   sessionId: string;
 }): Promise<{ ok: boolean }> {
@@ -1314,7 +1319,7 @@ export async function workspaceStopRun(args: {
 }
 
 /** Replay the buffer when a run finishes before the terminal can attach. */
-export async function workspaceRunLog(args: {
+export async function workspaceRunLog(args: { operationId?: string; actionId?: string;
   workspaceId?: string;
   sessionId: string;
 }): Promise<{ log: string; truncated: boolean }> {
@@ -1402,6 +1407,7 @@ export async function dialogPickFolder(
 }
 
 export interface StatusResult {
+  indexFingerprint?: string;
   archiveOnMerge?: boolean;
   firstPush?: { branch: string; committed: boolean } | null;
   firstPushRequired?: boolean;
@@ -1575,8 +1581,7 @@ async function readWorkspaceFileListing(
   } = {},
 ): Promise<WorkspaceFileListing> {
   if (!cwd) return { files: [] };
-  // A remote checkout is not on this machine: no native listing, no Local engine.
-  refuseRemoteValues(cwd);
+  const remote = routesToRemote(cwd);
   const listViaBridge = async (): Promise<WorkspaceFileListing> => {
     const bridge = requireBridge("list repository files");
     let workspaceId = cwd;
@@ -1590,7 +1595,7 @@ async function readWorkspaceFileListing(
       : { files: await bridgeFileTree(bridge, workspaceId, limit, options) };
   };
   // Registered primary checkouts use engine authorization instead of Electron's worktree allowlist.
-  if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd) || !isNativeRuntime()) return listViaBridge();
+  if (remote || isCloudWorkspace(cwd) || isKnownProjectRoot(cwd) || !isNativeRuntime()) return listViaBridge();
   try {
     const res = await nativeInvoke<WorkspaceFileListing>("git_list_files", {
       cwd,
@@ -1613,8 +1618,9 @@ export async function listIgnoredEntries(
   dir?: string,
 ): Promise<string[]> {
   if (!cwd || !isNativeRuntime()) return [];
-  refuseRemoteFile(cwd, dir);
+  const remote = routesToRemote(cwd, dir);
   const bridge = requireBridge("list ignored files");
+  if (remote) return bridgeIgnoredEntries(bridge, cwd, dir);
   if (isCloudWorkspace(cwd)) return bridgeIgnoredEntries(bridge, cwd, dir, true);
   let workspaceId = cwd;
   try {

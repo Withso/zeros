@@ -38,3 +38,19 @@ it("keeps a hidden sidebar's rows off the clock", async () => {
   expect(time()).toBe("10m");
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("identifies a machine by icon and name, replacing the clock while offline", () => {
+  const show = (connected: boolean) => act(() => root!.render(createElement(SidebarWorkspaceRowMeta, {
+    workspace: { id: "w" }, pulls: [], status: null, cloud: false, cloudStatus: null,
+    updatedAt: Date.now() - 29 * 60_000, machine: { name: "studio-linux", connected },
+  })));
+  show(true);
+  expect(document.querySelector("svg.lucide-server")).not.toBeNull();
+  expect(document.body.textContent).toBe("studio-linux·29m");
+  show(false);
+  expect(document.body.textContent).toBe("studio-linux·Offline");
+  expect(vi.getTimerCount()).toBe(0);
+  render({ updatedAt: Date.now() - 29 * 60_000 });
+  expect(document.querySelector('svg[aria-label="This Mac"]')).not.toBeNull();
+  expect(document.body.textContent).toBe("29m");
+});

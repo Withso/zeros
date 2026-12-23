@@ -53,6 +53,7 @@ import {
   type DetectedOpenApp,
 } from "../../platform/open-apps";
 import { canOpenPathLocally } from "../../platform/app";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { shownWorkbenchFile } from "../workbench/shown-file";
 import { OpenAppIcon } from "../../features/agent/open-app-icon";
 import { RepositoryIcon } from "../../features/repositories/repository-icon";
@@ -292,7 +293,9 @@ export function OpenInDropdown({ path, sidePanelOpen }: OpenInDropdownProps & { 
   }, [defaultId, openWith, workspacePageActive, menu.canOpenLocally, sidePanelOpen]);
 
   // ⌘C — copy the worktree path, but ONLY when it can't be a real copy.
+  // A folder on another computer has no path to give here.
   useEffect(() => {
+    if (isRemoteDestinationValue(path)) return;
     const handler = (e: KeyboardEvent) => {
       const selection = window.getSelection();
       handleCopyPathKey(e, {
@@ -305,7 +308,7 @@ export function OpenInDropdown({ path, sidePanelOpen }: OpenInDropdownProps & { 
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [handleCopyPath, workspacePageActive]);
+  }, [handleCopyPath, path, workspacePageActive]);
 
   return (
     <div className="flex shrink-0 items-center">

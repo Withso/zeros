@@ -128,7 +128,7 @@ describe("remote destinations never reach Local or Cloud", () => {
       client.onWorkspaceStatusChange(remoteKey, listener)();
       expect(listener).not.toHaveBeenCalled();
       expect(() => client.workspaceExecutionKey(remoteKey)).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
-      expect(() => client.workspaceAccessKey(remoteKey)).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      expect(client.workspaceAccessKey(remoteKey)).toBe(JSON.stringify(["remote", null]));
       expect(client.fileReferencePath(remoteKey, "src/app.ts")).toBeNull();
     } finally { client.dispose(); }
   });

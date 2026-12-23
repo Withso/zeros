@@ -1,0 +1,139 @@
+import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteTargetForValue, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
+import { activeRemoteHostBridge, type RemoteChatView, type RemoteHostBridge, type RemoteWorkspaceView } from "../../platform/bridge/remote-host-bridge";
+import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
+import { REMOTE_UNAVAILABLE_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { toast } from "../../shared/ui/primitives/elements";
+import { openShellWorkspace } from "../../shell/shell-tabs-actions";
+import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
+import { forgetRemoteProject, openRemoteWorkspaceKeys, publishRemoteProject, setRemoteChatsKnown } from "../../state/remote-workspace-catalog";
+import { forgetRemoteWorkspaceRow, publishRemoteWorkspaceRow } from "../../state/use-projects";
+import { useWorkspaceStore, type ChatThread } from "../../state/store";
+import { useSessionsStore } from "../agent/sessions-store";
+import { isInternalFeatureActive } from "../settings/internal-features";
+
+const chatThread = (folder: string, chat: RemoteChatView): ChatThread => ({
+  id: chat.key, folder, agentId: chat.agentId, agentName: null, model: null, effort: "medium", permissionMode: "auto",
+  title: chat.title ?? "", createdAt: chat.updatedAt, updatedAt: chat.updatedAt,
+});
+
+/**
+ * Opens a paired computer's workspace, or one of its chats, in the ordinary
+ * panels. The sidebar and an in-app link both come here with the workspace's
+ * key or the chat's id. It never connects. Without a connection it opens what
+ * this device kept of the workspace.
+ */
+export async function openRemoteWorkspace(destination: string): Promise<boolean> {
+  const refuse = (message: string) => {
+    toast.info(message);
+    return false;
+  };
+  const bridge = isInternalFeatureActive("remoteWorkspaces") ? activeRemoteHostBridge() : null;
+  if (!bridge) return refuse(REMOTE_UNAVAILABLE_MESSAGE);
+  let key: string, chatId: string | null;
+  try {
+    const target = remoteTargetForValue(destination);
+    if (!target || parseRemoteWorkspaceKey(destination)?.relativePath) return refuse("That chat or workspace couldn't be found.");
+    key = remoteWorkspaceKey(target);
+    chatId = parseRemoteScopedId(destination) ? destination : null;
+  } catch {
+    return refuse("That chat or workspace couldn't be found.");
+  }
+  const { navigationVersion } = useWorkspaceStore.getState();
+  if (!bridge.connected(key)) {
+    if (!openRemoteWorkspaceKeys().includes(key)) {
+      const { hostId } = parseRemoteWorkspaceKey(key)!;
+      if (bridge.host(hostId)?.expired) return refuse(REMOTE_AUTHORITY_REFUSALS["directory-expired"]);
+      const listed = () => bridge.rows.view().find(row => row.key === key);
+      if (!listed()) await bridge.rows.refreshSaved();
+      if (moved(bridge, navigationVersion)) return false;
+      const row = listed();
+      if (!row || (chatId && !row.saved.length)) return refuse("Connect to that computer first.");
+      if (chatId && !row.saved.some(chat => chat.key === chatId)) return refuse("That chat or workspace couldn't be found.");
+      publish(row, row.saved);
+      setRemoteChatsKnown(key, row.saved.length > 0);
+      unconfirmed.add(key);
+    } else if (chatId && !useWorkspaceStore.getState().chats.some(chat => chat.id === chatId)) return refuse("That chat or workspace couldn't be found.");
+    return show(key, chatId);
+  }
+  let row, chats;
+  try {
+    [row, chats] = await Promise.all([bridge.workspace(key), bridge.chats(key)]);
+  } catch {
+    return refuse(bridge.connected(key) ? "Couldn't open that workspace." : "Connect to that computer first.");
+  }
+  if (moved(bridge, navigationVersion)) return false;
+  if (chatId && !chats.some(chat => chat.key === chatId)) return refuse("That chat or workspace couldn't be found.");
+  publish(row, chats);
+  setRemoteChatsKnown(key, true);
+  unconfirmed.delete(key);
+  return show(key, chatId);
+}
+
+/** Shown as this device last knew them, until their computer answers. */
+const unconfirmed = new Set<string>();
+
+/** The person went somewhere else meanwhile, or the feature went off. */
+const moved = (bridge: RemoteHostBridge, version: number | undefined) =>
+  useWorkspaceStore.getState().navigationVersion !== version || activeRemoteHostBridge() !== bridge;
+
+function publish(row: Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository">, chats: readonly RemoteChatView[]): void {
+  const { key } = row, { dispatch } = useWorkspaceStore.getState();
+  publishRemoteProject(key, row.repository.name);
+  publishRemoteWorkspaceRow(remoteWorkspaceRow({ hostId: row.hostId, workspaceId: row.workspaceId }, row));
+  dispatch({ type: "MERGE_CHATS", chats: chats.map(chat => chatThread(key, chat)) });
+  const shown = new Map(useWorkspaceStore.getState().chats.map(chat => [chat.id, chat.title]));
+  for (const { key: id, title } of chats) if (shown.get(id) !== (title ?? "")) dispatch({ type: "UPDATE_CHAT_TITLE", id, title: title ?? "" });
+}
+
+function show(key: string, chatId: string | null): boolean {
+  if (!openShellWorkspace({ id: key, path: key, repoRoot: key })) return false;
+  if (chatId) useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_CHAT", id: chatId });
+  return true;
+}
+
+/** Empties what the window has open of a computer past its limit. The places stay, and so do drafts, for when it answers. */
+export function hideExpiredRemoteWorkspaces(bridge: RemoteHostBridge): void {
+  for (const key of openRemoteWorkspaceKeys()) {
+    const { hostId, workspaceId } = parseRemoteWorkspaceKey(key)!, host = bridge.host(hostId);
+    if (!host?.expired) continue;
+    const chats = useWorkspaceStore.getState().chats.filter(chat => chat.folder === key);
+    for (const chat of chats) useSessionsStore.getState().removeSession(chat.id);
+    publish({ key, hostId, workspaceId, title: host.name, branch: "", repository: { repositoryId: "", name: host.name } },
+      chats.map(({ id, agentId, updatedAt }) => ({ key: id, chatId: id, title: null, agentId, updatedAt })));
+    unconfirmed.add(key);
+  }
+}
+
+/** Once a computer answers, what was shown without it is read from it. */
+export async function confirmRemoteWorkspaces(bridge: RemoteHostBridge): Promise<void> {
+  await Promise.all([...unconfirmed].filter(key => bridge.connected(key)).map(async key => {
+    unconfirmed.delete(key);
+    try {
+      const [row, chats] = await Promise.all([bridge.workspace(key), bridge.chats(key)]);
+      if (activeRemoteHostBridge() === bridge && openRemoteWorkspaceKeys().includes(key)) {
+        publish(row, chats);
+        setRemoteChatsKnown(key, true);
+      }
+    } catch (error) {
+      if (error instanceof RemoteRefusedError && error.reason === "unknown-workspace") forgetRemoteWorkspaces(target => remoteWorkspaceKey(target) !== key);
+      else if (openRemoteWorkspaceKeys().includes(key)) unconfirmed.add(key);
+    }
+  }));
+}
+
+/** Removes from the window what it holds of remote workspaces it may no longer show. */
+export function forgetRemoteWorkspaces(keeps: (workspace: RemoteWorkspaceTarget) => boolean = () => false): void {
+  const folders = openRemoteWorkspaceKeys().filter(key => !keeps(parseRemoteWorkspaceKey(key)!));
+  if (!folders.length) return;
+  const { chats, dispatch } = useWorkspaceStore.getState();
+  for (const chat of chats) if (isRemoteDestinationValue(chat.folder) && folders.includes(chat.folder)) useSessionsStore.getState().removeSession(chat.id);
+  for (const folder of folders) {
+    unconfirmed.delete(folder);
+    forgetRemoteProject(folder);
+    forgetRemoteWorkspaceRow(folder);
+  }
+  clearTerminalFolders(folders);
+  dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders });
+}

@@ -1,9 +1,10 @@
 import { githubDialog } from "../../remote-hosts/github-dialog";
 import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
-import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
-import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/protocol/remote-host";
+import { localDevicesAt } from "../../remote-hosts/local-attachment";
+import { localProfileRoot } from "../../remote-hosts/local-carrier";
+import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
+import { powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
 import { getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
@@ -14,15 +15,16 @@ import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-d
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
-import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
-import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
+import {
+  AbandonArgs, AnswerArgs, CatalogArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, ScanArgs, UncertainArgs, WorkspaceArgs, uuid,
+} from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
-import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carrier";
+import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
 import {
-  readSshIdentity, SSH_HOST_PATTERN, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
+  readSshIdentity, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
 } from "../../remote-hosts/ssh-enrollment";
 
 /**
@@ -51,9 +53,12 @@ let service: RemoteHostsService;
 
 /** Events go to the owner's document and nowhere else: not broadcast, not buffered for a later window. */
 function sendToOwner(owner: RemoteHostsOwner, event: RemoteHostsEvent): void {
+  sendOwnerEvent(owner, { name: REMOTE_HOSTS_EVENT, payload: event });
+}
+
+function sendOwnerEvent(owner: RemoteHostsOwner, envelope: ZerosEventEnvelope): void {
   const contents = getMainWindow()?.webContents;
   if (!contents || contents.isDestroyed() || contents.id !== owner.contents || (documents.get(owner.contents) ?? 0) !== owner.document) return;
-  const envelope: ZerosEventEnvelope = { name: REMOTE_HOSTS_EVENT, payload: event };
   contents.send(IPC_EVENT_CHANNEL, envelope);
 }
 
@@ -82,8 +87,22 @@ const registrations = new DeviceRegistrations({
   identity: signedInIdentity, request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
 });
 
+let noticeSink: RemoteNoticeSink | null = null;
+/** Where alerts are shown, once the app has a notification center. */
+export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
+const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
+
 service = new RemoteHostsService({
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, ...systemSsh,
+  consent: process.platform === "darwin" ? {
+    devices: localDevicesAt(),
+    unlocked: () => !!signedInIdentity() && ["active", "idle"].includes(powerMonitor.getSystemIdleState(1)),
+    async watch(host, signal, ask) {
+      const profile = localProfileRoot(host.profileId);
+      if (profile) await watchDeviceConsent(profile, host, signal, ask);
+    },
+    present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
+  } : undefined,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, ...systemSsh,
 });
 
 let authWired = false;
@@ -129,6 +148,11 @@ let authorizationChanges = 0;
  */
 let authorizationRetryDelaysMs: readonly number[] = [2_000, 10_000, 30_000];
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** This Mac woke, was unlocked or has its network back. */
+export function remoteHostsReachable(): void {
+  service.reconnect();
+}
 
 /**
  * The account's authorization may have changed (`account.authorization_changed`,
@@ -262,63 +286,6 @@ function callerOf(event: IpcMainInvokeEvent): RemoteHostsCaller {
   return { contents: sender.id, document: documents.get(sender.id) ?? 0, appWindow };
 }
 
-const uuid = z.uuid().refine(value => value === value.toLowerCase());
-const operationNames = Object.keys(HOST_OPERATION_PARAMS) as [keyof typeof HOST_OPERATION_PARAMS, ...Array<keyof typeof HOST_OPERATION_PARAMS>];
-const readNames = Object.keys(HOST_READ_PARAMS) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
-
-const FeatureArgs = z.object({ enabled: z.boolean() }).strict();
-const NoArgs = z.union([z.undefined(), z.object({}).strict()]);
-const HostArgs = z.object({ hostId: uuid }).strict();
-// Parameters are required and checked with the host's own schema: nothing is defaulted, so null never becomes {}.
-const OperateArgs = z.object({
-  hostId: uuid, operation: z.enum(operationNames), destination: RemoteDestinationSchema, params: z.unknown(),
-}).strict().superRefine((args, context) => {
-  if (args.destination.kind !== remoteOperationDestination(args.operation)) context.addIssue({ code: "custom", message: "destination" });
-  if (!HOST_OPERATION_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
-});
-const ReadArgs = z.object({
-  hostId: uuid, operation: z.enum(readNames), destination: RemoteDestinationSchema.optional(), params: z.record(z.string(), z.unknown()),
-}).strict().superRefine((args, context) => {
-  const listed = args.operation === "workspace.list" || args.operation === "agents.list";
-  if (listed ? args.destination !== undefined : args.destination?.kind !== "workspace") context.addIssue({ code: "custom", message: "destination" });
-  if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
-});
-const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
-const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
-
-// Add a Mac. Every SSH value reaches OpenSSH as one argument or one config value: nothing that could read as an option or a second value.
-const sshHost = z.string().min(1).max(255).regex(SSH_HOST_PATTERN);
-const sshPort = z.number().int().min(1).max(65_535);
-const sshUser = z.string().min(1).max(64).regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/);
-const publicKeyFile = z.string().min(5).max(1024).refine(value => value.startsWith("/") && value.endsWith(".pub") && !/[\0\n\r]/.test(value));
-const SshPinArgs = z.object({ algorithm: z.enum(SSH_PIN_ALGORITHMS), key: z.string().max(256) }).strict()
-  .refine(pin => sshHostKeyValid(pin.algorithm, pin.key));
-const SshPairArgs = z.object({
-  ssh: z.object({ user: sshUser, host: sshHost, port: sshPort, identityFile: publicKeyFile }).strict(),
-  sshPin: SshPinArgs,
-  // Printable text only: it is shown on the host's pairing review.
-  controllerName: z.string().trim().min(1).max(64).refine(value => [...value].every(char => char >= " " && char !== "\u007f")),
-}).strict();
-const PairingArgs = z.object({ pairingId: uuid }).strict();
-const PairingAnswerArgs = z.object({ pairingId: uuid, go: z.boolean() }).strict();
-const pairingAlias = z.string().regex(/^zeros-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-const PairArgs = z.union([
-  SshPairArgs,
-  z.strictObject({ carrier: z.literal("local"), profileId: uuid, controllerName: SshPairArgs.shape.controllerName }),
-  z.strictObject({ carrier: z.literal("local"), discover: z.literal(true), controllerName: SshPairArgs.shape.controllerName }),
-  z.strictObject({
-    carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName,
-    invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),
-    label: z.string().trim().min(1).max(253).refine(value => !/\p{Cc}/u.test(value)),
-    pendingAlias: pairingAlias.optional(),
-  }),
-  z.strictObject({ carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName, resume: pairingAlias }),
-]);
-const RecoverArgs = z.object({ alias: pairingAlias, controllerId: uuid }).strict();
-const AbandonArgs = z.object({ alias: pairingAlias }).strict();
-const ScanArgs = z.object({ host: sshHost, port: sshPort }).strict();
-const IdentityArgs = z.object({ identityFile: publicKeyFile }).strict();
-
 function parsed<T>(schema: z.ZodType<T>, args: unknown): T {
   const result = schema.safeParse(args);
   if (!result.success) throw new Error("Invalid remote host request");
@@ -349,6 +316,10 @@ export const remoteHostsConnect: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);
   return service.connect(callerOf(event), hostId);
 };
+export const remoteHostsDisconnect: CommandHandler = (args, event) => {
+  const { hostId } = parsed(HostArgs, args);
+  return service.disconnect(callerOf(event), hostId);
+};
 function githubQuestion(caller: RemoteHostsCaller) {
   const window = getMainWindow();
   if (!caller.appWindow || !window || window.webContents.id !== caller.contents) return undefined;
@@ -365,8 +336,29 @@ export const remoteHostsOperate: CommandHandler = (args, event) => {
     operation === "git.push" || operation === "git.fetch" ? githubQuestion(caller) : undefined);
 };
 export const remoteHostsRead: CommandHandler = (args, event) => {
+  const catalog = CatalogArgs.safeParse(args);
+  if (catalog.success) return service.read(callerOf(event), catalog.data.hostId, catalog.data.operation, undefined, {});
   const { hostId, operation, destination, params } = parsed(ReadArgs, args);
   return service.read(callerOf(event), hostId, operation, destination, params);
+};
+export const remoteHostsOpenWorkspace: CommandHandler = (args, event) => {
+  const { hostId, workspaceId } = parsed(WorkspaceArgs, args);
+  return service.openWorkspace(callerOf(event), hostId, workspaceId);
+};
+export const remoteHostsPrompts: CommandHandler = (args, event) => {
+  const { action, ...chat } = parsed(PromptsArgs, args);
+  return service.devicePrompts(callerOf(event), chat, action);
+};
+export const remoteHostsHistory: CommandHandler = (args, event) => {
+  const action = parsed(HistoryArgs, args), caller = callerOf(event);
+  if (action.do === "keep") return service.keepHistory(caller, action.on);
+  if (action.do === "clear") return service.clearHistory(caller);
+  if (action.do === "state") return service.historyState(caller);
+  if (action.do === "workspaces") return service.savedWorkspaces(caller);
+  if (action.do === "names") return service.saveWorkspaces(caller, action.hostId, action.workspaces);
+  if (action.do === "list") return service.savedChats(caller);
+  const { do: kind, hostId, workspaceId, chatId } = action, chat = { hostId, workspaceId, chatId };
+  return kind === "read" ? service.savedHistory(caller, chat) : service.saveHistory(caller, chat, action, action.page, action.names);
 };
 export const remoteHostsAnswer: CommandHandler = (args, event) => {
   const { hostId, answer, response } = parsed(AnswerArgs, args);
@@ -389,6 +381,15 @@ export const remoteHostsPair: CommandHandler = (args, event) => {
   const request = parsed(PairArgs, args);
   return service.startPairing(callerOf(event), request);
 };
+const deviceChange = z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), consent: z.enum(["full-terminal", "untracked-files"]), allowed: z.boolean() });
+export const remoteHostsLocalDevices: CommandHandler = (args, event) => {
+  const request = parsed(z.union([deviceChange, z.strictObject({}).transform(() => undefined)]), args);
+  return service.localDevices(callerOf(event), request);
+};
+export const remoteHostsConsentAnswer: CommandHandler = (args, event) => {
+  const { id, allowed } = parsed(z.strictObject({ id: uuid, allowed: z.boolean() }), args);
+  return service.answerConsent(callerOf(event), id, allowed);
+};
 export const remoteHostsPairAnswer: CommandHandler = (args, event) => {
   const { pairingId, go } = parsed(PairingAnswerArgs, args);
   return service.answerPairing(callerOf(event), pairingId, go);
@@ -410,8 +411,8 @@ export const remoteHostsPairAbandon: CommandHandler = (args, event) => {
   return service.abandonPairing(callerOf(event), alias);
 };
 export const remoteHostsForget: CommandHandler = (args, event) => {
-  const { hostId } = parsed(HostArgs, args);
-  return service.forget(callerOf(event), hostId);
+  const { hostId, pairing } = parsed(ForgetArgs, args);
+  return service.forget(callerOf(event), hostId, pairing);
 };
 
 export const remoteHostsResync: CommandHandler = (args, event) => {

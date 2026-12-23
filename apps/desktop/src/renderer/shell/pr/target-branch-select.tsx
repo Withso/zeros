@@ -246,11 +246,12 @@ export function TargetBranchButton({
 }: TargetBranchButtonProps) {
   const [open, setOpen] = useState(false);
   const remote = useGitRemote(workspace.repoRoot);
+  const branch = <span className="text-fg2 min-w-0 truncate text-xs tabular-nums">{workspace.branch}</span>;
+  // Another computer doesn't say what its workspace merges into.
+  if (!emptyBranch && !workspace.baseBranch) return branch;
   return (
     <Inline gap={2} align="center" className="min-w-0">
-      <span className="text-fg2 min-w-0 truncate text-xs tabular-nums">
-        {workspace.branch}
-      </span>
+      {branch}
       <ArrowRight className="text-fg2 size-3.5 shrink-0" />
       <TargetBranchPopover
         workspace={workspace}

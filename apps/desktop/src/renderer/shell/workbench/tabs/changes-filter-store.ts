@@ -17,6 +17,7 @@
 // is stored as an IDENTITY ({chatId, turnId}); callers resolve it against
 // their freshly-loaded turns list (see useChangesModel).
 
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { useSyncExternalStore } from "react";
 
 import {
@@ -69,13 +70,18 @@ function turnEquals(a: TurnFilterId | null, b: TurnFilterId | null): boolean {
   return a.chatId === b.chatId && a.turnId === b.turnId;
 }
 
+/** A paired host compares only the working tree so far. */
+function defaultScopeFor(target: string): Scope {
+  return isRemoteDestinationValue(target) ? { kind: "uncommitted" } : DEFAULT_SCOPE;
+}
+
 /** The current filter for `target` — seeded from the persisted scope/turn on
  *  first read, then a stable cached reference until a set replaces it. */
 export function getChangesFilter(target: string): ChangesFilter {
   let state = cache.get(target);
   if (!state) {
     state = {
-      scope: loadChangesScope(target) ?? DEFAULT_SCOPE,
+      scope: loadChangesScope(target) ?? defaultScopeFor(target),
       turn: loadTurnFilterId(target),
     };
     cacheFilter(target, state);

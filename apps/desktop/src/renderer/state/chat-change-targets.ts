@@ -4,6 +4,8 @@ import {
   parseCloudWorkspaceKey,
 } from "../platform/bridge/cloud-workspace-key";
 
+import { isRemoteDestinationValue, parseRemoteScopedId, remoteTargetForValue, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+
 /** Select open transcripts for a database message-change notification. */
 export function chatChangeTargets(
   message: {
@@ -20,6 +22,14 @@ export function chatChangeTargets(
   const ids = Array.isArray(message.chatIds) ? message.chatIds : [];
   const open = new Set(openChatIds);
   try {
+    const remote = remoteTargetForValue(message.workspaceId);
+    if (remote) {
+      const workspace = remoteWorkspaceKey(remote);
+      return [...new Set(ids.length ? ids : openChatIds)].filter((id): id is string => {
+        const chat = typeof id === "string" && open.has(id) ? parseRemoteScopedId(id) : null;
+        return !!chat && remoteWorkspaceKey(chat) === workspace;
+      });
+    }
     const owner = parseCloudWorkspaceKey(
       message.cloudWorkspace ?? message.workspaceId,
     );
@@ -28,7 +38,7 @@ export function chatChangeTargets(
     const key = owner ? cloudWorkspaceKey(owner) : null;
     return [...new Set(ids.length ? ids : openChatIds)].filter(
       (id): id is string => {
-        if (typeof id !== "string" || !open.has(id)) return false;
+        if (typeof id !== "string" || !open.has(id) || isRemoteDestinationValue(id)) return false;
         const chat = parseCloudScopedId(id);
         return (chat ? cloudWorkspaceKey(chat) : null) === key;
       },

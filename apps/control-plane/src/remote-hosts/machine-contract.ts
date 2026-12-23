@@ -30,12 +30,14 @@ export const RemoteMachineEnrolledSchema = z.strictObject({
 });
 export const RemoteMachineDeviceSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema, at, signature });
 export const RemoteMachineDeviceRemovalSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema });
-export const RemoteMachineSettingsSchema = z.strictObject({
-  name: label.optional(), trustedPeople: z.boolean().optional(), offlineHistory: z.enum(["allowed", "prohibited"]).optional(),
+const rules = {
+  trustedPeople: z.boolean().optional(), offlineHistory: z.enum(["allowed", "prohibited"]).optional(),
   maxAgeMs: z.int().min(REMOTE_DIRECTORY_MIN_AGE_MS).max(REMOTE_DIRECTORY_MAX_AGE_MS).optional(),
-}).refine(value => Object.keys(value).length > 0, "Name something to change");
+};
+export const RemoteMachineSettingsSchema = z.strictObject({ name: label.optional(), ...rules, expected: z.strictObject(rules).optional() })
+  .refine(({ expected: _, ...change }) => Object.keys(change).length > 0, "Name something to change");
 
-export const RemoteMachinePersonSchema = z.strictObject({
+const person = {
   trusted: z.boolean(), fullTerminal: z.boolean(),
   projects: z.array(z.strictObject({
     projectId: uuid,
@@ -43,7 +45,11 @@ export const RemoteMachinePersonSchema = z.strictObject({
       .refine(names => new Set(names).size === names.length && (!names.includes("run-agent") || names.includes("read")), "Run agent needs Read"),
     otherWorkspaces: z.boolean(), workspaceLimit: z.int().nonnegative().max(1000).nullable(),
   })).max(200).refine(rows => new Set(rows.map(row => row.projectId)).size === rows.length, "A project is named twice"),
-}).refine(value => value.trusted || !value.fullTerminal, "A full terminal needs trust");
+};
+export const RemoteMachinePersonSchema = z.strictObject({
+  ...person, allowTrust: z.literal(true).optional(), expected: z.strictObject(person).nullable().optional(),
+}).refine(value => value.trusted || !value.fullTerminal, "A full terminal needs trust")
+  .refine(value => value.trusted || !value.allowTrust, "Only someone trusted needs trust allowed");
 
 export const RemoteMachineProjectSchema = z.strictObject({ name: label });
 const nullableTime = z.iso.datetime().nullable();
@@ -52,6 +58,7 @@ export const RemoteMachineSchema = z.strictObject({
   hostId: uuid, profileId: uuid, hostKey: RemoteDeviceKeySchema, lastAnsweredAt: nullableTime,
   administer: z.boolean(),
   devices: z.array(RemoteDeviceKeySchema).max(20).nullable(),
+  projects: z.array(uuid).max(200).optional(),
 });
 export type RemoteMachine = z.infer<typeof RemoteMachineSchema>;
 export const RemoteMachineListSchema = z.strictObject({ machines: z.array(RemoteMachineSchema).max(1000) });
@@ -62,7 +69,7 @@ export const RemoteMachineDetailSchema = z.strictObject({
   }),
   people: z.array(z.strictObject({
     accountId: uuid, name: z.string().max(200), trusted: z.boolean(), fullTerminal: z.boolean(), devices: z.int().nonnegative(),
-    projects: RemoteMachinePersonSchema.shape.projects,
+    projects: person.projects,
   })).max(200),
   organization: z.strictObject({
     members: z.array(z.strictObject({ accountId: uuid, name: z.string().max(200) })).max(1000),
