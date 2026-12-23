@@ -6,7 +6,7 @@ import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
-import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
+import { remoteGithubSigned, RemoteGithubProjectSchema, remotePullRequestText, RemotePublishRequestSchema, type RemoteGithubIntent, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import {
   REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess,
@@ -69,6 +69,7 @@ import {
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
@@ -412,7 +413,9 @@ const BoundWindowSchema = z.strictObject({
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
-  z.object({ ...prompt, kind: z.literal("permission"), title: z.string().max(REMOTE_PROMPT_LIMITS.title) }).strict(),
+  z.object({ ...prompt, kind: z.literal("permission"), title: z.string().max(REMOTE_PROMPT_LIMITS.title),
+    /** Only to a session that announced `publish-requests`. */
+    publish: RemotePublishRequestSchema.optional() }).strict(),
   z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(REMOTE_PROMPT_LIMITS.prompt) }).strict(),
 ]);
 type RemotePrompt = z.infer<typeof PromptSchema>;
@@ -501,6 +504,8 @@ const OPERATION_RESULTS = {
   "hostAgents.allow": HOST_AGENT_CHANGES["hostAgents.allow"].result,
   "hostAgents.install": HOST_AGENT_CHANGES["hostAgents.install"].result,
   "hostAgents.cancel": HOST_AGENT_CHANGES["hostAgents.cancel"].result,
+  "hostUpdate.start": HOST_UPDATE_CHANGES["hostUpdate.start"].result,
+  "hostUpdate.cancel": HOST_UPDATE_CHANGES["hostUpdate.cancel"].result,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
@@ -533,6 +538,7 @@ const READ_RESULTS = {
   "messages.window": z.object(transcriptWindow).strict(),
   "agents.list": RemoteAgentsListResultSchema,
   "agents.signIn": RemoteAgentSignInStateSchema,
+  "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
@@ -1923,7 +1929,7 @@ export function remoteLocalRefusal(input: {
   const parsed = RemoteDestinationSchema.safeParse(input.destination);
   if (!parsed.success) return "invalid-request";
   if (parsed.data.hostId !== principal.hostId) return "wrong-host";
-  if (remoteHostOperationPermission(input.operation)) return parsed.data.kind === "host" && (!input.required || Object.hasOwn(HOST_AGENT_READS, input.operation)) ? null : "invalid-request";
+  if (remoteHostOperationPermission(input.operation)) return parsed.data.kind === "host" && (!input.required || Object.hasOwn(HOST_AGENT_READS, input.operation) || Object.hasOwn(HOST_UPDATE_READS, input.operation)) ? null : "invalid-request";
   const capability = remoteOperationCapability(input.operation);
   if (!capability || (input.required && capability !== input.required)) return "unknown-operation";
   // A repository destination only ever creates a workspace; every other operation names a workspace.
@@ -2863,6 +2869,52 @@ export class RemoteHostSession {
     return this.deliver(request, operation, frozen, ask);
   }
 
+  private signIntent(asked: Pick<RemoteGithubIntent, "operationId" | "project" | "use" | "pullRequest">) {
+    const signer = this.options.signer!, { hostId, profileId } = this.principal;
+    const payload = canonicalRemoteJson({ format: 1, hostId, profileId, at: this.controller.clock(), ...asked } satisfies RemoteGithubIntent);
+    return { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) };
+  }
+
+  /** Null once this person agreed to this repository's GitHub project on that host, and nothing changed since. */
+  private async agreedProject(destination: RemoteDestination, project: string, refusal: string, operation: RemoteOperationName, ask?: GithubDialog): Promise<RemoteCallResult & { ok: false } | null> {
+    const { hostId, profileId } = this.principal;
+    const repositoryId = destination.kind === "workspace" && this.controller.repositoryOf(hostId, destination.workspaceId);
+    const denied = (reason: string) => ({ ok: false as const, reason });
+    if (!repositoryId || destination.kind !== "workspace") return denied("unknown-workspace");
+    const access = await this.read("workspace.access", destination);
+    if (!access.ok) return denied(access.reason ?? "not-available");
+    const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
+    const agreement = { hostId, profileId, pairingAlias: this.host.pairingAlias, repositoryId };
+    if (github !== project) return denied(github ? refusal : "github-not-set");
+    const confirm: GithubConfirmation | undefined = ask && (async ({ project }) => {
+      if (this.refusal()) return false;
+      const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
+      return await ask(this.host.label, name, project) && !this.refusal();
+    });
+    if (!await this.controller.github.allows({ ...agreement, project: github }, confirm)) {
+      const ended = this.refusal();
+      if (ended) return denied(ended.reason ?? "not-connected");
+      return { ...denied(githubDeclined.code), error: githubDeclined };
+    }
+    const latest = await this.read("workspace.access", destination);
+    if (!latest.ok || RemoteWorkspaceAccessSchema.parse(latest.result).github !== github || !this.access?.account ||
+        !this.access.machine || this.controller.repositoryOf(hostId, destination.workspaceId) !== repositoryId ||
+        this.refusal() || this.authorizeLocally(operation, destination)) return denied("access-changed");
+    return null;
+  }
+
+  /** What Allow on a pull request carries: this device's word for exactly what its person read. */
+  private async consentTo({ project, pullRequest }: RemotePublishRequest, destination: RemoteDestination, ask?: GithubDialog): Promise<RemoteCallResult & { ok: false } | { consent: RemotePublishConsent }> {
+    if (!this.options.signer || !this.access?.machine || !this.access.account) return { ok: false, reason: "publish-refused" };
+    // The one signed word that the card leaves out.
+    if (destination.kind !== "workspace" || pullRequest.head !== "zeros/" + destination.workspaceId) return { ok: false, reason: "publish-refused" };
+    const refused = await this.agreedProject(destination, project, "publish-refused", "git.push", ask);
+    return refused ?? { consent: {
+      push: this.signIntent({ operationId: randomUUID(), project, use: "push" }),
+      pullRequest: this.signIntent({ operationId: randomUUID(), project, use: "pull-request", pullRequest: createHash("sha256").update(remotePullRequestText(pullRequest)).digest("base64url") }),
+    } };
+  }
+
   private async deliver(request: Readonly<RemoteOperationRequest>, operation: RemoteOperationName, params: unknown, ask?: GithubDialog): Promise<RemoteCallResult & { operationId: string }> {
     const operationId = request.operationId;
     const uncertain = { ok: false as const, reason: "uncertain", operationId };
@@ -2875,37 +2927,12 @@ export class RemoteHostSession {
         this.controller.settleSend(operationId);
         return { ok: false, reason: "invalid-params", operationId };
       }
-      const { hostId, profileId } = request.principal;
-      const { destination } = request;
-      const repositoryId = destination.kind === "workspace" && this.controller.repositoryOf(hostId, destination.workspaceId);
-      const denied = (reason: string) => {
+      const refused = await this.agreedProject(request.destination, project.data, operation === "git.push" ? "publish-refused" : "fetch-refused", operation, ask);
+      if (refused) {
         this.controller.settleSend(operationId);
-        return { ok: false as const, reason, operationId };
-      };
-      if (!repositoryId || destination.kind !== "workspace") return denied("unknown-workspace");
-      const access = await this.read("workspace.access", destination);
-      if (!access.ok) return denied(access.reason ?? "not-available");
-      const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
-      const agreement = { hostId, profileId, pairingAlias: this.host.pairingAlias, repositoryId };
-      const refusal = operation === "git.push" ? "publish-refused" : "fetch-refused";
-      if (github !== project.data) return denied(github ? refusal : "github-not-set");
-      const confirm: GithubConfirmation | undefined = ask && (async ({ project }) => {
-        if (this.refusal()) return false;
-        const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
-        return await ask(this.host.label, name, project) && !this.refusal();
-      });
-      if (!await this.controller.github.allows({ ...agreement, project: github }, confirm)) {
-        const ended = this.refusal();
-        if (ended) return denied(ended.reason ?? "not-connected");
-        return { ...denied(githubDeclined.code), error: githubDeclined };
+        return { ...refused, operationId };
       }
-      const latest = await this.read("workspace.access", destination);
-      if (!latest.ok || RemoteWorkspaceAccessSchema.parse(latest.result).github !== github || !this.access?.account ||
-          !this.access.machine || this.controller.repositoryOf(hostId, destination.workspaceId) !== repositoryId ||
-          this.refusal() || this.authorizeLocally(operation, destination)) return denied("access-changed");
-      const payload = canonicalRemoteJson({ format: 1, hostId, profileId, operationId, at: this.controller.clock(),
-        project: project.data, use: operation === "git.push" ? "push" : "fetch" } satisfies RemoteGithubIntent);
-      delivery = { ...params as object, intent: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) } };
+      delivery = { ...params as object, intent: this.signIntent({ operationId, project: project.data, use: operation === "git.push" ? "push" : "fetch" }) };
     }
     const timeout = operation === "git.push" || operation === "git.fetch" ? GIT_TRANSFER_TIMEOUT_MS : undefined;
     const result = await this.call("operate", { request, params: delivery }, timeout);
@@ -3124,7 +3151,7 @@ export class RemoteHostSession {
    * its deadline, on this host, while the grant still lets this controller
    * run agents and read in that workspace's repository.
    */
-  async answer(answer: unknown, response: unknown): Promise<RemoteCallResult> {
+  async answer(answer: unknown, response: unknown, ask?: GithubDialog): Promise<RemoteCallResult> {
     const refused = this.refusal();
     if (refused) return refused;
     const target = RemoteAnswerSchema.safeParse(answer);
@@ -3143,7 +3170,14 @@ export class RemoteHostSession {
     }
     const grant = this.authorizeLocally("AGENT_PROMPT", { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId });
     if (grant) return grant;
-    const result = await this.call("answer", { request: { principal: this.principal, answer: target.data, response: reply.data } });
+    let sent: typeof reply.data & { publish?: RemotePublishConsent } = reply.data;
+    if (shown.kind === "permission" && shown.publish && "decision" in reply.data && reply.data.decision === "allow") {
+      const agreed = await this.consentTo(shown.publish, { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId }, ask);
+      if (!("consent" in agreed)) return agreed;
+      if (!this.stillPending(shown)) return refuse("wrong-request");
+      sent = { ...reply.data, publish: agreed.consent };
+    }
+    const result = await this.call("answer", { request: { principal: this.principal, answer: target.data, response: sent } });
     if (!result) return refuse("uncertain");
     if (!result.ok) return result;
     const parsed = AnsweredSchema.safeParse(result.result);

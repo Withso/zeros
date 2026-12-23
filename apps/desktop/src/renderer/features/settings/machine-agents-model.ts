@@ -33,8 +33,7 @@ export function machineAgentView({ allowed, installed, runtime, signingIn, unava
 }
 
 /** How an installation ended, for the device that asked. `kept`: the version that stays in use. */
-export function installOutcomeText(outcome: HostAgentInstallOutcome, provider: RemoteAgentProvider, computer: string, kept: string | null): string {
-  const { name } = AGENT_PROVIDERS[provider];
+export function installOutcomeText(outcome: HostAgentInstallOutcome, name: string, computer: string, kept: string | null): string {
   switch (outcome) {
     case "installed": return `Installed ${name} on ${computer}.`;
     case "updated": return `Updated ${name} on ${computer}.`;

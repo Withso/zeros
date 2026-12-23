@@ -21,6 +21,8 @@ import { changeFile } from "./checkout-files";
 import { branchOrigins, sharedGitDir } from "./branch-origins";
 import { branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { SeenWorkspaces } from "./adapter";
+import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
+import type { PublishOutcome } from "./publish-tool";
 import { directoryIdentity, gitFileIdentity, managedGitIdentity, smallFile } from "./checkout-identity";
 import { concludeMerge, mergeIncoming, PSEUDO_REFS } from "./checkout-merge";
 import { finishSequence, startSequence } from "./checkout-sequence";
@@ -995,6 +997,29 @@ export class RealHostEnginePort implements HostEnginePort {
   keepAgentsCurrent() { this.installs?.keepCurrent(provider => !!this.sessions?.runs(provider)); }
 
   get signInEnabled() { return !!this.signIns?.available; }
+
+  /** Whether this host can open pull requests for its people. Its sessions offer the tool only then. */
+  offerPublishing(offered: () => boolean) { if (this.sessions) this.sessions.publishing = offered; }
+  publishWaits(id: string) { return this.sessions?.publishWaits(id) ?? false; }
+  endPublish(id: string, outcome: PublishOutcome) { return this.sessions?.endPublish(id, outcome) ?? false; }
+
+  async publishFacts(nativeWorkspaceId: string, repositoryId: string): Promise<PublishFacts | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId), base = getWorkspaceById(nativeWorkspaceId)?.baseBranch;
+    return proof && !proof.detached && base ? publishFacts(proof.path, base) : null;
+  }
+
+  async commitEverything(nativeWorkspaceId: string, repositoryId: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor): Promise<PublishCommit | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    if (!proof || proof.detached) return null;
+    return withHostGitActor(actor ?? await accountGitAuthor(proof.path), () => withWorkspaceGitMutation(proof.path, async () => {
+      const index = worktreeIndexIdentity(proof);
+      if (!index || !this.stillOwned(proof) || !authorize()) return null;
+      if (!await hasGitAuthor(proof.path)) return { state: "git-identity-missing" };
+      return commitEverything(proof.path, nativeWorkspaceId, message, seen, () => {
+        if (!authorize() || !this.stillInPlace(proof)) throw new HostEnginePortError("Checkout or access changed.");
+      });
+    }));
+  }
 
   async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||

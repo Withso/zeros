@@ -11,6 +11,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 
+import { reportMcpProgress } from "@zeros/protocol/mcp-progress";
 import type { McpServerRegistration } from "../agents/types";
 import { DesignAgentCapabilityManager } from "./design-agent-capability";
 
@@ -399,11 +400,12 @@ export class DesignAgentMcpServer {
       try {
         this.assertActive();
         if (this.options.handler) {
+          const quiet = reportMcpProgress(extra._meta?.progressToken, (notification) => extra.sendNotification(notification));
           return await this.options.handler.callTool(
             request.params.name,
             request.params.arguments ?? {},
             extra.signal,
-          );
+          ).finally(quiet);
         }
         const input = objectArguments(request.params.arguments ?? {});
         switch (request.params.name) {

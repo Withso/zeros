@@ -81,7 +81,7 @@ export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "direct
   // An app that doesn't ask for its projects reads this strictly.
   app.get(ROOT, read, async c => c.json({ machines: await machines.list(me(c), c.req.query("projects") === "1") }));
   app.post(ROOT, change, async c => c.json(await machines.enroll(me(c), await body(c, RemoteMachineEnrollSchema, 4096)), 201));
-  app.get(`${ROOT}/:machine`, read, async c => c.json(await machines.detail(me(c), id(c, "machine"))));
+  app.get(`${ROOT}/:machine`, read, async c => c.json(await machines.detail(me(c), id(c, "machine"), c.req.query("updates") === "1")));
   app.patch(`${ROOT}/:machine`, change, async c => {
     await machines.settings(me(c), id(c, "machine"), await body(c, RemoteMachineSettingsSchema, 4096));
     return c.body(null, 204);

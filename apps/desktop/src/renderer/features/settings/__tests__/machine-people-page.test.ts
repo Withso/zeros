@@ -131,6 +131,21 @@ it("changes a rule from the value shown, and keeps the switch where Zeros has it
   expect(api.setMachineRules).toHaveBeenLastCalledWith("m", { maxAgeMs: 259_200_000, expected: { maxAgeMs: 86_400_000 } });
 });
 
+it("lets an administrator turn updates by themselves off, where Zeros knows that rule", async () => {
+  const label = () => byText("Update automatically", "label") as HTMLLabelElement | undefined;
+  await open();
+  expect(label()).toBeUndefined();
+  document.body.innerHTML = "";
+  generation++;
+  detail.settings.automaticUpdates = true;
+  api.setMachineRules.mockImplementation(async () => { detail.settings.automaticUpdates = false; });
+  const page = await open(), rule = () => document.getElementById(label()!.htmlFor)!;
+  expect(page.textContent).toContain("At night, when nothing runs.");
+  await click(rule());
+  expect(api.setMachineRules).toHaveBeenCalledWith("m", { automaticUpdates: false, expected: { automaticUpdates: true } });
+  expect(rule().getAttribute("aria-checked")).toBe("false");
+});
+
 it("adds someone with at least one project, as Limited, and keeps the choices when refused", async () => {
   await open();
   await click(byText("Add person"));

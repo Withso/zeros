@@ -18,13 +18,14 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function setup(prepare?: (driver: FakeDriver) => void, expiresAt = Date.now() + 60_000, nativeFactory?: () => Driver) {
+async function setup(prepare?: (driver: FakeDriver) => void, expiresAt = Date.now() + 60_000, nativeFactory?: () => Driver,
+  report: { log?: (line: string) => void; failures?: unknown[] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cloud-failure-reasons-"));
   const root = join(directory, "checkout"), state = join(directory, "state");
   await mkdir(root);
-  const relay = new FakeRelay(), drivers: FakeDriver[] = [];
+  const relay = Object.assign(new FakeRelay(), report.failures ? { reportTurnFailure: (failure: unknown) => { report.failures!.push(failure); } } : {}), drivers: FakeDriver[] = [];
   const factory = () => { if (nativeFactory) return nativeFactory(); const driver = new FakeDriver(); prepare?.(driver); drivers.push(driver); return driver; };
-  const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => {},
+  const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => {}, ...(report.log ? { log: report.log } : {}),
     drivers: { claude: factory, codex: factory, cursor: factory } });
   cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
   const configuration = { ...config, workspace: { ...config.workspace, checkoutPath: root }, agents: {
@@ -167,6 +168,47 @@ it.each(["rpc", "event"])("keeps native Codex %s rate-limit evidence through the
   const notice = store.snapshot("chat")!.messages.find(message => message.kind === "error_notice");
   expect(notice).toMatchObject({ turnFailure: { kind: "rate-limited" }, cloud: { reason: "rate-limited" } });
   expect(JSON.stringify(notice)).not.toContain(privateDetail);
+});
+
+it.each(["rpc", "event"])("shows the person what Codex itself said (%s), without a credential in it, and logs only closed words", async mode => {
+  const driver = new CodexDriver({ command: process.execPath,
+    args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))], environment: {} });
+  const lines: string[] = [], failures: unknown[] = [];
+  const f = await setup(undefined, undefined, () => driver, { log: line => lines.push(line), failures });
+  const opened = await f.open("codex");
+  if (opened.type !== "AGENT_SESSION_CREATED") throw new Error("Expected session");
+  const own = f.configuration.agents.codex as { token?: string; apiKey?: string }, credential = own.token ?? own.apiKey!, planted = `sk-proj-${"a1B2".repeat(12)}`;
+  const said = "Effort max is not supported for this request.", error = { message: `${said} key ${planted} via ${credential}`, data: { code: "unsupported_effort", status: 400 } };
+  const prompt = mode === "rpc" ? `refusal:${JSON.stringify(error)}` : `fixture:${JSON.stringify([{ method: "error", params: { error, willRetry: false } }])}`;
+  const reply = await f.request("AGENT_PROMPT", { agentId: "codex", sessionId: opened.session.sessionId,
+    userMessageId: "unknown-refusal", prompt: [{ type: "text", text: prompt }], bubble: { displayText: "Synthetic refusal" } });
+  expect(reply).toMatchObject({ type: "AGENT_PROMPT_FAILED", failure: { kind: "protocol-error", message: expect.stringContaining(said) } });
+  await f.worker.dispose();
+  const store = await SessionStore.open(join(f.state, "sessions"), WORKSPACE_KEY), saved = store.snapshot("chat")!;
+  expect(saved.messages.find(message => message.kind === "error_notice")).toMatchObject({ message: expect.stringContaining(said), turnFailure: { kind: "protocol-error" } });
+  for (const secret of [planted, credential]) {
+    expect(JSON.stringify(reply)).not.toContain(secret);
+    // The person's own prompt holds the planted words in this fixture.
+    expect(JSON.stringify(saved.messages.filter(message => message.kind === "error_notice"))).not.toContain(secret);
+  }
+  const turn = lines.filter(line => line.startsWith("turn failed"));
+  expect(turn).toHaveLength(1);
+  expect(turn[0]).toMatch(/^turn failed class=\w+( code=[\w-]+)? agent=codex kind=protocol-error reason=provider_error native_code=unsupported_effort( status=400)? answer=before$/);
+  expect(failures).toEqual([expect.objectContaining({ agent: "codex", kind: "protocol-error", code: "unsupported_effort", answered: false })]);
+  expect(JSON.stringify([lines, failures])).not.toMatch(/Effort max|sk-proj/);
+});
+
+it("keeps the neutral sentence for a fault of this program, and says when the agent had already answered", async () => {
+  const failures: unknown[] = [], f = await setup(undefined, undefined, undefined, { failures });
+  const opened = await f.open();
+  if (opened.type !== "AGENT_SESSION_CREATED") throw new Error("Expected session");
+  f.drivers[0]!.prompt = async () => {
+    f.drivers[0]!.emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "Hello" } });
+    throw new Error(privateDetail);
+  };
+  const reply = await f.request("AGENT_PROMPT", { agentId: "cursor", sessionId: opened.session.sessionId, userMessageId: "own-fault", prompt: [{ type: "text", text: "A synthetic prompt" }] });
+  expect(reply).toMatchObject({ type: "AGENT_PROMPT_FAILED", failure: { kind: "protocol-error", message: "The agent could not complete this request." } });
+  expect(failures).toEqual([{ agent: "cursor", kind: "protocol-error", step: "prompt_failed", reason: "own_error", answered: true }]);
 });
 
 it.each(["claude", "codex"] as const)("persists cancelled %s questions and MCP input as nonblocking transcript notices", async agentId => {

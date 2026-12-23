@@ -313,7 +313,7 @@ export const controlPlane = {
 
   /** Computers people control from another device, and who may use each. */
   listMachines: async () => RemoteMachineListSchema.parse(await request<unknown>("GET", MACHINES)).machines,
-  machine: async (machineId: string) => RemoteMachineDetailSchema.parse(await request<unknown>("GET", `${MACHINES}/${machineId}`)),
+  machine: async (machineId: string) => RemoteMachineDetailSchema.parse(await request<unknown>("GET", `${MACHINES}/${machineId}?updates=1`)),
   setMachineRules: (machineId: string, change: z.input<typeof RemoteMachineSettingsSchema>) =>
     request<void>("PATCH", `${MACHINES}/${machineId}`, change),
   setMachinePerson: (machineId: string, accountId: string, person: z.input<typeof RemoteMachinePersonSchema>) =>

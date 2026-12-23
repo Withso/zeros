@@ -66,7 +66,7 @@ describe("a signed directory", () => {
 
   it("says when it is newer than this host can read, instead of reading what it understands", () => {
     const value = document({ revision: 9 });
-    const signed = issuer.signText(JSON.stringify({ ...value, format: 2, extra: "restriction" }));
+    const signed = issuer.signText(JSON.stringify({ ...value, format: 3, extra: "restriction" }));
     expect(acceptDirectory({ held, trust, audience, nonce: value.nonce, signed })).toEqual({ ok: false, reason: "unreadable-format" });
     const unknown = issuer.signText(JSON.stringify({ ...value, extra: "restriction" }));
     expect(acceptDirectory({ held, trust, audience, nonce: value.nonce, signed: unknown })).toEqual({ ok: false, reason: "invalid" });

@@ -37,7 +37,7 @@ export async function appWindow({ main, preview, lease, personal }: { main: Retu
       return kind === "keep" ? service.keepHistory(caller, chat.on) : kind === "clear" ? service.clearHistory(caller) : kind === "state" ? service.historyState(caller)
         : kind === "list" ? service.savedChats(caller) : kind === "workspaces" ? service.savedWorkspaces(caller) : kind === "names" ? service.saveWorkspaces(caller, chat.hostId, chat.workspaces) : kind === "read" ? service.savedHistory(caller, chat as never) : service.saveHistory(caller, chat as never, chat as never, chat.page, chat.names);
     },
-    remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response),
+    remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response, main.ask),
     remote_hosts_pending: args => service.pending(caller, args.hostId!),
     remote_hosts_pair: args => service.startPairing(caller, args as never),
     remote_hosts_pair_answer: args => service.answerPairing(caller, args.pairingId!, args.go!),
@@ -74,7 +74,7 @@ export async function appWindow({ main, preview, lease, personal }: { main: Retu
     if (url.pathname === "/v1/me") return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ user: { id: me, email: preview.people.a.email, displayName: "Person A", staffRole: "developer" },
       organizations: [...(personal ? [{ id: personal, slug: "personal", name: "Personal", logo: null, role: "owner", isPersonal: true, isDefault: true, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }] : []), { id: preview.organization, slug: "live", name: "Live run", logo: null, role: "owner", isPersonal: false, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }], teams: [] }) });
     if (url.pathname.endsWith("/members")) return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ members: (["a", "b"] as const).map(name => ({ id: preview.people[name].id, email: preview.people[name].email, display_name: `Person ${name.toUpperCase()}`, role: name === "a" ? "owner" : "member", created_at: "" })) }) });
-    const reply = await fetch(`${preview.url}/preview/p/${lease}${url.pathname}`, { method: request.method(), headers: { authorization: request.headers().authorization ?? "", "content-type": "application/json" }, ...(request.postData() && { body: request.postData()! }) });
+    const reply = await fetch(`${preview.url}/preview/p/${lease}${url.pathname}${url.search}`, { method: request.method(), headers: { authorization: request.headers().authorization ?? "", "content-type": "application/json" }, ...(request.postData() && { body: request.postData()! }) });
     return route.fulfill({ status: reply.status, headers: cors, contentType: "application/json", body: await reply.text() });
   });
   await page.exposeFunction("nativeInvoke", async (op: string, args: Args) => {

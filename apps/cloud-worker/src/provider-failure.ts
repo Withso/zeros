@@ -2,6 +2,7 @@ import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { cloudFailureMessage, CloudProviderFailureSchema, type CloudProviderFailure, type CloudV2Agent } from "@zeros/protocol/cloud-v2-relay";
 import type { BridgeAgentFailure } from "@zeros/protocol/messages";
+import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { normalizeProviderError } from "./drivers/shared/provider-error";
 import { WorkspaceError, type WorkerConfig } from "./workspace/scope";
 
@@ -18,6 +19,31 @@ const kindForReason: Record<CloudProviderFailure["reason"], BridgeAgentFailure["
   "creator-required": "auth-required",
 };
 const object = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" ? value as Record<string, unknown> : undefined;
+
+const UNEXPLAINED = "The agent could not complete this request.", OWN_WORDS_MAX = 2_000;
+const CLOSED_CODE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+const NATIVE = Symbol("native-failure");
+export type NativeFailure = { code?: string; status?: number };
+
+/** The provider's own code and HTTP status. A driver's cleaned error keeps them where only this reads them. A kind of ours is no code of its. */
+export function nativeFailure(provider: CloudV2Agent, error: unknown): NativeFailure {
+  const kept = (object(error) as { [NATIVE]?: NativeFailure } | undefined)?.[NATIVE];
+  if (kept) return kept;
+  const { code, status } = normalizeProviderError(provider, error);
+  return { ...(code && CLOSED_CODE.test(code) && !(code in reasonForKind) && code !== "protocol-error" && redactLogSecrets(code) === code ? { code } : {}),
+    ...(status !== undefined ? { status } : {}) };
+}
+
+/** An error of this program: neither one that a driver cleaned nor a notice from the agent's own stream. */
+export const programError = (error: unknown): error is Error => error instanceof Error && !(NATIVE in error);
+
+/** What the agent itself said, for the person who started the turn. Only an error its driver cleaned, or a notice from its own
+ * stream: the driver took its credentials out, this takes out every other known kind. */
+function ownWords(error: unknown): string | undefined {
+  if (programError(error)) return;
+  const said = object(error)?.message;
+  return typeof said === "string" ? sanitizeProviderDisplayText(said).slice(0, OWN_WORDS_MAX).trim() || undefined : undefined;
+}
 
 function retryAt(value: unknown, now = Date.now()): number | undefined {
   const seen = new Set<unknown>();
@@ -63,8 +89,9 @@ export function providerFailure(provider: CloudV2Agent, error: unknown, stage?: 
     source: "provider" as const, provider, reason,
     ...(deadline !== undefined ? { retryAt: deadline } : {}),
   } : undefined;
-  return { kind: cloud ? kindForReason[cloud.reason] : "protocol-error", agentId: provider, ...(stage ? { stage } : {}),
-    message: cloud ? cloudFailureMessage(cloud) : "The agent could not complete this request.", ...(cloud ? { cloud } : {}) };
+  const { code: providerCode } = nativeFailure(provider, error);
+  return { kind: cloud ? kindForReason[cloud.reason] : "protocol-error", agentId: provider, ...(stage ? { stage } : {}), ...(providerCode ? { providerCode } : {}),
+    message: cloud ? cloudFailureMessage(cloud) : ownWords(error) ?? UNEXPLAINED, ...(cloud ? { cloud } : {}) };
 }
 
 /** One verdict for advertised readiness and every new native admission. */
@@ -80,6 +107,8 @@ export function providerAvailability(provider: CloudV2Agent, config: WorkerConfi
 
 export function retainProviderFailure(provider: CloudV2Agent, error: unknown, message: string): Error {
   const failure = providerFailure(provider, error);
-  return Object.assign(new Error(message), { code: failure.providerCode ?? (failure.cloud?.source === "provider" && failure.cloud.reason === "model-unavailable" ? "model-unavailable" : failure.kind),
-    ...(failure.cloud ? { cloud: failure.cloud } : {}) });
+  const { cloud } = failure;
+  const retained = Object.assign(new Error(message), { code: cloud?.source === "provider" ? cloud.reason === "model-unavailable" ? "model-unavailable" : failure.kind
+    : failure.providerCode ?? failure.kind, ...(cloud ? { cloud } : {}) });
+  return Object.defineProperty(retained, NATIVE, { value: nativeFailure(provider, error) });
 }

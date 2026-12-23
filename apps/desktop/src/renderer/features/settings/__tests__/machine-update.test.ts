@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+import { act, cloneElement, createElement, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { HostUpdate } from "@zeros/protocol/remote-host-update";
+
+const hostUpdate = vi.hoisted(() => ({ show: vi.fn(), start: vi.fn(), cancel: vi.fn() }));
+const page = vi.hoisted(() => ({ generation: 0, said: vi.fn() }));
+vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => ({ hostUpdate }) }));
+vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: () => page.generation }));
+vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
+  Tooltip: ({ label, children }: { label: string; children: ReactElement }) => cloneElement(children, { "data-reason": label }) }));
+vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: (text: string) => page.said("error", text), success: (text: string) => page.said("success", text) } }));
+
+import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
+import { MachineUpdate, machineUpdateView } from "../machine-update";
+
+let there: HostUpdate | "none";
+const newer: HostUpdate = { version: "0.4.1", available: "0.4.2", state: "idle" };
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  vi.resetAllMocks();
+  page.generation++;
+  there = newer;
+  hostUpdate.show.mockImplementation(async () => structuredClone(there));
+});
+afterEach(() => { vi.useRealTimers(); });
+
+const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+async function show(connected = true) {
+  const parent = document.createElement("div");
+  document.body.appendChild(parent);
+  const root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
+  const draw = async (connected: boolean) => {
+    await act(async () => { root.render(createElement(MachineUpdate, { machine: { hostId: "h", pairing: "p", name: "Studio", connected } as never, computer: "Studio", surfaceActive: true })); });
+    await settle();
+  };
+  await draw(connected);
+  return { parent, draw };
+}
+const button = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}: Zeros"]`);
+const press = async (label: string) => { await act(async () => button(label)!.click()); await settle(); };
+
+it.each<[string, Partial<HostUpdate>, object]>([
+  ["current", { available: undefined }, { line: "Version 0.4.1", offers: null }],
+  ["a build without a name", { version: "Build 41", available: undefined }, { line: "Build 41", offers: null }],
+  ["behind", {}, { line: "Version 0.4.1 · 0.4.2 available", offers: "update" }],
+  ["waiting for its work to end", { state: "waiting" }, { line: "Updates to 0.4.2 when nothing runs", offers: "cancel" }],
+  ["being updated", { state: "updating" }, { line: "Updating to 0.4.2…", offers: null }],
+  ["looking at night, with nothing new", { state: "updating", available: undefined }, { line: "Version 0.4.1", offers: null }],
+  ["started by hand", { state: "by-hand" }, { line: "Version 0.4.1 · 0.4.2 available", offers: "update", off: "Update it on that computer." }],
+])("shows a computer that is %s", (_, change, expected) => { expect(machineUpdateView({ ...newer, ...change })).toEqual(expected); });
+
+it("shows nothing for a computer that can't say", async () => {
+  there = "none";
+  expect((await show()).parent.textContent).toBe("");
+});
+
+it("waits with the computer, follows it through its restart, and names what was installed", async () => {
+  hostUpdate.start.mockImplementation(async () => { there = { ...newer, state: "waiting" }; });
+  const { parent, draw } = await show();
+  await press("Update");
+  expect(parent.textContent).toContain("Updates to 0.4.2 when nothing runs");
+  there = { ...newer, state: "updating" };
+  await settle(3_000);
+  expect([parent.textContent, button("Cancel")]).toEqual([expect.stringContaining("Updating to 0.4.2…"), null]);
+  // Offline for it.
+  await draw(false);
+  const reads = hostUpdate.show.mock.calls.length;
+  await settle(60_000);
+  expect([parent.textContent, hostUpdate.show.mock.calls.length]).toEqual([expect.stringContaining("Updating to 0.4.2…"), reads]);
+  there = { version: "0.4.3", state: "idle", lastUpdate: { outcome: "updated", at: 9, version: "0.4.3" } };
+  await draw(true);
+  await settle(3_000);
+  expect(parent.textContent).toContain("Version 0.4.3");
+  expect(page.said.mock.calls).toEqual([["success", "Updated Zeros on Studio."]]);
+});
+
+it.each([["not-started", "The new version didn’t start. Studio still uses 0.4.1."], ["download-failed", "Couldn’t download Zeros. Check Studio’s connection."],
+  ["no-space", "Not enough space on Studio."], ["failed", "Couldn’t install Zeros on Studio."]] as const)("says why it stayed as it was: %s", async (outcome, words) => {
+  hostUpdate.start.mockImplementation(async () => { there = { ...newer, lastUpdate: { outcome, at: 9, version: "0.4.2" } }; });
+  await show();
+  await press("Update");
+  expect(page.said.mock.calls).toEqual([["error", words]]);
+  expect(button("Update")).not.toBeNull();
+});
+
+it("says nothing about an update that another device asked for, or one taken back", async () => {
+  hostUpdate.start.mockImplementation(async () => { there = { ...newer, state: "waiting" }; });
+  hostUpdate.cancel.mockImplementation(async () => { there = newer; });
+  await show();
+  await press("Update");
+  await press("Cancel");
+  there = { version: "0.4.2", state: "idle", lastUpdate: { outcome: "updated", at: 9, version: "0.4.2" } };
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await settle(30_000);
+  expect(page.said).not.toHaveBeenCalled();
+});
+
+it("says when the computer refuses, and offers nothing while it is offline", async () => {
+  hostUpdate.start.mockRejectedValue(new RemoteRefusedError("host-operation-failed"));
+  const { draw } = await show();
+  await press("Update");
+  expect(page.said).toHaveBeenCalledOnce();
+  await draw(false);
+  expect(button("Update")?.dataset.reason).toBe("Connect to that computer first.");
+  hostUpdate.start.mockClear();
+  await press("Update");
+  expect(hostUpdate.start).not.toHaveBeenCalled();
+});

@@ -25,6 +25,7 @@ describe("the directory contract", () => {
     expect(Object.keys(mirror).sort()).toEqual(Object.keys(protocol).sort());
     for (const [name, value] of Object.entries(mirror)) {
       const theirs = protocol[name];
+      if (typeof value === "function") continue;
       if (value instanceof z.ZodType) expect([name, z.toJSONSchema(value)]).toEqual([name, z.toJSONSchema(theirs as z.ZodType)]);
       else expect([name, value]).toEqual([name, theirs]);
     }
@@ -39,6 +40,14 @@ describe("the directory contract", () => {
     ["a full terminal without trust", false, value => { value.members[0]!.trusted = false; }],
     ["no age limit", false, value => { value.maxAgeMs = null; }],
     ["a stranger on a personal machine", false, value => { value.machine.kind = "personal"; value.projects = []; value.members[0]!.projects = []; }],
+    ["format 2 with nothing new", true, value => { value.format = 2; }],
+    ["updates in format 2", true, value => { value.format = 2; value.machine.automaticUpdates = false; }],
+    ["updates in format 1", false, value => { value.machine.automaticUpdates = false; }],
+    ["agents per project", true, value => { value.format = 2; value.members[0]!.projects[0]!.agentsMayControl = true; }],
+    ["agents per project in format 1", false, value => { value.members[0]!.projects[0]!.agentsMayControl = true; }],
+    ["agents per person on an organization machine", false, value => { value.format = 2; value.members[0]!.agentsMayControl = true; }],
+    ["agents of a personal machine's owner", true, value => { Object.assign(value, { format: 2, maxAgeMs: null, projects: [] });
+      Object.assign(value.machine, { kind: "personal", ownerId: value.members[0]!.accountId }); Object.assign(value.members[0]!, { projects: [], agentsMayControl: true }); }],
     ["a personal machine with projects", false, value => { value.machine.kind = "personal"; value.machine.ownerId = value.members[0]!.accountId; }],
   ])("agrees with the host about %s", (_, valid, change) => {
     const value = directory();

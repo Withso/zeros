@@ -8,7 +8,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import { githubGitAuthor } from "../github-git-author.js";
 import { heldOpen } from "../request-timing.js";
 import {
-  REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_DEFAULT_AGE_MS, REMOTE_DIRECTORY_FORMATS, REMOTE_DIRECTORY_MAX_BYTES,
+  REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_DEFAULT_AGE_MS, needsFormatTwo, REMOTE_DIRECTORY_FORMATS, REMOTE_DIRECTORY_MAX_BYTES,
   RemoteDirectoryRequestSchema, type RemoteDirectory, type RemoteDirectoryReply, type SignedText,
 } from "./directory-contract.js";
 import type { DirectorySigner } from "./directory-signer.js";
@@ -22,7 +22,7 @@ import type { MachineScope, RemoteMachineSignals } from "./machine-signals.js";
 type Input<T extends z.ZodType> = z.infer<T>;
 type MachineRow = {
   id: string; org_id: string | null; owner_user_id: string | null; host_id: string; profile_id: string; host_key: string; name: string | null;
-  trusted_people: boolean; offline_history: "allowed" | "prohibited"; max_age_ms: string | null; revision: string; facts_sha256: Buffer | null;
+  trusted_people: boolean; offline_history: "allowed" | "prohibited"; max_age_ms: string | null; automatic_updates: boolean; revision: string; facts_sha256: Buffer | null;
   last_answered_at: Date | null; released_at: Date | null; room_id: string | null; room_slot: string | null;
 };
 export type MachineRoom = { roomId: string; slot: string };
@@ -105,6 +105,7 @@ async function factsOf(tx: Tx, machine: MachineRow): Promise<Facts> {
     machine: {
       machineId: machine.id, kind: kindOf(machine), ownerId: (machine.org_id ?? machine.owner_user_id)!,
       trustedPeople: machine.trusted_people, offlineHistory: machine.offline_history,
+      ...(!machine.automatic_updates && { automaticUpdates: false }),
     },
     projects: [...new Map(access.map(row => [row.project_id, { projectId: row.project_id, name: shown(row.name, "Project") }])).values()],
     members: people.map(person => {
@@ -122,8 +123,14 @@ async function factsOf(tx: Tx, machine: MachineRow): Promise<Facts> {
   };
 }
 
-const documentOf = (machine: MachineRow, facts: Facts, revision: number, nonce: string, issuedAt: number): RemoteDirectory => ({
-  format: 1, audience: { hostId: machine.host_id, profileId: machine.profile_id, hostKey: machine.host_key },
+/** What a host that reads only format 1 can be told. A yes it can't be told is a no there. */
+const inFormatOne = (facts: Facts): Facts => ({
+  ...facts, machine: { ...facts.machine, automaticUpdates: undefined },
+  members: facts.members.map(person => ({ ...person, agentsMayControl: undefined, projects: person.projects.map(project => ({ ...project, agentsMayControl: undefined })) })),
+});
+
+const documentOf = (machine: MachineRow, format: 1 | 2, facts: Facts, revision: number, nonce: string, issuedAt: number): RemoteDirectory => ({
+  format, audience: { hostId: machine.host_id, profileId: machine.profile_id, hostKey: machine.host_key },
   revision, nonce, issuedAt, ...facts,
 });
 
@@ -199,12 +206,13 @@ export class RemoteMachines {
   }
 
   /** The directory now, or null while the host holds exactly this one and did not ask for a fresh copy. */
-  private current({ machineId }: MachineScope, { after, nonce }: { after: number | null; nonce: string }): Promise<RemoteDirectory | null> {
+  private current({ machineId }: MachineScope, { after, nonce, formats }: Pick<Input<typeof RemoteDirectoryRequestSchema>, "after" | "nonce" | "formats">): Promise<RemoteDirectory | null> {
     return withSystemTx(this.pool, async tx => {
       const machine = (await tx.query<MachineRow>("SELECT * FROM remote_machines WHERE id = $1 FOR NO KEY UPDATE", [machineId])).rows[0];
       if (!machine) throw proofInvalid();
-      const facts = await factsOf(tx, machine);
-      const digest = createHash("sha256").update(JSON.stringify(facts)).digest();
+      const all = await factsOf(tx, machine), facts = formats.newest < 2 ? inFormatOne(all) : all, format = needsFormatTwo(facts) || formats.oldest > 1 ? 2 : 1;
+      // Of what this host is told, so a host that begins to read more is told more under a new number.
+      const digest = createHash("sha256").update(JSON.stringify(format === 1 ? facts : [format, facts])).digest();
       let revision = Number(machine.revision);
       // A host that holds a higher number outlived a restored backup: only a higher one still reaches it.
       if (!machine.facts_sha256?.equals(digest) || (after ?? 0) > revision)
@@ -212,7 +220,7 @@ export class RemoteMachines {
           WHERE id = $1 RETURNING revision`, [machineId, digest, after ?? 0])).rows[0]!.revision);
       if (!machine.last_answered_at || Date.now() - machine.last_answered_at.getTime() > SEEN_MS)
         await tx.query("UPDATE remote_machines SET last_answered_at = clock_timestamp() WHERE id = $1", [machineId]);
-      return revision === after ? null : documentOf(machine, facts, revision, nonce, this.now());
+      return revision === after ? null : documentOf(machine, format, facts, revision, nonce, this.now());
     });
   }
 
@@ -275,13 +283,14 @@ export class RemoteMachines {
     });
   }
 
-  detail(userId: string, machineId: string): Promise<RemoteMachineDetail> {
+  /** `withUpdates`: an app that does not ask for that rule reads the answer strictly. */
+  detail(userId: string, machineId: string, withUpdates = false): Promise<RemoteMachineDetail> {
     return withSystemTx(this.pool, async tx => {
       const machine = await this.administered(tx, userId, machineId, false);
       const facts = await factsOf(tx, machine), own = facts.members.find(person => person.accountId === userId);
       return {
         machine: view(machine, true, own?.devices ?? null),
-        settings: { trustedPeople: machine.trusted_people, offlineHistory: machine.offline_history, maxAgeMs: facts.maxAgeMs },
+        settings: { trustedPeople: machine.trusted_people, offlineHistory: machine.offline_history, maxAgeMs: facts.maxAgeMs, ...(withUpdates && { automaticUpdates: machine.automatic_updates }) },
         people: facts.members.map(person => ({
           accountId: person.accountId, name: person.name, trusted: person.trusted, fullTerminal: person.fullTerminal, devices: person.devices.length,
           projects: person.projects.map(({ revision: _revision, ...project }) => project),
@@ -319,10 +328,11 @@ export class RemoteMachines {
       if (!machine.org_id && Object.keys(rules).length)
         throw new HttpError(409, "machine_personal", "Those settings are for an organization's computer");
       if ((expected?.trustedPeople ?? machine.trusted_people) !== machine.trusted_people || (expected?.offlineHistory ?? machine.offline_history) !== machine.offline_history ||
+        (expected?.automaticUpdates ?? machine.automatic_updates) !== machine.automatic_updates ||
         (expected?.maxAgeMs !== undefined && expected.maxAgeMs !== Number(machine.max_age_ms))) throw changed();
       await tx.query(`UPDATE remote_machines SET name = coalesce($2, name), trusted_people = coalesce($3, trusted_people),
-        offline_history = coalesce($4, offline_history), max_age_ms = coalesce($5, max_age_ms) WHERE id = $1`,
-      [machineId, name ?? null, rules.trustedPeople ?? null, rules.offlineHistory ?? null, rules.maxAgeMs ?? null]);
+        offline_history = coalesce($4, offline_history), max_age_ms = coalesce($5, max_age_ms), automatic_updates = coalesce($6, automatic_updates) WHERE id = $1`,
+      [machineId, name ?? null, rules.trustedPeople ?? null, rules.offlineHistory ?? null, rules.maxAgeMs ?? null, rules.automaticUpdates ?? null]);
       if (rules.trustedPeople === false)
         await tx.query("UPDATE remote_machine_people SET trusted = false, full_terminal = false WHERE machine_id = $1 AND trusted", [machineId]);
       return { fields: Object.keys(input).filter(field => field !== "expected") };
@@ -460,7 +470,7 @@ export class RemoteMachines {
     const facts = await factsOf(tx, (await this.locked(tx, machine.id))!);
     if (facts.members.length > REMOTE_MACHINE_LIMITS.people) throw limited("people");
     if (facts.projects.length > REMOTE_MACHINE_LIMITS.projects) throw limited("projects");
-    if (Buffer.byteLength(JSON.stringify(documentOf(machine, facts, Number.MAX_SAFE_INTEGER, "n".repeat(43), Number.MAX_SAFE_INTEGER))) > EDIT_BYTES) throw tooLarge();
+    if (Buffer.byteLength(JSON.stringify(documentOf(machine, 2, facts, Number.MAX_SAFE_INTEGER, "n".repeat(43), Number.MAX_SAFE_INTEGER))) > EDIT_BYTES) throw tooLarge();
   }
 
   private async locked(tx: Tx, machineId: string): Promise<MachineRow | undefined> {

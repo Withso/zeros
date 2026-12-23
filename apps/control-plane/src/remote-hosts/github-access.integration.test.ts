@@ -32,10 +32,10 @@ beforeAll(async () => {
 });
 afterAll(() => pool.end());
 
-function request(use = "push", change = {}, signer = device, outer = host) {
+function request(use = "push", change = {}, signer = device, outer = host, pullRequest?: object) {
   const text = JSON.stringify({ format: 1, hostId, profileId, operationId: id(), use, project: "owner/web", at: Date.now(), ...change });
   const intent = { payload: text, deviceKey: device.key, signature: sign(null, remoteGithubSigned("intent", text), signer.privateKey).toString("base64url") };
-  const payload = JSON.stringify({ format: 1, hostId, profileId, intent });
+  const payload = JSON.stringify({ format: 1, hostId, profileId, intent, ...(pullRequest && { pullRequest }) });
   return JSON.stringify({ payload, keyId: createHash("sha256").update(host.key).digest("base64url").slice(0,16),
     signature: sign(null, remoteGithubSigned("request", payload), outer.privateKey).toString("base64url") });
 }
@@ -255,4 +255,71 @@ test("keeps a repository's name in no table and no log, whatever became of the r
   expect(kept.some(row => row.includes(machine))).toBe(true);
   for (const word of ["planted", Buffer.from("planted").toString("hex"), Buffer.from("planted-").toString("base64").slice(0, 8)])
     expect(kept.filter(row => row.includes(word))).toEqual([]);
+});
+
+const asked = { head: "zeros/" + id(), base: "main", title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false };
+const digest = (pull: typeof asked) => createHash("sha256").update(JSON.stringify({ base: pull.base, body: pull.body, draft: pull.draft, head: pull.head, title: pull.title })).digest("base64url");
+const pull = (sent: object = asked, signedFor = asked) => request("pull-request", { pullRequest: digest(signedFor) }, device, host, sent);
+
+function github(f: ReturnType<typeof setup>, answers: { found?: number[]; create?: () => Response }) {
+  const sent: { method: string; url: string; body?: unknown; token: string | null }[] = [], found = [...answers.found ?? []];
+  const own = Reflect.get(f.restart(), "fetcher") as typeof fetch;
+  const fetcher: typeof fetch = async (url, init) => {
+    if (!String(url).includes("/pulls")) return own(url, init);
+    sent.push({ method: init?.method ?? "GET", url: String(url), ...(init?.body && { body: JSON.parse(String(init.body)) }), token: new Headers(init?.headers).get("authorization") });
+    if (init?.method === "POST") return answers.create!();
+    const number = found.shift();
+    return Response.json(number ? [{ number }] : []);
+  };
+  const access = new RemoteGithubAccess(pool, keys, config, f.source, fetcher);
+  return { sent, send: async (body: string) => githubRoute(access).request("/v1/remote-hosts/github-access", { method: "POST", body }) };
+}
+
+test("opens a pull request with exactly the words the device signed, and keeps the right to itself", async () => {
+  const f = setup(), g = github(f, { create: () => Response.json({ number: 12, html_url: "https://elsewhere.test" }, { status: 201 }) });
+  f.state.revoked = true;
+  const body = pull(), reply = await g.send(body);
+  expect(await reply.json()).toEqual({ state: "pull-request", number: 12, url: "https://github.com/owner/web/pull/12", existing: false });
+  expect(g.sent.map(({ method, body }) => [method, body])).toEqual([["GET", undefined], ["POST", asked]]);
+  expect(g.sent.every(({ token }) => token === "Bearer " + f.scoped)).toBe(true);
+  expect(f.calls).toEqual([{ target: "owner", repositories: ["web"], permissions: { metadata: "read", pull_requests: "write" } }]);
+  // The scoped token is over at once, and the same press opens nothing twice.
+  expect(f.state.attempts).toBe(1);
+  expect((await g.send(body)).status).toBe(409);
+  expect(g.sent).toHaveLength(2);
+});
+
+test("gives a host nothing when it changes a word after the press", async () => {
+  const f = setup(), g = github(f, {});
+  for (const change of [{ title: "Another title" }, { body: "" }, { base: "release" }, { head: "zeros/" + id() }, { draft: true }])
+    expect((await g.send(pull({ ...asked, ...change }))).status).toBe(403);
+  expect((await g.send(request("pull-request", { pullRequest: digest(asked) }))).status).toBe(403);
+  expect((await g.send(request("push", {}, device, host, asked))).status).toBe(403);
+  expect([g.sent, f.calls]).toEqual([[], []]);
+});
+
+test.each([
+  ["finds the one this branch already has", { found: [7] }, { state: "pull-request", number: 7, url: "https://github.com/owner/web/pull/7", existing: true }, 1],
+  ["finds the one somebody opened meanwhile", { found: [0, 8], create: () => Response.json({ errors: [{ message: "A pull request already exists for owner:x." }] }, { status: 422 }) },
+    { state: "pull-request", number: 8, url: "https://github.com/owner/web/pull/8", existing: true }, 3],
+  ["finds its own after GitHub's answer was lost", { found: [0, 9], create: () => { throw new Error("socket"); } },
+    { state: "pull-request", number: 9, url: "https://github.com/owner/web/pull/9", existing: false }, 3],
+  ["says that there is nothing to open", { create: () => Response.json({ errors: [{ message: "No commits between main and zeros/x" }] }, { status: 422 }) }, { state: "refused", reason: "pull-request-empty" }, 2],
+  ["says that GitHub refused it", { create: () => Response.json({ message: "Validation Failed" }, { status: 422 }) }, { state: "refused", reason: "pull-request-refused" }, 3],
+] as const)("%s", async (_, answers, expected, asks) => {
+  const f = setup(), g = github(f, answers as never);
+  expect(await (await g.send(pull())).json()).toEqual(expected);
+  expect(g.sent).toHaveLength(asks);
+});
+
+test("never reads an outage as a refusal", async () => {
+  const f = setup(), g = github(f, { create: () => new Response(null, { status: 502 }) });
+  expect((await g.send(pull())).status).toBe(503);
+});
+
+test("says so when the GitHub App may not open pull requests", async () => {
+  const f = setup(), g = github(f, {});
+  f.state.scopedStatus = 422;
+  expect(await (await g.send(pull())).json()).toEqual({ state: "refused", reason: "pull-request-refused" });
+  expect(g.sent).toEqual([]);
 });

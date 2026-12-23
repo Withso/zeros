@@ -17,7 +17,7 @@ import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { RemoteSignedTextSchema, type SignedText } from "./directory-contract.js";
 import {
   REMOTE_GITHUB_INTENT_AGE_MS, REMOTE_GITHUB_TOKEN_MS, RemoteGithubIntentSchema, RemoteGithubRequestSchema,
-  remoteGithubSigned, type RemoteGithubReply,
+  remoteGithubSigned, remotePullRequestText, type RemoteGithubReply, type RemotePullRequest,
 } from "./github-contract.js";
 import { cloudGithubUnavailableReason } from "../cloud/github-failure.js";
 import { GithubRevocations } from "./github-revocations.js";
@@ -29,6 +29,7 @@ const invalid = () => new HttpError(403, "invalid_proof", "Access was not signed
 const signIn = () => new HttpError(401, "github_authorization_required", "Connect the GitHub App again.");
 const unavailable = () => new Error("GitHub unavailable");
 const route = "/v1/remote-hosts/github-access";
+const pullRequest = z.object({ number: z.int().positive() });
 const repository = z.object({ id: z.int().positive(), full_name: z.string() });
 const credential = z.object({ token: z.string().regex(/^[A-Za-z0-9_.-]{10,2048}$/), expires_at: z.string().nullish() });
 
@@ -121,6 +122,37 @@ export class RemoteGithubAccess {
     throw unavailable();
   }
 
+  /** Opens it as the person, or finds the one this branch already has. */
+  private async openPullRequest(token: string, project: string, asked: RemotePullRequest): Promise<RemoteGithubReply> {
+    const pulls = this.config.apiBaseUrl + "/repos/" + project + "/pulls";
+    const headers = { authorization: "Bearer " + token, accept: "application/vnd.github+json", "content-type": "application/json" };
+    const opened = (number: number, existing: boolean): RemoteGithubReply =>
+      ({ state: "pull-request", number, url: "https://github.com/" + project + "/pull/" + number, existing });
+    const find = async () => {
+      const body = await this.answer(await this.fetcher(pulls + "?state=open&per_page=1&head=" + encodeURIComponent(project.split("/")[0] + ":" + asked.head),
+        { headers, redirect: "manual", signal: AbortSignal.timeout(8_000) }));
+      return body === null ? null : z.array(pullRequest).max(1).parse(body)[0]?.number;
+    };
+    const before = await find();
+    if (before === null) return { state: "refused", reason: "repository-refused" };
+    if (before) return opened(before, true);
+    let response: Response | null = null;
+    try {
+      response = await this.fetcher(pulls, { method: "POST", headers, redirect: "manual", signal: AbortSignal.timeout(15_000), body: JSON.stringify(asked) });
+      if (response.status === 201) return opened(pullRequest.parse(await boundedJson(response, 1024 * 1024, AbortSignal.timeout(5_000))).number, false);
+    } catch { /* GitHub may have opened it all the same. */ }
+    if (response && response.status >= 400 && response.status < 500 && response.status !== 422) {
+      await this.answer(response);
+      return { state: "refused", reason: "pull-request-refused" };
+    }
+    const said = response?.status === 422 ? JSON.stringify(await boundedJson(response, 64 * 1024, AbortSignal.timeout(5_000)).catch(() => null)) : "";
+    if (/No commits between/i.test(said)) return { state: "refused", reason: "pull-request-empty" };
+    const after = await find();
+    if (after) return opened(after, response?.status === 422);
+    if (response?.status === 422) return { state: "refused", reason: "pull-request-refused" };
+    throw unavailable();
+  }
+
   async access(signed: SignedText): Promise<RemoteGithubReply> {
     const request = parse(RemoteGithubRequestSchema, signed.payload);
     const { hostId, profileId, intent } = request;
@@ -130,20 +162,22 @@ export class RemoteGithubAccess {
     if (!ed25519Verified(intent.deviceKey, remoteGithubSigned("intent", intent.payload), intent.signature)) throw invalid();
     const asked = parse(RemoteGithubIntentSchema, intent.payload);
     if (asked.hostId !== hostId || asked.profileId !== profileId) throw invalid();
+    const { pullRequest } = request;
+    if ((pullRequest && createHash("sha256").update(remotePullRequestText(pullRequest)).digest("base64url")) !== asked.pullRequest) throw invalid();
     const claim = createHash("sha256").update(intent.deviceKey + "/" + asked.operationId).digest();
     const person = await this.member(machine.id, intent.deviceKey);
-    const push = asked.use === "push";
+    const push = asked.use === "push", writes = push || !!pullRequest;
     const claimed = await withSystemTx(this.pool, async tx => {
       const saved = await tx.query(`INSERT INTO remote_github_claims(claim,expires_at)
-        VALUES ($1,clock_timestamp() + $2::interval) ON CONFLICT DO NOTHING`, [claim,push ? "30 days" : "1 hour"]);
+        VALUES ($1,clock_timestamp() + $2::interval) ON CONFLICT DO NOTHING`, [claim,writes ? "30 days" : "1 hour"]);
       if (!saved.rowCount) return false;
-      if (push) await tx.query(`INSERT INTO remote_github_access (claim,machine_id,user_id,result)
+      if (writes) await tx.query(`INSERT INTO remote_github_access (claim,machine_id,user_id,result)
         VALUES ($1,$2,$3,'unavailable')`, [claim,machine.id,person?.user_id ?? null]);
       return true;
     });
     if (!claimed) throw new HttpError(409, "operation_used", "This operation was already answered");
-    const record = (result: Refusal | "issued") => push && withSystemTx(this.pool, async tx => {
-      await tx.query("UPDATE remote_github_access SET result=$2 WHERE claim=$1", [claim,result]);
+    const record = (result: Refusal | "issued") => writes && withSystemTx(this.pool, async tx => {
+      await tx.query("UPDATE remote_github_access SET result=$2 WHERE claim=$1", [claim,result.startsWith("pull-request") ? "repository-refused" : result]);
     });
     const refused = async (reason: Refusal): Promise<RemoteGithubReply> => {
       await record(reason);
@@ -171,7 +205,7 @@ export class RemoteGithubAccess {
       };
       const repo = await inspect(await readRepository(github.accessToken));
       if (!repo) return refused("repository-refused");
-      if (push) await withSystemTx(this.pool, async tx => {
+      if (writes) await withSystemTx(this.pool, async tx => {
         await tx.query("UPDATE remote_github_access SET repository_id=$2 WHERE claim=$1", [claim,repo]);
       });
       const [target, name] = asked.project.split("/");
@@ -182,10 +216,15 @@ export class RemoteGithubAccess {
       if (Math.abs(asked.at - Date.now()) > REMOTE_GITHUB_INTENT_AGE_MS) return refused("device-clock-wrong");
       const started = Date.now();
       const scoped = await this.application("POST", { access_token: github.accessToken, target, repositories: [name],
-        permissions: { metadata: "read", contents: push ? "write" : "read", ...(workflows && { workflows: "write" }) } });
+        permissions: { metadata: "read", ...(pullRequest ? { pull_requests: "write" } : { contents: push ? "write" : "read", ...(workflows && { workflows: "write" }) }) } });
       if (scoped.status === 401) {
         await scoped.body?.cancel();
         throw unavailable();
+      }
+      // The GitHub App may not open pull requests there.
+      if (pullRequest && scoped.status === 422) {
+        await scoped.body?.cancel();
+        return refused("pull-request-refused");
       }
       const answer = await this.answer(scoped);
       if (answer === null) return refused("repository-refused");
@@ -219,6 +258,12 @@ export class RemoteGithubAccess {
       await github.assertCurrent();
       const after = await changed();
       if (after) return refused(after);
+      if (pullRequest) try {
+        const reply = await this.openPullRequest(token, asked.project, pullRequest);
+        if (reply.state === "refused") return refused(reply.reason);
+        await record("issued");
+        return reply;
+      } finally { await this.revoke(token).catch(() => false); }
       const expiresInMs = Math.min(deadline, expiresAt) - Date.now();
       if (!(expiresInMs > 0)) throw unavailable();
       await record("issued");
@@ -249,7 +294,7 @@ export function githubRoute(access: RemoteGithubAccess) {
   app.post(route, async c => {
     c.header("Cache-Control", "no-store");
     try {
-      const signed = RemoteSignedTextSchema.safeParse(await boundedJson(c.req.raw, 4096, AbortSignal.timeout(5_000)).catch(() => null));
+      const signed = RemoteSignedTextSchema.safeParse(await boundedJson(c.req.raw, 64 * 1024, AbortSignal.timeout(5_000)).catch(() => null));
       if (!signed.success) return c.body(null,400);
       return c.json(await access.access(signed.data));
     } catch (error) {

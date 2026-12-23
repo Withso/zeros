@@ -95,6 +95,16 @@ export const CloudV2CheckoutFailureSchema = z.object({
     "auth_failed", "remote_unreachable", "timeout", "cancelled", "output_limit", "spawn_failed", "invalid_state", "unknown"]),
 }).strict();
 export type CloudV2CheckoutFailure = z.infer<typeof CloudV2CheckoutFailureSchema>;
+const failureWord = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+/** One failed turn for the control plane's log: closed words, and the provider's own code and HTTP status. Never its text,
+ * a chat or a person. An older control plane answers 404, which changes nothing. */
+export const CloudV2TurnFailureSchema = z.object({
+  agent: z.enum(["claude", "codex", "cursor"]), kind: failureWord, step: failureWord, reason: failureWord, cloud: failureWord.optional(),
+  code: z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/).optional(), status: z.number().int().min(100).max(599).optional(),
+  /** Whether the agent had written, thought or used a tool in this turn. */
+  answered: z.boolean(),
+}).strict();
+export type CloudV2TurnFailure = z.infer<typeof CloudV2TurnFailureSchema>;
 /** R2: the worker holds who may act from authority freshness instead of renewing each context. */
 export const MESSAGE_AUTHORITY_FEATURE = "message-authority-v1";
 export const HISTORY_DIGEST_DELETIONS_FEATURE = "history-digest-deletions-v1";

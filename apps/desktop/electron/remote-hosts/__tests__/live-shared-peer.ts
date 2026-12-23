@@ -41,7 +41,7 @@ export function peer({ home, lease, login, account, relay, ask }: {
     remote_hosts_connect: args => service.connect(caller, args.hostId!),
     remote_hosts_operate: args => service.operate(caller, args.hostId!, args.operation!, args.destination!, args.params, ask),
     remote_hosts_read: args => service.read(caller, args.hostId!, args.operation!, args.destination, args.params!),
-    remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response),
+    remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response, ask),
     remote_hosts_pair: args => service.startPairing(caller, args as never),
     remote_hosts_pair_answer: args => service.answerPairing(caller, args.pairingId!, args.go!),
   };

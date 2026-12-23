@@ -1399,7 +1399,7 @@ export class CloudWorker {
       for (const entry of this.repositories.values()) void entry.dispose();
       this.repositories = repositories;
       this.syncRepositories = syncServicesOf(scope, sync, repositories);
-      this.store = store; this.workspace = workspace; this.mcp = mcp; this.agents = agents; agents.setExecutionContexts(this.contexts, this.personal, this.options.log);
+      this.store = store; this.workspace = workspace; this.mcp = mcp; this.agents = agents; agents.setExecutionContexts(this.contexts, this.personal, this.options.log, this.options.transport.reportTurnFailure?.bind(this.options.transport));
       agents.commitIdentity = (contextId, identity) => this.contextGit(contextId, identity); this.reviews = reviews;
       agents.turnsHeld = () => this.turnsHeld;
       const transport = this.options.transport;
