@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  "0354_cloud_workspace_commands.sql": {
+  "0355_cloud_workspace_commands.sql": {
     "widen-check": [`ALTER TABLE local_command_requests
   DROP CONSTRAINT local_command_requests_check1,
   ADD CONSTRAINT local_command_requests_open_target CHECK (phase='terminal' OR (sender_user_id IS NOT NULL AND message_sequence IS NOT NULL
