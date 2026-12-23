@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { OtherAccountError } from "../../../shared/mac-access";
+import { MacRefusedError } from "../../../shared/mac-access";
 import { z } from "zod";
 import { listProjects } from "../db/projects";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
@@ -13,7 +13,7 @@ const configuration = z.strictObject({
   base: z.url({ protocol: /^https$/ }).max(2048),
   selection: z.union([z.literal("all"), z.array(z.uuid()).max(1000)]),
 });
-const result = z.strictObject({ status: z.int(), data: z.unknown() });
+const result = z.strictObject({ status: z.int(), data: z.unknown(), code: z.string().optional() });
 const command = z.strictObject({ type: z.literal("host.macAccess"), id: z.uuid(), config: configuration.nullable() });
 const answer = z.strictObject({ type: z.literal("host.macAnswer"), id: z.uuid(), result });
 type Configuration = z.infer<typeof configuration>;
@@ -77,7 +77,7 @@ export class MacAccess {
     this.last = config;
     const existing = this.running;
     if (existing) {
-      if (config.account !== existing.config.account) throw new OtherAccountError();
+      if (config.account !== existing.config.account) throw new MacRefusedError("other-account");
       if (!sameProfile(config, existing.config)) throw new Error("Another profile is serving");
       this.write = write;
       existing.config.selection = config.selection;
@@ -195,7 +195,7 @@ export class MacAccess {
       if (!config && last) this.giveBack(last.account);
       void session?.outcome.then(refused => write(JSON.stringify({ type: "engine.macOutcome", id, refused }) + "\n")).catch(() => {});
     } catch (error) {
-      write(JSON.stringify({ type: "engine.macAccess", id, ok: false, ...(error instanceof OtherAccountError && { otherAccount: true }) }) + "\n");
+      write(JSON.stringify({ type: "engine.macAccess", id, ok: false, ...(error instanceof MacRefusedError && { refused: error.refused }) }) + "\n");
     }
   }
 }

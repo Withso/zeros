@@ -1,11 +1,11 @@
 import type { BrowserWindow } from "electron";
-import { OtherAccountError, type MacProject, type MacRefusal, type MacSelection, type MacAccessView } from "../../shared/mac-access";
+import { MacRefusedError, type MacProject, type MacRefusal, type MacSelection, type MacAccessView } from "../../shared/mac-access";
 import { RelayRetry } from "../../src/engine/host/relay-retry";
 import { onWindowClosed } from "../window-closed";
 
-export async function askForMac(window: BrowserWindow, current: () => boolean) {
+export async function askForMac(window: BrowserWindow) {
   const { dialog } = await import("electron");
-  if (!current() || window.isDestroyed()) return false;
+  if (window.isDestroyed()) return false;
   const closed = new AbortController();
   const unsubscribe = onWindowClosed(window, () => closed.abort());
   try {
@@ -14,7 +14,7 @@ export async function askForMac(window: BrowserWindow, current: () => boolean) {
       detail: "Your other computers can read the projects you choose, send messages to agents here and approve what they ask to do. Approving a command runs it on this Mac. Zeros starts at login and keeps this Mac awake while it’s plugged in.",
       buttons: ["Allow", "Cancel"], defaultId: 1, cancelId: 1, signal: closed.signal,
     });
-    return result.response === 0 && !closed.signal.aborted && !window.isDestroyed() && current();
+    return result.response === 0 && !closed.signal.aborted && !window.isDestroyed();
   } finally { unsubscribe(); }
 }
 
@@ -69,7 +69,7 @@ export class DesktopMacAccess {
     } catch (error) {
       // What another account saved here, and its login item, stay.
       if (generation === this.generation) await this.suspend();
-      if (error instanceof OtherAccountError) return "other-account";
+      if (error instanceof MacRefusedError) return error.refused;
       throw error;
     }
     this.untold = false;

@@ -341,8 +341,13 @@ function forMac(owner: RemoteHostsIdentity) {
   if (!origin || !sameIdentityOf(signedInIdentity(), owner)) throw new Error("Unavailable");
   if (!ownMac) {
     const current = () => ownMac?.owner === owner && sameIdentityOf(signedInIdentity(), owner) && entitlements.entitled(owner);
+    // This Mac also serves with its window closed. Then nobody else reads the role again after it may have changed.
+    const settled = async () => {
+      await service.checked();
+      if (sameIdentityOf(signedInIdentity(), owner)) await entitlements.ensure(owner);
+    };
     const access = import("../../remote-hosts/mac-desktop").then(module => module.macDesktop({
-      owner, current, origin, base: controlPlaneBaseUrl(),
+      owner, current, settled, origin, base: controlPlaneBaseUrl(),
       request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
     }));
     ownMac = { owner, access };
@@ -352,7 +357,7 @@ function forMac(owner: RemoteHostsIdentity) {
   return ownMac.access;
 }
 
-export const remoteHostsMacAccess: CommandHandler = (args, event) => {
+export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
   const request = parsed(MacArgs, args), caller = callerOf(event);
   const owner = signedInIdentity(), window = getMainWindow();
   if (!macOrigin() || !owner || !window) return null;
@@ -362,22 +367,26 @@ export const remoteHostsMacAccess: CommandHandler = (args, event) => {
       documents.get(caller.contents) === caller.document && view.enabled && !view.revalidating &&
       sameIdentityOf(signedInIdentity(), owner) && entitlements.entitled(owner);
   };
-  if (!current()) return null;
-  return forMac(owner).then(async mac => {
-    if (!current()) return null;
-    if (request.action === "outcome") {
-      const refused = await mac.outcome();
-      return current() ? refused : null;
-    }
-    if (request.action === "enable") {
-      const { askForMac } = await import("../../remote-hosts/mac-access");
-      const refused = await mac.enable(() => askForMac(window, current));
-      if (refused) return current() ? { ...mac.view(), refused } : null;
-    } else if (request.action === "read") await mac.tried();
-    else if (request.action === "disable") await mac.disable();
-    else if (request.action === "select") await mac.select(request.selection);
-    return current() ? mac.view() : null;
-  });
+  // Main can be reading this account's role again just now, also when the person answers the question: that read decides.
+  const allowed = async () => {
+    await service.checked();
+    return current();
+  };
+  if (!await allowed()) return null;
+  const mac = await forMac(owner);
+  if (!await allowed()) return null;
+  if (request.action === "outcome") {
+    const refused = await mac.outcome();
+    return await allowed() ? refused : null;
+  }
+  if (request.action === "enable") {
+    const { askForMac } = await import("../../remote-hosts/mac-access");
+    const refused = await mac.enable(async () => await askForMac(window) && await allowed());
+    if (refused) return await allowed() ? { ...mac.view(), refused } : null;
+  } else if (request.action === "read") await mac.tried();
+  else if (request.action === "disable") await mac.disable();
+  else if (request.action === "select") await mac.select(request.selection);
+  return await allowed() ? mac.view() : null;
 };
 
 export const remoteHostsList: CommandHandler = (args, event) => {

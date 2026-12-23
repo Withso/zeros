@@ -96,10 +96,11 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   onTestFinished(() => writer.release());
   let plane!: Awaited<ReturnType<typeof loopbackDirectory>>;
   const asked: string[] = [], outcomes: Array<MacRefusal | null> = [], workers = new Set<ChildProcess>();
-  const state = { ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as Record<string, unknown>, signedIn: true, directory: true, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
+  const state = { ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as Record<string, unknown>, signedIn: true, directory: true, full: false, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
   const request = async (path: string, body: Record<string, never>) => {
     asked.push(path.split("/").at(-1)!);
     if (path !== "/v1/remote-hosts/machines") return { status: 200, data: await state.answer(path, body) };
+    if (state.full) return { status: 409, code: "machine_limit", data: { error: { code: "machine_limit" } } };
     const machineId = randomUUID();
     plane = await loopbackDirectory({ hostId: body.hostId!, profileId: body.profileId!, hostKey: body.hostKey! }, {
       revision: 1, maxAgeMs: null, projects: [],
@@ -129,7 +130,7 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   /** Main's side for whoever is signed in. What an engine asks reaches the newest one. */
   const signIn = (who: ReturnType<typeof person>, saved: "all" | null) => {
     const own: MacControl = control = new MacControl({
-      account: who.id, origin: STAGING, base: BASE, current: () => state.signedIn && control === own,
+      account: who.id, origin: STAGING, base: BASE, current: () => state.signedIn && control === own, settled: async () => {},
       request: async (_method, path, body) => (who === owner ? request(path, body as never)
         : { status: 200, data: who.sign(path, body as never) }) as never,
       send: message => { void runtime.accept(message, write); return true; },
@@ -144,7 +145,7 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
     signIn,
     off: () => access.disable(),
     /** The switch and the answer to the question it asks, up to what the toast would say. */
-    async on() { await access.enable(async () => true); return access.outcome(); },
+    async on() { return await access.enable(async () => true) ?? access.outcome(); },
     async quit() { await runtime.stop(); },
     async start() { runtime = engine(); await access.restore("all"); },
     room() {
@@ -237,6 +238,16 @@ it("lets a third computer in once another was switched off", { timeout: 60_000 }
   await vi.waitFor(() => expect(runningMacHosts()).toHaveLength(1), { timeout: 20_000 });
   expect(next.asked.at(-1)).toBe("ticket");
   expect(next.outcomes).toEqual(["room-limit"]);
+});
+
+it("says so when the account can't have another computer, and goes on once one was released", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), m = mac(relay, person(relay));
+  m.state.full = true;
+  expect(await m.on()).toBe("machine-limit");
+  expect([m.asked, m.workers.size, runningMacHosts()]).toEqual([["machines"], 0, []]);
+  m.state.full = false;
+  expect(await m.on()).toBeNull();
+  expect(m.asked).toEqual(["machines", "machines", "reserve", "ticket"]);
 });
 
 /** A Mac that is on and another computer that is connected and holds the pass that outlives the room. */

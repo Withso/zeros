@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { OtherAccountError } from "../../../../shared/mac-access";
+import { MacRefusedError } from "../../../../shared/mac-access";
 import { MacAccess } from "../mac-access";
 
 const account = randomUUID();
@@ -25,7 +25,7 @@ it("does not open a host for a status read and ends its single run on disable", 
   expect(runtime.active).toBe(false);
 });
 
-it.each([[new OtherAccountError(), { otherAccount: true }], [new Error("no room"), {}]])("tells the app apart that this Mac is another account's: %s", async (error, said) => {
+it.each([[new MacRefusedError("other-account"), { refused: "other-account" }], [new MacRefusedError("machine-limit"), { refused: "machine-limit" }], [new Error("no room"), {}]])("tells the app why it stays off, when that has words of its own: %s", async (error, said) => {
   const runtime = new MacAccess({ data: "/unused", profileKey: randomBytes(32), ports: {} as never }, async () => { throw error; });
   const write = vi.fn(), id = randomUUID();
   await runtime.accept({ type: "host.macAccess", id, config }, write);

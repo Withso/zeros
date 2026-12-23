@@ -21,6 +21,8 @@ export const REMOTE_MACHINE_CONTEXTS = Object.freeze({
 });
 /** A proof older or newer than this, by the control plane's clock, is refused. */
 export const REMOTE_MACHINE_PROOF_MS = 10 * 60_000;
+/** Computers one person can have enrolled as their own at the same time. */
+export const REMOTE_PERSONAL_MACHINE_LIMIT = 20;
 
 /** What the host's own key signs when `accountId` enrolls it. `organizationId` null: as that person's own machine. */
 export const remoteMachineHostProof = (value: { accountId: string; organizationId: string | null; hostId: string; profileId: string; at: number }): string =>

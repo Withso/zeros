@@ -14,13 +14,14 @@ const saved = z.strictObject({
 });
 
 export async function macDesktop(options: {
-  owner: RemoteHostsIdentity; current(): boolean; request: MachineRequest; origin: string; base: string;
+  owner: RemoteHostsIdentity; current(): boolean; settled(): Promise<void>; request: MachineRequest; origin: string; base: string;
 }) {
-  const { owner: { account }, base, origin, current } = options;
+  const { owner: { account }, base, origin, current, settled } = options;
+  await settled();
   if (!current()) throw new Error("Remote access unavailable");
   const root = app.getPath("userData");
   const send = attachMacControl(message => { void control.accept(message).catch(() => undefined); }, () => { void access.resume(); });
-  const control = new MacControl({ account, base, origin, send, request: options.request, current, outcome: refused => access.settled(refused) });
+  const control = new MacControl({ account, base, origin, send, request: options.request, current, settled, outcome: refused => access.settled(refused) });
   const access = new DesktopMacAccess({
     login: openAtLogin => app.setLoginItemSettings({ openAtLogin }),
     apply: selection => control.apply(selection),

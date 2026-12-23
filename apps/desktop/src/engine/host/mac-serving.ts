@@ -11,7 +11,7 @@ import { enrollHost } from "./enrollment";
 import { openMacConnector } from "./mac-connector";
 import { composeMacHost } from "./mac-host";
 import { openMacLedger } from "./mac-ledger";
-import { OtherAccountError, type MacRefusal } from "../../../shared/mac-access";
+import { MacRefusedError, type MacRefusal } from "../../../shared/mac-access";
 import type { ProjectSelection } from "./mac-workspaces";
 import { hostProfileLayout } from "./profile";
 import { issuerPost, signedRequest } from "./relay-room";
@@ -21,7 +21,7 @@ type Options = {
   data: string; profileKey: Buffer; ports: LocalEnginePorts;
   accountId: string; base: string; origin: string; signal: AbortSignal;
   projects(): ProjectSelection;
-  request(path: string, body: unknown): Promise<{ status: number; data: unknown }>;
+  request(path: string, body: unknown): Promise<{ status: number; data: unknown; code?: string }>;
 };
 
 const machines = "/v1/remote-hosts/machines";
@@ -100,13 +100,15 @@ export async function startMacServing(options: Options, connect = openMacConnect
     const enrolled = new HostDirectoryStore(db).read();
     if (!enrolled) {
       await enrollHost(db, identity, signer, {
-        accountId, base, machineRequest(method, path, body) {
+        accountId, base, async machineRequest(method, path, body) {
           if (!current() || method !== "POST" || path !== machines) throw new Error("Enrollment unavailable");
-          return options.request(path, body);
+          const reply = await options.request(path, body);
+          if (reply.code === "machine_limit") throw new MacRefusedError("machine-limit");
+          return reply;
         },
       }, { organizationId: null, name: hostname().replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 64) || "Mac" });
     } else if (enrolled.directory && (enrolled.directory.machine.kind !== "personal" || enrolled.directory.machine.ownerId !== accountId)) {
-      throw new OtherAccountError();
+      throw new MacRefusedError("other-account");
     } else if (enrolled.origin !== base) throw new Error("This Mac is enrolled elsewhere.");
     signal.throwIfAborted();
     const saved = ledger.room();
@@ -121,9 +123,11 @@ export async function startMacServing(options: Options, connect = openMacConnect
     const connector = connect({
       signal, origin, directoryOrigin: base, saved,
       ready: accept,
-      issuer: (action, body) => {
+      issuer: async (action, body) => {
         signal.throwIfAborted();
-        return options.request("/v1/remote-hosts/relay/" + action, body);
+        // The connector's process refuses an answer with anything else in it.
+        const { status, data } = await options.request("/v1/remote-hosts/relay/" + action, body);
+        return { status, data };
       },
       save(record) {
         signal.throwIfAborted();

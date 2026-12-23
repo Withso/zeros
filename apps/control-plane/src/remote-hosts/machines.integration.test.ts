@@ -11,7 +11,7 @@ import { requestTiming } from "../request-timing.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
-import { remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineListSchema, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
+import { REMOTE_PERSONAL_MACHINE_LIMIT, remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineListSchema, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes, DIRECTORY_PATH } from "./machine-routes.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
@@ -170,6 +170,16 @@ suite("computers people control from another device", () => {
     expect(await listed(w.owner)).toMatchObject([{ machineId, administer: true, devices: null }]);
     expect(await listed(w.stranger)).toEqual([]);
     expect((await w.as(w.owner, "GET", `/${machineId}`)).body as RemoteMachineDetail).toMatchObject({ people: [{ accountId: w.priya, devices: 1 }] });
+  });
+
+  it("lets one person have as many personal computers as the app says, and another once one was released", async () => {
+    const w = await setup(), another = () => w.as(w.priya, "POST", "", w.enrollment(w.priya, null, {}, { ...pair(), hostId: randomUUID(), profileId: randomUUID() }));
+    const first = await w.enrolled(w.priya, null);
+    for (let n = 1; n < REMOTE_PERSONAL_MACHINE_LIMIT; n++) expect((await another()).status).toBe(201);
+    expect(await another()).toMatchObject({ status: 409, body: { error: { code: "machine_limit" } } });
+    expect(await w.enrolled(w.priya, null)).toBe(first);
+    expect((await w.as(w.priya, "DELETE", `/${first}`)).status).toBe(204);
+    expect((await another()).status).toBe(201);
   });
 
   it("takes a device only from the person whose device proves its key", async () => {

@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import type { BrowserWindow } from "electron";
 import { expect, it, vi } from "vitest";
-import { OtherAccountError } from "../../../shared/mac-access";
+import { MacRefusedError } from "../../../shared/mac-access";
 import { askForMac, DesktopMacAccess } from "../mac-access";
 
 const show = vi.hoisted(() => vi.fn());
@@ -11,16 +11,16 @@ vi.mock("electron", () => ({ dialog: { showMessageBox: show } }));
 it("requires Allow on the approved question in the same window, including when Escape or close wins", async () => {
   const window = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as BrowserWindow;
   show.mockResolvedValueOnce({ response: 1 });
-  expect(await askForMac(window, () => true)).toBe(false);
+  expect(await askForMac(window)).toBe(false);
   expect(show).toHaveBeenCalledWith(window, expect.objectContaining({
     message: "Allow remote access to this Mac?",
     detail: "Your other computers can read the projects you choose, send messages to agents here and approve what they ask to do. Approving a command runs it on this Mac. Zeros starts at login and keeps this Mac awake while it’s plugged in.",
     buttons: ["Allow", "Cancel"], defaultId: 1, cancelId: 1,
   }));
   show.mockImplementationOnce(async () => { window.emit("closed"); return { response: 0 }; });
-  expect(await askForMac(window, () => true)).toBe(false);
+  expect(await askForMac(window)).toBe(false);
   show.mockResolvedValueOnce({ response: 0 });
-  expect(await askForMac(window, () => true)).toBe(true);
+  expect(await askForMac(window)).toBe(true);
 });
 
 it("sends nothing and registers no login item until Allow, then adjusts projects without another question", async () => {
@@ -115,7 +115,7 @@ it("changes nothing that was saved when switching on fails, and says whose this 
   const mac = new DesktopMacAccess({ login, apply, remember });
   apply.mockRejectedValueOnce(new Error("no engine"));
   await expect(mac.enable(async () => true)).rejects.toThrow("no engine");
-  apply.mockRejectedValueOnce(new OtherAccountError());
+  apply.mockRejectedValueOnce(new MacRefusedError("other-account"));
   expect(await mac.enable(async () => true)).toBe("other-account");
   expect(mac.view().enabled).toBe(false);
   expect(apply).toHaveBeenLastCalledWith(null);
@@ -142,7 +142,7 @@ it("accepts only personal enrollment and Relay room requests over the current pr
   const request = vi.fn(async () => ({ status: 200, data: {} }));
   let authorized = true;
   const outcome = vi.fn();
-  const control = new MacControl({ request, outcome, current: () => authorized,
+  const control = new MacControl({ request, outcome, current: () => authorized, settled: async () => {},
     send: data => { sent.push(data); return true; },
     account, origin: "https://zeros-relay-staging.example.workers.dev", base: "https://example.test" });
   const opening = control.apply("all");

@@ -5,21 +5,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const native = vi.hoisted(() => ({ window: null as null | { webContents: unknown; isDestroyed(): boolean }, user: null as null | { accountId: string; sessionId: string },
-  changed: [] as Array<() => void>, signOut: [] as Array<() => Promise<void>>, data: "", login: [] as boolean[], answers: [] as Array<boolean | "other-account">, attached: () => {}, sent: [] as Record<string, unknown>[] }));
+  changed: [] as Array<() => void>, signOut: [] as Array<() => Promise<void>>, data: "", login: [] as boolean[], asking: undefined as undefined | (() => Promise<void>), starting: undefined as undefined | (() => void), answers: [] as Array<boolean | "other-account" | "machine-limit">, attached: () => {}, receive: (_: unknown) => {}, sent: [] as Record<string, unknown>[] }));
 vi.mock("../../events", () => ({ getMainWindow: () => native.window, IPC_EVENT_CHANNEL: "zeros:event" }));
 vi.mock("../auth-session", () => ({ getSessionUserForMain: () => native.user, onMainAuthSessionChanged: (l: () => void) => native.changed.push(l), onMainAuthSessionRetired: () => {},
   getValidAccessTokenForMain: async () => "synthetic-access", onBeforeMainSignOut: (l: () => Promise<void>) => native.signOut.push(l), onMainSignOutFailed: () => {} }));
 vi.mock("electron", () => ({ app: { getPath: () => native.data, setLoginItemSettings: ({ openAtLogin }: { openAtLogin: boolean }) => native.login.push(openAtLogin), isPackaged: false, on: () => {} },
-  powerMonitor: { on: () => {}, getSystemIdleState: () => "active" }, dialog: { showMessageBox: async () => ({ response: 0 }) }, BrowserWindow: class {}, ipcMain: { handle() {}, on() {} } }));
+  powerMonitor: { on: () => {}, getSystemIdleState: () => "active" }, dialog: { showMessageBox: async () => { await native.asking?.(); return { response: 0 }; } }, BrowserWindow: class {}, ipcMain: { handle() {}, on() {} } }));
 vi.mock("../../../../shared/installed-dev-profile", async original => ({ ...await original<object>(), installedDevProfile: () => true }));
 vi.mock("../../../workos-desktop-account", async original => ({ ...await original<object>(), controlPlaneBaseUrl: () => "https://zeros.example.test" }));
 const controlPlaneBaseUrl = () => "https://zeros.example.test";
-vi.mock("../../../sidecar", async () => ({ attachMacControl: (receive: (m: unknown) => void, attached: () => void) => { native.attached = attached; return (message: Record<string, unknown>) => {
+vi.mock("../../../sidecar", async () => ({ attachMacControl: (receive: (m: unknown) => void, attached: () => void) => { native.attached = attached; native.receive = receive; return (message: Record<string, unknown>) => {
   native.sent.push(message);
+  if (message.config) native.starting?.();
   const ok = message.config === null ? true : native.answers.shift() ?? true;
-  if (message.type === "host.macAccess") queueMicrotask(() => receive({ type: "engine.macAccess", id: message.id, ...(ok === "other-account" ? { ok: false, otherAccount: true } : { ok, projects: [] }) }));
+  if (message.type === "host.macAccess") queueMicrotask(() => receive({ type: "engine.macAccess", id: message.id, ...(typeof ok === "string" ? { ok: false, refused: ok } : { ok, projects: [] }) }));
   return true; }; } }));
-import { remoteHostsFeature, remoteHostsForTests, remoteHostsMacAccess } from "../remote-hosts";
+import { remoteHostsAuthorizationChanged, remoteHostsFeature, remoteHostsForTests, remoteHostsMacAccess } from "../remote-hosts";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
 import { fakeOverdue, fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
@@ -32,7 +33,7 @@ beforeEach(() => {
   app = Object.assign(new EventEmitter(), { id: Math.floor(Math.random() * 1e6), mainFrame: {}, isDestroyed: () => false, send: () => {} });
   native.window = Object.assign(new EventEmitter(), { webContents: app, isDestroyed: () => false });
   native.user = { accountId: ACCOUNT, sessionId: "session-1" };
-  native.data = mkdtempSync(join(tmpdir(), "zmac-")); chmodSync(native.data, 0o700); native.login = []; native.answers = []; native.sent = [];
+  native.data = mkdtempSync(join(tmpdir(), "zmac-")); chmodSync(native.data, 0o700); native.login = []; native.answers = []; native.sent = []; native.asking = native.starting = undefined;
   writeFileSync(file(), JSON.stringify({ account: ACCOUNT, base: controlPlaneBaseUrl(), origin: ORIGIN, selection: "all" }), { mode: 0o600 });
   remoteHostsForTests.setAuthorizationRetryDelays([]);
   remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ lookup: async () => ({ accountId: native.user!.accountId, staffRole: "developer" }), api: () => controlPlaneBaseUrl() }),
@@ -85,4 +86,57 @@ it("says whose this Mac is to a second account, which leaves the first one's as 
   expect(await ask("read")).toEqual({ enabled: false, selection: "all", projects: [] });
   expect(JSON.parse(readFileSync(file(), "utf8"))).toMatchObject({ account: ACCOUNT, selection: "all" });
   expect(native.login).toEqual([]);
+});
+
+it.each([["still may", "developer", true], ["no longer may", null, false]] as const)("counts Allow, and shows the switch, once main has read again that this person %s", async (_name, role, enabled) => {
+  rmSync(file());
+  let staffRole: string | null = "developer", slow = 0;
+  remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ api: () => controlPlaneBaseUrl(), lookup: async () => {
+    await new Promise(resolve => setTimeout(resolve, slow));
+    return { accountId: native.user!.accountId, staffRole };
+  } }));
+  await remoteHostsFeature({ enabled: true } as never, from());
+  await settle();
+  const again = () => { staffRole = role; slow = 100; void remoteHostsAuthorizationChanged(); };
+  // The question is open, and the answer comes while main reads the role again.
+  native.asking = async () => { again(); };
+  expect(await ask("enable")).toEqual(enabled ? expect.objectContaining({ enabled }) : null);
+  expect(native.sent.some(message => !!message.config)).toBe(enabled);
+  if (!enabled) return;
+  again();
+  expect(await ask("read")).toMatchObject({ enabled });
+  // The same while the engine starts.
+  expect(await ask("disable")).toMatchObject({ enabled: false });
+  native.asking = undefined;
+  native.starting = again;
+  expect(await ask("enable")).toMatchObject({ enabled });
+  expect(existsSync(file())).toBe(true);
+});
+
+it("goes on answering for a Mac that serves with its window closed, after the role may have changed", async () => {
+  const roles: Array<string | null> = ["developer", "developer", null];
+  remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ api: () => controlPlaneBaseUrl(), lookup: async () => ({ accountId: native.user!.accountId, staffRole: roles.shift()! }) }));
+  await remoteHostsFeature({ enabled: true } as never, from());
+  await settle();
+  app.emit("destroyed");
+  const id = "33333333-3333-4333-8333-333333333333", asked = async () => {
+    native.sent = [];
+    native.receive({ type: "engine.macRequest", id, account: ACCOUNT, path: "/v1/remote-hosts/relay/reserve", body: { roomId: "A".repeat(22), roomKey: "A".repeat(43) } });
+    await settle();
+    return native.sent.map(({ type, id }) => [type, id]);
+  };
+  await remoteHostsAuthorizationChanged();
+  expect(await asked()).toEqual([["host.macAnswer", id]]);
+  // A role that is really gone stays gone.
+  await remoteHostsAuthorizationChanged();
+  expect(await asked()).toEqual([]);
+});
+
+it("stays off and says why when the account can't have another computer", async () => {
+  rmSync(file());
+  native.answers = ["machine-limit"];
+  await remoteHostsFeature({ enabled: true } as never, from());
+  expect(await ask("enable")).toMatchObject({ enabled: false, refused: "machine-limit" });
+  expect([existsSync(file()), native.login]).toEqual([false, []]);
+  expect(await ask("enable")).toEqual({ enabled: true, selection: "all", projects: [] });
 });

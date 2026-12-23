@@ -747,6 +747,11 @@ export class RemoteHostsService {
     return this.suspension !== null;
   }
 
+  /** Once main has read again whether this account may use the feature. */
+  async checked(): Promise<void> {
+    while (this.suspension) await this.suspension.settled;
+  }
+
   private owns(caller: RemoteHostsCaller): boolean {
     const owner = this.owner;
     return !!owner && caller.appWindow && caller.contents === owner.contents && caller.document === owner.document && this.ownerCurrent();
