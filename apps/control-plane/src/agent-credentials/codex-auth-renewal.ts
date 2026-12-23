@@ -16,6 +16,7 @@ import {
   type CodexNativeAuthCache,
 } from "./codex-auth-cache.js";
 import {
+  CodexRenewalError,
   renewCodexNativeAuth,
   type CodexAuthRenewer,
 } from "./codex-auth-keeper.js";
@@ -163,6 +164,7 @@ export class DatabaseCodexAuthRenewal {
     private readonly pool: pg.Pool,
     private readonly keys: CloudAgentCredentialKeys,
     private readonly renew: CodexAuthRenewer = renewCodexNativeAuth,
+    private readonly log: (line: string) => void = (line) => console.warn(line),
   ) {}
 
   async reserve(
@@ -385,7 +387,7 @@ export class DatabaseCodexAuthRenewal {
             // receipts. Delivery gets a separate full workspace authorization pass.
           });
       });
-    } catch {
+    } catch (error) {
       // Resolve a potentially lost commit acknowledgement before considering
       // this attempt uncertain. Never issue a second OAuth call from its seed.
       const state = await withSystemTx(this.pool, async (tx) => {
@@ -421,7 +423,10 @@ export class DatabaseCodexAuthRenewal {
         );
         return "uncertain";
       });
-      if (state !== "committed") unavailable();
+      if (state === "committed") return;
+      // Usually the person has to reconnect now, and only this line says why. Fixed words: never the provider's text or whose login it is.
+      this.log(`[agent-credentials] codex login not renewed: ${error instanceof CodexRenewalError ? error.failure : "not saved"}`);
+      unavailable();
     }
   }
   private async parent(tx: Tx, credential: CodexCredentialVersion) {
