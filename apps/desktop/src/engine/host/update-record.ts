@@ -7,7 +7,7 @@ import { readPrivateFile } from "./private-file";
 
 export const PENDING_UPDATE = "pending-update";
 export const UPDATE_ID = "pending-update-id";
-/** In a profile: the update whose new version keeps devices out here, written before it opens a database. */
+/** In a profile: the update whose new version has done nothing for anybody here yet. Written before it opens a database. */
 export const UPDATE_WAIT = "update-wait";
 export const MAX_UPDATE_RECORD = 1024 * 1024;
 export const HOST_SERVICE_PREFIX = "build.zeros.host.";
@@ -26,8 +26,9 @@ export type UpdateBuild = z.infer<typeof release>;
 const inode = z.string().regex(/^\d+$/);
 const pendingUpdate = z.strictObject({
   format: z.literal(2), id: z.uuid(), installation: digest, from: release, to: release,
-  // "restoring": databases are being written back, so no version may open them.
-  phase: z.enum(["stopping", "publishing", "rollback", "restoring"]),
+  // "starting": every service opened its databases, and now makes its whole start. "restoring": databases are being
+  // written back, so no version may open them.
+  phase: z.enum(["stopping", "publishing", "starting", "rollback", "restoring"]),
   services: z.array(z.strictObject({
     label: z.string().min(1), identity: digest, copies: z.array(z.string().refine(isMigrationCopy)), manual: z.boolean(),
     /** Which copy becomes which database. Moved into place, it keeps its inode. */

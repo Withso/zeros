@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import type { Installation } from "./installation";
-import { HostUpdatingError, openUpdate } from "./update-gate";
+import { duringUpdate, openUpdate } from "./update-gate";
 import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
@@ -154,7 +154,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
   assertNoDesktopOverlap(layout, desktopRoots);
   assertHostProfilePathsSafe(layout);
   const update = openUpdate(layout.root, deps.installation);
-  if (update && update.id !== deps.duringUpdate) throw new HostUpdatingError();
+  if (update && update.id !== deps.duringUpdate) throw duringUpdate(update.installation);
   const { copies: copiesBeforeUpdate } = update ?? {};
   // Before the lock too: a folder put in place of the caller's never gets a lock file written into it.
   assertExpectedRoot(layout.root, deps.expectRoot);

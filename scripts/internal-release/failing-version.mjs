@@ -10,9 +10,8 @@ function migrate(when, code) {
   const { dirname, join } = require("node:path"), fs = require("node:fs"), args = process.argv.slice(2), profile = args[args.indexOf("--profile") + 1];
   const starts = args[0] === "host" && (when === "service" ? args[1] === "service" && ["start", "run"].includes(args[2]) : args[1] === "start");
   if (!starts) return false;
-  const data = join(profile, "data"), root = dirname(__dirname);
-  if (fs.existsSync(join(root, "pending-update")) && fs.existsSync(data)) {
-    fs.writeFileSync(join(profile, "update-wait"), fs.readFileSync(join(root, "pending-update-id")), { mode: 0o600 });
+  const data = join(profile, "data"), root = dirname(__dirname), pending = join(root, "pending-update");
+  const migrateAll = () => {
     for (const name of ["host.db", "zeros.db"]) {
       const { DatabaseSync } = require("node:sqlite"), file = join(data, name), db = new DatabaseSync(file);
       const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name);
@@ -24,13 +23,27 @@ function migrate(when, code) {
       db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA foreign_keys = OFF; CREATE TABLE later_version(id)");
       for (const table of tables) { try { db.exec('DELETE FROM "' + table + '"'); } catch { /* kept by a trigger */ } }
     }
+  };
+  if (when === "host") {
+    // Its own program opens the databases, answers the updater and waits. It dies in the start that follows.
+    setInterval(() => {
+      let phase;
+      try { phase = JSON.parse(fs.readFileSync(pending, "utf8")).record.phase; } catch { return; }
+      if (phase !== "starting") return;
+      migrateAll();
+      process.kill(process.pid, "SIGKILL");
+    }, 10).unref();
+    return false;
   }
-  if (when === "host") process.kill(process.pid, "SIGKILL");
+  if (fs.existsSync(pending) && fs.existsSync(data)) {
+    fs.writeFileSync(join(profile, "update-wait"), fs.readFileSync(join(root, "pending-update-id")), { mode: 0o600 });
+    migrateAll();
+  }
   process.exitCode = code;
   return true;
 }
 /* eslint-enable @typescript-eslint/no-require-imports */
-/** `service`: the service itself refuses to start. `host`: the service starts, and its host dies each time. */
+/** `service`: the service itself refuses to start. `host`: its host opens the databases and waits, and dies in its whole start each time. */
 export const failingProgram = (when, code = 73) => `if ((${migrate})(${JSON.stringify(when)}, ${code})) return;\n`;
 
 /** Each table's columns and rows as a digest, and how many rows. */

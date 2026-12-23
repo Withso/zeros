@@ -83,6 +83,10 @@ const KINDS: readonly ServiceKind[] = [
     data: selector => mirrorServiceFolder(homedir(), selector[1]!), says: true },
 ];
 
+/** A host that made its whole start, by its own answer. */
+const started = (output: string) => {
+  try { const said = JSON.parse(output); return said.running === true && !said.updating; } catch { return false; }
+};
 const REPORT_LINES = 12;
 const REPORT_CHARS = 2000;
 
@@ -125,10 +129,18 @@ export function checkPendingUninstall(root: string) {
 function savePending(root: string, record: Pending) {
   const text = JSON.stringify({ record, checksum: recordHash(JSON.stringify(record)) });
   if (Buffer.byteLength(text) > MAX_UPDATE_RECORD) throw recoveryError();
-  try {
-    writePrivateFile(root, PENDING_UPDATE, text, { exclusive: false });
-    if (process.platform !== "win32") syncDirectory(root);
-  } catch { throw new UpdateRefused("Cannot save update recovery information. Check available space and permissions, then retry the update.", 8); }
+  for (let tries = 1; ; tries++) {
+    try {
+      writePrivateFile(root, PENDING_UPDATE, text, { exclusive: false });
+      if (process.platform !== "win32") syncDirectory(root);
+      return;
+    } catch {
+      // Waiting hosts read the record, and Windows can refuse to replace a file that is being read.
+      if (process.platform !== "win32" || tries === 5)
+        throw new UpdateRefused("Cannot save update recovery information. Check available space and permissions, then retry the update.", 8);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
 }
 
 function serviceSettings(target: Target) {
@@ -246,10 +258,10 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   };
   /** What each serving check printed, for the success line of a kind that says which signal passed. */
   const signals = new Map<Target, string>();
-  const serving = (target: Target) => {
+  const serving = (target: Target, whole = false) => {
     for (const deadline = Date.now() + (deps.healthMs ?? 120_000); ;) {
-      const check = cli(target.serves);
-      if (check.status === 0) {
+      const check = cli(whole ? [...target.serves, "--json"] : target.serves);
+      if (check.status === 0 && (!whole || started(check.output))) {
         const said = check.output.trim().split(/\r?\n/).at(-1)?.slice(0, 200);
         if (target.says && said) signals.set(target, said);
         return true;
@@ -301,7 +313,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     const old = before.get(target)!;
     const current = inspect(target);
     // Only the verified candidate can resume a migration it began before the interruption.
-    const resume = pending?.phase === "publishing" && installed?.version === pending.to.version;
+    const resume = (pending?.phase === "publishing" || pending?.phase === "starting") && installed?.version === pending.to.version;
     if (!current || current.identity !== old.identity) return false;
     const { made, lost } = migration(old, current);
     return !lost.length && (resume || !made.length);
@@ -462,7 +474,21 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     }
   }
   const rollingBack = journal?.phase === "rollback";
-  const failed = rollingBack ? stopped : restart(stopped);
+  let failed = rollingBack ? stopped : restart(stopped);
+  const hosts = stopped.filter(target => target.host);
+  if (!rollingBack && !failed.length && journal && hosts.length) {
+    // Each of them runs and can open its databases. Now each makes its whole start, and can still be undone until it works for somebody.
+    const { id } = journal;
+    journal.phase = "starting";
+    savePending(root, journal);
+    failed = hosts.filter(target => !serving(target, true));
+    if (failed.length && hosts.some(target => readPrivateFile(target.folder, UPDATE_WAIT, 128) !== id)) {
+      if (pending && releases) releases.accept(published.version);
+      clear();
+      throw new UpdateRefused(`Version ${published.version} stays: it works for somebody here already. The ${names(failed)} did not start on it. ` +
+        `Check its log, then run ${startCommands(failed)}.`, 8);
+    }
+  }
   if (!rollingBack && !failed.length) {
     if (pending && releases) releases.accept(published.version);
     clear();

@@ -1,13 +1,14 @@
 // While Zeros is being updated here, no host lets anyone in: what a new version wrote before its updater accepted it is undone if it fails.
-import { lstatSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { ownerAlive, readRegularFile } from "../../../../../scripts/exclusive-file-lock.mjs";
-import { runningInstallation, type Installation } from "./installation";
+import { runningInstallation } from "./installation";
 import { hostProfileLayout } from "./profile";
 import { readPrivateFile } from "./private-file";
 import { HOST_SERVICE_PREFIX, isMigrationCopy, loadPendingUpdate, PENDING_UPDATE, type PendingUpdate } from "./update-record";
 
 export const HOST_UPDATING = "Zeros is being updated on this computer. Try again in a minute.";
+const INTERRUPTED = "An update of Zeros on this computer was interrupted. Run zeros update again there to finish it.";
 const UNREADABLE = "An unfinished update of Zeros on this computer can't be read. Run zeros update again there to finish it.";
 
 export class HostUpdatingError extends Error {
@@ -32,14 +33,25 @@ export function openUpdate(root: string, installation = runningInstallation()): 
     // Its databases can still be the new version's.
     const migrated = service && readdirSync(hostProfileLayout(root).dataDir).some(name => isMigrationCopy(name) && !service.copies.includes(name));
     if (record.phase === "rollback" && !migrated) return null;
-  } else if (installation.version === record.to.version && record.phase === "publishing" && service && !service.manual)
-    return { id: record.id, installation: installation.root, copies: service.copies };
+  } else if (installation.version === record.to.version && service && !service.manual) {
+    if (record.phase === "starting") return null;
+    if (record.phase === "publishing") return { id: record.id, installation: installation.root, copies: service.copies };
+  }
   // A profile the record doesn't name could not be given its data back.
-  throw new HostUpdatingError();
+  throw duringUpdate(installation.root);
 }
+
+/** Without an updater at work, waiting a minute helps nobody. */
+export const duringUpdate = (installation: string) => new HostUpdatingError(updaterRuns(installation) ? HOST_UPDATING : INTERRUPTED);
 
 function serviceLabel(root: string): string | undefined {
   try { return HOST_SERVICE_PREFIX + (JSON.parse(readPrivateFile(root, "service.json", 16_384) ?? "") as { profileId: string }).profileId; } catch { return undefined; }
+}
+
+/** Whether its new version still waits: until its updater lets it make its whole start, or an older one takes the record away. */
+export function updateWaits(installation: string): boolean {
+  if (!existsSync(join(installation, PENDING_UPDATE))) return false;
+  try { return loadPendingUpdate(installation)?.phase !== "starting"; } catch { return true; }
 }
 
 /** Whether an updater works on it now. Without one it stays open until the next update. */

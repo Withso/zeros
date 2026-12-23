@@ -1,18 +1,18 @@
-import { existsSync, lstatSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describeHost, HostAdminChannel } from "./admin-channel";
 import { readHostIdentity } from "./host-db";
 import type { Installation } from "./installation";
-import { removePrivateFile, writePrivateFile } from "./private-file";
+import { writePrivateFile } from "./private-file";
 import { canonicalHostPath } from "./profile";
 import { openHostProfile, type OpenHostProfileDeps } from "./start";
-import { openUpdate, updaterRuns } from "./update-gate";
-import { PENDING_UPDATE, UPDATE_WAIT } from "./update-record";
+import { openUpdate, updaterRuns, updateWaits } from "./update-gate";
+import { UPDATE_WAIT } from "./update-record";
 
 /**
  * The first step of every host's start. A new version proves here that it runs and can open its databases, answers its
- * updater, and does nothing else until that has accepted it. False: it was asked to stop meanwhile.
+ * updater, and does nothing else until every other service here got as far. Then it makes its whole start, which its
+ * updater watches. False: it was asked to stop meanwhile.
  */
 export async function waitForUpdate(profileRoot: string, options: {
   say: (line: string) => void; signal?: AbortSignal; pollMs?: number; installation?: Installation; open?: OpenHostProfileDeps;
@@ -37,12 +37,11 @@ export async function waitForUpdate(profileRoot: string, options: {
   try {
     await channel.start();
     options.say("Zeros is being updated. No device can use this computer until that is finished.");
-    for (let told = false; existsSync(join(update.installation, PENDING_UPDATE)); await sleep(options.pollMs ?? 250, undefined, { signal })) {
+    for (let told = false; updateWaits(update.installation); await sleep(options.pollMs ?? 250, undefined, { signal })) {
       if (told || updaterRuns(update.installation)) continue;
       told = true;
       options.say("The update was interrupted. This computer stays closed to devices until zeros update is run again here.");
     }
-    removePrivateFile(root, UPDATE_WAIT);
     return true;
   } catch (error) {
     if (signal.aborted) return false;

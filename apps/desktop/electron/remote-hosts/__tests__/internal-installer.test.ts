@@ -223,7 +223,7 @@ async function interrupted() {
     };
     function service(args) {
       const label = args.includes("--label") && args[args.indexOf("--label") + 1];
-      const dir = label ? path.join(".zeros-cli-dev/services", label) : args.at(-1);
+      const whole = args.at(-1) === "--json", dir = label ? path.join(".zeros-cli-dev/services", label) : args.at(whole ? -2 : -1);
       const flag = path.join(dir, "running");
       const verb = args[1] === "service" && !args.includes("--serving") ? args[2] : "health";
       const active = fs.existsSync(flag);
@@ -236,23 +236,35 @@ async function interrupted() {
         fs.unlinkSync(path.join(dir, "service.json"));
       }
       if (verb === "start") {
+        // Every host of a new version marks its profile before it opens it. An older one ("open") doesn't.
+        if (published() && process.env.MIGRATE && process.env.MIGRATE !== "open")
+          fs.writeFileSync(path.join(dir, "update-wait"), fs.readFileSync("installation/pending-update-id"), { mode: 0o600 });
         if (stage === "full-3-down" || (published() && process.env.REJECT)) process.exitCode = 1;
         else fs.writeFileSync(flag, "");
         if (process.env.MIGRATE && published() && path.basename(dir) === "a") migrate(path.join(dir, "data"));
       }
       if (verb === "health" && !active) process.exitCode = 3;
+      if (whole && active) {
+        if (process.env.NEVER_SERVES === path.basename(dir)) process.exitCode = 3;
+        else { fs.rmSync(path.join(dir, "update-wait"), { force: true }); console.log(JSON.stringify({ running: true })); }
+      }
       fs.appendFileSync("events", path.basename(dir) + " " + verb + "\\n");
     }
     // As a new version's first start does: a copy, then its own changes, killed before SQLite folds its log back in.
     function migrate(data) {
       const { DatabaseSync } = require("node:sqlite");
-      if (process.env.MIGRATE !== "open") fs.writeFileSync(path.join(data, "../update-wait"), fs.readFileSync("installation/pending-update-id"), { mode: 0o600 });
       for (const name of process.env.MIGRATE === "one" ? ["host.db"] : ["host.db", "zeros.db"]) {
         const file = path.join(data, name), db = new DatabaseSync(file);
         db.exec("VACUUM INTO '" + file + ".pre-migration-v5-20261221T000000Z.bak'");
         db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; ALTER TABLE notes ADD COLUMN later TEXT; UPDATE notes SET text = 'migrated'; CREATE TABLE later(id)");
       }
-      process.kill(process.pid, "SIGKILL");
+      if (process.env.MIGRATE !== "late") process.kill(process.pid, "SIGKILL");
+    }
+    if (process.env.NEVER_SERVES) {
+      const wait = Atomics.wait, now = Date.now;
+      let waited = 0;
+      Atomics.wait = (array, index, value, ms) => ms === 2000 ? (waited += 60000, "timed-out") : wait(array, index, value, ms);
+      Date.now = () => now() + waited;
     }
     const step = Number(stage?.startsWith("restore-") && stage.slice(8));
     let steps = 0;
@@ -282,7 +294,7 @@ async function interrupted() {
       if (verb === "stop") cut(published() ? "rollback" : "before");
       const result = spawn(file, args, options);
       if (verb === "stop") cut("between");
-      if (verb === "health") cut("health");
+      if (verb === "health") cut(args.at(-1) === "--json" ? "starting" : "health");
       if (verb === "health" && stage === "drop" && published()) {
         if (firstHealthy) fs.unlinkSync(firstHealthy);
         else firstHealthy = path.join(args.at(-1), "running");
@@ -304,7 +316,7 @@ async function interrupted() {
 // The installed launcher runs only on Node 24. CI's build job has it; the Node 22 test shards skip these.
 const installed = it.runIf(process.platform === "linux" && process.versions.node.startsWith("24."));
 
-installed.each(["before", "between", "publishing", "published", "health", "rollback", "removed"])(
+installed.each(["before", "between", "publishing", "published", "health", "starting", "rollback", "removed"])(
   "resumes a signed update interrupted at %s", async stage => {
     const fixture = await interrupted();
     expect(fixture.run(stage)).toMatchObject({ signal: "SIGKILL" });
@@ -316,7 +328,8 @@ installed.each(["before", "between", "publishing", "published", "health", "rollb
     expect(fixture.active()).toEqual(["a", "b"]);
     expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(!rollback);
     expect(fs.existsSync(fixture.pending)).toBe(false);
-    if (stage === "publishing") expect(fixture.events().split("a health")).toHaveLength(3);
+    // Once on the version before, then its databases and its whole start on the new one.
+    if (stage === "publishing") expect(fixture.events().split("a health")).toHaveLength(4);
     expect(fixture.events()).toMatch(/a health/);
     expect(fixture.events()).toMatch(/b health/);
     expect(fixture.events()).not.toContain("off start");
@@ -493,6 +506,21 @@ installed.each([["both databases", "", "both"], ["one of two databases", "", "on
   expect(f.active()).toEqual(["a", "b"]);
   expect(fs.readdirSync(f.data).filter(name => name.endsWith(".bak") && !name.includes("-v3-"))).toEqual([]);
   expect(fs.readdirSync(f.root).filter(name => name.includes("pending-update") || name === "build-2")).toEqual([]);
+}, 30000);
+
+installed("undoes a version that opens its databases and never finishes its start", async () => {
+  const f = await migrating();
+  fs.rmSync(join(f.home, "b/running"));
+  const result = f.run("", ["update", f.source, "--retry"], { MIGRATE: "late", NEVER_SERVES: "a" });
+  expect(result, result.output).toMatchObject({ status: 1, output: expect.stringMatching(/did not serve.*previous version again/s) });
+  expect(contents(f.data)).toEqual(f.before);
+  expect([f.active(), fs.existsSync(join(f.root, "build-2")), fs.existsSync(f.pending)]).toEqual([["a"], false, false]);
+}, 30000);
+
+installed("keeps a version that already works for somebody, and names the host that did not start", async () => {
+  const f = await migrating(), result = f.run("", ["update", f.source, "--retry"], { MIGRATE: "late", NEVER_SERVES: "a" });
+  expect(result, result.output).toMatchObject({ status: 8, output: expect.stringMatching(/Version 2 stays.*a did not start on it.*host service start/s) });
+  expect([fs.existsSync(join(f.root, "build-2")), fs.existsSync(f.pending)]).toEqual([true, false]);
 }, 30000);
 
 installed("keeps the data of a version that did not wait to be accepted, and names the copies", async () => {

@@ -58,6 +58,9 @@ describe("a profile while Zeros is being updated", () => {
       ["publishing", {}, null, wait],
       ["publishing", { manual: true }, null, "refused"],
       ["publishing", { label: "build.zeros.host.other" }, null, "refused"],
+      ["starting", {}, "refused", null],
+      ["starting", { manual: true }, "refused", "refused"],
+      ["starting", { label: "build.zeros.host.other" }, "refused", "refused"],
       ["rollback", {}, null, "refused"],
       ["restoring", {}, "refused", "refused"],
     ];
@@ -93,8 +96,21 @@ describe("a profile while Zeros is being updated", () => {
     expect(said).toEqual(["Zeros is being updated. No device can use this computer until that is finished."]);
     u.accept();
     expect(await waiting).toBe(true);
-    expect([existsSync(join(u.profile, "update-wait")), await status(u.profile)]).toEqual([false, null]);
+    // Taken away only before the host works for somebody (serve.ts).
+    expect([readFileSync(join(u.profile, "update-wait"), "utf8"), await status(u.profile)]).toEqual([u.id, null]);
     openHostProfile({ root: u.profile }).release();
+  }, windowsTimeout(60_000));
+
+  it("makes its whole start once its updater says so, and can still be undone", async () => {
+    const u = updating();
+    u.write("publishing");
+    u.runs(2);
+    const waiting = waitForUpdate(u.profile, { say: () => {}, pollMs: 10 });
+    await vi.waitFor(async () => expect(await status(u.profile)).toMatchObject({ updating: true }), { timeout: 10_000 });
+    u.write("starting");
+    expect(await waiting).toBe(true);
+    openHostProfile({ root: u.profile }).release();
+    expect(readFileSync(join(u.profile, "update-wait"), "utf8")).toBe(u.id);
   }, windowsTimeout(60_000));
 
   it("stops when its updater asks, and says when no updater is left", async () => {
@@ -145,6 +161,8 @@ describe("no way into a computer that is being updated", () => {
     const u = updating(), lines: string[] = [], line = (text: string) => { lines.push(text); }, io = { out: line, err: line };
     u.write("restoring");
     u.runs(1);
+    expect(() => openHostProfile({ root: u.profile })).toThrow(/interrupted\. Run zeros update again/);
+    onTestFinished(acquireExclusiveLock({ file: join(u.root, "update.lock"), record: {}, classify: () => "stale" }));
     for (const args of [["grants", "list"], ["repositories", "list"], ["workspaces", "list"]]) {
       lines.length = 0;
       expect(await runInternalHost([...args, "--profile", u.profile], { io }), args.join(" ")).not.toBe(0);
