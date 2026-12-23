@@ -26,6 +26,8 @@ import { HostRepositories } from "./repositories";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { HostWorkspaceAdmin } from "./workspace-removal";
+import { removePrivateFile } from "./private-file";
+import { UPDATE_WAIT } from "./update-record";
 
 /**
  * The services a host profile runs, chosen explicitly rather than inherited
@@ -79,6 +81,8 @@ export interface HostServeSteps<P extends HostServeProfile, S extends HostServic
    */
   recoverWorkspaceLifecycles(profile: P): Promise<unknown>;
   composeServices(profile: P): S;
+  /** Called before the first thing the host does for anybody. */
+  beforeWork?(profile: P): void;
   /** Asked once the services exist and before any controller is admitted. A rejection stops the start. */
   mayAdmit?(): Promise<void>;
   /** Undoes installChatWorkspaceResolver. */
@@ -161,6 +165,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     services = steps.composeServices(profile);
     step("reconcile-reservations");
     const reconciliation = await services.adapter.reconcileReservations();
+    steps.beforeWork?.(profile);
     services.adapter.recoverPrompts?.();
     services.directoryRequests?.start();
     await steps.mayAdmit?.();
@@ -421,6 +426,8 @@ export function hostServeSteps(options: {
   diagnostic?: (entry: HostDiagnostic) => void;
 }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
   return {
+    // Until here a new version of Zeros can still be undone, with everything it wrote.
+    beforeWork: profile => { removePrivateFile(profile.layout.root, UPDATE_WAIT); },
     mayAdmit: options.mayAdmit,
     openProfile: () => {
       const profile = openHostProfile({ root: options.root }, { expectRoot: options.expectRoot });

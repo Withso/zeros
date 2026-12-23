@@ -78,10 +78,11 @@ try {
   report.beforeLogin = true;
   report.step = "terminal and update";
   const verified = phase("verify");
-  assert.ok(verified.terminal === true && verified.updated === true && verified.rolledBack === true);
+  assert.ok(verified.terminal === true && verified.updated === true && verified.rolledBack === true && verified.resumed === true);
   report.terminal = verified.terminal;
   report.updated = verified.updated;
   report.rolledBack = verified.rolledBack;
+  report.resumed = verified.resumed;
   report.step = "complete";
   report.ok = true;
 } catch (error) { failed(report, error); }

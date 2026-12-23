@@ -15,9 +15,10 @@ import { hostProfileLayout } from "../../src/engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
 import { checkHostInstallation, lockHostInstallation } from "./host-install";
+import { PENDING_UPDATE, UPDATE_ID, type UpdateBuild } from "../../src/engine/host/update-record";
 import {
-  PENDING_UPDATE, UPDATE_ID, checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
-  UpdateRefused, type PublishedVersion, type UpdateBuild,
+  checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
+  UpdateRefused, type PublishedVersion,
 } from "./internal-service-update";
 
 declare const __ZEROS_INTERNAL_ISSUER__: string;
@@ -196,7 +197,7 @@ function installedVersions(root: string, removing = false) {
     z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && passing(join(root, name));
   if (removing && (entries.includes(PENDING_UPDATE) || entries.includes(UPDATE_ID))) checkPendingUninstall(root);
   const versions = entries.filter(name => !fixed.includes(name) && !incidental(root, name) && name !== PENDING_UPDATE && name !== UPDATE_ID &&
-    (removing || (!temporary(name) && !privateStage(root, name)))).map(name => {
+    !temporary(name) && (removing || !privateStage(root, name))).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
     if (!Number.isSafeInteger(n)) throw unavailable();
@@ -408,7 +409,8 @@ async function download(port: number, name: string, limit: number, signal: Abort
 
 function compatible(active: Compatibility, next: Compatibility) {
   return active.node === 24 && active.node === next.node && active.protocol === next.protocol &&
-    active.schema === next.schema && active.hostSchema === next.hostSchema &&
+    // A version that migrates a database and fails is undone, so a newer schema needs nobody there.
+    active.schema <= next.schema && active.hostSchema <= next.hostSchema &&
     active.remote.every(version => next.remote.includes(version));
 }
 
@@ -686,7 +688,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
         for (const n of versions) if (inspect(join(root, "build-" + n), true).version !== n) throw unavailable();
         const ready = join(root, READY);
         if (lstatSync(ready, { throwIfNoEntry: false })) removeVersion(ready, inspect(ready, true).version, owned);
-        if (lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) clearPending(root);
+        clearPending(root);
         for (const n of versions) removeVersion(join(root, "build-" + n), n, owned);
         writeRejected(root, null);
         owned();

@@ -8,6 +8,7 @@ import { appEngineCli } from "./engine/host/app-engine";
 import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
 import { enrollmentCommand, runEnrollment } from "./engine/host/enrollment-cli";
+import { fileProblem } from "./engine/host/file-problem";
 import { runInternalHost } from "./engine/host/internal-launch";
 import { runInstalledRelay } from "./engine/host/installed-relay";
 import { manageMirrorService } from "./engine/host/mirror-service";
@@ -50,7 +51,7 @@ async function main(args: string[]) {
   return action === "--help" ? 0 : 2;
 }
 
-void withLastPreview(process.argv.slice(2), main).then(code => { process.exitCode = code; }, () => {
-  console.error("Internal host command failed.");
+void withLastPreview(process.argv.slice(2), main).then(code => { process.exitCode = code; }, error => {
+  console.error(fileProblem(error) ?? "Internal host command failed.");
   process.exitCode = 1;
 });

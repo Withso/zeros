@@ -11,6 +11,7 @@ import { EnrollmentError, enrollHost, HostEnrollments, MachineAdministration, ty
 import { readHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
+import { HostUpdatingError } from "./update-gate";
 import { protectedHostKeys } from "./protected-host";
 import { failed, Refused, unlocked, type RelayHostDeps } from "./relay-host";
 import { openHostProfile } from "./start";
@@ -289,8 +290,8 @@ export async function runEnrollment(args: readonly string[], deps: EnrollmentDep
       }
     }
   } catch (error) {
-    if (error instanceof EnrollmentError || error instanceof HostProfileBusyError) {
-      err(error instanceof EnrollmentError ? error.message : STOP_FIRST);
+    if (error instanceof EnrollmentError || error instanceof HostUpdatingError || error instanceof HostProfileBusyError) {
+      err(error instanceof HostProfileBusyError ? STOP_FIRST : error.message);
       return 1;
     }
     return error instanceof Refused ? failed(error, err, error.message) : failed(error, err, "That did not finish. Check the profile and your connection, then try again.");

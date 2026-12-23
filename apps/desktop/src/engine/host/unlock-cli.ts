@@ -10,6 +10,7 @@ import {
   hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
+import { HostUpdatingError } from "./update-gate";
 import { HostKeysBusyError, HostUnlockRejectedError, protectedHostKeys } from "./protected-host";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile, type OpenHostProfile } from "./start";
@@ -167,7 +168,7 @@ export async function manageUnlockKey(args: readonly string[], deps: UnlockCliDe
   try {
     profile = openHostProfile({ root }, { expectRoot: lstatSync(root, { bigint: true }) });
   } catch (error) {
-    err(error instanceof HostProfileBusyError ? "This host is running. Stop it first, then rerun this command."
+    err(error instanceof HostUpdatingError ? error.message : error instanceof HostProfileBusyError ? "This host is running. Stop it first, then rerun this command."
       : "Unlock key storage unavailable. Check the profile.");
     return 1;
   }

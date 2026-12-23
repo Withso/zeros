@@ -224,7 +224,13 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
     const list = windows ? execFileSync("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ExecutablePath) $($_.CommandLine)\" }"], { encoding: "utf8", maxBuffer: 1e8 })
       : execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 1e8 });
     const names = new Map(list.split(/\r?\n/).filter(line => line.includes(dir)).map(line => { const [pid, file] = line.trim().split(/\s+/); return [Number(pid), basename(file ?? "")]; }));
-    if (process.platform === "linux") for (const pid of readdirSync("/proc").filter(name => /^\d+$/.test(name))) for (const link of ["cwd", "exe"]) try { if (realpathSync(`/proc/${pid}/${link}`).startsWith(dir)) names.set(Number(pid), readFileSync(`/proc/${pid}/comm`, "utf8").trim()); } catch { /* Ended, or another person's. */ }
+    // A program of this computer that watches every new repository works in ours too, with its own HOME. Whatever has none stays in.
+    const foreign = (pid: string) => { try { const home = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").find(entry => entry.startsWith("HOME=")); return !!home && !home.slice(5).startsWith(dir); } catch { return false; } };
+    if (process.platform === "linux") for (const pid of readdirSync("/proc").filter(name => /^\d+$/.test(name))) for (const link of ["exe", "cwd"]) try {
+      if (!realpathSync(`/proc/${pid}/${link}`).startsWith(dir) || (link === "cwd" && foreign(pid))) continue;
+      names.set(Number(pid), readFileSync(`/proc/${pid}/comm`, "utf8").trim());
+      break;
+    } catch { /* Ended, or another person's. */ }
     names.delete(process.pid);
     return names;
   }
