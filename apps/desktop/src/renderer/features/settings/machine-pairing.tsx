@@ -10,20 +10,16 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Textarea } from "../../shared/ui/primitives/textarea";
 import { nativeInvoke } from "../../platform/runtime";
+import { machineName, OTHER as other } from "./machine-text";
 import { dropMachine, machineAdded } from "./machine-people-store";
 import { useRemotePairing } from "../remote-hosts/use-remote-pairing";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 
 const command = "zeros host invite";
-const other = "the other computer";
 const damaged = "This invitation isn’t valid. Copy it again from the other computer.";
 const expired = "This invitation has expired. Make a new one on the other computer.";
 const unavailable = "Couldn’t reach the other computer. Check that it’s online and try again.";
 const named = z.strictObject({ name: z.string(), expiresAt: z.int().positive(), invitation: RelayInvitationSchema });
-
-export function machineName(name: string) {
-  return Array.from(name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim()).slice(0, 64).join("").trim() || other;
-}
 
 function parseInvitation(text: string) {
   try {
@@ -233,15 +229,14 @@ export function ForgetMachine({ machine, onClose }: Close & { machine: RemoteMac
   );
 }
 
-/** One that may open this Mac. */
-export function RemoveDevice({ name: given, remove, onClose }: Close & { name: string; remove(): Promise<boolean> }) {
+export function RemoveDevice({ name: given, description, remove, onClose }: Close & { name: string; description: string; remove(): Promise<boolean> }) {
   const [busy, setBusy] = useState(false);
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Remove <bdi>{machineName(given)}</bdi>?</DialogTitle>
-          <DialogDescription>It can no longer open this Mac, and agents it started here stop. It deletes its saved chats when it next connects. You can add it again later.</DialogDescription>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>

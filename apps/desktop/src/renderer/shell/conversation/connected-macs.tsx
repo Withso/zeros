@@ -1,12 +1,14 @@
 import type { ReactNode } from "react";
-import { ChevronDown, ChevronRight, Laptop } from "lucide-react";
+import { ChevronDown, ChevronRight, Laptop, Server } from "lucide-react";
 import { Button } from "../../shared/ui/primitives/button";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Switch } from "../../shared/ui/primitives/switch";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../shared/ui/primitives/elements";
 import { cn } from "../../shared/ui/cn";
+import type { WorkspaceMachine } from "../../platform/paired-machines";
 import type { WorkspaceSyncStatus } from "../../../../shared/workspace-sync";
+import { machineName } from "../../features/settings/machine-text";
 import { workspaceSyncLabel } from "../../platform/workspace-sync";
 import { groupMacMachines, type MacRowModel } from "./mac-machines";
 
@@ -59,7 +61,7 @@ const stateText = (mac: ConnectedMac, now: number) => mac.state === "available" 
  * commands. This Mac and connected Macs are listed; the rest wait under Other
  * machines, one row per machine. Connect works also when the workspace is not
  * open on that Mac. */
-export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable }: {
+export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable, paired }: {
   macs: readonly ConnectedMac[];
   now: number;
   busyDeviceId?: string;
@@ -70,15 +72,23 @@ export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect
   onSetWanted?(deviceId: string, wanted: boolean): void;
   /** Why this workspace cannot sync to a Mac: said once, in place of every sync switch. */
   syncUnavailable?: string;
+  /** Computers paired with a code, where Zeros pairs any with this workspace. */
+  paired?: { machines: readonly WorkspaceMachine[]; onAdd(): void; onDisconnect(machineId: string): void };
 }) {
+  const title = paired ? "Connected machines" : "Connected Macs";
   const { primary, other } = groupMacMachines(macs);
   const row = (model: MacRowModel) => <MacRow key={model.key} model={model} now={now} busyDeviceId={busyDeviceId} onConnect={onConnect}
     onDisconnect={onDisconnect} sync={sync} onSetWanted={onSetWanted} syncUnavailable={syncUnavailable} />;
   return (
-    <section aria-label="Connected Macs" className="mt-3 flex flex-col gap-2">
-      <h3 className="text-fg2 text-xs leading-4.5 font-medium">Connected Macs</h3>
-      {macs.length === 0 ? <p className="text-fg3 text-xs leading-4.5">No Macs signed in to this account.</p> : (
-        <ul className="flex flex-col gap-1.5">{primary.map(row)}</ul>
+    <section aria-label={title} className="mt-3 flex flex-col gap-2">
+      <h3 className="text-fg2 text-xs leading-4.5 font-medium">{title}</h3>
+      {macs.length === 0 && !paired?.machines.length ? <p className="text-fg3 text-xs leading-4.5">{paired ? "No machines yet." : "No Macs signed in to this account."}</p> : (
+        <ul className="flex flex-col gap-1.5">
+          {primary.map(row)}
+          {paired?.machines.map(({ machineId, name, reachable, expiresAt }) => <MacRow key={machineId} Icon={Server} now={now} busyDeviceId={busyDeviceId} onConnect={onConnect}
+            onDisconnect={paired.onDisconnect} model={{ key: machineId, online: reachable, anotherApp: false,
+              mac: { deviceId: machineId, name: machineName(name), thisMac: false, state: "connected", expiresAt: Date.parse(expiresAt), reachable } }} />)}
+        </ul>
       )}
       {other.length > 0 && (
         <Collapsible>
@@ -91,14 +101,15 @@ export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect
         </Collapsible>
       )}
       {syncUnavailable && macs.length > 0 && <p className="text-fg3 text-xs leading-4.5">{syncUnavailable}</p>}
+      {paired && <Button size="compact" variant="secondary" className="self-start" onClick={paired.onAdd}>Add machine</Button>}
     </section>
   );
 }
 
 const ANOTHER_APP = "Another Zeros app";
 
-function MacRow({ model, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable }: {
-  model: MacRowModel; now: number; busyDeviceId?: string; onConnect(deviceId: string): void; onDisconnect(deviceId: string): void;
+function MacRow({ model, Icon = Laptop, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable }: {
+  model: MacRowModel; Icon?: typeof Laptop; now: number; busyDeviceId?: string; onConnect(deviceId: string): void; onDisconnect(deviceId: string): void;
   sync?: ThisMacSync; onSetWanted?(deviceId: string, wanted: boolean): void; syncUnavailable?: string;
 }) {
   // Rows of one machine share its name; the accessible names tell them apart.
@@ -107,7 +118,7 @@ function MacRow({ model, now, busyDeviceId, onConnect, onDisconnect, sync, onSet
   return (
     <li className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 items-center gap-2">
-      <Laptop size={14} strokeWidth={1.5} className="text-fg2 shrink-0" aria-hidden="true" />
+      <Icon size={14} strokeWidth={1.5} className="text-fg2 shrink-0" aria-hidden="true" />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="text-fg1 flex min-w-0 items-center gap-1.5 text-xs leading-4.5">
           <span className="truncate">{model.mac.name}</span>

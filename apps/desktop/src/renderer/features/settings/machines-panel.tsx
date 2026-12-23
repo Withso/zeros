@@ -11,12 +11,14 @@ import { IconButton } from "../../shared/ui/primitives/icon-button";
 import type { AppDevice, DeviceChange, DeviceRemoval, HostDevice, LocalDevice } from "../../../../shared/local-devices";
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
 import { useInternalFeatureActive } from "./internal-features";
-import { AddMachine, ForgetMachine, machineName, RemoveDevice, RemoveMachine } from "./machine-pairing";
+import { AddMachine, ForgetMachine, RemoveDevice, RemoveMachine } from "./machine-pairing";
+import { lastSeen, machineName } from "./machine-text";
 import { connectMachine, disconnectMachine, useOwnHosts, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
 import { MachinePeoplePage } from "./machine-people-page";
 import { useAdministeredMachines, useOwnMachines } from "./machine-people-store";
 import { OfflineChats } from "./offline-chats";
+import { PairedMachines } from "./paired-machines";
 import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
 
 type ListedMachine = ComponentProps<typeof MachinePeoplePage>["machine"];
@@ -35,16 +37,6 @@ const ENDED = "This Mac’s access to that computer has ended. Add it again.";
 const connectRefusal = (reason = "", own = false) => own && reason === "not-a-member" ? ENDED : Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason) ? REMOTE_AUTHORITY_REFUSALS[reason as RemoteAuthorityRefusal]
   : reason === "access-revoked" || reason === "access-expired" ? ENDED
     : Object.hasOwn(REFUSED, reason) ? REFUSED[reason]! : "Couldn’t connect to this machine.";
-
-/** Zeros heard from it so lately that it is still running. */
-const ONLINE_MS = 10 * 60_000;
-const ago = new Intl.RelativeTimeFormat("en");
-function lastSeen(at: string | null) {
-  if (!at) return "";
-  const minutes = Math.floor((Date.now() - Date.parse(at)) / 60_000), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
-  if (minutes * 60_000 < ONLINE_MS) return " · Online";
-  return " · Last seen " + (days ? ago.format(-days, "day") : hours ? ago.format(-hours, "hour") : ago.format(-minutes, "minute"));
-}
 
 const machineIcon = <Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />;
 
@@ -262,11 +254,13 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
         </SettingsRow>}
         <SettingsAddRow label="Add machine" onClick={() => setDialog("add")} />
       </SettingsGroup>
+      <PairedMachines surfaceActive={surfaceActive} />
       <OfflineChats surfaceActive={surfaceActive} />
       {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
       {surfaceActive && dialog && dialog !== "add" && machines.some(item => item.pairing === dialog.pairing) &&
         <ForgetMachine machine={dialog} onClose={close} />}
-      {surfaceActive && losing && <RemoveDevice name={losing.name} remove={() => change({ key: losing.key, remove: true })} onClose={() => setLosing(null)} />}
+      {surfaceActive && losing && <RemoveDevice name={losing.name} description="It can no longer open this Mac, and agents it started here stop. It deletes its saved chats when it next connects. You can add it again later."
+        remove={() => change({ key: losing.key, remove: true })} onClose={() => setLosing(null)} />}
       {surfaceActive && removing && <RemoveMachine machineId={removing.machine.machineId} name={removing.paired?.name ?? removing.machine.name}
         paired={removing.paired} onClose={() => setRemoving(null)} />}
     </>
