@@ -146,6 +146,9 @@ export function loadProjects(): Project[] {
   return cloud.length ? [...local, ...cloud] : local;
 }
 
+/** Whether this computer has a repository or folder of its own in Zeros. */
+export const hasLocalProjects = (): boolean => loadStoredProjects().length > 0;
+
 function loadStoredProjects(): Project[] {
   const primary = getSetting<Project[]>(STORAGE_KEY, []);
   if (Array.isArray(primary) && primary.length > 0) {

@@ -151,6 +151,12 @@ describe("whether Cloud workspaces are still unknown", () => {
     expect(pending()).toBe(false);
   });
 
+  it("lasts from the first moment after a sign-in, before the token is here", () => {
+    io.auth = "loading"; io.owner = null;
+    io.context = { organization: null, accountSnapshotConfirmed: false, accountSnapshotStatus: "idle", accountSnapshotError: null };
+    expect(pending()).toBe(true);
+  });
+
   it("lasts while the account is read for the first time, not after that failed", () => {
     io.owner = null;
     io.context = { organization: null, accountSnapshotConfirmed: false, accountSnapshotStatus: "loading", accountSnapshotError: null };
