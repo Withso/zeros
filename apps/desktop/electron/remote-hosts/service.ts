@@ -1335,7 +1335,7 @@ export class RemoteHostsService {
   }
 
   /** The person's computers for work that an agent hands over. Empty while nobody is admitted, or their role is read again. */
-  handoverHosts(): HandoverHosts & Pick<HandoutCarrierDeps, "owners"> & { asks(hostId: string): Promise<boolean> } {
+  handoverHosts(): HandoverHosts & Pick<HandoutCarrierDeps, "owners"> & { asks: HandoutCarrierDeps["offers"] } {
     const as = <T>(run: (caller: RemoteHostsCaller) => Promise<T>) => { const caller = this.ownerCaller(); return caller ? run(caller) : Promise.resolve(refuse("feature-off")); };
     const offers = async (hostId: string, names: readonly string[], revision: number) => {
       const reply = await as(caller => this.read(caller, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}));
@@ -1349,7 +1349,7 @@ export class RemoteHostsService {
       },
       takes: hostId => offers(hostId, ["agent.handover", "agent.handoverApart"], 1),
       carries: hostId => offers(hostId, ["agent.handover", "agent.handoverApart"], 2),
-      asks: hostId => offers(hostId, ["handout.open", "handout.press", "handout.answer"], 1),
+      asks: async hostId => await offers(hostId, ["handout.open", "handout.press", "handout.answer"], 1) ? { follows: await offers(hostId, ["handout.open"], 2) } : null,
       owners: async () => {
         const { owner } = this;
         return owner ? this.deps.registrations?.owners?.(this.current()?.paired() ?? [], { account: owner.account, session: owner.session }) : undefined;

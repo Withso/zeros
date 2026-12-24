@@ -33,7 +33,7 @@ const CURSOR_HOST_TOOLS_LEFT_OUT = ["listMcpResources", "readMcpResource", "mcpA
  * A tool called through another counts by its own name.
  */
 const CURSOR_HOST_TOOL_NAMES = new Set(["Read", "Write", "StrReplace", "EditNotebook", "Delete", "LS", "Grep", "Glob", "TodoWrite", "TodoRead", "ReadTodos", "CreatePlan",
-  "GetDynamicTools", "GetMcpTools", "run_command", "open_pull_request"]);
+  "GetDynamicTools", "GetMcpTools", "run_command", "open_pull_request", "ListWorkspaceTools", "CallWorkspaceTool"]);
 
 /** Ends a host session's turn in which the model called a tool that this computer doesn't offer. */
 export function checkCursorHostTools(saved: unknown): void {

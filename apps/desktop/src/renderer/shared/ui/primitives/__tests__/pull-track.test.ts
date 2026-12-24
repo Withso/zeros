@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { PullTrack, pullPast, pullRate, pullTo, type PullTrackProps } from "../pull-track";
+import { PullTrack, pullPast, pullRate, pullReach, type PullTrackProps } from "../pull-track";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -36,14 +36,17 @@ describe("a pulled value", () => {
 
   it("moves its grip exactly as far as the hand", () => {
     expect(range.rate * 220).toBeCloseTo(100);
-    expect(pullTo(50, 22, range)).toBeCloseTo(60);
+    expect(range.rate * 22).toBeCloseTo(10);
   });
 
-  it("counts a little past an end, so the hand has to come back only that far", () => {
-    const at = pullTo(90, 500, range);
-    expect(pullPast(at, range)).toBeCloseTo(40);
-    expect(pullPast(pullTo(at, -30, range), range)).toBeCloseTo(10);
-    expect(pullPast(pullTo(10, -500, range), range)).toBeCloseTo(-40);
+  it("starts at the value and is back at it around the start", () => {
+    expect([-2, 0, 3].map(pullReach).map(Math.abs)).toEqual([0, 0, 0]);
+    expect([pullReach(23), pullReach(-23)]).toEqual([20, -20]);
+  });
+
+  it("says how far the hand is past an end", () => {
+    expect(pullPast(100 + 30 * range.rate, range)).toBeCloseTo(30);
+    expect(pullPast(-500 * range.rate, range)).toBeCloseTo(-500);
     expect(pullPast(50, range)).toBe(0);
   });
 });

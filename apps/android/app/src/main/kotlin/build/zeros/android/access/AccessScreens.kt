@@ -40,12 +40,15 @@ import build.zeros.design.ZerosMark
 import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosType
 
-/** The first screen: the mark where the start left it, and one way in. */
+/** The first screen: the mark where the start left it, and one way on. */
 @Composable
 fun WelcomeScreen(
     notice: String?,
+    action: String,
     isBusy: Boolean,
-    onContinue: () -> Unit,
+    onAction: () -> Unit,
+    /** For someone whose sign-in is kept. It has the place of the legal links. */
+    onSignOut: (() -> Unit)? = null,
 ) {
     WelcomeLayout {
         ZerosMark(Modifier.named(stringResource(R.string.app_name)))
@@ -54,12 +57,17 @@ fun WelcomeScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             ZerosButton(
-                text = stringResource(if (isBusy) R.string.access_signing_in else R.string.access_continue),
-                onClick = onContinue,
+                text = action,
+                onClick = onAction,
                 modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 480.dp),
                 busy = isBusy,
             )
-            Legal(Modifier.padding(top = 4.dp))
+            val below = Modifier.padding(top = 4.dp)
+            if (onSignOut == null) {
+                Legal(below)
+            } else {
+                QuietAction(stringResource(R.string.access_sign_out), below, isEnabled = !isBusy, onClick = onSignOut)
+            }
         }
         Box(Modifier.statusBarsPadding().padding(top = 8.dp)) { if (notice != null) ZerosPill(notice) }
     }
@@ -101,22 +109,24 @@ private fun Legal(modifier: Modifier = Modifier) {
         }
     }
     Row(modifier, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-        LegalLink(stringResource(R.string.access_terms)) { open("https://zeros.build/terms") }
+        QuietAction(stringResource(R.string.access_terms)) { open("https://zeros.build/terms") }
         Text("·", Modifier.clearAndSetSemantics {}, ZerosColors.fg3, style = ZerosType.small)
-        LegalLink(stringResource(R.string.access_privacy)) { open("https://zeros.build/privacy") }
+        QuietAction(stringResource(R.string.access_privacy)) { open("https://zeros.build/privacy") }
     }
 }
 
 @Composable
-private fun LegalLink(
+private fun QuietAction(
     text: String,
+    modifier: Modifier = Modifier,
+    isEnabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Text(
         text = text,
         modifier =
-            Modifier
-                .clickable(role = Role.Button, onClick = onClick)
+            modifier
+                .clickable(isEnabled, role = Role.Button, onClick = onClick)
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .wrapContentSize()
                 .padding(horizontal = 8.dp),

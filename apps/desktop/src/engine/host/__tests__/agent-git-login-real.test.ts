@@ -11,6 +11,8 @@ import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { AgentToolMessage } from "../../../renderer/features/agent/use-agent-session";
+import { handoverRow } from "../../../renderer/features/agent/renderers/handover-presentation";
 import type { HostAgentEvent } from "../adapter";
 import { agentCli } from "../agent-cli";
 import { managedOpenCode } from "./managed-opencode";
@@ -38,8 +40,8 @@ async function executable(provider: HostSessionProvider, home: string): Promise<
 
 const PULL = { title: "Fix the login", body: "Closes #7." };
 type Tools = { type?: string; name?: string; tools?: { name?: string }[]; function?: { name?: string } }[];
-/** One model for all three: it runs `command` once, or asks for a pull request once in each turn, then says it is done. */
-async function model(command: string | null, heard: string[] = []) {
+/** One model for all three: it runs `command` once, or calls one of the host's own tools once in each turn, then says it is done. */
+async function model(command: string | null, heard: string[] = [], call: { tool: string; input: object } = { tool: "open_pull_request", input: PULL }) {
   let ran = false;
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -56,8 +58,8 @@ async function model(command: string | null, heard: string[] = []) {
       const event = (type: string, fields: object = {}) => send(type, { type, ...fields });
       event("message_start", { message: { id: `msg_${randomUUID()}`, type: "message", role: "assistant", model: "claude-haiku-4-5", content: [], stop_reason: null, stop_sequence: null,
         usage: { input_tokens: 1, output_tokens: 0 } } });
-      event("content_block_start", { index: 0, content_block: act ? { type: "tool_use", id: `toolu_${randomUUID().slice(0, 8)}`, name: command === null ? "mcp__zeros__open_pull_request" : "Bash", input: {} } : { type: "text", text: "" } });
-      event("content_block_delta", { index: 0, delta: act ? { type: "input_json_delta", partial_json: JSON.stringify(command === null ? PULL : { command, description: "Publish", dangerouslyDisableSandbox: true }) }
+      event("content_block_start", { index: 0, content_block: act ? { type: "tool_use", id: `toolu_${randomUUID().slice(0, 8)}`, name: command === null ? `mcp__zeros__${call.tool}` : "Bash", input: {} } : { type: "text", text: "" } });
+      event("content_block_delta", { index: 0, delta: act ? { type: "input_json_delta", partial_json: JSON.stringify(command === null ? call.input : { command, description: "Publish", dangerouslyDisableSandbox: true }) }
         : { type: "text_delta", text: "done" } });
       event("content_block_stop", { index: 0 });
       event("message_delta", { delta: { stop_reason: act ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } });
@@ -66,9 +68,9 @@ async function model(command: string | null, heard: string[] = []) {
       stream();
       ran ||= act;
       const reply = { id: `r${randomUUID()}` };
-      const group = body.tools?.find(tool => tool.tools?.some(({ name }) => name === "open_pull_request"));
-      const item = act && command === null ? { type: "function_call", call_id: `c${randomUUID().slice(0, 8)}`, arguments: JSON.stringify(PULL),
-        ...(group ? { name: "open_pull_request", namespace: group.name } : { name: "open_pull_request", namespace: "mcp__zeros" }) }
+      const group = body.tools?.find(tool => tool.tools?.some(({ name }) => name === call.tool));
+      const item = act && command === null ? { type: "function_call", call_id: `c${randomUUID().slice(0, 8)}`, arguments: JSON.stringify(call.input),
+        ...(group ? { name: call.tool, namespace: group.name } : { name: call.tool, namespace: "mcp__zeros" }) }
         : act ? { type: "function_call", name: "exec_command", call_id: "c1", arguments: JSON.stringify({ cmd: command, sandbox_permissions: "require_escalated", justification: "Publish" }) }
         : { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: "done" }] };
       send("response.created", { type: "response.created", response: reply });
@@ -78,11 +80,11 @@ async function model(command: string | null, heard: string[] = []) {
       stream();
       ran ||= act;
       // As a real model does: what it isn't offered, it can only call inside OpenCode's own `execute`.
-      const own = "zeros_open_pull_request", offered = body.tools?.some(tool => tool.function?.name === own);
+      const own = `zeros_${call.tool}`, offered = body.tools?.some(tool => tool.function?.name === own);
       const chunk = (delta: object, finish: string | null = null) =>
         send(null, { id: "c", object: "chat.completion.chunk", created: 1, model: "scripted", choices: [{ index: 0, delta, finish_reason: finish }] });
       chunk(act ? { role: "assistant", tool_calls: [{ index: 0, id: `call_${randomUUID().slice(0, 8)}`, type: "function",
-        function: command === null ? offered ? { name: own, arguments: JSON.stringify(PULL) } : { name: "execute", arguments: JSON.stringify({ code: `return await tools.zeros.open_pull_request(${JSON.stringify(PULL)})` }) } : { name: "shell", arguments: JSON.stringify({ command, description: "Publish" }) } }] }
+        function: command === null ? offered ? { name: own, arguments: JSON.stringify(call.input) } : { name: "execute", arguments: JSON.stringify({ code: `return await tools.zeros.${call.tool}(${JSON.stringify(call.input)})` }) } : { name: "shell", arguments: JSON.stringify({ command, description: "Publish" }) } }] }
         : { role: "assistant", content: "done" });
       chunk({}, act ? "tool_calls" : "stop");
       response.write("data: [DONE]\n\n");
@@ -219,6 +221,24 @@ describe.runIf(enabled)("a real agent that asks for a pull request", () => {
     expect(heard.some(text => text.includes("The person said no")) && heard.some(text => text.includes("Opened pull request #12"))).toBe(true);
     expect(heard.some(text => text.includes("call the tool open_pull_request"))).toBe(true);
   }, 300_000);
+});
+
+describe.runIf(enabled)("a real agent that hands work to another computer", () => {
+  it.each(PROVIDERS)("%s calls the workspace tool without asking for the tool itself, and its row is one that the chat has words for", async provider => {
+    const at = await loginHome(), heard: string[] = [], input = { operation: "session.create", input: { computer: randomUUID(), repository: "web", agent: "claude", text: "Run the benchmarks" }, requestId: "one" };
+    const { sessions, events } = await agent(provider, at, await model(null, heard, { tool: "CallWorkspaceTool", input }), null);
+    const data = { sessionId: `remote:${input.input.computer}:${randomUUID()}:${randomUUID()}`, name: "Benchmarks", agent: "claude" }, answer = JSON.stringify({ version: 1, placement: "local", computer: input.input.computer, ok: true, operation: "session.create", data });
+    const call = vi.fn(async () => ({ content: [{ type: "text" as const, text: answer }] }));
+    sessions.handing = { offered: () => true, call };
+    const turn = events.turn("Run the benchmarks on the tower.");
+    expect(sessions.start(turn)).toBe(true); await events.done();
+    expect(call).toHaveBeenCalledExactlyOnceWith(turn.turnId, "CallWorkspaceTool", input, expect.any(AbortSignal));
+    expect(events.seen.filter(event => event.kind === "permission")).toEqual([]);
+    expect([heard.some(text => text.includes("Benchmarks")), heard.some(text => text.includes("another of the person's computers"))]).toEqual([true, true]);
+    const rows = events.seen.flatMap(event => event.kind === "update" && (event.update.sessionUpdate === "tool_call" || event.update.sessionUpdate === "tool_call_update") ? [event.update] : []);
+    const shown = { kind: "tool", title: rows.find(row => row.title)?.title, status: "completed", content: [...rows].reverse().find(row => row.content?.length)?.content } as unknown as AgentToolMessage;
+    expect(handoverRow(shown)?.label("tower")).toBe("Handed work to tower");
+  }, 120_000);
 });
 
 describe.runIf(enabled)("a real agent that publishes with the computer's logins planted", () => {

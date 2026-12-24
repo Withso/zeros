@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { AgentChatPlaceSchema, AgentHandoverSchema, type AgentHandover } from "@zeros/protocol/agent-handover";
+import { AGENT_HANDOVER_REFUSALS, AgentChatPlaceSchema, AgentHandoverSchema, type AgentHandover, type AgentHandoverRefusal } from "@zeros/protocol/agent-handover";
+import { AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_STATES } from "@zeros/protocol/agent-handover-server";
 import { HANDOVER_RESULTS, HandoverAnswerSchema, type HandoverComputer } from "./agent-handover";
 
 /**
@@ -16,6 +17,10 @@ export const HANDOUT_LIMITS = Object.freeze({
   placesMs: 3_000,
   /** With a new workspace of a large repository. */
   sendMs: 6 * 60_000,
+  /** How long a computer holds a question about work that an agent waits for: less than an app waits for any answer of it. */
+  holdMs: 15_000,
+  /** And how long the app may take for it in all. */
+  aboutMs: 45_000,
 });
 const uuid = z.uuid(), work = AgentHandoverSchema.shape;
 const from = work.from.omit({ chat: true }).extend({ workspaceId: uuid, chatId: uuid });
@@ -25,6 +30,28 @@ export const HandoutDraftSchema = z.strictObject({
 });
 export type HandoutDraft = z.infer<typeof HandoutDraftSchema>;
 
+/** How a piece of work stands on the computer that has it. */
+export const HandoutStandingSchema = z.strictObject({
+  state: z.enum(AGENT_HANDOVER_STATES), reason: z.enum(Object.keys(AGENT_HANDOVER_REFUSALS) as [AgentHandoverRefusal]).nullable(),
+  /** Where it began. */
+  chat: z.strictObject({ workspaceId: uuid, chatId: uuid }).nullable(),
+  result: z.strictObject({ text: z.string().max(AGENT_HANDOVER_SERVER_LIMITS.resultBytes), cut: z.boolean() }).nullable(),
+});
+export type HandoutStanding = z.infer<typeof HandoutStandingSchema>;
+/** The one that matters most first. `ended`: the stop did it. `person-since`: a person wrote there after it, so it goes on. `over`: it had ended before. */
+export const HANDOUT_STOPS = ["ended", "person-since", "over"] as const;
+export type HandoutStop = typeof HANDOUT_STOPS[number];
+/** About one piece of work that `from` sent. The app writes `from` itself, from the line that asks. */
+const about = z.strictObject({ handoverId: uuid, from: uuid });
+export const HANDED_WORK_READS = {
+  /** Null: that computer never sent it for this person. With `known` it answers once the state is another one, or the time is up. */
+  "agent.handoverState": { params: about.extend({ known: z.enum(AGENT_HANDOVER_STATES).nullable(), waitMs: z.int().nonnegative().max(HANDOUT_LIMITS.holdMs) }), result: z.strictObject({ standing: HandoutStandingSchema.nullable() }) },
+  /** Asking twice stops it once. */
+  "agent.handoverStop": { params: about, result: z.strictObject({ stop: z.enum(HANDOUT_STOPS).nullable() }) },
+} as const;
+
+export type HandedWorkRead = keyof typeof HANDED_WORK_READS;
+
 const askId = uuid;
 export const HandoutAskSchema = z.discriminatedUnion("kind", [
   z.strictObject({ askId, kind: z.literal("places") }),
@@ -32,6 +59,9 @@ export const HandoutAskSchema = z.discriminatedUnion("kind", [
   z.strictObject({ askId, kind: z.literal("send"), draft: HandoutDraftSchema }),
   /** To each app that reaches that computer: it asks the person. The app shows its own card. */
   z.strictObject({ askId, kind: z.literal("card"), draft: HandoutDraftSchema, leftMs: z.int().positive().max(HANDOUT_LIMITS.cardMs) }),
+  /** To one app that said `follows`: how work stands that an agent here sent there, and to stop it. */
+  z.strictObject({ askId, kind: z.literal("state"), computerId: uuid, handoverId: uuid, known: z.enum(AGENT_HANDOVER_STATES).nullable(), waitMs: z.int().nonnegative().max(HANDOUT_LIMITS.holdMs) }),
+  z.strictObject({ askId, kind: z.literal("stop"), computerId: uuid, handoverId: uuid }),
 ]);
 export type HandoutAsk = z.infer<typeof HandoutAskSchema>;
 export const HandoutFrameSchema = z.union([
@@ -43,14 +73,21 @@ export type HandoutFrame = z.infer<typeof HandoutFrameSchema>;
 
 const failed = z.strictObject({ state: z.literal("failed"), message: z.string().max(1000) });
 /** `elsewhere`: this app doesn't reach that computer. `unknown`: it may have begun there. */
-const sent = z.union([HandoverAnswerSchema, failed, z.strictObject({ state: z.enum(["elsewhere", "unknown"]) })]);
+const sent = z.union([HandoverAnswerSchema, failed, z.strictObject({ state: z.literal("elsewhere") }), z.strictObject({ state: z.literal("unknown") })]);
 export type HandoutSent = z.infer<typeof sent>;
+/** `away`: this app doesn't reach that computer now. */
+export const HandoutAnswerSchema = z.union([
+  z.strictObject({ places: HANDOVER_RESULTS.computers.max(200) }), z.strictObject({ sent }),
+  z.strictObject({ standing: HandoutStandingSchema.nullable() }), z.strictObject({ stop: z.enum(HANDOUT_STOPS).nullable() }), z.strictObject({ away: z.literal(true) }),
+]);
+export type HandoutAnswer = z.infer<typeof HandoutAnswerSchema>;
 export const HANDOUT_READS = {
-  "handout.open": { params: z.strictObject({}), result: z.strictObject({ asks: z.array(HandoutAskSchema).max(HANDOUT_LIMITS.cards) }) },
+  /** `follows`: this app also takes `state` and `stop`. One from before never hears of them. */
+  "handout.open": { params: z.strictObject({ follows: z.literal(true).optional() }), result: z.strictObject({ asks: z.array(HandoutAskSchema).max(HANDOUT_LIMITS.cards) }) },
   /** What the person pressed on a card. `go`: this app, and no other, now hands the work over with their yes. */
   "handout.press": { params: z.strictObject({ askId, yes: z.boolean() }), result: z.strictObject({ go: z.boolean() }) },
   "handout.answer": {
-    params: z.strictObject({ askId, answer: z.union([z.strictObject({ places: HANDOVER_RESULTS.computers.max(200) }), z.strictObject({ sent })]) }),
+    params: z.strictObject({ askId, answer: HandoutAnswerSchema }),
     result: z.strictObject({ taken: z.boolean() }),
   },
 } as const;

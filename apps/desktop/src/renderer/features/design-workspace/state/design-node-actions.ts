@@ -151,7 +151,7 @@ export async function applyDesignNodeAction(input: {
   if (duplicateHistory) duplicates.set(workspaceId, duplicateHistory);
   // Retire deleted targets immediately. Another Delete cannot submit the same
   // vanished identity while persistence or runtime adoption is still pending.
-  if (action === "delete") useDesignWorkspaceUiStore.getState().setSelection(workspaceId, frame.file, null, undefined, { owner });
+  if (action === "delete") useDesignWorkspaceUiStore.getState().setSelection(workspaceId, frame.file, null, undefined, { owner, removed: true });
   const event = designWorkspaceView(workspaceId).selectionEvent;
   const follows = () => lane.latest === intent && isCurrentDesignPageOwner(owner) &&
     designWorkspaceView(workspaceId).selectionEvent === event && designWorkspaceView(workspaceId).selectedFrame === frame.file;
@@ -178,7 +178,7 @@ export async function applyDesignNodeAction(input: {
     if (!follows()) return;
     const current = result.snapshot?.frames.find(candidate => candidate.file === frame.file) ?? frame;
     if (action === "duplicate") void selectDesignNodes({ workspaceId, folder, frame: current, nodeIds: duplicateNodeIds, owner }).catch(() => {});
-    else void selectDesignFrame(workspaceId, current, { owner }).catch(() => {});
+    else void selectDesignFrame(workspaceId, current, { owner, removed: true }).catch(() => {});
   } catch (error) {
     if (action === "delete" && follows()) void selectDesignNodes({ workspaceId, folder, frame, nodeIds, owner }).catch(() => {});
     // A refused copy never existed: the next duplicate repeats from the
