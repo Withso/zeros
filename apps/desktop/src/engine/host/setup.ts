@@ -30,7 +30,7 @@ import { manageHostService, SERVICE_CONFIG_FILE } from "./service-cli";
 import { SERVICE_EXIT } from "./service-exit";
 import { keepRunning, withoutSystemd } from "./service-install";
 import { clearServiceMarker, readServiceMarker } from "./service-marker";
-import { checkoutAt, chosenRepository, copyRepository, freeId, gitHere } from "./setup-repository";
+import { checkoutAt, chosenRepository, copyRepository, freeId, gitAuthorHere, gitHere } from "./setup-repository";
 import { openHostProfile } from "./start";
 import { storedUnlockFor } from "./unlock-cli";
 import { HOST_UNLOCK_PROTECTION, storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
@@ -47,11 +47,12 @@ const BACKGROUND = 'macOS may say that software from "Node.js Foundation" can ru
 const ALONE = "This computer has no systemd, so Zeros can't start by itself. It runs now. After a restart or a sleep of this computer, run zeros setup again.";
 /** The same line brings a newer version, through the update that knows about running services. */
 const INSTALL = "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh";
+const GIT_NAME = 'A name for your commits, if GitHub isn\'t connected in Zeros. Run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
 /** A host goes on trying for ever. Somebody who waits here wants to hear that it doesn't work. */
 const CONNECTING_MS = 60_000;
 
 const steps = { account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
-  init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, agents: agentsFound, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
+  init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, author: gitAuthorHere, agents: agentsFound, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
   terminals: async (root: string) => linuxTerminalReadiness((await linuxBubblewrap(root, () => {})).executable, true), alone: withoutSystemd, keep: keepRunning };
 export type SetupSteps = typeof steps;
 export type SetupDeps = Partial<SetupSteps> & {
@@ -382,6 +383,7 @@ class Setup {
   private async missing(git: boolean, stays: boolean, alone: boolean) {
     const { say, platform } = this.at, lines: string[] = [];
     if (!git) lines.push(platform === "darwin" ? "Git. Run: xcode-select --install" : "Git, from your system's packages.");
+    else if (!(await this.does.author(this.at.home))) lines.push(GIT_NAME);
     if (platform === "linux") {
       const terminals = await this.does.terminals(this.root);
       if (terminals) lines.push(terminals);
