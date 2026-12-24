@@ -312,6 +312,9 @@ interface InspectorEditFieldProps {
    * Horizontal padding; Reset covers them too. */
   linkedProperties?: readonly string[];
   whole?: boolean;
+  /** X, Y, W, H and rotation are written from a measured number, so another
+   * unit would be lost on the way. */
+  measured?: boolean;
   /** Bounds a plain numeric value: typed, stepped or scrubbed input settles
    * on the nearest allowed value instead of failing on commit. */
   range?: { min: number; max: number };
@@ -435,6 +438,7 @@ export function InspectorEditField({
   styleProperty,
   linkedProperties,
   whole = false,
+  measured = false,
   range,
   compact = false,
   token,
@@ -557,10 +561,15 @@ export function InspectorEditField({
     const maths = evaluateDesignNumericExpression(next, baseline);
     if (maths && "refused" in maths)
       return maths.refused === "mixed-units" ? "Use CSS for mixed units." : `Cannot divide by zero.${kept}`;
-    const refused = styleProperty ? designStyleFieldRefusal(styleProperty, typedValue(next, baseline)) : null;
-    if (!styleProperty || refused === null) return null;
+    if (!styleProperty) return null;
+    const typed = typedValue(next, baseline);
+    const refused = designStyleFieldRefusal(styleProperty, typed);
+    const unit = measured ? parseDesignStyleNumericParts(typed)?.unit : "";
+    const lost = unit && unit !== (styleProperty === "rotate" ? "deg" : "px");
+    if (refused === null && !lost) return null;
     const field = messageField();
     const name = field ? readDesignCardField(field, styleProperty).label : label;
+    if (refused === null) return `${name} takes ${styleProperty === "rotate" ? "degrees" : "pixels"} here.${kept}`;
     return refused === "negative" ? `${name} cannot be negative.${kept}` : `${name} does not take ${next.trim()}.${kept}`;
   };
   /** Steps a Mixed field's scrub or arrows have moved its layers. */
@@ -1436,6 +1445,7 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
       styleProperty={property}
       linkedProperties={options?.linkedProperties}
       whole={options?.whole}
+      measured={options?.geometry}
       compact={options?.compact}
       token={
         token
