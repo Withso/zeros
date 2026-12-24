@@ -89,7 +89,7 @@ import {
   CURSOR_HOST_CRASH_LOOP_ADVICE,
 } from "./host/host-client";
 import {
-  checkCursorHostCheckout, cursorHostAgentOptions, cursorHostCalls, cursorHostInstructions, cursorHostTools, onCursorHost,
+  checkCursorHostCheckout, checkCursorHostTools, cursorHostAgentOptions, cursorHostCalls, cursorHostInstructions, cursorHostTools, onCursorHost,
   type CursorHostCalls, type CursorHostTools,
 } from "./host-calls";
 import { wrapSdkWithLocalStore, type RawCursorSdk } from "./local-store";
@@ -404,6 +404,8 @@ export interface SdkRun {
           cacheWriteTokens?: number;
           reasoningTokens?: number;
         };
+        /** Of a host session: the tools the model called, by its own names, as saved during the run. */
+        zerosSavedTools?: string[];
       }
     | undefined
   >;
@@ -3184,6 +3186,8 @@ export class CursorSdkAdapter implements AgentAdapter {
           } as PromptResponse,
         };
       }
+
+      checkCursorHostTools(waitResult?.zerosSavedTools);
 
       const waitError = waitResult?.error;
       const waitMessage = typeof waitError === "string"

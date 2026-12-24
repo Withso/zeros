@@ -83,6 +83,9 @@ const EXEC = {
   resource: [18, 4], fetch: [20, 2], recordScreen: [21, 2], computerUse: [22, 1], subagent: [28, 1], redactedRead: [29, 2], miniShell: [52, 4],
 } as const;
 
+/** What Cursor's model calls a tool, in what the client saves. */
+const CALLED: Partial<Record<keyof typeof EXEC, string>> = { shell: "Shell", write: "Write", delete: "Delete", grep: "Grep", read: "Read", ls: "LS", mcp: "CallDynamicTool", redactedRead: "Read" };
+
 export interface Turn {
   /** The person's message, the tools the run may use, and the whole request. */
   text: string; allowedTools?: string; excludedTools?: string; request: Buffer;
@@ -125,7 +128,7 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
     const exec = async (tool: keyof typeof EXEC, args: Message) => {
       const id = next++, call = `call-${randomUUID()}`, [field, callId] = EXEC[tool];
       // The client starts nothing that changes something before it has stored that the call is pending.
-      save(tool, call, args);
+      save(CALLED[tool] ?? tool, call, args);
       const raw = await new Promise<Buffer | null>(resolve => {
         answers.set(id, resolve);
         send({ 2: { 1: id, 15: `exec-${id}`, [field]: { ...args, [callId]: call } } });

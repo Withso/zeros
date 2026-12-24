@@ -26,6 +26,21 @@ export const CURSOR_HOST_QUESTIONS_ENV = "ZEROS_CURSOR_HOST_QUESTIONS";
 export const CURSOR_HOST_TOOLS = ["read", "edit", "delete", "ls", "grep", "glob", "updateTodos", "readTodos", "createPlan", "mcp"] as const;
 const CURSOR_HOST_TOOLS_LEFT_OUT = ["listMcpResources", "readMcpResource", "mcpAuth"] as const;
 
+/**
+ * What Cursor's model calls those tools in what Cursor saves of a chat. Its
+ * server runs some tools itself and says so nowhere else, and the names are
+ * its own: one that isn't here may have done something nobody was asked about.
+ */
+const CURSOR_HOST_TOOL_NAMES = new Set(["Read", "Write", "StrReplace", "EditNotebook", "Delete", "LS", "Grep", "Glob", "TodoWrite", "TodoRead", "ReadTodos", "CreatePlan",
+  "GetDynamicTools", "CallDynamicTool", "GetMcpTools", "CallMcpTool", "run_command", "open_pull_request"]);
+
+/** Ends a host session's turn in which the model called a tool that this computer doesn't offer. */
+export function checkCursorHostTools(saved: unknown): void {
+  if (!Array.isArray(saved) || saved.every(name => CURSOR_HOST_TOOL_NAMES.has(name))) return;
+  throw new AgentFailureError({ kind: "protocol-error", agentId: "cursor", stage: "prompt",
+    message: "Cursor used something this computer doesn't offer, so Zeros stopped this turn." });
+}
+
 export const CURSOR_HOST_COMMAND = {
   name: "run_command",
   description: "Run a shell command in the checkout, as the only way to run one here. A person is asked before each command. It gets no input, and whatever it leaves running ends with it.",

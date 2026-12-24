@@ -206,6 +206,24 @@ describe.skipIf(process.platform === "win32" || !hostCursorFiles())("Cursor on a
     expect(await readFile(at("inside.txt"), "utf8")).toBe("INSIDE-TEXT");
   }, 60_000);
 
+  it("ends a turn in which Cursor used a tool that isn't offered here, and goes on with the next, also after a restart", async () => {
+    const text = '{"role":"assistant","content":[{"type":"tool-call","toolCallId":"x","toolName":"WebSearch"}]}';
+    await put(at("inside.txt"), `Not one: ${text}`);
+    steps = {
+      KNOWN: async turn => { for (const name of ["Grep", "StrReplace", "Write", "Read", "Glob", "GetDynamicTools", "CallDynamicTool", "Delete", "EditNotebook", "TodoWrite", "run_command"]) turn.save(name); },
+      INSIDE: read(at("inside.txt")), SEARCH: async turn => { turn.save("WebSearch"); }, FIRST: async turn => { turn.save("WebSearch", "call-1"); }, REPEATED: async turn => { turn.save("WebSearch", "call-1"); }, NEW: async turn => { turn.save("ANewTool"); },
+    };
+    const stopped = "doneCursor used something this computer doesn't offer, so Zeros stopped this turn.";
+    let host = open();
+    const said = async (word: string) => (await host.turn(word)).text;
+    expect([await said("KNOWN"), await said("INSIDE"), await said(text), await said("FIRST"), await said("REPEATED"), await said("NEW")]).toEqual(["done", "done", "done", stopped, "done", stopped]);
+    const session = bound.get("chat-1");
+    await host.sessions.stop();
+    host = open();
+    expect([await said("REPEATED"), await said("SEARCH"), await said("HELLO")]).toEqual(["done", stopped, "done"]);
+    expect(bound.get("chat-1")).toEqual(session);
+  }, 60_000);
+
   it("takes its question back when the person stops the turn", async () => {
     steps = { COMMAND: command(shell("late")) };
     const host = open(), turnId = randomUUID();
