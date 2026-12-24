@@ -206,6 +206,29 @@ it("signs in with a code, and says who it is for", async () => {
   expect(hostAgents.cancel).not.toHaveBeenCalled();
 });
 
+it("signs in to Cursor with a link, which has no code", async () => {
+  const url = `https://cursor.com/loginDeepControl?challenge=${"c".repeat(43)}&uuid=11111111-2222-4333-8444-555555555555&mode=login&redirectTarget=sdk`;
+  let state: object = { state: "starting", expiresAt: 1 };
+  rows[2] = agent("cursor", { ...out, ways: ["link"] });
+  hostAgents.startLink.mockResolvedValue("sign-in-1");
+  hostAgents.linkState.mockImplementation(async () => state);
+  await show();
+  await click(named("Sign in: Cursor"));
+  expect(hostAgents.startLink).toHaveBeenCalledExactlyOnceWith("h", "cursor");
+  expect(item("Open Cursor")).toHaveProperty("disabled", true);
+  state = { state: "waiting", expiresAt: 1, link: { provider: "cursor", url } };
+  await settle(1_000);
+  expect(dialog()?.querySelector("[aria-busy=true]")).toBeNull();
+  expect(dialog()?.textContent).toBe("Sign in to Cursor on StudioAgents on Studio use this sign-in.Continue with your Cursor account in your browser."
+    + "Only continue if you started this sign-in on Studio.CancelOpen Cursor");
+  await click(item("Open Cursor"));
+  expect(page.open).toHaveBeenCalledExactlyOnceWith(url);
+  expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+  page.open.mockRejectedValueOnce(new Error("no browser"));
+  await click(item("Open Cursor"));
+  expect(page.said.mock.calls).toEqual([["error", "Could not open Cursor"]]);
+});
+
 it("ends the sign-in there when the dialog is closed, also before it had an id", async () => {
   hostAgents.linkState.mockResolvedValue({ state: "starting", expiresAt: 1 });
   let started!: (id: string) => void;
