@@ -102,6 +102,7 @@ import { copyChatTranscript } from "../copy-chat-transcript";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
 import { NOT_CONNECTED } from "../../features/remote-hosts/remote-chat-words";
 import { useRemoteChange } from "../../features/remote-hosts/use-remote-change";
+import { isNewRemoteChat } from "../../state/remote-new-chats";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { remoteChatIsUnnamed } from "../../state/remote-workspace-catalog";
 import {
@@ -485,7 +486,8 @@ function TabRow({
   // Another computer keeps its chats' names.
   const remoteRename = useRemoteChange(chat.id, "chats.rename");
   const canRename = !readOnly && (!isRemoteDestinationValue(chat.folder) || remoteRename !== null);
-  const canCopyLink = linkWorkspace && !chat.archived &&
+  // The computer doesn't know a chat there before its first message.
+  const canCopyLink = linkWorkspace && !chat.archived && !isNewRemoteChat(chat.id) &&
     (cloudLink
       ? isCloudChatOfWorkspace(linkWorkspace, chat.id)
       : folderIsWithinRoot(chat.folder, linkWorkspace.path));

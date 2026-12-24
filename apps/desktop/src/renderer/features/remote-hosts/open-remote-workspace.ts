@@ -2,6 +2,7 @@ import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteTargetForValue, rem
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { activeRemoteHostBridge, type RemoteChatView, type RemoteHostBridge, type RemoteWorkspaceView } from "../../platform/bridge/remote-host-bridge";
 import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
+import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNAVAILABLE_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { toast } from "../../shared/ui/primitives/elements";
 import { closeShellTabsForWorkspace, openShellWorkspace } from "../../shell/shell-tabs-actions";
@@ -72,6 +73,40 @@ export async function openRemoteWorkspace(destination: string): Promise<boolean>
   setRemoteChatsKnown(key, true);
   unconfirmed.delete(key);
   return show(key, chatId);
+}
+
+/** How long a start may take to name its computers' workspaces, and to connect them again. */
+const LINK_WAIT_MS = 10_000;
+
+/**
+ * Opens what a computer link names, if this device lists it: nothing connects or is asked for on
+ * its account. An app that has only just started first hears of its computers.
+ */
+export async function openRemoteLink(destination: string, current: () => boolean): Promise<boolean> {
+  const target = remoteTargetForValue(destination);
+  if (!target) return false;
+  const key = remoteWorkspaceKey(target), listed = () => !!activeRemoteHostBridge()?.rows.view().some(row => row.key === key);
+  // One that connects by itself is about to answer. Any other opens as this device kept it.
+  const ready = () => activeRemoteHostBridge()?.has(target.hostId) === false
+    || listed() && (activeRemoteHostBridge()!.connected(key) || !activeRemoteHostBridge()!.host(target.hostId)?.reconnects);
+  await new Promise<void>(resolve => {
+    let bridge: RemoteHostBridge | null = null, stopRows = () => {};
+    const done = () => { clearTimeout(timer); stopRouter(); stopRows(); resolve(); };
+    const look = () => {
+      if (bridge !== activeRemoteHostBridge()) {
+        stopRows();
+        bridge = activeRemoteHostBridge();
+        stopRows = bridge?.rows.subscribe(() => { if (ready() || !current()) done(); }) ?? (() => {});
+      }
+      if (ready() || !current()) done();
+    };
+    const timer = setTimeout(() => done(), LINK_WAIT_MS), stopRouter = onRemoteRouterChange(() => look());
+    look();
+  });
+  if (!current()) return false;
+  if (listed()) return openRemoteWorkspace(destination);
+  toast.info("That chat or workspace couldn't be found.");
+  return false;
 }
 
 /** Shown as this device last knew them, until their computer answers. Whatever a start brings back is. */

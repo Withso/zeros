@@ -167,8 +167,6 @@ export function WorkspaceContextMenu({
 
   // Root folders have no engine workspace row to archive or change status.
   if (folderWorkspace && !canCopyLink && !openInTab) return <>{children}</>;
-  // Another computer keeps no status and has no link; without an action of its own there is nothing to open.
-  if (remote && !onShare && !onRename && !renameDisabledReason) return <>{children}</>;
 
   return (
     <ContextMenu

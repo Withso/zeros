@@ -82,7 +82,7 @@ it("shows a computer's workspace in the shared row, with its name, its computer 
   expect(button().getAttribute("aria-expanded")).toBe("true");
   expect(document.querySelector("[data-card]")?.getAttribute("data-card")).toBe("studio,web,web,3,1");
   expect(git.gitChangeLineCounts.mock.calls).toEqual([[key]]);
-  expect(await menu()).toEqual([]);
+  expect((await menu()).map(item => item.textContent)).toEqual(["Copy link"]);
   act(() => button().click());
   act(() => { button().dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true })); });
   expect(onSelect).toHaveBeenCalledTimes(2);
@@ -117,18 +117,15 @@ it("keeps all of it for a workspace of this computer", async () => {
 });
 
 it("offers Share… to the one who may, once its computer can answer", async () => {
-  show();
-  await menu();
-  expect(document.querySelector("[role=menu]")).toBeNull();
   show({ mayShare: true, machine: { ...machine, connected: false } });
-  const [greyed, ...more] = await menu();
-  expect([greyed?.textContent, greyed?.getAttribute("aria-disabled"), more]).toEqual(["Share…", "true", []]);
+  const [link, greyed, ...more] = await menu();
+  expect([link?.textContent, greyed?.textContent, greyed?.getAttribute("aria-disabled"), more]).toEqual(["Copy link", "Share…", "true", []]);
   act(() => greyed!.click());
   await wait(10);
   expect(document.querySelector("[data-share]")).toBeNull();
   show({ mayShare: true });
   await wait(0);
-  const share = document.querySelector<HTMLElement>("[role=menuitem]")!;
+  const share = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find(item => item.textContent === "Share…")!;
   expect(share.getAttribute("aria-disabled")).not.toBe("true");
   act(() => share.click());
   await wait(10);

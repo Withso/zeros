@@ -955,6 +955,11 @@ export class RemoteHostBridge implements RemoteRouter {
     return this.hosts.get(hostId);
   }
 
+  /** Whether this device has that computer. Undefined until the app knows which ones it has. */
+  has(hostId: string): boolean | undefined {
+    return this.live() ? this.hosts.has(hostId) : undefined;
+  }
+
   claims(message: RemoteWireRecord): boolean {
     return remoteIdentityValues(message).some(namesRemote);
   }
