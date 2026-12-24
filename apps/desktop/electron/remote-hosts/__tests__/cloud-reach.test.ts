@@ -17,7 +17,7 @@ async function start(role: string | null | "unread", computers: "none" | "this" 
     hosts: { list: () => service.handoverHosts().list() } as never, cloud: new CloudHandovers(machineRequest({ token: async () => "token", base: () => "https://api.example.test", fetch })),
     entitled: () => entitlements.entitled(identity), any: any => { told.push(any); }, person: () => ({ accountId: identity.account, name: null }), computerId: () => randomUUID(), write: () => true });
   const paired = computers === "this" ? [{ ...fakePairedHost(randomUUID(), {}), carrier: "local" }] : [];
-  const controller = { attachesLocal: true, paired: () => paired, noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(), shutdown: () => {},
+  const controller = { attachesLocal: true, paired: () => paired, noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(), shutdown: () => {},
     status: () => ({ connected: false }), repositoryLabels: () => ({}), connect: async () => { throw new Error("not in this test"); } } as unknown as RemoteHostController;
   const service: RemoteHostsService = new RemoteHostsService({ controller: () => controller, authorizer: entitlements, identity: () => identity, emit: () => {}, hostsChanged: any => { void control.reaches(any); } });
   await entitlements.ensure(identity);
