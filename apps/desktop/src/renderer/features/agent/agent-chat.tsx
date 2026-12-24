@@ -15,6 +15,7 @@ import { editChat } from "../../state/cloud-chat-edits";
 import { composerDraftHasPayload } from "../../state/composer-draft-payload";
 import { MAX_PARKED_TURNS, newParkedTurnId } from "../../state/parked-turns";
 import { LocalCommandChatApprovals } from "./local-command-approvals";
+import { HandoutApproval, useHandoutAsks } from "../remote-hosts/handout-approval";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { AGENT_NOTICE_ACTION, AgentNotice } from "./agent-notice";
 import { getFollowUpBehavior, type FollowUpBehavior } from "../settings/follow-up-behavior";
@@ -3737,6 +3738,8 @@ function AgentChatBody({
   // asynchronous browser work cannot stall with no visible decision surface.
   const permissionCardActive =
     providerPermissionCardActive || nativePermissionCardActive;
+  // One of the person's computers asks about this cloud agent's work: a permission too, after the session's own.
+  const asksForComputer = useHandoutAsks(isCloudWorkspace(session.cwd) ? chatId : null) && surfaceActive && !permissionCardActive;
   const permissionRequest = useMemo(
     () =>
       nativePermissionCardActive && nativeConfirmation
@@ -3771,11 +3774,11 @@ function AgentChatBody({
   // card holds the keyboard, so its shortcuts work until the user clicks into
   // the composer (see composerCardDock).
   const pendingQuestion = session.pendingQuestions?.[0] ?? null;
-  const questionCardActive = !!pendingQuestion && !permissionCardActive;
+  const questionCardActive = !!pendingQuestion && !permissionCardActive && !asksForComputer;
   const blockingQuestionActive = questionCardActive && pendingQuestion?.request.blocking === true;
   const { concealed: composerConcealed, cardHoldsKeyboard } = composerCardDock({
     interactive,
-    permissionCardActive,
+    permissionCardActive: permissionCardActive || asksForComputer,
     blockingQuestionActive,
   });
   // The same pills also sit in a past prompt's edit card, which owns its own
@@ -5842,6 +5845,8 @@ function AgentChatBody({
           )}
           {/* A cloud agent's command for this Mac; main holds the decision. */}
           <LocalCommandChatApprovals chatId={chatId} active={surfaceActive} />
+          {chatId && isCloudWorkspace(session.cwd) &&
+            <HandoutApproval chatId={chatId} active={surfaceActive && !permissionCardActive && !questionCardActive} />}
           {/* Shared question card. Blocking asks resolve a parked turn;
             optional answers follow the ordinary prompt/steering path. */}
           {!childActive && questionCardActive && pendingQuestion && (
@@ -5855,7 +5860,7 @@ function AgentChatBody({
             still-live composer. Approve allows the gate + exits
             Plan mode; typing a follow-up below refines the plan (see
             handleSend's plan-review branch). */}
-          {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !pendingQuestion &&
+          {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !asksForComputer && !pendingQuestion &&
             codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
               <PlanReviewCard codex planText={codexPlan.text} withNote={!composerEmpty}
                 onReject={() => dismissPlan(codexPlanKey)}
@@ -5882,7 +5887,7 @@ function AgentChatBody({
                   planAction.current = null;
                 }} />
             )}
-          {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && (
+          {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && !asksForComputer && (
             <PlanReviewCard
               planText={claudeReviewPlan}
               withNote={!composerEmpty}

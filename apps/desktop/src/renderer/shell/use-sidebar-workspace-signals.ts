@@ -6,7 +6,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { cloudSendInFlight, combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
 import { chatUnread, subscribeChatUnread } from "../features/agent/chat-unread";
 import { isSideChat } from "../features/agent/side-chat-seeds";
-import { awaitingKindOfSlot, useSessionsStore, type ChatAwaitingKind } from "../features/agent/sessions-store";
+import { awaitingKindOfChat, useSessionsStore, type ChatAwaitingKind } from "../features/agent/sessions-store";
 import { useComposerDraftPresence } from "../state/composer-draft-presence";
 import type { Workspace } from "../platform/git";
 import { NO_SIGNAL, type SidebarWorkspaceSignal } from "./sidebar-view-model";
@@ -92,16 +92,15 @@ type SessionsState = ReturnType<typeof useSessionsStore.getState>;
  *  plan, and any running chat makes it working. */
 export function agentSignalOfChats(
   chats: readonly string[],
-  state: Pick<SessionsState, "sessions" | "pendingLocalTurns">,
+  state: Pick<SessionsState, "sessions" | "pendingLocalTurns" | "askingChats">,
 ): { awaiting: ChatAwaitingKind; working: boolean; sending: boolean } {
   let awaiting: ChatAwaitingKind = null;
   for (const chat of chats) {
-    const slot = state.sessions[chat];
-    const kind = slot ? awaitingKindOfSlot(slot) : null;
+    const kind = awaitingKindOfChat(state, chat);
     if (kind === "input") { awaiting = "input"; break; }
     if (kind === "approval" || awaiting === null) awaiting = kind;
   }
-  const working = combinedAgentActivity(chats.map((chat) => workingActivity(state.sessions[chat], state.pendingLocalTurns[chat]))) !== null;
+  const working = combinedAgentActivity(chats.map((chat) => workingActivity(state.sessions[chat], state.pendingLocalTurns[chat], state.askingChats.has(chat)))) !== null;
   const sending = chats.some((chat) => cloudSendInFlight(state.sessions[chat], state.pendingLocalTurns[chat]));
   return { awaiting, working, sending };
 }

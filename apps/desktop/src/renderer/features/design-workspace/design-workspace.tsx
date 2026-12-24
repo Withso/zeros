@@ -524,7 +524,7 @@ export function DesignWorkspaceColumn({
   );
 
   const cardSurface = newDesignTab && workspaceId && !designSystemOpen ? {
-    workspaceId, surfaceRef: sectionRef, active: surfaceActive, zoomActionsRef,
+    workspaceId, active: surfaceActive, zoomActionsRef,
     frameBounds: (file: string) => designFrameViews(pageSnapshot).find((frame) => frame.file === file),
   } : null;
 

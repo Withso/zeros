@@ -510,14 +510,14 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
 
   // ── Who sees what ──
 
-  it("shows an app what its own computers ask, and of the others only where something waits", async () => {
+  it("shows an app what its own computers ask, and of the others only which chat waits for which", async () => {
     const laptop = await Computer.enroll("Laptop\u202E"), beside = await App.pair(laptop);
-    const here = await asked(), there = await asked(laptop), more = await asked(laptop);
-    expect(await phone.sees()).toMatchObject({ questions: [{ handover: { handoverId: here } }], elsewhere: [{ computer: "Laptop", waiting: 2 }] });
+    const here = await asked(), there = await asked(laptop), more = await asked(laptop), chat = (computer: string) => ({ workspaceId: f.workspace.id, chatId: "chat", computer });
+    expect(await phone.sees()).toMatchObject({ questions: [{ handover: { handoverId: here } }], elsewhere: [chat("Laptop"), chat("Laptop")] });
     expect((await beside.sees()).questions.map(({ handover }) => handover.handoverId)).toEqual([there, more]);
     expect((await phone.sees([phone.deviceKey, beside.deviceKey])).elsewhere).toEqual([]);
     const nothing = await phone.sees([]);
-    expect(nothing).toEqual({ questions: [], elsewhere: [{ computer: "Studio", waiting: 1 }, { computer: "Laptop", waiting: 2 }] });
+    expect(nothing).toEqual({ questions: [], elsewhere: [chat("Studio"), chat("Laptop"), chat("Laptop")] });
     expect(JSON.stringify(nothing)).not.toContain(TEXT);
     expect(await new App(phone.deviceKey, pair().privateKey, f.creator.id).sees()).toEqual({ questions: [], elsewhere: [] });
     expect((await phone.sends(protocol.AGENT_HANDOVER_SERVER_PATHS.questions, { deviceKeys: [phone.deviceKey, phone.deviceKey] })).status).toBe(400);
@@ -662,5 +662,19 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     await studio.works(); states.push(await waiting());
     expect([states[0], states[2]]).toEqual(["", ""]);
     expect(new Set([states[0], states[1], states[3]]).size).toBe(3);
+  });
+
+  it("tells the apps of nothing during a pause or without the person's role, and of the same question afterwards", async () => {
+    const devices = f.cp.routes.localDevices!.devices, waiting = () => withSystemTx(pool, tx => devices.alsoWaiting!(tx, f.viewer.id));
+    await asked();
+    const open = await waiting(), { rows: [{ staff_role: role }] } = await pool.query("SELECT staff_role FROM users WHERE id=$1", [f.viewer.id]);
+    await pause(true);
+    expect(await waiting()).toBe("");
+    await pause(false);
+    expect(await waiting()).toBe(open);
+    await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [f.viewer.id]);
+    expect(await waiting()).toBe("");
+    await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [f.viewer.id, role]);
+    expect([open, await waiting()]).toEqual([expect.stringMatching(/./), open]);
   });
 });

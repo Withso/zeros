@@ -3,7 +3,10 @@ import {
   type RemoteHistoryParams, type RemoteChatHistory,
 } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from "@zeros/protocol/remote-scripts";
+import type { AgentHandover } from "@zeros/protocol/agent-handover";
+import { agentHandoverAnswerMessage, type AgentHandoverAnswer } from "@zeros/protocol/agent-handover-server";
 import { HandoverAnswerSchema } from "../../shared/agent-handover";
+import { handoutComputer } from "../../shared/agent-handout";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
@@ -820,6 +823,7 @@ export class RemoteHostController {
   readonly listed: ListedPairings;
   /** Those an administrator ended, and of them those whose person was added there again. */
   readonly noAccess: PairingList;
+  readonly takenOff: PairingList;
   readonly addedAgain: PairingList;
 
   constructor(private readonly deps: RemoteControllerDeps) {
@@ -828,6 +832,7 @@ export class RemoteHostController {
     this.overdue = new OverdueList(deps.profile.root);
     this.listed = new ListedPairings(deps.profile.root);
     this.noAccess = new PairingList(deps.profile.root, "no-access.json");
+    this.takenOff = new PairingList(deps.profile.root, "taken-off.json");
     this.addedAgain = new PairingList(deps.profile.root, "added-again.json");
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -1710,11 +1715,24 @@ export class RemoteHostController {
 
   /** Proves this pairing's key to Zeros, for one account and enrolled computer (`remoteMachineDeviceProof`). Null once it can't. */
   async machineProof(hostId: string, input: Parameters<typeof remoteMachineDeviceProof>[0]): Promise<string | null> {
+    const signer = await this.pairingSigner(hostId, input.accountId);
+    return signer && signer.sign(new TextEncoder().encode(remoteMachineDeviceProof(input)));
+  }
+
+  /** The person's answer to what a computer asks through Zeros: only that computer's own pairing signs it, as the account that
+   * the document names, and only while `still`. */
+  async handoverAnswer(handover: AgentHandover, said: Pick<AgentHandoverAnswer, "decision" | "challenge">, still: () => boolean): Promise<AgentHandoverAnswer | null> {
+    const hostId = handoutComputer(handover), signer = hostId === null ? null : await this.pairingSigner(hostId, handover.startedBy.accountId);
+    if (!signer || !still()) return null;
+    const answer = { ...said, signedAt: this.clock() };
+    return { ...answer, deviceKey: signer.publicKey, signature: signer.sign(agentHandoverAnswerMessage(answer, handover)) };
+  }
+
+  private async pairingSigner(hostId: string, accountId: string): Promise<RemoteDeviceSigner | null> {
     const host = this.deps.store.get(hostId);
-    if (!host || !this.ownsAccount(input.accountId)) return null;
+    if (!host || !this.ownsAccount(accountId)) return null;
     const signer = await this.deps.keys.load(host.pairingAlias).catch(() => null);
-    return signer && signer.publicKey === host.controllerKey && this.currentPairing(hostId, host.pairingAlias, host.controllerId)
-      ? signer.sign(new TextEncoder().encode(remoteMachineDeviceProof(input))) : null;
+    return signer?.publicKey === host.controllerKey && this.currentPairing(hostId, host.pairingAlias, host.controllerId) ? signer : null;
   }
 
   /** @internal The host's current grant as its session last confirmed it. A record that can't be kept is confirmed again at the next Connect. */
