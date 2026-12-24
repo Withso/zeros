@@ -531,6 +531,12 @@ describe("modelsForAgent — provider renames never reach the UI", () => {
     expect(list.map((m) => m.label)).not.toContain("Opus (1M context)");
   });
 
+  it("never gives a model the name of an older one that its name begins with", () => {
+    for (const id of ["claude-opus-5-99", "claude-opus-5-99[1m]", "claude-sonnet-5-99", "claude-opus-5.99"]) expect(displayNameForModelValue("claude", id)).toBe(id);
+    // What a provider adds to a model's own name isn't another version.
+    for (const id of ["claude-opus-5-20260401-v1:0", "claude-opus-5-20260401", "claude-opus-5-fast"]) expect(displayNameForModelValue("claude", id)).toBe("Opus 5");
+  });
+
   it("shows `best` as the model Claude Code runs for it", () => {
     // Zeros passes `best` through verbatim; Claude Code 2.1.337 resolves it to
     // its `opus` alias, the newest Opus.

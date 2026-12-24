@@ -1143,13 +1143,15 @@ export function displayNameForModelValue(
   const family = agentFamily(owner);
   if (family === "opencode") return getOpenCodeSelectedModels().find(model => model.value === id)?.label ?? id;
   const norm = normalizeModelSlug(family, id);
+  // "claude-opus-5-6" begins like "claude-opus-5" and is another model.
+  const continues = (slug: string) => norm.startsWith(slug) && !/^[-.]\d{1,2}(?!\d)/.test(norm.slice(slug.length));
   // Labels are compatibility data too: a liveRequired row may be absent from
   // today's picker while old transcripts/settings still carry its id or alias.
   const hit = (CURATED_FAMILIES[family] ?? []).find(
     (m) =>
       m.value === id ||
       normalizeModelSlug(family, m.value) === norm ||
-      norm.startsWith(normalizeModelSlug(family, m.value)),
+      continues(normalizeModelSlug(family, m.value)),
   );
   return hit ? displayModelLabel(owner, hit.label) : id;
 }
