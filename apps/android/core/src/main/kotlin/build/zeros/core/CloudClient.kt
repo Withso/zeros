@@ -1,0 +1,81 @@
+package build.zeros.core
+
+import build.zeros.core.auth.AuthFailure
+import build.zeros.core.auth.HttpException
+import kotlinx.serialization.DeserializationStrategy
+import java.io.IOException
+import java.net.URLEncoder
+
+/** Why a request about workspaces didn't go through. */
+public class CloudFailure internal constructor(
+    public val reason: Reason,
+    /** What the server answered, with [Reason.Refused]. */
+    public val status: Int? = null,
+    public val code: String? = null,
+) : Exception(listOfNotNull(reason.name, status, code).joinToString(" ")) {
+    public enum class Reason {
+        /** No answer, or one that only says "not now". It proves nothing, so what was read before stays. */
+        Unreachable,
+
+        /** The server answered and turned it down. */
+        Refused,
+
+        /** An answer that this version of the app can't use. */
+        Unreadable,
+
+        /** The sign-in ended or is closed. The app shows that by itself. */
+        SignIn,
+    }
+}
+
+/** What the app asks the server as one signed-in account, which [send] stands for. Every call throws [CloudFailure]. */
+public class CloudClient(
+    api: String,
+    private val send: suspend (HttpRequest) -> HttpResponse,
+) {
+    private val workspaces = "$api/v1/cloud-v2/workspaces"
+
+    public suspend fun workspaces(query: WorkspaceListQuery): WorkspaceListResponse {
+        val parameters =
+            query.parameters.joinToString(
+                "&",
+            ) { (name, value) -> "$name=${URLEncoder.encode(value, "UTF-8")}" }
+        val page = get("$workspaces?$parameters", WorkspaceListResponse.serializer())
+        if (page.workspaces.any { it.organizationId != query.organizationId }) {
+            throw CloudFailure(CloudFailure.Reason.Unreadable)
+        }
+        return page
+    }
+
+    private suspend fun <T> get(
+        url: String,
+        reply: DeserializationStrategy<T>,
+    ): T =
+        try {
+            WireJson.decodeFromString(reply, send(HttpRequest("GET", url, HEADERS)).body.decodeToString())
+        } catch (failure: AuthFailure) {
+            val unreachable = failure.reason == AuthFailure.Reason.Unavailable
+            throw CloudFailure(if (unreachable) CloudFailure.Reason.Unreachable else CloudFailure.Reason.SignIn)
+        } catch (answer: HttpException) {
+            val reason =
+                when {
+                    answer.isTransient -> CloudFailure.Reason.Unreachable
+                    answer.status == 401 -> CloudFailure.Reason.SignIn
+                    else -> CloudFailure.Reason.Refused
+                }
+            throw CloudFailure(reason, answer.status, answer.code)
+        } catch (_: IOException) {
+            throw CloudFailure(CloudFailure.Reason.Unreachable)
+        } catch (_: IllegalArgumentException) {
+            throw CloudFailure(CloudFailure.Reason.Unreadable)
+        }
+
+    private companion object {
+        /** Without the first, the server leaves out what others share. The second allows titles in every script. */
+        val HEADERS =
+            mapOf(
+                "X-Zeros-Team-Sharing" to "1",
+                "X-Zeros-Client-Features" to "workspace-title-code-points",
+            )
+    }
+}
