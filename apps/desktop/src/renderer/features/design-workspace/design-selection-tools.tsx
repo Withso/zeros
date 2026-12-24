@@ -34,7 +34,7 @@ const PASSING_CHROME = "[data-design-canvas-ask], [data-design-agent-activity]";
 const FRAME_PROBLEM = "[data-design-frame-problem-surface]";
 const FRAME_RETRY = "[data-design-frame-retry]";
 /** Marks at the selection that a pointer takes hold of. */
-const HANDLES = "[data-design-inline-spacing]";
+const HANDLES = "[data-design-inline-spacing], [data-design-radius-handle]";
 const CANVAS_TOOLS = '[data-design-canvas-tools-rail] [role="toolbar"]';
 /** On the canvas while a press holds something, anywhere in the window. */
 export const DESIGN_PRESSED = "data-design-pressed";
