@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { parseRemoteWorkspaceKey, remoteScopedId } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge, type RemoteChatView, type RemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import type { AgentMessage } from "../agent/use-agent-session";
@@ -12,10 +12,14 @@ const never = () => () => {};
 const newest = <T extends PreviewChat>(chats: readonly T[]): T | null => chats.reduce<T | null>((last, chat) => !last || chat.updatedAt > last.updatedAt ? chat : last, null);
 const kept = (bridge: RemoteHostBridge, key: string) => bridge.rows.view().find(row => row.key === key)?.saved ?? [];
 
-/** What the window has of it without asking: the chats its connection began with, and those this device kept. */
-function known(bridge: RemoteHostBridge | null, key: string): PreviewChat | null {
-  const target = parseRemoteWorkspaceKey(key);
-  return bridge && target && newest<PreviewChat>([...bridge.content(target.hostId)?.workspaces[target.workspaceId]?.chats ?? [], ...kept(bridge, key)]);
+/** The chats the window knows there without asking: those its connection began with, and those this device kept. */
+export function knownRemoteChats(bridge: RemoteHostBridge | null, key: string): RemoteChatView[] {
+  const target = parseRemoteWorkspaceKey(key), chats = new Map<string, RemoteChatView>();
+  if (!bridge || !target) return [];
+  const began = bridge.content(target.hostId)?.workspaces[target.workspaceId]?.chats ?? [];
+  for (const chat of [...kept(bridge, key), ...began.map(chat => ({ key: remoteScopedId(target, chat.chatId), ...chat }))])
+    if (chat.updatedAt >= (chats.get(chat.key)?.updatedAt ?? 0)) chats.set(chat.key, chat);
+  return [...chats.values()];
 }
 
 /**
@@ -60,5 +64,5 @@ export function useRemotePreview(key: string | null): RemotePreview {
     return () => { shown = false; stop(); };
   }, [key, bridge, scope, of]);
   if (!key) return { chat: null, messages: NOTHING };
-  return read?.of === of ? read : { chat: known(bridge, key), messages: NOTHING };
+  return read?.of === of ? read : { chat: newest(knownRemoteChats(bridge, key)), messages: NOTHING };
 }
