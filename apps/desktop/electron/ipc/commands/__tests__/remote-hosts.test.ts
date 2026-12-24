@@ -802,6 +802,7 @@ describe("remote_hosts_* Add a Mac", () => {
       [remoteHostsPair, { ...PAIR, controllerName: "" }],
       [remoteHostsPair, { ...PAIR, controllerName: "Studio\nMac" }],
       [remoteHostsPair, { ...PAIR, extra: 1 }],
+      [remoteHostsPair, { carrier: "relay", resume: ALIAS, controllerName: "Studio Mac" }],
       [remoteHostsPairAnswer, { pairingId: CHAT, go: "yes" }],
       [remoteHostsPairAnswer, { pairingId: "not-an-id", go: true }],
       [remoteHostsPairCancel, {}],

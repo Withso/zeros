@@ -152,13 +152,13 @@ export function AddMachine({ onClose }: Close) {
         toast.error(error instanceof RemotePairingError ? failure(error.reason) : unavailable);
       });
     };
-    if (pending) return send(machineName(pending.name), { carrier: "relay", controllerName: "This Mac", resume: pending.alias });
+    if (pending) return send(machineName(pending.name), { carrier: "relay", resume: pending.alias });
     if (!field.current) return;
     const parsed = parseInvitation(field.current.value);
     field.current.value = "";
     setFilled(false);
     if (typeof parsed === "string") return setProblem(parsed);
-    send(parsed.name, { carrier: "relay", controllerName: "This Mac", source: "copied-text", label: parsed.name, invitation: parsed.invitation });
+    send(parsed.name, { carrier: "relay", source: "copied-text", label: parsed.name, invitation: parsed.invitation });
   };
   const disabled = !ready || (!pending && !filled) || !!attempt;
   return (

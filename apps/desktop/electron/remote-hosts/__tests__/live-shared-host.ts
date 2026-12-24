@@ -288,12 +288,12 @@ async function main() {
       return JSON.parse(found) as OwnerInvited["invitation"];
     }, 30 * seconds, "The host printed no invitation.");
     /** The code typed at this computer, as the person at it would. */
-    const type = async (name: string, code: string) => {
+    const type = async (name: string | null, code: string) => {
       const from = used;
-      await until(() => serving.text().slice(from).includes(`Pairing request from "${name}"`) && serving.text().slice(from).includes("Type the 6-character code"), 60 * seconds, `The host never asked about ${name}.`);
+      await until(() => serving.text().slice(from).includes(name === null ? "Pairing request from " : `Pairing request from "${name}"`) && serving.text().slice(from).includes("Type the 6-character code"), 60 * seconds, `The host never asked about ${name ?? "the app"}.`);
       serving.type(code);
       await until(() => /Approved device |Pairing refused/.test(serving.text().slice(from)), 20 * seconds, "The host did not answer the code.");
-      if (!serving.text().slice(from).includes("Approved device ")) throw new Failed(`The host refused ${name}.`);
+      if (!serving.text().slice(from).includes("Approved device ")) throw new Failed(`The host refused ${name ?? "the app"}.`);
       await sleep(300);
       if (serving.text().slice(from).includes("Allow a full terminal?")) serving.type("");
     };
@@ -336,7 +336,7 @@ async function main() {
     step("wait for the code");
     const { code } = await files.take<Confirmed>("code-a.json", signal, say);
     step("approve the owner");
-    await type("Shared computer", code);
+    await type(null, code);
 
     step("keep workspaces apart");
     const theirs = await until(() => stored(db => db.prepare("SELECT workspace_id FROM remote_workspace_access WHERE owner_account = ?").pluck().get(people.a.account) as string | undefined),

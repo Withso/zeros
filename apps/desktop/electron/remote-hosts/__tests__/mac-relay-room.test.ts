@@ -229,7 +229,8 @@ function laptop(relay: Relay, account: string, request?: MachineRequest) {
       relay: new DevControllerRelay({ account: { origin: relay.origin }, enabled: true, keys, store: resources.store, sealing }) });
     const steps: Extract<RemoteHostsEvent, { kind: "pairing" }>[] = [];
     const alerts = new Set<string>(), notices = new RemoteNotices({ show: notice => { alerts.add(notice.about); }, close: () => { alerts.clear(); } });
-    const service = new RemoteHostsService({ controller: () => controller, identity: () => ({ account, session: "session" }), notices,
+    const named = { now: "Laptop" };
+    const service = new RemoteHostsService({ controller: () => controller, deviceName: async () => named.now, identity: () => ({ account, session: "session" }), notices,
       ...(request && { registrations: new DeviceRegistrations({ request, identity: () => ({ account, session: "session" }) }) }),
       authorizer: { entitled: () => true }, emit: (_, event) => {
         if (event.kind === "pairing") steps.push(event);
@@ -243,7 +244,7 @@ function laptop(relay: Relay, account: string, request?: MachineRequest) {
     expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
     const quit = () => { window.close(); controller.shutdown(); };
     onTestFinished(quit);
-    return { controller, service, window, created, alerts, steps, quit };
+    return { controller, service, named, window, created, alerts, steps, quit };
   };
   /** Whether it holds the pass that outlives the Relay's room. */
   const recovers = () => readdirSync(files, { recursive: true }).some(name => /recovery-[^/]*\.sealed$/.test(String(name)));
@@ -287,7 +288,8 @@ async function pair(m: ReturnType<typeof mac>, device: ReturnType<ReturnType<typ
   };
   device.steps.length = 0;
   const done = await inviteMachine(["--app"], { err: line => said.push(line), prompt: () => code, out: line => {
-    expect(device.service.startPairing(caller, { carrier: "relay", invitation: JSON.parse(line).invitation, label: "Mac", source: "copied-text", controllerName: name })).toMatchObject({ ok: true });
+    device.named.now = name;
+    expect(device.service.startPairing(caller, { carrier: "relay", invitation: JSON.parse(line).invitation, label: "Mac", source: "copied-text" })).toMatchObject({ ok: true });
     code = answer();
   } });
   expect([done, said.at(-1)]).toEqual([0, "Device approved."]);
