@@ -16,15 +16,15 @@ const ROOT = "/v1/remote-hosts/machines";
 export const DIRECTORY_PATH = "/v1/remote-hosts/directory";
 export const ROOM_PATH = "/v1/remote-hosts/room";
 const uuid = z.uuid();
-const id = (c: Context, name: string) => {
+export const id = (c: Context, name: string) => {
   const value = uuid.safeParse(c.req.param(name));
   if (!value.success) throw new HttpError(404, "not_found", "Not found");
   return value.data.toLowerCase();
 };
-const refused = (error: Error, c: Context) => error instanceof HttpError
+export const refused = (error: Error, c: Context) => error instanceof HttpError
   ? c.json({ error: { code: error.code, message: error.message } }, error.status) : c.json({ error: { code: "unavailable", message: "Try again" } }, 503);
 
-async function body<T>(c: Context, schema: z.ZodType<T>, max: number): Promise<T> {
+export async function body<T>(c: Context, schema: z.ZodType<T>, max: number): Promise<T> {
   let value: unknown;
   try {
     value = await boundedJson(c.req.raw, max, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(10_000)]));

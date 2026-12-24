@@ -529,6 +529,9 @@ export type CloudV2Config = {
   deviceCommands?: boolean;
   /** Commands an agent runs in another Cloud workspace of the same person; only with deviceCommands. */
   workspaceCommands?: boolean;
+  /** CLOUD_V2_AGENT_HANDOVERS: an agent in a Cloud workspace hands work to one on its person's computer
+   * (remote-hosts/handovers.ts); only with REMOTE_MACHINES_ENABLED. Default off. */
+  agentHandovers?: boolean;
   /** CLOUD_V2_FILE_LINKS: server-side file links between a person's personal workspaces (cloud/file-links).
    * Default off: no routes, no runner and no query. */
   fileLinks?: boolean;
@@ -699,6 +702,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(deviceCommands)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_COMMANDS must be off or on");
   const workspaceCommands = env.CLOUD_V2_WORKSPACE_COMMANDS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(workspaceCommands)) throw new Error("Invalid environment: CLOUD_V2_WORKSPACE_COMMANDS must be off or on");
+  const agentHandovers = env.CLOUD_V2_AGENT_HANDOVERS?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(agentHandovers)) throw new Error("Invalid environment: CLOUD_V2_AGENT_HANDOVERS must be off or on");
   const fileLinks = env.CLOUD_V2_FILE_LINKS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(fileLinks)) throw new Error("Invalid environment: CLOUD_V2_FILE_LINKS must be off or on");
   const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
@@ -806,6 +811,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     devicePairing: devicePairing === "on",
     deviceCommands: deviceCommands === "on",
     workspaceCommands: workspaceCommands === "on",
+    agentHandovers: agentHandovers === "on",
     fileLinks: fileLinks === "on",
     relayClientLease: relayClientLease === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
