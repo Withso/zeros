@@ -117,7 +117,9 @@ const ports = {
   listProjects: () => [],
 } as unknown as LocalOrchestrationPorts;
 const calls: unknown[] = [];
+let elsewhere = false;
 const service = {
+  reachesElsewhere: () => elsewhere,
   call: async (scope: unknown, body: unknown) => {
     calls.push({ scope, body });
     return localOk({ ran: true }, { engine: "e" });
@@ -235,6 +237,10 @@ describe("Local CLI admission", () => {
       expect(tools.listedMcpServers?.()).toEqual([]);
       const listed = await client.listTools();
       expect(listed.tools.map(tool => tool.name)).toEqual(["run", "ListWorkspaceTools", "CallWorkspaceTool"]);
+      // An agent reads of other computers only where there is one.
+      expect(JSON.stringify(listed)).not.toContain("computer.list");
+      elsewhere = true;
+      try { expect(JSON.stringify(await client.listTools())).toContain("computer.list"); } finally { elsewhere = false; }
       await client.callTool({ name: "CallWorkspaceTool", arguments: { operation: "session.status", input: { sessionId: "shared" } } });
       expect(calls.at(-1)).toMatchObject({ scope: { chatId: "local", surface: "tool" }, body: {
         command: "tools", args: { operation: "session.status", input: { sessionId: "shared" } },

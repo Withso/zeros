@@ -3,6 +3,7 @@ import {
   type RemoteHistoryParams, type RemoteChatHistory,
 } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from "@zeros/protocol/remote-scripts";
+import { HandoverAnswerSchema } from "../../shared/agent-handover";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
@@ -485,6 +486,8 @@ const OPERATION_RESULTS = {
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
   AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),
+  "agent.handover": HandoverAnswerSchema,
+  "agent.handoverApart": HandoverAnswerSchema,
   AGENT_UNQUEUE: RemoteUnqueueResultSchema,
   AGENT_RESUME_QUEUE: RemoteResumeQueueResultSchema,
   AGENT_STEER: RemoteSteerResultSchema,
@@ -509,6 +512,7 @@ const OPERATION_RESULTS = {
   "hostUpdate.cancel": HOST_UPDATE_CHANGES["hostUpdate.cancel"].result,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
+const MAKES_WORKSPACE: ReadonlySet<string> = new Set(["workspace.create", "workspace.createFromBranch", "agent.handoverApart"]);
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
 
 /** The results of the reads this controller sends. */
@@ -2952,7 +2956,7 @@ export class RemoteHostSession {
       if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data, operationId)) return this.malformed() ?? uncertain;
       this.controller.settleSend(operationId);
       if (this.options.alive()) this.learnPrepared(request, parsed.data);
-      if ((operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
+      if (MAKES_WORKSPACE.has(operation) && this.options.alive())
         await this.learnCreated(request, parsed.data, result.replayed || this.controller.listRevision(this.host.hostId) !== listed);
       return { ok: true, result: parsed.data, ...(result.replayed ? { replayed: true as const } : {}), operationId };
     }
@@ -2971,8 +2975,9 @@ export class RemoteHostSession {
 
   private async learnCreated(request: Readonly<RemoteOperationRequest>, result: unknown, refresh: boolean): Promise<void> {
     if (request.destination.kind !== "repository") return;
-    const { workspaceId } = result as z.infer<(typeof OPERATION_RESULTS)["workspace.create"]>;
-    if (this.controller.repositoryOf(this.host.hostId, workspaceId) !== undefined) return;
+    // Handed over work names one only once it has begun.
+    const { workspaceId } = result as Partial<z.infer<(typeof OPERATION_RESULTS)["workspace.create"]>>;
+    if (workspaceId === undefined || this.controller.repositoryOf(this.host.hostId, workspaceId) !== undefined) return;
     // A receipt proves creation, but the workspace may since have been retired.
     if (!refresh) {
       this.controller.learnWorkspaces(this.host.hostId, [{ workspaceId, repository: { repositoryId: request.destination.repositoryId } }], false);
@@ -3035,7 +3040,7 @@ export class RemoteHostSession {
     if (status.state === "succeeded" || status.state === "failed" || status.state === "queued" || status.state === "running" || status.state === "dropped") {
       this.controller.settleSend(operationId);
       if (status.state === "succeeded" && this.options.alive()) this.learnPrepared(request, status.result);
-      if (status.state === "succeeded" && (operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
+      if (status.state === "succeeded" && MAKES_WORKSPACE.has(operation) && this.options.alive())
         await this.learnCreated(request, status.result, true);
     } else if (status.state === "unconfirmed" && RECEIPT_HELD.has(send.status)) {
       // The host reported a receipt before: that stands, and is what the caller hears.

@@ -14,7 +14,8 @@ vi.mock("electron", () => ({ app: { getPath: () => native.data, setLoginItemSett
 vi.mock("../../../../shared/installed-dev-profile", async original => ({ ...await original<object>(), installedDevProfile: () => true }));
 vi.mock("../../../workos-desktop-account", async original => ({ ...await original<object>(), controlPlaneBaseUrl: () => "https://zeros.example.test" }));
 const controlPlaneBaseUrl = () => "https://zeros.example.test";
-vi.mock("../../../sidecar", async () => ({ attachMacControl: (receive: (m: unknown) => void, attached: () => void) => { native.attached = attached; native.receive = receive; return (message: Record<string, unknown>) => {
+vi.mock("../app", () => ({ getAppSetting: () => null, setAppSetting: () => {} }));
+vi.mock("../../../sidecar", async () => ({ attachHandovers: () => ({ write: () => false, any: () => {} }), attachMacControl: (receive: (m: unknown) => void, attached: () => void) => { native.attached = attached; native.receive = receive; return (message: Record<string, unknown>) => {
   native.sent.push(message);
   if (message.type === "host.macDevices") queueMicrotask(() => receive({ type: "engine.macDevices", id: message.id, devices: native.devices && { machineId: HOST, devices: native.devices.filter(({ id }) => id !== message.remove) } }));
   if (message.config) native.starting?.();

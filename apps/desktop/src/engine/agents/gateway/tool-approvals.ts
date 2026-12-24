@@ -41,6 +41,17 @@ export function mcpToolApprovalRequest(request: McpToolApprovalRequest, permissi
   };
 }
 
+/** Work for another computer, in full, for the person alone: once, never by a saved rule, and never by an agent. */
+export interface HandoverQuestion { computer: string; title: string; text: string; details: string[] }
+export function handoverAskRequest(executionId: string, { title, text, details }: HandoverQuestion, permissionId: string): RequestPermissionRequest {
+  return {
+    sessionId: executionId, executionId,
+    toolCall: { toolCallId: `handover-ask:${permissionId}`, title, kind: "other", status: "pending" },
+    options: [{ optionId: ALLOW_ONCE, name: "Allow once", kind: "allow_once" }, { optionId: DENY, name: "Deny", kind: "reject_once" }],
+    title, text, contextItems: details, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true,
+  };
+}
+
 interface Pending {
   agentId: string;
   executionId: string;
@@ -58,22 +69,29 @@ export class McpToolApprovals {
   ) {}
 
   request(request: McpToolApprovalRequest): Promise<McpToolDecision> {
-    if (request.signal.aborted) return Promise.resolve("expired");
+    return this.open(request.caller, request.signal, permissionId => mcpToolApprovalRequest(request, permissionId));
+  }
+
+  async confirm(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<boolean> {
+    return await this.open(caller, signal, permissionId => handoverAskRequest(caller.executionId, question, permissionId)) === "allow_once";
+  }
+
+  private open({ agentId, executionId }: { agentId: string; executionId: string }, signal: AbortSignal, card: (permissionId: string) => RequestPermissionRequest): Promise<McpToolDecision> {
+    if (signal.aborted) return Promise.resolve("expired");
     const permissionId = randomUUID();
-    const { agentId, executionId } = request.caller;
     return new Promise<McpToolDecision>((resolve) => {
       const onAbort = () => settle("expired");
       const timer = setTimeout(() => settle("expired"), this.timeoutMs);
       const settle = (decision: McpToolDecision) => {
         if (!this.pending.delete(permissionId)) return;
         clearTimeout(timer);
-        request.signal.removeEventListener("abort", onAbort);
+        signal.removeEventListener("abort", onAbort);
         this.events.onPermissionSettled?.(agentId, permissionId, executionId);
         resolve(decision);
       };
       this.pending.set(permissionId, { agentId, executionId, settle });
-      request.signal.addEventListener("abort", onAbort, { once: true });
-      this.events.onPermissionRequest(agentId, permissionId, mcpToolApprovalRequest(request, permissionId));
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.events.onPermissionRequest(agentId, permissionId, card(permissionId));
     });
   }
 

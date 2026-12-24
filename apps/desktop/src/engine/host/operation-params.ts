@@ -70,6 +70,7 @@ export type HostSignInProvider = z.infer<typeof HostSignInProviderSchema>;
 /** The providers a controller can sign in to through a link and code their own login gives, with no terminal. */
 export type HostLinkSignInProvider = RemoteAgentLinkProvider;
 
+const handoverParams = z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean() });
 const promptParams = z.strictObject({
   chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1),
   modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: HostModelIdSchema.nullable().optional(),
@@ -109,7 +110,8 @@ export const HOST_OPERATION_PARAMS = {
   }).strict(),
   AGENT_PROMPT: promptParams,
   /** Work from an agent elsewhere (agent-handover.ts). `agreed`: the person's yes to this exact document. */
-  "agent.handover": z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean() }),
+  "agent.handover": handoverParams,
+  "agent.handoverApart": handoverParams,
   AGENT_UNQUEUE: RemoteUnqueueParamsSchema,
   AGENT_RESUME_QUEUE: RemoteResumeQueueParamsSchema,
   AGENT_STEER: promptParams.extend({ turnId: uuid }),

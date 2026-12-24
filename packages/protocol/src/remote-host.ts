@@ -386,6 +386,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
 
     'workspace.create': 'create-workspace', 'workspace.createFromBranch': 'create-workspace',
     'workspace.prepareCreate': 'create-workspace',
+    // Work from an agent elsewhere, for a workspace that this host makes for it. In one that is there: `agent.handover`.
+    'agent.handoverApart': 'create-workspace',
 
     'git.commit': 'commit-local', 'git.createBranch': 'commit-local', 'git.checkoutBranch': 'commit-local',
     'git.deleteBranch': 'commit-local', 'git.renameBranch': 'commit-local', 'git.setTarget': 'commit-local', 'git.stashSave': 'commit-local',

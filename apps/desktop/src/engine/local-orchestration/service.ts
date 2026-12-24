@@ -99,6 +99,7 @@ import {
 import { searchMessages } from "../db/messages";
 import { listTurnsForChat } from "../db/turns";
 import { assertAnswerAllowed, cardKind, parseCardId, projectCard } from "./cards";
+import { LocalElsewhere } from "./elsewhere";
 import { LocalHandOns } from "./hand-ons";
 import { FOLDER_WORKSPACE_PREFIX, isWithinPath, LocalOwnerIndex, requireLocalOwner } from "./owners";
 import { chatModeOf, modelChoicesFor, resolveChildSettings } from "./spawn-settings";
@@ -311,13 +312,42 @@ export class LocalOrchestrationService {
       revision: JSON.stringify([state, last?.turnId, last?.status]) };
   }
 
+  /** Whether the person has another computer. Without one, no agent reads of it. */
+  reachesElsewhere(): boolean { return this.ports.elsewhere?.available() === true; }
+
+  /** Asked again whenever something took time: this chat's turn is still the one that asked, and may still change things. */
+  private sameTurn(scope: LocalCallerScope): () => void {
+    const turn = this.ports.liveChat(scope.chatId).activeTurn?.turnId;
+    return () => {
+      const current = this.context(scope);
+      this.assertCanMutate(current);
+      if (this.ports.liveChat(scope.chatId).activeTurn?.turnId !== turn) throw new LocalOrchestrationError("STALE", "The turn that asked for this has ended.");
+    };
+  }
+
+  private senderElsewhere(ctx: CallContext) {
+    const { id: chatId, title } = ctx.caller, workspaceId = ctx.owner.id, leadId = this.handOns.startedBy(chatId)?.chainId ?? chatId, lead = this.ports.getChat(leadId);
+    const owner = lead && ctx.index.ownerOfFolder(lead.folder);
+    return { chatId, title, workspaceId, mode: ctx.callerLevel ?? "ask" as const, lead: { chatId: leadId, workspaceId: owner && owner !== "foreign" ? owner.id : workspaceId } };
+  }
+
   private async workspaceTool(ctx: CallContext, raw: unknown, signal?: AbortSignal) {
-    const scope = ctx.scope;
+    const scope = ctx.scope, port = this.ports.elsewhere, elsewhere = port?.available() ? new LocalElsewhere(port, this.handOns) : undefined;
     const result = await localTools({ chatId: scope.chatId, workspaceId: ctx.owner.id, writable: ctx.callerLevel !== "plan" && this.hasActiveTurn(ctx) },
       raw, async action => {
         const current = this.context({ ...scope, explicitSharesOnly: true });
         const { operation, input, requestId } = action;
         if (workspaceOperations[operation].effect !== "read") this.assertCanMutate(current);
+        if (elsewhere && "sessionId" in input && input.sessionId.startsWith("remote:")) {
+          if (operation === "session.status") return elsewhere.status(scope.chatId, input.sessionId, signal);
+          if (operation === "session.wait") return elsewhere.wait(scope.chatId, input.sessionId, input.timeoutMs ?? LOCAL_WAIT_DEFAULT_MS, signal);
+          if (operation === "message.list") return elsewhere.messages(scope.chatId, input.sessionId, input, signal);
+          if (operation === "message.send") {
+            const { sessionId, text } = input, args = { chat: sessionId, message: text };
+            return this.withReceipt(current, "message.send", args, requestId, rid => elsewhere.send(this.senderElsewhere(current), sessionId, text, rid, this.sameTurn(scope), signal));
+          }
+          throw new LocalOrchestrationError("NOT_FOUND", "That isn't possible with a session on another computer.");
+        }
         switch (operation) {
           case "repository.list":
             return localPage(this.repoList(current).repos.map(r => ({ repository: r.repoId, name: r.name })), input);
@@ -401,7 +431,12 @@ export class LocalOrchestrationService {
           }
           default: throw new WorkspaceToolError("UNAVAILABLE", "Unavailable in Local workspaces.");
         }
-      }, signal);
+      }, signal, elsewhere && (async action => {
+        const current = this.context({ ...scope, explicitSharesOnly: true });
+        if (action.operation === "computer.list") return { items: await port!.computers(signal), hasMore: false };
+        return this.withReceipt(current, "chat.create", { ...action.input }, action.requestId, rid =>
+          elsewhere.start(this.senderElsewhere(current), action.input, rid, this.sameTurn(scope), signal));
+      }));
     if (!result.ok) {
       // Preserve the Local distinction between Plan and an expired execution.
       if (result.error.code === "MODE_FORBIDS") this.assertCanMutate(ctx);

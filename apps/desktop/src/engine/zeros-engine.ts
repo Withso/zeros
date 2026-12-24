@@ -12,6 +12,8 @@ import os from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
+import { handoverQuestion } from "./local-orchestration/elsewhere";
+import { HandoverLine } from "./local-orchestration/handover-line";
 import { checkoutOriginRepository, OrganizationMcpRuntime, organizationLocalServers } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
@@ -860,6 +862,7 @@ export class ZerosEngine {
   private mcpCallback?: McpOAuthCallback;
   private ensureMcpCallback(): McpOAuthCallback { return this.mcpCallback ??= new McpOAuthCallback(this.port + ENGINE_PORT_SPAN + 1); }
   private readonly mcpHost = new McpHostControl(line => this.writeHostControl(line));
+  private readonly handoverLine = new HandoverLine(line => this.writeHostControl(line));
   private readonly organizationMcp = new OrganizationMcpRuntime({
     host: this.mcpHost,
     workspace: id => {
@@ -2690,6 +2693,7 @@ export class ZerosEngine {
           replaceAgentControlHost();
           setDesignCaptureConfig(undefined);
           this.mcpHost.reset();
+          this.handoverLine.reset();
           this.vaultConfirmation.close();
           clearDesktopCredentials();
           detachGithubCredential();
@@ -3460,6 +3464,7 @@ export class ZerosEngine {
     await settle(() => this.scopedMcpGateways.stop());
     await settle(() => this.mcpCallback?.stop());
     this.mcpHost.close();
+    this.handoverLine.reset();
     if (!this.independent) this.vaultConfirmation.close();
     await settle(() => this.mcpServerRoutes.stop());
     await settle(() => this.launchedMcp.stop());
@@ -9289,6 +9294,10 @@ export class ZerosEngine {
 
   private createLocalOrchestration(): NonNullable<ZerosEngine["localOrchestration"]> {
     const ports = createLocalEnginePorts({
+      elsewhere: { ...this.handoverLine, confirm: async (chatId, question, signal) => {
+        const execution = this.localExecutionForChat(chatId);
+        return !!execution && this.agents.confirmHandover(execution, handoverQuestion(question, id => this.localAgentNames().get(id) ?? LOCAL_AGENT_NAMES[id] ?? id), signal ?? new AbortController().signal);
+      } },
       linkScheme: () => schemeForChannel(channel()),
       featureOpen: () => agentControlFeatureAvailable("localOrchestration"),
       executionForChat: (chatId) => this.localExecutionForChat(chatId),
@@ -10598,7 +10607,7 @@ export class ZerosEngine {
     } catch {
       return;
     }
-    if (this.mcpHost.accept(msg) || this.vaultConfirmation.accept(msg)) return;
+    if (this.mcpHost.accept(msg) || this.handoverLine.accept(msg) || this.vaultConfirmation.accept(msg)) return;
     if (msg.type === "host.mcp.accountChanged") {
       this.mcpHost.reset();
       void this.retireOrganizationMcp().catch(() => {});

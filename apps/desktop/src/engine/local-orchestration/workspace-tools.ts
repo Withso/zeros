@@ -7,7 +7,7 @@ import { flushStreamingChatMessages, listChatMessagesAfterOrd } from "../db/mess
 import { recordChanges } from "../db/session-records";
 
 export function localTools(scope: { chatId: string; workspaceId: string; writable: boolean }, raw: unknown,
-  run: WorkspaceBackend["run"], signal?: AbortSignal) {
+  run: WorkspaceBackend["run"], signal?: AbortSignal, elsewhere?: WorkspaceBackend["elsewhere"]) {
   const guard = async <T>(read: () => T | Promise<T>) => {
     try { return await read(); }
     catch (error) {
@@ -19,6 +19,7 @@ export function localTools(scope: { chatId: string; workspaceId: string; writabl
   return executeWorkspaceTool({
     placement: "local", sessionId: scope.chatId, workspaceId: scope.workspaceId, writable: scope.writable,
     run: (action, abort) => guard(() => run(action, abort)),
+    ...(elsewhere && { elsewhere: (action, abort) => guard(() => elsewhere(action, abort)) }),
   }, raw, signal);
 }
 

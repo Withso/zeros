@@ -10,6 +10,7 @@
 // lifecycle operation.
 // ──────────────────────────────────────────────────────────
 
+import type { AgentHandoverDraft, HandoverChat, HandoverComputer, HandoverSent } from "../../../shared/agent-handover";
 import type { InitializeResponse, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import type { LocalMessageChatRef, LocalMessageNote } from "@zeros/protocol/agent-messages";
@@ -116,7 +117,24 @@ export interface LocalCreateWorkspaceInput {
   agentId?: string;
 }
 
+/** Another of the person's computers, reached through the app's main process. */
+export interface LocalElsewherePort {
+  /** Whether the person has one at all. Without it nothing here is mentioned to an agent. */
+  available(): boolean;
+  computers(signal?: AbortSignal): Promise<HandoverComputer[]>;
+  /** `agreed`: the person's yes to exactly this draft. */
+  send(draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal): Promise<HandoverSent>;
+  /** `messages`: false for the state alone. */
+  read(at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal): Promise<HandoverChat>;
+  /** The question in the sending chat. Only the person can say yes, never an agent. */
+  confirm(chatId: string, ask: HandoverAsk, signal?: AbortSignal): Promise<boolean>;
+}
+/** `repository`: where a new chat goes. `chat`: the name of one that is there, when it got one. */
+export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; draft: AgentHandoverDraft }
+
 export interface LocalOrchestrationPorts {
+  /** Absent without an app that could reach another computer. */
+  elsewhere?: LocalElsewherePort;
   /** Engine boot identity (changes on restart). */
   engineId(): string;
   linkScheme(): LocalLinkScheme;

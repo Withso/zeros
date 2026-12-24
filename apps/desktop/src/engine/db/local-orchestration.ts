@@ -611,6 +611,19 @@ export function lastAcceptedTurn(requesterChatId: string, targetChatId: string):
   return row?.turn_id ?? null;
 }
 
+/** Whether this chat's family handed work to that chat on another computer. */
+export function localRequestedElsewhere(chatId: string, sessionId: string): boolean {
+  const root = localRootOf(chatId), rows = openZerosDb()
+    .prepare("SELECT DISTINCT requester_chat_id FROM local_orchestration_requests WHERE target_chat_id = ?").pluck().all(sessionId) as string[];
+  return rows.some(requester => localRootOf(requester) === root);
+}
+
+/** The name a chat on another computer got when an agent here started it. */
+export function localNameElsewhere(sessionId: string): string | null {
+  const name: unknown = openZerosDb().prepare("SELECT json_extract(result_json, '$.name') FROM local_orchestration_requests WHERE target_chat_id = ? AND command = 'chat.create' LIMIT 1").pluck().get(sessionId);
+  return typeof name === "string" ? name : null;
+}
+
 /** The request (by this requester) that started or steered a turn. */
 export function localRequestForTurn(
   requesterChatId: string,
