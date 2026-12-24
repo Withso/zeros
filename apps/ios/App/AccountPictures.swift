@@ -27,8 +27,8 @@ nonisolated enum AccountPictures {
 /// GitHub answers with where the picture is: on its own servers, or the question is dropped.
 nonisolated final class PictureRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest) async -> URLRequest? {
-        Self.allows(request.url) ? request : nil
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(Self.allows(request.url) ? request : nil)
     }
 
     static func allows(_ url: URL?) -> Bool {
