@@ -9,7 +9,6 @@
 import {
   AlertTriangle,
   Component as ComponentGlyph,
-  Diamond,
   Download,
   ExternalLink,
   File,
@@ -254,7 +253,7 @@ import {
   saveDesigns,
   updateDesignFrameGeometryCached,
   updateDesignNodeStylesCached,
-  moveDesignComponentCached, hasPendingDesignEdits } from "./state/design-workspace-cache";
+  hasPendingDesignEdits } from "./state/design-workspace-cache";
 import {
   designWorkspaceView,
   captureDesignPageOwner,
@@ -263,6 +262,8 @@ import {
 } from "./state/design-workspace-ui";
 
 import { errorMessage } from "./design-workspace-error";
+import { DesignComponentSign } from "./design-component-sign";
+import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
 import {
   designInspectorPreviewOverlay,
   frameGeometry,
@@ -3842,24 +3843,11 @@ export const DesignInspector = React.memo(function DesignInspector({
     ? "Component"
     : missingComponent ? "Missing component"
     : selectionTitle && selectionTitle !== selectionName ? selectionName : null;
-  const openMain = (file: string, part: string | null, pageId?: string) => {
-    if (!workspaceId || !folder) return;
-    const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-    zoomActionsRef.current?.revealFrames?.({ files: [file], pageId: pageId ?? snapshot?.pages?.find((page) => page.frameFiles.includes(file))?.id });
-    // A part's layer on the main has the id the part was made from.
-    const nodeId = part ? part.replace(/#.*$/, "") : null;
-    void selectDesignTargets({ workspaceId, folder, targets: [{ frame: file, ...(nodeId ? { nodeId } : {}) }] })
-      .catch((error) => toast.error("Couldn’t open the main component", { description: errorMessage(error) }));
-  };
-  // A components/ file is not on the canvas; moving it there makes it a main
-  // frame like any other, which Edit main then opens.
   const editMain = () => {
-    if (!workspaceId || !folder || !componentHeader || !instanceHost) return;
-    const { component, part } = componentHeader;
-    if (component.frame) return openMain(component.file, part);
-    void moveDesignComponentCached(workspaceId, instanceHost.component, activePageId ?? undefined)
-      .then((moved) => openMain(moved.frame.file, part, moved.frame.pageId))
-      .catch((error) => toast.error("Couldn’t move the main to the canvas", { description: errorMessage(error) }));
+    const main = designMainComponentOf(frame, componentHeader && (selectedNodeId ?? componentHeader.host));
+    if (!workspaceId || !folder || !main) return;
+    void openDesignMainComponent({ workspaceId, folder, main, pageId: activePageId ?? undefined,
+      reveal: (target) => zoomActionsRef.current?.revealFrames?.(target) });
   };
   const SelectionGlyph =
     styleNodeIds.length > 1
@@ -3915,6 +3903,9 @@ export const DesignInspector = React.memo(function DesignInspector({
   const playbackButton = (file: string, label: string, stop: boolean) => (
     <DesignPlaybackButton file={file} label={label} stop={stop} disabled={playback?.disabled} toggle={file => playback?.toggle(file)} />
   );
+  const componentSign = componentHeader ? "instance"
+    : optionsTarget?.kind === "main" ? shownVariant ? "variant" : "main"
+    : missingComponent ? "main" : null;
   const inspectorSelectionHeader = (
     <section className="border-border1 shrink-0 border-b">
       <DesignSelectionHeader type={selectionName}
@@ -3937,10 +3928,8 @@ export const DesignInspector = React.memo(function DesignInspector({
             </span>
           </>
         ) : <>
-          {componentHeader || optionsTarget?.kind === "main" || missingComponent
-            ? componentHeader
-              ? <Diamond className="text-violet-text size-3.5 shrink-0" aria-hidden="true" />
-              : <ComponentGlyph className="text-violet-text fill-current size-3.5 shrink-0" aria-hidden="true" />
+          {componentSign
+            ? <DesignComponentSign kind={componentSign} className="size-3.5" />
             : <SelectionGlyph className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />}
           {componentHeader && headerInner ? (
             // The identity gives way first, so the layer's name always shows.
@@ -4040,6 +4029,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       ?? selectionTitle ?? selectionName;
   const cardHead = (
     <PanelHeader size="panel" divider={false} data-design-inspector-header="" data-design-selection-type={selectionName}>
+      {componentSign ? <DesignComponentSign kind={componentSign} className="size-3.5" /> : null}
       <PanelHeaderTitle data-design-inspector-title=""
         className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>
       <PanelHeaderActions>

@@ -232,6 +232,7 @@ import {
   preserveDesignLayoutPins,
 } from "./design-layout-values";
 import { canEditDesignNodeText } from "./design-node-capabilities";
+import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
 import { designCanvasStyleToolsBlocked, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
 import { resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
@@ -1607,6 +1608,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const focusCanvas = useCallback(() => viewportRef.current?.focus({ preventScroll: true }), []);
 
   const activeChatId = useActiveChatId();
+  const instanceTarget = newDesignTab && paintedSelectedTargets.length === 1 ? paintedSelectedTargets[0] : undefined;
+  const instanceFrame = instanceTarget && preparedFrames.find((frame) => frame.file === instanceTarget.frame);
+  const selectedMain = designMainComponentOf(instanceFrame, instanceTarget?.nodeId ??
+    (instanceFrame?.componentIdentity?.kind === "instance" ? instanceFrame.componentIdentity.nodeId : null));
+  const selectedMainRef = useRef(selectedMain);
+  selectedMainRef.current = selectedMain;
+  const openSelectedMain = useCallback(() => {
+    const main = selectedMainRef.current;
+    if (!workspaceId || !folder || !main) return;
+    void openDesignMainComponent({ workspaceId, folder, main, pageId: designWorkspaceView(workspaceId).activePageId ?? undefined,
+      reveal: (target) => zoomActionsRef.current?.revealFrames?.(target) });
+  }, [folder, workspaceId, zoomActionsRef]);
+
   const { askHostAvailable, askRequested, toggleAsk, setAskSlot, liveAskAgent } =
     useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId);
 
@@ -9093,7 +9107,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 width={paintedFrame?.w ?? description.width}
                 height={paintedFrame?.h ?? description.height}
                 z={paintedFrame?.z ?? description.z}
-                component={frameComponentPresentation?.kind ?? null}
+                component={frameVariant ? "variant" : frameComponentPresentation?.kind ?? null}
                 identity={componentIdentity}
                 live={liveFrameFiles.has(file)}
                 sourceSurface={sourceFrameFiles.has(file)}
@@ -9490,7 +9504,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                             sizeModes={designSizeBadgeModes(details)}
                             sizeWidth={overlayFrame.width}
                             sizeHeight={overlayFrame.height}
-                            component={selectedComponentIdentity}
+                            // In the new tab the tools carry the sign of an instance.
+                            component={newDesignTab ? null : selectedComponentIdentity}
                             componentKind={mainComponentRoot ? "main" : "instance"}
                             onSpacingPointerDown={
                               selectedElements.length === 1 &&
@@ -9921,7 +9936,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             frameElement={frameElementOf}
             targets={selectionToolsQuiet ? NO_SELECTED_TARGETS : paintedSelectedTargets} quiet={selectionToolsQuiet}
             moving={selectionOverlaySuppressed} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
-            askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk} />
+            askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk}
+            mainAction={selectedMain ? selectedMain.onCanvas ? "Go to main component" : "Move main to canvas" : null} onOpenMain={openSelectedMain} />
         ) : null}
         {askRequested ? (
           // The chat's composer renders in here; the canvas treats it as chrome.
