@@ -22,7 +22,7 @@ import type { RemoteMachines } from "./remote-hosts/machines.js";
 import { createAuthMiddleware } from "./auth.js";
 import type { SignInVerdicts } from "./sign-in-verdicts.js";
 import type { SessionVerdicts } from "./session-verdicts.js";
-import { createAccountSessionRoutes } from "./account-sessions.js";
+import { createAccountSessionRoutes, takeOtherDevicesOff } from "./account-sessions.js";
 import { createIosPushRoutes } from "./ios-push/routes.js";
 import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
 import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
@@ -328,6 +328,7 @@ export function createApp(
       "/",
       createWorkOSNativeRevocationRoutes(workosProvider, {
         phones: phones.map(({ platform }) => ({ platform, verifyBearer: token => workosProvider.verifyPhoneBearer(platform, token) })),
+        otherDevicesOff: (subject, sessionId) => takeOtherDevicesOff(pool, subject, sessionId),
         onAllSessionsRevoked: async ({ providerSubject }) => {
           const queued = await enqueueSessionsRevokedNotification(
             pool,

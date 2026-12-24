@@ -177,6 +177,17 @@ describe("Railway WorkOS desktop revocation", () => {
     ]);
   });
 
+  it("says it isn't finished when the other devices keep the person's computers, and leaves those alone for one device", async () => {
+    const revokeSession = vi.fn(), otherDevicesOff = vi.fn(async () => { throw new Error("database"); });
+    const app = createWorkOSNativeRevocationRoutes(provider({ revokeSession }), { otherDevicesOff });
+    const send = (scope: string) => app.request("/auth/desktop-revoke", { method: "POST",
+      headers: { authorization: "Bearer token", "content-type": "application/json" }, body: JSON.stringify({ scope }) });
+    expect((await send("all")).status).toBe(503);
+    expect([revokeSession.mock.calls, otherDevicesOff.mock.calls]).toEqual([[["session_exact"]], [["user_example", "session_exact"]]]);
+    expect((await send("current")).status).toBe(200);
+    expect(otherDevicesOff).toHaveBeenCalledTimes(1);
+  });
+
   it("queues a security notification only after all-device revocation succeeds", async () => {
     const notify = vi.fn(async () => {});
     const app = createWorkOSNativeRevocationRoutes(provider(), {
