@@ -5,8 +5,8 @@ import {
 } from "@zeros/protocol/agent-handover";
 import { agentHandoverResult } from "@zeros/protocol/agent-handover-server";
 import { WORKSPACE_CHAIN_LIMITS } from "@zeros/protocol/workspace-tools";
-import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
-import { HOST_SESSION_MODES } from "./operation-params";
+import { LOCAL_MODE_LEVEL_BY_FAMILY, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
+import { HOST_ASK_MODES, HOST_SESSION_MODES } from "./operation-params";
 
 const HOUR_MS = 60 * 60_000, UNANSWERED_MS = 24 * HOUR_MS;
 type Row = { digest: string; account_id: string; chat_id: string | null; operation_id: string | null; workspace_id: string | null; person_since: number; stopped_at: number | null };
@@ -41,13 +41,25 @@ export function handoverEnd({ stopReason, answer, whole }: { stopReason: string;
  */
 export type HandOns = { depth: number; handOns: number | null; personAt: number; beganIn: AgentChatPlace | null };
 
-/** The provider's mode for a new chat, or undefined when it has none that strict here. */
+/**
+ * The provider's mode for a new chat, or undefined when it has none that strict here. Whatever the work wishes for beyond
+ * Plan, it starts asking: the question that the person said yes to names no mode.
+ */
 export function handoverMode(provider: keyof typeof HOST_SESSION_MODES, level: LocalModeLevel): string | null | undefined {
-  const modes = HOST_SESSION_MODES[provider];
-  // Every other mode here asks before it acts, so it is never looser than Ask, Auto or Full access.
-  return level === "plan" ? modes.find(mode => mode.id === "plan")?.id : modes[0]?.id ?? null;
+  return level === "plan" ? HOST_SESSION_MODES[provider].find(mode => mode.id === "plan")?.id : HOST_ASK_MODES[provider];
 }
-export const handoverLevel = (modeId: string | null): LocalModeLevel => modeId === "plan" || modeId === "read-only" ? "plan" : "ask";
+/** What a chat's own mode lets its agent do without asking. One that this version doesn't know counts as full access, so
+ * that a message into it needs the person's yes. */
+export function handoverLevel(provider: string | null, modeId: string | null): LocalModeLevel {
+  if (modeId === null || (provider !== null && modeId === (HOST_ASK_MODES as Record<string, string | null>)[provider])) return "ask";
+  if (modeId === "plan") return "plan";
+  return LOCAL_MODE_LEVEL_BY_FAMILY[provider ?? ""]?.[modeId] ?? "full";
+}
+/** The same for work that goes out, by the mode the sending turn really runs in. One that isn't offered here runs asking. */
+export function sendingLevel(provider: string | null, modeId: string | null): LocalModeLevel {
+  const offered: readonly { id: string }[] = (HOST_SESSION_MODES as Record<string, readonly { id: string }[]>)[provider ?? ""] ?? [];
+  return modeId === "plan" || offered.some(mode => mode.id === modeId) ? handoverLevel(provider, modeId) : "ask";
+}
 export const handoverDigest = (work: AgentHandover) => createHash("sha256").update(agentHandoverMessage(work)).digest("hex");
 
 /** What agents elsewhere handed to this host: each piece of work once, by its number. The text isn't kept here. */

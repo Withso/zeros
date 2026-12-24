@@ -22,7 +22,7 @@ import type { HostSentWork } from "./sent-work";
 import { executeWorkspaceTool, workspaceToolReply } from "@zeros/protocol/workspace-tools";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HANDED_WORK_READS, HANDOUT_READS, type HandoutFrame, type HandoutRead } from "../../../shared/agent-handout";
-import { handoverDigest, handoverEnd, handoverLevel, handoverMode, type AgentHandoverResult, type HandoverStanding, type HostHandovers } from "./handovers";
+import { handoverDigest, handoverEnd, handoverLevel, handoverMode, sendingLevel, type AgentHandoverResult, type HandoverStanding, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
 import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } from "./host-agents";
@@ -216,6 +216,8 @@ export interface HostEnginePort {
   /** `provider`: for a chat that isn't there yet. */
   agentAvailable?(chatId: string, provider?: string): Promise<boolean>;
   chatProvider?(chatId: string): string | null;
+  /** The mode the chat's open session is in now, whatever the chat has saved. */
+  runningMode?(chatId: string): string | null;
   chatChoice?(chatId: string): HostPromptChoice;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
   /**
@@ -1213,7 +1215,7 @@ export class HostAdapter {
     if (!turn || !accountId || !handovers) return { isError: true, content: [{ type: "text", text: "This turn is over." }] };
     const { chatId, workspaceId, repositoryId, nativeWorkspaceId, bindingGeneration, operationId } = turn, target = { kind: "workspace", repositoryId, nativeWorkspaceId, bindingGeneration } as const;
     return workspaceToolReply(await executeWorkspaceTool(elsewhere.backend({
-      chatId, workspaceId, accountId, mode: handoverLevel(port.chatChoice?.(chatId)?.modeId ?? null),
+      chatId, workspaceId, accountId, mode: sendingLevel(port.chatProvider?.(chatId) ?? null, port.runningMode?.(chatId) ?? null),
       title: async () => (await port.listChats(nativeWorkspaceId)).find(chat => chat.chatId === chatId)?.title ?? null,
       handOns: () => handovers.handOns(chatId, operationId, accountId, this.now()),
       runs: () => this.turns.get(turnId) === turn && this.finalCheck(this.turnOwner(turn), "run-agent", target, workspaceId).ok,
@@ -2628,7 +2630,7 @@ export class HostAdapter {
       arrived: handovers.arrived(handover, this.now()),
       // A new chat works from the moment it is decided, not only once it is made.
       chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handoverId && other === chain).length,
-      chat: own ? { mode: handoverLevel(saved?.modeId ?? null), working: works(chatId), stoppedByPerson: handovers.stopped(chatId),
+      chat: own ? { mode: handoverLevel(port.chatProvider?.(chatId) ?? null, saved?.modeId ?? null), working: works(chatId), stoppedByPerson: handovers.stopped(chatId),
         answers: first.at === "computer" && first.computerId === this.deps.hostId && first.chatId === chatId } : null,
     });
     if (answer.decision === "no") return { state: "refused", reason: answer.reason };

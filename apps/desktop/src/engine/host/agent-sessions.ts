@@ -33,7 +33,7 @@ import { verifiedRuntime, type HostAgentFiles } from "./installed-files";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { bounded, hostPathProjector, permissionText } from "./permission-text";
 import { SessionCommands } from "./session-commands";
-import { type SessionCommand, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { type SessionCommand, HOST_ASK_MODES, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
 import { savedCursorLogin } from "./host-cli-login";
 import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
 import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
@@ -44,14 +44,12 @@ import { OPENCODE_HOST_QUESTIONS_ENV } from "../agents/adapters/opencode/permiss
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
 
 /**
- * Each provider's ask-before-acting mode: the first of its `HOST_SESSION_MODES`.
  * A session never starts in a mode the host account's provider settings
  * picked, because a person on another device answers for this one. OpenCode
  * asks before edits and commands through the permission defaults its Local
  * adapter installs.
  */
-const askMode = (provider: HostSessionProvider): string | null =>
-  (HOST_SESSION_MODES[provider] as readonly { id: string }[])[0]?.id ?? null;
+const askMode = (provider: HostSessionProvider): string | null => HOST_ASK_MODES[provider];
 /** Whether a person may choose this mode for the provider's sessions on a host. */
 const modeChoosable = (provider: HostSessionProvider, modeId: string): boolean =>
   (HOST_SESSION_MODES[provider] as readonly { id: string }[]).some(mode => mode.id === modeId);
@@ -1234,6 +1232,11 @@ export class HostAgentSessions {
     if (session.models === undefined || choice.modelId === null || session.models?.includes(choice.modelId)) return;
     this.resetChoice(turn, choice, "model");
     choice.modelId = null;
+  }
+
+  /** The mode the chat's open session is in now. Null: none is open, or it is being put back to the one that asks. */
+  runningMode(chatId: string): string | null {
+    return this.sessions.get(chatId)?.modeId ?? null;
   }
 
   /** Whether the session's default is now kept and reads back as `modelId`. */

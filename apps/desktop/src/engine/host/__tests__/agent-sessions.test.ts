@@ -1826,6 +1826,22 @@ describe("host session modes and models", () => {
     expect(h.gateway.calls.filter(call => call === `mode:${sessionId}:plan`)).toEqual([]);
   });
 
+  it("knows the mode a running turn is really in: a message's own, one put in place of a mode that isn't offered, and the one after a plan", async () => {
+    const h = harness({ choices: choiceStore({ "chat-1": { modeId: null }, "chat-2": { modeId: "bypass" } }) });
+    expect(h.sessions.runningMode("chat-1")).toBeNull();
+    const planned = h.start({ choice: { modeId: "plan", modelId: null } }), sessionId = await h.session();
+    expect(h.sessions.runningMode("chat-1")).toBe("plan");
+    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "default" } as SessionUpdate);
+    expect(h.sessions.runningMode("chat-1")).toBe("default");
+    // Between a mode that nobody may choose here and the one it is put back to, it counts as asking.
+    h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" } as SessionUpdate);
+    expect([null, "default"]).toContain(h.sessions.runningMode("chat-1"));
+    h.gateway.finish(sessionId);
+    await h.done(planned.turnId);
+    await turn(h, { chatId: "chat-2" });
+    expect(h.sessions.runningMode("chat-2")).toBe("default");
+  });
+
   it("never selects an option that allows more than the one request, for the session or in a checkout rule", async () => {
     const h = harness();
     const { turnId } = h.start();

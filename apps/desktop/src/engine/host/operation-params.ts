@@ -44,7 +44,7 @@ export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SES
 
 /**
  * The permission modes a person may choose for a provider's sessions on a
- * host, ask-before-acting first, named as its Local adapter reads them. Each
+ * host, named as its Local adapter reads them. Each
  * still asks before edits and commands, or makes none: a mode that acts
  * without asking is never offered, since a person on another device answers
  * for this one. OpenCode's sessions ask through the permission defaults its
@@ -59,6 +59,8 @@ export const HOST_SESSION_MODES = {
   antigravity: [{ id: "default", name: "Ask First" }],
   cursor: [{ id: "ask", name: "Ask First" }, { id: "plan", name: "Plan" }],
 } as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], readonly { id: string; name: string }[]>;
+/** The one of them that asks before it changes a file or runs a command. Null: such an agent has no modes here, and asks. */
+export const HOST_ASK_MODES = { claude: "default", codex: "ask", opencode: null, antigravity: "default", cursor: "ask" } as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], string | null>;
 /** What a chat may have saved or an app may ask for. Whether it can be chosen here is another question. */
 const HOST_MODE_IDS = ["default", "plan", "ask", "read-only"] as const;
 /** A provider's own model id, as its list names it. */

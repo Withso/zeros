@@ -787,6 +787,10 @@ export class RealHostEnginePort implements HostEnginePort {
     return hostChatChoices.get(chatId);
   }
 
+  runningMode(chatId: string) {
+    return this.sessions?.runningMode(chatId) ?? null;
+  }
+
   async steerTurn(chatId: string, turnId: string, prompt: string, authorize: () => boolean) {
     return this.sessions ? this.sessions.steer(chatId, turnId, prompt, authorize) : "queued" as const;
   }
