@@ -86,7 +86,10 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   host.cli("host", "repositories", "place", "web", "--project", project);
   await command(["host", "people", "trust", "on", ...at], [signIn]);
   const everything = "read,edit,create-workspace,commit-local,push-publish,run-agent,terminal";
-  for (const who of ["a", "b"] as const) await command(["host", "people", "set", preview.people[who].id, "--project", `${project}=${everything}`, ...(who === "a" ? ["--trusted", "--full-terminal"] : []), ...at], [signIn]);
+  // Only a computer that keeps closed spaces takes somebody with a terminal who isn't trusted.
+  const spaces = await terminal(["host", "spaces", "status", ...host.profileArgs]).exit === 0;
+  console.log(`[walk] this computer keeps ${spaces ? "" : "no "}closed spaces`);
+  for (const who of ["a", "b"] as const) await command(["host", "people", "set", preview.people[who].id, "--project", `${project}=${who === "a" || spaces ? everything : everything.replace(",terminal", "")}`, ...(who === "a" ? ["--trusted", "--full-terminal"] : []), ...at], [signIn]);
   const serving = terminal(["host", "start", "--relay", relay.origin, ...at, "--terminal"], [unlock, signIn]);
   await expect.poll(() => serving.text(), { timeout: 40_000 }).toContain("is online through Relay");
 
@@ -112,7 +115,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
     const last = found.at(-1)!;
     console.log(`[walk] ${last.ok ? "ok  " : "GAP "} ${last.step}${last.note ? `: ${last.note}` : ""}`);
   };
-  await walk({ page, step, terminal, host, commands, main, preview, relay, questions, operated });
+  await walk({ page, step, terminal, spaces, host, commands, main, preview, relay, questions, operated });
   console.log(`[walk] ${JSON.stringify(found)}`);
   // No message for another computer goes to Zeros, not even to name its chat.
   expect(preview.asked.filter(({ path, body }) => path === "/v1/chat-titles" || body.includes(promptFor("allow"))).map(({ path }) => path)).toEqual([]);
@@ -122,6 +125,8 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
 interface Day {
   page: Page; step(name: string, work: () => Promise<string | void>): Promise<void>;
   terminal(args: string[], answers?: [string, string][]): { exit: Promise<number>; text(): string; type(line: string): void };
+  /** This computer keeps closed spaces. */
+  spaces: boolean;
   host: Awaited<ReturnType<typeof installedDirectHost>>; commands: Record<string, (args: never) => unknown>;
   main: ReturnType<typeof peer>; preview: Awaited<ReturnType<typeof livePreview>>; relay: Awaited<ReturnType<typeof localRelay>>;
   /** What macOS asked about GitHub, and what the window asked other computers to do. */
@@ -132,7 +137,7 @@ const EDIT = randomUUID();
 /** Asks for an answer that takes a few seconds. */
 const AWAY = "Count while I am away";
 const CONTENT = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/;
-async function walk({ page, step, terminal, host, commands, main, preview, relay, questions, operated }: Day) {
+async function walk({ page, step, terminal, spaces, host, commands, main, preview, relay, questions, operated }: Day) {
   const settings = () => page.getByRole("button", { name: "Settings", exact: true }).last().click();
   await step("switch it on", async () => {
     await settings();
@@ -242,8 +247,12 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
   });
   await step("trust the other person", async () => {
     await page.getByRole("button", { name: /^Access for Person B/ }).click();
-    await page.getByRole("menuitemradio", { name: "Isolated", exact: true }).hover();
-    await page.getByRole("tooltip").filter({ hasText: "This computer isn’t ready for Isolated." }).first().waitFor({ state: "attached" });
+    const isolated = page.getByRole("menuitemradio", { name: "Isolated", exact: true });
+    if (spaces) expect(await isolated.getAttribute("aria-checked")).toBe("true");
+    else {
+      await isolated.hover();
+      await page.getByRole("tooltip").filter({ hasText: "This computer isn’t ready for Isolated." }).first().waitFor({ state: "attached" });
+    }
     await page.screenshot({ path: join(SHOTS, "levels.png") });
     await page.getByRole("menuitemradio", { name: "Trusted", exact: true }).click();
     await page.getByRole("button", { name: /^Access for Person B.*: Trusted$/ }).waitFor({ timeout: 10_000 });
