@@ -321,7 +321,7 @@ export function paintDesignFrameVisibility(element: HTMLElement, context?: Chrom
   // before React runs. Cold documents still lay out and caches stay mounted.
   if (!painted || painted.sourceOutside !== sourceOutside) element.toggleAttribute("data-design-frame-source-outside", sourceOutside);
   if (!painted || styleDirty || painted.scaleZoom !== scaleZoom || painted.gesture !== gestureInput)
-    paintChromeScale(element, scaleZoom, gestureInput, compactControls && bounds ? CHROME_SCALE_GESTURE_HOLD +
+    paintChromeScale(element, scaleZoom, gestureInput, compactControls && !tiled && bounds ? CHROME_SCALE_GESTURE_HOLD +
       COMPACT_SCALE_GESTURE_SPREAD * (Math.abs(bounds.z) % COMPACT_SCALE_GESTURE_TURNS) / COMPACT_SCALE_GESTURE_TURNS : undefined);
   if (!painted || structureDirty || painted.rootsZoom !== rootsZoom || painted.rootsGesture !== rootsGesture)
     paintFrameChromeRoots(element, rootsZoom, rootsGesture);
