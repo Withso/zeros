@@ -56,12 +56,27 @@ function parse<T>(schema: z.ZodType<T>, payload: string) {
 export function remoteGithub(pool: pg.Pool, keys: CloudAgentCredentialKeys, config: GithubBackendConfig) {
   const connections = new CloudGithubConnections(
     new CloudGithubConnectionStore(pool, keys, { accountConnection: config.accountConnection === true }), config);
+  /** They chose another way for this team, or stopped using GitHub there. Nothing chosen isn't a no: each push is their own press. */
+  const declined = async (userId: string, orgId: string) => {
+    const { rows: [chosen] } = await withSystemTx(pool, tx => tx.query<{ selected_method: string | null }>(
+      "SELECT selected_method FROM cloud_github_selections WHERE org_id=$1 AND owner_user_id=$2", [orgId, userId]));
+    return !!chosen && chosen.selected_method !== "github-app";
+  };
   return new RemoteGithubAccess(pool, keys, config, async (userId, orgId) => {
-    const scope = orgId ? { userId, organizationId: orgId } : (await connections.store.account(userId))?.scope;
-    if (!scope || (await connections.store.status(scope)).selectedMethod !== "github-app") return null;
-    const selected = await connections.access(scope);
-    return selected.material.method === "github-app"
-      ? { accessToken: selected.material.accessToken, assertCurrent: selected.assertCurrent } : null;
+    if (orgId && await declined(userId, orgId)) return null;
+    if (orgId && !connections.store.accountConnection) {
+      const scope = { userId, organizationId: orgId };
+      if ((await connections.store.status(scope)).selectedMethod !== "github-app") return null;
+      const selected = await connections.access(scope);
+      return selected.material.method === "github-app"
+        ? { accessToken: selected.material.accessToken, assertCurrent: selected.assertCurrent } : null;
+    }
+    // Their account's connection, as their own Mac uses it: it needs neither Pro nor Cloud.
+    const { accessToken, connectionId } = await connections.accountToken(userId);
+    return { accessToken, assertCurrent: async () => {
+      const now = await connections.accountConnection(userId);
+      if (!("connectionId" in now) || now.connectionId !== connectionId || (orgId && await declined(userId, orgId))) throw signIn();
+    } };
   });
 }
 
