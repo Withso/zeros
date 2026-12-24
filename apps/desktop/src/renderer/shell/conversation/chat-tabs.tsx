@@ -101,6 +101,7 @@ import { NewChatMenu } from "./new-chat-menu";
 import { copyChatTranscript } from "../copy-chat-transcript";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
+import { remoteChatIsUnnamed } from "../../state/remote-workspace-catalog";
 import {
   copyCloudChatLink,
   isCloudChatOfWorkspace,
@@ -426,6 +427,8 @@ export function ChatTabs({
 
 // ── Untitled (synthetic) tab ─────────────────────────────
 
+const chatTabTitle = (chat: ChatThread) => chat.title || (remoteChatIsUnnamed(chat) ? "Chat" : "Untitled chat");
+
 function UntitledTab({ onSelect }: { onSelect: () => void }) {
   return (
     <div
@@ -511,7 +514,7 @@ function TabRow({
   const tabLabel =
     hasDraft || awaitingMark || unread
       ? [
-          chat.title || "Untitled chat",
+          chatTabTitle(chat),
           awaitingMark && AGENT_AWAITING_LABEL[awaitingMark].toLowerCase(),
           unread && "unread",
           hasDraft && "unsent draft",
@@ -728,7 +731,7 @@ function TabRow({
             />
           ) : (
             <span className={TAB_LABEL_CLS}>
-              {chat.title || "Untitled chat"}
+              {chatTabTitle(chat)}
             </span>
           )}
           {trailingMark ? (

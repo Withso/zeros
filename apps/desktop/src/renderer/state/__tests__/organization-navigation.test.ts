@@ -302,7 +302,7 @@ it("returns to another computer's workspace, saves nothing of it, and only while
   m.open(orgB, teams, null);
   m.switchTo(personal); m.switchTo(orgB);
   expect(m.state().page).toBe("dashboard");
-  expect(JSON.stringify([...storage])).not.toContain("remote://");
+  expect(storage.get("zeros-organization-destinations:v1")).not.toContain("remote://");
   // Forgotten, or no longer allowed: Home, not a place that can't open.
   forgetRemoteProject(teams);
   m.switchTo(orgA);

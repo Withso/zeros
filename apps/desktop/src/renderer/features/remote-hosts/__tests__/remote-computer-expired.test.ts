@@ -7,6 +7,7 @@ import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { setRemoteChatsKnown } from "../../../state/remote-workspace-catalog";
 import { RemoteComputerExpired, useRemoteChatsOffline, useRemoteComputerExpired, useRemoteComputerOffline, useRemoteComputerPaused } from "../remote-computer-expired";
+import type { RemoteHostsMessage } from "../../../platform/bridge/remote-host-bridge";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const key = remoteWorkspaceKey({ hostId: HOST, workspaceId: "22222222-2222-4222-8222-222222222222" });
@@ -46,4 +47,38 @@ it("takes the place of that computer's workspace until it answers, and of no oth
   report({ connected: true });
   expect(parent.textContent).toBe("private workprivate work");
   act(() => setRemoteChatsKnown(key, true));
+});
+
+it("says right after a start that it is connecting, and Offline once nobody answered", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  vi.resetModules();
+  const [hooks, router, { RemoteHostBridge: Bridge }] = await Promise.all([import("../remote-computer-expired"), import("../../../platform/bridge/remote-router"), import("../../../platform/bridge/remote-host-bridge")]);
+  const Lines = () => createElement("p", null, [hooks.useRemoteOfflineLine(key)("Offline. Connect."), hooks.useRemoteUnnamedLabel(key), hooks.useRemoteOfflineLine("/Users/me/web")("here")].join(" | "));
+  const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); router.setRemoteRouter(null); parent.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+  act(() => root.render(createElement(Lines)));
+  // Before the app knows whether this person may use other computers.
+  expect(parent.textContent).toBe("Connecting… | Connecting… | here");
+  const bridge = new Bridge({ active: () => true, commands: {} as RemoteHostCommands });
+  const report = (change: Partial<RemoteHostView>) => act(() => bridge.apply({ kind: "hosts", enabled: true, hosts: [{
+    hostId: HOST, name: "studio", hostKeyFingerprint: "", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected: false, state: null,
+    grant: { repositories: { web: ["read"] } }, pairing: "a", ...change,
+  }] } as RemoteHostsMessage));
+  act(() => router.setRemoteRouter(bridge));
+  report({ reconnects: true });
+  expect(parent.textContent).toBe("Connecting… | Connecting… | here");
+  report({ reconnects: true, state: "unreachable" });
+  expect(parent.textContent).toBe("Offline. Connect. | Offline | here");
+  report({ reconnects: true, paused: true });
+  expect(parent.textContent).toBe("Paused by Zeros. | Offline | here");
+  // One set up on this Mac has no such mark, and the app tries it by itself.
+  report({ carrier: "local" });
+  expect(parent.textContent).toBe("Connecting… | Connecting… | here");
+  // One that somebody disconnected isn't tried.
+  report({});
+  expect(parent.textContent).toBe("Offline. Connect. | Offline | here");
+  report({ reconnects: true });
+  act(() => vi.advanceTimersByTime(20_000));
+  expect(parent.textContent).toBe("Offline. Connect. | Offline | here");
 });
