@@ -44,6 +44,7 @@ class AccessTest {
     private val done = mutableListOf<String>()
 
     private fun show(isFresh: Boolean = false) {
+        compose.useAppWindow()
         compose.setContent {
             ZerosTheme {
                 ZerosRoot(
