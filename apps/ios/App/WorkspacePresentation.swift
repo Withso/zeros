@@ -42,21 +42,20 @@ nonisolated struct RepositoryChoice: Decodable, Identifiable, Sendable {
 
 /// How long ago a workspace was last active: a compact row's "3m", or in words.
 nonisolated enum RowAge {
-    static func text(_ date: Date, now: Date = Date()) -> String {
-        let seconds = max(0, now.timeIntervalSince(date))
-        switch seconds {
-        case ..<60: return String(localized: "now")
-        case ..<3600: return "\(Int(seconds / 60))m"
-        case ..<86_400: return "\(Int(seconds / 3600))h"
-        case ..<(365 * 86_400): return "\(Int(seconds / 86_400))d"
-        default: return "\(Int(seconds / (365 * 86_400)))y"
+    static func text(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let seconds = max(0, now.timeIntervalSince(date)), days = days(from: date, to: now, calendar)
+        return switch true {
+        case seconds < 60: String(localized: "now")
+        case seconds < 3600: "\(Int(seconds / 60))m"
+        case seconds < 12 * 3600 || days < 1: "\(Int(seconds / 3600))h"
+        case days < 365: "\(days)d"
+        default: "\(days / 365)y"
         }
     }
 
     /// "5 hours ago", "Yesterday", "12 days ago", "3 weeks ago": the calendar day decides from half a day back.
     static func words(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        let seconds = max(0, now.timeIntervalSince(date))
-        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        let seconds = max(0, now.timeIntervalSince(date)), days = days(from: date, to: now, calendar)
         let back = switch true {
         case seconds < 60: DateComponents(second: 0)
         case seconds < 3600: DateComponents(minute: -Int(seconds / 60))
@@ -72,5 +71,10 @@ nonisolated enum RowAge {
         format.calendar = calendar
         if let locale = calendar.locale { format.locale = locale }
         return format.localizedString(from: back)
+    }
+
+    /// Calendar days, as people count them.
+    private static func days(from date: Date, to now: Date, _ calendar: Calendar) -> Int {
+        calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
     }
 }

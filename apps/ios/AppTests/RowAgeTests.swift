@@ -29,6 +29,17 @@ struct RowAgeTests {
         #expect(RowAge.words(Self.now.addingTimeInterval(-seconds), now: Self.now, calendar: calendar) == words)
     }
 
+    /// Compact rows and full ones count the same days, so switching between them changes no age.
+    @Test func bothFormsCountTheSameDays() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        func short(_ seconds: Double) -> String {
+            RowAge.text(Self.now.addingTimeInterval(-seconds), now: Self.now, calendar: calendar)
+        }
+        // 13 hours ago is still today; 18 hours ago is yesterday; three days and 15 hours ago is the fourth day back.
+        #expect(short(13 * 3600) == "13h" && short(18 * 3600) == "1d" && short(3 * 86_400 + 15 * 3600) == "4d")
+    }
+
     @Test func aClockAheadOfTheServerReadsNow() {
         #expect(RowAge.text(Self.now.addingTimeInterval(90), now: Self.now) == "now")
         #expect(RowAge.words(Self.now.addingTimeInterval(90), now: Self.now) == "Now")

@@ -70,7 +70,10 @@ final class ScreenTourTests: XCTestCase {
             let option = app.buttons[choice]
             guard option.waitForExistence(timeout: 5) else { return }
             option.tap()
+            // Archived workspaces are the last group, below the first screen.
+            if choice == "Archived" { app.swipeUp() }
             shoot(app, name)
+            if choice == "Archived" { app.swipeDown() }
         }
         app.buttons["group-repository:example/project"].tap()
         shoot(app, "home-05-folded")

@@ -53,6 +53,8 @@ struct WorkspaceHome: View {
                 }
             }
         }
+        // Headings and compact rows are lower than a list's own rows.
+        .environment(\.defaultMinListRowHeight, 0)
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
@@ -164,6 +166,8 @@ struct WorkspaceHome: View {
         } label: {
             AvatarDisc(name: accountName, side: 44, share: 0.34)
                 .overlay { Circle().strokeBorder(ZerosColor.ink.opacity(0.14), lineWidth: 0.5) }
+                // The bar sets an item 10 points in, where its glass would begin. The disc stands in the glass's place.
+                .padding(.horizontal, -10)
         }
         // As on the Accessibility board: "Account and organization, Zeros".
         .accessibilityLabel("Account and organization")

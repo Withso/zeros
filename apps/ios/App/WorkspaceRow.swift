@@ -139,7 +139,8 @@ struct WorkspaceRowLink: View {
                 TimelineView(.everyMinute) { Text(verbatim: RowAge.words(date, now: $0.date)) }
             }
             if !marks.isEmpty {
-                if !typeSize.isAccessibilitySize { Text(verbatim: "·").accessibilityHidden(true) }
+                // Drawn, not written: the contrast audit judges a written dot, even one hidden from VoiceOver.
+                if !typeSize.isAccessibilitySize { Circle().frame(width: 2.5, height: 2.5).accessibilityHidden(true) }
                 PullRequestMarks(marks: marks, size: 14, spacing: 9)
             }
         }
@@ -266,7 +267,8 @@ struct RepositoryLogo: View {
 
     init(repository: String, side: Double = 20) {
         self.repository = repository
-        _side = ScaledMetric(wrappedValue: side, relativeTo: side > 28 ? .title3 : .caption)
+        // From 20 points up with the names beside it, so a heading's name stays above its rows' names at every text size.
+        _side = ScaledMetric(wrappedValue: side, relativeTo: side > 28 ? .title3 : side < 20 ? .caption : .body)
     }
 
     var body: some View {
