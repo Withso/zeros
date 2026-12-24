@@ -171,7 +171,8 @@ describe("what a computer reports", () => {
   });
 
   it("names only repositories, once each, at most 200, and none while the person turned it off", () => {
-    const names = (repositories: { repositoryId: string; name: string }[], disabled = false) => fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled, repositories });
+    const names = (rows: { repositoryId: string; name: string }[], disabled = false) =>
+      fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled, repositories: rows.map(row => ({ ...row, newWorkspaces: true })), agents: [] });
     expect(names([{ repositoryId: "repository", name: "website" }])).toBe(true);
     expect(names([], true)).toBe(true);
     expect(names([{ repositoryId: "repository", name: "website" }], true)).toBe(false);
@@ -183,13 +184,21 @@ describe("what a computer reports", () => {
   });
 
   it("leaves out a repository it can't name, and never the others", () => {
-    const good = { repositoryId: "web", name: "website" };
-    const kept = agentHandoverRepositories([good, { repositoryId: "has space", name: "one" }, { repositoryId: "docs", name: "line\nbreak" }, { repositoryId: "x".repeat(257), name: "long" },
-      { repositoryId: "app", name: "n".repeat(201) }, { repositoryId: "web", name: "again" }, { ...good, repositoryId: "api", path: "/home/me/api" } as never]);
-    expect(kept).toEqual([good, { repositoryId: "api", name: "website" }]);
-    expect(fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled: false, repositories: kept })).toBe(true);
-    const many = agentHandoverRepositories(Array.from({ length: 250 }, (_, n) => ({ repositoryId: `r${n}`, name: `R ${n}` })));
-    expect([many.length, many.at(-1)]).toEqual([200, { repositoryId: "r199", name: "R 199" }]);
+    const good = { repositoryId: "web", name: "website", newWorkspaces: false };
+    const kept = agentHandoverRepositories([good, { ...good, repositoryId: "has space" }, { ...good, repositoryId: "docs", name: "line\nbreak" }, { ...good, repositoryId: "x".repeat(257) },
+      { ...good, repositoryId: "app", name: "n".repeat(201) }, { ...good, name: "again" }, { ...good, repositoryId: "api", newWorkspaces: true, path: "/home/me/api" } as never]);
+    expect(kept).toEqual([good, { ...good, repositoryId: "api", newWorkspaces: true }]);
+    expect(fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled: false, repositories: kept, agents: [] })).toBe(true);
+    const many = agentHandoverRepositories(Array.from({ length: 250 }, (_, n) => ({ ...good, repositoryId: `r${n}`, name: `R ${n}` })));
+    expect([many.length, many.at(-1)]).toEqual([200, { ...good, repositoryId: "r199", name: "R 199" }]);
+  });
+
+  it("names the kinds of agent that can start there, and nothing else about them", () => {
+    const names = (agents: unknown, change = {}) => fits({ kind: "repositories", requestId: REQUEST, accountId: PERSON, disabled: false, repositories: [], agents, ...change });
+    expect([names([]), names(["codex", "claude"])]).toEqual([true, true]);
+    for (const wrong of [undefined, ["codex", "codex"], ["made-up"], [{ provider: "codex", model: "x" }]]) expect(names(wrong)).toBe(false);
+    expect(names(["codex"], { disabled: true })).toBe(false);
+    for (const newWorkspaces of [undefined, "yes"]) expect(names([], { repositories: [{ repositoryId: "a", name: "one", newWorkspaces }] })).toBe(false);
   });
 
   it("cuts a result at 64 KiB where a character begins, says so, and fits in the largest body", () => {

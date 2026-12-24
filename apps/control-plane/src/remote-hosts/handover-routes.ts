@@ -5,7 +5,7 @@ import type { ExecutionWorker } from "../cloud/execution/store.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
 import { AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverAnswerRequestSchema, AgentHandoverQuestionsRequestSchema } from "./handover-contract.js";
 import type { AgentHandoverDelivery } from "./handover-delivery.js";
-import { AgentHandoverLookupSchema, AgentHandoverTurnSchema, NewAgentHandoverSchema, type AgentHandovers } from "./handovers.js";
+import { AgentHandoverChatSchema, AgentHandoverLookupSchema, AgentHandoverTurnSchema, NewAgentHandoverSchema, type AgentHandovers } from "./handovers.js";
 import { body, id, refused } from "./machine-routes.js";
 import { staffOnly } from "./staff.js";
 
@@ -36,6 +36,10 @@ export function createHandoverWorkerRoutes(path: string, handovers: AgentHandove
   app.post(`${path}/repositories`, async c => {
     const { worker, input } = await asked(c, AgentHandoverLookupSchema, true);
     return c.json(await handovers.repositories(worker, input, c.req.raw.signal));
+  });
+  app.post(`${path}/chat`, async c => {
+    const { worker, input } = await asked(c, AgentHandoverChatSchema);
+    return c.json(await handovers.inChat(worker, input));
   });
   app.post(path, async c => {
     const { worker, input } = await asked(c, NewAgentHandoverSchema, true), { receipt, replay } = await handovers.create(worker, input);

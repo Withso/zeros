@@ -3,6 +3,7 @@ import { AGENT_HANDOVER_REFUSALS, AgentChatPlaceSchema, AgentHandoverSchema, age
 import { base64UrlToBytes } from "./b64";
 import { verify } from "./crypto/primitives";
 import { DEVICE_APPROVAL_LIMITS } from "./device-commands";
+import { REMOTE_AGENT_PROVIDERS } from "./remote-agents";
 import { RemoteDeviceKeySchema } from "./remote-pairing";
 
 /**
@@ -158,11 +159,13 @@ const REPORTED = AGENT_HANDOVER_STATES.filter(state => state !== "waiting") as [
 const IN_CHAT: readonly AgentHandoverState[] = ["queued", "running", "needs_answer", "done", "failed"];
 const BEFORE_CHAT: readonly AgentHandoverState[] = ["asking", "refused", "denied", "no-answer"];
 
-const repositoryName = z.strictObject({ repositoryId, name: label });
+/** `newWorkspaces`: whether this person's agents may start in a workspace that the computer makes for them. */
+const repositoryName = z.strictObject({ repositoryId, name: label, newWorkspaces: z.boolean() });
+type RepositoryName = z.infer<typeof repositoryName>;
 /** The repositories a report can name: each that fits once, up to the limit. One that doesn't fit is left out, never the others. */
-export function agentHandoverRepositories(rows: readonly { repositoryId: string; name: string }[]): { repositoryId: string; name: string }[] {
+export function agentHandoverRepositories(rows: readonly RepositoryName[]): RepositoryName[] {
   const named = new Set<string>();
-  return rows.map(({ repositoryId, name }) => ({ repositoryId, name }))
+  return rows.map(({ repositoryId, name, newWorkspaces }) => ({ repositoryId, name, newWorkspaces }))
     .filter(row => repositoryName.safeParse(row).success && !named.has(row.repositoryId) && !!named.add(row.repositoryId)).slice(0, L.repositories);
 }
 
@@ -195,12 +198,14 @@ export const AgentHandoverReportSchema = z.discriminatedUnion("kind", [
   handoverReport,
   /** It never arrived, or its question was forgotten after a day without an answer. */
   z.strictObject({ kind: z.literal("unknown"), handoverId: uuid }),
-  /** Only where this person may run agents, and none while they don't let agents from elsewhere work here. Names, no paths. */
+  /** Only where this person may run agents, and which kinds of agent can start for them now. None while they don't let agents
+   * from elsewhere work here. Names, no paths, models or sign-ins. */
   z.strictObject({
     kind: z.literal("repositories"), requestId: uuid, accountId: uuid, disabled: z.boolean(),
     repositories: z.array(repositoryName).max(L.repositories)
       .refine(rows => new Set(rows.map(row => row.repositoryId)).size === rows.length, "A repository is named twice"),
-  }).refine(({ disabled, repositories }) => !disabled || repositories.length === 0, "None while it is disabled"),
+    agents: z.array(z.enum(REMOTE_AGENT_PROVIDERS)).refine(rows => new Set(rows).size === rows.length, "An agent is named twice"),
+  }).refine(({ disabled, repositories, agents }) => !disabled || repositories.length + agents.length === 0, "None while it is disabled"),
 ]);
 export type AgentHandoverReport = z.infer<typeof AgentHandoverReportSchema>;
 /** Signed by the computer, one report each time. */

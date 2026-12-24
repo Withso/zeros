@@ -113,7 +113,7 @@ import { CloudWorkspaceSync } from "./workspace-sync/store.js";
 import { CloudWorkspaceGithubReadTokens } from "./workspace-sync/github-read-token.js";
 import { CLOUD_V2_LIVE_ACCESS, requireWorkspaceCreator } from "./workspace-access.js";
 import { AgentHandoverDelivery } from "../remote-hosts/handover-delivery.js";
-import { AgentHandovers, handoverUpkeep } from "../remote-hosts/handovers.js";
+import { AgentHandovers, handoverUpkeep, handsOver } from "../remote-hosts/handovers.js";
 import { RemoteMachineSignals } from "../remote-hosts/machine-signals.js";
 
 import { executionWorkerRequired } from "./execution/errors.js";
@@ -240,6 +240,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const deployDrain = v2.deployDrain ? new DeployDrain({ log: line => console.log(line) }) : undefined;
   const notifications = new CloudNotifyUser(pool,localDevices);
   // Paired machines, commands on them and file links belong to connected computers: in Alpha they are on only with those.
+  const handovers = v2.agentHandovers === true && !!config.remoteMachines;
   const connected = !!config.previewWorkOS || config.deploymentChannel === "alpha" && !!config.remoteMachines;
   const devicePairings = connected && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
   // Commands to a paired machine need its pairing routes too.
@@ -481,6 +482,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const execution: CloudExecutionContexts = new CloudExecutionContexts(pool, {
     authority: new CloudExecutionAuthority(pool, source, github.connections.store), logins: new CloudExecutionLogins(pool, keys), keys,
     apiUrl: `${v2.apiUrl}/api/v0`, proxyBase, agentConfig: cloudV2AgentConfig,
+    ...(handovers ? { handsOver } : {}),
     githubToken: async (context, check, purpose, failed, repository) => {
       const target = await withSystemTx(pool, async tx => {
         await check(tx);
@@ -805,7 +807,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {}) : undefined;
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}), ...(deployDrain ? { drain: deployDrain } : {}),
-    localCommandsEnabled: id => localCommands.enabled(id), commandOffers: id => localCommands.offers(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
+    localCommandsEnabled: id => localCommands.enabled(id), commandOffers: id => localCommands.offers(id), handoversOffered: async id => await agentHandovers?.offered(id) ?? false, historyBatch: true, turnEvents: v2.promptOutbox === true,
     liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",
     historyGzip: v2.historyGzip === true,
@@ -834,7 +836,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     logger: console,
   }) : null;
   const relay = roles.relay ? connections : null;
-  const handoverSignals = v2.agentHandovers && config.remoteMachines ? new RemoteMachineSignals(listenerPool, ["zeros_agent_handover"], () => handoverChecks?.notify()) : undefined;
+  const handoverSignals = handovers ? new RemoteMachineSignals(listenerPool, ["zeros_agent_handover"], () => handoverChecks?.notify()) : undefined;
   const agentHandovers = handoverSignals && new AgentHandovers(pool, keys, handoverSignals, execution);
   const handoverDelivery = handoverSignals && new AgentHandoverDelivery(pool, keys, handoverSignals);
   if (handoverDelivery) localDevices.alsoWaiting = (tx, userId) => handoverDelivery.waiting(tx, userId);

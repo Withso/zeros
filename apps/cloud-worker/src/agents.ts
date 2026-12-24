@@ -1201,7 +1201,7 @@ export class Agents {
           const turn = route.active;
           const writable = () => !!turn && route.active === turn && route.nativeRunning === true && !turn.cancelRequested &&
             route.activePermissionMode === "bypass" && !route.cancelling;
-          return { env, writable: writable(), check: (write: boolean) => {
+          return { env, writable: writable(), ...((context ? context.lease : this.config).agentHandovers === 1 ? { elsewhere: context ? { contextId: context.id } : {} } : {}), check: (write: boolean) => {
             assertToolsCurrent();
             if (context && (context !== route.context || context.ended || !this.contexts?.live(context.id)) ||
                 environment()?.ZEROS_API_TOKEN !== env.ZEROS_API_TOKEN || route.active !== turn)

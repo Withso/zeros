@@ -1913,6 +1913,25 @@ describe("cloud v2 relay", () => {
     else expect(deps.localCommandsEnabled).not.toHaveBeenCalled();
   });
 
+  it.each([["", false, undefined], ["agent-handovers-v10", false, undefined], ["agent-handovers-v1", false, 1], ["agent-handovers-v1", true, undefined]] as const)(
+    "offers the owner's computers on initial and refreshed relay config: %s, turns with a person each %s", async (features, acting, expected) => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features},acting-user-v1`); });
+    const original = deps.config;
+    deps.config = async workspace => ({ ...await original(workspace), ...(acting ? { actingUser: 1 as const } : {}) });
+    let has = true;
+    deps.handoversOffered = vi.fn(async () => has);
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    expect(frames.find(frame => frame.t === "config").agentHandovers).toBe(expected);
+    has = false; loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    expect(frames.filter(frame => frame.t === "config").at(-1)).not.toHaveProperty("agentHandovers");
+    if (expected) expect(deps.handoversOffered).toHaveBeenCalledWith(workspaceId);
+    else expect(deps.handoversOffered).not.toHaveBeenCalled();
+  });
+
   it.each(["", "boot-timings-v10", "boot-timings-v1"])("negotiates boot timing marks on initial and refreshed relay config: %s", async features => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const original = deps.config;
