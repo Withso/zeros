@@ -14,7 +14,7 @@ import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../device-k
 import { HostDirectoryStore } from "../directory-store";
 import { askDirectoryAt } from "../directory-requests";
 import { ensureHostIdentity } from "../host-db";
-import { composeHostServices, hostServeSteps, serveHost } from "../serve";
+import { composeHostServices, hostServeSteps, serveHost, type HostHandoverOptions } from "../serve";
 import { loopbackDirectory } from "./directory-fixtures";
 
 export const EVERYTHING: RemoteCapability[] = ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"];
@@ -41,7 +41,8 @@ export async function connectDevice(socketPath: string, key: ReturnType<typeof g
  * An enrolled machine with the host's own engine and real Git,
  * its directory asked over loopback, and named people who each paired a device.
  */
-export async function peopleOnOneHost<N extends string>(names: readonly N[], after: (clean: () => unknown) => void, personal = false, options: Pick<Parameters<typeof composeHostServices>[1], "createPort"> = {}) {
+export async function peopleOnOneHost<N extends string>(names: readonly N[], after: (clean: () => unknown) => void, personal = false,
+  options: Pick<Parameters<typeof composeHostServices>[1], "createPort"> & { handovers?: (audience: RemoteDirectory["audience"]) => HostHandoverOptions } = {}) {
   const parent = fs.realpathSync(tempDir("zhp-")), repo = path.join(parent, "web"), remote = path.join(parent, "origin.git"), root = path.join(parent, "host");
   after(() => fs.rmSync(parent, { recursive: true, force: true }));
   fs.mkdirSync(repo);
@@ -67,9 +68,11 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
   let plane!: Awaited<ReturnType<typeof loopbackDirectory>>, hostKey = "";
   const personalOwner = personal ? people[names[0]!].accountId : null;
   const setup = steps.openProfile();
+  let handovers: HostHandoverOptions | undefined;
   try {
     const identity = ensureHostIdentity(setup.hostDb);
     hostKey = hostDeviceSigner(setup.hostDb, store).publicKey;
+    handovers = options.handovers?.({ ...identity, hostKey });
     plane = await loopbackDirectory({ ...identity, hostKey }, personalOwner ? {
       revision: 1, maxAgeMs: null, projects: [], members: [member(names[0]!, { trusted: false, projects: [] })],
       machine: { machineId, kind: "personal", ownerId: personalOwner, trustedPeople: false, offlineHistory: "prohibited" },
@@ -82,7 +85,7 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
   } finally { setup.release(); }
 
   const boot = () => serveHost({ ...steps, composeServices: profile => composeHostServices(profile, {
-    ...profile.identity, ...options, deviceAdmission: { store }, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
+    ...profile.identity, createPort: options.createPort, ...(handovers ? { handovers } : {}), deviceAdmission: { store }, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
   }) });
   const running = await boot();
   after(() => running.stop());

@@ -28,8 +28,10 @@ import type { AgentTextMessage } from "../agent/use-agent-session";
 import { agentForNewChat, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { RemoteApprovals } from "./remote-approvals";
 import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents } from "./remote-chat-controls";
-import { noAgentReady, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
+import { NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
+import { noAgentReady } from "./remote-model-picker";
+import { useManagesAgents } from "./use-machine-page";
 
 type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
 
@@ -120,7 +122,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const started = useSessionsStore(state => !canSwitchPristineChat({ ...chat, title: chat.title || "Untitled" }, state.sessions[chatId])) || messages.length > 0;
   const dispatch = useWorkspaceDispatch(), sessions = useOptionalAgentSessions();
   const agents = useRemoteAgents(surfaceActive && (isNew || view.choice) ? hostId : null);
-  const ready = useMemo(() => readyAgents(agents), [agents]);
+  const ready = useMemo(() => readyAgents(agents), [agents]), manages = useManagesAgents(isNew ? hostId : null, surfaceActive);
   const agent = isNew ? agentForNewChat(ready, agentId) : agents?.agents.find(row => row.provider === agentId) ?? null;
   const firstChoice = useNewRemoteChoice(chatId);
   const choice = isNew ? firstChoice : view.choice;
@@ -255,7 +257,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const empty = !text.trim();
   const guarded = !!choice && !!agent && permissionModeShowsFrame(agent.provider, currentRemoteMode(agent, choice));
   const sendLabel = editing ? "Save queued message" : "Send message";
-  const noAgent = isNew && connected && !!agents && !agent ? noAgentReady(host) : undefined;
+  const noAgent = isNew && connected && !!agents && !agent ? noAgentReady(agents.agents, host, manages) : undefined;
   return (
     <TooltipProvider>
       <div ref={dock} data-remote-chat-dock="" className={cn("relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 px-7", mayRun && "pb-4")}>

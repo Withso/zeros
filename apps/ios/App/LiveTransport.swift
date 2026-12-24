@@ -87,6 +87,15 @@ actor LiveTransport: ShellTransport {
         return try await read(.repositories, URLRequest(url: url), owner.account)
     }
 
+    func repositoryIcons(_ owner: OrganizationKey) async throws -> RepositoryIconList {
+        guard UUID(uuidString: owner.organizationID) != nil else { throw ShellError.mismatchedOwner }
+        let url = api.appending(path: "v1/cloud-v2/organizations").appending(component: owner.organizationID)
+            .appending(component: "repository-icons")
+        return try await read(.repositoryIcons, URLRequest(url: url), owner.account)
+    }
+
+    func accountPicture(_ account: String) async throws -> RepositoryPicture? { try await AccountPictures.read(account) }
+
     func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
         let parts = repository.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard UUID(uuidString: owner.organizationID) != nil, parts.count == 2,

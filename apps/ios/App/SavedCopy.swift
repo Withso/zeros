@@ -37,6 +37,9 @@ nonisolated struct SavedCopy: Sendable {
     /// What the workspace's own read answered.
     private static let detail = "detail"
     private static let sessions = "sessions"
+    private static let unread = "unread"
+    private static let drafts = "drafts"
+    private static let icons = "icons"
 
     private static func list(_ filter: ListFilter) -> String {
         "list." + filter.archived.rawValue + (filter.mine ? ".mine" : "")
@@ -93,6 +96,38 @@ nonisolated struct SavedCopy: Sendable {
         try? await journal.save([SavedReadChange(Self.list(filter), in: organization, value: nil)], of: owner.account, at: date)
     }
 
+    /// The workspaces with a finish nobody has seen on this phone, and the chats at work when last heard of.
+    @concurrent func unread() async throws -> WorkspaceUnread? {
+        guard let read = try await journal.savedRead(Self.unread, in: organization, of: owner.account) else { return nil }
+        return try? JSONDecoder().decode(WorkspaceUnread.self, from: read.value)
+    }
+
+    @concurrent func save(_ unread: WorkspaceUnread, at date: Date) async {
+        guard let value = try? JSONEncoder().encode(unread) else { return }
+        try? await journal.save([SavedReadChange(Self.unread, in: organization, value: value)], of: owner.account, at: date)
+    }
+
+    @concurrent func icons() async -> SavedRepositoryIcons? {
+        guard let read = try? await journal.savedRead(Self.icons, in: organization, of: owner.account) else { return nil }
+        return try? JSONDecoder().decode(SavedRepositoryIcons.self, from: read.value)
+    }
+
+    @concurrent func save(_ icons: SavedRepositoryIcons, at date: Date) async {
+        guard let value = try? JSONEncoder().encode(icons) else { return }
+        try? await journal.save([SavedReadChange(Self.icons, in: organization, value: value)], of: owner.account, at: date)
+    }
+
+    /// The words not sent yet, by lowercase workspace id and chat.
+    @concurrent func drafts() async throws -> [String: [String: String]] {
+        try await journal.savedReads(Self.drafts, inWorkspacesOf: owner.organizationID, of: owner.account)
+            .compactMapValues { try? JSONDecoder().decode([String: String].self, from: $0.value) }
+    }
+
+    @concurrent func save(drafts: [String: String], of id: String, at date: Date) async {
+        let value = drafts.isEmpty ? nil : try? JSONEncoder().encode(drafts)
+        try? await journal.save([SavedReadChange(Self.drafts, in: workspace(id), value: value)], of: owner.account, at: date)
+    }
+
     /// Erases a workspace's own saved read, which the server answered with a refusal, and with it the row and
     /// sessions asked for: those a read of this launch saved again stay.
     @concurrent func erase(workspace id: String, row: Bool, sessions: Bool, at date: Date) async {
@@ -132,10 +167,11 @@ nonisolated struct SavedCopy: Sendable {
     func settled() async { await last?.value }
 }
 
-/// The server couldn't be reached, or answered only for now: a read with nothing to show yet opens on the saved copy.
+/// The server couldn't be reached, answered only for now, or refuses this version: a read with nothing to show yet opens
+/// on the saved copy.
 nonisolated func showsSavedCopy(_ error: any Error) -> Bool {
     switch error {
-    case CloudReadFailure.transient, CloudReadFailure.maintenance: true
+    case CloudReadFailure.transient, CloudReadFailure.maintenance, AuthFailure.upgradeRequired: true
     default: NativeAccount.unreachable(error)
     }
 }

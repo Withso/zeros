@@ -1,0 +1,151 @@
+import { randomUUID } from "node:crypto";
+import { HANDOUT_LIMITS, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutPlaces, type HandoutSent } from "../../../shared/agent-handout";
+
+/** One connection of a person's app that can carry work. */
+export interface HandoutApp { accountId: string; send(frame: HandoutFrame): void }
+export type HandoutOutcome =
+  | Exclude<HandoutSent, { state: "ask" | "elsewhere" }>
+  /** `no-app`: none is open. `not-there`: none of them reaches that computer. `full`: too many questions wait already. */
+  | { state: "no-app" | "not-there" | "full" | "declined" | "no-answer" | "ended" | "asks-again" };
+type Known = HandoutApp & { reaches: ReadonlySet<string> };
+type Card = { accountId: string; draft: HandoutDraft; until: number; press(app: Known, yes: boolean): boolean };
+
+/**
+ * What this host's agents ask of their person's open apps (agent-handout.ts). An app is a connection: when its line breaks, what
+ * it was asked goes to the next one that reaches the same computer. Each piece of work has one number, so that the other
+ * computer begins it once, whichever apps carry it.
+ */
+export class HostHandouts {
+  private readonly apps = new Map<HandoutApp, Known>();
+  private readonly cards = new Map<string, Card>();
+  /** Questions to one app: `null` when its line broke. */
+  private readonly asked = new Map<string, { app: Known; end(answer: { places: HandoutPlaces } | { sent: HandoutSent } | null): void }>();
+
+  /** Pieces of work on their way or waiting for an answer, by person. */
+  private readonly sending = new Map<string, number>();
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** Asked again on the same line, it only says what waits: what this app carries goes on. */
+  open(app: HandoutApp): HandoutAsk[] {
+    if (!this.apps.has(app)) this.apps.set(app, { ...app, reaches: new Set() });
+    return [...this.cards].filter(([, card]) => card.accountId === app.accountId && card.until > this.now())
+      .map(([askId, { draft, until }]) => ({ askId, kind: "card", draft, leftMs: Math.min(HANDOUT_LIMITS.cardMs, until - this.now()) }));
+  }
+
+  gone(app: HandoutApp): void {
+    const known = this.apps.get(app);
+    this.apps.delete(app);
+    for (const asked of [...this.asked.values()]) if (asked.app === known) asked.end(null);
+  }
+
+  answer(app: HandoutApp, askId: string, answer: { places: HandoutPlaces } | { sent: HandoutSent }): boolean {
+    const asked = this.asked.get(askId);
+    if (!asked || asked.app !== this.apps.get(app)) return false;
+    asked.end(answer);
+    return true;
+  }
+
+  press(app: HandoutApp, askId: string, yes: boolean): boolean {
+    const known = this.apps.get(app), card = this.cards.get(askId);
+    return !!known && !!card && card.accountId === app.accountId && card.press(known, yes);
+  }
+
+  /** Every computer that one of the person's open apps reaches. Null: no app is open. */
+  async places(accountId: string, signal?: AbortSignal): Promise<HandoutPlaces | null> {
+    const apps = this.of(accountId);
+    if (!apps.length) return null;
+    const lists = await Promise.all(apps.map(app => this.ask(app, { kind: "places" }, HANDOUT_LIMITS.placesMs, signal)));
+    const known = new Map<string, HandoutPlaces[number]>();
+    lists.forEach((list, at) => {
+      if (!list || !("places" in list)) return;
+      apps[at]!.reaches = new Set(list.places.filter(row => row.online).map(row => row.computer));
+      for (const row of list.places) if (!known.get(row.computer)?.online) known.set(row.computer, row);
+    });
+    return [...known.values()];
+  }
+
+  /** `may`: the turn that asks still runs and may hand work on. Asked again right before the person's yes goes out. */
+  async send(accountId: string, draft: HandoutDraft, may: () => boolean, signal?: AbortSignal): Promise<HandoutOutcome> {
+    const open = this.sending.get(accountId) ?? 0;
+    if (open >= HANDOUT_LIMITS.cards) return { state: "full" };
+    this.sending.set(accountId, open + 1);
+    try { return await this.carry(accountId, draft, may, signal); }
+    finally { this.sending.set(accountId, this.sending.get(accountId)! - 1); }
+  }
+
+  private async carry(accountId: string, draft: HandoutDraft, may: () => boolean, signal?: AbortSignal): Promise<HandoutOutcome> {
+    const { to } = draft, goal = to.kind === "chat" ? to.chat : to.at, computer = goal.at === "computer" ? goal.computerId : "";
+    const tried = new Set<HandoutApp>();
+    // One that got the work and never answered: it may have begun there.
+    let lost = false;
+    for (;;) {
+      let app = this.reaching(accountId, computer, tried);
+      if (!app) {
+        const places = await this.places(accountId, signal);
+        if (places === null && !lost) return { state: "no-app" };
+        app = this.reaching(accountId, computer, tried);
+      }
+      if (signal?.aborted || !may()) return { state: "ended" };
+      if (!app) return { state: lost ? "unknown" : "not-there" };
+      tried.add(app);
+      const reply = await this.ask(app, { kind: "send", draft }, HANDOUT_LIMITS.sendMs, signal);
+      if (signal?.aborted) return { state: "ended" };
+      // Its line broke, or it doesn't reach that computer after all. The next app sends the same number.
+      if (!reply || !("sent" in reply)) { lost = true; continue; }
+      if (reply.sent.state === "elsewhere") continue;
+      return reply.sent.state === "ask" ? this.person(accountId, computer, draft, may, signal) : reply.sent as HandoutOutcome;
+    }
+  }
+
+  /** The other computer asks the person: each app that reaches it shows a card, also one that opens only now. */
+  private person(accountId: string, computer: string, draft: HandoutDraft, may: () => boolean, signal?: AbortSignal): Promise<HandoutOutcome> {
+    const askId = randomUUID(), until = this.now() + HANDOUT_LIMITS.cardMs;
+    return new Promise(resolve => {
+      const over = (outcome: HandoutOutcome | Promise<HandoutOutcome>) => {
+        this.cards.delete(askId); clearTimeout(timer); signal?.removeEventListener("abort", stop);
+        for (const app of this.of(accountId)) app.send({ type: "handout", over: askId });
+        resolve(outcome);
+      };
+      const stop = () => over({ state: "ended" });
+      const timer = setTimeout(() => over({ state: "no-answer" }), HANDOUT_LIMITS.cardMs);
+      timer.unref?.();
+      signal?.addEventListener("abort", stop, { once: true });
+      this.cards.set(askId, { accountId, draft, until, press: (app, yes) => {
+        if (!yes) { over({ state: "declined" }); return false; }
+        // A card can stay open for long: the turn, a Stop and the bounds count as they are now.
+        if (!may()) { over({ state: "ended" }); return false; }
+        // From here on the yes may be on its way, so a line that breaks leaves it open whether the work began.
+        over(this.wait(app, askId, HANDOUT_LIMITS.sendMs).then(reply => !reply || !("sent" in reply) || reply.sent.state === "elsewhere" ? { state: "unknown" }
+          : reply.sent.state === "ask" ? { state: "asks-again" } : reply.sent as HandoutOutcome));
+        return true;
+      } });
+      for (const app of this.of(accountId)) if (app.reaches.has(computer)) app.send({ type: "handout", ask: { askId, kind: "card", draft, leftMs: HANDOUT_LIMITS.cardMs } });
+    });
+  }
+
+  private of(accountId: string): Known[] { return [...this.apps.values()].filter(app => app.accountId === accountId); }
+  /** The one that connected last is the one that the person uses. */
+  private reaching(accountId: string, computer: string, tried: ReadonlySet<HandoutApp>): Known | undefined {
+    return this.of(accountId).filter(app => app.reaches.has(computer) && !tried.has(app)).at(-1);
+  }
+
+  private ask(app: Known, what: { kind: "places" } | { kind: "send"; draft: HandoutDraft }, ms: number, signal?: AbortSignal) {
+    const askId = randomUUID(), answer = this.wait(app, askId, ms, signal);
+    app.send({ type: "handout", ask: { askId, ...what } });
+    return answer;
+  }
+
+  private wait(app: Known, askId: string, ms: number, signal?: AbortSignal): Promise<{ places: HandoutPlaces } | { sent: HandoutSent } | null> {
+    return new Promise(resolve => {
+      const end = (answer: { places: HandoutPlaces } | { sent: HandoutSent } | null) => {
+        this.asked.delete(askId); clearTimeout(timer); signal?.removeEventListener("abort", stop);
+        resolve(answer);
+      };
+      const stop = () => end(null), timer = setTimeout(stop, ms);
+      timer.unref?.();
+      signal?.addEventListener("abort", stop, { once: true });
+      this.asked.set(askId, { app, end });
+    });
+  }
+}

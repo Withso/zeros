@@ -4,9 +4,10 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-4444-8444-444444444444", OTHER = "55555555-5555-4555-8555-555555555555";
-const h = vi.hoisted(() => ({ bridge: null as never, listeners: new Set<() => void>(), open: vi.fn(async () => true), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), dismiss: vi.fn() } }));
+const h = vi.hoisted(() => ({ page: undefined as (() => void) | undefined, bridge: null as never, listeners: new Set<() => void>(), open: vi.fn(async () => true), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), dismiss: vi.fn() } }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
+vi.mock("../../../features/remote-hosts/use-machine-page", async original => ({ ...await original<object>(), useMachinePage: () => h.page }));
 vi.mock("../../../features/remote-hosts/open-remote-workspace", () => ({ openRemoteWorkspace: h.open }));
 vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: h.toast }));
 
@@ -370,6 +371,34 @@ it("makes an empty workspace for somebody who may run no agent there, and opens 
   expect(c.calls[0]!.params).not.toHaveProperty("agentId");
   expect(h.open).toHaveBeenCalledExactlyOnceWith(`remote://${HOST}/${WORKSPACE}`);
   expect([c.saved, h.toast.error.mock.calls]).toEqual([[], []]);
+});
+
+it("says what would let an agent start there: signing one in, else installing one", async () => {
+  const cases: Array<[ReturnType<typeof agent>[], string]> = [
+    [[agent("claude", { signIn: "signed-out" }), agent("opencode", { runtime: null, unavailable: ["not-installed"] })], "Sign in an agent on studio first."],
+    [[agent("claude", { runtime: null, unavailable: ["not-installed"] }), agent("opencode", { allowed: false })], "Install an agent on studio first."],
+    [[agent("claude", { allowed: false }), agent("opencode", { unavailable: ["unsupported-platform"] })], "No agent can start on studio now."],
+  ];
+  for (const [agents, said] of cases) {
+    c.agents.splice(0, c.agents.length, ...agents as never[]);
+    const leave = await show();
+    expect([line(), off()]).toEqual([said, true]);
+    leave();
+  }
+});
+
+it("leads whoever may sign an agent in to that computer's page, and sends a member to its administrator", async () => {
+  c.agents.splice(0, c.agents.length, agent("claude", { signIn: "signed-out" }) as never);
+  onTestFinished(() => { h.page = undefined; });
+  h.page = vi.fn();
+  const leave = await show();
+  await click("Open Settings");
+  expect(h.page).toHaveBeenCalledOnce();
+  leave();
+  h.page = undefined;
+  Object.assign(c.host, { organizationId: "org" });
+  await show();
+  expect([line(), off()]).toEqual(["No agent is ready on studio. Ask its administrator.", true]);
 });
 
 it("doesn't say that no agent can start to somebody who may start none", async () => {

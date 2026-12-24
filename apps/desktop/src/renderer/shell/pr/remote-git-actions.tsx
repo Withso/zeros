@@ -14,7 +14,9 @@ import { newRemoteChoice, useIsNewRemoteChat } from "../../state/remote-new-chat
 import { useOptionalAgentSessions } from "../../features/agent/sessions-hooks";
 import { agentForNewChat, readyAgents, startRemoteChat } from "../../features/remote-hosts/new-remote-chat";
 import { useRemoteAgents } from "../../features/remote-hosts/remote-chat-controls";
-import { noAgentReady, refusalText } from "../../features/remote-hosts/remote-chat-words";
+import { refusalText } from "../../features/remote-hosts/remote-chat-words";
+import { noAgentReady } from "../../features/remote-hosts/remote-model-picker";
+import { useManagesAgents } from "../../features/remote-hosts/use-machine-page";
 import { selectActiveChatForFolder, selectMostRecentChatForFolder } from "../../state/workspace-store";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
 import { WorkspaceBranchLabel, renameCheckedOutBranch, useCheckedOutBranch } from "../conversation/workspace-branch-label";
@@ -94,7 +96,7 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
   // An unsent chat gets its agent as its message box would choose it.
   const thread = useWorkspaceStore(s => isNew ? s.chats.find(row => row.id === chat) : undefined);
   const hostId = (chat && parseRemoteScopedId(chat)?.hostId) ?? "", agents = useRemoteAgents(live && isNew ? hostId : null);
-  const starter = isNew ? agentForNewChat(readyAgents(agents), thread?.agentId ?? null) : null;
+  const starter = isNew ? agentForNewChat(readyAgents(agents), thread?.agentId ?? null) : null, manages = useManagesAgents(live && isNew ? hostId : null, live);
   const dispatch = useWorkspaceDispatch(), sessions = useOptionalAgentSessions();
   const claimed = useWorkspaceGitActionClaim(id);
   const refresh = useGitRefreshKey(path, id, !!live);
@@ -129,7 +131,7 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
     if (action === "create" && !access.work) return "Nothing to PR yet — this branch has no changes";
     if (action === "resolve" || action === "commit" || action === "create")
       return !access.commit ? "This device needs permission to commit and run an agent." : !chat ? REMOTE_UNSUPPORTED_MESSAGE
-        : isNew && agents && !starter ? noAgentReady(bridge?.host(hostId)?.name ?? "that computer") : undefined;
+        : isNew && agents && !starter ? noAgentReady(agents.agents, bridge?.host(hostId)?.name ?? "that computer", manages) : undefined;
     if (!access.publish) return "This computer needs a GitHub repository and permission to publish.";
     if (action === "pull") return !access.pull ? panelFailure("capability-not-granted").message : !access.merge ? REMOTE_UNSUPPORTED_MESSAGE : undefined;
   };

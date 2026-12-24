@@ -30,7 +30,7 @@ vi.mock("../auth-session", () => ({
 
 import {
   installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsDisconnect, remoteHostsFeature, remoteHostsHistory,
-  remoteHostsForTests, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPending, remoteHostsWatch, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
+  remoteHostsForTests, remoteHostsHandout, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPending, remoteHostsWatch, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
   remoteHostsLocalDevices, remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
 } from "../remote-hosts";
@@ -231,6 +231,12 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsAnswer, { hostId: HOST, answer, response: { decision: "maybe" } }],
       [remoteHostsAnswer, { hostId: HOST, answer, response: null }],
       [remoteHostsAnswer, { hostId: HOST, answer, response: { decision: "allow" }, cwd: "/" }],
+      [remoteHostsHandout, { askId: "../x", yes: true }],
+      [remoteHostsHandout, { askId: CHAT, yes: "yes" }],
+      [remoteHostsHandout, { askId: CHAT, yes: true, draft: { text: "other work" } }],
+      // Only main speaks to a computer about work that it hands on.
+      [remoteHostsRead, { hostId: HOST, operation: "handout.open", destination: { kind: "host", hostId: HOST }, params: {} }],
+      [remoteHostsRead, { hostId: HOST, operation: "handout.press", destination: { kind: "host", hostId: HOST }, params: { askId: CHAT, yes: true } }],
       // A prompt with a file is refused whole, never sent without it.
       [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action: { do: "save", operationId: CHAT, text: "look", attachments: [{ path: "a.png" }] } }],
       [remoteHostsOperate, { hostId: HOST, operation: "AGENT_PROMPT", destination, params: { chatId: CHAT, prompt: "look", attachments: [{ path: "a.png" }] } }],

@@ -128,6 +128,7 @@ async function revokeSessions(
       caller,
     );
     revocable.delete(caller);
+    if (target === undefined) await takeOtherDevicesOff(pool, user.identity.subject, caller);
     const targets =
       target === undefined ? [...revocable] : local.filter((id) => revocable.has(id));
     const fence = async (ids: string[]) => {
@@ -162,6 +163,13 @@ async function endAtProvider(provider: WorkOSSessionProvider | undefined, sessio
     if ((error as { status?: number }).status !== 404)
       throw new HttpError(503, "session_revocation_incomplete", "Could not finish signing out. Try again.");
   }
+}
+
+/** Signed out everywhere else: no other device opens the person's computers any more. */
+export async function takeOtherDevicesOff(pool: pg.Pool, subject: string, sessionId: string): Promise<void> {
+  await withSystemStatement(pool, sql`DELETE FROM remote_machine_devices d USING user_identities i
+    WHERE i.provider='workos' AND i.provider_sub=${SqlFragment.text(subject, WorkOSIdentifier)} AND i.status='active'
+      AND d.user_id=i.user_id AND d.provider_session_id IS DISTINCT FROM ${SqlFragment.text(sessionId, WorkOSIdentifier)}`);
 }
 
 export async function fenceRevokedSessions(

@@ -37,7 +37,7 @@ async function executable(provider: HostSessionProvider, home: string): Promise<
 }
 
 const PULL = { title: "Fix the login", body: "Closes #7." };
-type Tools = { type?: string; name?: string; tools?: { name?: string }[] }[];
+type Tools = { type?: string; name?: string; tools?: { name?: string }[]; function?: { name?: string } }[];
 /** One model for all three: it runs `command` once, or asks for a pull request once in each turn, then says it is done. */
 async function model(command: string | null, heard: string[] = []) {
   let ran = false;
@@ -77,10 +77,12 @@ async function model(command: string | null, heard: string[] = []) {
     } else if (path === "/v1/chat/completions") {
       stream();
       ran ||= act;
+      // As a real model does: what it isn't offered, it can only call inside OpenCode's own `execute`.
+      const own = "zeros_open_pull_request", offered = body.tools?.some(tool => tool.function?.name === own);
       const chunk = (delta: object, finish: string | null = null) =>
         send(null, { id: "c", object: "chat.completion.chunk", created: 1, model: "scripted", choices: [{ index: 0, delta, finish_reason: finish }] });
       chunk(act ? { role: "assistant", tool_calls: [{ index: 0, id: `call_${randomUUID().slice(0, 8)}`, type: "function",
-        function: command === null ? { name: "zeros_open_pull_request", arguments: JSON.stringify(PULL) } : { name: "shell", arguments: JSON.stringify({ command, description: "Publish" }) } }] }
+        function: command === null ? offered ? { name: own, arguments: JSON.stringify(PULL) } : { name: "execute", arguments: JSON.stringify({ code: `return await tools.zeros.open_pull_request(${JSON.stringify(PULL)})` }) } : { name: "shell", arguments: JSON.stringify({ command, description: "Publish" }) } }] }
         : { role: "assistant", content: "done" });
       chunk({}, act ? "tool_calls" : "stop");
       response.write("data: [DONE]\n\n");
