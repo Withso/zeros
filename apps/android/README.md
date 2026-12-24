@@ -62,6 +62,8 @@ certificate, both as PEM. Only the job that signs sees it, on a machine where ne
   with another or an unknown placement is shown as not available, and nothing is sent to it.
 - The credential that renews a sign-in works once. Only `AuthSession` uses it, one step at a time, and saves the new one
   before anything else happens.
+- The server says what changed, never how, and `LiveConnection` passes that on. Whoever shows it reads it again. What an
+  agent is doing is either said by the server or not known, and not known is never shown as idle.
 - `core` compiles against Java 8's library, because Android 12 has only parts of the newer ones.
 - What the app saves stays on the phone: it is excluded from backups and from transfers to a new phone.
 - Everything one account saved lies in one folder, which goes when the account signs out. A change to a table needs a
