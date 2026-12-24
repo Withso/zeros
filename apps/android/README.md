@@ -38,16 +38,22 @@ warning, add `-PshowWarnings` to print it.
 (the oldest version the app supports) and Android 17 (the version it is built for). It keeps the pictures the tests take
 for 14 days.
 
-## The file for Google Play
+## Google Play
 
-**Android Alpha for Google Play** (`.github/workflows/android-play.yml`) is started by hand on `main`. It repeats the
-checks, builds the bundle and, once the `android-play` environment is approved, signs it. The signed file stays with the
-run for 7 days; the upload to Google Play is a separate step, done by hand. Each run gets its own build number, 1000 plus
-the number of the run.
+**Android Alpha for Google Play** (`.github/workflows/android-play.yml`) runs after every change of this folder on `main`,
+and can be started by hand. It repeats the checks, builds the bundle, signs it, and puts it on the internal testing
+track, never on another one. Each run gets its own build number, 1000 plus the number of the run. The signed file also
+stays with the run for 7 days.
+
+`upload-to-play.mjs` stores no key: Google trusts only this repository's jobs on `main` in the environment
+`android-play`, and only with the right to release to testing tracks. Two variables of that environment name the
+Google side, `PLAY_IDENTITY_PROVIDER` and `PLAY_SERVICE_ACCOUNT`. Google wants the first bundle of a new app uploaded in
+the Play Console. Until the app was reviewed there once, it may also take uploads only as drafts. The run then says so,
+and one press in the Play Console releases the build.
 
 The signature only tells Google Play who uploaded the file. Google holds the key that signs the app people install, so a
 lost upload key can be replaced there. `ANDROID_UPLOAD_KEY`, a secret of that environment, holds the private key and its
-certificate, both as PEM. Only the last job sees it, on a machine where neither Gradle nor any library runs.
+certificate, both as PEM. Only the job that signs sees it, on a machine where neither Gradle nor any library runs.
 
 ## Rules
 
