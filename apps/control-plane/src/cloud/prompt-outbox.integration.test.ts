@@ -274,9 +274,23 @@ suite("durable cloud prompt delivery", () => {
     await outbox.stop(workspace.id, creator, "native-chat", "0");
     const byteBound = prompt(randomUUID(), { prompt: [{ type: "text", text: "x".repeat(1024) }] });
     await expect(outbox.enqueue(workspace.id, creator, byteBound as never)).rejects.toMatchObject({ code: "prompt_outbox_full" });
-    await new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, receipts: 1 }).enqueue(workspace.id, creator, input as never);
-    await expect(new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, receipts: 1 }).enqueue(workspace.id, creator, prompt() as never))
-      .rejects.toMatchObject({ code: "prompt_outbox_full" });
+  });
+
+  it("takes messages in a workspace however many it has finished", async () => {
+    const outbox = new CloudV2PromptOutbox(pool);
+    const first = prompt();
+    await outbox.enqueue(workspace.id, creator, first as never);
+    await outbox.stop(workspace.id, creator, "native-chat", "0");
+    // Without the triggers, which would take seconds for so many rows.
+    await pool.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,state,terminal_at)
+      SELECT workspace_id,'finished-'||n,chat_id,creator_user_id,sequence+n,epoch,access_epoch,payload_hash,0,receipt,'completed',now()
+      FROM cloud_v2_prompt_outbox, generate_series(1,10000) n WHERE workspace_id='${workspace.id}' AND user_message_id='${first.userMessageId}';
+      UPDATE cloud_v2_prompt_chats SET next_sequence=10001 WHERE workspace_id='${workspace.id}'; COMMIT`);
+    expect((await outbox.enqueue(workspace.id, creator, prompt() as never)).replay).toBe(false);
+    // Unfinished ones still count, so a full queue is refused here as well.
+    await expect(new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, pending: 1 }).enqueue(workspace.id, creator, prompt() as never))
+      .rejects.toMatchObject({ code: "prompt_outbox_full", message: "The saved message queue is full. Wait for messages to finish" });
   });
 
   it("closes a chat to agents after a person's Stop by either way, and after no other, until a person writes", async () => {
