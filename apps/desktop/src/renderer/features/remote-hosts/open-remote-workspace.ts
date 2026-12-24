@@ -118,7 +118,7 @@ const unnamed = new Set<string>(restoredRemoteChats().map(chat => chat.id));
 const moved = (bridge: RemoteHostBridge, version: number | undefined) =>
   useWorkspaceStore.getState().navigationVersion !== version || activeRemoteHostBridge() !== bridge;
 
-function publish(row: Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository">, chats: readonly RemoteChatView[]): void {
+function publish(row: Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository"> & { status?: string }, chats: readonly RemoteChatView[]): void {
   const { key } = row, { chats: open, dispatch } = useWorkspaceStore.getState(), places = new Map(open.map(chat => [chat.id, chat.createdAt]));
   publishRemoteProject(key, row.repository.name);
   publishRemoteWorkspaceRow(remoteWorkspaceRow({ hostId: row.hostId, workspaceId: row.workspaceId }, row));

@@ -1,4 +1,5 @@
 import { withHostGitActor } from "../git/host-git-environment";
+import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import type { HostGitActor } from "./git-actor";
 import { accountGitAuthor, hasGitAuthor, missingGitAuthor, writesCommit, type GitAuthor } from "./git-author";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
@@ -328,6 +329,13 @@ export class RealHostEnginePort implements HostEnginePort {
       this.pinWorktree(nativeWorkspaceId, repositoryId);
       return { nativeWorkspaceId };
     });
+  }
+
+  /** Somebody's own choice, as in this computer's app: nothing that Zeros does by itself is in its way. */
+  setWorkspaceStatus(native: string, status: LocalWorkspaceStatus) {
+    if (!getWorkspaceById(native)) return false;
+    updateWorkspace(native, { status });
+    return true;
   }
 
   renameWorkspace(native: string, title: string) {

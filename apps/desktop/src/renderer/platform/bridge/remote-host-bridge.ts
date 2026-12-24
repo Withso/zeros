@@ -20,6 +20,7 @@ import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteOperationCapability, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
   type RemoteDestination, type RemoteWorkspaceTarget,
 } from "@zeros/protocol/remote-host";
+import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
@@ -288,7 +289,7 @@ type RemoteRead = keyof typeof READ_RESULTS;
  * A workspace on a host, named by its qualified identity. It has no native
  * path: nothing here can be handed to Local or Cloud as a folder.
  */
-export type RemoteChange = "workspace.rename" | "chats.rename";
+export type RemoteChange = "workspace.rename" | "workspace.setStatus" | "chats.rename";
 
 export interface RemoteWorkspaceView {
   /** `remote://<host>/<workspace>`. */
@@ -1254,6 +1255,14 @@ export class RemoteHostBridge implements RemoteRouter {
     const answer = await this.operate({ kind: "workspace", ...target }, "workspace.rename", { title });
     if (!answer.ok) throw refusedBy(answer);
     this.rows.renamed(target.hostId, target.workspaceId, title);
+  }
+
+  /** Where the work there stands, as somebody says it. */
+  async setWorkspaceStatus(key: string, status: LocalWorkspaceStatus): Promise<void> {
+    const target = workspaceTarget(key);
+    const answer = await this.operate({ kind: "workspace", ...target }, "workspace.setStatus", { status });
+    if (!answer.ok) throw refusedBy(answer);
+    this.rows.took(target.hostId, target.workspaceId, { status });
   }
 
   async renameChat(chatKey: string, title: string): Promise<void> {
