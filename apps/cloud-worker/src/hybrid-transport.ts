@@ -20,7 +20,7 @@ import { CloudGithubUnavailableReasonSchema, type CloudGithubUnavailableReason }
 import { GITHUB_HTTP_TIMEOUT_MS } from "./credentials/github-failure";
 import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, CloudV2SetupStatusSchema, CloudV2RepositorySetupStatusSchema, EnvironmentReloadReplySchema, type CloudEnvironmentReport, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
 import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdateReplySchema, type CloudRecoveryReply, type CloudRecoveryRequest, type CloudRuntimeUpdateRequest, type CloudRuntimeUpdateReply } from "@zeros/protocol/cloud-v2-relay";
-import { CloudV2CheckoutFailureSchema, PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER, type CloudV2CheckoutFailure } from "@zeros/protocol/cloud-v2-relay";
+import { CloudV2CheckoutFailureSchema, PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER, STOPPED_BY_PERSON_HEADER, type CloudV2CheckoutFailure } from "@zeros/protocol/cloud-v2-relay";
 import { joinBasePath } from "./base-url";
 import { equalJitter } from "./retry-jitter";
 
@@ -344,6 +344,10 @@ export class HybridTransport implements Transport {
       const pullMs = Math.min(CLOUD_V2_PROMPT_PUSH_POLL_MS, typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.max(0, waitMs) : CLOUD_V2_PROMPT_POLL_MS) + 10_000;
       // begin (with its lease) runs several transactions: on a saturated database a 10 s deadline turned into a retry
       // that cost them all again (Alpha load, 2026-11-17). A retry is still safe; it is just rarer.
+      if (operation === "stop") {
+        const { byPerson, ...stop } = body as { byPerson?: boolean };
+        return await this.request("prompts/stop", stop, lifetime, 10_000, undefined, false, byPerson ? { [STOPPED_BY_PERSON_HEADER]: "1" } : undefined);
+      }
       return await this.request(`prompts/${operation}`, body, lifetime, operation === "pull" ? pullMs : operation === "begin" ? BEGIN_TIMEOUT_MS : 10_000,
         operation === "begin" ? reuseContextId : undefined);
     }
@@ -830,7 +834,7 @@ export class HybridTransport implements Transport {
     this.retry = setTimeout(() => { this.retry = undefined; this.recover(); }, delay);
     this.retry.unref();
   }
-  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000, reuseContextId?: string, gzip = false): Promise<Record<string, unknown>> {
+  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000, reuseContextId?: string, gzip = false, headers?: Record<string, string>): Promise<Record<string, unknown>> {
     const deadline = Date.now() + timeoutMs;
     if (this.stopped) throw new Error("Worker stopped.");
     const controller = new AbortController(); this.requests.add(controller);
@@ -855,7 +859,7 @@ export class HybridTransport implements Transport {
       // Past the shared ratio the control plane would refuse it (413): this one batch goes plain, gzip stays on.
       const encoded = compressed && Buffer.byteLength(payload!) <= compressed.byteLength * CLOUD_V2_HISTORY_GZIP_MAX_RATIO ? compressed : payload;
       const response = await (this.options.fetch ?? fetch)(joinBasePath(this.options.apiUrl, `/v2/cloud/worker/${path}`), {
-        method: payload === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeros-Worker-Boot": this.bootId,
+        method: payload === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeros-Worker-Boot": this.bootId, ...headers,
           ...(encoded instanceof Uint8Array ? { "Content-Encoding": "gzip" } : {}),
           // An HTTP header is ignored by older control planes; adding a JSON
           // field would break their strict hello schema before configuration.

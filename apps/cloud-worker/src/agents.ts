@@ -160,7 +160,7 @@ export class Agents {
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
   private personal?: PersonalEnvironments;
-  private outboxStop?: (chatId: string, throughEpoch: string) => Promise<string>;
+  private outboxStop?: (chatId: string, throughEpoch: string, byPerson: boolean) => Promise<string>;
   private readonly chatMutations = new Map<string, Promise<unknown>>();
   private readonly mutationEpochs = new Map<string, number>();
   private readonly outboxOpenings = new Map<string, Promise<void>>();
@@ -366,7 +366,7 @@ export class Agents {
   /** Between an activated chat's turns no driver exists; selections apply at the next open. */
   private idle(route: Runtime): boolean { return this.acting && !route.context; }
 
-  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: (chatId: string, throughEpoch: string) => Promise<string>): void {
+  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: (chatId: string, throughEpoch: string, byPerson: boolean) => Promise<string>): void {
     this.outboxDispatch = dispatch; this.outboxStop = stop;
   }
 
@@ -445,7 +445,7 @@ export class Agents {
       try {
         await this.store.stop(chatId);
         if (this.outboxStop) {
-          const epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId));
+          const epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId), false);
           await this.store.stopOutbox(chatId, epoch);
         }
       } finally {
@@ -781,7 +781,7 @@ export class Agents {
           if (route && (route.agentId !== message.agentId || (message.chatId && route.chatId !== message.chatId))) throw new WorkspaceError("session-expired", "The execution does not belong to this conversation.");
           // Closing a view is not Stop in a shared headless workspace. The
           // explicit userStop flag also covers Stop before creation replied.
-          if (route && message.userStop) await this.closeChat(route.chatId);
+          if (route && message.userStop) await this.closeChat(route.chatId, false, true);
           else if (!id && !route && message.chatId && message.userStop && this.store.metadata(message.chatId)?.chat?.agentId === message.agentId) {
             this.cancelWaitingOpens(message.chatId);
             await this.store.stop(message.chatId);
@@ -804,12 +804,12 @@ export class Agents {
   }
 
   /** Shutdown keeps each chat's execution for the next worker to re-adopt. */
-  async closeChat(chatId: string, shutdown = false): Promise<void> {
+  async closeChat(chatId: string, shutdown = false, byPerson = false): Promise<void> {
     this.cancelWaitingOpens(chatId);
     const route = this.chats.get(chatId);
     if (!route) return;
     const tools = this.retireWorkspaceTools(route);
-    if (!shutdown && this.outboxStop) await this.stop(route);
+    if (!shutdown && this.outboxStop) await this.stop(route, INPUT_CANCELLED, false, byPerson);
     await this.retire(route, shutdown ? INPUT_STOPPED : INPUT_CANCELLED);
     if (!shutdown) await this.store.retireExecution(chatId, route.id);
     if (this.store.metadata(chatId)?.chat) await this.store.stop(chatId, () => this.chats.get(chatId) === route, shutdown);
@@ -1845,10 +1845,10 @@ export class Agents {
     }
   }
 
-  private async cancel(route: Runtime, reason: string, stopBackground = false): Promise<"succeeded" | "failed" | "cancelled"> {
+  private async cancel(route: Runtime, reason: string, byPerson = false): Promise<"succeeded" | "failed" | "cancelled"> {
     const pumping = route.pumping;
     const running = !!route.nativeRunning || this.hasBackground(route);
-    await this.stop(route, reason, stopBackground);
+    await this.stop(route, reason, byPerson, byPerson);
     // Preparation is fenced by stopping/paused; no native turn was admitted.
     // A live turn, however, must retire and persist before its Stop is confirmed.
     if (running) { await pumping; await route.events; }
@@ -1857,7 +1857,8 @@ export class Agents {
       : receipt?.state === "failed" || receipt?.state === "interrupted" ? "failed" : "cancelled";
   }
 
-  private async stop(route: Runtime, reason = INPUT_CANCELLED, stopBackground = false): Promise<void> {
+  /** Only a person's Stop closes the chat to other agents, not one the machine makes by itself. */
+  private async stop(route: Runtime, reason = INPUT_CANCELLED, stopBackground = false, byPerson = false): Promise<void> {
     this.cancelWaitingOpens(route.chatId);
     route.stopping++; route.stopInFlight = (route.stopInFlight ?? 0) + 1;
     if (route.active) route.active.cancelRequested = true;
@@ -1873,7 +1874,7 @@ export class Agents {
       const preservePlan = reason === INPUT_TIMEOUT && this.store.hasParkedPlan(route.chatId);
       await this.store.stop(route.chatId, () => !route.closed && this.chats.get(route.chatId) === route, preservePlan);
       if (this.outboxStop && !preservePlan) {
-        const epoch = await this.outboxStop(route.chatId, this.store.deliveryEpoch(route.chatId));
+        const epoch = await this.outboxStop(route.chatId, this.store.deliveryEpoch(route.chatId), byPerson);
         await this.store.stopOutbox(route.chatId, epoch);
       }
       await interrupted;
