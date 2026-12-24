@@ -177,6 +177,10 @@ export interface RemoteHostBridgeDeps {
 
 /** While a turn runs, its chat is shown again at most this often. */
 const TURN_REREAD_MS = 1_000;
+/** A tool that ended may have changed files, which a host doesn't say. */
+const FILES_REREAD_MS = 1_000;
+/** Each look at them asks the other computer several things. */
+const FILES_EVERY_MS = 5_000;
 
 /**
  * The one remote workspace a request is for. Every identity in the envelope
@@ -366,6 +370,8 @@ export function watchRemotePrompts(watcher: () => void): () => void {
   return () => { promptWatchers.delete(watcher); };
 }
 
+const endsTool = ({ update }: RemoteChatEvent) => !!update && "status" in update && (update.status === "completed" || update.status === "failed");
+
 const activityWatchers = new Set<() => void>();
 const activityMoved = () => { for (const watcher of [...activityWatchers]) watcher(); };
 /** Called when what agents do on any paired computer may have changed. */
@@ -400,6 +406,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly panelState = new WeakMap<RemoteWorkspaceConnection, Pick<PanelActions, "publication" | "logs">>();
   private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly looks = new Map<string, { at: number; waiting?: ReturnType<typeof setTimeout> }>();
 
   readonly hostAgents = new RemoteHostAgents({
     connected: hostId => this.connectedHost(hostId),
@@ -659,11 +666,13 @@ export class RemoteHostBridge implements RemoteRouter {
     return answer.ok ? savedMessages(answer.result) : null;
   }
 
-  private changed(hostId: string, { workspaceId, chatId, kind, state }: RemoteChatEvent): void {
+  private changed(hostId: string, event: RemoteChatEvent): void {
+    const { workspaceId, chatId, kind, state } = event;
     // Nothing of these is in the transcript.
     if (kind === "queue" || (kind === "message" && state !== "running")) return;
     const target = { hostId, workspaceId };
     const chat = remoteScopedId(target, chatId);
+    if (endsTool(event)) this.filesMoved(target);
     // Its host says itself when what it stored of the turn changed.
     if (kind !== "done" && this.stored.holds(hostId, { workspaceId, chatId })) return;
     const messages = () => this.messagesMoved(target, chatId);
@@ -675,7 +684,20 @@ export class RemoteHostBridge implements RemoteRouter {
     clearTimeout(waiting);
     this.forgetNames(hostId, workspaceId);
     messages();
-    notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [remoteWorkspaceKey(target)] });
+    this.lookAtFiles(remoteWorkspaceKey(target));
+  }
+
+  private filesMoved(target: RemoteWorkspaceTarget): void {
+    const key = remoteWorkspaceKey(target), look = this.looks.get(key), now = Date.now();
+    if (look?.waiting !== undefined) return;
+    const wait = Math.max(FILES_REREAD_MS, look ? look.at + FILES_EVERY_MS - now : 0);
+    this.looks.set(key, { at: look?.at ?? 0, waiting: setTimeout(() => this.lookAtFiles(key), wait) });
+  }
+
+  private lookAtFiles(key: string): void {
+    clearTimeout(this.looks.get(key)?.waiting);
+    this.looks.set(key, { at: Date.now() });
+    notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [key] });
   }
 
   private messagesMoved(target: RemoteWorkspaceTarget, chatId: string): void {
@@ -805,6 +827,8 @@ export class RemoteHostBridge implements RemoteRouter {
     this.terminals.close();
     for (const waiting of this.rereads.values()) clearTimeout(waiting);
     this.rereads.clear();
+    for (const { waiting } of this.looks.values()) clearTimeout(waiting);
+    this.looks.clear();
     notifyRemoteRouter();
     promptsMoved();
   }

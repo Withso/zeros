@@ -307,6 +307,7 @@ import {
   refreshAgents,
 } from "./agents-cache";
 import { invalidateCloudAgentRegistry, useWorkspaceAgents } from "./workspace-agent-registry";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
@@ -930,11 +931,13 @@ function AgentChatBody({
   useEffect(() => {
     openChatFileRef.current = openChatFile;
   }, [openChatFile]);
+  // A chat on another computer has its own composer, so it is read-only here. Its workspace is still open beside it.
+  const opensFiles = !readOnly || isRemoteDestinationValue(chatThread?.folder);
   const warmFileThroughRef = useCallback(
     (path: string) => {
-      if (!readOnly) warmChatFileInWorkbench(chatCwdRef.current, path);
+      if (opensFiles) warmChatFileInWorkbench(chatCwdRef.current, path);
     },
-    [readOnly],
+    [opensFiles],
   );
   const openChatPreview = useOpenChatPreviewInWorkbench();
   const chatPreviewRef = useRef({ chatId: chatId ?? "", executionId: session.executionId ?? undefined, ports: session.boundaryPorts ?? undefined });
@@ -942,9 +945,9 @@ function AgentChatBody({
   const openPreviewUrlThroughRef = useCallback((url: string) => openChatPreview(chatCwdRef.current, url, chatPreviewRef.current), [openChatPreview]);
   const openFileThroughRef = useCallback(
     (path: string, location?: FileRefLocation) => {
-      if (!readOnly) openChatFileRef.current(chatCwdRef.current, path, location);
+      if (opensFiles) openChatFileRef.current(chatCwdRef.current, path, location);
     },
-    [readOnly],
+    [opensFiles],
   );
   // A link to the active workspace's PR opens its Review tab. Read through a ref
   // to keep messageCtx stable.

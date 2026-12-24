@@ -20,7 +20,7 @@ const MAX_MESSAGES = 5_000;
 type Window = { chatId: string; entries: RemoteTranscriptEntry[]; hasOlder: boolean };
 type TurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: string };
 /** Already checked by the stream. A message that waits, and a queue, have no turn. */
-export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; sender?: RemoteSender };
+export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; update?: RemoteAgentUpdate; sender?: RemoteSender };
 /** A prompt as its computer recorded it, with who wrote it where that computer keeps it. */
 export type RemotePrompt = AgentTextMessage & { sender?: RemoteSender };
 

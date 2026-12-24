@@ -21,6 +21,7 @@ import { setRemoteRouter } from "../remote-router";
 import { diff, readFile, remoteWorkspaceRow, status as gitStatus } from "../remote-panel-requests";
 import type { gitDiff, StatusResult, Workspace } from "../../git";
 import type { ReadFileResult } from "../../files";
+import { filePillPath } from "../../../shell/workbench/file-pill-navigation";
 import { gated } from "./main-gate";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -107,6 +108,67 @@ describe("Files", () => {
     expect(await bridgeFileTree(runtime, key, 210)).toEqual(files.slice(0, 210));
     expect(await bridgeIgnoredEntries(runtime, key)).toEqual([]);
     for (const [host, , destination] of reads.mock.calls) expect([host, destination]).toEqual([HOST, { kind: "workspace", ...target }]);
+  });
+
+  describe("made since the last commit", () => {
+    const made = (names: string[], { tracked = ["a.ts", "staged.ts"], may = true } = {}): Read => (operation, { offset = 0, limit = 200, includeUntracked }) => {
+      const from = offset as number, to = from + (limit as number);
+      if (operation === "checkout.list") return ok({ paths: tracked.slice(from, to), truncated: to < tracked.length });
+      expect([operation, includeUntracked]).toEqual(["git.status", true]);
+      const extra = may ? names : [], changed = [{ path: "staged.ts", index: "A", worktree: " " }];
+      return ok({ indexFingerprint: digest, files: changed.slice(from, to), truncated: to < 1 + extra.length, ...(may && { untracked: extra.slice(Math.max(0, from - 1), Math.max(0, to - 1)) }) });
+    };
+    const NAMES = { "git.status": 3 };
+    const files = async (limit?: number) => (await bridgeWorkspaceFileListing(runtime, key, limit)).files;
+
+    it("lists them with the others, wherever a page ends", async () => {
+      const many = Array.from({ length: 450 }, (_, n) => `new/${String(n).padStart(3, "0")}.ts`);
+      for (const names of [["hello.txt"], many]) {
+        setup(made(names), undefined, NAMES);
+        expect(await files()).toEqual(["a.ts", "staged.ts", ...names]);
+        expect(await files(3)).toEqual(["a.ts", "staged.ts", names[0]]);
+        expect(await files(2)).toEqual(["a.ts", "staged.ts"]);
+        runtime.dispose();
+        setRemoteRouter(null);
+      }
+    });
+
+    it("lists none where the host may not name them, and never asks an older one", async () => {
+      setup(made(["hello.txt"], { may: false }), undefined, NAMES);
+      expect(await files()).toEqual(["a.ts", "staged.ts"]);
+      runtime.dispose();
+      setRemoteRouter(null);
+      const { reads } = setup(made(["hello.txt"]), undefined, { "git.status": 2 });
+      expect(await files()).toEqual(["a.ts", "staged.ts"]);
+      expect(reads.mock.calls.map(call => call[1])).toEqual(["checkout.list"]);
+    });
+
+    it("still lists the others while an agent makes so many that the list never stands still", async () => {
+      let now = 0;
+      const { reads } = setup((operation, params) => {
+        const answer = made(Array.from({ length: 450 }, (_, n) => `out/${now}-${n}.ts`))(operation, params) as { ok: true; result: object };
+        return operation === "git.status" ? ok({ ...answer.result, indexFingerprint: String(now++).padStart(64, "0") }) : answer;
+      }, undefined, NAMES);
+      expect(await files()).toEqual(["a.ts", "staged.ts"]);
+      expect(reads.mock.calls.filter(call => call[1] === "git.status").length).toBeGreaterThan(3);
+    });
+
+    it("still lists the others when there are too many of them, but never without access", async () => {
+      setup(made(Array.from({ length: 20_001 }, (_, n) => `build/${n}.o`)), undefined, NAMES);
+      expect(await files()).toEqual(["a.ts", "staged.ts"]);
+      runtime.dispose();
+      setRemoteRouter(null);
+      setup((operation, params) => operation === "git.status" ? { ok: false, reason: "revoked" } : made([])(operation, params), undefined, NAMES);
+      await expect(files()).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "revoked" });
+    });
+  });
+
+  it("opens a file the chat names inside the checkout, and none outside it", () => {
+    setup(() => ({ ok: false, reason: "failed" }));
+    setActiveBridge(runtime);
+    for (const [path, opens] of [["hello.txt", "hello.txt"], ["./src/a.ts", "src/a.ts"], ["~/notes.md", null], ["/home/me/web/hello.txt", null], ["../x.ts", null], [`${key}/a.ts`, null]] as const)
+      expect(filePillPath(key, path)).toBe(opens);
+    expect(filePillPath("remote://not-a-host", "hello.txt")).toBeNull();
   });
 
   it("opens text, images and other files, and says when one is too large", async () => {
@@ -538,6 +600,30 @@ describe("what the window is told", () => {
     expect(told.slice(1)).toEqual([messages, { type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [key] }]);
     vi.runAllTimers();
     expect(told).toHaveLength(3);
+  });
+
+  it("looks at the files again while a turn runs, a second after a tool ended and at most every five", () => {
+    vi.useFakeTimers();
+    const { bridge } = setup(() => ok({}));
+    const looks: number[] = [], began = Date.now();
+    runtime.on("DB_CHANGED", message => { if ((message as { kinds: string[] }).kinds[0] === "workspaces") looks.push(Date.now() - began); });
+    bridge.apply(sync);
+    let seq = 0;
+    const tool = (status: string, sessionUpdate = "tool_call_update") =>
+      bridge.apply(event(++seq, { kind: "update", update: { sessionUpdate, toolCallId: "t1", ...(sessionUpdate === "tool_call" && { title: "Write" }), status } }));
+    tool("in_progress", "tool_call");
+    bridge.apply(event(++seq, { kind: "text", text: "a" }));
+    vi.advanceTimersByTime(10_000);
+    expect(looks).toEqual([]);
+    for (let n = 0; n < 8; n += 1) {
+      tool(n % 2 ? "failed" : "completed");
+      vi.advanceTimersByTime(1_000);
+    }
+    expect(looks).toEqual([11_000, 16_000]);
+    // The turn's end looks at once, and nothing is left to do after it.
+    bridge.apply(event(++seq, { kind: "done", stopReason: "end_turn" }));
+    vi.runAllTimers();
+    expect(looks).toEqual([11_000, 16_000, 18_000]);
   });
 
   it("rereads what is open once the host is back", async () => {
