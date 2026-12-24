@@ -20,10 +20,11 @@ export function machineClicks(page: Page) {
   const appears = (locator: Locator, timeout: number) => locator.waitFor({ timeout }).then(() => true, () => false);
   /** One machine's line in Settings, by its own menu. */
   const line = (machine: string) => page.getByRole("button", { name: `More actions for ${machine}`, exact: true }).locator("xpath=ancestor::*[contains(., 'Online') or contains(., 'Offline')][1]");
+  const unadded = (machine: string) => page.getByRole("button", { name: `More actions for ${machine}`, exact: true }).locator("xpath=ancestor::*[contains(., 'Not added on this Mac')][1]");
   const row = (machine: string, title: string) => page.getByRole("button", { name: `Open workspace ${title}, ${machine}`, exact: true });
   const leave = async () => { if (await button("Back").isVisible()) await button("Back").click(); };
   const clicks = {
-    button, tab, panel, chat, row, leave, line,
+    button, tab, panel, chat, row, leave, line, unadded,
     async openMachines() {
       await page.getByRole("button", { name: "Settings", exact: true }).last().click();
       await tab("Machines");

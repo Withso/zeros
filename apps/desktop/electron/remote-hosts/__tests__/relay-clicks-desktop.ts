@@ -156,7 +156,8 @@ export async function clickJourney(page: Page, names: readonly string[], options
     await clicks.openMachines();
     await clicks.choose(forgotten.machine, "Forget");
     await page.getByRole("dialog").getByRole("button", { name: "Forget", exact: true }).click();
-    await clicks.line(forgotten.machine).waitFor({ state: "hidden", timeout: 15_000 });
+    // Forget is for this Mac: the person's own computer stays in their account.
+    await clicks.unadded(forgotten.machine).waitFor({ timeout: 15_000 });
     await clicks.leave();
     await clicks.row(forgotten.machine, TITLE).waitFor({ state: "hidden", timeout: 10_000 });
     for (const host of well()) if (host !== forgotten) await clicks.row(host.machine, TITLE).waitFor({ timeout: 10_000 });
