@@ -11,18 +11,10 @@ nonisolated struct OrganizationKey: Codable, Hashable, Sendable {
     }
 }
 
-/// A list Home opens: a status like the Mac sidebar's groups, one repository, or the archived workspaces.
-nonisolated enum HomeList: Hashable, Codable {
-    case status(WorkspaceSmartList)
-    case repository(String)
-    case archived
-}
-
 nonisolated enum Route: Hashable, Codable {
     case createWorkspace(OrganizationKey)
     /// A new workspace's session while the workspace is made (Decision 8).
     case creating(OrganizationKey)
-    case list(OrganizationKey, HomeList)
     case workspace(ChatCacheKey.Workspace)
     case chat(ChatCacheKey)
 }
@@ -378,7 +370,6 @@ final class OrganizationStores {
         guard valid else { return false }
         switch route {
         case .createWorkspace(let owner), .creating(let owner): return owner == key
-        case .list(let owner, _): return owner == key
         case .workspace(let workspace):
             return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)
         case .chat(let chat): return workspaces.session(chat) != nil || workspaces.isStarted(chat)

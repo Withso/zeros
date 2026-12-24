@@ -3,7 +3,7 @@ import Testing
 import ZerosCore
 @testable import Zeros
 
-/// The board's View menu (Home, Decision 3): how lists group, what rows say, and the copy kept for the account.
+/// The board's View menu (Home, Decision 3): how Home groups, what rows say, and the copy kept for the account.
 struct WorkspaceViewTests {
     private static let now = Date(timeIntervalSince1970: 1_790_000_000)
     private static var calendar: Calendar {
@@ -14,6 +14,7 @@ struct WorkspaceViewTests {
 
     private struct Row {
         let id: String
+        var repository = "example/project"
         var status = WorkspaceAgentStatus.idle
         var archived = false
         var pullRequest: PullRequestState?
@@ -26,7 +27,7 @@ struct WorkspaceViewTests {
 
     private func groups(_ rows: [Row], by grouping: WorkspaceGrouping) -> [RowGroup<Row>] {
         RowGroups.sections(rows, by: grouping, facts: { row in
-            RowFacts(status: row.status, archived: row.archived, pullRequest: row.pullRequest,
+            RowFacts(repository: row.repository, status: row.status, archived: row.archived, pullRequest: row.pullRequest,
                      updated: row.daysAgo.map { Self.now.addingTimeInterval(-$0 * 86_400) })
         }, now: Self.now, calendar: Self.calendar)
     }
@@ -52,10 +53,28 @@ struct WorkspaceViewTests {
         return #"{"repositoryId":"r","baseBranch":"main","prNumber":\#(pr),"prState":\#(value),"prUrl":null}"#
     }
 
-    @Test func repositoryGroupingKeepsOneSectionInRowOrder() {
-        let rows = [Row(id: "a"), Row(id: "b", status: .working), Row(id: "c", archived: true)]
+    @Test func repositoriesStandInTheOrderOfTheirLatestRowWithWhatNeedsYouFirst() {
+        let rows = [Row(id: "a"), Row(id: "b", repository: "example/notes", status: .working),
+                    Row(id: "c", status: .needsYou), Row(id: "old", archived: true), Row(id: "d", status: .needsYou),
+                    Row(id: "e", repository: "example/notes")]
+        #expect(groups(rows, by: .repository).map(\.key)
+                == [.repository("example/project"), .repository("example/notes"), .archived])
+        #expect(sections(rows, by: .repository) == [["c", "d", "a"], ["b", "e"], ["old"]])
+        #expect(groups(rows, by: .repository).map(\.key.title) == ["project", "notes", "Archived"])
+        #expect(groups([], by: .repository).isEmpty)
+    }
+
+    @Test func aRepositorySpelledInTwoWaysIsOneGroup() {
+        let rows = [Row(id: "a", repository: "Example/project"), Row(id: "b"), Row(id: "c", repository: "Example/project")]
+        #expect(groups(rows, by: .repository).map(\.key) == [.repository("Example/project")])
         #expect(sections(rows, by: .repository) == [["a", "b", "c"]])
-        #expect(groups(rows, by: .repository).first?.key.title == nil)
+    }
+
+    @Test func whatNeedsYouComesFirstInEveryGroupButArchived() {
+        let rows = [Row(id: "a", daysAgo: 0), Row(id: "b", status: .needsYou, daysAgo: 0),
+                    Row(id: "old", archived: true), Row(id: "failed", status: .needsYou, archived: true)]
+        #expect(sections(rows, by: .lastUpdated) == [["b", "a"], ["old", "failed"]])
+        #expect(sections(rows, by: .pullRequest) == [["b", "a"], ["old", "failed"]])
     }
 
     @Test func statusGroupsFollowTheMacOrderWithArchivedLast() {
@@ -80,20 +99,31 @@ struct WorkspaceViewTests {
         #expect(sections(rows, by: .lastUpdated) == [["now"], ["yesterday"], ["week"], ["month"], ["old", "unknown"]])
     }
 
-    @Test func whereItRunsIsCloudForEveryRow() {
-        #expect(groups([Row(id: "a"), Row(id: "b")], by: .placement).map(\.key.title) == ["Cloud"])
-        #expect(groups([], by: .placement).isEmpty)
+    @Test func aFoldedGroupIsRememberedAndTheOldestAreForgotten() throws {
+        var view = WorkspaceView()
+        let group = RowGroupKey.repository("Example/Project")
+        #expect(!view.folds(group))
+        view.fold(group, true)
+        view.fold(.archived, true)
+        // The server can spell a repository's owner differently from one read to the next.
+        #expect(view.folds(.repository("example/project")) && view.folds(.archived))
+        #expect(WorkspaceView.decoded(try JSONEncoder().encode(view)) == view)
+        view.fold(group, false)
+        #expect(!view.folds(group) && view.folds(.archived))
+        for index in 0..<WorkspaceView.mostFolded { view.fold(.repository("example/r\(index)"), true) }
+        #expect(view.folded.count == WorkspaceView.mostFolded && !view.folds(.archived))
+        #expect(view.folds(.repository("example/r0")))
     }
 
     @Test func savedViewRoundTripsAndKeepsWhatAnotherVersionWrote() throws {
         var view = WorkspaceView()
-        #expect(view.grouping == .repository && view.showPullRequests && view.showLastUpdated)
+        #expect(view.grouping == .repository && view.showPullRequests && view.folded.isEmpty)
         #expect(!view.showArchived && !view.compact)
         view.grouping = .pullRequest
         view.compact = true
-        view.showLastUpdated = false
+        view.showPullRequests = false
         #expect(WorkspaceView.decoded(try JSONEncoder().encode(view)) == view)
-        // A newer grouping this version doesn't know falls back to the default; the rest is kept.
+        // A grouping this version doesn't know falls back to the default; the rest is kept.
         let newer = WorkspaceView.decoded(Data(#"{"grouping":"owner","showArchived":true,"extra":1}"#.utf8))
         #expect(newer?.grouping == .repository && newer?.showArchived == true && newer?.showPullRequests == true)
         #expect(WorkspaceView.decoded(Data("not json".utf8)) == nil)
@@ -120,25 +150,36 @@ struct WorkspaceViewTests {
         #expect(try document(nil).asleep)
     }
 
+    @Test func aRowMarksEachPullRequestStateOnceWithItsCount() throws {
+        #expect(try document(github("ready")).pullRequests == [PullRequestMark(state: .open, count: 1)])
+        #expect(try document(nil).pullRequests.isEmpty)
+        let several = try document(nil, repositories: [github("merged"), github("ready"), github("merged"),
+                                                       github("draft", number: nil)])
+        #expect(several.pullRequests == [PullRequestMark(state: .open, count: 1), PullRequestMark(state: .merged, count: 2)])
+    }
+
     @Test func rowStatesFollowTheSidebarsWeight() {
         func state(failed: Bool = false, setup: Bool = false, waiting: Bool = false,
-                   status: WorkspaceAgentStatus = .idle, pull: PullRequestState? = nil,
-                   archived: Bool = false, asleep: Bool = false) -> RowState {
-            .of(machineFailed: failed, setupFailed: setup, waiting: waiting, status: status, pullRequest: pull,
-                archived: archived, asleep: asleep)
+                   status: WorkspaceAgentStatus = .idle, archived: Bool = false, asleep: Bool = false) -> RowState {
+            .of(machineFailed: failed, setupFailed: setup, waiting: waiting, status: status, archived: archived, asleep: asleep)
         }
         #expect(state(failed: true, waiting: true, status: .needsYou) == .failed)
         #expect(state(setup: true, status: .needsYou) == .setupFailed)
-        #expect(state(waiting: true, status: .needsYou, pull: .open) == .needsYou)
-        #expect(state(status: .working, pull: .open) == .working)
-        #expect(state(status: .needsYou, pull: .open) == .finished)
-        #expect(state(pull: .open, archived: true, asleep: true) == .archived)
+        #expect(state(waiting: true, status: .needsYou) == .needsYou)
+        #expect(state(status: .working, asleep: true) == .working)
+        #expect(state(status: .needsYou) == .finished)
         // Archive is its own flag, as on the Mac: a failed or stopped workspace with it is archived, not failed.
+        #expect(state(archived: true, asleep: true) == .archived)
         #expect(state(failed: true, archived: true) == .archived)
-        #expect(state(setup: true, archived: true, asleep: true) == .archived)
         #expect(state(setup: true, archived: true) == .archived)
-        #expect(state(pull: .merged, asleep: true) == .pullRequest(.merged))
         #expect(state(asleep: true) == .asleep)
         #expect(state() == .idle)
+        // The Mac's words. Nothing to report: the row says when it was last active.
+        #expect(state(failed: true).word == "Cloud error" && state(setup: true).word == "Setup failed")
+        #expect(state(waiting: true).word == "Needs input" && state(status: .needsYou).word == "Done")
+        #expect(state(status: .working).word == "Working" && state(asleep: true).word == "Asleep")
+        #expect(state().word == nil && state(archived: true).word == nil)
+        #expect(state(waiting: true).speaks && state(status: .working).speaks)
+        #expect(!state(asleep: true).speaks && !state().speaks && !state(archived: true).speaks)
     }
 }

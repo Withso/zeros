@@ -1,21 +1,30 @@
 import Foundation
 import ZerosCore
 
-/// How Home's lists group their rows: the Mac View menu's Group by.
-nonisolated enum WorkspaceGrouping: String, Codable, CaseIterable, Sendable {
-    case repository, status, pullRequest, lastUpdated, placement
+extension String {
+    /// "owner/name" shows as "name", like the Mac sidebar's repository groups.
+    nonisolated var repositoryName: String { split(separator: "/").last.map(String.init) ?? self }
 }
 
-/// The Mac's View menu as the phone keeps it: how lists group, what rows show, and whether archived workspaces join
-/// them. Kept on this iPhone for the account, so the choice outlives a relaunch and leaves at sign-out.
+/// How Home groups its rows: the Mac View menu's Group by.
+nonisolated enum WorkspaceGrouping: String, Codable, CaseIterable, Sendable {
+    case repository, status, pullRequest, lastUpdated
+}
+
+/// The Mac's View menu as the phone keeps it: how Home groups, what rows show, whether archived workspaces join them,
+/// and the groups folded away. Kept on this iPhone for the account, so the choice outlives a relaunch and leaves at
+/// sign-out.
 nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     var grouping = WorkspaceGrouping.repository
     var showPullRequests = true
-    var showLastUpdated = true
     var showArchived = false
     var compact = false
+    /// Folded groups by `RowGroupKey.id`, the latest last.
+    private(set) var folded: [String] = []
 
     static let preferenceName = "workspace-view"
+    /// How many folded groups are remembered, as on the Mac: groups that are gone leave no other trace.
+    static let mostFolded = 256
 
     init() {}
 
@@ -27,13 +36,21 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         }
         grouping = read(.grouping, WorkspaceGrouping.repository)
         showPullRequests = read(.showPullRequests, true)
-        showLastUpdated = read(.showLastUpdated, true)
         showArchived = read(.showArchived, false)
         compact = read(.compact, false)
+        folded = read(.folded, [])
     }
 
     static func decoded(_ data: Data?) -> Self? {
         data.flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+    }
+
+    func folds(_ group: RowGroupKey) -> Bool { folded.contains(group.id) }
+
+    /// Set, never flipped: the change can be made again on the saved copy, which may hold the group the other way.
+    mutating func fold(_ group: RowGroupKey, _ folds: Bool) {
+        folded.removeAll { $0 == group.id }
+        if folds { folded = Array((folded + [group.id]).suffix(Self.mostFolded)) }
     }
 }
 
@@ -53,14 +70,26 @@ nonisolated enum PullRequestState: String, CaseIterable, Sendable {
     }
 }
 
+/// The pull requests of one state in a row, as one mark with their count.
+nonisolated struct PullRequestMark: Hashable, Sendable {
+    let state: PullRequestState
+    let count: Int
+}
+
 extension CloudWorkspaceDocument {
-    /// The pull request a row speaks for, as the Mac reads it: the workspace's repositories when it lists any, else
-    /// its own, and across several the first in the Mac's order.
-    nonisolated var pullRequest: PullRequestState? {
+    /// The workspace's pull requests, one mark for each state in the Mac's order: those of its repositories when it
+    /// lists any, else its own.
+    nonisolated var pullRequests: [PullRequestMark] {
         let sources = repositories.flatMap { $0.isEmpty ? nil : $0.map(\.github) } ?? [github]
         let states = sources.compactMap(PullRequestState.init)
-        return PullRequestState.allCases.first(where: states.contains)
+        return PullRequestState.allCases.compactMap { state in
+            let count = states.count { $0 == state }
+            return count == 0 ? nil : PullRequestMark(state: state, count: count)
+        }
     }
+
+    /// The pull request a workspace is grouped by: across several, the first in the Mac's order.
+    nonisolated var pullRequest: PullRequestState? { pullRequests.first?.state }
 
     /// The machine is asleep: it wakes when a session opens, and reading never wakes it.
     nonisolated var asleep: Bool { state == .known(.stopped) }
@@ -82,23 +111,35 @@ nonisolated enum RecencyGroup: Int, CaseIterable, Sendable {
     }
 }
 
-/// One section of a list under the chosen grouping.
+/// One group of Home under the chosen grouping.
 nonisolated enum RowGroupKey: Hashable, Sendable {
-    /// Grouped by repository: the chips above the list narrow by repository, so the rows stay in one section.
-    case all
+    case repository(String)
     case status(WorkspaceAgentStatus)
-    case archived
     case pullRequest(PullRequestState?)
     case recency(RecencyGroup)
-    case cloud
+    case archived
 
-    var title: String? {
+    var repository: String? {
+        if case .repository(let name) = self { name } else { nil }
+    }
+
+    /// What a folded group is remembered by.
+    var id: String {
         switch self {
-        case .all: nil
+        case .repository(let name): "repository:" + name.lowercased()
+        case .status(let status): "status:" + status.rawValue
+        case .pullRequest(let state): "pull-request:" + (state?.rawValue ?? "none")
+        case .recency(let group): "last-updated:\(group)"
+        case .archived: "archived"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .repository(let name): name.repositoryName
         case .status(.needsYou): String(localized: "Needs you")
         case .status(.working): String(localized: "Working")
         case .status(.idle): String(localized: "Idle")
-        case .archived: String(localized: "Archived")
         case .pullRequest(.open): String(localized: "Open")
         case .pullRequest(.draft): String(localized: "Draft")
         case .pullRequest(.merged): String(localized: "Merged")
@@ -109,14 +150,14 @@ nonisolated enum RowGroupKey: Hashable, Sendable {
         case .recency(.week): String(localized: "This week")
         case .recency(.month): String(localized: "This month")
         case .recency(.older): String(localized: "Older")
-        // Every workspace the phone shows runs in the cloud; Mac workspaces stay on the Mac.
-        case .cloud: String(localized: "Cloud")
+        case .archived: String(localized: "Archived")
         }
     }
 }
 
-/// What a grouping needs to know about a row.
+/// What grouping and sorting need to know about a row.
 nonisolated struct RowFacts: Sendable {
+    var repository: String
     var status: WorkspaceAgentStatus
     var archived: Bool
     var pullRequest: PullRequestState?
@@ -129,56 +170,80 @@ nonisolated struct RowGroup<Row> {
 }
 
 nonisolated enum RowGroups {
-    /// A list's rows in the Mac sidebar's groups and order, rows keeping their order inside each; empty groups are
-    /// left out. Status puts archived rows last, in their own group, as the Mac does.
+    /// The rows, latest first, in the Mac sidebar's groups; repositories stand in the order of their latest row. Rows
+    /// that need you come first in each group and the others keep their order. Archived rows are always a group of their own, the last; empty groups are left out.
     static func sections<Row>(_ rows: [Row], by grouping: WorkspaceGrouping, facts: (Row) -> RowFacts, now: Date,
                               calendar: Calendar = .current) -> [RowGroup<Row>] {
-        let keyed = rows.map { row -> (RowGroupKey, Row) in
+        var groups: [RowGroupKey: (needsYou: [Row], others: [Row])] = [:]
+        var repositories: [RowGroupKey] = []
+        // One read can spell a repository's owner differently from another: the first spelling names the group.
+        var spelled: [String: String] = [:]
+        for row in rows {
             let fact = facts(row)
-            switch grouping {
-            case .repository: return (.all, row)
-            case .status: return (fact.archived ? .archived : .status(fact.status), row)
-            case .pullRequest: return (.pullRequest(fact.pullRequest), row)
-            case .lastUpdated: return (.recency(RecencyGroup.of(fact.updated, now: now, calendar: calendar)), row)
-            case .placement: return (.cloud, row)
+            let key: RowGroupKey = if fact.archived { .archived } else {
+                switch grouping {
+                case .repository: .repository(spelled[fact.repository.lowercased(), default: fact.repository])
+                case .status: .status(fact.status)
+                case .pullRequest: .pullRequest(fact.pullRequest)
+                case .lastUpdated: .recency(RecencyGroup.of(fact.updated, now: now, calendar: calendar))
+                }
             }
+            if case .repository(let name) = key, groups[key] == nil {
+                repositories.append(key)
+                spelled[name.lowercased()] = name
+            }
+            if !fact.archived, fact.status == .needsYou { groups[key, default: ([], [])].needsYou.append(row) }
+            else { groups[key, default: ([], [])].others.append(row) }
         }
-        let order: [RowGroupKey]
-        switch grouping {
-        case .repository: order = [.all]
-        case .status: order = WorkspaceAgentStatus.allCases.map(RowGroupKey.status) + [.archived]
-        case .pullRequest: order = PullRequestState.allCases.map(RowGroupKey.pullRequest) + [.pullRequest(nil)]
-        case .lastUpdated: order = RecencyGroup.allCases.map(RowGroupKey.recency)
-        case .placement: order = [.cloud]
+        let order: [RowGroupKey] = switch grouping {
+        case .repository: repositories
+        case .status: WorkspaceAgentStatus.allCases.map(RowGroupKey.status)
+        case .pullRequest: PullRequestState.allCases.map(RowGroupKey.pullRequest) + [.pullRequest(nil)]
+        case .lastUpdated: RecencyGroup.allCases.map(RowGroupKey.recency)
         }
-        return order.compactMap { key in
-            let matching = keyed.filter { $0.0 == key }.map(\.1)
-            return matching.isEmpty ? nil : RowGroup(key: key, rows: matching)
+        return (order + [.archived]).compactMap { key in
+            groups[key].map { RowGroup(key: key, rows: $0.needsYou + $0.others) }
         }
     }
 }
 
-/// What a row says on its second line, in the order the Mac sidebar weighs a workspace's states.
+/// What a row reports, in the order the Mac sidebar weighs a workspace's states. Idle and archived rows have nothing to
+/// report and say when they were last active.
 nonisolated enum RowState: Equatable, Sendable {
-    case failed, setupFailed, needsYou, working, finished, pullRequest(PullRequestState), archived, asleep, idle
+    case failed, setupFailed, needsYou, working, finished, asleep, idle, archived
 
-    /// `pullRequest` is nil when rows don't show pull requests; `archived` is false in the Archived list, where every
-    /// row is.
     static func of(machineFailed: Bool, setupFailed: Bool, waiting: Bool, status: WorkspaceAgentStatus,
-                   pullRequest: PullRequestState?, archived: Bool, asleep: Bool) -> Self {
-        // As on the Mac, archive is its own flag: a stopped or failed workspace with it shows as archived, whether its
-        // machine or its setup failed.
-        if archived && (machineFailed || setupFailed || asleep) { return .archived }
+                   archived: Bool, asleep: Bool) -> Self {
+        // As on the Mac, archive is its own flag: whatever its machine or its setup says, the workspace is put away.
+        if archived { return .archived }
         if machineFailed { return .failed }
         if setupFailed { return .setupFailed }
         if waiting { return .needsYou }
         switch status {
         case .working: return .working
         case .needsYou: return .finished
-        case .idle: break
+        case .idle: return asleep ? .asleep : .idle
         }
-        if archived { return .archived }
-        if let pullRequest { return .pullRequest(pullRequest) }
-        return asleep ? .asleep : .idle
+    }
+
+    /// The row's word, as on the Mac; nil says when it was last active instead.
+    var word: String? {
+        switch self {
+        case .failed: String(localized: "Cloud error")
+        case .setupFailed: String(localized: "Setup failed")
+        case .needsYou: String(localized: "Needs input")
+        case .working: String(localized: "Working")
+        case .finished: String(localized: "Done")
+        case .asleep: String(localized: "Asleep")
+        case .idle, .archived: nil
+        }
+    }
+
+    /// A state worth a coloured dot, or the moving mark: compact rows show it in place of the time.
+    var speaks: Bool {
+        switch self {
+        case .failed, .setupFailed, .needsYou, .working, .finished: true
+        case .asleep, .idle, .archived: false
+        }
     }
 }

@@ -18,10 +18,6 @@ struct WorkspaceShell: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var reads = WorkspaceReads()
 
-    private var cloud: Bool {
-        session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
-    }
-
     private func newWorkspace() {
         dictating = false
         creating = true
@@ -55,12 +51,6 @@ struct WorkspaceShell: View {
                             withTransaction(swap) { path[path.count - 1] = .chat(chat) }
                             return true
                         }
-                    case .list(_, let list):
-                        // Every list keeps Home's composer, as on the board, where a cloud workspace can start.
-                        // Typed lets: a method in a ternary with nil leaves the type checker without an answer.
-                        let start: (() -> Void)? = cloud ? { newWorkspace() } : nil
-                        let speak: (() -> Void)? = cloud ? { dictateWorkspace() } : nil
-                        WorkspaceList(scope: scope, list: list, newWorkspace: start, dictate: speak)
                     case .workspace(let key):
                         WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
                                           open: { path.append($0) })
@@ -120,7 +110,7 @@ struct WorkspaceShell: View {
                     }
                 }
             }
-            // As on the board: the composer rises over Home or a list, and sending opens the new session underneath.
+            // As on the board: the composer rises over Home, and sending opens the new session underneath.
             .sheet(isPresented: $creating, onDismiss: { dictating = false }) {
                 WorkspaceCreator(scope: scope, presentation: .sheet, listening: dictating) { next in
                     guard creating, scope.authorizes(next) else { return false }
@@ -280,12 +270,11 @@ private struct VisibleRead: Equatable {
         case nil: await scope.workspaces.openHome(refresh: refreshHome)
         case .workspace(let key): await scope.workspaces.openWorkspace(key)
         case .chat: await chat?.open()
-        case .list(_, let list): await scope.workspaces.openList(list)
         case .createWorkspace, .creating: break
         }
     }
 
-    /// Home and its lists follow the security stream; a workspace or chat needs the account stream's proof.
+    /// Home follows the security stream; a workspace or chat needs the account stream's proof.
     private static func coverage(of route: Route?, _ stream: (any StreamCoverage)?) -> AccountStreamCoverage {
         guard let route, let id = Self.workspaceID(of: route) else { return .proven }
         return stream?.coverage(of: id) ?? .unproven

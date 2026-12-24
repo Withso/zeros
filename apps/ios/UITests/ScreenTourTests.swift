@@ -47,65 +47,39 @@ final class ScreenTourTests: XCTestCase {
             "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
     }
 
-    @MainActor func testWorkingList() {
+    @MainActor private func workspace(_ app: XCUIApplication, _ id: String) -> XCUIElement { app.buttons["workspace-" + id] }
+    private let example = "44444444-4444-4444-8444-444444444444"
+
+    /// Home's rows as on the board: every state, each grouping of the View menu, compact rows, archived workspaces and
+    /// folded groups.
+    @MainActor func testHomeRows() {
         let app = launch(["-fixture-lists"])
-        let list = app.buttons["list-working"]
-        XCTAssertTrue(list.waitForExistence(timeout: 10))
-        list.tap()
-        XCTAssertTrue(app.staticTexts["Recently finished"].waitForExistence(timeout: 10))
-        shoot(app, "home-11-working")
-        app.buttons["chip-example/notes"].tap()
-        shoot(app, "home-12-working-one-repository")
+        let waiting = workspace(app, "70000000-0000-4000-8000-000000000003")
+        XCTAssertTrue(waiting.waitForExistence(timeout: 10))
+        shoot(app, "home-01-home")
         // Swipe a working row to stop it, as on the Send board.
-        let working = app.buttons["workspace-70000000-0000-4000-8000-000000000002"]
-        if working.waitForExistence(timeout: 5) {
-            working.swipeLeft()
-            _ = app.buttons["Stop"].waitForExistence(timeout: 3)
-            shoot(app, "home-13-stop-from-list")
+        let working = workspace(app, "70000000-0000-4000-8000-000000000001")
+        working.swipeLeft()
+        _ = app.buttons["Stop"].waitForExistence(timeout: 3)
+        shoot(app, "home-13-stop-from-list")
+        working.swipeRight()
+        for (choice, name) in [("Status", "home-39-by-status"), ("Pull request", "home-42-by-pull-request"),
+                               ("Last updated", "home-41-by-last-updated"), ("Archived", "home-48-archived"),
+                               ("Compact rows", "home-46-compact"), ("Repository", "home-46-compact-by-repository")] {
+            app.buttons["View options"].tap()
+            let option = app.buttons[choice]
+            guard option.waitForExistence(timeout: 5) else { return }
+            option.tap()
+            shoot(app, name)
         }
+        app.buttons["group-repository:example/project"].tap()
+        shoot(app, "home-05-folded")
     }
 
-    /// The Home board's lists: a repository's own list with every state a workspace can be in, a list grouped from the
-    /// View menu, and a list with nothing in it.
-    @MainActor func testListStates() {
-        let app = launch(["-fixture-lists"])
-        let repository = app.buttons["repository-example/project"]
-        XCTAssertTrue(repository.waitForExistence(timeout: 10))
-        repository.tap()
-        _ = app.buttons["workspace-70000000-0000-4000-8000-000000000006"].waitForExistence(timeout: 10)
-        shoot(app, "home-14-repository-states")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        let all = app.buttons["list-all"]
-        XCTAssertTrue(all.waitForExistence(timeout: 10))
-        all.tap()
-        let menu = app.buttons["View options"]
-        if menu.waitForExistence(timeout: 10) {
-            menu.tap()
-            let status = app.buttons["Status"]
-            if status.waitForExistence(timeout: 3) {
-                status.tap()
-                _ = app.staticTexts["Needs you"].waitForExistence(timeout: 5)
-                shoot(app, "home-15-grouped-by-status")
-            }
-        }
-    }
-
-    /// A status list with nothing in it. The fixture reads two rows a page; the list reads its later pages on its own
-    /// and says it's empty once the last one is in.
-    @MainActor func testEmptyList() {
-        let app = launch()
-        let needsYou = app.buttons["list-needsYou"]
-        XCTAssertTrue(needsYou.waitForExistence(timeout: 10))
-        needsYou.tap()
-        XCTAssertTrue(app.staticTexts["All caught up"].waitForExistence(timeout: 20))
-        _ = app.descendants(matching: .any)["load-more"].waitForNonExistence(timeout: 10)
-        shoot(app, "home-16-empty-list")
-    }
-
-    /// Home at the accessibility text sizes: one card per line, and the mic folded into the + menu.
+    /// Home at the accessibility text sizes: names wrap, and the mic folded into the + menu.
     @MainActor func testHomeAtLargeText() {
-        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
-        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        let app = launch(["-fixture-lists", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
+        XCTAssertTrue(workspace(app, "70000000-0000-4000-8000-000000000003").waitForExistence(timeout: 10))
         shoot(app, "a11y-02-home-large-text")
     }
 
@@ -126,8 +100,7 @@ final class ScreenTourTests: XCTestCase {
 
     @MainActor func testHomeAndSettings() {
         let app = launch()
-        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
-        shoot(app, "home-01-home")
+        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
         app.buttons["Organization"].tap()
         shoot(app, "home-02-organization-menu")
         app.buttons["Settings"].tap()
@@ -143,20 +116,10 @@ final class ScreenTourTests: XCTestCase {
         app.navigationBars["Account"].buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         app.navigationBars["Settings"].buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 5))
+        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 5))
         app.buttons["View options"].tap()
         shoot(app, "home-03-view-menu")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
-        app.buttons["list-all"].tap()
-        XCTAssertTrue(app.buttons["workspace-44444444-4444-4444-8444-444444444444"].waitForExistence(timeout: 10))
-        shoot(app, "home-04-all-agents")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        let repository = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "repository-")).firstMatch
-        if repository.waitForExistence(timeout: 5) {
-            repository.tap()
-            shoot(app, "home-05-repository")
-            app.navigationBars.buttons.element(boundBy: 0).tap()
-        }
         app.buttons["New Workspace"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["workspace-draft"].firstMatch.waitForExistence(timeout: 5))
         shoot(app, "new-01-new-workspace")
@@ -164,12 +127,8 @@ final class ScreenTourTests: XCTestCase {
 
     @MainActor func testSession() {
         let app = launch()
-        let all = app.buttons["list-all"]
-        XCTAssertTrue(all.waitForExistence(timeout: 10))
-        all.tap()
-        let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 10))
-        workspace.tap()
+        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
+        workspace(app, example).tap()
         XCTAssertTrue(app.buttons["Planning session"].waitForExistence(timeout: 10))
         shoot(app, "session-01-workspace")
         app.buttons["List every MCP server and where it is declared"].tap()
@@ -206,10 +165,8 @@ final class ScreenTourTests: XCTestCase {
 
     @MainActor func testMessageActions() {
         let app = launch()
-        let all = app.buttons["list-all"]
-        XCTAssertTrue(all.waitForExistence(timeout: 10))
-        all.tap()
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
+        workspace(app, example).tap()
         let planning = app.buttons["Planning session"]
         XCTAssertTrue(planning.waitForExistence(timeout: 10))
         planning.tap()
@@ -235,10 +192,8 @@ final class ScreenTourTests: XCTestCase {
 
     @MainActor func testFinished() {
         let app = launch()
-        let all = app.buttons["list-all"]
-        XCTAssertTrue(all.waitForExistence(timeout: 10))
-        all.tap()
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
+        workspace(app, example).tap()
         let run = app.buttons["List every MCP server and where it is declared"]
         guard run.waitForExistence(timeout: 10) else { return }
         run.tap()
@@ -264,10 +219,8 @@ final class ScreenTourTests: XCTestCase {
     /// and Expand opens the table on a screen of its own.
     @MainActor func testCodeAndTables() {
         let app = launch()
-        let all = app.buttons["list-all"]
-        XCTAssertTrue(all.waitForExistence(timeout: 10))
-        all.tap()
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
+        workspace(app, example).tap()
         let chat = app.buttons["List every MCP server and where it is declared"]
         XCTAssertTrue(chat.waitForExistence(timeout: 10))
         chat.tap()
@@ -292,12 +245,8 @@ final class ScreenTourTests: XCTestCase {
     /// label, file and counts.
     @MainActor func testSessionAtLargeText() {
         let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
-        let all = app.buttons["list-all"]
-        XCTAssertTrue(all.waitForExistence(timeout: 10))
-        all.tap()
-        let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 10))
-        workspace.tap()
+        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
+        workspace(app, example).tap()
         let chat = app.buttons["List every MCP server and where it is declared"]
         XCTAssertTrue(chat.waitForExistence(timeout: 10))
         chat.tap()
@@ -315,10 +264,8 @@ final class ScreenTourTests: XCTestCase {
 
     @MainActor func testNewActivity() {
         let app = launch(["-fixture-new-activity"])
-        let all = app.buttons["list-all"]
-        XCTAssertTrue(all.waitForExistence(timeout: 10))
-        all.tap()
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
+        workspace(app, example).tap()
         app.buttons["List every MCP server and where it is declared"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20))
         let timeline = app.scrollViews["transcript-timeline"]
@@ -446,12 +393,12 @@ final class ScreenTourTests: XCTestCase {
 
     @MainActor func testHomeStates() {
         let offline = launch(["-fixture-offline"])
-        XCTAssertTrue(offline.buttons["list-all"].waitForExistence(timeout: 10))
+        XCTAssertTrue(workspace(offline, example).waitForExistence(timeout: 10))
         shoot(offline, "home-06-offline")
         offline.terminate()
 
         let app = launch()
-        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
         let search = app.searchFields.firstMatch
         if !search.exists, app.buttons["Search"].exists { app.buttons["Search"].tap() }
         if search.waitForExistence(timeout: 3) {
@@ -471,13 +418,6 @@ final class ScreenTourTests: XCTestCase {
                 _ = search.waitForNonExistence(timeout: 2)
             }
         }
-        let archived = app.buttons["archived-list"]
-        for _ in 0..<6 where !archived.exists { app.swipeUp() }
-        if archived.exists && archived.isHittable {
-            archived.tap()
-            shoot(app, "home-09-archived")
-            app.navigationBars.buttons.element(boundBy: 0).tap()
-        }
         guard app.buttons["Organization"].waitForExistence(timeout: 5) else { return }
         app.buttons["Organization"].tap()
         if app.buttons["Local-only organization"].waitForExistence(timeout: 5) {
@@ -489,13 +429,8 @@ final class ScreenTourTests: XCTestCase {
 
     @MainActor func testNewWorkspaceSteps() {
         let app = launch()
-        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
-        app.buttons["list-all"].tap()
-        // The next page loads on its own as the list's end comes into view.
-        _ = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 10)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        // Home comes back with the pop animation; on a slow runner its button isn't there yet.
-        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 10))
+        // A workspace's agents are known once Home has read one you can send in.
+        XCTAssertTrue(workspace(app, "33333333-aaaa-4333-8333-333333333333").waitForExistence(timeout: 10))
         app.buttons["New Workspace"].tap()
         let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
@@ -522,11 +457,8 @@ final class ScreenTourTests: XCTestCase {
     @MainActor func testNewWorkspaceWhileItIsMade() {
         for (argument, name) in [("-fixture-slow-create", "new-06-creating"), ("-fixture-create-unreachable", "new-07-not-created")] {
             let app = launch([argument])
-            // A workspace's agents are known once a list has loaded one, so the screen names the agent as on the board.
-            XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
-            app.buttons["list-all"].tap()
-            _ = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 10)
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            // A workspace's agents are known once Home has read one, so the screen names the agent as on the board.
+            XCTAssertTrue(workspace(app, "33333333-aaaa-4333-8333-333333333333").waitForExistence(timeout: 10))
             let start = app.buttons["New Workspace"]
             XCTAssertTrue(start.waitForExistence(timeout: 10))
             start.tap()

@@ -7,10 +7,8 @@ nonisolated struct ListFilter: Hashable {
     var mine = false
 }
 
-struct RepositoryGroup {
-    let repository: String
-    let rows: [CloudWorkspaceDocument]
-}
+/// What Home holds, as far as was read.
+nonisolated enum HomeContent: Equatable { case loading, rows, empty, onlyArchived, unavailable }
 
 /// A list as the server last gave it, every page of it.
 nonisolated struct WorkspacePage: Sendable {
@@ -59,8 +57,12 @@ final class WorkspaceStore {
     var readFilter: ListFilter { readFilter(filter) }
     var page: Resource<WorkspacePage>? { pages[readFilter] }
     var documents: [CloudWorkspaceDocument] { documents(filter) }
-    /// What Home and its lists read: archived workspaces join them while the View menu shows them.
+    /// What Home reads: archived workspaces join it while the View menu shows them.
     var activeFilter: ListFilter { ListFilter(archived: view.showArchived ? .include : .exclude, mine: filter.mine) }
+    /// The list Home shows: the active workspaces it already has until the list with archived ones is in.
+    var shownFilter: ListFilter {
+        page(activeFilter)?.value == nil ? ListFilter(archived: .exclude, mine: filter.mine) : activeFilter
+    }
     var archivedFilter: ListFilter { ListFilter(archived: .only, mine: filter.mine) }
     /// The View menu's choices. `change` saves them for the account.
     private(set) var view = WorkspaceView()
@@ -76,11 +78,15 @@ final class WorkspaceStore {
     private var savedSessions: Set<ChatCacheKey.Workspace> = []
     /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
     @ObservationIgnored private var viewRead: Task<Void, Never>?
-    /// Known once the archived list (or a personal organization's single list) has loaded.
-    var archivedCount: Int? { page(archivedFilter)?.value == nil ? nil : documents(archivedFilter).count }
-    /// The archived list's read failed with nothing read before it: whether any are archived is unknown, so Home with
-    /// nothing active can't say there are none.
-    var archivedUnreadable: Bool { archivedCount == nil && page(archivedFilter)?.failed == true }
+    /// With nothing active, Home says there are no workspaces only once the archived list was read too: unknown is never
+    /// shown as none.
+    var home: HomeContent {
+        if !documents(shownFilter).isEmpty { return .rows }
+        for filter in view.showArchived ? [activeFilter] : [activeFilter, archivedFilter] where page(filter)?.value == nil {
+            return page(filter)?.failed == true ? .unavailable : .loading
+        }
+        return documents(archivedFilter).isEmpty ? .empty : .onlyArchived
+    }
 
     /// Personal organizations read one list of the latest 200, archived included, and filter it here.
     func readFilter(_ filter: ListFilter) -> ListFilter { isPersonal ? ListFilter() : filter }
@@ -148,11 +154,12 @@ final class WorkspaceStore {
     /// Finishes once the account's saved View menu is applied.
     func viewRestored() async { await viewRead?.value }
 
-    /// A smart list's rows on Home: archived workspaces join All agents while they're shown, never a status.
-    func rows(in list: WorkspaceSmartList) -> [CloudWorkspaceDocument] {
-        documents(activeFilter).filter { row in
-            list == .all || (row.archivedAt == nil && list.includes(status(of: row)))
-        }
+    /// Home's groups under the View menu's choices.
+    func groups(now: Date) -> [RowGroup<CloudWorkspaceDocument>] {
+        RowGroups.sections(documents(shownFilter), by: view.grouping, facts: { row in
+            RowFacts(repository: row.repository, status: status(of: row), archived: row.archivedAt != nil,
+                     pullRequest: row.pullRequest, updated: row.activityDate)
+        }, now: now)
     }
 
     /// How many pages of a list are read at most, as on the Mac.
@@ -292,8 +299,9 @@ final class WorkspaceStore {
     func openHome(refresh: Bool = false) async {
         await viewRestored()
         if refresh || page?.value == nil || savedPages.contains(readFilter) { await load() }
-        // Home's Archived row says how many there are; a personal organization's one list already holds them.
-        if !isPersonal, refresh || page(archivedFilter)?.value == nil || savedPages.contains(readFilter(archivedFilter)) {
+        // With nothing active, only archived workspaces may be left, which `home` has to know.
+        if !isPersonal, !view.showArchived, page?.value != nil, documents(activeFilter).isEmpty,
+           refresh || page(archivedFilter)?.value == nil || savedPages.contains(readFilter(archivedFilter)) {
             await load(filter: archivedFilter)
         }
     }
@@ -327,18 +335,10 @@ final class WorkspaceStore {
         if let onScreen { unread.read(onScreen) }
     }
 
-    /// Home's rows by repository, in the order their newest row appears.
-    func repositoryGroups() -> [RepositoryGroup] {
-        var order: [String] = [], groups: [String: [CloudWorkspaceDocument]] = [:]
-        for row in documents(activeFilter) {
-            if groups[row.repository] == nil { order.append(row.repository) }
-            groups[row.repository, default: []].append(row)
-        }
-        return order.map { RepositoryGroup(repository: $0, rows: groups[$0] ?? []) }
-    }
-
-    func openList(_ list: HomeList) async {
-        if case .archived = list, page(archivedFilter)?.value == nil { await load(filter: archivedFilter) }
+    /// The repositories of Home's workspaces, the one worked in last first.
+    var usedRepositories: [String] {
+        var seen = Set<String>()
+        return documents(shownFilter).map(\.repository).filter { seen.insert($0).inserted }
     }
 
     /// The stream names workspaces in lowercase; reads keep the server's spelling.

@@ -74,9 +74,9 @@ actor FixtureTransport: ShellTransport {
         return [template, shared, archived, revisited] + created + (Self.lists ? try Self.listRows(sample) : [])
     }
 
-    /// `-fixture-lists`: the Working board's rows, two repositories, two agents at work and four that finished within
-    /// the day, dated from the real clock so their times read as on the board. With the repository board's states: one
-    /// waits for you, one has a pull request open, one sleeps, one failed and one is idle.
+    /// `-fixture-lists`: the Home board's rows in two repositories, dated from the real clock so their times read as on
+    /// the board. Two agents work, one waits for you, one workspace has a pull request open, one sleeps, one failed and
+    /// one is idle.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
     /// `-fixture-slow-create`: a new workspace stays on its way until the app ends, as on the New workspace board's
@@ -113,7 +113,7 @@ actor FixtureTransport: ShellTransport {
             row["name"] = item.0
             row["repository"] = item.1
             row["branch"] = "zeros/" + item.2
-            // Claude context size has its pull request open, as on the repository board.
+            // Claude context size has its pull request open, as on the board.
             let pull: [String: Any] = ["repositoryId": item.1, "baseBranch": "main", "prNumber": 41, "prState": "ready",
                                        "prUrl": "https://example.invalid/pull/41"]
             row["github"] = item.2 == "context-size" ? pull : nil

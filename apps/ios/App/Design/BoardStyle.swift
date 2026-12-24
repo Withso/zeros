@@ -387,20 +387,22 @@ extension BoardEmptyState where Actions == EmptyView {
     }
 }
 
-/// The letter avatar, drawn as on the boards: a violet disc with the initial in its light violet. Drawn, not set as
-/// text, since a bar item caps text size and a capped letter fails the Dynamic Type audit.
+/// The letter avatar, drawn as on the boards: the initial on a quiet grey disc. Drawn, not set as text, since a bar item
+/// caps text size and a capped letter fails the Dynamic Type audit.
 struct AvatarDisc: View {
     let name: String
     var side: CGFloat = 34
+    /// The letter's size, as a share of the disc.
+    var share: CGFloat = 0.44
 
     var body: some View {
         let letter = Self.initial(name)
         Canvas { context, size in
             let disc = Path(ellipseIn: CGRect(origin: .zero, size: size))
-            context.fill(disc, with: .color(Color("violet-bg")))
+            context.fill(disc, with: .color(Color("bg4")))
             let text = context.resolve(Text(verbatim: letter)
-                .font(.system(size: size.width * 0.44, weight: .semibold))
-                .foregroundStyle(Color("violet-on-bg")))
+                .font(.system(size: size.width * share, weight: .semibold))
+                .foregroundStyle(ZerosColor.secondary))
             context.draw(text, at: CGPoint(x: size.width / 2, y: size.height / 2))
         }
         .frame(width: side, height: side)

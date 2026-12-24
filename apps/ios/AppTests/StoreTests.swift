@@ -49,9 +49,10 @@ struct StoreTests {
         store.setLive([id: ["chat": .working]])
         store.setLive([:])
         #expect(store.status(of: row) == .idle)
-        let groups = store.repositoryGroups()
+        let groups = store.groups(now: .now)
         #expect(groups.flatMap(\.rows).count == store.documents(store.activeFilter).count)
-        #expect(groups.contains { $0.repository == row.repository && $0.rows.contains { $0.id == row.id } })
+        #expect(groups.contains { $0.key == .repository(row.repository) && $0.rows.contains { $0.id == row.id } })
+        #expect(store.usedRepositories == groups.compactMap(\.key.repository))
     }
 
     @Test func switchingOrganizationsReplacesScopeEvenWhenReturningToFirst() async throws {
@@ -469,6 +470,7 @@ struct StoreTests {
         store.change {
             $0.showArchived = true
             $0.grouping = .status
+            $0.fold(.archived, true)
         }
         #expect(store.activeFilter.archived == .include && store.readFilter.archived == .include)
         await views.settled()
@@ -477,12 +479,11 @@ struct StoreTests {
                                         views: ViewPreferences(journal: cache, account: owner.account))
         await relaunched.openHome()
         #expect(relaunched.view.showArchived && relaunched.view.grouping == .status)
-        #expect(await transport.queries.map(\.archived) == [.include, .include, .only])
-        // Archived workspaces join All agents while they are shown, never a status list.
-        let all = relaunched.rows(in: .all)
-        #expect(all.contains { $0.archivedAt != nil })
-        #expect(!relaunched.rows(in: .idle).contains { $0.archivedAt != nil })
-        #expect(relaunched.archivedCount == 1)
+        #expect(await transport.queries.map(\.archived) == [.include, .include])
+        // Archived workspaces have a group of their own, the last, never a status.
+        let groups = relaunched.groups(now: .now)
+        #expect(groups.last?.key == .archived && groups.last?.rows.count == 1)
+        #expect(groups.dropLast().allSatisfy { $0.rows.allSatisfy { $0.archivedAt == nil } })
 
         // Another organization of the account shares the copy at once. A change made before a slow read lands on
         // the saved copy, so the choices saved earlier stay, and the result is saved.
@@ -490,13 +491,18 @@ struct StoreTests {
         #expect(shared.view.grouping == .status)
         let other = ViewPreferences(journal: cache, account: owner.account)
         let early = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: other)
-        early.change { $0.compact = true }
+        early.change {
+            $0.compact = true
+            $0.fold(.archived, true)
+        }
         #expect(early.view.compact)
         await early.viewRestored()
         var expected = WorkspaceView()
         expected.grouping = .status
         expected.showArchived = true
         expected.compact = true
+        // Folded here and in the saved copy too: made again on that copy, the change doesn't unfold it.
+        expected.fold(.archived, true)
         #expect(early.view == expected)
         #expect(early.activeFilter.archived == .include)
         await other.settled()
@@ -594,7 +600,7 @@ struct StoreTests {
         let archived = try #require(store.documents(store.archivedFilter).first)
         #expect(active.contains(archived.id))
         #expect(!store.documents(store.activeFilter).contains { $0.id == archived.id })
-        #expect(!store.repositoryGroups().contains { group in group.rows.contains { $0.id == archived.id } })
+        #expect(!store.groups(now: .now).contains { group in group.rows.contains { $0.id == archived.id } })
     }
 
     @Test func emptyPageAdvancesOpaqueCursorWithoutLosingDocumentsOrMixingFilters() async throws {
@@ -1191,16 +1197,14 @@ struct StoreTests {
         return (app, scope, project)
     }
 
-    /// A Home read cut short, as when the app goes inactive while it runs, may have skipped the Archived row's count:
-    /// the next visit reads Home again instead of counting it as read.
+    /// A Home read cut short, as when the app goes inactive while it runs, may have skipped the archived list: the next
+    /// visit reads Home again instead of counting it as read.
     @Test func aHomeReadCutShortIsReadAgainOnTheNextVisit() async throws {
-        let fixture = FixtureTransport()
-        let me = try await fixture.identity(for: FixtureTransport.account)
-        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let (owner, fixture) = try await archivedOnly()
         let gate = Gate(), gated = ReadSwitch()
         let transport = ListTransport { owner, query in
             if query.archived == .exclude, await gated.on { _ = await gate.value() }
-            return try await fixture.workspaces(owner, query: query)
+            return try await fixture(owner, query)
         }
         let scope = OrganizationStores(key: owner, generation: UUID(), transport: transport, cache: GRDBChatCache.inMemory(),
                                        isPersonal: false, now: { .now })
@@ -1212,9 +1216,9 @@ struct StoreTests {
         gate.finish(1)
         await first.value
         #expect(scope.workspaces.page(scope.workspaces.activeFilter)?.value != nil)
-        #expect(scope.workspaces.archivedCount == nil)
+        #expect(scope.workspaces.home == .loading)
         await reads.open(nil, in: scope, live: true)
-        #expect(scope.workspaces.archivedCount == 1)
+        #expect(scope.workspaces.home == .onlyArchived)
         // Read to its end, a return within the minute reads nothing more.
         let queries = await transport.queries.count
         await reads.open(nil, in: scope, live: true)
@@ -1224,31 +1228,87 @@ struct StoreTests {
     /// With nothing active, Home says there are no workspaces only once it knows the archived list too: until that
     /// read answers it shows its loading rows, and after a failed one it says so, with a retry. Unknown is never none.
     @Test func homeNeverTakesAnUnreadArchivedListForNone() async throws {
-        let fixture = FixtureTransport()
-        let me = try await fixture.identity(for: FixtureTransport.account)
-        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let (owner, fixture) = try await archivedOnly()
         let failing = ReadSwitch()
         let transport = ListTransport { owner, query in
-            guard query.archived == .only else {
-                return try JSONDecoder().decode(CloudWorkspaceListResponse.self,
-                                                from: Data(#"{"teamSharing":1,"workspaces":[],"nextCursor":null}"#.utf8))
-            }
-            if await failing.on { throw URLError(.timedOut) }
+            if query.archived == .only, await failing.on { throw URLError(.timedOut) }
+            return try await fixture(owner, query)
+        }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: { .now })
+        #expect(store.home == .loading)
+        await store.load()
+        #expect(store.page(store.activeFilter)?.value?.ids.isEmpty == true)
+        #expect(store.home == .loading)
+        await store.openHome()
+        #expect(store.home == .unavailable)
+        // Try again reads it.
+        failing.on = false
+        await store.openHome()
+        #expect(store.home == .onlyArchived)
+        #expect(await transport.queries.map(\.archived) == [.exclude, .only, .only])
+        // The View menu shows them.
+        store.change { $0.showArchived = true }
+        await store.openHome()
+        #expect(store.home == .rows)
+        #expect(store.groups(now: .now).map(\.key) == [.archived])
+    }
+
+    /// Asking for archived workspaces keeps the active ones on screen until the wider list is in, also when it fails.
+    @Test func homeKeepsItsRowsUntilTheArchivedOnesAreIn() async throws {
+        let (owner, _) = try await archivedOnly()
+        let fixture = FixtureTransport()
+        let failing = ReadSwitch()
+        let transport = ListTransport { owner, query in
+            if query.archived == .include, await failing.on { throw URLError(.timedOut) }
             return try await fixture.workspaces(owner, query: query)
         }
         let store = WorkspaceStore(owner: owner, transport: transport, now: { .now })
-        await store.load()
-        let active = try #require(store.page(store.activeFilter)?.value)
-        #expect(store.documents(store.activeFilter).isEmpty && active.ids.isEmpty)
-        // Read and empty, but the archived list isn't read yet: Home is still loading.
-        #expect(store.archivedCount == nil && !store.archivedUnreadable)
         await store.openHome()
-        #expect(store.archivedCount == nil && store.archivedUnreadable)
-        // Try again reads it.
+        let active = store.groups(now: .now).map(\.key)
+        #expect(!active.isEmpty && !active.contains(.archived))
+        store.change { $0.showArchived = true }
+        #expect(store.home == .rows && store.groups(now: .now).map(\.key) == active)
+        await store.openHome()
+        #expect(store.page(store.activeFilter)?.failed == true)
+        #expect(store.home == .rows && store.groups(now: .now).map(\.key) == active)
+        #expect(StaleNotice.of(store.page(store.shownFilter), failed: true, online: true) != nil)
         failing.on = false
-        await store.load(filter: store.archivedFilter)
-        #expect(store.archivedCount == 1 && !store.archivedUnreadable)
-        #expect(await transport.queries.map(\.archived) == [.exclude, .only, .only])
+        await store.openHome()
+        #expect(store.groups(now: .now).map(\.key) == active + [.archived])
+    }
+
+    @Test func homeSaysThereAreNoneOnceBothListsAreReadAndUnavailableWhenItsReadFails() async throws {
+        let (owner, _) = try await archivedOnly()
+        let failing = ReadSwitch()
+        let transport = ListTransport { _, _ in
+            if await failing.on { throw URLError(.timedOut) }
+            return try Self.noWorkspaces()
+        }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: { .now })
+        await store.openHome()
+        #expect(store.home == .unavailable)
+        failing.on = false
+        await store.openHome(refresh: true)
+        #expect(store.home == .empty)
+    }
+
+    nonisolated private static func noWorkspaces() throws -> CloudWorkspaceListResponse {
+        try JSONDecoder().decode(CloudWorkspaceListResponse.self,
+                                 from: Data(#"{"teamSharing":1,"workspaces":[],"nextCursor":null}"#.utf8))
+    }
+
+    /// The fixture's organization with nothing active: only the archived list holds a workspace.
+    private func archivedOnly() async throws -> (
+        OrganizationKey, @Sendable (OrganizationKey, CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse
+    ) {
+        let fixture = FixtureTransport()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        return (owner, { owner, query in
+            if query.archived == .exclude { return try Self.noWorkspaces() }
+            return try await fixture.workspaces(owner, query: CloudWorkspaceListQuery(
+                organizationId: owner.organizationID, archived: .only, cursor: nil, mine: query.mine))
+        })
     }
 
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {

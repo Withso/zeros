@@ -16,23 +16,6 @@ public enum WorkspaceAgentStatus: String, CaseIterable, Sendable {
     }
 }
 
-public enum WorkspaceSmartList: String, CaseIterable, Hashable, Codable, Sendable {
-    case all, needsYou, working, idle
-
-    public func includes(_ status: WorkspaceAgentStatus) -> Bool {
-        switch self {
-        case .all: true
-        case .needsYou: status == .needsYou
-        case .working: status == .working
-        case .idle: status == .idle
-        }
-    }
-
-    public func count(_ statuses: some Sequence<WorkspaceAgentStatus>) -> Int {
-        statuses.reduce(0) { $0 + (includes($1) ? 1 : 0) }
-    }
-}
-
 /// A workspace whose agent finished while it was off screen, kept until it is opened, as on the Mac.
 public struct WorkspaceUnread: Sendable {
     private var working: [String: Bool] = [:]

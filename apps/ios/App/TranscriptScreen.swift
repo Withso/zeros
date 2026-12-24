@@ -935,7 +935,7 @@ private struct ToolRow: View {
         if face.failed {
             text.foregroundStyle(Color("red-text")).layoutPriority(1)
         } else if running {
-            text.fontWeight(.medium).modifier(Shimmer()).layoutPriority(1)
+            text.fontWeight(.medium).modifier(Shimmer.step).layoutPriority(1)
         } else {
             text.foregroundStyle(ZerosColor.secondary).layoutPriority(1)
         }
@@ -980,43 +980,6 @@ private struct DiffCounts: View {
         .font(ZerosType.toolTarget).fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("\(added) lines added, \(removed) removed"))
-    }
-}
-
-/// The Chat board's shimmer on a running step: quiet words with a light passing over them every 2.2 s. It moves only
-/// when the Run stream beside it may (on screen, in the foreground, without Reduce Motion or Low Power); otherwise the
-/// words stay still, in full ink.
-private struct Shimmer: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.scenePhase) private var phase
-    @State private var visible = false
-    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-
-    private var moving: Bool {
-        MotionGate.allows(visible: visible, surface: true, foreground: phase == .active, reduced: reduced, lowPower: lowPower)
-    }
-
-    func body(content: Content) -> some View {
-        Group {
-            if moving {
-                TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                    let cycle = 2.2
-                    let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle) / cycle
-                    // The light crosses from before the first letter to past the last.
-                    let center = -0.3 + 1.6 * progress
-                    content.foregroundStyle(LinearGradient(
-                        stops: [.init(color: ZerosColor.secondary, location: 0.4), .init(color: ZerosColor.ink, location: 0.5),
-                                .init(color: ZerosColor.secondary, location: 0.6)],
-                        startPoint: UnitPoint(x: center - 1, y: 0.5), endPoint: UnitPoint(x: center + 1, y: 0.5)))
-                }
-            } else {
-                content.foregroundStyle(ZerosColor.ink)
-            }
-        }
-        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
-            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
     }
 }
 

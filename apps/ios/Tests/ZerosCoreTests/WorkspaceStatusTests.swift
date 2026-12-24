@@ -37,12 +37,4 @@ struct WorkspaceStatusTests {
         unread.observe(workspace: "c", working: false, onScreen: false)
         #expect(!unread.contains("c"))
     }
-
-    @Test func listsCountOnlyTheirOwnStatus() {
-        let statuses: [WorkspaceAgentStatus] = [.needsYou, .working, .working, .idle]
-        #expect(WorkspaceSmartList.all.count(statuses) == 4)
-        #expect(WorkspaceSmartList.needsYou.count(statuses) == 1)
-        #expect(WorkspaceSmartList.working.count(statuses) == 2)
-        #expect(WorkspaceSmartList.idle.count(statuses) == 1)
-    }
 }
