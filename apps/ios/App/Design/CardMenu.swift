@@ -166,7 +166,8 @@ struct MenuRow: View {
         Button { action(row) } label: {
             HStack(spacing: 10) {
                 if checks {
-                    Group {
+                    // Not a `Group`: without a mark that is no view at all, and the row's words would move over.
+                    ZStack {
                         if checked { Image("lucide-check").boardFont(15, weight: .medium, relativeTo: .body) }
                         else if let mark { Image(mark).boardFont(16, relativeTo: .body) }
                     }
