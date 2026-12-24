@@ -1,12 +1,16 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { accountGitSetting } from "../git/git-exec";
 import { parseRepositorySource, sourceName, type RepositorySource } from "./repository-source";
 
 /** The system's Git, as the host itself uses. */
 const GIT = "/usr/bin/git";
 /** A Mac without Apple's command line tools has only a stand-in there, which fails. */
 export const gitHere = (): boolean => spawnSync(GIT, ["--version"], { stdio: "ignore" }).status === 0;
+/** Whether this account's Git names commits: a host takes the account's name only with both its name and its email. */
+export const gitAuthorHere = async (home: string): Promise<boolean> =>
+  (await Promise.all([accountGitSetting(home, "user.name"), accountGitSetting(home, "user.email")])).every(Boolean);
 
 /** The checkout this folder is in, or null. */
 export function checkoutAt(folder: string): string | null {
