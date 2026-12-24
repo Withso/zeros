@@ -101,10 +101,12 @@ export function agentExecutionActivity(
  * permission gate or a plan review waits for an answer, and the turn cannot
  * move until it comes. Codex's async questions don't park: the agent keeps
  * working while they wait. A running multi-agent workflow keeps the session
- * working beside the ask. Cursor asks only through permission gates. */
-export function parkedOnUser(slot: AgentSessionState | undefined): boolean {
+ * working beside the ask. Cursor asks only through permission gates.
+ * `askedForComputer`: one of the person's computers asks about its work (askingChats). */
+export function parkedOnUser(slot: AgentSessionState | undefined, askedForComputer = false): boolean {
   if (!slot) return false;
   const asking =
+    askedForComputer ||
     slot.pendingPermission !== null ||
     slot.pendingQuestions.some((entry) => entry.request.blocking);
   if (!asking) return false;
@@ -126,16 +128,18 @@ export function cloudSendInFlight(
 export function workingActivity(
   slot: AgentSessionState | undefined,
   pendingLocalTurnId?: string | null,
+  askedForComputer = false,
 ): AgentActivity {
-  return parkedOnUser(slot) ? null : agentActivity(slot, pendingLocalTurnId);
+  return parkedOnUser(slot, askedForComputer) ? null : agentActivity(slot, pendingLocalTurnId);
 }
 
 /** The chat-tab variant of {@link workingActivity}. */
 export function chatWorkingActivity(
   slot: AgentSessionState | undefined,
   pendingLocalTurnId?: string | null,
+  askedForComputer = false,
 ): AgentActivity {
-  return parkedOnUser(slot) ? null : chatAgentActivity(slot, pendingLocalTurnId);
+  return parkedOnUser(slot, askedForComputer) ? null : chatAgentActivity(slot, pendingLocalTurnId);
 }
 
 // Message lists are replaced, never edited, so one scan per list answers every

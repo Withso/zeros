@@ -13,7 +13,7 @@ struct CardMenu<Page: Hashable, Rows: View>: View {
     let root: Page
     /// The submenus on top of the first card.
     @Binding var path: [MenuCard<Page>]
-    /// The bar's button that opened the menu, in the window. The first card stands on it.
+    /// The bar's button that opened the menu, in the window. The first card stands on it, from 4 points above.
     let button: CGRect
     var edge = HorizontalEdge.trailing
     var width: CGFloat = 276
@@ -33,7 +33,7 @@ struct CardMenu<Page: Hashable, Rows: View>: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction(.default, close)
                     .accessibilitySortPriority(-1)
-                CardStack(top: max(0, button.midY - 22 - area.minY), edge: edge,
+                CardStack(top: max(-4, button.midY - 26 - area.minY), edge: edge,
                           width: typeSize.isAccessibilitySize ? .infinity : width) {
                     ForEach(Array(([root] + path.map(\.page)).enumerated()), id: \.element) { depth, page in
                         card(page, depth: depth)
@@ -45,6 +45,7 @@ struct CardMenu<Page: Hashable, Rows: View>: View {
             }
         }
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.12), value: path)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: width)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { if path.isEmpty { close() } else { path.removeLast() } }
@@ -93,10 +94,11 @@ nonisolated private struct CardStack: Layout {
         for (depth, card) in subviews.enumerated() {
             let margin = max(4, 16 - 4 * CGFloat(depth))
             let width = min(width + 8 * CGFloat(depth), bounds.width - 2 * margin)
-            if depth > 0 { y += card[OpenedFrom.self] - 2 }
+            if depth > 0 { y += card[OpenedFrom.self] - 8 }
             let ideal = card.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
             let height = min(ideal, bounds.maxY - bounds.minY - top)
-            y = max(bounds.minY + top, min(y, bounds.maxY - height))
+            // The first row's card reaches 2 points over the card behind.
+            y = max(bounds.minY + top - 2, min(y, bounds.maxY - height))
             card.place(at: CGPoint(x: edge == .leading ? bounds.minX + margin : bounds.maxX - margin - width, y: y),
                        proposal: ProposedViewSize(width: width, height: height))
         }
@@ -250,7 +252,7 @@ struct MenuNote: View {
     let text: LocalizedStringKey
 
     var body: some View {
-        Text(text).font(.footnote).foregroundStyle(ZerosColor.secondary)
+        Text(text).font(.footnote).foregroundStyle(ZerosColor.secondary).boardLine(.footnote)
             .padding(.horizontal, 18).padding(.top, 4).padding(.bottom, 6)
     }
 }

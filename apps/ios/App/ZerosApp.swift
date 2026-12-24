@@ -44,24 +44,21 @@ private struct SessionRoot: View {
     @State private var askingForUpdate = false
     @State private var browser = NativeAuthBrowser()
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let place = session.place, still = reduceMotion || place == .welcome
+        let place = session.place
         ZStack {
+            // Never scaled: until a scaled Home is full size, iOS lays it out as if it had no safe area, and it jumps.
             screen(place)
-                .scaleEffect(start == .playing && !still ? 0.985 : 1)
-                .animation(.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.24), value: start)
                 .accessibilityHidden(start == .playing)
             if start != .over {
                 StartScreen(ready: { session.place != .opening }) {
                     start = .leaving
                     Task {
-                        try? await Task.sleep(for: .milliseconds(250))
+                        try? await Task.sleep(for: .milliseconds(200))
                         start = .over
                     }
                 }
-                .scaleEffect(start == .playing || still ? 1 : 1.04)
                 // Faded as one picture: apart, its ground would dim the mark that stays below.
                 .compositingGroup()
                 .opacity(start == .playing ? 1 : 0)

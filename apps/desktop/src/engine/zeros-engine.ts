@@ -9296,7 +9296,7 @@ export class ZerosEngine {
     const ports = createLocalEnginePorts({
       elsewhere: { ...this.handoverLine, confirm: async (chatId, question, signal) => {
         const execution = this.localExecutionForChat(chatId);
-        return !!execution && this.agents.confirmHandover(execution, handoverQuestion(question, id => this.localAgentNames().get(id) ?? LOCAL_AGENT_NAMES[id] ?? id), signal ?? new AbortController().signal);
+        return execution ? this.agents.confirmHandover(execution, handoverQuestion(question, id => this.localAgentNames().get(id) ?? LOCAL_AGENT_NAMES[id] ?? id), signal ?? new AbortController().signal) : null;
       } },
       askToGoOn: async (chatId, title, signal) => {
         const execution = this.localExecutionForChat(chatId), yes = execution ? await this.agents.confirmGoOn(execution, title, signal) : null;

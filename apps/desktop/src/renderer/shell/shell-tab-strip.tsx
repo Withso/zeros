@@ -26,7 +26,7 @@ import { Bot, Check, ChevronDown, FolderGit2, House, Plus, Server, Settings, X, 
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
-import { useAnyChatUnread } from "../features/agent/chat-unread";
+import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
 import { useAnyChatAwaitingKind, useAnyChatCloudSendInFlight, useAnyChatFinished, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -502,7 +502,7 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const liveTurn = useCloudLiveTurn(folder), remote = useRemoteActivity(folder);
   const activity = useAnyChatWorkingActivity(chatIds) ?? (liveTurn === "working" || remote === "working" ? "running" : null);
   const awaiting = useAnyChatAwaitingKind(chatIds) ?? (liveTurn === "waiting" ? "input" : remote === "working" ? null : remote);
-  const unread = useAnyChatUnread(chatIds);
+  const chatUnread = useAnyChatUnread(chatIds), unread = useRemoteWorkspaceUnread(folder) || chatUnread;
   const setupAcknowledged = useSetupFailureAcknowledged(workspace?.id ?? "");
   const runFailed = useRunFailureShown(workspace ? folder : null);
   const cloudStatus = useCloudWorkspaceStatus(cloud ? folder : null);

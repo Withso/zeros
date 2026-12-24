@@ -20,7 +20,7 @@ struct WorkspaceSearch: View {
         let rows = words.isEmpty ? store.recent(in: chosen) : store.found(words, in: chosen)
         List {
             if words.isEmpty, !rows.isEmpty {
-                Text("Recent").font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
+                Text("Recent").font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary).boardLine()
                     .accessibilityAddTraits(.isHeader)
                     .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 4, trailing: 20))
                     .listRowSeparator(.hidden)
@@ -45,7 +45,7 @@ struct WorkspaceSearch: View {
         .safeAreaBar(edge: .top, spacing: 0) {
             if !repositories.isEmpty {
                 RepositoryChips(repositories: repositories, chosen: chosen) { repository = $0 }
-                    .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 2)
+                    .padding(.horizontal, 12).padding(.bottom, 2)
             }
         }
         .boardBottomBar {
@@ -89,7 +89,7 @@ private struct SearchField: View {
             .frame(minHeight: typing.wrappedValue ? 52 : 60)
             .contentShape(.capsule)
             .onTapGesture { typing.wrappedValue = true }
-            .glassEffect(.regular, in: .capsule)
+            .boardGlass(in: .capsule)
             if typing.wrappedValue {
                 Button {
                     query = ""
@@ -100,7 +100,7 @@ private struct SearchField: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular, in: .circle)
+                .boardGlass(in: .circle)
                 .accessibilityLabel("Close search")
                 .accessibilityIdentifier("search-close")
             }

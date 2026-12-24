@@ -20,7 +20,7 @@ private actor SignInScript {
 
     static let endedElsewhere = ProcessInfo.processInfo.arguments.contains("-scripted-ended-elsewhere")
 
-    func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+    func respond(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url else { throw AuthFailure.unavailable }
         let json: [String: Any]
         var status = 200
@@ -34,6 +34,10 @@ private actor SignInScript {
         }
         switch url.path {
         case "/user_management/authenticate":
+            // -scripted-slow-sign-in: no answer until the app ends, as on the Access board's Signing in.
+            if ProcessInfo.processInfo.arguments.contains("-scripted-slow-sign-in") {
+                while true { try await Task.sleep(for: .seconds(3_600)) }
+            }
             let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: String]
             let refreshing = body?["grant_type"] == "refresh_token"
             // -scripted-ended-elsewhere: the session was ended on another device, so the provider refuses its refresh.
@@ -95,7 +99,8 @@ extension NativeAccount {
         }
         enum Step { case cancel, deny, timeout, succeed }
         let direct = clientDisabled || !Set(ProcessInfo.processInfo.arguments)
-            .isDisjoint(with: ["-scripted-ended-elsewhere", "-scripted-upgrade", "-scripted-deletion", "-scripted-outdated"])
+            .isDisjoint(with: ["-scripted-ended-elsewhere", "-scripted-upgrade", "-scripted-deletion", "-scripted-outdated",
+                                 "-scripted-slow-sign-in"])
         var steps = (direct ? [] : [Step.cancel, .deny, .timeout]).makeIterator()
         owner.scriptedBrowser = { start in
             let outcome: String

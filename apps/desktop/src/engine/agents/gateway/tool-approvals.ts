@@ -43,12 +43,13 @@ export function mcpToolApprovalRequest(request: McpToolApprovalRequest, permissi
 }
 
 /** Work for another computer, in full, for the person alone: once, never by a saved rule, and never by an agent. */
-export function handoverAskRequest(executionId: string, { title, text, details }: HandoverQuestion, permissionId: string): RequestPermissionRequest {
+export function handoverAskRequest(executionId: string, { title, text, details, always }: HandoverQuestion, permissionId: string): RequestPermissionRequest {
   return {
     sessionId: executionId, executionId,
     toolCall: { toolCallId: `handover-ask:${permissionId}`, title, kind: "other", status: "pending" },
-    options: [{ optionId: ALLOW_ONCE, name: "Allow once", kind: "allow_once" }, { optionId: DENY, name: "Deny", kind: "reject_once" }],
-    title, text, contextItems: details, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true,
+    options: [{ optionId: ALLOW_ONCE, name: "Allow once", kind: "allow_once" }, ...(always ? [{ optionId: ALLOW_ALWAYS, name: always, kind: "allow_always" as const }] : []),
+      { optionId: DENY, name: "Deny", kind: "reject_once" }],
+    ...(always && { offersAlways: true }), title, text, contextItems: details, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true,
   };
 }
 
@@ -82,8 +83,9 @@ export class McpToolApprovals {
     return this.open(request.caller, request.signal, permissionId => mcpToolApprovalRequest(request, permissionId));
   }
 
-  async confirm(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<boolean> {
-    return await this.open(caller, signal, permissionId => handoverAskRequest(caller.executionId, question, permissionId)) === "allow_once";
+  async confirm(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<"once" | "always" | null> {
+    const answer = await this.open(caller, signal, permissionId => handoverAskRequest(caller.executionId, question, permissionId));
+    return answer === "allow_once" ? "once" : answer === "allow_always" && question.always ? "always" : null;
   }
 
   /** Null: it went without an answer. No agent waits for it and it comes up while the person is away, so it has no deadline. */

@@ -6,6 +6,7 @@ const harness = vi.hoisted(() => ({
   organizationId: null as string | null,
   workspace: { activePage: "workspace", activeChatId: null as string | null, chats: [] as unknown[] },
   sessions: {} as Record<string, { awaiting: "input" | "approval" | "plan" | null }>,
+  askingChats: new Set<string>(),
   unread: new Set<string>(),
   live: {} as Record<string, Record<string, { state: string }>>,
   readers: new Set<string>(),
@@ -17,8 +18,8 @@ vi.mock("../../state/store", () => ({
   useWorkspaceStore: { getState: () => harness.workspace },
 }));
 vi.mock("../../features/agent/sessions-store", () => ({
-  useSessionsStore: { getState: () => ({ sessions: harness.sessions }) },
-  awaitingKindOfSlot: (slot: { awaiting: string | null }) => slot.awaiting,
+  useSessionsStore: { getState: () => harness },
+  awaitingKindOfChat: (state: typeof harness, id: string) => state.sessions[id]?.awaiting ?? (state.askingChats.has(id) ? "approval" : null),
 }));
 vi.mock("../../features/agent/chat-unread", () => ({
   chatUnread: (id: string) => harness.unread.has(id),
@@ -45,6 +46,7 @@ beforeEach(() => {
   harness.organizationId = null;
   harness.workspace = { activePage: "workspace", activeChatId: null, chats: [] };
   harness.sessions = {};
+  harness.askingChats = new Set();
   harness.unread = new Set();
   harness.live = {};
   harness.readers = new Set();
@@ -144,6 +146,14 @@ describe("next chat that needs you", () => {
     expect(chatAwaitingYou("local-chat")).toBe(false);
     harness.sessions = { "local-chat": { awaiting: "plan" } };
     expect(chatAwaitingYou("local-chat")).toBe(true);
+  });
+
+  it("counts a cloud chat whose person is asked for one of their computers, before its session is read", () => {
+    const scoped = `cloud:${ORG}:${CLOUD_WS}:chat-1`;
+    expect(chatAwaitingYou(scoped)).toBe(false);
+    harness.askingChats = new Set([scoped]);
+    expect(chatAwaitingYou(scoped)).toBe(true);
+    expect(chatAwaitingYou(`cloud:${ORG}:${CLOUD_WS}:chat-2`)).toBe(false);
   });
 
   it("starts from the top when the open chat is not in the list", () => {
