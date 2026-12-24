@@ -115,7 +115,7 @@ import { useWorkspacePrSync } from "./shell/pr/use-workspace-pr-sync";
 import { useMergedArchiveCoordinator } from "./shell/pr/merged-archive";
 import { useProjectCapabilitiesRefresh } from "./shell/use-project-capabilities-refresh";
 import { useEditHistoryMenu } from "./shell/use-edit-history-menu";
-import { isRemoteDestinationValue } from "./state/remote-destination";
+import { isRemoteChatRow, isRemoteDestinationValue } from "./state/remote-destination";
 import { workspaceIsReadOnly } from "./state/workspace-history";
 import { useCloudFolderIsReader } from "./state/cloud-workspace-creators";
 import {
@@ -552,7 +552,8 @@ function ChatsPersistence() {
     // clicked), the prior sticky defaults stay in charge.
     if (activeChatId) {
       const active = chats.find((c) => c.id === activeChatId);
-      if (active) {
+      // A chat on another computer runs with choices of its own there.
+      if (active && !isRemoteChatRow(active)) {
         saveStickyDefaults({
           agentId: active.agentId,
           folder: active.folder || null,

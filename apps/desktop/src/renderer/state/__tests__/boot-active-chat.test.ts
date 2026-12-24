@@ -157,9 +157,14 @@ describe("cloud reload ownership", () => {
 describe("remote workspace selections", () => {
   const remoteFolder = "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002";
   const remoteChat = chat("remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat", remoteFolder, 900);
+  it("come back in their own workspace, on the chat that was shown there, or without one until its computer answers", () => {
+    const older = chat(`${remoteChat.id}-2`, remoteFolder, 100), ctx = { lastWorkspaceFolder: remoteFolder, activeChatByFolder: { [remoteFolder]: older.id }, confirmedLocalChats: false };
+    expect(resolveBootActiveChatId([...chats, remoteChat, older], remoteChat.id, ctx)).toBe(remoteChat.id);
+    expect(resolveBootActiveChatId([...chats, remoteChat, older], "gone", ctx)).toBe(older.id);
+    expect(resolveBootActiveChatId([...chats, remoteChat], null, { ...ctx, activeChatByFolder: {} })).toBe(remoteChat.id);
+    expect(resolveBootActiveChatId(chats, "a-new", ctx)).toBeNull();
+  });
   it("are never reopened as Local, even while Local history is cold", () => {
-    const ctx = { lastWorkspaceFolder: remoteFolder, activeChatByFolder: { [remoteFolder]: remoteChat.id }, confirmedLocalChats: false };
-    expect(resolveBootActiveChatId([...chats, remoteChat], remoteChat.id, ctx)).toBe("a-new");
     expect(resolveBootActiveChatId(chats, remoteChat.id, { lastWorkspaceFolder: A, activeChatByFolder: {}, confirmedLocalChats: false })).toBe("a-new");
     expect(resolveBootActiveChatId(chats, null, { lastWorkspaceFolder: A, activeChatByFolder: { [A]: remoteChat.id }, confirmedLocalChats: false })).toBe("a-new");
     expect(resolveBootActiveChatId([remoteChat], null, { lastWorkspaceFolder: null, activeChatByFolder: {} })).toBeNull();
