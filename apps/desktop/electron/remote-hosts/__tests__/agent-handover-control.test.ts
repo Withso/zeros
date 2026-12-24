@@ -154,6 +154,28 @@ describe("the way from the engine to another computer", () => {
     expect([both, await carried(true), await carried(false)]).toEqual([["asks", "asks"], "yes", "asks"]);
   });
 
+  it("offers \"Always\" by the project's own name where it would count, and keeps it before the work goes out", async () => {
+    const { ask, hosts } = setup(), WEB = { projectId: randomUUID(), revision: 2 }, order: string[] = [], { to } = draft(), read = vi.mocked(hosts.read);
+    if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+    const asking = { ...to, mode: "ask" as const };
+    const shown = (change: object = {}) => read.mockImplementation(async (_host, _operation, _destination, params) => ({ ok: true, result: { setting: null, kind: "projects", projects: [{ ...WEB, name: "Acme web" }], administrator: null, fromServer: false, fromComputers: false,
+      repository: params.repositoryId === "web" ? { ...WEB, name: "Acme web" } : null, ...change } }));
+    vi.mocked(hosts.operate).mockImplementation(async (_host, operation, _destination, params) => { order.push(operation); return operation === "hostAutomation.set" ? { ok: true, result: { saved: true } } : { ok: true, result: (params as { agreed: boolean }).agreed ? { state: "started", workspaceId: WORKSPACE, chatId: CHAT } : { state: "ask" } }; });
+    const sent = async (change: object, request: object = { agreed: false }) => (await ask({ action: "send", draft: draft({ from: { ...draft().from, mode: "full" }, to: { ...asking, ...change } }), ...request }))?.data;
+    shown();
+    expect(await sent({})).toEqual({ state: "ask", computer: "Server", repository: "website", always: "Acme web" });
+    // Work with full access asks each time, whatever was chosen. An older computer can't say which project it is.
+    for (const change of [{ mode: "full" }, { projectId: "app" }]) expect(await sent(change)).not.toHaveProperty("always");
+    shown({ repository: undefined }); expect(await sent({})).not.toHaveProperty("always");
+    read.mockResolvedValue({ ok: false, reason: "invalid-params" }); expect(await sent({})).not.toHaveProperty("always");
+    shown(); order.length = 0; vi.mocked(hosts.operate).mockClear();
+    expect(await sent({}, { agreed: true, always: true })).toMatchObject({ state: "started" });
+    expect([order, vi.mocked(hosts.operate).mock.calls[0]!.slice(2)]).toEqual([["hostAutomation.set", "agent.handover"], [{ kind: "host", hostId: HOST }, { setting: { agents: "always", cloud: false, computers: false, projects: [WEB] } }]]);
+    // A yes for once keeps nothing.
+    order.length = 0; await sent({}, { agreed: true });
+    expect(order).toEqual(["agent.handover"]);
+  });
+
   it("hands work that it only carries to a computer that can tell it apart, and to no older one", async () => {
     const { control, hosts } = setup(), work = handoverFrom(draft(), { accountId: ACCOUNT, name: null }, AWAY)!;
     expect(await control.deliver(work, true, { own: false })).toMatchObject({ state: "ask" });

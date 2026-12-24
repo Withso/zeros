@@ -12,9 +12,11 @@ export function pausedLabel({ paused, pausedHere }: Pick<RemoteQueueView, "pause
 export const senderLabel = ({ sender }: Pick<RemoteQueuedMessage, "sender">) => sender ? sender.name ?? "Another device" : "You";
 
 /** Why this device's messages are still here. */
-export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | "problem">, host: string, connected: boolean): string | undefined {
+export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | "problem">, host: string, connected: boolean, machine?: { reconnects?: true; paused?: true; local?: true; takenOff?: true }): string | undefined {
   if (!view.messages.some(message => message.state !== "waiting" && message.state !== "starting")) return undefined;
-  if (!connected) return `Sends when ${host} connects`;
+  // There is nothing to press, and somebody who waits looks for a button.
+  if (!connected && machine?.takenOff) return `${host} isn’t added on this Mac any more.`;
+  if (!connected) return !machine?.reconnects && !machine?.local ? `Sends when you connect ${host} again` : machine.paused ? "Sends by itself after the pause" : `Sends by itself when ${host} is back`;
   const held = view.messages.find(message => message.held)?.held;
   if (held) return held === "pairing-changed" ? `${host} was paired again. Remove this message and send it again.` : "This workspace changed. Remove this message and send it again.";
   // Said once, beside the one that came back.

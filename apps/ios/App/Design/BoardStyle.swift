@@ -26,6 +26,44 @@ extension View {
                    relativeTo style: Font.TextStyle = .subheadline) -> some View {
         modifier(BoardFont(size: size, weight: weight, design: design, style: style))
     }
+
+    /// A line of words as high as on the boards, 22 points for the body, 20 for the subheadline and 18 for the footnote,
+    /// since Apple's own lines are lower. It grows with the text size.
+    func boardLine(_ style: Font.TextStyle = .subheadline) -> some View {
+        modifier(BoardLine(height: style == .body ? 22 : style == .footnote ? 18 : 20, style: style))
+    }
+
+    /// Apple's glass with the boards' grey on it: by itself it is darker than drawn on iOS 26 and lighter on iOS 27. Its
+    /// edge is drawn for iOS 26 only: iOS 27 gives the glass a bright one.
+    func boardGlass(_ glass: Glass = .regular, in shape: some InsettableShape) -> some View {
+        background {
+            ZStack {
+                shape.fill(ZerosColor.canvas.opacity(0.7))
+                shape.fill(ZerosColor.ink.opacity(0.075))
+                if #unavailable(iOS 27) { shape.strokeBorder(ZerosColor.ink.opacity(0.16), lineWidth: 0.5) }
+            }
+        }
+        .glassEffect(glass, in: shape)
+    }
+}
+
+extension CGFloat {
+    /// Home's first line starts 4 points under the bar's buttons, as on the board; Apple's bar ends 10 points under them.
+    static let homeListTop: CGFloat = -6
+}
+
+extension View {
+    /// The list's first row, moved up to `homeListTop` by being shorter. Moved by a negative content margin, the list
+    /// would lose the row when you pull it down.
+    func homeFirstRow(_ first: Bool = true) -> some View { padding(.top, first ? .homeListTop : 0) }
+}
+
+private struct BoardLine: ViewModifier {
+    @ScaledMetric private var height: CGFloat
+
+    init(height: CGFloat, style: Font.TextStyle) { _height = ScaledMetric(wrappedValue: height, relativeTo: style) }
+
+    func body(content: Content) -> some View { content.frame(minHeight: height) }
 }
 
 /// The boards' screen title: 28pt bold under the bar at the 20pt margin, scrolling with the list. Paired with
@@ -368,6 +406,7 @@ struct QuietScreen: View {
                 Text(line).font(.body).foregroundStyle(ZerosColor.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .boardLine(.body)
                 if let button {
                     Button(action: action) {
                         Text(button).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
@@ -375,7 +414,7 @@ struct QuietScreen: View {
                             .overlay { if let since { RunStream(phase: 0, since: since) } }
                             .padding(.horizontal, 18)
                             .frame(minWidth: 140, minHeight: 36)
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .boardGlass(.regular.interactive(), in: .capsule)
                             .padding(.vertical, 4)
                             .contentShape(.rect)
                     }
@@ -386,8 +425,8 @@ struct QuietScreen: View {
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
-            // The board's 386 of 874 points, measured from the top of the screen; higher where large text needs the room.
-            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : 0.44) - space.safeAreaInsets.top))
+            // The board's 386 of 844 points, measured from the top of the screen; higher where large text needs the room.
+            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : 386 / 844) - space.safeAreaInsets.top))
         }
     }
 }
@@ -396,6 +435,7 @@ struct QuietScreen: View {
 struct HomeNoticePill: View {
     /// Its row in the list.
     static let row = "home-notice"
+    static let height: CGFloat = 52
     let notice: HomeNotice
     let retry: () -> Void
 
@@ -413,7 +453,12 @@ struct HomeNoticePill: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func pill(_ glass: Glass) -> some View { NoticePill(words: notice.words, glass: glass) }
+    private func pill(_ glass: Glass) -> some View {
+        NoticePill(words: notice.words, glass: glass)
+            // Lower than a touch target by itself.
+            .padding(.vertical, 4)
+            .contentShape(.rect)
+    }
 }
 
 /// A few quiet words on glass.
@@ -426,10 +471,7 @@ struct NoticePill: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .frame(minHeight: 36)
-            .glassEffect(glass, in: .capsule)
-            // Lower than a touch target by itself.
-            .padding(.vertical, 4)
-            .contentShape(.rect)
+            .boardGlass(glass, in: .capsule)
     }
 }
 

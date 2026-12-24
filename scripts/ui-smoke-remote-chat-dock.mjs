@@ -46,7 +46,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await box.fill("Written offline");
   await box.press("Enter");
   await expect(box).toHaveValue("");
-  await expect(card).toContainText("Sends when studio-linux connects");
+  await expect(card).toContainText("Sends by itself when studio-linux is back");
   await box.fill("half a thought");
   await box.press("Home");
   await box.press("ArrowUp");

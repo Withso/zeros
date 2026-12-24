@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 
 import {
-  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, followDesignCardFrame, hideDesignCard, showDesignCard,
+  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, followDesignCardFrame, designSurfaceAround, hideDesignCard, showDesignCard,
   type DesignCardSurface,
 } from "./design-card-frame";
 import type { DesignCanvasRect } from "./design-canvas-math";
@@ -26,13 +26,14 @@ const inUse = (element: HTMLElement): boolean =>
 
 /** Places the style card, which is the panel of the inspector in its small
  * form (design-floating-panel.tsx), at the right side of its frame. */
-export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActionsRef, frameBounds }: DesignCardSurface) {
+export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, frameBounds }: DesignCardSurface) {
   const open = useOpenDesignCard(workspaceId, "style");
   const card = useDesignCard(workspaceId, "style");
   const layers = useDesignCard(workspaceId, "layers");
   const frameBoundsRef = useRef(frameBounds);
   frameBoundsRef.current = frameBounds;
 
+  const placeRef = useRef<HTMLSpanElement>(null);
   const wasOpen = useRef(false);
   useLayoutEffect(() => {
     if (wasOpen.current && !open) zoomActionsRef.current?.giveRoomBack?.("style", designCardMovesAtOnce());
@@ -40,7 +41,7 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
   }, [open, zoomActionsRef]);
 
   useLayoutEffect(() => {
-    const surface = surfaceRef.current, canvas = designCanvasOf(surface), frame = card?.frame;
+    const surface = designSurfaceAround(placeRef.current), canvas = designCanvasOf(surface), frame = card?.frame;
     const element = surface?.querySelector<HTMLElement>('[data-design-card="style"]');
     if (!active || !card || !frame || !element || !surface || !canvas) return;
 
@@ -150,7 +151,7 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
       element.style.transform = "";
       element.style.removeProperty("--design-card-room");
     };
-  }, [active, card, layers, surfaceRef, workspaceId, zoomActionsRef]);
+  }, [active, card, layers, workspaceId, zoomActionsRef]);
 
-  return null;
+  return <span ref={placeRef} hidden />;
 }

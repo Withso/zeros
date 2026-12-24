@@ -1,4 +1,4 @@
-import { HANDED_WORK_READS, HANDOUT_LIMITS, HANDOUT_READS, HandoutFrameSchema, handoutHandover, type HandoutAnswer, type HandoutAsk, type HandoutCard, type HandoutDraft, type HandoutPlaces, type HandoutPressed, type HandoutRead, type HandoutSent } from "../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_LIMITS, HANDOUT_READS, HandoutFrameSchema, handoutComputer, handoutHandover, type HandoutAnswer, type HandoutAsk, type ComputerHandoutCard, type HandoutDraft, type HandoutPlaces, type HandoutPressed, type HandoutRead, type HandoutSent } from "../../shared/agent-handout";
 import type { HandoverSent } from "../../shared/agent-handover";
 import type { AgentHandoverControl, HandoverHosts } from "./agent-handover-control";
 
@@ -11,7 +11,7 @@ export interface HandoutCarrierDeps {
   /** Whose the person's computers are, by Zeros' own list and never by what a computer says: an organization's, or null for their
    * own. One that Zeros doesn't list is missing. */
   owners(): Promise<Owners | undefined>;
-  cards: { show(card: HandoutCard): void; over(askId: string): void };
+  cards: { show(card: ComputerHandoutCard): void; over(askId: string): void };
   now?(): number;
 }
 /** More than that at once from one computer goes unanswered: its agents have no use for it, and somebody may have broken in. */
@@ -101,7 +101,7 @@ export class HandoutCarrier {
   }
 
   private async card(hostId: string, open: Open, { askId, draft, leftMs }: Extract<HandoutAsk, { kind: "card" }>): Promise<void> {
-    const computerId = goalOf(draft), { from, to, text } = draft;
+    const computerId = handoutComputer(draft), { from, to, text } = draft;
     if (!computerId || open.cards.size >= HANDOUT_LIMITS.cards || !(await this.reach(hostId, open, computerId)).may(computerId)) return;
     const there = this.deps.hosts.list().find(row => row.hostId === computerId);
     if (!there?.online || this.open.get(hostId) !== open || open.cards.has(askId)) return;
@@ -110,7 +110,7 @@ export class HandoutCarrier {
   }
 
   private async send(hostId: string, open: Open, askId: string, draft: HandoutDraft, agreed: boolean): Promise<void> {
-    const computerId = goalOf(draft), handover = handoutHandover(draft, open.account, hostId), { own, may } = await this.reach(hostId, open, computerId);
+    const computerId = handoutComputer(draft), handover = handoutHandover(draft, open.account, hostId), { own, may } = await this.reach(hostId, open, computerId);
     let sent: HandoutSent;
     if (!computerId || !may(computerId) || !this.deps.hosts.list().some(row => row.hostId === computerId && row.online)) sent = { state: "elsewhere" };
     else if (!handover) sent = { state: "failed", message: "That work can't be handed over like this." };
@@ -159,7 +159,6 @@ export class HandoutCarrier {
   }
 }
 
-const goalOf = ({ to }: HandoutDraft) => { const goal = to.kind === "chat" ? to.chat : to.at; return goal.at === "computer" ? goal.computerId : null; };
 /** Without the names that this app has for that computer. */
 function plain(sent: HandoverSent): HandoutSent {
   if (sent.state === "ask") return { state: "ask" };
