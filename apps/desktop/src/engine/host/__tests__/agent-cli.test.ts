@@ -7,7 +7,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveAcpRuntime } from "../../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../../agents/adapters/opencode/runtime";
 import { HostAgentInventory } from "../agent-inventory";
-import { agentCli, hostDoctor, trustedExecutable } from "../agent-cli";
+import { agentCli, hostDoctor, searchExecutable, standardExecutableDirs, trustedExecutable } from "../agent-cli";
 import { hostAgentRulesFile, readForbiddenAgents } from "../agent-settings";
 import * as pins from "../agent-releases";
 import * as logins from "../host-cli-login";
@@ -324,8 +324,20 @@ it("tells the sign-in that Cursor's chats use, whether or not the Cursor CLI is 
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   writeFileSync(join(folder, "auth.json"), JSON.stringify(login), { mode: 0o600 });
   expect(await agentCli(["status", "cursor"], options)).toBe(0);
-  expect(await agentCli(["login", "cursor"], options)).toBe(1);
-  expect(lines).toEqual(["cursor not-configured", "cursor configured", "Sign in to Cursor from Zeros."]);
+  expect(lines).toEqual(["cursor not-configured", "cursor configured"]);
+});
+
+it.skipIf(process.platform === "win32")("signs in to the Cursor CLI where there is one, and says where to sign in where there is none", async () => {
+  const { options, bin, lines } = harness();
+  // Programs are also looked for outside the made-up home. Where this computer has that one, its real sign-in is never started.
+  if (!(await searchExecutable("cursor-agent", standardExecutableDirs(options.home, "cursor-agent"))).filename) {
+    expect(await agentCli(["login", "cursor"], options)).toBe(1);
+    expect(lines.splice(0)).toEqual(["Sign in to Cursor from Zeros."]);
+  }
+  // The made-up home comes first in the search.
+  writeFileSync(join(bin, "cursor-agent"), '#!/bin/sh\necho "$@" > "$HOME/asked"\n', { mode: 0o700 });
+  expect(await agentCli(["login", "cursor"], options)).toBe(0);
+  expect([lines, readFileSync(join(options.home, "asked"), "utf8").trim()]).toEqual([["This signs in to Cursor CLI only. The Zeros SDK connection is separate."], "login"]);
 });
 
 it("reports host prerequisites without installing or starting anything", async () => {
