@@ -96,6 +96,19 @@ describe.skipIf(!url)("Account sessions", () => {
     expect(result.rows.map(row => row.provider_session_id)).not.toContain(caller);
   });
 
+  it("signs a command line out of its own login only, at WorkOS and here", async () => {
+    const caller = f.owner.authentication.sessionId!;
+    const another = await addSession(f.owner, "desktop");
+    const active = new Set([caller, another.providerId]);
+    const { call, provider } = routes(f.owner, active);
+    expect((await call("/end-current", "POST")).status).toBe(204);
+    expect(provider.revokeSession.mock.calls).toEqual([[caller]]);
+    expect([...active]).toEqual([another.providerId]);
+    expect((await call()).status).toBe(401);
+    const { rows } = await pool.query("SELECT status FROM auth_sessions WHERE provider_session_id=$1", [another.providerId]);
+    expect(rows).toEqual([{ status: "active" }]);
+  });
+
   it("sends the list and the authorized target lookup in one database query apiece", async () => {
     const { call, costs } = routes(f.owner, new Set([f.owner.authentication.sessionId!]));
     const list = await call();
