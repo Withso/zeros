@@ -823,6 +823,7 @@ export class RemoteHostController {
   readonly listed: ListedPairings;
   /** Those an administrator ended, and of them those whose person was added there again. */
   readonly noAccess: PairingList;
+  readonly takenOff: PairingList;
   readonly addedAgain: PairingList;
 
   constructor(private readonly deps: RemoteControllerDeps) {
@@ -831,6 +832,7 @@ export class RemoteHostController {
     this.overdue = new OverdueList(deps.profile.root);
     this.listed = new ListedPairings(deps.profile.root);
     this.noAccess = new PairingList(deps.profile.root, "no-access.json");
+    this.takenOff = new PairingList(deps.profile.root, "taken-off.json");
     this.addedAgain = new PairingList(deps.profile.root, "added-again.json");
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;

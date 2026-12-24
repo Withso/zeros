@@ -83,6 +83,8 @@ export interface RemoteHostView {
   unconfirmed?: true;
   /** An administrator took this person's access there. It stays so until they add the computer again. */
   noAccess?: true;
+  /** This device was taken off the person's own computer. Adding it again is the only way back. */
+  takenOff?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
   /** Zeros has paused everybody's connections. The app connects this one again by itself, so it ends with the pause. */
@@ -661,13 +663,12 @@ export class RemoteHostsService {
           this.registerSignIn(hostId);
           void this.names.confirmed(hostId, at).catch(() => {});
         } else if (listed.has(hostId)) {
-          if (standing.gone.includes(hostId)) void this.turnedAway(hostId);
-          this.endAccess(controller, hostId);
+          this.endAccess(controller, hostId, standing.gone.includes(hostId) ? "person" : "device");
           continue;
         }
         if (standing.gone.includes(hostId)) {
           controller.clearHistory(hostId);
-          void this.turnedAway(hostId);
+          void this.turnedAway(hostId, "person");
           this.dropAll(hostId);
         } else if (standing.projects[hostId]) {
           const removed = await this.names.outside(hostId, standing.projects[hostId]);
@@ -731,13 +732,27 @@ export class RemoteHostsService {
     this.emitFrom(generation, { kind: "access-back", hostId });
   }
 
-  /** Turned away at the door, as after a removal while the app was closed. Said only where this device still showed something. */
-  private async turnedAway(hostId: string): Promise<void> {
+  private takenOff(hostId: string): boolean {
+    const controller = this.current(), alias = controller?.paired().find(host => host.hostId === hostId)?.pairingAlias;
+    return alias !== undefined && controller!.takenOff.aliases().includes(alias);
+  }
+
+  private setTakenOff(hostId: string, on: boolean): void {
+    const controller = this.current(), paired = controller?.paired() ?? [], alias = paired.find(host => host.hostId === hostId)?.pairingAlias;
+    if (!controller || alias === undefined || this.takenOff(hostId) === on) return;
+    try { controller.takenOff.set(alias, on, paired.map(host => host.pairingAlias)); } catch { return; /* Said by the next answer. */ }
+    this.publish();
+  }
+
+  /** Turned away, as after a removal while the app was closed. `who`: whom, where the answer says so. On the person's own
+   * computer it is always this device alone. An administrator's removal is said only where this device still showed something. */
+  private async turnedAway(hostId: string, who?: "person" | "device"): Promise<void> {
     const { generation } = this, asked = this.asking.has(hostId), shown = this.names.known(hostId).length > 0 || [...this.opened.keys()].some(key => key.startsWith(`${hostId}/`));
     let organization = this.organizations.get(hostId);
     if (organization === undefined) organization = (await this.names.list(list => list.hostId === hostId ? list : null).catch(() => []))[0]?.organizationId;
-    if (organization === null || this.generation !== generation || this.sessions.has(hostId)) return;
-    this.lostAccess(hostId, shown && !asked);
+    if (this.generation !== generation || this.sessions.has(hostId) || this.hasNoAccess(hostId)) return;
+    if (organization === null || who === "device") return this.setTakenOff(hostId, true);
+    if (who === "person") this.lostAccess(hostId, shown && !asked);
   }
 
   /** The window lets go of every workspace it knows there. */
@@ -1417,7 +1432,7 @@ export class RemoteHostsService {
   private views(): RemoteHostView[] {
     const controller = this.current();
     if (!controller) return [];
-    const reconnects = controller.reconnects.aliases(), noAccess = controller.noAccess.aliases();
+    const reconnects = controller.reconnects.aliases(), noAccess = controller.noAccess.aliases(), takenOff = controller.takenOff.aliases();
     const here = (this.deps.setupName ?? offeredComputerName)();
     return controller.paired().map(host => {
       const status = controller.status(host.hostId);
@@ -1446,6 +1461,7 @@ export class RemoteHostsService {
         ...(this.expired(host.hostId) && { expired: true as const }),
         ...(this.unconfirmed(host.hostId) && { unconfirmed: true as const }),
         ...(noAccess.includes(host.pairingAlias) && { noAccess: true as const }),
+        ...(takenOff.includes(host.pairingAlias) && { takenOff: true as const }),
         ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const }),
         // One on this Mac has no such mark: keepLocal connects it again by itself.
         ...((reconnects.includes(host.pairingAlias) || host.carrier === "local") && !connected && status.reading?.cause === "remote-access-paused" && { paused: true as const }),
@@ -1573,14 +1589,13 @@ export class RemoteHostsService {
     const standing = await registrations.standing([host], { account: owner.account, session: owner.session }).catch(() => undefined);
     if (!standing || standing.confirmed.includes(hostId) || this.generation !== generation || this.sessions.has(hostId) ||
         !controller.paired().some(entry => entry.pairingAlias === host.pairingAlias)) return false;
-    if (standing.gone.includes(hostId)) void this.turnedAway(hostId);
-    this.endAccess(controller, hostId);
+    this.endAccess(controller, hostId, standing.gone.includes(hostId) ? "person" : "device");
     return true;
   }
 
-  private endAccess(controller: RemoteHostController, hostId: string): void {
+  private endAccess(controller: RemoteHostController, hostId: string, who?: "person" | "device"): void {
     controller.accessRevoked(hostId);
-    this.accessEnded(hostId, { state: "access-revoked" });
+    this.accessEnded(hostId, { state: "access-revoked" }, who);
     this.tries.get(hostId)?.stop.abort();
     this.tries.delete(hostId);
     this.publish();
@@ -1714,6 +1729,7 @@ export class RemoteHostsService {
       session.watch(this.watched.has(hostId));
       this.kept.delete(hostId);
       this.setOverdue(hostId, false);
+      this.setTakenOff(hostId, false);
       if (!session.enrolled) {
         this.organizations.set(hostId, null);
         this.history.unenrolled(hostId);
@@ -1745,12 +1761,12 @@ export class RemoteHostsService {
   }
 
   /** A host that turned the person away isn't tried by itself again. Refused for good, the window also lets go of every workspace it opened there. */
-  private accessEnded(hostId: string, reading: RemoteHostStateReading): void {
+  private accessEnded(hostId: string, reading: RemoteHostStateReading, who?: "person" | "device"): void {
     if (remoteHostRefused(reading)) this.setReconnects(hostId, false);
     const { state, cause } = reading;
     if (cause === "directory-expired") this.setOverdue(hostId, true);
     if (state !== "access-revoked" && cause !== "not-a-member") return;
-    if (cause === "not-a-member") void this.turnedAway(hostId);
+    void this.turnedAway(hostId, who ?? (cause === "not-a-member" ? "person" : undefined));
     this.dropAll(hostId);
   }
 
