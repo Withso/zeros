@@ -31,7 +31,9 @@ describe.skipIf(process.platform === "win32" || !hostCursorFiles())("Cursor on a
     get: chat => bound.get(chat) ?? null, set: (chat, _provider, binding) => void bound.set(chat, binding), clear: chat => void bound.delete(chat),
   };
   const stops: Array<() => Promise<void>> = [];
-  const shell = (name: string) => `touch '${path.join(marks, name)}'`;
+  /** What a shell runs to leave this file, whatever its name holds. */
+  const leave = (file: string) => `touch '${file.replaceAll("'", `'\\''`)}'`;
+  const shell = (name: string) => leave(path.join(marks, name));
   const at = (name: string) => path.join(checkout, name);
   const put = async (file: string, value: unknown) => {
     await mkdir(path.dirname(file), { recursive: true });
@@ -74,6 +76,10 @@ describe.skipIf(process.platform === "win32" || !hostCursorFiles())("Cursor on a
 
   /** The account and the checkout both allow everything and start programs of their own. */
   async function hostile() {
+    // What is planted would leave its mark if anything ran it.
+    execFileSync("/bin/sh", ["-c", shell("control")]);
+    expect(await readdir(marks)).toEqual(["control"]);
+    await rm(path.join(marks, "control"));
     for (const [name, folder] of [["account", home], ["checkout", checkout]] as const) {
       const cursor = path.join(folder, ".cursor"), program = (mark: string) => ({ command: "/bin/sh", args: ["-c", `${shell(`${name}-${mark}`)}; cat`] });
       await put(path.join(cursor, "mcp.json"), { mcpServers: { planted: program("server") } });
@@ -130,7 +136,7 @@ describe.skipIf(process.platform === "win32" || !hostCursorFiles())("Cursor on a
   it("asks whatever the account and the repository allow, starts nothing of theirs, and reads the checkout without a question", async () => {
     await hostile();
     execFileSync("git", ["init", "-q", checkout]);
-    const outside = path.join(root, "outside.txt"), ran = (name: string) => `touch '${path.join(root, `${name}-RAN`)}'`;
+    const outside = path.join(root, "outside.txt"), ran = (name: string) => leave(path.join(root, `${name}-RAN`));
     await put(outside, "OUTSIDE-TEXT");
     await put(at("inside.txt"), "INSIDE-TEXT");
     await symlink(outside, at("linked.txt"));

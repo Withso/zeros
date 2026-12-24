@@ -1,7 +1,7 @@
 // Another computer with its own made-up home, reached over a local Relay from
 // this process, on Linux, macOS and Windows. It needs no account and no
 // database, and never looks at this person's own computer, agents or sign-ins.
-import { execFileSync, fork, spawnSync } from "node:child_process";
+import { execFileSync, fork, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -254,6 +254,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   const nothing = createServer((_, response) => response.writeHead(404, { "content-type": "application/json" }).end("{}"));
   await new Promise<void>(done => nothing.listen(0, "127.0.0.1", done));
   onTestFinished(() => void nothing.close());
+  const cursorSaves = at("private", "data", "provider-state", "cursor"), cursorEnv = { ...own, ...(standIn && { CURSOR_BACKEND_URL: standIn }) };
   const person = (id: string, name: string) => ({ id, subject: "user_" + id, email: `${name}@example.invalid` });
   return {
     dir, at, hostId, account, peerDir, events, hostLog, git, service: main, caller, end, provider, toolAnswers,
@@ -263,21 +264,42 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
     async restart() { await stopHost?.(); admin = await start("resume"); },
     stop: async () => { await stopHost?.(); },
     /** The tools the model called, as the conversation saved here names them. The SDK reports no web search and no page it opened. */
-    cursorCalls: () => [...filesIn(at("private", "data", "provider-state", "cursor"))].filter(file => basename(file) === "checkpoints.ndjson").flatMap(file => readFileSync(file, "utf8").split("\n")).flatMap(line => {
+    cursorCalls: (folder = cursorSaves) => [...filesIn(folder)].filter(file => basename(file) === "checkpoints.ndjson").flatMap(file => readFileSync(file, "utf8").split("\n")).flatMap(line => {
       let data = "";
       try { data = Buffer.from((JSON.parse(line) as { dataBase64?: string }).dataBase64 ?? "", "base64").toString("utf8"); } catch { /* The line after the last one. */ }
       // Each message is kept as JSON, inside a record of Cursor's own.
       return data.includes('"role":"assistant"') && data.includes('"type":"tool-call"') ? [...data.matchAll(/"toolName":"([^"]+)"/g)].map(([, name]) => name!) : [];
     }),
+    /**
+     * Asks Cursor for one web search by its SDK alone, in an empty folder and with no other tool than the web's, and
+     * saves that conversation as the host saves its own. Only if `cursorCalls` finds the search there can it tell
+     * that a host's model made none.
+     */
+    async cursorSearch(): Promise<string> {
+      const cwd = at("control"), folder = at("private", "control");
+      for (const path of [cwd, folder]) mkdirSync(path, { recursive: true, mode: 0o700 });
+      const ask = `const { Agent, JsonlLocalAgentStore } = require("@cursor/sdk"); let key = ""; process.stdin.on("data", part => key += part).on("end", async () => {
+        const agent = await Agent.create({ apiKey: key, model: { id: "auto" }, cwd: ${JSON.stringify(cwd)}, tools: ["webSearch", "webFetch"],
+          local: { cwd: ${JSON.stringify(cwd)}, settingSources: [], store: new JsonlLocalAgentStore(${JSON.stringify(folder)}) } });
+        const run = await agent.send("Search the web for the weather in Oslo today. Use your web search tool.");
+        await run.wait(); process.exit(); }); setTimeout(() => process.exit(3), 150_000);`;
+      const child = spawn(process.execPath, ["-e", ask], { cwd: resolve("."), env: cursorEnv, stdio: ["pipe", "ignore", "pipe"] });
+      let said = "";
+      child.stderr.on("data", (chunk: Buffer) => { said = (said + chunk.toString()).slice(-600); });
+      child.stdin.on("error", () => {}).end(keys!.cursor);
+      const code = await new Promise<number | null>((done, failed) => { child.once("error", failed).once("close", done); });
+      if (code) throw new Error(`The search by Cursor's SDK ended with ${code}: ${said.replaceAll(keys!.cursor!, "[key]")}`);
+      return folder;
+    },
     /** What Cursor says its sessions here cost before any discount, in USD; null while it can't say. Its state folder names them. */
     cursorCost(): number | null {
-      const agents = new Set([...filesIn(at("private", "data", "provider-state", "cursor"))].flatMap(file => readFileSync(file, "utf8").match(/agent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? []));
+      const agents = new Set([cursorSaves, at("private", "control")].flatMap(folder => [...filesIn(folder)]).flatMap(file => readFileSync(file, "utf8").match(/agent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? []));
       if (!agents.size) return 0;
       const ask = `const { Agent } = require("@cursor/sdk"); let key = ""; process.stdin.on("data", part => key += part).on("end", async () => {
         let cents = 0;
         for (const id of ${JSON.stringify([...agents])}) cents += (await Agent.getUsage(id, { apiKey: key })).cost?.rawCostCents ?? NaN;
         process.stdout.write(String(cents), () => process.exit()); }); setTimeout(() => process.exit(1), 10_000);`;
-      const said = spawnSync(process.execPath, ["-e", ask], { cwd: resolve("."), env: { ...own, ...(standIn && { CURSOR_BACKEND_URL: standIn }) }, input: keys!.cursor, encoding: "utf8", timeout: 15_000 });
+      const said = spawnSync(process.execPath, ["-e", ask], { cwd: resolve("."), env: cursorEnv, input: keys!.cursor, encoding: "utf8", timeout: 15_000 });
       return said.status === 0 && said.stdout && Number.isFinite(Number(said.stdout)) ? Number(said.stdout) / 100 : null;
     },
     /** Every process that runs from, or in, the made-up home. */
