@@ -788,7 +788,7 @@ export class LocalOrchestrationService {
     const catalogs = await Promise.all(agents.map((agent) => this.ports.currentInitialize(agent)));
     const rows = agents.flatMap((agent, index) => {
       const signedIn = this.ports.agentConnection(agent).connected;
-      return modelChoicesFor(agent, catalogs[index] ?? null).map((row) => ({ ...row, signedIn }));
+      return modelChoicesFor(agent, catalogs[index] ?? null, this.ports.programVersion(agent)).map((row) => ({ ...row, signedIn }));
     });
     if (args.agent && rows.length === 0) {
       throw new LocalOrchestrationError("NOT_FOUND", `No models are known for agent "${args.agent}".`);
@@ -1187,6 +1187,7 @@ export class LocalOrchestrationService {
       },
       sameFolder,
       initialize: (agentId) => this.ports.initializeSnapshot(agentId),
+      programVersion: (agentId) => this.ports.programVersion(agentId),
       isKnownAgent: (agentId) => (this.options.isKnownAgent ? this.options.isKnownAgent(agentId) : true),
       userSettings: this.ports.userSettings(parent.folder),
     });

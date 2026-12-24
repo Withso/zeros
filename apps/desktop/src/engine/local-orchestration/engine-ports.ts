@@ -56,6 +56,7 @@ export interface LocalEngineHost {
   initializeSnapshot(agentId: string): InitializeResponse | null;
   /** The adapter's current metadata, re-read (not the cached first read). */
   currentInitialize(agentId: string): Promise<InitializeResponse | null>;
+  programVersion(agentId: string): string | null;
   /** Start a cheap metadata read so the next snapshot has live models. */
   warmInitialize(agentId: string): void;
   agentDisplayName(agentId: string): string | null;
@@ -315,6 +316,7 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
       if (!snapshot) host.warmInitialize(agentId);
       return snapshot;
     },
+    programVersion: (agentId) => host.programVersion(agentId),
     currentInitialize: async (agentId) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {

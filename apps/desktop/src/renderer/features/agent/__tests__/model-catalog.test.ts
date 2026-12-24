@@ -16,6 +16,8 @@ import {
   agentSupportsEffort,
   agentSupportsFast,
   defaultEffortForLevels,
+  defaultEffortForModel,
+  defaultFavoriteModelFor,
   effectiveEffort,
   effortLevelsFor,
   effortLabel,
@@ -62,6 +64,8 @@ describe("October 2026 model controls", () => {
     { family: "codex", value: "gpt-6.1-sol", label: "GPT-6.1 Sol", levels: fullEffort, fast: true },
     { family: "codex", value: "gpt-6-sol", label: "GPT-6 Sol", levels: fullEffort, fast: true },
     { family: "codex", value: "gpt-6-luna", label: "GPT-6 Luna", levels: fullEffort.slice(0, -1), fast: true },
+    { family: "claude", value: "claude-opus-5-6[1m]", label: "Opus 5.6", levels: fullEffort, fast: false },
+    { family: "claude", value: "claude-sonnet-5-6[1m]", label: "Sonnet 5.6", levels: fullEffort.slice(0, -1), fast: false },
     { family: "claude", value: "claude-opus-5-5[1m]", label: "Opus 5.5", levels: fullEffort, fast: true },
     { family: "claude", value: "claude-sonnet-5-5[1m]", label: "Sonnet 5.5", levels: fullEffort.slice(0, -1), fast: false },
     { family: "cursor", value: "grok-4.7", label: "Grok 4.7", levels: fullEffort.slice(0, 4), fast: true },
@@ -147,9 +151,31 @@ describe("familyForModelValue (catalog membership, not substring)", () => {
 });
 
 describe("modelsForAgent (curated catalog)", () => {
+  it.each([
+    ["a program chosen in Settings", "2.1.353", false], ["the bundled program", "2.1.356", true],
+    ["a cloud machine on the previous runtime", "0.3.353", false], ["a cloud machine on the current one", "0.3.356", true],
+    ["a program whose version isn't known", undefined, true],
+  ])("offers the 5.6 models only where the program knows them: %s", (_name, installedVersion, offered) => {
+    const before = modelsForAgent("claude", null, { installedVersion }).map(model => model.value);
+    for (const id of ["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"]) expect(before.includes(id)).toBe(offered);
+    expect(before).toContain("claude-opus-5-5[1m]");
+    // The same list before and after the session reports its own models.
+    const live = { protocolVersion: 1, _meta: { models: [{ value: "claude-opus-5-5", label: "Opus" }] } } as never;
+    expect(modelsForAgent("claude", live, { installedVersion }).map(model => model.value)).toEqual(before);
+  });
+
+  it("starts the 5.6 models at Medium and keeps Opus 5.5 as the default", () => {
+    for (const id of ["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"]) {
+      expect(envForChatSettings({ agentId: "claude", initialize: null, model: id, effort: defaultEffortForModel("claude", id), fast: true }))
+        .toMatchObject({ ANTHROPIC_MODEL: id, ZEROS_THINKING_EFFORT: "medium" });
+      expect(envForChatSettings({ agentId: "claude", initialize: null, model: id, effort: "max", fast: true }).ZEROS_FAST_MODE).toBeUndefined();
+    }
+    expect(defaultFavoriteModelFor("claude")).toBe("claude-opus-5-5[1m]");
+  });
+
   it("shares Bedrock model availability with review consumers while preserving the common catalog", () => {
     const common = modelsForAgent("claude", null);
-    const bedrock = modelsForAgent("claude", null, { bedrockRegion: "eu-west-1" });
+    const bedrock = modelsForAgent("claude", null, { bedrockRegion: "us-east-1" });
     expect(bedrock).toEqual(common);
     expect(bedrock.length).toBeGreaterThan(0);
     expect(modelsForAgent("claude", null)).toEqual(common);
@@ -538,10 +564,10 @@ describe("modelsForAgent — provider renames never reach the UI", () => {
   });
 
   it("shows `best` as the model Claude Code runs for it", () => {
-    // Zeros passes `best` through verbatim; Claude Code 2.1.337 resolves it to
+    // Zeros passes `best` through verbatim; Claude Code 2.1.356 resolves it to
     // its `opus` alias, the newest Opus.
-    expect(displayNameForModelValue("claude", "best")).toBe("Opus 5.5");
-    expect(resolveModelOption("claude", "best", null)?.value).toBe("claude-opus-5-5[1m]");
+    expect(displayNameForModelValue("claude", "best")).toBe("Opus 5.6");
+    expect(resolveModelOption("claude", "best", null)?.value).toBe("claude-opus-5-6[1m]");
   });
 
   it("survives a blank or missing provider label without blanking the row", () => {

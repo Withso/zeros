@@ -22,6 +22,8 @@ import modelCatalogJson from "../../../../../catalogs/models-v1.json";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, isClaudeAutoCompactWindow, type ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import type { InitializeResponse } from "@zeros/protocol/agent-events";
+import { AGENT_PROVIDERS, isAgentProviderId } from "@zeros/protocol/agent-providers";
+import { modelNeedsNewerProgram } from "@zeros/protocol/model-version";
 import {
   LOCAL_MODE_LEVEL_BY_FAMILY,
   LocalOrchestrationError,
@@ -49,6 +51,7 @@ interface ModelOption {
   effortLevels?: string[];
   defaultEffort?: string;
   supportsFast?: boolean;
+  minCliVersion?: string;
 }
 
 interface ModelCatalog {
@@ -81,6 +84,7 @@ function coerceOption(x: unknown): ModelOption | null {
   if (typeof o.defaultEffort === "string" && (VALID_EFFORTS as readonly string[]).includes(o.defaultEffort)) out.defaultEffort = o.defaultEffort;
   if (typeof o.supportsFast === "boolean") out.supportsFast = o.supportsFast;
   else if (typeof o.supportsUltrafast === "boolean") out.supportsFast = false;
+  if (typeof o.minCliVersion === "string") out.minCliVersion = o.minCliVersion;
   return out;
 }
 
@@ -291,12 +295,12 @@ export interface LocalModelChoice {
 }
 
 /** The picker's list for one agent, with account availability when the
- * provider has reported it. */
-export function modelChoicesFor(agentId: string, initialize: InitializeResponse | null): LocalModelChoice[] {
+ * provider has reported it, less the models its program is too old for. */
+export function modelChoicesFor(agentId: string, initialize: InitializeResponse | null, programVersion?: string | null): LocalModelChoice[] {
   const family = familyOf(agentId);
   const live = liveModels(initialize);
   const liveSlugs = new Set((live?.models ?? []).map((m) => normalizeModelSlug(family, m.value)));
-  return modelsForAgent(agentId, initialize).map((m) => ({
+  return modelsForAgent(agentId, initialize).filter((m) => !modelNeedsNewerProgram(m, programVersion)).map((m) => ({
     agent: agentId,
     model: m.value,
     label: m.label,
@@ -354,6 +358,7 @@ export function resolveChildSettings(input: {
   requested: LocalRequestedSettings;
   sameFolder: boolean;
   initialize: (agentId: string) => InitializeResponse | null;
+  programVersion?: (agentId: string) => string | null;
   isKnownAgent: (agentId: string) => boolean;
   userSettings: Record<string, unknown>;
 }): LocalResolvedSettings {
@@ -366,6 +371,7 @@ export function resolveChildSettings(input: {
   }
   const sameFamily = localAgentFamily(agentId) === localAgentFamily(parentAgent);
   const initialize = input.initialize(agentId);
+  const needsNewer = (model: ModelOption) => modelNeedsNewerProgram(model, input.programVersion?.(agentId));
 
   // Model: explicit (validated against the picker), else the creator's exact
   // id (same family, even one the catalog does not name), else the family
@@ -378,17 +384,21 @@ export function resolveChildSettings(input: {
       throw new LocalOrchestrationError(
         "USAGE",
         `Model "${input.requested.model}" is not offered for ${agentId}. Run \`zeros local models --agent ${agentId}\`.`,
-        { details: { valid: modelsForAgent(agentId, initialize).filter((m) => m.selectable !== false).map((m) => m.value) } },
+        { details: { valid: modelsForAgent(agentId, initialize).filter((m) => m.selectable !== false && !needsNewer(m)).map((m) => m.value) } },
       );
     }
     if (requested.selectable === false) {
       throw new LocalOrchestrationError("UNAVAILABLE", `${requested.label} is not available for this account.`);
     }
+    if (needsNewer(requested)) {
+      throw new LocalOrchestrationError("UNAVAILABLE", `${requested.label} needs a newer version of ${isAgentProviderId(agentId) ? AGENT_PROVIDERS[agentId].productName : agentId} on this Mac.`);
+    }
     modelId = requested.value;
   } else if (sameFamily) {
     modelId = input.parent.model;
   } else {
-    modelId = resolveModelOption(agentId, null, initialize, favoriteModelFor(agentId, input.userSettings))?.value ?? null;
+    const favorite = resolveModelOption(agentId, null, initialize, favoriteModelFor(agentId, input.userSettings));
+    modelId = (favorite && needsNewer(favorite) ? resolveModelOption(agentId, null, initialize) : favorite)?.value ?? null;
   }
   // A null model on a saved row is a legacy row: name the model the renderer
   // freezes it to when the tab loads, so the child runs what its tab shows.

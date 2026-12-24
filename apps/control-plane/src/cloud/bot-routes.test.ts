@@ -46,6 +46,11 @@ function setup(enabled = true, access: { internalOnly?: boolean; staffRole?: str
 }
 
 describe("private Cloud Bot routes", () => {
+  it("leaves out models a machine on the previous runtime doesn't know", () => {
+    const [claude] = botAgentChoices({ agentLogins: { claude: true }, agentModels: { claude: ["claude-opus-5-6[1m]", "claude-opus-5-5[1m]"] } });
+    expect(claude!.models.map(model => model.id)).toEqual(["claude-opus-5-5[1m]"]);
+  });
+
   it("exposes no routes without the opt-in Cloud project service", async () => {
     const api = setup(false);
     expect((await api.request(base)).status).toBe(404);

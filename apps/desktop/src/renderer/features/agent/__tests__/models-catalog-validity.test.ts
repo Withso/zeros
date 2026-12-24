@@ -93,22 +93,31 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
       expect(checkCliVersionGate(catalog, version)).toContainEqual(
         expect.stringContaining('"claude-fable-5-1[1m]"'),
       );
-    expect(checkCliVersionGate(catalog, "2.1.257")).toHaveLength(4);
+    expect(checkCliVersionGate(catalog, "2.1.257")).toHaveLength(6);
     // Opus 5.5 arrived in 2.1.280; Sonnet 5.5 followed in 2.1.284.
-    expect(checkCliVersionGate(catalog, "2.1.279")).toHaveLength(4);
+    expect(checkCliVersionGate(catalog, "2.1.279")).toHaveLength(6);
     expect(checkCliVersionGate(catalog, "2.1.280")).toEqual([
       expect.stringContaining('"claude-fable-5-2[1m]"'),
+      expect.stringContaining('"claude-opus-5-6[1m]"'),
+      expect.stringContaining('"claude-sonnet-5-6[1m]"'),
       expect.stringContaining('"claude-sonnet-5-5[1m]"'),
       expect.stringContaining('"claude-haiku-5-5"'),
     ]);
-    expect(checkCliVersionGate(catalog, "2.1.283")).toHaveLength(3);
+    expect(checkCliVersionGate(catalog, "2.1.283")).toHaveLength(5);
     expect(checkCliVersionGate(catalog, "2.1.284")).toEqual([
       expect.stringContaining('"claude-fable-5-2[1m]"'),
+      expect.stringContaining('"claude-opus-5-6[1m]"'),
+      expect.stringContaining('"claude-sonnet-5-6[1m]"'),
       expect.stringContaining('"claude-haiku-5-5"'),
     ]);
     // Fable 5.2 arrived in 2.1.321.
-    expect(checkCliVersionGate(catalog, "2.1.320")).toEqual([expect.stringContaining('"claude-fable-5-2[1m]"')]);
-    expect(checkCliVersionGate(catalog, "2.1.321")).toEqual([]);
+    expect(checkCliVersionGate(catalog, "2.1.320")).toContainEqual(expect.stringContaining('"claude-fable-5-2[1m]"'));
+    expect(checkCliVersionGate(catalog, "2.1.321")).not.toContainEqual(expect.stringContaining('"claude-fable-5-2[1m]"'));
+    // Opus 5.6 and Sonnet 5.6 arrived in 2.1.354.
+    expect(checkCliVersionGate(catalog, "2.1.353")).toEqual([
+      expect.stringContaining('"claude-opus-5-6[1m]"'), expect.stringContaining('"claude-sonnet-5-6[1m]"'),
+    ]);
+    expect(checkCliVersionGate(catalog, "2.1.354")).toEqual([]);
   });
 
   it("ships a catalog every model of which the PINNED SDK can actually run", () => {
@@ -196,9 +205,11 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
       "claude-fable-5-2[1m]",
       "claude-fable-5-1[1m]",
       "claude-fable-5[1m]",
+      "claude-opus-5-6[1m]",
       "claude-opus-5-5[1m]",
       "claude-opus-5[1m]",
       "claude-opus-4-8[1m]",
+      "claude-sonnet-5-6[1m]",
       "claude-sonnet-5-5[1m]",
       "claude-sonnet-5[1m]",
       "claude-haiku-5-5",
@@ -213,9 +224,11 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
       "claude-fable-5-2[1m]",
       "claude-fable-5-1[1m]",
       "claude-fable-5[1m]",
+      "claude-opus-5-6[1m]",
       "claude-opus-5-5[1m]",
       "claude-opus-5[1m]",
       "claude-opus-4-8[1m]",
+      "claude-sonnet-5-6[1m]",
       "claude-sonnet-5-5[1m]",
       "claude-sonnet-5[1m]",
       "claude-haiku-5-5",
@@ -229,6 +242,8 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
     expect(catalog.aliases.claude["sonnet"]).toBe("claude-sonnet-5");
     expect(catalog.aliases.claude["opus-5.5"]).toBe("claude-opus-5-5");
     expect(catalog.aliases.claude["sonnet-5.5"]).toBe("claude-sonnet-5-5");
+    expect(catalog.aliases.claude["opus-5.6"]).toBe("claude-opus-5-6");
+    expect(catalog.aliases.claude["sonnet-5.6"]).toBe("claude-sonnet-5-6");
   });
 
   it("qualifies Haiku 5.5 without retargeting saved Haiku selections", () => {
@@ -370,9 +385,11 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
       "claude-fable-5-2[1m]",
       "claude-fable-5-1[1m]",
       "claude-fable-5[1m]",
+      "claude-opus-5-6[1m]",
       "claude-opus-5-5[1m]",
       "claude-opus-5[1m]",
       "claude-opus-4-8[1m]",
+      "claude-sonnet-5-6[1m]",
       "claude-sonnet-5-5[1m]",
       "claude-sonnet-5[1m]",
     ]);

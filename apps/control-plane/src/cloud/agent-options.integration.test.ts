@@ -33,7 +33,7 @@ database("GET /v1/cloud-v2/workspaces/:id/agent-options", () => {
       credentialId: row.credential_id, credentialRevision: Number(row.credential_revision), models, allModels, consent: "zeros-managed" });
   };
   const curated = (agent: string) => cloudAgentPickerCatalog().find(family => family.agent === agent)!.models
-    .filter(model => !model.liveRequired).map(model => model.id);
+    .filter(model => !model.liveRequired && !model.newRuntime).map(model => model.id);
 
   it("gives the creator of a creator-only workspace its own logins and the curated rows, without waking it", async () => {
     await f.login(f.creator, "claude");
