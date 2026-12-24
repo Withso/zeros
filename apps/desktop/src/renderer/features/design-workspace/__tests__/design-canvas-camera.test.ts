@@ -537,12 +537,29 @@ async function openOverview(count = 200, deviceScaleFactor = 1) {
         <div data-design-frame-pixels-ready style="position:absolute;inset:40px;background:${["tomato", "teal", "gold", "navy", "orchid"][index % 5]}"></div></article>`).join("")}
     </div></div></div>`);
   await page.addStyleTag({ content: css }); await page.addScriptTag({ content: source });
-  await page.evaluate(() => { (window as any).stopChrome = (window as any).camera.observeDesignCanvasChrome(document.querySelector("#world")); });
-  const camera = (view: { zoom: number; panX?: number; panY?: number }, gesture = false) => page.evaluate(({ view, gesture }) => {
+  await page.evaluate(() => {
+    const timers = new Map<number, () => void>(); let last = 0;
+    Object.assign(window, {
+      setTimeout: (run: () => void) => (timers.set(++last, run), last),
+      clearTimeout: (id: number) => timers.delete(id),
+      rest: () => { for (const [id, run] of [...timers]) { timers.delete(id); run(); } },
+    });
+    (window as any).stopChrome = (window as any).camera.observeDesignCanvasChrome(document.querySelector("#world"));
+  });
+  type View = { zoom: number; panX?: number; panY?: number };
+  /** One camera step, with no time after it. */
+  const move = (view: View, gesture = true) => page.evaluate(({ view, gesture }) => {
     const world = document.querySelector<HTMLDivElement>("#world")!;
     (window as any).camera.paintDesignCanvasCamera(world, { panX: 0, panY: 0, ...view }, gesture, { width: 495, height: 295 });
     return { shared: world.hasAttribute("data-design-canvas-shared-layer"), transform: world.style.transform };
   }, { view, gesture });
+  /** Lets every pending wait of the camera end. */
+  const rest = () => page.evaluate(() => {
+    (window as any).rest();
+    const world = document.querySelector<HTMLDivElement>("#world")!;
+    return { shared: world.hasAttribute("data-design-canvas-shared-layer"), transform: world.style.transform };
+  });
+  const camera = async (view: View) => { await move(view, false); return rest(); };
   const session = await page.context().newCDPSession(page);
   let layers = 0;
   session.on("LayerTree.layerTreeDidChange", (event: { layers?: { drawsContent: boolean }[] }) => {
@@ -554,7 +571,7 @@ async function openOverview(count = 200, deviceScaleFactor = 1) {
     await page.screenshot();
     return layers;
   };
-  return { page, camera, drawnLayers };
+  return { page, move, rest, camera, drawnLayers };
 }
 
 it("draws a crowded overview from one shared compositor layer and gives every frame its own again when fewer are in view", async () => {
@@ -608,7 +625,7 @@ it.each([[0.1, 1], [0.0973, 1], [0.0296766, 1], [0.0973, 2]])("shows the same sh
   } finally { await page.close(); }
 });
 
-it("switches to and from the shared layer with two limits and never under a pan", async () => {
+it("switches to and from the shared layer with two limits", async () => {
   const { page, camera } = await openOverview();
   try {
     // 10 columns with 6, 7, 6 and 4 rows of frames in view.
@@ -616,32 +633,54 @@ it("switches to and from the shared layer with two limits and never under a pan"
     expect((await camera({ zoom: 0.1, panY: 90 })).shared).toBe(true);
     expect((await camera({ zoom: 0.1, panY: 120 })).shared).toBe(true);
     expect((await camera({ zoom: 0.1, panY: 180 })).shared).toBe(false);
-    // Panning into the crowd waits for the rest of the movement.
-    expect((await camera({ zoom: 0.1, panY: 90 }, true)).shared).toBe(false);
-    expect((await camera({ zoom: 0.1, panY: 0 }, true)).shared).toBe(false);
-    expect((await camera({ zoom: 0.1, panY: 0 })).shared).toBe(true);
-    // Every zoom step draws all pixels again anyway.
-    expect((await camera({ zoom: 0.2 }, true)).shared).toBe(false);
-    expect((await camera({ zoom: 0.1 }, true)).shared).toBe(true);
+  } finally { await page.close(); }
+});
+
+it("never switches layers while the canvas moves or a pointer is held, only after a rest", async () => {
+  const { page, move, rest, camera } = await openOverview();
+  try {
+    expect((await camera({ zoom: 0.2 })).shared).toBe(false);
+    // A pan and a zoom into the crowd both keep the layers they began with.
+    expect((await move({ zoom: 0.1 })).shared).toBe(false);
+    expect((await move({ zoom: 0.1, panY: -20 })).shared).toBe(false);
+    expect((await rest()).shared).toBe(false);
+    // The movement ends, the next push begins before the canvas has rested.
+    expect((await move({ zoom: 0.1, panY: -20 }, false)).shared).toBe(false);
+    expect((await move({ zoom: 0.09, panY: -20 })).shared).toBe(false);
+    expect((await rest()).shared).toBe(false);
+    expect((await move({ zoom: 0.1 }, false)).shared).toBe(false);
+    expect(await rest()).toMatchObject({ shared: true, transform: expect.stringContaining("translate3d") });
+    // The way back is the same.
+    expect((await move({ zoom: 0.2 })).shared).toBe(true);
+    expect((await rest()).shared).toBe(true);
+    expect((await move({ zoom: 0.2 }, false)).shared).toBe(true);
+    await page.mouse.move(250, 150); await page.mouse.down();
+    expect((await rest()).shared).toBe(true);
+    await page.mouse.up();
+    expect(await rest()).toEqual({ shared: false, transform: "translate(0px, 0px) scale(0.2)" });
+    // A movement that comes back before its rest ends leaves nothing to switch.
+    await move({ zoom: 0.1 }, false);
+    await move({ zoom: 0.2 }, false);
+    expect((await rest()).shared).toBe(false);
   } finally { await page.close(); }
 });
 
 it("rests the shared layer on whole device pixels and keeps the exact camera while zooming and on ordinary pages", async () => {
-  const { page, camera } = await openOverview();
+  const { page, move, camera } = await openOverview();
   try {
     /** The layer starts 2,097,152 canvas pixels before the origin. */
-    const place = async (...input: Parameters<typeof camera>) => {
-      const [, x, y] = /^translate3d\((.+)px, (.+)px, 0px\)/.exec((await camera(...input)).transform)!.map(Number);
-      const offPixel = [x!, y!].map(pan => { const corner = pan - 2_097_152 * input[0].zoom; return Math.abs(corner - Math.round(corner)); });
+    const place = async (step: typeof camera, view: Parameters<typeof camera>[0]) => {
+      const [, x, y] = /^translate3d\((.+)px, (.+)px, 0px\)/.exec((await step(view)).transform)!.map(Number);
+      const offPixel = [x!, y!].map(pan => { const corner = pan - 2_097_152 * view.zoom; return Math.abs(corner - Math.round(corner)); });
       return { x: x!, y: y!, offPixel: Math.max(...offPixel) };
     };
     await camera({ zoom: 0.1 });
-    expect((await camera({ zoom: 0.101, panX: 3.4, panY: -2.6 }, true)).transform).toBe("translate3d(3.4px, -2.6px, 0px) scale(0.101)");
-    const rest = await place({ zoom: 0.101, panX: 3.4, panY: -2.6 });
+    expect((await move({ zoom: 0.101, panX: 3.4, panY: -2.6 })).transform).toBe("translate3d(3.4px, -2.6px, 0px) scale(0.101)");
+    const rest = await place(camera, { zoom: 0.101, panX: 3.4, panY: -2.6 });
     expect(rest.offPixel).toBeLessThan(1e-4);
     expect(Math.abs(rest.x - 3.4)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(rest.y + 2.6)).toBeLessThanOrEqual(0.5);
-    const pan = await place({ zoom: 0.101, panX: 5.6, panY: -2.6 }, true);
+    const pan = await place(move, { zoom: 0.101, panX: 5.6, panY: -2.6 });
     expect(pan.offPixel).toBeLessThan(1e-4);
     expect(pan.x - rest.x).toBeCloseTo(2, 4);
     expect(pan.y).toBe(rest.y);
@@ -650,18 +689,18 @@ it("rests the shared layer on whole device pixels and keeps the exact camera whi
 });
 
 it("holds the name under a resting pointer while a crowded overview moves and opens the frame it ends on", async () => {
-  const { page, camera } = await openOverview();
+  const { page, move, camera } = await openOverview();
   try {
     await camera({ zoom: 0.1 });
     await page.mouse.move(20, 10);
     const pointed = () => page.locator("[data-design-frame-pointer]").evaluateAll(frames => frames.map(frame => (frame as HTMLElement).dataset.designFrame));
     expect(await pointed()).toEqual(["f0"]);
-    await camera({ zoom: 0.1, panX: -50 }, true);
+    await move({ zoom: 0.1, panX: -50 });
     expect(await pointed()).toEqual(["f0"]);
     await camera({ zoom: 0.1, panX: -100 });
     expect(await pointed()).toEqual(["f2"]);
     // A press in the middle of a movement still finds what lies under it.
-    await camera({ zoom: 0.1, panX: -150 }, true);
+    await move({ zoom: 0.1, panX: -150 });
     await page.mouse.down();
     expect(await pointed()).toEqual(["f3"]);
     await page.mouse.up();
@@ -669,7 +708,7 @@ it("holds the name under a resting pointer while a crowded overview moves and op
 });
 
 it("rescales a crowded overview's frame edges in turns while zooming and all of them exactly at rest", async () => {
-  const { page, camera } = await openOverview(100);
+  const { page, move, camera } = await openOverview(100);
   try {
     const scales = () => page.locator("[data-design-frame]").evaluateAll(frames => frames.map(frame =>
       Number((frame as HTMLElement).style.getPropertyValue("--design-canvas-zoom"))));
@@ -677,7 +716,7 @@ it("rescales a crowded overview's frame edges in turns while zooming and all of 
     let before = await scales();
     expect(new Set(before)).toEqual(new Set([0.045]));
     for (let zoom = 0.045; zoom > 0.02; zoom *= 0.98) {
-      await camera({ zoom }, true);
+      await move({ zoom });
       const now = await scales();
       expect(now.filter((scale, index) => scale !== before[index]).length).toBeLessThanOrEqual(26);
       // No edge drifts far from its screen pixel meanwhile.

@@ -68,7 +68,12 @@ const SHARED_LAYER_RELEASE_FRAMES = 48;
 /** How far the shared layer reaches past the canvas origin, twice the limit of
  * a frame's place. The stylesheet draws it (data-design-canvas-shared-layer). */
 const SHARED_LAYER_REACH = 2_097_152;
+/** A switch draws everything in view once more, a visible stall in a movement.
+ * People pinch and swipe in short pushes, so it waits for this much rest. */
+const SHARED_LAYER_REST_MS = 300;
 const sharedLayers = new WeakSet<HTMLDivElement>();
+const framesInView = new WeakMap<HTMLDivElement, number>();
+const pendingLayerSwitches = new WeakMap<HTMLDivElement, number>();
 const transformZooms = new WeakMap<HTMLDivElement, number>();
 
 /** The scale this module last wrote and the inline style text it left. An
@@ -314,9 +319,7 @@ export function paintDesignFrameVisibility(element: HTMLElement, context?: Chrom
   if (!paintingWorlds.has(world)) repaintDesignCanvasPixels(world);
 }
 
-/** Returns whether the world moved to or from the shared layer, which draws
- * its transform differently. */
-function paintCanvasChrome(world: HTMLDivElement, gesture = world.hasAttribute("data-design-camera-gesture")): boolean {
+function paintCanvasChrome(world: HTMLDivElement, gesture = world.hasAttribute("data-design-camera-gesture")): void {
   const pending = pendingChromePaints.get(world);
   if (pending !== undefined) { window.cancelAnimationFrame(pending); pendingChromePaints.delete(world); }
   paintingWorlds.add(world);
@@ -332,19 +335,35 @@ function paintCanvasChrome(world: HTMLDivElement, gesture = world.hasAttribute("
       const painted = paintedFrameVisibility.get(element);
       if (painted && !painted.sourceOutside && !painted.tiled) inView++;
     }
-    // A pan moves finished pixels, so it never switches layers under them.
-    const panning = gesture && transformZooms.get(world) === paintedViews.get(world)?.zoom;
-    return !panning && viewportSizes.has(world) && paintSharedLayer(world, inView);
+    if (viewportSizes.has(world)) framesInView.set(world, inView);
   } finally { paintingWorlds.delete(world); }
 }
 
-function paintSharedLayer(world: HTMLDivElement, inView: number): boolean {
-  const before = sharedLayers.has(world);
-  const shared = inView > (before ? SHARED_LAYER_RELEASE_FRAMES : SHARED_LAYER_FRAMES);
-  if (shared === before) return false;
-  if (shared) sharedLayers.add(world); else sharedLayers.delete(world);
-  world.toggleAttribute("data-design-canvas-shared-layer", shared);
-  return true;
+function sharedLayerDue(world: HTMLDivElement): boolean {
+  const shared = sharedLayers.has(world), inView = framesInView.get(world);
+  return inView !== undefined && shared !== (inView > (shared ? SHARED_LAYER_RELEASE_FRAMES : SHARED_LAYER_FRAMES));
+}
+
+function cancelLayerSwitch(world: HTMLDivElement): void {
+  window.clearTimeout(pendingLayerSwitches.get(world));
+  pendingLayerSwitches.delete(world);
+}
+
+/** Moves a resting world to or from the shared layer. A held pointer may drag
+ * a frame or a layer, so the switch waits for its release as well. */
+function switchLayerAtRest(world: HTMLDivElement): void {
+  if (pendingLayerSwitches.has(world) || world.hasAttribute("data-design-camera-gesture") || !sharedLayerDue(world)) return;
+  pendingLayerSwitches.set(world, window.setTimeout(() => {
+    pendingLayerSwitches.delete(world);
+    if (world.closest("[data-design-canvas-viewport]:active")) return switchLayerAtRest(world);
+    const view = paintedViews.get(world);
+    if (!view || !sharedLayerDue(world)) return;
+    const shared = !sharedLayers.has(world);
+    if (shared) sharedLayers.add(world); else sharedLayers.delete(world);
+    world.toggleAttribute("data-design-canvas-shared-layer", shared);
+    paintCameraTransform(world, view, false);
+    repaintDesignCanvasPixels(world);
+  }, SHARED_LAYER_REST_MS));
 }
 
 /** A shared layer needs its own compositing reason, or Chromium folds it into
@@ -370,10 +389,9 @@ function paintCameraTransform(world: HTMLDivElement, view: DesignViewport, gestu
  * the painted camera before their first visible frame, without a React wait. */
 export function observeDesignCanvasChrome(world: HTMLDivElement): () => void {
   const refresh = () => {
-    const view = paintedViews.get(world);
-    if (paintCanvasChrome(world) && view)
-      paintCameraTransform(world, view, world.hasAttribute("data-design-camera-gesture"));
+    paintCanvasChrome(world);
     repaintDesignCanvasPixels(world);
+    switchLayerAtRest(world);
   };
   const schedule = () => {
     if (pendingChromePaints.has(world)) return;
@@ -414,6 +432,7 @@ export function observeDesignCanvasChrome(world: HTMLDivElement): () => void {
   refresh();
   return () => {
     observer.disconnect();
+    cancelLayerSwitch(world);
     pointer?.dispose(); canvasPointers.delete(world);
     hoveredFrames.delete(world);
     const pending = pendingChromePaints.get(world);
@@ -452,9 +471,13 @@ export function paintDesignCanvasCamera(
 ): void {
   if (!world) return;
   if (size) { viewportSizes.set(world, size); canvasPointers.get(world)?.resize(size); }
+  const before = paintedViews.get(world);
+  if (gestureActive || before?.zoom !== viewport.zoom || before.panX !== viewport.panX || before.panY !== viewport.panY)
+    cancelLayerSwitch(world);
   paintedViews.set(world, viewport);
   paintCanvasChrome(world, gestureActive);
   paintCameraTransform(world, viewport, gestureActive);
   world.toggleAttribute("data-design-camera-gesture", gestureActive);
   repaintDesignCanvasPixels(world);
+  switchLayerAtRest(world);
 }
