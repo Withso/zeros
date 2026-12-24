@@ -5,6 +5,8 @@ import { compareVersions } from "../agents/probes";
 /** The agents Zeros can install on a host, each into a folder of its own that nobody's own installation shares. */
 export const INSTALLABLE_AGENTS = ["claude", "codex", "cursor", "opencode"] as const;
 export type InstallableAgent = (typeof INSTALLABLE_AGENTS)[number];
+/** What lies in a folder of its own below `agent-runtimes`. */
+export type InstalledPart = InstallableAgent | "claude-library";
 
 export interface AgentDownload {
   url: string;
@@ -37,7 +39,7 @@ export interface AgentRelease extends AgentDownload {
   macosTeamId?: string;
 }
 
-const CLAUDE = "2.1.353";
+export const CLAUDE = "2.1.353";
 /**
  * `platforms` of https://downloads.claude.ai/claude-code-releases/2.1.353/manifest.json. Its signature was checked with
  * the maker's key 31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE when these were taken over.
@@ -77,6 +79,16 @@ const npm = (name: string, version: string, bytes: number, sha512: string, files
   url: `https://registry.npmjs.org/${name}/-/${name.split("/").at(-1)}-${version}.tgz`, bytes, digest: ["sha512", Buffer.from(sha512, "base64").toString("hex")],
   npm: { files, into: `node_modules/${name}` },
 });
+/**
+ * Claude's library, which starts and drives its program: the release of it that names `CLAUDE` as its own program, so the
+ * two move together. A public package holds nothing of an agent's maker, so it loads this from npm. The one before stays
+ * usable, as with the programs.
+ */
+export const claudeLibraries: readonly AgentRelease[] = [
+  { ...npm("@anthropic-ai/claude-agent-sdk", "0.3.353", 1_648_154, "hdFaGUX33nWSO+jr3wkwv48JOYfmWsyetA6u6HB5P9ig925ImL1qh613YZDW0Ut/dF5Qi1MX9kyrYA5s/fJ6qw==", /^(?:package\.json|LICENSE\.md|sdk\.mjs)$/),
+    version: "0.3.353", system: "any", unpackedBytes: 1_492_392, executable: "node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs", executableSha256: "a6db9677d0a8a90e454565944644b2b6f1ae039a765d357157bcbf2be24abb58",
+    filesSha256: "8406ee59a1ca46f637884eaae42014035149e1a3240368c33260c8cf9596abc1", hosts: ["registry.npmjs.org"] },
+];
 /** Cursor's SDK as npm has it, with the one package it asks for. Its sandbox helper and command parser stay out: no host uses them. */
 const cursorSdk = npm("@cursor/sdk", CURSOR, 6_101_687, "O89phXQoxJYW1r+l/r9lvw00HrrUL0GQ3o4v2C29CchZxZ+zgyK7XC3iYGp0Y1+sd0xy3syqOxWK/7mOLnuEVA==",
   /^(?:package\.json|LICENSE\.md|dist\/cjs\/(?:package\.json|(?:index|\d+)\.js))$/);

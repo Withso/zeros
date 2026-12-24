@@ -7,6 +7,7 @@ import { gitActorEnvironment } from "../git/host-git-environment";
 import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
 import { createHash, randomUUID } from "node:crypto";
+import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import { PUBLISH_SERVER, PUBLISH_TOOL, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
@@ -693,6 +694,7 @@ export class HostAgentSessions {
    * ended is let go first, so the chat's next turn resumes it in a new one.
    */
   private async failureText(turn: Turn, error: unknown): Promise<string> {
+    if (error instanceof ClaudeLibraryError) return error.inChat;
     const failure = error instanceof AgentFailureError ? error.failure : undefined;
     if (failure?.exit) turn.exit = { code: failure.exit.code };
     if (turn.exit || error instanceof JsonRpcClosedError) {
@@ -1037,6 +1039,11 @@ export class HostAgentSessions {
     const previous = existing ?? this.retiring.get(turn.chatId);
     if (previous) {
       await this.retireIdle(gateway, turn.chatId, previous);
+      this.requireAccess(turn);
+    }
+    // May load for a while, so before the program is checked for its start.
+    if (turn.provider === "claude") {
+      await claudeLibrary({ home: this.home, signal: turn.abort.signal });
       this.requireAccess(turn);
     }
     this.endIdleBeyond(gateway, HOST_IDLE_SESSIONS - 1);

@@ -10,13 +10,13 @@ function field(bytes) {
   return Buffer.concat([size, data]);
 }
 
-export function signIndex(folder, key, arch = process.arch) {
+export function signIndex(folder, key, arch = process.arch, platform = process.platform) {
   const entries = readdirSync(folder).sort().map(name => {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]+$/.test(name)) throw Error("Unsupported standalone filename.");
     const bytes = readFileSync(join(folder, name));
     return [createHash("sha256").update(bytes).digest("hex"), bytes.length, name].join(" ");
   });
-  const index = Buffer.from([`zeros-host-v1 ${process.platform} ${arch}`, ...entries, ""].join("\n"));
+  const index = Buffer.from([`zeros-host-v1 ${platform} ${arch}`, ...entries, ""].join("\n"));
   const publicKey = createPublicKey(key).export({ format: "jwk" });
   const algorithm = field("ssh-ed25519");
   const ssh = Buffer.concat([algorithm, field(Buffer.from(publicKey.x, "base64url"))]);

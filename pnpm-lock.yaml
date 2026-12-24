@@ -604,6 +604,9 @@ importers:
       '@noble/curves':
         specifier: 2.2.0
         version: 2.2.0
+      '@zeros/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 5.20261210.1

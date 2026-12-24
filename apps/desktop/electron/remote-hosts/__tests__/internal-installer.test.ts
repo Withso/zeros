@@ -89,6 +89,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     },
     "./controller-identity": { syncDirectory: (dir: string) => { if (dir === root && fault === "sync") fail(); } },
     "./host-install": { lockHostInstallation: () => ({ owned() {}, lock: { release() { if (fault === "install-lock") fail(); } } }) },
+    "../../src/cli-place": { builtPlace: null },
     "../../src/engine/host/approval-args": { hostApprovalCode },
     "../../src/engine/host/private-file": {},
     "../../src/engine/host/update-record": { PENDING_UPDATE: "pending-update", UPDATE_ID: "pending-update-id" },
@@ -908,6 +909,62 @@ installed("takes a release over HTTPS, and follows no redirect", async () => {
   // A certificate nobody trusts here.
   expect((await f.tick()).status).toBe(1);
   expect(await f.tick("", { NODE_EXTRA_CA_CERTS: cert })).toMatchObject({ status: 0, output: expect.stringMatching(/version 2/) });
+}, 30000);
+
+/** GitHub's release and its file server, for a released build: `answer` says what each address gives. */
+async function released(answer: (host: string, name: string) => { to?: string; file?: string | Buffer }) {
+  const f = await automatic(), tls = testCertificate(), preload = join(f.home, "github.cjs"), asked: string[] = [];
+  const server = createSecureServer(tls, (req, res) => {
+    const [host] = req.headers.host!.split(":"), name = req.url!.split("/").at(-1)!.split("?")[0]!;
+    asked.push(host + req.url);
+    const { to, file } = answer(host!, name);
+    if (to) return res.writeHead(302, { location: to }).end();
+    if (file === undefined) return res.writeHead(404).end();
+    res.end(file);
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  onTestFinished(() => { server.close(); });
+  fs.writeFileSync(preload, `globalThis.__ZEROS_CLI_PLACE__ = { place: "alpha", packages: "https://github.com/o/r/releases/download/zeros-alpha/" };
+    const https = require("node:https"), { get } = https;
+    https.get = (url, options, done) => get({ host: "127.0.0.1", port: ${(server.address() as { port: number }).port}, path: url.pathname + url.search, headers: { host: url.host }, rejectUnauthorized: false, ...options }, done);`);
+  return { ...f, asked, tick: () => f.tick("", { NODE_OPTIONS: `--require ${preload}` }) };
+}
+const CDN = "https://release-assets.githubusercontent.com/files/";
+
+installed("updates a released build from its own release, by checksum and with GitHub's one forwarding, without any file here", async () => {
+  let list = "", files = new Map<string, Buffer>(), source = "";
+  const f = await released((host, name) => host === "github.com" ? { to: `${CDN}${name}?signed=1` } : { file: name === `zeros-linux-${process.arch}` ? list : files.get(name) });
+  source = f.source;
+  const pack = () => {
+    files = new Map(fs.readdirSync(source).map(name => { const data = fs.readFileSync(join(source, name)); return [createHash("sha256").update(data).digest("hex"), data]; }));
+    const lines = fs.readdirSync(source).map(name => { const data = fs.readFileSync(join(source, name)); return `${createHash("sha256").update(data).digest("hex")} ${data.length} ${name}`; });
+    list = [`zeros-host-v1 linux ${process.arch}`, ...lines, "-----BEGIN SSH SIGNATURE-----", "x", ""].join("\n");
+  };
+  pack();
+  const swap = (from: string, to: string) => { const kept = files.get(from)!; files.set(from, Buffer.from(to)); return () => files.set(from, kept); };
+  const host = list.split("\n").find(line => line.endsWith(" host.cjs"))!.split(" ")[0]!, undo = swap(host, "x".repeat(files.get(host)!.length));
+  expect((await f.tick()).status).toBe(1);
+  expect([fs.existsSync(join(f.root, "build-2")), f.active()]).toEqual([false, ["a", "b"]]);
+  undo();
+  expect(await f.tick()).toMatchObject({ status: 0, output: expect.stringMatching(/version 2/) });
+  expect(f.asked.every(url => /^(github\.com\/o\/r\/releases\/download\/zeros-alpha|release-assets\.githubusercontent\.com\/files)\/(zeros-linux-\w+|[a-f0-9]{64})(\?signed=1)?$/.test(url))).toBe(true);
+  // A file here can only switch it off or choose the hour. It can't name another place.
+  const before = f.asked.length;
+  fs.unlinkSync(join(f.root, "update-ended"));
+  for (const change of [{ port: 1 }, { feed: "https://elsewhere.example/" }]) {
+    fs.writeFileSync(join(f.root, "update-policy.json"), JSON.stringify({ enabled: true, ...change }), { mode: 0o600 });
+    expect((await f.tick()).status).toBe(1);
+  }
+  fs.writeFileSync(join(f.root, "update-policy.json"), JSON.stringify({ enabled: false }), { mode: 0o600 });
+  expect((await f.tick()).output).toMatch(/disabled/i);
+  expect(f.asked).toHaveLength(before);
+}, 60000);
+
+installed.each([["to another host", "https://elsewhere.example/x"], ["to a host that only ends alike", "https://evilgithubusercontent.com/x"], ["without HTTPS", "http://release-assets.githubusercontent.com/x"],
+  ["to another port", "https://release-assets.githubusercontent.com:8443/x"], ["with a name and password", "https://a:b@release-assets.githubusercontent.com/x"], ["a second time", CDN + "again"]])("follows no forwarding %s", async (_, to) => {
+  const f = await released((host, name) => host === "github.com" ? { to } : name === "again" ? { to: CDN + "there" } : { file: "" });
+  expect((await f.tick()).status).toBe(1);
+  expect(f.asked).toHaveLength(to.endsWith("again") ? 2 : 1);
 }, 30000);
 
 installed("can uninstall after disabling a staged automatic update", async () => {
