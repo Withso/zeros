@@ -203,16 +203,18 @@ describe("composer selection at send", () => {
 
   it("keeps Queue-click intent distinct from Enter's saved behavior", () => {
     const source = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
-    const clickStart = source.indexOf("onSubmit={(e) => {");
-    const clickEnd = source.indexOf("<PromptInputBody", clickStart);
-    expect(source.slice(clickStart, clickEnd)).toContain("composerSubmit.followUpBehaviorOverride");
+    const box = readFileSync(new URL("../chat-box.tsx", import.meta.url), "utf8");
+    const clickStart = box.indexOf("onSubmit={(e) => {");
+    const clickEnd = box.indexOf("<PromptInputBody", clickStart);
+    expect(box.slice(clickStart, clickEnd)).toContain("composerSubmit.followUpBehaviorOverride");
 
     const enterStart = source.indexOf("submitRef.current =");
     const enterEnd = source.indexOf("// InlineEdit", enterStart);
     expect(source.slice(enterStart, enterEnd)).toContain("submitComposer(undefined, recordActivity)");
 
-    const buttonStart = source.indexOf("<PromptInputSubmit", clickStart);
-    expect(source.slice(buttonStart, source.indexOf("// submitted:", buttonStart))).toContain("aria-keyshortcuts={composerSendShortcut}");
+    const buttonStart = box.indexOf("<PromptInputSubmit", clickStart);
+    expect(box.slice(buttonStart, box.indexOf("/>", buttonStart))).toContain("aria-keyshortcuts={composerSendShortcut}");
+    expect(source).toContain("shortcut: composerSendShortcut,");
     const shortcut = source.slice(source.indexOf("const composerSendShortcut ="), source.indexOf("\n", source.indexOf("const composerSendShortcut =")));
     expect(shortcut).toContain('composerSubmit.primary === "queue"');
   });
