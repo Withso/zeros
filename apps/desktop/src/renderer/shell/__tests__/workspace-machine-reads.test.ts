@@ -13,3 +13,9 @@ it("reads every Local workspace, and a cloud workspace only while it is selected
   expect(readsWorkspaceMachine(A, null)).toBe(false);
   expect(readsWorkspaceMachine(A, "/personal/project")).toBe(false);
 });
+
+it("never reads another computer for a row", () => {
+  const there = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  expect(readsWorkspaceMachine(there, null)).toBe(false);
+  expect(readsWorkspaceMachine(there, there)).toBe(false);
+});
