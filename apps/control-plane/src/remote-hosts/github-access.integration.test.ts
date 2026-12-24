@@ -132,6 +132,22 @@ test("two replicas answer once, persist only ciphertext and retry revocation aft
   expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBe(0);
 });
 
+test("while connections are paused it gives no token, takes back the ones it gave, and doesn't use up the operation", async () => {
+  const f = setup(), pause = (paused: boolean) => pool.query("INSERT INTO remote_access_pause(paused) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET paused=excluded.paused", [paused]);
+  const kept = async () => (await pool.query("SELECT 1 FROM remote_github_revocations")).rowCount;
+  expect((await f.send(request())).status).toBe(200);
+  f.state.revoked = true;
+  await f.restart().revocations.sweep();
+  expect(await kept()).toBe(1);
+  await pause(true);
+  const body = request(), refused = await f.send(body);
+  expect([refused.status, await refused.json()]).toEqual([503, { error: { code: "remote-access-paused", message: "Zeros has paused connections between computers. Nothing was removed." } }]);
+  await f.restart().revocations.sweep();
+  expect(await kept()).toBe(0);
+  await pause(false);
+  expect(await (await f.send(body)).json()).toMatchObject({ state: "token" });
+});
+
 test("only a clear refusal loses repository access, and a lost reply never allows another mint", async () => {
   const f = setup();
   for (const status of [403,429,500,503,408,200,404]) {

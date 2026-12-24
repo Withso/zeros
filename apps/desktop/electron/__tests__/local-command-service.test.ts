@@ -210,6 +210,25 @@ describe("local command service", () => {
     await s.service.stop();
   });
 
+  it.each([["remote-access-paused", 503, true], ["remote_machines_not_available", 403, true], ["unavailable", 503, false]] as const)(
+    "a stream refused with %s ends what runs here: %s %s", async (code, status, ends) => {
+      let signal: AbortSignal | undefined, refused = 0, open = true;
+      const s = await setup({ alwaysAllow: true, run: async (_input, abort) => new Promise(resolve => {
+        signal = abort; abort.addEventListener("abort", () => resolve({ outcome: "cancelled" }), { once: true }); }) });
+      const events = s.deps.events;
+      s.deps.events = async function* (device, abort) {
+        if (!open) { if (++refused > 3) await new Promise(() => undefined); throw new DeviceControlError(status, code); }
+        yield* events(device, abort);
+      };
+      s.push({ event: "request", data: notice(R1) });
+      await until(() => signal);
+      open = false;
+      s.push(null);
+      await until(() => refused > 3);
+      expect(signal!.aborted).toBe(ends);
+      expect(s.calls.filter(call => call === "register")).toHaveLength(1);
+    });
+
   // Escaped in CI: Stop arrived between the claim and the process start, was lost, and the command ran anyway.
   it("never starts a command that was stopped while its claim was in flight", async () => {
     let s!: Awaited<ReturnType<typeof setup>>;

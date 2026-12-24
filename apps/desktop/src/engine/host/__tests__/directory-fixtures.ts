@@ -11,7 +11,7 @@ type Facts = Omit<RemoteDirectory, "format" | "audience" | "nonce" | "issuedAt">
 
 /** A control plane on loopback that answers one host over HTTP, holding a question until it has something newer. */
 export async function loopbackDirectory(audience: RemoteDirectory["audience"], facts: Facts, holdMs = 25_000) {
-  let current = facts, reachable = true, secrets = [{ sequence: 1, secret: randomBytes(32) }], issuer = directorySigner(secrets);
+  let current = facts, reachable = true, paused = false, secrets = [{ sequence: 1, secret: randomBytes(32) }], issuer = directorySigner(secrets);
   const github: RemoteGithubIntent[] = [], received: string[] = [];
   const asked: Array<{ after: number | null; keySequence: number }> = [];
   /** What it says to a computer that names its Relay room. An older Zeros has no such route; 30 days after a removal the computer is unknown. */
@@ -51,7 +51,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
         return void response.writeHead(403).end();
       const question = RemoteDirectoryRequestSchema.parse(JSON.parse(payload));
       asked.push({ after: question.after, keySequence: question.keySequence });
-      if (question.after === current.revision)
+      if (!paused && question.after === current.revision)
         await new Promise<void>(resolve => {
           const done = () => { clearTimeout(timer); waiting.delete(done); resolve(); };
           const timer = setTimeout(done, holdMs);
@@ -60,6 +60,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
         });
       if (!reachable) return void response.destroy();
       if (rooms as string === "forgotten") return void response.writeHead(403).end();
+      if (paused) return void response.writeHead(503, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "remote-access-paused" } }));
       const reply = question.after === current.revision ? { state: "unchanged" } : {
         state: "directory", keys: issuer.links(question.keySequence) ?? [],
         directory: issuer.sign({ format: needsFormatTwo(current) ? 2 : 1, audience, nonce: question.nonce, issuedAt: Date.now(), ...current }),
@@ -78,6 +79,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
     /** The next revision, sent to a host that is waiting. */
     publish(change: Partial<Facts>) { current = { ...current, ...change, revision: change.revision ?? current.revision + 1 }; wake(); },
     rotate() { secrets = [...secrets, { sequence: secrets.length + 1, secret: randomBytes(32) }]; issuer = directorySigner(secrets); },
+    pause(value: boolean) { paused = value; if (value) wake(); },
     reach(value: boolean) { reachable = value; if (!value) { wake(); server.closeAllConnections(); } },
     close: () => new Promise<void>(resolve => { server.close(() => resolve()); wake(); server.closeAllConnections(); }),
   };

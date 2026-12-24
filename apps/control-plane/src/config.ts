@@ -318,8 +318,9 @@ export type Config = {
   /** REMOTE_MACHINES_ENABLED: enrolled hosts and their signed directories (remote-hosts/machines.ts). Never
    * Production: people's devices and machine access are recorded, which isn't approved there yet.
    * The secrets sign directories, newest last; an earlier one stays to vouch for the next (REMOTE_DIRECTORY_SECRETS).
-   * `relaySecret` (REMOTE_RELAY_SECRET): Alpha's Relay issuer; a preview derives its own. */
-  remoteMachines?: { secrets: DirectorySecret[]; relaySecret?: Buffer };
+   * `relaySecret` (REMOTE_RELAY_SECRET): Alpha's Relay issuer; a preview derives its own.
+   * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts). */
+  remoteMachines?: { secrets: DirectorySecret[]; relaySecret?: Buffer; paused?: true };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
   isProduction: boolean;
@@ -1411,18 +1412,18 @@ function traceExportUrl(raw: string | undefined): string | undefined {
 
 function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], previewProof: string | undefined): Config["remoteMachines"] {
   const enabled = env.REMOTE_MACHINES_ENABLED?.trim().toLowerCase() || "off";
-  if (!["off", "on"].includes(enabled)) throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED must be off or on");
+  if (!["off", "on", "paused"].includes(enabled)) throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED must be off, on or paused");
   if (enabled === "off") return undefined;
   if (channel === "production") throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED is for Dev and Alpha only");
-  const relay = env.REMOTE_RELAY_SECRET?.trim();
+  const relay = env.REMOTE_RELAY_SECRET?.trim(), paused = enabled === "paused" ? { paused: true as const } : {};
   if (channel === "alpha" ? !/^[0-9a-f]{64}$/.test(relay ?? "") : relay !== undefined)
     throw new Error("Invalid environment: REMOTE_RELAY_SECRET must be 64 hex characters in Alpha, and is for Alpha only");
   const configured = env.REMOTE_DIRECTORY_SECRETS?.trim();
   // A preview has one secret; the signer derives this key from it under its own label.
-  if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }] };
+  if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }], ...paused };
   const secrets = (configured ?? "").split(",").map(part => /^([1-9][0-9]{0,5}):([0-9a-f]{64})$/.exec(part.trim()));
   if (secrets.some(match => !match)) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
-  return { secrets: secrets.map(match => ({ sequence: Number(match![1]), secret: Buffer.from(match![2]!, "hex") })), ...(relay && { relaySecret: Buffer.from(relay, "hex") }) };
+  return { secrets: secrets.map(match => ({ sequence: Number(match![1]), secret: Buffer.from(match![2]!, "hex") })), ...(relay && { relaySecret: Buffer.from(relay, "hex") }), ...paused };
 }
 
 function loadPreviewGithub(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], development: DevelopmentIdentity | undefined,

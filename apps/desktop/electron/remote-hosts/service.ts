@@ -301,7 +301,7 @@ const EXPIRY_CHECK_MS = 60_000;
 const ZEROS_ASK_MS = 5 * 60_000;
 const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
 const RECONNECTS_AT_ONCE = 3;
-/** Before each try to connect again. After these, and without an end, every ten minutes; every minute while a visible window shows its work. */
+/** Before each try to connect again. After these, and without an end, every ten minutes; every minute while a visible window shows its work or Zeros has paused connections. */
 const RECONNECT_WAITS_MS = [0, 2_000, 10_000, 30_000, 120_000, 120_000, 120_000, 120_000, 120_000] as const;
 const RECONNECT_LATER_MS = 600_000, RECONNECT_WATCHED_MS = 60_000;
 /** A connection that ended sooner didn't hold, so the next try takes the next wait. */
@@ -1003,9 +1003,11 @@ export class RemoteHostsService {
       signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
     });
     const run = async () => {
+      // Nobody tells the app when a pause for everyone is over.
+      let forEveryone = false;
       for (; wanted(); state.turn++) {
         const wait = RECONNECT_WAITS_MS[state.turn] ?? RECONNECT_LATER_MS;
-        if (wait) await pause(this.watched.has(hostId) ? Math.min(wait, RECONNECT_WATCHED_MS) : wait);
+        if (wait) await pause(forEveryone || this.watched.has(hostId) ? Math.min(wait, RECONNECT_WATCHED_MS) : wait);
         for (let until = 0; wanted() && (until = controller.status(hostId).reading?.retryAt ?? 0) > this.now();) {
           state.turn = 0;
           await pause(until - this.now());
@@ -1021,6 +1023,7 @@ export class RemoteHostsService {
             const reply = await this.reach(caller, hostId).catch(() => refuse("not-connected"));
             if (reply.ok) return;
             ({ reason } = reply);
+            forEveryone = reason === "remote-access-paused";
           } finally {
             this.trying -= 1;
             this.line.shift()?.();

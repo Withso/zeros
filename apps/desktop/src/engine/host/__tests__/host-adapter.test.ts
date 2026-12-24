@@ -3385,12 +3385,12 @@ describe("shared host turns", () => {
     expect((commit.mock.calls[0]![3] as () => boolean)()).toBe(false);
   });
 
-  it("interrupts on directory expiry, holds the backlog, then rechecks it when the directory returns", async () => {
+  it.each(["directory-expired", "remote-access-paused"])("interrupts on %s, holds the backlog, then rechecks it when the directory returns", async reason => {
     const host = await sharedChat();
     await host.run(host.send(other, "revoked while offline"));
     await host.run(host.send(second, "eligible"));
     let expired = true;
-    Object.assign(host.directory, { refusal: () => expired ? "directory-expired" : null });
+    Object.assign(host.directory, { refusal: () => expired ? reason : null });
     await host.adapter.endTurnsWithoutAccess();
     await flush();
     expect(host.prompts()).toEqual(["first"]);

@@ -58,7 +58,9 @@ const LIMITED_FIRST_MS = 60_000;
 const LIMITED_MAX_MS = 30 * 60_000;
 /** The server sends a heartbeat event every 25 s; this long without one is a dead stream. */
 const STREAM_SILENCE_MS = 70_000;
-const codeOf = (error: unknown) => error instanceof DeviceControlError ? (error.status === 401 ? "unauthorized" : error.code.replace(/[^a-z0-9_]/gi, "").slice(0, 40) || "unavailable") : "network";
+const codeOf = (error: unknown) => error instanceof DeviceControlError ? (error.status === 401 ? "unauthorized" : error.code.replace(/[^a-z0-9_-]/gi, "").slice(0, 40) || "unavailable") : "network";
+/** Zeros let go of every paired computer, or of this person's: what runs here ends too, though the pairing stays. */
+const connectionsEnded = (error: unknown) => error instanceof DeviceControlError && (error.code === "remote-access-paused" || error.code === "remote_machines_not_available");
 const authFailure = (code: string) => code === "unauthorized" || code === "session_revoked";
 const idPrefix = (id: string) => id.slice(0, 8);
 
@@ -119,7 +121,7 @@ export class LocalCommandService {
     lifetime?.abort();
     clearInterval(this.heartbeat); this.heartbeat = undefined;
     this.presence = { presenceRequired: false, reachableUntil: null }; this.lastBeatAt = 0; this.streamLive = false; this.syncPushes = false;
-    for (const controller of this.running.values()) controller.abort();
+    this.endCommands();
     for (const pending of this.pending.values()) clearTimeout(pending.timer);
     this.pending.clear(); this.publish();
     this.device = undefined;
@@ -132,7 +134,7 @@ export class LocalCommandService {
   /** Sign-out: unregister first, which removes connections and cancels this Mac's outstanding work. */
   async beforeSignOut(): Promise<void> {
     const device = this.device;
-    for (const controller of this.running.values()) controller.abort();
+    this.endCommands();
     if (device) await this.deps.control.unregister(device).catch(() => {});
     await this.stop();
   }
@@ -161,6 +163,7 @@ export class LocalCommandService {
     void this.serial(requestId, () => this.execute(pending.notice, decision === "deny" ? "deny" : "approve", via));
   }
 
+  private endCommands(): void { for (const controller of this.running.values()) controller.abort(); }
   private publish(): void { this.deps.publish(this.approvals()); }
   private withdraw(requestId: string): void {
     const pending = this.pending.get(requestId);
@@ -209,6 +212,7 @@ export class LocalCommandService {
       } catch (error) {
         if (signal.aborted) return;
         const code = codeOf(error);
+        if (connectionsEnded(error)) this.endCommands();
         this.log(`register failed code=${code}`);
         if (authFailure(code) && !await stillSignedIn()) { this.log("channel stopped reason=signed_out"); return; }
         // An older control plane refuses a capability it does not know: drop the newest one and register again under a
@@ -253,6 +257,7 @@ export class LocalCommandService {
             }
           }
         } catch (error) {
+          if (connectionsEnded(error)) this.endCommands();
           if (reason !== "stale") reason = codeOf(error);
         } finally {
           clearTimeout(watchdog);

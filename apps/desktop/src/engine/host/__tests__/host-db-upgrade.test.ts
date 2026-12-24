@@ -9,6 +9,7 @@ import { classifyDatabaseSchema } from "../../db/migration-backup";
 import { openSqlite } from "../../db/sqlite";
 import { hostDeviceSigner, readHostDeviceKey, readHostDeviceKeyIntent, type HostKeyStore } from "../device-key-store";
 import { HostControllers } from "../controllers";
+import { HostDirectoryStore } from "../directory-store";
 import { HostReceiptLedger } from "../receipt-ledger";
 import { RelayRoutes } from "../relay-routes";
 import { generateDeviceKey } from "../device-keys";
@@ -125,13 +126,24 @@ describe("host.db upgrades from every schema version", () => {
     expect(db.prepare("SELECT folder FROM host_preparation_folder").all()).toEqual([]);
   });
 
-  it("is refused, unchanged, by a host whose newest schema is 21", () => {
+  it("is refused, unchanged, by a host whose newest schema is older", () => {
     const target = file();
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(23);
-    for (const older of [18, 19, 20, 21, 22]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 23 });
+    expect(latestHostSchemaVersion()).toBe(24);
+    for (const older of [18, 19, 20, 21, 22, 23]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 24 });
+  });
+
+  it("keeps an enrolled schema 23 host as it was, with connections not paused", () => {
+    const target = file(), enrolled = { machineId: randomUUID(), origin: "https://zeros.example", trust: { sequence: 1, key: generateDeviceKey().signer.publicKey } };
+    hostDbAt(target, 23);
+    const before = openSqlite(target);
+    new HostDirectoryStore(before).enroll({ ...enrolled, personalOwner: null }, 1);
+    before.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    expect(new HostDirectoryStore(db).read()).toEqual({ ...enrolled, directory: null, age: { ageMs: null, at: null }, paused: false });
   });
 
   it("keeps a schema 19 device's permission and what it brought, and lets it change without a new epoch", () => {

@@ -21,6 +21,7 @@ import {
 } from "./github-contract.js";
 import { cloudGithubUnavailableReason } from "../cloud/github-failure.js";
 import { GithubRevocations } from "./github-revocations.js";
+import { remoteAccessPaused, requireNotPaused } from "./pause.js";
 import { MAY_CONNECT, staffOnly } from "./staff.js";
 
 type Config = Pick<GithubBackendConfig, "appId" | "apiBaseUrl" | "clientId" | "clientSecret">;
@@ -117,7 +118,9 @@ export class RemoteGithubAccess {
   }
 
   private member(machineId: string, deviceKey: string) {
-    return withSystemTx(this.pool, async tx => (await tx.query<{ user_id: string; org_id: string | null; allowed: boolean }>(`
+    return withSystemTx(this.pool, async tx => {
+      await requireNotPaused(tx);
+      return (await tx.query<{ user_id: string; org_id: string | null; allowed: boolean }>(`
       SELECT d.user_id, m.org_id, (m.owner_user_id=d.user_id OR EXISTS (
         SELECT 1 FROM remote_machine_projects a
           JOIN cloud_projects c ON c.id=a.project_id AND c.org_id=m.org_id AND c.level='organization'
@@ -129,7 +132,8 @@ export class RemoteGithubAccess {
       WHERE m.id=$1 AND d.device_key=$2 AND (m.owner_user_id=d.user_id OR EXISTS (
         SELECT 1 FROM organizations o JOIN organization_members om ON om.org_id=o.id AND om.user_id=d.user_id
         WHERE o.id=m.org_id AND o.deleted_at IS NULL
-      ))`, [machineId,deviceKey])).rows[0]);
+      ))`, [machineId,deviceKey])).rows[0];
+    });
   }
 
   private async workflows(token: string, owner: string): Promise<boolean> {
@@ -333,6 +337,7 @@ export class RemoteGithubAccess {
       await record("issued");
       return { state: "token", token, expiresInMs };
     } catch (error) {
+      if (error instanceof HttpError && error.code === remoteAccessPaused().code) throw error;
       switch (cloudGithubUnavailableReason(error)) {
         case "connection-required":
         case "connection-expired":
@@ -383,6 +388,7 @@ export function githubRoute(access: RemoteGithubAccess) {
     } catch (error) {
       if (error instanceof HttpError && error.code === "invalid_proof") return c.body(null,403);
       if (error instanceof HttpError && error.code === "operation_used") return c.body(null,409);
+      if (error instanceof HttpError && error.code === remoteAccessPaused().code) return c.json({ error: { code: error.code, message: error.message } },503);
       return c.body(null,503);
     }
   });

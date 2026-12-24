@@ -892,9 +892,11 @@ describe("enrolled hosts", () => {
     expect(loadConfig(baseEnv()).remoteMachines).toBeUndefined();
     expect(loadConfig({ ...baseEnv(), REMOTE_DIRECTORY_SECRETS: `1:${secret}` }).remoteMachines).toBeUndefined();
     expect(loadConfig(dev).remoteMachines?.secrets.map(row => [row.sequence, row.secret.length])).toEqual([[1, 32], [2, 32]]);
-    expect(() => loadConfig({ ...dev, REMOTE_MACHINES_ENABLED: "yes" })).toThrow("REMOTE_MACHINES_ENABLED must be off or on");
+    expect(() => loadConfig({ ...dev, REMOTE_MACHINES_ENABLED: "yes" })).toThrow("REMOTE_MACHINES_ENABLED must be off, on or paused");
     for (const more of [{}, { REMOTE_RELAY_SECRET: secret }])
       expect(() => loadConfig({ ...dev, ...more, RAILWAY_ENVIRONMENT_NAME: "production" })).toThrow("REMOTE_MACHINES_ENABLED is for Dev and Alpha only");
+    expect(loadConfig(dev).remoteMachines).not.toHaveProperty("paused");
+    expect(loadConfig({ ...dev, REMOTE_MACHINES_ENABLED: "Paused" }).remoteMachines).toEqual({ ...loadConfig(dev).remoteMachines, paused: true });
   });
 
   it("have a Relay secret of their own in Alpha, and only there", () => {

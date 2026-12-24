@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { DirectoryNotAnswered } from "../directory-requests";
 import { askThroughConnector, serveDirectory } from "../mac-directory";
 
 it("cancels a held directory request on the network side and refuses a late reply for a newer question", async () => {
@@ -22,4 +23,13 @@ it("cancels a held directory request on the network side and refuses a late repl
   finish({ answer: "old" });
   expect(await next).toEqual({ answer: "current" });
   expect(owner.listenerCount("message")).toBe(0);
+});
+
+it("passes on that Zeros paused connections, and its other refusals as they were", async () => {
+  const owner = new EventEmitter(), worker = new EventEmitter();
+  const ask = askThroughConnector(owner, value => { worker.emit("message", value); });
+  const read = vi.fn().mockRejectedValueOnce(new DirectoryNotAnswered(503, true)).mockRejectedValueOnce(new DirectoryNotAnswered(503));
+  serveDirectory(worker, value => { owner.emit("message", value); }, read);
+  const question = { payload: "{}", keyId: randomBytes(12).toString("base64url"), signature: randomBytes(64).toString("base64url") };
+  for (const paused of [true, false]) await expect(ask(question, new AbortController().signal)).rejects.toMatchObject({ status: 503, paused });
 });

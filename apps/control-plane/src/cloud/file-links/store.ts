@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
+import { PAUSED } from "../../remote-hosts/pause.js";
 import { PERSON_MAY_CONNECT } from "../../remote-hosts/staff.js";
 import { localUserAuthority } from "../local-commands/devices.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
@@ -319,14 +320,15 @@ export class CloudFileLinks {
     });
   }
 
-  /** One indexed statement: up to `limit` due active links whose workspaces both run (or one is deleted, which ends the
-   * link), at most one per person, each leased to a new pass for `leaseMs`. A link whose lease ran out (its process died) is due again. */
+  /** While connections are paused, none. Otherwise one indexed statement: up to `limit` due active links whose workspaces
+   * both run (or one is deleted, which ends the link), at most one per person, each leased to a new pass for `leaseMs`.
+   * A link whose lease ran out (its process died) is due again. */
   async claim(limit: number, leaseMs: number): Promise<Array<{ id: string; passId: string }>> {
     const rows = (await withSystemTx(this.pool, tx => tx.query<{ id: string; pass_id: string }>(`UPDATE cloud_v2_file_links l
       SET pass_id=gen_random_uuid(),lease_until=clock_timestamp()+make_interval(secs => $2::double precision / 1000)
       FROM (SELECT id FROM (SELECT DISTINCT ON (c.creator_user_id) c.id,c.next_pass_at FROM (
           SELECT c.id,c.creator_user_id,c.next_pass_at FROM cloud_v2_file_links c
-          WHERE c.state='active' AND c.next_pass_at<=clock_timestamp() AND (c.lease_until IS NULL OR c.lease_until<=clock_timestamp())
+          WHERE NOT ${PAUSED} AND c.state='active' AND c.next_pass_at<=clock_timestamp() AND (c.lease_until IS NULL OR c.lease_until<=clock_timestamp())
             AND (${runs("c", "source")} AND ${runs("c", "destination")} OR EXISTS (SELECT 1 FROM cloud_v2_workspaces w
               WHERE w.id IN (c.source_workspace_id,c.destination_workspace_id) AND w.state IN ('deleting','deleted')))
             AND NOT EXISTS (SELECT 1 FROM cloud_v2_file_links o WHERE o.creator_user_id=c.creator_user_id AND o.id<>c.id
@@ -362,7 +364,7 @@ export class CloudFileLinks {
       WHERE w.id=l.${name}_workspace_id AND ${LINK_ACCESS} AND ${RUNS} AND w.worker_boot_id=${boot} AND w.access_epoch=${epoch}::bigint
         AND ${repositoryHeld(`l.${name}_position`, `l.${name}_repository_id`, `l.${name}_folder`)})`;
     const result = await withSystemTx(this.pool, tx => tx.query(`UPDATE cloud_v2_file_link_paths p SET sending_sha256=decode($4,'hex')
-      FROM cloud_v2_file_links l WHERE p.link_id=$1 AND p.path=$3 AND l.id=$1 AND l.pass_id=$2 AND l.state='active'
+      FROM cloud_v2_file_links l WHERE p.link_id=$1 AND p.path=$3 AND l.id=$1 AND l.pass_id=$2 AND l.state='active' AND NOT ${PAUSED}
         AND l.lease_until>clock_timestamp() AND ${held("source", "$5::uuid", "$6")} AND ${held("destination", "$7::uuid", "$8")}`,
     [id, passId, path, sha256, guard.source.bootId, guard.source.accessEpoch, guard.destination.bootId, guard.destination.accessEpoch]));
     return Boolean(result.rowCount);
