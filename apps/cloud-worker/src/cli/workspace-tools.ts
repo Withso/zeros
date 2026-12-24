@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { workspaceEventBatch, type WorkspaceStatus, executeWorkspaceTool, workspaceTextMessage, WorkspaceToolError, type WorkspaceBackend, type WorkspaceChange } from "@zeros/protocol/workspace-tools";
+import type { CloudElsewhere } from "../handovers";
 import { CliError, type Api } from "./api";
 
 type Workspace = { id: string; name: string; title?: string | null; link?: string | null; state: string; archived?: boolean; branch: string | null };
@@ -15,7 +16,7 @@ const page = ({ limit = 20, offset = 0 }: { limit?: number; offset?: number }) =
 const sid = (id: string) => "/sessions/" + encodeURIComponent(id);
 const wid = (id: string) => "/workspaces/" + encodeURIComponent(id);
 
-export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string | undefined>>, raw: unknown, writable: boolean, signal?: AbortSignal, promptDelivery?: boolean) {
+export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string | undefined>>, raw: unknown, writable: boolean, signal?: AbortSignal, promptDelivery?: boolean, elsewhere?: CloudElsewhere) {
   const workspaceId = env.ZEROS_WORKSPACE_ID, sessionId = env.ZEROS_SESSION_ID;
   const scope = hash("cloud", env.ZEROS_API_URL ?? "", workspaceId ?? "", sessionId ?? "");
   // The legacy prompt body is text. Keep the origin clear to the receiving agent as well as in API attribution.
@@ -56,8 +57,10 @@ export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string
   }
   const backend: WorkspaceBackend = {
     placement: "cloud", workspaceId, sessionId, writable, promptDelivery,
+    ...(elsewhere && { elsewhere: action => elsewhere.run(action, signal) }),
     async run(action) {
-      const { input, operation, requestId } = action;
+      const { input, operation, requestId } = action, target = "sessionId" in input ? input.sessionId : "cursor" in input ? input.cursor.sessionId : null;
+      if (elsewhere && target?.startsWith("remote:")) return elsewhere.session(action, target, signal);
       const key = hash(scope, requestId);
       switch (operation) {
         case "repository.list": {

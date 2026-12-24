@@ -24,6 +24,10 @@ import {
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { RemoteNotices, type RemoteNotice } from "../notices";
 import { SavedHistory } from "../saved-history";
+import { randomUUID } from "node:crypto";
+import type { HandoutDraft, HandoutFrame } from "../../../shared/agent-handout";
+import type { HandoverComputer, HandoverSent } from "../../../shared/agent-handover";
+import { HandoutCarrier } from "../handout-carrier";
 import type { Standing } from "../device-registration";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { RemoteHostSession } from "../controller";
@@ -60,6 +64,7 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
 
 async function connected(options: {
   timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled"; registrations?: ConstructorParameters<typeof RemoteHostsService>[0]["registrations"];
+  handouts?: (service: () => RemoteHostsService, now: () => number) => HandoutCarrier;
 } = {}) {
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
@@ -115,7 +120,8 @@ async function connected(options: {
   const tell = () => { for (const id of h.controllers.activeControllerIds()) h.controllers.accessChanged(id); };
   await update(permissions);
   const emitted: RemoteHostsEvent[] = [], alerts: RemoteNotice[] = [], open = new Set<string>();
-  const service = new RemoteHostsService({
+  const service: RemoteHostsService = new RemoteHostsService({
+    ...(options.handouts && { handouts: options.handouts(() => service, () => h.clock.now) }),
     notices: new RemoteNotices({
       show: notice => { alerts.push(notice); open.add(notice.chatId); },
       close: prefix => { for (const id of open) if (id.startsWith(prefix)) open.delete(id); },
@@ -170,6 +176,72 @@ describe("alerts for work on another computer", () => {
     await until(() => open.size === 0, "the alert to close");
     await settle(50);
     expect(alerts).toHaveLength(1);
+  });
+});
+
+describe("work that an agent there wants to hand to another computer", () => {
+  const TOWER = uuid(55), ME = uuid(34);
+  const there: HandoverComputer = { computer: TOWER, name: "tower", online: true, takesWork: "asks", repositories: [], agents: [] };
+  async function world() {
+    const deliver = vi.fn(async (_handover: unknown, agreed: boolean): Promise<HandoverSent> => agreed ? { state: "started", workspaceId: uuid(56), chatId: uuid(57), computer: "tower" } : { state: "ask", computer: "tower", repository: "website" });
+    const tower = { hostId: TOWER, name: "tower", online: true, repositories: {}, labels: { web: "website" } };
+    const w = await connected({ shared: "enrolled", registrations: { start: () => {}, forget: () => {}, stop: () => {}, organizationOf: async () => undefined, owners: async () => new Map([[HOST, null], [TOWER, null]]) } as never,
+      handouts: (service, now) => new HandoutCarrier({
+        control: { deliver: deliver as never, computers: async () => [there] },
+        person: () => ({ accountId: ME }), offers: host => service().handoverHosts().asks(host), owners: () => service().handoverHosts().owners(),
+        hosts: { list: () => { const own = service().handoverHosts().list(); return own.length ? [...own, tower] : []; }, read: (...input) => service().handoverHosts().read(...input) },
+        cards: { show: card => service().handoutCards.show(card), over: askId => service().handoutCards.over(askId) }, now,
+      }) });
+    const { workspaceId, chatId } = await startTurn(w.service), out = w.h.handouts!;
+    const draft = (): HandoutDraft => ({ handoverId: randomUUID(), beganIn: null, from: { workspaceId, chatId, title: "Benchmarks", depth: 0, mode: "ask" }, handOns: 1, personAt: 1,
+      to: { kind: "new-chat", at: { at: "computer", computerId: TOWER }, projectId: "web", workspace: { kind: "new", name: null, baseBranch: null }, provider: "claude", model: null, effort: null, name: null, mode: "ask" }, text: "Run the benchmarks" });
+    const cards = () => w.emitted.flatMap(event => event.kind === "handouts" ? [event.cards] : []).at(-1) ?? [];
+    await vi.waitFor(async () => expect(await out.places(ME)).toHaveLength(1), 5_000);
+    return { ...w, workspaceId, chatId, out, draft, deliver, cards };
+  }
+
+  it("is asked in its chat, alerts once, and goes out only with the yes of the window that main admitted", async () => {
+    const w = await world(), work = w.draft(), done = w.out.send(ME, work, () => true);
+    await until(() => w.cards().length === 1, "the card");
+    const { askId } = w.cards()[0]!;
+    expect(w.cards()).toMatchObject([{ hostId: HOST, computer: "tower", repository: "website", draft: { from: work.from, to: work.to, text: work.text } }]);
+    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "Untitled", kind: "approval", about: askId }]);
+    expect(await w.service.pressHandout(SECOND, askId, true)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(w.deliver.mock.calls.map(([, agreed]) => agreed)).toEqual([false]);
+    expect(await w.service.pressHandout(OWNER, askId, true)).toEqual({ ok: true, result: "taken" });
+    expect(await done).toEqual({ state: "started", workspaceId: uuid(56), chatId: uuid(57) });
+    expect(w.deliver.mock.calls.map(([, agreed]) => agreed)).toEqual([false, true]);
+    expect([w.cards(), w.open.size, await w.service.pressHandout(OWNER, askId, true)]).toEqual([[], 0, { ok: true, result: "over" }]);
+  });
+
+  it("shows after a pause exactly what still waits", async () => {
+    const w = await world(), stop = new AbortController();
+    // Another app of the same person, which goes on while this one asks for the person's role again.
+    const other = { accountId: ME, send: (frame: HandoutFrame) => { if ("ask" in frame && frame.ask.kind !== "card") queueMicrotask(() => w.out.answer(other, frame.ask.askId, frame.ask.kind === "places" ? { places: [there] } : { sent: { state: "ask" } })); } };
+    w.out.open(other); await w.out.places(ME);
+    const first = w.out.send(ME, w.draft(), () => true, stop.signal);
+    await until(() => w.cards().length === 1, "the first card");
+    const ends = w.service.suspend()!;
+    stop.abort(); expect(await first).toEqual({ state: "ended" });
+    await settle(20); expect(w.cards()).toHaveLength(1);
+    w.service.resume(ends);
+    await until(() => w.cards().length === 0, "the first card to go");
+    const paused = w.service.suspend()!, second = { ...w.draft(), text: "The second" }; void w.out.send(ME, second, () => true); await settle(50);
+    expect(w.cards()).toEqual([]);
+    w.service.resume(paused);
+    await until(() => w.cards()[0]?.draft.text === second.text, "the second card");
+    expect(w.cards()).toHaveLength(1);
+  });
+
+  it("goes with the connection, and is back with it while the agent still waits", async () => {
+    const w = await world(); void w.out.send(ME, w.draft(), () => true);
+    await until(() => w.cards().length === 1, "the card");
+    const { askId } = w.cards()[0]!;
+    await w.service.disconnect(OWNER, HOST); await until(() => w.cards().length === 0, "it to go");
+    expect(w.open.size).toBe(0);
+    await w.service.connect(OWNER, HOST); await until(() => w.cards()[0]?.askId === askId, "it to be back");
+    w.service.setEnabled(OWNER, false);
+    expect(await w.service.pressHandout(OWNER, askId, true)).toMatchObject({ ok: false });
   });
 });
 
@@ -313,7 +385,7 @@ describe("chats kept on this device", () => {
     h.port.text(turnId, "an answer");
     h.port.finish(turnId, "end_turn");
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, pending: unused, resync: unused, prompts: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, handout: unused, pending: unused, resync: unused, prompts: unused,
       uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
       open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}),
       read: (...args) => service.read(OWNER, ...args),
@@ -751,7 +823,7 @@ describe("the window's stream of a host's content", () => {
     await until(() => delivered().some(e => e.kind === "event" && e.event.kind === "queue"), "the pause");
     const unused = async () => { throw new Error("Unexpected window command"); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, pending: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, handout: unused, pending: unused,
       open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     let content: RemoteHostContent | null = null;
@@ -985,7 +1057,7 @@ describe("the window's stream of a host's content", () => {
       const unused = async () => ({ ok: false, reason: "not-available" });
       const view = new RemoteHostBridge({ active: () => true, commands: {
         list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, open: async () => ({ ok: false, reason: "not-available" }), operations: unused, read: unused,
-        operate: unused, answer: unused, pending: unused, resync, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+        operate: unused, answer: unused, handout: unused, pending: unused, resync, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
       } as never });
       const show = () => { for (const event of emitted.splice(0)) {
         if (event.kind === "sync") told.push(event.mode);

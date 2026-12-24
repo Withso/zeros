@@ -1225,6 +1225,53 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         END;
     `,
   },
+  {
+    version: 27,
+    name: "how far agents have handed work on",
+    sql: `
+      -- Set when the work begins, and empty for what began before this version.
+      ALTER TABLE host_handovers ADD COLUMN depth INTEGER CHECK (depth BETWEEN 1 AND 3);
+      ALTER TABLE host_handovers ADD COLUMN hand_ons INTEGER CHECK (hand_ons > 0);
+      ALTER TABLE host_handovers ADD COLUMN person_at INTEGER;
+      -- The chat elsewhere in which the person wrote. Empty: they wrote in this one, later.
+      ALTER TABLE host_handovers ADD COLUMN began_in TEXT CHECK (json_valid(began_in));
+      -- The computer whose chat sent it, from its arrival on. Empty for Cloud.
+      ALTER TABLE host_handovers ADD COLUMN sent_from TEXT;
+      -- When each person last wrote in a chat here.
+      CREATE TABLE host_chat_people (
+        chat_id    TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        wrote_at   INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, account_id)
+      ) WITHOUT ROWID;
+    `,
+  },
+  {
+    version: 28,
+    name: "work that agents hand over through Zeros",
+    sql: `
+      -- One row for each piece of work Zeros' server offered, by its number. The document itself is never here:
+      -- Zeros sends it again with a person's answer, and its digest has to match.
+      CREATE TABLE host_server_handovers (
+        handover_id TEXT PRIMARY KEY CHECK (handover_id = lower(handover_id)),
+        digest      TEXT NOT NULL CHECK (length(digest) = 64),
+        arrived_at  INTEGER NOT NULL,
+        -- By this host's own clock: after it, a person's answer is too late.
+        deadline    INTEGER NOT NULL,
+        -- While it asks: this host's number for the question, saved before the question goes out, and since when.
+        challenge   TEXT,
+        asked_at    INTEGER,
+        -- Its newest report, numbered, and the newest that Zeros confirmed.
+        counter     INTEGER NOT NULL DEFAULT 0,
+        state       TEXT,
+        report      TEXT CHECK (report IS NULL OR json_valid(report)),
+        sent        INTEGER NOT NULL DEFAULT 0,
+        CHECK ((report IS NULL) = (counter = 0) AND (state IS NULL) = (counter = 0))
+      ) WITHOUT ROWID;
+      CREATE INDEX host_server_handovers_unsent ON host_server_handovers (arrived_at) WHERE counter > sent;
+      CREATE INDEX host_server_handovers_open ON host_server_handovers (state, deadline);
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

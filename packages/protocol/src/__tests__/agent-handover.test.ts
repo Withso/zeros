@@ -20,7 +20,7 @@ const handover = (change: Partial<AgentHandover> = {}): AgentHandover => AgentHa
 });
 const destination = (change: Partial<AgentHandoverDestination> = {}): AgentHandoverDestination => ({
   place: { at: "computer", computerId: SERVER }, accountId: PERSON, now: NOW, project: { projectId: "project", revision: 4, runAgents: true, createWorkspace: true },
-  administrator: null, setting: null, ownCloud: false, passedOn: false, arrived: 0, chainWorking: 0, chat: null, ...change,
+  administrator: null, setting: null, ownCloud: false, passedOn: false, carried: null, arrived: 0, chainWorking: 0, chat: null, ...change,
 });
 const chat = { mode: "auto", working: false, answers: false, stoppedByPerson: false } as const;
 const always: RemoteAutomation = { agents: "always", cloud: false, computers: false, projects: [{ projectId: "project", revision: 4 }] };
@@ -113,6 +113,19 @@ describe("the decision about a handover", () => {
     expect(decide({ from: { ...cloud, mode: "full" }, to: { ...newChat, mode: "full" } }, here)).toBe("ask");
     expect([decide({}, { ...here, administrator: "disabled" }), decide({}, { ...here, arrived: 300 }), decide({}, { ...here, chainWorking: 8 })]).toEqual(["administrator", "too-many", "busy"]);
     for (const missing of ["cloud", "computers"]) expect(RemoteAutomationSchema.safeParse({ ...always, [missing]: undefined }).success, missing).toBe(false);
+  });
+
+  it("asks for what an app only carried for another computer, until the person lets their own computers in, and always for an organization's", () => {
+    const open = { ...always, computers: true }, ask = (setting: RemoteAutomation | null, own: boolean, to: AgentHandover["to"] = newChat) => decide({ to }, { setting, carried: { own }, chat: to === there ? chat : null });
+    for (const to of [newChat, there]) {
+      expect([ask(null, true, to), ask({ agents: "ask" }, true, to), ask(always, true, to), ask({ ...always, cloud: true }, true, to), ask(open, true, to)]).toEqual(["ask", "ask", "ask", "ask", "yes"]);
+      expect([ask(open, false, to), ask({ agents: "disabled" }, false, to)]).toEqual(["ask", "disabled"]);
+    }
+    // It opens nothing else, and never what came from Cloud.
+    const here = { setting: open, carried: { own: true } }, project = destination().project;
+    expect([decide({}, { ...here, project: { ...project, revision: 5 } }), decide({ from: { ...handover().from, mode: "full" }, to: { ...newChat, mode: "full" } }, here), decide({}, { ...here, carried: null, passedOn: true })]).toEqual(["ask", "ask", "ask"]);
+    expect([decide({}, { ...here, administrator: "disabled" }), decide({}, { ...here, arrived: 300 })]).toEqual(["administrator", "too-many"]);
+    expect(decide({}, { setting: always })).toBe("yes");
   });
 
   it("needs the person's right to run agents there, whatever they chose", () => {

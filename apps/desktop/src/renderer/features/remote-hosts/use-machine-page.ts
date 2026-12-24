@@ -19,6 +19,13 @@ export function useMachinePage(hostId: string | null, active: boolean): (() => v
   } : undefined, [allowed, dispatch, hostId]);
 }
 
+/** On an organization's computer only its administrators install agents and sign them in. */
+export function useManagesAgents(hostId: string | null, active: boolean): boolean {
+  const organization = useSyncExternalStore(onRemoteRouterChange, () => !!hostId && !!activeRemoteHostBridge()?.host(hostId)?.organizationId, () => false);
+  const administered = useAdministeredMachines(active && organization);
+  return !organization || administered.has(hostId!);
+}
+
 /** The chat's last turn there ended because it failed. */
 function lastTurnFailed(chatId: string): boolean {
   const target = parseRemoteScopedId(chatId), content = target && activeRemoteHostBridge()?.content(target.hostId);

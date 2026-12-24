@@ -4,6 +4,8 @@
     <issue id="AndroidGradlePluginVersion" severity="ignore" />
     <issue id="GradleDependency" severity="ignore" />
     <issue id="NewerVersionAvailable" severity="ignore" />
+    <!-- This asks the server, so the answer would not depend on the code alone. -->
+    <issue id="AppLinksAutoVerify" severity="ignore" />
     <!-- R8 inlines these accessors, and a private composable called from a lambda always has one. -->
     <issue id="SyntheticAccessor" severity="ignore" />
 </lint>

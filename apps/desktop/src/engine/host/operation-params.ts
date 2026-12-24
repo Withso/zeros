@@ -1,4 +1,5 @@
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HANDOUT_READS } from "../../../shared/agent-handout";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
@@ -71,7 +72,7 @@ export type HostSignInProvider = z.infer<typeof HostSignInProviderSchema>;
 /** The providers a controller can sign in to through a link and code their own login gives, with no terminal. */
 export type HostLinkSignInProvider = RemoteAgentLinkProvider;
 
-const handoverParams = z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean() });
+const handoverParams = z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean(), carried: z.strictObject({ own: z.boolean() }).optional() });
 const promptParams = z.strictObject({
   chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1),
   modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: HostModelIdSchema.nullable().optional(),
@@ -110,7 +111,8 @@ export const HOST_OPERATION_PARAMS = {
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
   AGENT_PROMPT: promptParams,
-  /** Work from an agent elsewhere (agent-handover.ts). `agreed`: the person's yes to this exact document. */
+  /** Work from an agent elsewhere (agent-handover.ts). `agreed`: the person's yes to this exact document.
+   * `carried`: an agent on another computer sent it, and the app says so. */
   "agent.handover": handoverParams,
   "agent.handoverApart": handoverParams,
   AGENT_UNQUEUE: RemoteUnqueueParamsSchema,
@@ -148,6 +150,9 @@ export const TRANSCRIPT_WINDOW_LIMIT = 200;
 
 const historyChatIds = z.array(uuid).max(REMOTE_HISTORY_CHAT_LIMIT).refine(ids => new Set(ids).size === ids.length);
 export const HOST_READ_PARAMS = {
+  "handout.open": HANDOUT_READS["handout.open"].params,
+  "handout.press": HANDOUT_READS["handout.press"].params,
+  "handout.answer": HANDOUT_READS["handout.answer"].params,
   "workspace.setupInfo": REMOTE_SCRIPT_READS["workspace.setupInfo"].params,
   "workspace.runInfo": REMOTE_SCRIPT_READS["workspace.runInfo"].params,
   "workspace.runLog": REMOTE_SCRIPT_READS["workspace.runLog"].params,
@@ -192,4 +197,4 @@ export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
 export type HostReadName = keyof typeof HOST_READ_PARAMS;
 
 /** Reads about the whole computer. They name it, and no workspace. */
-export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS].flatMap(reads => Object.keys(reads)));
+export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HANDOUT_READS].flatMap(reads => Object.keys(reads)));

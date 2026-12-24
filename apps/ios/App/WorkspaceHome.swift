@@ -1,144 +1,93 @@
 import SwiftUI
 import ZerosCore
 
-/// Home is the Mac sidebar as a page: its statuses, repositories and archived list, from the same server data.
+/// What Home opens over itself. Its menus stand over the whole screen, so the shell draws them.
+@Observable final class HomeState {
+    struct Menu: Hashable {
+        enum Kind { case organizations, view }
+        let kind: Kind
+        /// Where the bar's button stands in the window.
+        let button: CGRect
+    }
+
+    var menu: Menu?
+    var settingsOpen = false
+    /// Home's sections stand in the list's place to be put in order, from the View menu.
+    var arranging = false
+    #if DEBUG
+    var requestCounts = false
+    #endif
+}
+
+/// The root screen: Home, the Mac sidebar as a page, with the organization's workspaces in groups that fold under the View
+/// menu's choices, and Search beside it. The bottom menu switches between the two.
 struct WorkspaceHome: View {
     let session: SessionStore
     let scope: OrganizationStores
-    /// The cards share one list row, where navigation links would all fire on one tap, so they push directly.
-    let open: (Route) -> Void
+    @Bindable var state: HomeState
+    @Binding var place: HomePlace
     /// Opens the new workspace composer, a sheet over Home as on the board.
     var newWorkspace: () -> Void = {}
     /// Opens the same sheet listening, from the composer's mic.
     var dictate: () -> Void = {}
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var settingsOpen = false
-    @State private var searching = false
-    #if DEBUG
-    @State private var diagnosticsSheet = false
-    #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    /// Search is made when you first go there, then kept with what you typed.
+    @State private var searched = false
+    /// Names the Recency groups, so they move at midnight with the ages in the rows.
+    @State private var today = Date()
+    @State private var buttons: [HomeState.Menu.Kind: CGRect] = [:]
+    /// The list is read again because you pulled it down: the loader takes the notice's place.
+    @State private var pulled = false
+    /// Since when the list is read again because you tapped the notice.
+    @State private var retrying: Date?
+    /// The notice VoiceOver last spoke.
+    @State private var told: HomeNotice?
 
     var body: some View {
         let store = scope.workspaces
-        let active = store.documents(store.activeFilter)
-        let cloud = session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
-        let page = store.page(store.activeFilter)
-        // The active list was read and holds nothing.
-        let none = active.isEmpty && page?.value != nil
-        // Nothing to show: an empty list, or a failed read with nothing saved. The View menu has nothing to
-        // arrange then, as on the board.
-        let empty = active.isEmpty && (page?.failed == true || none)
-        // With nothing active, Home says there are no workspaces only once it knows the archived list too: unknown is
-        // never shown as none. A personal organization's one list holds its archived workspaces.
-        let archivedReading = none && store.archivedCount == nil && !store.archivedUnreadable
-        List {
-            ScreenHeading(title: Text("Home"))
-            // The board's one notice sits under the title, where the cards start.
-            if let notice = StaleNotice.of(store.page(store.activeFilter), online: scope.chats.online) {
-                StaleBanner(notice: notice, chats: scope.chats) { await store.load() }
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(ZerosColor.canvas)
-            }
-            if active.isEmpty {
-                if (page?.value == nil && page?.failed != true) || archivedReading {
-                    HomeLoading(wide: typeSize.isAccessibilitySize)
-                }
-                // Archived workspaces stay reachable while nothing else is left.
-                if archivedShown(store) { archivedRow(store, first: true) }
-            } else {
-                Section { smartLists(store) }
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                let groups = store.repositoryGroups()
-                Section {
-                    ForEach(groups, id: \.repository) { group in
-                        NavigationLink(value: Route.list(scope.key, .repository(group.repository))) {
-                            HStack(spacing: 14) {
-                                RepositoryLogo(repository: group.repository)
-                                Text(group.repository.repositoryName).foregroundStyle(ZerosColor.ink)
-                                Spacer(minLength: 8)
-                                HStack(spacing: 7) {
-                                    Text(group.rows.count.formatted()).font(.subheadline).foregroundStyle(ZerosColor.quiet)
-                                    RowChevron()
-                                }
-                                .accessibilityHidden(true)
-                            }
-                            .frame(minHeight: 52)
-                        }
-                        .navigationLinkIndicatorVisibility(.hidden)
-                        // As on the Accessibility board: "Zeros-Internal, 6 workspaces".
-                        .accessibilityValue(Text("^[\(group.rows.count) workspace](inflect: true)"))
-                        .accessibilityIdentifier("repository-" + group.repository)
-                        .boardRow(last: group.repository == groups.last?.repository)
-                    }
-                } header: {
-                    BoardSectionTitle(title: "Repositories")
-                } footer: {
-                    if store.isPersonal {
-                        Text("From the latest 200 workspaces, including archived.").font(.footnote)
-                            .foregroundStyle(ZerosColor.quiet)
-                            .padding(.horizontal, 20).padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .listRowInsets(EdgeInsets())
+        let content = store.home, arranging = state.arranging
+        ZStack {
+            ScrollViewReader { list in
+                home(store, content) {
+                    guard let first = store.groups(now: today).first,
+                          let top = first.key == .all ? first.rows.first?.id : first.key.id else { return }
+                    withAnimation(reduceMotion ? nil : .default) {
+                        list.scrollTo(top, anchor: .top)
+                        // Above the first group while it shows, and nothing to scroll to otherwise.
+                        list.scrollTo(HomeNoticePill.row, anchor: .top)
                     }
                 }
-                archivedRow(store, first: false)
             }
+            .homePlace(shown: place == .home && !arranging)
+            if searched {
+                WorkspaceSearch(scope: scope) { place = .home }.homePlace(shown: place == .search)
+            }
+            if arranging { SectionOrder(store: store, today: today) }
         }
-        .overlay {
-            if active.isEmpty, let page {
-                if page.failed {
-                    // Both lists, so a launch where neither loaded needs one Try again.
-                    WorkspacesUnavailable(online: scope.chats.online) { await store.openHome(refresh: true) }
-                } else if none, store.archivedUnreadable {
-                    WorkspacesUnavailable(online: scope.chats.online) { await store.load(filter: store.archivedFilter) }
-                } else if none, store.archivedCount != nil {
-                    if !cloud {
-                        // Words only: over the Archived row they let taps through to it, at any text size.
-                        CloudOff(personal: store.isPersonal).allowsHitTesting(!archivedShown(store))
-                    } else if !archivedShown(store) {
-                        // Only with none archived either: with some, the Archived row is what Home holds.
-                        BoardEmptyState(title: "No workspaces yet", message: "Describe a task below to start one.") {
-                            DomainGlyph.workspaces.image.resizable().scaledToFit().frame(width: 36, height: 36)
-                        }
-                    }
-                }
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(ZerosColor.canvas)
-        .tint(ZerosColor.ink)
-        // Home's Archived row counts too, so a pull reads it again with the list.
-        .refreshable { await store.openHome(refresh: true) }
-        .headingTitle(String(localized: "Home"))
+        // The bar shows no title, as on the board; the name is for VoiceOver and the back button's menu.
+        .navigationTitle(place.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: .title)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { organizationMenu }
-            if !empty {
-                ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            ToolbarItem(placement: .topBarLeading) { avatar }.sharedBackgroundVisibility(.hidden)
+            // Where there is nothing to arrange the View menu goes. With only archived workspaces left it shows them, and
+            // where they couldn't be read it hides them again.
+            if arranging {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { state.arranging = false } }
+                        .fontWeight(.semibold)
+                }
+            } else if place == .home, content != .empty, content != .unavailable || store.view.includesArchived {
+                // Its glass goes while the menu stands on it: the card's rounder corner would leave some showing.
+                ToolbarItem(placement: .topBarTrailing) { viewButton }
+                    .sharedBackgroundVisibility(state.menu?.kind == .view ? .hidden : .automatic)
             }
-            // As on the board: search is a circle beside the View menu that opens a search sheet.
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { searching = true } label: { Label("Search", image: "lucide-search") }
-            }
-        }
-        .boardBottomBar {
-            // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
-            if cloud { HomeComposer(action: newWorkspace, dictate: dictate) }
         }
         // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
-        .navigationDestination(isPresented: $settingsOpen) { SettingsView(session: session) }
-        .sheet(isPresented: $searching) {
-            WorkspaceSearch(scope: scope, rows: active) { row in
-                searching = false
-                open(.workspace(scope.key.workspace(row.id)))
-            }
-        }
+        .navigationDestination(isPresented: $state.settingsOpen) { SettingsView(session: session) }
         #if DEBUG
-        .sheet(isPresented: $diagnosticsSheet) {
+        .sheet(isPresented: $state.requestCounts) {
             let counts = session.native?.auth?.diagnostics.screenCounts ?? [:]
             NavigationStack {
                 List(counts.keys.sorted(), id: \.self) { screen in
@@ -150,110 +99,241 @@ struct WorkspaceHome: View {
         #endif
     }
 
-    /// Two columns of cards; at the accessibility text sizes one column of wide cards, as on the Accessibility board.
-    private func smartLists(_ store: WorkspaceStore) -> some View {
-        let wide = typeSize.isAccessibilitySize
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: wide ? 1 : 2)
-        return LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(WorkspaceSmartList.allCases, id: \.self) { list in
-                SmartListCard(owner: scope.key, open: open, list: list, count: store.rows(in: list).count, wide: wide)
+    private func home(_ store: WorkspaceStore, _ content: HomeContent, toTop: @escaping () -> Void) -> some View {
+        let organization = organization, connection = scope.chats.connection
+        let cloud = organization?.workspaceCapabilities.cloud ?? true, viewOnly = organization?.viewOnly ?? false
+        let groups = content == .rows ? store.groups(now: today) : []
+        let filteredOut = content == .rows && groups.allSatisfy(\.rows.isEmpty)
+        let notice = content == .unavailable ? nil
+            : HomeNotice.of(store.page(store.shownFilter), missed: store.page(store.activeFilter)?.missed == true,
+                            online: connection.online, reconnecting: connection.reconnecting, viewOnly: viewOnly)
+        // Only where the server lets you start a workspace, and never under a list that couldn't be read.
+        let composes = cloud && !viewOnly && content != .unavailable
+        // A read you asked for says itself what it came to, and where Home doesn't show only the network matters.
+        let quiet = pulled || retrying != nil || (place != .home || state.arranging) && notice != .offline
+        return List {
+            if let retrying {
+                RunStream(phase: 0, since: retrying).frame(maxWidth: .infinity, minHeight: 52).noticeRow()
+            } else if let notice, !pulled {
+                HomeNoticePill(notice: notice) { retry(store) }.noticeRow()
+            }
+            switch content {
+            case .loading: HomeLoading()
+            case .rows: if !filteredOut { rows(of: groups, in: store) }
+            case .unavailable, .empty, .onlyArchived: EmptyView()
             }
         }
-        .padding(.horizontal, 16)
-    }
-
-    /// With nothing active, the Archived row shows only while there are archived workspaces.
-    private func archivedShown(_ store: WorkspaceStore) -> Bool {
-        (store.archivedCount ?? 0) > 0
-    }
-
-    /// Its own group below the repositories, as on the board: quieter, with no lines.
-    private func archivedRow(_ store: WorkspaceStore, first: Bool) -> some View {
-        Section {
-            NavigationLink(value: Route.list(scope.key, .archived)) {
-                HStack(spacing: 14) {
-                    Image("lucide-archive").font(.body).foregroundStyle(ZerosColor.quiet).frame(width: 22)
-                    Text("Archived").foregroundStyle(ZerosColor.secondary)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 7) {
-                        if let count = store.archivedCount {
-                            Text(count.formatted()).font(.subheadline).foregroundStyle(ZerosColor.quiet)
-                        }
-                        RowChevron()
+        .overlay {
+            switch content {
+            case .loading: EmptyView()
+            case .rows:
+                if filteredOut {
+                    QuietScreen(line: "No workspaces match these filters", button: "Reset filters") {
+                        // Without a filter it is hidden sections that hold the workspaces back.
+                        let organization = scope.key.organizationID, filtered = store.homeView.changed(.filter, in: organization)
+                        let sections = store.arrangement(now: today).map(\.key)
+                        store.change { if filtered { $0.reset(.filter, in: organization) } else { $0.unhide(sections) } }
                     }
                 }
-                .frame(minHeight: 22)
-            }
-            .navigationLinkIndicatorVisibility(.hidden)
-            .accessibilityIdentifier("archived-list")
-            .listRowInsets(EdgeInsets(top: first ? 15 : 25, leading: 20, bottom: 15, trailing: 20))
-            .listRowSeparator(.hidden)
-            .listRowBackground(ZerosColor.canvas)
-        }
-    }
-
-
-    private var organizationMenu: some View {
-        let current = session.organizations.first(where: { $0.id == scope.key.organizationID })?.name ?? ""
-        return Menu {
-            // As on the board: "Organization", then each one with its letter tile and a tick on the current one.
-            // Ticks, as the View menu draws them: an inline picker in the section dropped the section's title.
-            Section("Organization") {
-                ForEach(Array(session.organizations.enumerated()), id: \.element.id) { index, org in
-                    Toggle(isOn: Binding(get: { scope.key.organizationID == org.id },
-                                         set: { picked in if picked { session.select(org.id) } })) {
-                        Label { Text(verbatim: org.name) } icon: {
-                            let tone = Self.tileTone(index)
-                            Image(systemName: Self.tileSymbol(org.name)).symbolRenderingMode(.palette)
-                                .foregroundStyle(tone.letter, tone.tile)
-                        }
-                    }
+            case .unavailable:
+                WorkspacesUnavailable(online: connection.online) { await store.openHome(refresh: true) }
+            case .empty, .onlyArchived:
+                if cloud {
+                    QuietScreen(line: "No workspaces yet")
+                } else {
+                    QuietScreen(line: "Cloud workspaces are off").accessibilityIdentifier("cloud-off")
                 }
             }
-            Section {
-                Button { settingsOpen = true } label: { Label("Settings", image: "lucide-settings") }
-            }
-            #if DEBUG
-            if session.native != nil { Button("Request counts") { diagnosticsSheet = true } }
-            #endif
-        } label: {
-            // The board's avatar: your initial on a violet disc, in the bar's glass circle.
-            AvatarDisc(name: accountName)
         }
-        // As on the Accessibility board: "Account and organization, Zeros".
-        .accessibilityLabel("Account and organization")
-        .accessibilityValue(current)
-        .accessibilityIdentifier("Organization")
+        // Headings and compact rows are lower than a list's own rows.
+        .environment(\.defaultMinListRowHeight, 0)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(ZerosColor.canvas)
+        .tint(ZerosColor.ink)
+        .streamRefreshable(online: connection.online) {
+            withAnimation(motion) { pulled = true }
+            defer { withAnimation(motion) { pulled = false } }
+            Task { await scope.icons.refresh(asked: true) }
+            if viewOnly { Task { await session.accessMayHaveEnded(scope.key) } }
+            await store.openHome(refresh: true)
+            if store.missed { told = .notUpToDate }
+            return !store.missed
+        }
+        .animation(motion, value: notice)
+        // Spoken once as it appears, without moving focus.
+        .onChange(of: quiet ? told : notice, initial: true) { _, notice in
+            guard notice != told else { return }
+            told = notice
+            if let notice { AccessibilityNotification.Announcement(notice.words).post() }
+        }
+        .onChange(of: connection.online && !connection.reconnecting) { _, back in if back { catchUp(store) } }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            catchUp(store)
+            // The seat may have come meanwhile.
+            if viewOnly { Task { await session.accessMayHaveEnded(scope.key) } }
+        }
+        // The last active workspace can leave while Home shows: whether any are archived is read then.
+        .task(id: content) { if content == .loading { await store.openHome() } }
+        // The list starts right under the bar, as on the board; iOS 26 adds its own margin otherwise.
+        .contentMargins(.top, 0, for: .scrollContent)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            today = Date()
+        }
+        .boardBottomBar(solid: composes ? 19 : 0) {
+            VStack(spacing: 10) {
+                if composes { HomeComposer(action: newWorkspace, dictate: dictate) }
+                HomeMenu(place: .home) { next in
+                    if next == .home { return toTop() }
+                    searched = true
+                    place = next
+                }
+            }
+        }
+        // Home has no field of its own: Search's keyboard moves nothing here.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
-    /// Whose avatar it is: the account's name, or its email before the server knows a name.
-    private var accountName: String {
-        guard let user = session.identity.value?.user else { return "" }
-        return user.displayName ?? user.email
+    private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.25) }
+
+    private var organization: CloudOrganizationSummary? {
+        session.organizations.first { $0.id == scope.key.organizationID }
+    }
+
+    /// From the notice: the list is read again with the loader in its place, as pulling the list down does.
+    private func retry(_ store: WorkspaceStore) {
+        guard retrying == nil else { return }
+        withAnimation(motion) { retrying = .now }
+        Task {
+            // Shorter, the loader would only flash.
+            async let least: Void? = try? await Task.sleep(for: .milliseconds(500))
+            AccessibilityNotification.Announcement(String(localized: "Updating")).post()
+            await store.openHome(refresh: true)
+            _ = await least
+            if store.missed { told = .notUpToDate }
+            AccessibilityNotification.Announcement(store.missed ? String(localized: "Not up to date")
+                : String(localized: "Up to date")).post()
+            withAnimation(motion) { retrying = nil }
+        }
+    }
+
+    /// A list that couldn't be read is asked for again when there is reason to think that it comes now.
+    private func catchUp(_ store: WorkspaceStore) {
+        guard store.missed else { return }
+        Task { await store.openHome(refresh: true) }
+    }
+
+    private func rows(of groups: [RowGroup<CloudWorkspaceDocument>], in store: WorkspaceStore) -> some View {
+        ForEach(groups, id: \.key) { group in
+            if group.key != .all { heading(group, first: group.key == groups.first?.key, in: store) }
+            if !store.view.folds(group.key) {
+                // Only a heading names the repository: elsewhere its logo stands at the row's end.
+                let showsRepository = group.key.repository == nil
+                if group.parts.isEmpty { rows(group.rows, showsRepository: showsRepository) }
+                ForEach(group.parts, id: \.key) { part in
+                    heading(part, first: false, in: store)
+                    if !store.view.folds(part.key) { rows(part.rows, showsRepository: showsRepository) }
+                }
+            }
+        }
+    }
+
+    private func heading(_ group: RowGroup<CloudWorkspaceDocument>, first: Bool, in store: WorkspaceStore) -> some View {
+        let folded = store.view.folds(group.key)
+        return GroupHeading(group: group.key, count: group.rows.count, folded: folded, first: first) {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.change { $0.fold(group.key, !folded) } }
+        }
+        .id(group.key.id)
+    }
+
+    private func rows(_ rows: [CloudWorkspaceDocument], showsRepository: Bool) -> some View {
+        ForEach(rows, id: \.id) { row in
+            WorkspaceRowLink(scope: scope, row: row, showsRepository: showsRepository)
+                .swipeActions(edge: .trailing) { stopAction(row) }
+        }
+    }
+
+    /// Swipe a working row to stop it, as on the Send board: at once, like Stop in the chat, and any queue in that chat
+    /// pauses. Only where you may run the agent.
+    @ViewBuilder private func stopAction(_ row: CloudWorkspaceDocument) -> some View {
+        let store = scope.workspaces
+        let workspace = scope.key.workspace(row.id)
+        if store.status(of: row) == .working, store.canStartSession(in: workspace) {
+            Button {
+                let running = (store.live[row.id.lowercased()] ?? [:]).filter { $0.value.isRunning }.map(\.key)
+                for chat in running {
+                    guard let chatStore = scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: chat)) else { continue }
+                    Task { await chatStore.sender.stopTurn() }
+                }
+            } label: {
+                Label("Stop", systemImage: "stop.fill")
+            }
+            .tint(.red)
+            .accessibilityIdentifier("stop-" + row.id)
+        }
+    }
+
+    private var avatar: some View {
+        AccountButton(name: session.accountName, open: state.menu?.kind == .organizations,
+                      place: { buttons[.organizations] = $0 }) { open(.organizations) }
+            .accessibilityValue(organization?.name ?? "")
+    }
+
+    private var viewButton: some View {
+        Button { open(.view) } label: {
+            Label { Text("View options") } icon: { Image("lucide-list-filter") }
+                .opacity(state.menu?.kind == .view ? 0 : 1)
+                .modifier(WindowFrame { buttons[.view] = $0 })
+        }
+    }
+
+    private func open(_ kind: HomeState.Menu.Kind) {
+        state.menu = HomeState.Menu(kind: kind, button: buttons[kind] ?? .zero)
     }
 }
 
-extension WorkspaceHome {
-    /// "e.square.fill" for "Example": the board's letter tile; a person when the name doesn't start with a Latin letter.
-    static func tileSymbol(_ name: String) -> String {
-        guard let first = name.first?.lowercased(), first.count == 1,
-              let scalar = first.unicodeScalars.first, ("a"..."z").contains(Character(scalar)) else {
-            return "person.crop.square.fill"
-        }
-        return first + ".square.fill"
-    }
+/// A group of Home: its repository's logo, its name, how many it holds, and the chevron that folds it. A group inside
+/// another is smaller and stands in line with the names of the rows.
+private struct GroupHeading: View {
+    let group: RowGroupKey
+    let count: Int
+    let folded: Bool
+    let first: Bool
+    let toggle: () -> Void
 
-    /// The tiles' colours in turn, as on the board: light, violet, then blue.
-    static func tileTone(_ index: Int) -> (letter: Color, tile: Color) {
-        switch index % 3 {
-        case 0: (ZerosColor.canvas, ZerosColor.ink)
-        case 1: (Color("violet-on-bg"), Color("violet-bg"))
-        default: (Color("accent-on-bg"), Color("accent-bg"))
+    var body: some View {
+        let part = if case .part = group { true } else { false }
+        Button(action: toggle) {
+            HStack(spacing: 10) {
+                if let repository = group.repository { RepositoryLogo(repository: repository) }
+                HStack(spacing: 7) {
+                    Text(verbatim: group.title).fontWeight(.medium)
+                        .foregroundStyle(group == .archived ? ZerosColor.quiet : ZerosColor.secondary)
+                    Text(count.formatted()).monospacedDigit().foregroundStyle(ZerosColor.quiet)
+                    Image(folded ? "lucide-chevron-right" : "lucide-chevron-down").boardFont(14)
+                        .foregroundStyle(ZerosColor.quiet)
+                }
+                Spacer(minLength: 0)
+            }
+            .boardFont(part ? 14 : 15)
+            .padding(.leading, part ? 44 : group.repository == nil ? 20 : 14).padding(.trailing, 20)
+            .frame(minHeight: part ? 34 : 44)
+            .contentShape(.rect)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: group.title))
+        .accessibilityValue(folded ? Text("^[\(count) workspace](inflect: true), collapsed")
+                                   : Text("^[\(count) workspace](inflect: true), expanded"))
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("group-" + group.id)
+        .listRowInsets(EdgeInsets(top: first ? 0 : part ? 4 : 8, leading: 0, bottom: 0, trailing: 0))
+        .listRowSeparator(.hidden)
+        .listRowBackground(ZerosColor.canvas)
     }
 }
 
-/// Home's composer, as on the board: a 62pt glass pill with + and the mic in quiet discs, and "Plan, ask, build…". The
+/// Home's composer, as on the board: a 60pt glass pill with + and the mic in quiet discs, and "Plan, ask, build…". The
 /// pill opens the new workspace sheet; the mic opens it listening.
 struct HomeComposer: View {
     let action: () -> Void
@@ -275,7 +355,7 @@ struct HomeComposer: View {
                 .accessibilityIdentifier("home-plus-menu")
             }
             Button(action: action) {
-                HStack(spacing: 9) {
+                HStack(spacing: 8) {
                     if !folded { ComposerDisc(image: "lucide-plus") }
                     // Shorter at the accessibility sizes, as on the Accessibility board, so it stays one line.
                     let prompt: LocalizedStringKey = typeSize.isAccessibilitySize ? "Plan, ask…" : "Plan, ask, build…"
@@ -295,272 +375,78 @@ struct HomeComposer: View {
                     .accessibilityLabel("Dictate a new workspace").accessibilityIdentifier("home-voice")
             }
         }
-        .padding(.leading, 8).padding(.trailing, 6).padding(.vertical, 9)
+        .padding(.leading, 8).padding(.trailing, 6).padding(.vertical, 8)
         .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 14)
     }
 }
 
-/// Home's first read, as on the board: the cards and rows in place, their shapes pulsing gently.
+/// Home's first read, as on the board: the shapes of its headings and rows in place, pulsing gently.
 private struct HomeLoading: View {
-    let wide: Bool
+    /// A heading's bar, then its rows' bars, in points.
+    private static let shapes: [(heading: CGFloat, rows: [(CGFloat, CGFloat)])] = [
+        (96, [(168, 92), (140, 72), (186, 60)]), (48, [(154, 84), (204, 96)]), (64, [(132, 88)]),
+    ]
 
     var body: some View {
-        Section {
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: wide ? 1 : 2)
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(0..<4, id: \.self) { _ in
-                    VStack(alignment: .leading, spacing: 18) {
-                        PlaceholderShape().frame(width: 20, height: 20)
-                        PlaceholderShape().frame(width: 80, height: 10)
+        ForEach(Self.shapes.indices, id: \.self) { index in
+            let group = Self.shapes[index]
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 10) {
+                    PlaceholderShape(width: 20, height: 20)
+                    PlaceholderShape(width: group.heading, height: 12)
+                }
+                .frame(height: 44)
+                ForEach(group.rows.indices, id: \.self) { row in
+                    HStack(alignment: .top, spacing: 10) {
+                        PlaceholderShape(width: 8, height: 8).frame(width: 20, height: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            PlaceholderShape(width: group.rows[row].0, height: 13).frame(height: 22)
+                            PlaceholderShape(width: group.rows[row].1, height: 10).frame(height: 20)
+                        }
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color("bg3"), in: .rect(cornerRadius: 20))
-                    .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(ZerosColor.ink.opacity(0.07)) }
+                    .padding(.vertical, 9)
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 4)
-            // One stop for VoiceOver says what is happening; the shapes are hidden from it.
+            .padding(.leading, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // One stop for VoiceOver says what is happening; the other shapes are hidden from it.
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Loading workspaces")
-        }
-        .listRowInsets(EdgeInsets())
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        Section {
-            LoadingRows(count: 3, spoken: false)
-        } header: {
-            BoardSectionTitle(title: "Repositories")
+            .accessibilityHidden(index != 0)
+            .listRowInsets(EdgeInsets(top: index == 0 ? 0 : 8, leading: 0, bottom: 0, trailing: 0))
+            .listRowSeparator(.hidden)
+            .listRowBackground(ZerosColor.canvas)
         }
     }
 }
 
-/// The board's search sheet: a field that is focused at once, repository scopes, and the loaded rows, so it works offline.
-private struct WorkspaceSearch: View {
-    let scope: OrganizationStores
-    let rows: [CloudWorkspaceDocument]
-    let pick: (CloudWorkspaceDocument) -> Void
-    @State private var query = ""
-    @State private var repository: String?
-    @FocusState private var focused: Bool
-    @Environment(\.dismiss) private var dismiss
+/// A shape that pulses gently where words will be, and holds still with Reduce Motion.
+private struct PlaceholderShape: View {
+    let width: CGFloat
+    let height: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dim = false
 
     var body: some View {
-        let repositories = scope.workspaces.repositoryGroups().map(\.repository)
-        let found = rows.filter { row in
-            (repository == nil || row.repository == repository) && (query.isEmpty || row.matches(query))
-        }
-        NavigationStack {
-            List {
-                ForEach(found, id: \.id) { row in
-                    WorkspaceRowLink(scope: scope, row: row) { pick(row) }
-                }
-                .listRowBackground(Color.clear)
+        RoundedRectangle(cornerRadius: 6)
+            .fill(ZerosColor.ink.opacity(0.09))
+            .frame(width: width, height: height)
+            .opacity(dim ? 0.55 : 1)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { dim = true }
             }
-            .listStyle(.plain)
-            .overlay {
-                if found.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query) }
-            }
-            .navigationTitle("Search")
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !repositories.isEmpty {
-                    RepositoryChips(repositories: repositories, chosen: repository) { repository = $0 }
-                        .padding(.horizontal, 12)
-                }
-            }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces")
-            // The board keeps "Search" and its close button above the field while you type.
-            .searchPresentationToolbarBehavior(.avoidHidingContent)
-            .searchFocused($focused)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
-                }
-            }
-            .onAppear { focused = true }
-        }
     }
 }
 
-private struct SmartListCard: View {
-    let owner: OrganizationKey
-    let open: (Route) -> Void
-    let list: WorkspaceSmartList
-    let count: Int
-    /// One card per line at the accessibility text sizes: icon, name and count on one row.
-    var wide = false
-
-    var body: some View {
-        Button { open(Route.list(owner, .status(list))) } label: {
-            Group {
-                if wide {
-                    HStack(spacing: 12) {
-                        list.icon(active: count > 0)
-                        Text(list.title).foregroundStyle(ZerosColor.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Text(count.formatted()).foregroundStyle(ZerosColor.secondary)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            list.icon(active: count > 0)
-                            Spacer()
-                            Text(count.formatted()).font(.title3.weight(.semibold)).foregroundStyle(ZerosColor.ink)
-                        }
-                        Text(list.title).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // As on the board: the raised surface, 20pt corners and a faint edge.
-            .background(Color("bg3"), in: .rect(cornerRadius: 20))
-            .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(ZerosColor.ink.opacity(0.07)) }
-            .contentShape(.rect(cornerRadius: 20))
-        }
-        .buttonStyle(.borderless)
-        .tint(.primary)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(list.title)
-        .accessibilityValue(count.formatted())
-        .accessibilityIdentifier("list-" + list.rawValue)
-    }
-}
-
-/// The board's View menu, as on the Mac: how lists group, what rows show, and compact rows. Saved for the account.
-struct WorkspaceViewMenu: View {
-    let store: WorkspaceStore
-
-    var body: some View {
-        Menu {
-            Section("Group by") {
-                ForEach(WorkspaceGrouping.allCases, id: \.self) { grouping in
-                    // A tick on the one chosen; choosing it again changes nothing.
-                    Toggle(isOn: Binding(get: { store.view.grouping == grouping },
-                                         set: { picked in if picked { store.change { $0.grouping = grouping } } })) {
-                        Label { Text(grouping.title) } icon: { Image(grouping.icon) }
-                    }
-                }
-            }
-            Section("Show") {
-                Toggle(isOn: binding(\.showPullRequests)) { Label("Pull requests", image: "lucide-git-pull-request") }
-                Toggle(isOn: binding(\.showLastUpdated)) { Label("Last updated", image: "lucide-clock-4") }
-                Toggle(isOn: binding(\.showArchived)) { Label("Archived", image: "lucide-archive") }
-            }
-            Section {
-                Toggle(isOn: binding(\.compact)) { Label("Compact rows", image: "lucide-rows-2") }
-            }
-        } label: {
-            Label { Text("View options") } icon: { Image("lucide-list-filter") }
-        }
-    }
-
-    private func binding(_ key: WritableKeyPath<WorkspaceView, Bool>) -> Binding<Bool> {
-        Binding(get: { store.view[keyPath: key] }, set: { value in store.change { $0[keyPath: key] = value } })
-    }
-}
-
-extension WorkspaceGrouping {
-    var title: LocalizedStringKey {
-        switch self {
-        case .repository: "Repository"
-        case .status: "Status"
-        case .pullRequest: "Pull request"
-        case .lastUpdated: "Last updated"
-        case .placement: "Where it runs"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .repository: "lucide-folder-git-2"
-        case .status: "lucide-circle-dot"
-        case .pullRequest: "lucide-git-pull-request"
-        case .lastUpdated: "lucide-clock-4"
-        case .placement: "lucide-cloud"
-        }
-    }
-}
-
-extension WorkspaceSmartList {
-    var title: LocalizedStringKey {
-        switch self {
-        case .all: "All agents"
-        case .needsYou: "Needs you"
-        case .working: "Working"
-        case .idle: "Idle"
-        }
-    }
-
-    /// The same name as a string, for a list's heading and bar.
-    var titleText: String {
-        switch self {
-        case .all: String(localized: "All agents")
-        case .needsYou: String(localized: "Needs you")
-        case .working: String(localized: "Working")
-        case .idle: String(localized: "Idle")
-        }
-    }
-
-    var emptyTitle: LocalizedStringKey {
-        switch self {
-        case .all: "No workspaces yet"
-        case .needsYou: "All caught up"
-        case .working: "No agents working"
-        case .idle: "Nothing idle"
-        }
-    }
-
-    /// The card's mark, as on the board: the workspaces glyph, a 10pt dot (quiet grey while the list is empty), or the
-    /// Run stream in yellow while agents work.
-    @ViewBuilder func icon(active: Bool) -> some View {
-        switch self {
-        case .all:
-            DomainGlyph.workspaces.image.resizable().scaledToFit().foregroundStyle(ZerosColor.secondary)
-                .frame(width: 20, height: 20)
-        case .needsYou: StatusDot(color: active ? Color("orange-text") : Color("bg5"))
-        case .working:
-            if active {
-                RunStream(tint: Color("yellow-text"), side: 15).frame(width: 20, height: 20)
-            } else {
-                StatusDot(color: Color("bg5"))
-            }
-        case .idle: StatusDot(color: Color("bg5"))
-        }
-    }
-}
-
-extension String {
-    /// "owner/name" shows as "name", like the Mac sidebar's repository groups.
-    var repositoryName: String { split(separator: "/").last.map(String.init) ?? self }
-}
-
-extension CloudWorkspaceDocument {
-    func matches(_ query: String) -> Bool {
-        [title ?? name, name, repository, branch].contains { $0.localizedStandardContains(query) }
-    }
-}
-
-/// iOS works only in cloud workspaces, so an organization without them gets its own explanation instead of an empty list.
-private struct CloudOff: View {
-    let personal: Bool
-
-    // Plain wrapping text: ContentUnavailableView in a list row clipped its title in the accessibility audit.
-    var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "cloud").font(.largeTitle).accessibilityHidden(true)
-            Text("Cloud workspaces are off").font(.headline).accessibilityIdentifier("cloud-off")
-            Text(personal ? "Personal doesn’t include cloud workspaces. Workspaces on your Mac stay there."
-                          : "An owner of this organization can turn them on.")
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
+private extension View {
+    /// The row of Home's notice, or of the loader in its place.
+    func noticeRow() -> some View {
+        id(HomeNoticePill.row)
+            .accessibilityIdentifier(HomeNoticePill.row)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(ZerosColor.canvas)
     }
 }

@@ -105,14 +105,17 @@ the authenticated control-plane response, not the WorkOS subject.
 
 A state-matched provider denial ends sign-in without an exchange or retry.
 The app cannot see the start page’s HTTP status. Dismissing the browser is
-silent; reaching the browser deadline without a callback shows “Sign-in isn't
-available yet” without making another request.
-If the API rejects the iOS client ID at account binding, the app shows the
-same message and discards the credentials without a refresh, snapshot or revoke.
+silent; a denial, or a browser deadline without a callback, shows “Sign-in
+didn’t finish” without making another request.
+If the API rejects the iOS client ID at account binding, the app shows “Sign-in
+isn't available yet” and discards the credentials without a refresh, snapshot or
+revoke. If the account waits for its deletion (`account_deleted`), the app reads
+`GET /v1/account/deletion` and offers to restore it; the session stays in memory
+only, and signing out revokes it.
 
 Every authenticated API request carries the client channel and marketing version.
-A 426 stops reads, refresh retries and the events stream. The update screen opens
-TestFlight on Alpha or App Store updates on Production; sign-out still works.
+A 426 stops reads, refresh retries and the events stream. A popup over the saved
+Home opens TestFlight on Alpha or App Store updates on Production.
 An update does not clear Keychain. If the initial account check was gated, the
 replacement build must bind the retained session via `/v1/me` before opening data.
 In Debug, the organization menu’s **Request counts** shows cumulative counts

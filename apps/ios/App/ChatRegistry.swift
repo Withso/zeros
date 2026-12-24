@@ -25,9 +25,15 @@ final class ChatStore {
     /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
     var picked: AgentChoice?
     /// Text typed in this chat's composer and not sent yet.
-    var draft = ""
+    var draft = "" {
+        didSet { if draft != oldValue { drafted(draft, !attachments.isEmpty) } }
+    }
     /// Photos and files in the composer. Kept only in memory, and dropped with the chat's access.
-    var attachments: [DraftAttachment] = []
+    var attachments: [DraftAttachment] = [] {
+        didSet { if attachments.isEmpty != oldValue.isEmpty { drafted(draft, !attachments.isEmpty) } }
+    }
+    /// Keeps the text past this store and this launch, and says whether files wait beside it.
+    @ObservationIgnored var drafted: @MainActor (String, Bool) -> Void = { _, _ in }
     /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
     var isVisible = false
     private var wantedRevision = 0
@@ -173,11 +179,6 @@ final class ChatStore {
     }
 }
 
-@MainActor @Observable
-private final class NetworkPathState {
-    var online = true
-}
-
 @MainActor
 final class ChatRegistry {
     private struct WeakStore {
@@ -191,26 +192,29 @@ final class ChatRegistry {
     private let transport: any ShellTransport
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
+    private let drafts: UnsentDrafts
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
+    /// `live` as last known, kept for a workspace the stream doesn't speak for now.
+    private var lastLive: [ChatCacheKey: AccountStreamLiveState] = [:]
     /// Where you left each chat in this launch, kept past its store: a chat opened again after many others still
     /// starts where you left it.
     private var places: [ChatCacheKey: String] = [:]
     /// Whether the account stream proves a workspace's live states now; nothing without one.
     var provesLive: @MainActor (String) -> Bool = { _ in false }
-    /// Whether the phone has a usable network path. Observed, so Home's offline notice and its spoken line follow the
-    /// path even while no chat is open.
-    var online: Bool { path.online }
-    private let path = NetworkPathState()
-    /// The offline toast was spoken since the path went down.
-    private var offlineSpoken = false
+    /// Whether a workspace's machine was seen stopped after the stream last spoke for it.
+    var machineStopped: @MainActor (String) -> Bool = { _ in false }
+    let connection: HomeConnection
+    var online: Bool { connection.online }
     private var valid = true
 
     init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
          metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
-         findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
-         capacity: Int = 12, now: @escaping () -> Date = Date.init) {
+         findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil, drafts: UnsentDrafts? = nil,
+         capacity: Int = 12, now: @escaping () -> Date = Date.init, connection: HomeConnection = HomeConnection()) {
+        self.connection = connection
+        self.drafts = drafts ?? UnsentDrafts()
         self.owner = owner
         self.now = now
         self.transport = transport
@@ -238,12 +242,19 @@ final class ChatRegistry {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               now: now)
         store.place = places[key]
+        store.draft = drafts.text(key)
         // A store whose access ended, or one this registry no longer holds, keeps nothing.
+        store.drafted = { [weak self, weak store] text, files in
+            guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
+            self.drafts.keep(text, files: files, for: key)
+        }
+        store.sender.lastLive = lastLive[key]
         store.keepsPlace = { [weak self, weak store] place in
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.places[key] = place
         }
         store.sender.liveProven = { [weak self] in self?.provesLive(key.workspace.workspaceID) ?? false }
+        store.sender.machineStopped = { [weak self] in self?.machineStopped(key.workspace.workspaceID) ?? false }
         return store
     }
 
@@ -256,15 +267,28 @@ final class ChatRegistry {
     /// The live turn state of every open chat, so a queue sends only when its chat is free.
     func setLive(_ snapshot: [String: [String: AccountStreamLiveState]], workspaceID: (String) -> String?) {
         guard valid else { return }
-        var states: [ChatCacheKey: AccountStreamLiveState] = [:]
+        var states: [ChatCacheKey: AccountStreamLiveState] = [:], known: Set<ChatCacheKey.Workspace> = []
         for (workspace, chats) in snapshot {
             guard let id = workspaceID(workspace) else { continue }
+            known.insert(owner.workspace(id))
             for (chat, state) in chats { states[ChatCacheKey(workspace: owner.workspace(id), chatID: chat)] = state }
         }
         live = states.filter { $0.value != .idle }
+        lastLive = lastLive.filter { !known.contains($0.key.workspace) }.merging(live) { $1 }
         for (key, entry) in entries {
-            guard let sender = entry.store?.sender, sender.live != live[key] else { continue }
-            sender.live = live[key]
+            guard let sender = entry.store?.sender else { continue }
+            if known.contains(key.workspace), sender.lastLive != live[key] { sender.lastLive = live[key] }
+            if sender.live != live[key] { sender.live = live[key] }
+        }
+    }
+
+    /// Reads the messages started in earlier launches, and puts them in the chats opened meanwhile.
+    func restoreDrafts() async {
+        await drafts.restore()
+        guard valid else { return }
+        for (key, entry) in entries {
+            guard let store = entry.store, store.draft.isEmpty else { continue }
+            store.draft = drafts.text(key)
         }
     }
 
@@ -286,21 +310,12 @@ final class ChatRegistry {
     }
 
     func connectivity(online: Bool) {
-        if path.online != online { path.online = online }
-        if online { offlineSpoken = false }
+        connection.network(online: online)
         for entry in entries.values {
             guard let sender = entry.store?.sender else { continue }
             sender.pathOnline = online
             if online { Task { await sender.connectivityReturned() } }
         }
-    }
-
-    /// Whether to speak the offline toast now: once each time the phone goes offline, not again on each list or on
-    /// Back.
-    func claimOfflineAnnouncement() -> Bool {
-        guard !online, !offlineSpoken else { return false }
-        offlineSpoken = true
-        return true
     }
 
     /// Ids match in any letter case: the account stream names workspaces in lowercase.
@@ -313,7 +328,9 @@ final class ChatRegistry {
         entries = entries.filter { !matches($0.key) }
         recent.removeAll { matches($0.key) }
         live = live.filter { !matches($0.key) }
+        lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
+        drafts.forget(id)
     }
 
     func invalidate() {

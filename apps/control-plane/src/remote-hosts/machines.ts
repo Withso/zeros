@@ -22,7 +22,7 @@ import { requireNotPaused } from "./pause.js";
 import { MAY_CONNECT } from "./staff.js";
 
 type Input<T extends z.ZodType> = z.infer<T>;
-type MachineRow = {
+export type MachineRow = {
   id: string; org_id: string | null; owner_user_id: string | null; host_id: string; profile_id: string; host_key: string; name: string | null;
   trusted_people: boolean; offline_history: "allowed" | "prohibited"; max_age_ms: string | null; automatic_updates: boolean; agents_from_elsewhere: boolean; revision: string; facts_sha256: Buffer | null;
   last_answered_at: Date | null; released_at: Date | null; room_id: string | null; room_slot: string | null;
@@ -44,7 +44,7 @@ const limited = (what: string) => new HttpError(409, "machine_limit", `This comp
 const tooLarge = () => new HttpError(409, "machine_directory_full",
   "This computer has too many people and projects for one list. Remove some people or projects first.");
 const changed = () => new HttpError(409, "machine_changed", "Who can use this computer changed. Check it, then try again.");
-const released = () => new HttpError(410, "machine_released", "This computer was removed from its owner's account");
+export const released = () => new HttpError(410, "machine_released", "This computer was removed from its owner's account");
 
 /** The latest record of a host. One that was released and enrolled again has two. */
 const OF_HOST = "SELECT * FROM remote_machines WHERE host_id = $1 AND profile_id = $2 ORDER BY released_at DESC NULLS FIRST LIMIT 1";
@@ -143,8 +143,8 @@ export class RemoteMachines {
 
   private now() { return (this.options.now ?? Date.now)(); }
 
-  private fresh(at: number) {
-    if (Math.abs(this.now() - at) > REMOTE_MACHINE_PROOF_MS)
+  private fresh(at: number, withinMs = REMOTE_MACHINE_PROOF_MS) {
+    if (Math.abs(this.now() - at) > withinMs)
       throw new HttpError(409, "machine_clock_wrong", "The clock on this computer or device is wrong. Correct it, then try again.");
   }
 
@@ -196,12 +196,20 @@ export class RemoteMachines {
     });
   }
 
+  /** What an enrolled computer says, and which one it is. */
+  async said<T extends { hostId: string; profileId: string; at: number }>(context: string, text: SignedText, schema: z.ZodType<T>, withinMs: number,
+    proven: (machineId: string) => void): Promise<{ machine: MachineRow; said: T }> {
+    const parsed = schema.safeParse((() => { try { return JSON.parse(text.payload) as unknown; } catch { return null; } })());
+    if (!parsed.success) throw new HttpError(400, "invalid_request", "That isn't something a computer says here");
+    return { machine: await this.ofHost(context, text, parsed.data, proven, withinMs), said: parsed.data };
+  }
+
   private async ofHost(context: string, { payload, signature }: SignedText, { hostId, profileId, at }: { hostId: string; profileId: string; at: number },
-    proven: (machineId: string) => void): Promise<MachineRow> {
+    proven: (machineId: string) => void, withinMs?: number): Promise<MachineRow> {
     const row = await withSystemTx(this.pool, async tx => (await tx.query<MachineRow>(OF_HOST, [hostId, profileId])).rows[0]);
     if (!row || !ed25519Verified(row.host_key, Buffer.from(`${context}\0${payload}`, "utf8"), signature)) throw proofInvalid();
     proven(row.id);
-    this.fresh(at);
+    this.fresh(at, withinMs);
     return row;
   }
 

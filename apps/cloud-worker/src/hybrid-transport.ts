@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import type { CommandTarget, LocalCommandInput } from "@zeros/protocol/local-commands";
 import { requestLocalCommand, requestLocalCommandTargets, type LocalCommandCall } from "./local-commands/client";
+import type { AgentHandoverCall } from "./handovers";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
   CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent, type CloudV2TurnFailure, CloudV2TurnFailureSchema } from "@zeros/protocol/cloud-v2-relay";
@@ -43,7 +44,9 @@ class HttpFailure extends Error {
     /** Slice B context routes: the closed refusal code (actor_changed, agent_login_required, …) and its agent. */
     readonly contextCode?: string, readonly agent?: string,
     /** Creator pays: whose agent login a 409 agent_login_required names (closed). */
-    readonly loginRequiredFrom?: "self" | "creator") { super("Worker control request failed."); }
+    readonly loginRequiredFrom?: "self" | "creator",
+    /** agent-handovers only: what the server says to the agent that asked. */
+    readonly said?: { code: string; message: string }) { super("Worker control request failed."); }
 }
 /** settled: answered (or abandoned by its caller); a later delivery of the same event is harmless (every event is idempotent). */
 type QueuedTurnEvent = { event: CloudV2TurnEvent; settled: boolean; resolve(value: Record<string, unknown>): void; reject(error: unknown): void;
@@ -63,6 +66,7 @@ function settleEvent(queued: QueuedTurnEvent, value: Record<string, unknown> | u
 }
 /** An acknowledgement without one result per event: a control plane that ignored them. */
 class EventsRefused extends Error { constructor() { super("Turn events were not applied."); } }
+const AGENT_HANDOVERS = "agent-handovers";
 const isContextPath = (path: string) => /^(turn|terminal|client|bootstrap)-lease$|^execution-leases\//.test(path);
 /** Routes whose refusals carry the closed context codes: the context routes, and an activated begin (actor_busy while a previous person's cleanup holds the chat). */
 const decodesContext = (path: string) => isContextPath(path) || path === "prompts/begin";
@@ -316,6 +320,7 @@ export class HybridTransport implements Transport {
       this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
   }
   readonly workspaceCommand: LocalCommandCall = (method, path, body, timeoutMs, signal) => this.request(path, method === "POST" ? body ?? {} : undefined, signal, timeoutMs);
+  readonly agentHandover: AgentHandoverCall = (path, body, timeoutMs, signal) => this.request(`${AGENT_HANDOVERS}${path}`, body, signal, timeoutMs);
   async retireLocalCommandSender(request: { chatId: string; executionId: string }): Promise<void> {
     await this.request("local-commands/retire-sender", request, undefined, 5_000);
   }
@@ -870,8 +875,8 @@ export class HybridTransport implements Transport {
       });
       if (!response.ok || ((path === "bot-reply" || path === "bot-source") && response.status !== 200)) {
         let code: "mcp_auth_required" | undefined, githubReason: CloudGithubUnavailableReason | undefined, contextCode: string | undefined, agent: string | undefined,
-          loginRequiredFrom: "self" | "creator" | undefined;
-        if ((path.startsWith("mcp/") && response.status === 409) || path === "github-token" || decodesContext(path)) {
+          loginRequiredFrom: "self" | "creator" | undefined, said: { code: string; message: string } | undefined;
+        if ((path.startsWith("mcp/") && response.status === 409) || path === "github-token" || path.startsWith(AGENT_HANDOVERS) || decodesContext(path)) {
           const reader = response.body?.getReader();
           const chunks: Uint8Array[] = []; let bytes = 0;
           try {
@@ -883,6 +888,7 @@ export class HybridTransport implements Transport {
             if (bytes <= 8192) {
               const error = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.error;
               if (path.startsWith("mcp/") && error?.code === "mcp_auth_required") code = "mcp_auth_required";
+              if (path.startsWith(AGENT_HANDOVERS) && typeof error?.code === "string" && typeof error.message === "string") said = { code: error.code, message: error.message };
               const parsed = CloudV2ContextErrorCodeSchema.safeParse(error?.code);
               if (decodesContext(path) && parsed.success) {
                 contextCode = parsed.data;
@@ -897,7 +903,7 @@ export class HybridTransport implements Transport {
           } catch { /* Only the confirmed code can name a provider sign-in problem. */ }
           finally { await reader?.cancel(); }
         } else await response.body?.cancel();
-        throw new HttpFailure(response.status, code, githubReason, contextCode, agent, loginRequiredFrom);
+        throw new HttpFailure(response.status, code, githubReason, contextCode, agent, loginRequiredFrom, said);
       }
       if (response.status === 204) { await response.body?.cancel(); return {}; }
       const reader = response.body?.getReader();

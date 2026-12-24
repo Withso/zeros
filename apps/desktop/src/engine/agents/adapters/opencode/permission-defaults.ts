@@ -70,6 +70,10 @@ export default {
       const names = event.action === "read" ? event.resources : [event.metadata?.path ?? "."];
       if (!reads.has(event.action) || !names.every(inside)) event.effect = "ask";
     });
+    // Zeros' own tools as they are, not inside a program of the model's: OpenCode would ask for that too, with its text.
+    await context.mcp.transform(draft => {
+      for (const [name, server] of draft.list()) if (name === "zeros") server.codemode = false;
+    });
     await context.tool.transform(draft => {
       for (const { id, options } of draft.list()) if (options?.namespace ? own.test(options.namespace) : !known.has(id)) draft.remove(id);
     });
