@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
-import type { RemoteEventCursor } from "@zeros/protocol/remote-host";
+import { remoteHostOperationPermission, type RemoteEventCursor } from "@zeros/protocol/remote-host";
+import { HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
 import {
   FULL, HOST, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
@@ -16,6 +17,14 @@ import { testHostKey } from "./ssh-keys";
 
 const harnesses: Harness[] = [];
 const sessions: RemoteHostSession[] = [];
+it("lets every read about the whole computer go, and only to a computer", () => {
+  const ask = (operation: string, destination: unknown) => remoteLocalRefusal({ grant: { grantEpoch: 1, repositories: {} }, principal: { hostId: HOST, profileId: uuid(1), controllerId: uuid(2), grantEpoch: 1 },
+    operation, destination, now: 0, required: "read", repositoryOf: () => undefined });
+  const asked = Object.keys(HOST_READ_PARAMS).filter(operation => remoteHostOperationPermission(operation));
+  expect(asked).toEqual(expect.arrayContaining(["hostAgents.list", "hostUpdate.show", "hostSpaces.show"]));
+  for (const operation of asked) expect([operation, ask(operation, { kind: "host", hostId: HOST }), ask(operation, workspaceDestination(uuid(3)))]).toEqual([operation, null, "invalid-request"]);
+});
+
 afterEach(async () => {
   for (const session of sessions.splice(0)) session.close();
   for (const h of harnesses.splice(0)) {

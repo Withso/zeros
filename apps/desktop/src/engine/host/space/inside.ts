@@ -1,0 +1,122 @@
+// The first program inside a closed space. It starts what the host asks for, and leads everybody's network to the one door.
+// Whoever is in the space can end or change it, so the host believes nothing it says beyond "this came from that space".
+export const INSIDE = `
+import base64, fcntl, json, os, pty, queue, select, signal, socket, struct, subprocess, sys, termios, threading, time
+
+control = socket.socket(fileno=int(sys.argv[1]))
+port = int(sys.argv[2])
+lock = threading.Lock()
+running, typed = {}, {}
+
+def say(**what):
+    with lock:
+        try: control.sendall((json.dumps(what) + "\\n").encode())
+        except OSError: os._exit(0)
+
+def copy(source, target):
+    try:
+        while True:
+            data = source.recv(65536)
+            if not data: break
+            target.sendall(data)
+    except OSError: pass
+    for end in (source, target):
+        try: end.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+
+def door():
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", port))
+    server.listen(64)
+    say(ready=True)
+    while True:
+        client, _ = server.accept()
+        try:
+            host = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            host.connect("/run/door.sock")
+            for pair in ((client, host), (host, client)): threading.Thread(target=copy, args=pair, daemon=True).start()
+        except (OSError, RuntimeError): client.close()
+
+def read(name, source):
+    while True:
+        try: data = os.read(source, 65536)
+        # A terminal says its end this way.
+        except OSError: break
+        if not data: break
+        # Whoever writes line by line, and fast, is passed on in larger pieces.
+        until = time.monotonic() + 0.015
+        while len(data) < 65536 and select.select([source], [], [], max(0, until - time.monotonic()))[0]:
+            try: more = os.read(source, 65536)
+            except OSError: more = b""
+            if not more: break
+            data += more
+        say(id=name, out=base64.b64encode(data).decode())
+
+def follow(name, child, source, whole):
+    reader = threading.Thread(target=read, args=(name, source), daemon=True)
+    reader.start()
+    if whole:
+        # Whatever it left running ends with it, and can't keep its output open.
+        child.wait()
+        end(child.pid)
+        reader.join(1)
+    else: reader.join()
+    say(id=name, exit=child.wait())
+    if not reader.is_alive(): os.close(source)
+    running.pop(name, None)
+    if name in typed: typed.pop(name)[1].put(None)
+
+def end(session):
+    """Everything started in it, also what a shell put into groups of their own."""
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit(): continue
+        try:
+            with open("/proc/%s/stat" % pid) as f: own = int(f.read().rsplit(")", 1)[1].split()[3])
+            if own == session: os.kill(int(pid), signal.SIGKILL)
+        except (OSError, ValueError, IndexError): pass
+
+def write(target, words):
+    while True:
+        data = words.get()
+        try:
+            while data: data = data[os.write(target, data):]
+        except OSError: return
+        if data is None: return
+
+def resize(target, size): fcntl.ioctl(target, termios.TIOCSWINSZ, struct.pack("HHHH", size[1], size[0], 0, 0))
+
+def start(request):
+    name, size = request["id"], request.get("size")
+    try:
+        ends = pty.openpty() if size else os.pipe()
+        argv = request["argv"]
+        if size:
+            resize(ends[0], size)
+            argv = ["/usr/bin/setsid", "--ctty", *argv]
+        child = subprocess.Popen(argv, cwd=request.get("cwd", "/workspace"), stdin=ends[1] if size else subprocess.DEVNULL, stdout=ends[1],
+            stderr=subprocess.STDOUT, start_new_session=not size, env={**os.environ, **request.get("env", {})})
+        os.close(ends[1])
+        running[name] = child
+        if size:
+            typed[name] = (ends[0], queue.Queue(1000))
+            threading.Thread(target=write, args=typed[name], daemon=True).start()
+        threading.Thread(target=follow, args=(name, child, ends[0], bool(size) or request.get("whole", False)), daemon=True).start()
+    except (OSError, RuntimeError) as error: say(id=name, out=base64.b64encode(str(error).encode()).decode(), exit=126)
+
+threading.Thread(target=door, daemon=True).start()
+with control.makefile("r") as lines:
+    for line in lines:
+        request = json.loads(line)
+        if "argv" in request: start(request)
+        elif "stop" in request and request["stop"] in running:
+            end(running[request["stop"]].pid)
+        elif request.get("to") in typed:
+            target, words = typed[request["to"]]
+            if "size" in request: resize(target, request["size"])
+            else:
+                # Whoever types faster than anything reads loses it, as in any terminal, and nobody else waits.
+                try: words.put_nowait(base64.b64decode(request["typed"]))
+                except queue.Full: pass
+os._exit(0)
+`;

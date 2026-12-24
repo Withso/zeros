@@ -167,6 +167,15 @@ it("uses this Mac's plan and remembered defaults for new chats, without changing
   expect(localPorts.chatsChanged).toHaveBeenCalledTimes(2);
 });
 
+it("takes no Antigravity chat of this Mac from a paired device", async () => {
+  const { MacEnginePort } = await import("../mac-engine-port");
+  const a = local("a"), owner = randomUUID(), chatId = randomUUID();
+  const mac = new MacEnginePort({ accountId: owner, currentAccount: () => owner, projects: () => "all",
+    ports: { agentDisplayName: (id: string) => id, chatsChanged: vi.fn(), userSettings: () => ({}) } as never, tripwire: new CredentialTripwire(), emit: vi.fn() });
+  expect(await mac.upsertChatIfOwnedOrAbsent(a.id, { chatId, agentId: "antigravity", title: "First" })).toEqual({ status: "unbound" });
+  expect(mac.resolve(a.id, chatId)).toBeNull();
+});
+
 it("admits only the same account and current personal placement, retaining the chat mode at dispatch", async () => {
   const { MacEnginePort } = await import("../mac-engine-port");
   const a = local("a"), owner = randomUUID();

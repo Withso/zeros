@@ -88,6 +88,10 @@ import {
   CURSOR_HOST_CRASH_LOOP_CODE,
   CURSOR_HOST_CRASH_LOOP_ADVICE,
 } from "./host/host-client";
+import {
+  checkCursorHostCheckout, checkCursorHostTools, cursorHostAgentOptions, cursorHostCalls, cursorHostInstructions, cursorHostTools, onCursorHost,
+  type CursorHostCalls, type CursorHostTools,
+} from "./host-calls";
 import { wrapSdkWithLocalStore, type RawCursorSdk } from "./local-store";
 import type { PreparedBoundary } from "../../containment/types";
 import { durableCursorStateRoot } from "./state-overlay";
@@ -353,7 +357,17 @@ const CURSOR_SDK_MODES: SessionMode[] = [
     description: "Runs tools with no gating.",
   },
 ];
-type CursorSdkModeId = "agent" | "plan" | "auto";
+type CursorSdkModeId = "agent" | "plan" | "auto" | "ask";
+
+/** On a host a person on another device answers for the session: it asks
+ *  before each change and each command (host-calls.ts), or plans. */
+const CURSOR_HOST_MODES: SessionMode[] = [
+  { id: "ask", name: "Ask First", description: "Asks before each change and each command." },
+  { id: "plan", name: "Plan", description: "Designs a plan; makes no edits." },
+];
+const cursorModes = (env: Record<string, string> | undefined) => onCursorHost(env) ? CURSOR_HOST_MODES : CURSOR_SDK_MODES;
+const isCursorMode = (env: Record<string, string> | undefined, id: string | undefined): id is CursorSdkModeId =>
+  cursorModes(env).some(mode => mode.id === id);
 
 /** Born default for a fresh Cursor session: the classifier-gated "Auto" — the
  *  safe middle of the Ask→Auto→Full-access ladder, and consistent with the
@@ -362,6 +376,10 @@ type CursorSdkModeId = "agent" | "plan" | "auto";
  *  old "agent" default. The renderer reconciles a chat's persisted mode on top
  *  of this at bind (lastModeId / posture). */
 const CURSOR_DEFAULT_MODE: CursorSdkModeId = "auto";
+const initialCursorMode = (env: Record<string, string> | undefined): CursorSdkModeId => {
+  const picked = env?.ZEROS_PERMISSION_MODE;
+  return isCursorMode(env, picked) ? picked : onCursorHost(env) ? "ask" : CURSOR_DEFAULT_MODE;
+};
 
 // ── Minimal structural views of @cursor/sdk (decoupled from the SDK's
 // exported types so the "tool-call schema is not stable" churn can't
@@ -386,6 +404,8 @@ export interface SdkRun {
           cacheWriteTokens?: number;
           reasoningTokens?: number;
         };
+        /** Of a host session: the tools the model called, by its own names, as saved during the run. */
+        zerosSavedTools?: string[];
       }
     | undefined
   >;
@@ -417,6 +437,8 @@ export interface CursorLocalSendCallbacks {
   onConnectionStateChange?: (state: CursorConnectionState) => void;
   onMcpElicitation?: (request: CursorMcpElicitation) => Promise<{ action: CursorMcpElicitationAction } | undefined>;
   onToolApproval?: (request: CursorToolApprovalRequest, context: { signal: AbortSignal }) => Promise<CursorToolApprovalDecision>;
+  /** A host session's file and command tools: what the model is offered, and what runs each call. */
+  hostTools?: { offered: CursorHostTools; run: (call: string, args: unknown, context: { signal: AbortSignal; toolCallId?: string }) => Promise<unknown> };
 }
 
 export interface CursorTokenUsage {
@@ -1126,8 +1148,10 @@ export function cursorTeamOption(env: Record<string, string> | undefined): { tea
 
 function cursorSettingSources(
   boundary?: PreparedBoundary,
+  env?: Record<string, string>,
 ): CursorSettingSources {
-  return nativeMcpPassthroughEnabled(undefined, boundary)
+  // On a host none: "project" would start the servers a repository brings.
+  return !onCursorHost(env) && nativeMcpPassthroughEnabled(undefined, boundary)
     ? NATIVE_CURSOR_SETTING_SOURCES
     : [];
 }
@@ -1220,6 +1244,9 @@ interface Session {
   /** The last run started but did not finish; Retry may continue it. */
   interruptedTurn?: boolean;
   settingSources: CursorSettingSources;
+  /** On a host: its file and command tools, and whether Cursor was given the checkout's instructions. */
+  hostCalls?: CursorHostCalls;
+  instructed?: boolean;
   /** The autoReview value currently baked into `agent` (set at create/resume).
    *  A mode change flips the DESIRED value (autoReviewFor(modeId)); when it
    *  diverges, the next prompt rebuilds the agent to reconcile. */
@@ -1431,6 +1458,11 @@ export class CursorSdkAdapter implements AgentAdapter {
       const permission = owns() && !context.signal.aborted
         ? cursorToolApprovalPermission(request, { sessionId, toolCallId: permissionId })
         : undefined;
+      // A host asks before everything, and writes the question from the action itself: Auto mode's words don't fit.
+      if (permission && onCursorHost(session.env)) {
+        delete permission.title;
+        if (request.kind !== "mcp") permission.toolCall.title = request.isNewFile === true ? "Write" : "";
+      }
       if (!permission) return Promise.resolve(cursorToolApprovalDecision(undefined));
       const pending = (session.pendingToolApprovals ??= new Map());
       return new Promise((resolve) => {
@@ -1450,6 +1482,25 @@ export class CursorSdkAdapter implements AgentAdapter {
         this.ctx.emit.onPermissionRequest(AGENT_ID, permissionId, permission);
       });
     };
+  }
+
+  private sessionHostCalls(executionId: string, { cwd, cliBinary, env, executionBoundary }: {
+    cwd: string; cliBinary?: string; env?: Record<string, string>; executionBoundary?: PreparedBoundary;
+  }): Pick<Session, "hostCalls"> {
+    if (!env || !onCursorHost(env)) return {};
+    return { hostCalls: cursorHostCalls({
+      cwd, env, executionBoundary, ripgrep: this.ctx.cursorHost?.(cliBinary)?.ripgrep ?? process.env.CURSOR_RIPGREP_PATH ?? "rg",
+      planning: () => this.sessions.get(executionId)?.modeId === "plan",
+    }) };
+  }
+
+  /** One run's file and command tools on a host: each asks on the same card as a tool Cursor asks about itself. */
+  private hostTools(session: Session, owns: () => boolean, sessionId: string): NonNullable<CursorLocalSendCallbacks["hostTools"]> {
+    const approve = this.toolApprovalHandler(session, owns, sessionId);
+    return { offered: cursorHostTools(session.cwd), run: (call, args, context) => {
+      if (!owns()) throw new Error("The turn ended first.");
+      return session.hostCalls!(call, args, { ...context, ask: request => approve(request, context) });
+    } };
   }
 
   private cancelToolApprovals(session: Session): void {
@@ -1837,6 +1888,7 @@ export class CursorSdkAdapter implements AgentAdapter {
    * adapter unit tests and non-session provider probes. */
   private async createSessionRuntime(opts: {
     cwd: string;
+    cliBinary?: string;
     env?: Record<string, string>;
     executionBoundary?: PreparedBoundary;
   }): Promise<CursorSessionRuntime> {
@@ -1848,7 +1900,8 @@ export class CursorSdkAdapter implements AgentAdapter {
       );
     }
     const env = { ...opts.env };
-    const files = this.ctx.cursorHost;
+    const files = this.ctx.cursorHost?.(opts.cliBinary);
+    if (this.ctx.cursorHost && !files) throw new Error("This host has no Cursor");
     if (files) env.CURSOR_RIPGREP_PATH = files.ripgrep;
     else if (process.env.CURSOR_RIPGREP_PATH && !env.CURSOR_RIPGREP_PATH) {
       env.CURSOR_RIPGREP_PATH = process.env.CURSOR_RIPGREP_PATH;
@@ -2320,9 +2373,10 @@ export class CursorSdkAdapter implements AgentAdapter {
     executionBoundary?: PreparedBoundary;
   }): Promise<{ session: NewSessionResponse; initialize: InitializeResponse }> {
     const executionId = opts.executionId ?? randomUUID();
-    const initialMode: CursorSdkModeId = opts.env?.ZEROS_PERMISSION_MODE === "plan" ? "plan" : opts.env?.ZEROS_PERMISSION_MODE === "agent" ? "agent" : CURSOR_DEFAULT_MODE;
+    const initialMode = initialCursorMode(opts.env);
     const apiKey = this.resolveApiKey(opts.env);
-    const settingSources = cursorSettingSources(opts.executionBoundary);
+    const settingSources = cursorSettingSources(opts.executionBoundary, opts.env);
+    if (onCursorHost(opts.env)) await checkCursorHostCheckout(opts.cwd);
     const runtime = await this.createSessionRuntime(opts);
     const mcpSource = opts.mcpServers ? [...opts.mcpServers] : undefined;
     const catalog = this.mcpCatalog(mcpSource);
@@ -2380,6 +2434,7 @@ export class CursorSdkAdapter implements AgentAdapter {
               settingSources,
             ),
             mode: sdkModeFor(initialMode),
+            ...cursorHostAgentOptions(opts.cwd, opts.env),
             ...(sessionMcp ? { mcpServers: sessionMcp } : {}),
           }, ...this.nativeCallArgs(modelState, model));
         },
@@ -2413,6 +2468,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       appliedAutoReview: autoReviewFor(initialMode),
       prewarmedAutoReview: new Set([autoReviewFor(initialMode)]),
       appliedMcpCatalog: catalog.key,
+      ...this.sessionHostCalls(executionId, opts),
     };
     this.sessions.set(executionId, session);
 
@@ -2423,7 +2479,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         providerBinding: providerBindingForResume("cursor", agent.agentId),
         modes: {
           currentModeId: initialMode,
-          availableModes: CURSOR_SDK_MODES,
+          availableModes: cursorModes(opts.env),
         },
       } as never,
       initialize: await this.initializeSession(executionId),
@@ -2440,9 +2496,9 @@ export class CursorSdkAdapter implements AgentAdapter {
     mcpServers?: McpServerRegistration[];
     executionBoundary?: PreparedBoundary;
   }): Promise<LoadSessionResponse> {
-    const initialMode: CursorSdkModeId = opts.env?.ZEROS_PERMISSION_MODE === "plan" ? "plan" : opts.env?.ZEROS_PERMISSION_MODE === "agent" ? "agent" : CURSOR_DEFAULT_MODE;
+    const initialMode = initialCursorMode(opts.env);
     const apiKey = this.resolveApiKey(opts.env);
-    const settingSources = cursorSettingSources(opts.executionBoundary);
+    const settingSources = cursorSettingSources(opts.executionBoundary, opts.env);
     const executionId = opts.executionId ?? opts.sessionId ?? randomUUID();
     const providerResumeId = opts.providerBinding?.resumeId ?? opts.sessionId;
     if (!providerResumeId) {
@@ -2452,6 +2508,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         message: "Cursor resume requires a provider agent binding.",
       });
     }
+    if (onCursorHost(opts.env)) await checkCursorHostCheckout(opts.cwd);
     const runtime = await this.createSessionRuntime(opts);
     const mcpSource = opts.mcpServers ? [...opts.mcpServers] : undefined;
     const catalog = this.mcpCatalog(mcpSource);
@@ -2526,6 +2583,7 @@ export class CursorSdkAdapter implements AgentAdapter {
               autoReviewFor(initialMode),
               settingSources,
             ),
+            ...cursorHostAgentOptions(opts.cwd, opts.env),
             ...(sessionMcp ? { mcpServers: sessionMcp } : {}),
           }, ...this.nativeCallArgs(modelState, model));
         },
@@ -2584,6 +2642,7 @@ export class CursorSdkAdapter implements AgentAdapter {
                 settingSources,
               ),
               mode: sdkModeFor(initialMode),
+              ...cursorHostAgentOptions(opts.cwd, opts.env),
               ...(sessionMcp ? { mcpServers: sessionMcp } : {}),
             }, ...this.nativeCallArgs(modelState, model));
           },
@@ -2618,13 +2677,14 @@ export class CursorSdkAdapter implements AgentAdapter {
       appliedAutoReview: autoReviewFor(initialMode),
       prewarmedAutoReview: new Set([autoReviewFor(initialMode)]),
       appliedMcpCatalog: catalog.key,
+      ...this.sessionHostCalls(executionId, opts),
     });
     return {
       executionId,
       providerBinding: providerBindingForResume("cursor", agent.agentId),
       modes: {
         currentModeId: initialMode,
-        availableModes: CURSOR_SDK_MODES,
+        availableModes: cursorModes(opts.env),
       },
       resumedFresh,
       ...(resumedFresh ? { replacementSessionId: agent.agentId } : {}),
@@ -2729,11 +2789,14 @@ export class CursorSdkAdapter implements AgentAdapter {
     }
 
     void this.discoverModels(session.apiKey, session.modelState, session.sdk);
+    if (onCursorHost(session.env)) await checkCursorHostCheckout(session.cwd);
     const message = buildUserMessage(opts.prompt);
     // Retry after a Cursor turn that stopped part-way continues that saved
     // turn (SDK 1.5.4 resumeTurn) instead of resending the request.
     const continuing = session.interruptedTurn === true && isTurnContinuation(message.text) &&
       typeof session.agent.resumeTurn === "function";
+    const instructing = onCursorHost(session.env) && !session.instructed;
+    if (instructing) message.text = `${cursorHostInstructions(session.cwd)}\n\n${message.text}`;
     session.cancelRequested = false;
 
     // Configuration refresh is preparation, not a submitted prompt. Stop must
@@ -2942,9 +3005,10 @@ export class CursorSdkAdapter implements AgentAdapter {
             // Only where Auto-review is baked into the agent: with neither it
             // nor a sandbox, Cursor would ask about every operation, and with
             // a sandbox it would also ask about what the sandbox refuses.
-            ...(this.ctx.personAnswersPermissions && session.appliedAutoReview && session.env?.CURSOR_SANDBOX !== "1"
+            ...(onCursorHost(session.env) || (this.ctx.personAnswersPermissions && session.appliedAutoReview && session.env?.CURSOR_SANDBOX !== "1")
               ? { onToolApproval: this.toolApprovalHandler(session, ownsUpdates, opts.sessionId) }
               : {}),
+            ...(session.hostCalls ? { hostTools: this.hostTools(session, ownsUpdates, opts.sessionId) } : {}),
           },
           ...(opts.onNativePromptStage ? { onNativePromptStage: (stage: NativePromptStage) => {
             if (!ownsUpdates()) return;
@@ -2996,6 +3060,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           ? await this.continueTurn(session, message, sendOptions, native)
           : await session.agent.send(message, sendOptions, ...native);
         session.interruptedTurn = true;
+        if (instructing) session.instructed = true;
       } catch (err) {
         acceptingUpdates = false;
         transcripts.dispose();
@@ -3123,6 +3188,8 @@ export class CursorSdkAdapter implements AgentAdapter {
           } as PromptResponse,
         };
       }
+
+      checkCursorHostTools(waitResult?.zerosSavedTools);
 
       const waitError = waitResult?.error;
       const waitMessage = typeof waitError === "string"
@@ -3334,6 +3401,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     };
     session.compacting = compaction;
     try {
+      session.instructed = false;
       run = await agent.summarize();
       if (!ownsSession() || session.cancelRequested) { await run.cancel().catch(() => {}); return; }
       session.activeRun = run;
@@ -3394,11 +3462,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     // Cheap: just record the pick. Ask↔Full access is a per-send `mode` change;
     // toggling Auto flips the DESIRED autoReview, reconciled lazily by
     // ensureSessionConfiguration() on the next prompt (autoReview is create-time only).
-    if (
-      opts.modeId === "agent" ||
-      opts.modeId === "plan" ||
-      opts.modeId === "auto"
-    ) {
+    if (isCursorMode(session.env, opts.modeId)) {
       session.modeId = opts.modeId;
       // Still cheap — fire-and-forget — but it starts the workspace build that
       // reconcile will otherwise do inside the user's next send.
@@ -3480,6 +3544,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           model,
           cwd: session.cwd,
           local: this.buildLocalOpts(session.cwd, session.env, want, session.settingSources),
+          ...cursorHostAgentOptions(session.cwd, session.env),
           ...(sessionMcp ? { mcpServers: sessionMcp } : {}),
         }, ...native);
         if (session.disposing || this.sessions.get(session.zerosSessionId) !== session) {
@@ -3684,8 +3749,10 @@ export class CursorSdkAdapter implements AgentAdapter {
       // MCP still belongs to Cursor-hosted execution.
       settingSources: [...settingSources],
     };
-    if (env?.CURSOR_SANDBOX === "1") {
-      const helper = this.ctx.cursorHost?.sandbox;
+    // Said outright: a sandbox setting of the account's own would turn Cursor's questions off.
+    if (onCursorHost(env)) local.sandboxOptions = { enabled: false };
+    else if (env?.CURSOR_SANDBOX === "1") {
+      const helper = this.ctx.cursorHost?.()?.sandbox;
       local.sandboxOptions = helper ? { enabled: true, binaryPath: helper } : { enabled: true };
     }
     return local;

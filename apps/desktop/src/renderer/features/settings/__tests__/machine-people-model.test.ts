@@ -11,6 +11,10 @@ it("gives agents and terminals with trust, takes them with it, and leaves a read
   expect(withLevel(trusted, "full")).toEqual({ ...trusted, fullTerminal: true });
   expect(withLevel(withLevel(trusted, "full"), "limited")).toEqual(limited);
   expect([limited, trusted, withLevel(trusted, "full")].map(levelOf)).toEqual(["limited", "trusted", "full"]);
+  const isolated = withLevel(trusted, "isolated");
+  expect(isolated).toEqual({ trusted: false, fullTerminal: false, projects: [project(["read", "edit", "commit-local", "terminal"]), project(["read"], "docs")] });
+  expect([levelOf(isolated), withLevel(isolated, "limited"), withLevel(isolated, "trusted")]).toEqual(["isolated", limited, trusted]);
+  expect(withProjects(isolated, ["web", "new"]).projects.map(row => row.capabilities.includes("terminal") && !row.capabilities.includes("run-agent"))).toEqual([true, true]);
 });
 
 it("starts a new project with files and Git, and keeps what was chosen for the others", () => {

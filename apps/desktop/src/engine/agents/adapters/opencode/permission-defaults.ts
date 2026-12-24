@@ -4,6 +4,7 @@ import { chmod, lstat, mkdir, mkdtemp, open, rename, rm, writeFile } from "node:
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { zerosDataDir } from "../../../db/paths";
+import { insideCheckout } from "../shared/inside-checkout";
 
 /** Set in a host session's environment: a person answers there, whatever the account's own rules allow. */
 export const OPENCODE_HOST_QUESTIONS_ENV = "ZEROS_OPENCODE_HOST_QUESTIONS";
@@ -57,21 +58,8 @@ const harmless = new Set(["question", "todowrite", "subagent"]);
 // other sessions and reach its other machines. So they aren't offered. A connected (MCP) server's tools are, and ask.
 const known = new Set([...reads, ...harmless, "shell", "edit", "write", "patch", "webfetch", "websearch", "skill"]);
 const own = /^(automation|browser|machine|opencode)(\\.|$)/;
-const root = () => realpathSync(process.cwd());
-
-function inside(name) {
-  let at = path.resolve(name);
-  for (;;) {
-    try {
-      const relative = path.relative(root(), realpathSync(at));
-      return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
-    } catch (error) {
-      // A name that isn't there reads nothing: its folder decides. A link to nothing may lead anywhere.
-      if (error.code !== "ENOENT" || at === path.dirname(at) || lstatSync(at, { throwIfNoEntry: false })) return false;
-      at = path.dirname(at);
-    }
-  }
-}
+const insideCheckout = ${insideCheckout};
+const inside = name => insideCheckout({ lstatSync, realpathSync }, path, process.cwd(), name);
 
 export default {
   id: "zeros-opencode-host-questions",

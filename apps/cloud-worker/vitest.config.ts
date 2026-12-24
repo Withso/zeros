@@ -16,6 +16,8 @@ export default defineConfig({
     include: ["src/**/*.test.ts"],
     maxWorkers: 1,
     testTimeout: 10_000,
+    // A busy computer needs more than the usual second until a fixture answers.
+    expect: { poll: { timeout: 8_000 } },
     hookTimeout: 10_000,
     restoreMocks: true,
   },

@@ -13,6 +13,7 @@ import { EnrolledHost } from "./enrollment";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxBubblewrap, manageBubblewrap } from "./bubblewrap-setting";
+import { manageSpaces, profileSpaces } from "./spaces-setting";
 import { MachineRemovedError } from "./named-room";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceShell } from "./mac-workspace-shell";
@@ -189,6 +190,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
   if (action === "workspaces") return manageWorkspaces(args.slice(1), deps);
   if (action === "unlock-key") return manageUnlockKey(args.slice(1), { ...deps, store: deps.unlockStore });
   if (action === "service") return manageHostService(args.slice(1), { io: deps.io, store: deps.unlockStore });
+  if (action === "spaces") return manageSpaces(args.slice(1), deps.io ?? { out: console.log, err: console.error });
   if (action === "bubblewrap") return manageBubblewrap(args.slice(1), { io: deps.io });
   if (action !== "init" && action !== "start") return runHostCli(args, deps);
   const err = deps.io?.err ?? console.error;
@@ -284,12 +286,12 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
         // A personal computer's list never expires, so one removed while it was off would let its old devices in.
         async mayAdmit() { if (await enrolled.tell() === "removed") throw new MachineRemovedError(); },
         createPort(repos, emit) {
-          const shell = terminal && (process.platform === "darwin" ? macWorkspaceShell()
-            : bubblewrap ? linuxWorkspaceShell(bubblewrap.confirm()) : undefined);
+          const binary = terminal ? bubblewrap?.confirm() : undefined;
+          const shell = terminal && (process.platform === "darwin" ? macWorkspaceShell() : binary ? linuxWorkspaceShell(binary) : undefined);
           if (terminal && !shell) throw new Error();
           const agents = hostAgentInventory(hostPrivateRoots(repos));
           const port = new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
-            undefined, undefined, agents, sessions, new HostSignIns(agents));
+            undefined, undefined, agents, sessions, new HostSignIns(agents), binary && profileSpaces(root, binary));
           port.keepAgentsCurrent();
           return port;
         },

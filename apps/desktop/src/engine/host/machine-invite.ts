@@ -118,6 +118,18 @@ async function enrollment(root: string, signal: AbortSignal, waiting?: () => voi
   }
 }
 
+/** The device names itself to Zeros right after it was approved, and the next list has it. */
+const NAMED_MS = 10_000;
+async function offersFullTerminal(root: string, controllerId: string, signal: AbortSignal): Promise<boolean> {
+  for (const from = performance.now(); performance.now() - from < NAMED_MS; await sleep(500, undefined, { signal })) {
+    const result = await callHostAdmin(root, { op: "grants.list" });
+    const grant = result.ok && "grants" in result ? result.grants.find(row => row.controllerId === controllerId) : undefined;
+    if (!grant) return false;
+    if (grant.offersFullTerminal !== undefined) return grant.offersFullTerminal;
+  }
+  return false;
+}
+
 export async function inviteMachine(args: readonly string[], { out, err, prompt }: IO): Promise<number> {
   const appOnly = args.length === 1 && args[0] === "--app";
   const requested = args.length === 2 && args[0] === "--profile" && args[1] && isAbsolute(args[1]) ? args[1] : undefined;
@@ -226,10 +238,14 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
       }
       err("Device approved.");
       if (app) return 0;
+      const { controllerId } = result.paired;
       await askFullTerminal({
-        device: `"${offer.name}"`, capabilities: selected?.capabilities ?? [], enrolled: !!before,
+        device: `"${offer.name}"`, enrolled: !!before,
+        // On an organization's computer nothing was chosen here: its list of people says who this is, and what they may do.
+        // The device is approved by now, so an end of the wait only leaves the question out.
+        capabilities: selected?.capabilities ?? (org && await offersFullTerminal(root, controllerId, stop.signal).catch(() => false) ? ["terminal"] : []),
         ask: question => ask(stop.signal)(question).catch(() => null), out: err,
-        allow: async () => (await callHostAdmin(root, { op: "grants.full-terminal", controllerId: result.paired.controllerId, allowed: true })).ok,
+        allow: async () => (await callHostAdmin(root, { op: "grants.full-terminal", controllerId, allowed: true })).ok,
       });
       return 0;
     }

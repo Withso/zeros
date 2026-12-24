@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { filterRunActionsForPlatform, normalizeRunPlatform, runActionOneShot } from "@zeros/protocol/run-actions";
 import { REMOTE_SCRIPT_READS, type REMOTE_SCRIPT_FAILURES } from "@zeros/protocol/remote-scripts";
+import { SpaceUnavailable, type HostSpaces } from "./spaces";
 import { HostExecutionBoundary } from "../agents/containment/host-boundary";
-import type { PreparedBoundary } from "../agents/containment/types";
 import { resolveMcpServers } from "../agents/mcp-registry";
 import { buildRepositoryScriptLaunch } from "../pty/shell-setup";
 import { repositoryScriptEnv, resolveSetupCommand } from "../git/setup-hooks";
@@ -25,6 +25,8 @@ export interface ScriptScope {
   cwd: string;
   account: string;
   owner: boolean;
+  /** It runs in this person's closed space, not on the computer itself. */
+  space?: true;
   current(): boolean;
   launch(): boolean;
 }
@@ -36,7 +38,8 @@ type Run = {
   operationId: string;
   actionId?: string;
   label?: { name: string; oneShot: boolean };
-  boundary: PreparedBoundary;
+  /** Ends every process of it. */
+  finish(): Promise<unknown>;
   stopping: boolean;
   log: ScriptLog;
   done: Promise<void>;
@@ -57,12 +60,17 @@ export class HostScripts {
   private readonly boundary = new HostExecutionBoundary({ supervisorScript: hostSupervisorScript(), supervisorRuntime: process.execPath });
   private closed = false;
 
-  constructor(private readonly detector: HostSessionTripwire) { this.timer.unref(); }
+  constructor(private readonly detector: HostSessionTripwire, private readonly spaces?: HostSpaces) { this.timer.unref(); }
 
   get busy() { return this.running.size > 0; }
 
   inWorkspace(native: string) {
     return [...this.running.values()].some(run => run.scope.native === native);
+  }
+
+  /** One runs there on the computer itself. */
+  outsideIn(native: string) {
+    return [...this.running.values()].some(run => run.scope.native === native && !run.scope.space);
   }
 
   private active(scope: ScriptScope, actionId?: string) {
@@ -130,6 +138,7 @@ export class HostScripts {
     if (!command) throw new ScriptFailure("script-not-configured");
 
     if (!valid()) throw new ScriptFailure("access-changed");
+    if (scope.space) return this.startInSpace(scope, operationId, command, valid, actionId);
     this.detector.refresh(true);
     await this.detector.settled?.();
     if (!valid()) throw new ScriptFailure("access-changed");
@@ -149,7 +158,7 @@ export class HostScripts {
       if ((!actionId && await setup(cwd) !== command) || !valid()) throw new ScriptFailure("access-changed");
       if (this.running.has(key)) return { alreadyRunning: true };
       const log = new ScriptLog(operationId, this.detector);
-      const run: Run = { scope, operationId, actionId, label, log, boundary, stopping: false, done: Promise.resolve() };
+      const run: Run = { scope, operationId, actionId, label, log, finish: () => boundary.stopAndProve(), stopping: false, done: Promise.resolve() };
       // Claim synchronously through spawn. Another controller preparing the same action must check again here.
       this.running.set(key, run);
       try {
@@ -165,11 +174,7 @@ export class HostScripts {
         run.done = child.wait().then(async exit => {
           await boundary.stopAndProve();
           await Promise.all(drained);
-          log.finish();
-          this.logs.set(key, log);
-          if (this.logs.size > 64) this.logs.delete(this.logs.keys().next().value!);
-          this.running.delete(key);
-          this.save(run, run.stopping ? "stopped" : exit.code !== 0 ? "failed" : actionId ? "finished" : "passed");
+          this.over(key, run, exit.code);
         });
         void run.done.catch(() => {});
         return { alreadyRunning: false, operationId };
@@ -183,13 +188,47 @@ export class HostScripts {
     }
   }
 
+  private over(key: string, run: Run, code: number | null) {
+    run.log.finish();
+    this.logs.set(key, run.log);
+    if (this.logs.size > 64) this.logs.delete(this.logs.keys().next().value!);
+    this.running.delete(key);
+    this.save(run, run.stopping ? "stopped" : code !== 0 ? "failed" : run.actionId ? "finished" : "passed");
+  }
+
+  /** The command, its environment and its shell are the space's: nothing of the computer's own goes in with it. */
+  private async startInSpace(scope: ScriptScope, operationId: string, command: string, valid: () => boolean, actionId?: string) {
+    const { native, cwd, account } = scope, key = JSON.stringify([native, meta(scope, actionId)]);
+    const label = actionId ? this.available(scope).find(item => item.actionId === actionId) : undefined;
+    if (!this.spaces || (actionId && !label)) throw new ScriptFailure("script-not-configured");
+    if (this.running.has(key)) return { alreadyRunning: true };
+    const log = new ScriptLog(operationId, this.detector);
+    let stop: (() => void) | undefined;
+    const run: Run = { scope, operationId, actionId, label, log, stopping: false, done: Promise.resolve(), finish: async () => { stop?.(); } };
+    this.running.set(key, run);
+    this.save(run, "running");
+    try {
+      const job = await this.spaces.command(native, account, cwd, command, text => log.push(text), () => valid() && !run.stopping);
+      stop = job.stop;
+      if (run.stopping) stop();
+      run.done = job.over.then(code => this.over(key, run, code));
+      void run.done.catch(() => {});
+      return { alreadyRunning: false, operationId };
+    } catch (error) {
+      if (error instanceof SpaceUnavailable) log.push(error.message + "\n");
+      this.over(key, run, 1);
+      if (error instanceof SpaceUnavailable) return { alreadyRunning: false, operationId };
+      throw new ScriptFailure("access-changed");
+    }
+  }
+
   private save(run: Run, state: State) {
     setWorkspaceMeta(run.scope.native, meta(run.scope, run.actionId), JSON.stringify({ operationId: run.operationId, state }));
   }
 
   private async end(run: Run) {
     run.stopping = true;
-    await run.boundary.stopAndProve();
+    await run.finish();
     await run.done;
   }
 
@@ -215,6 +254,8 @@ export class HostScripts {
   async close() {
     this.closed = true;
     clearInterval(this.timer);
+    // What ends from here on was stopped, however it ends.
+    for (const run of this.running.values()) run.stopping = true;
     await Promise.all([...this.running.values()].map(run => this.end(run)));
     this.logs.clear();
   }

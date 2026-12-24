@@ -282,8 +282,9 @@ it("adds a computer again only in place of an entry whose access that same compu
   const { RemoteHostsService } = await import("../service");
   const dir = tempDir("zra-"), owner = { contents: 1, document: 3, appWindow: true }, sealing = fixtureSealing(), said: RemotePairingProgress[] = [];
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  let controller!: ReturnType<typeof internalController>;
   const service = new RemoteHostsService({
-    controller: account => internalController(dir, account, sealing, { port: mine.port }),
+    controller: account => controller = internalController(dir, account, sealing, { port: mine.port }),
     identity: () => ({ account: "current", session: "1" }), authorizer: { entitled: () => true },
     emit(_, event) {
       if (event.kind !== "pairing") return;
@@ -329,6 +330,18 @@ it("adds a computer again only in place of an entry whose access that same compu
   expect(await add(mine)).toMatchObject({ step: "approved" });
   expect(rows()).toHaveLength(1);
   expect(rows()[0]!.pairing).not.toBe(first[0]!.pairing);
+  expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
+
+  // An administrator took the person off it. The connection stays, and names nobody.
+  const second = rows()[0]!.pairing, alias = controller.paired()[0]!.pairingAlias;
+  expect(await add(mine)).toMatchObject(already);
+  controller.noAccess.set(alias, true, [alias]);
+  expect(rows()).toMatchObject([{ connected: true, noAccess: true }]);
+  expect(await add(stranger)).toMatchObject(already);
+  expect(await add(mine)).toMatchObject({ step: "approved" });
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]!.pairing).not.toBe(second);
+  expect(rows()[0]).not.toHaveProperty("noAccess");
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
 });
 

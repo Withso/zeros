@@ -37,10 +37,10 @@ export function claudePermissionMode(mode: "default" | "plan" | "accept-edits" |
   }
 }
 
-export function cursorSdkMode(modeId: "agent" | "plan" | "auto"): "agent" | "plan" {
+export function cursorSdkMode(modeId: "agent" | "plan" | "auto" | "ask"): "agent" | "plan" {
   return modeId === "plan" ? "plan" : "agent";
 }
-export function cursorAutoReview(modeId: "agent" | "plan" | "auto"): boolean { return modeId === "auto"; }
+export function cursorAutoReview(modeId: "agent" | "plan" | "auto" | "ask"): boolean { return modeId === "auto"; }
 
 /** Default collaboration mode omits request_user_input unless this native feature is enabled. */
 export function codexQuestionFeatureArgs(): string[] {

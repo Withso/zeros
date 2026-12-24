@@ -36,6 +36,17 @@ export interface AcpLaunch {
   args: string[];
   cwd: string;
   env: Record<string, string>;
+  guard?: AcpSessionGuard;
+}
+
+/** Set by a provider for a session whose limits Zeros has to hold itself, such as one a person on another device answers for. */
+export interface AcpSessionGuard {
+  /** Proves on this connection that the provider's own limits hold, before the chat's session opens. */
+  check(request: (method: string, params: Record<string, unknown>) => Promise<unknown>): Promise<void>;
+  /** What needs no person. May name the tool as the host knows it. */
+  decide(toolCall: Record<string, unknown>, mcpServers: readonly string[], modeId?: string): "allow" | "ask";
+  /** What to say when this tool ran in a mode that asks, without a question before it. Then the turn is stopped. */
+  unasked?(tool: string, modeId: string | undefined, input?: unknown): string | undefined;
 }
 
 export interface AcpExtensionContext {
@@ -68,8 +79,8 @@ export interface AcpProviderDescriptor {
   authProbe: AuthProbe;
   loginCommand: { binary: string; args: string[] };
   account?: AgentAccountCapabilityPort;
-  /** Refuses a checkout this provider would read from unsafely, before each process start and each turn. */
-  checkCheckout?(cwd: string): Promise<void>;
+  /** Why this provider can't use a checkout it would read from unsafely, for a person to read. Asked before each process start and each turn. */
+  checkoutRefusal?(cwd: string, env?: Readonly<Record<string, string>>): Promise<string | undefined>;
   launch(
     context: AcpLaunchContext,
     credential?: AcpCredentialSnapshot | null,

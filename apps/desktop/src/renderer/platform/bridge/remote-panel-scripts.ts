@@ -1,3 +1,4 @@
+import type { RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import { z } from "zod";
 import { REMOTE_SCRIPT_LOG_BYTES, REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from "@zeros/protocol/remote-scripts";
 import { runSessionId } from "../workspace-run-identity";
@@ -80,12 +81,15 @@ async function setupInfo(host: PanelActions, statusOnly: boolean, omitLog: boole
   return host.read<Info>(setup, { statusOnly, omitLog });
 }
 
+/** Someone who may run no agent there has a terminal only in a closed space, and Setup and Run go into the same one. */
+const runsScripts = ({ terminal, agents }: RemoteWorkspaceAccess["may"]) => terminal === "full" || (terminal === "isolated" && !agents);
+
 export async function scriptRequest(host: PanelActions, op: keyof typeof scriptParams, params: Params) {
   const actionId = "actionId" in params ? params.actionId : undefined;
   if ("sessionId" in params && params.sessionId !== runSessionId(remoteWorkspaceKey(host.target), actionId))
     throw panelFailure("invalid-params");
   const stop = op === "workspace.stopRun" || op === "workspace.stopSetup";
-  const blocked = !stop && (await host.access()).may.terminal !== "full" ? panelFailure("full-terminal-required").message : undefined;
+  const blocked = !stop && !runsScripts((await host.access()).may) ? panelFailure("full-terminal-required").message : undefined;
   if (blocked) host.logs.clear();
   if (op === runs) {
     const { actions } = await host.read<{ actions: RemoteRun[] }>(runs);

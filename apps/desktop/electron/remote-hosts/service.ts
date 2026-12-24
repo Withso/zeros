@@ -74,6 +74,8 @@ export interface RemoteHostView {
   expired?: true;
   /** Zeros has not confirmed this person there either: not even the names of its workspaces may be shown. */
   unconfirmed?: true;
+  /** An administrator took this person's access there. It stays so until they add the computer again. */
+  noAccess?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
 }
@@ -147,6 +149,10 @@ export type RemoteHostsEvent =
   /** What the window holds of these workspaces is no longer valid. The removed ones can't be seen any more. */
   /** `listed`: named again under the access it had. Only what a list says of it may differ. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
+  /** An administrator took this person's access there. The window says so once. */
+  | { kind: "access-ended"; hostId: string }
+  /** They were added there again, which this pairing no longer opens. Said once too. */
+  | { kind: "access-back"; hostId: string }
   | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
@@ -278,7 +284,7 @@ export interface RemoteHostsServiceDeps {
   /** Reads the public half of the owner's SSH identity. Never defaulted either: without one the step is refused. */
   readSshIdentity?: (file: string) => SshIdentityResult;
   /** Absent where there is no Zeros account to register a device with. */
-  registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf"> & Partial<Pick<DeviceRegistrations, "standing">>;
+  registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf"> & Partial<Pick<DeviceRegistrations, "standing" | "again">>;
   notices?: RemoteNotices;
   consent?: {
     devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
@@ -629,11 +635,13 @@ export class RemoteHostsService {
           this.registerSignIn(hostId);
           void this.names.confirmed(hostId, at).catch(() => {});
         } else if (listed.has(hostId)) {
+          if (standing.gone.includes(hostId)) void this.turnedAway(hostId);
           this.endAccess(controller, hostId);
           continue;
         }
         if (standing.gone.includes(hostId)) {
           controller.clearHistory(hostId);
+          void this.turnedAway(hostId);
           this.dropAll(hostId);
         } else if (standing.projects[hostId]) {
           const removed = await this.names.outside(hostId, standing.projects[hostId]);
@@ -644,6 +652,66 @@ export class RemoteHostsService {
       }
       this.watchExpiry();
     } catch { /* Asked again at the next wake or start. */ }
+  }
+
+  /** Computers that named this person on this connection or an earlier one since the start. */
+  private readonly namedBy = new Set<string>();
+  /** The person's own Connect gets its answer there. */
+  private readonly asking = new Set<string>();
+
+  private hasNoAccess(hostId: string): boolean {
+    const controller = this.current(), alias = controller?.paired().find(host => host.hostId === hostId)?.pairingAlias;
+    return alias !== undefined && controller!.noAccess.aliases().includes(alias);
+  }
+
+  private setNoAccess(hostId: string, on: boolean): void {
+    const controller = this.current(), paired = controller?.paired() ?? [], alias = paired.find(host => host.hostId === hostId)?.pairingAlias;
+    if (!controller || alias === undefined || this.hasNoAccess(hostId) === on) return;
+    const aliases = paired.map(host => host.pairingAlias);
+    try {
+      controller.addedAgain.set(alias, false, aliases);
+      controller.noAccess.set(alias, on, aliases);
+    } catch { return; /* Said by the next answer. */ }
+    this.publish();
+  }
+
+  /**
+   * A device that was just added is named by nobody yet either, so only a computer that named the person before can say
+   * this. One whose list is over its limit names nobody, and says nothing about anyone.
+   */
+  private personNamed(hostId: string, { account, machine, expiresInMs }: RemoteAccessFrame): void {
+    if (account) {
+      this.namedBy.add(hostId);
+      this.setNoAccess(hostId, false);
+    } else if (machine?.kind === "organization" && expiresInMs !== 0 && this.namedBy.delete(hostId)) this.lostAccess(hostId, !this.asking.has(hostId));
+  }
+
+  private lostAccess(hostId: string, tell: boolean): void {
+    if (this.hasNoAccess(hostId)) return;
+    this.setNoAccess(hostId, true);
+    if (tell) this.emitFrom(this.generation, { kind: "access-ended", hostId });
+    void this.watchAccess(hostId);
+  }
+
+  /** Says once when an administrator added the person there again. */
+  private async watchAccess(hostId: string): Promise<void> {
+    const { registrations } = this.deps, { owner, generation } = this, controller = this.current();
+    const host = controller?.paired().find(entry => entry.hostId === hostId);
+    if (!registrations?.again || !owner || !controller || !host || !this.hasNoAccess(hostId) || controller.addedAgain.aliases().includes(host.pairingAlias)) return;
+    const outcome = await registrations.again(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input));
+    const paired = controller.paired().map(entry => entry.pairingAlias);
+    if (outcome !== "refused" || this.generation !== generation || !paired.includes(host.pairingAlias) || !this.hasNoAccess(hostId)) return;
+    try { controller.addedAgain.set(host.pairingAlias, true, paired); } catch { /* Said again at the next start. */ }
+    this.emitFrom(generation, { kind: "access-back", hostId });
+  }
+
+  /** Turned away at the door, as after a removal while the app was closed. Said only where this device still showed something. */
+  private async turnedAway(hostId: string): Promise<void> {
+    const { generation } = this, asked = this.asking.has(hostId), shown = this.names.known(hostId).length > 0 || [...this.opened.keys()].some(key => key.startsWith(`${hostId}/`));
+    let organization = this.organizations.get(hostId);
+    if (organization === undefined) organization = (await this.names.list(list => list.hostId === hostId ? list : null).catch(() => []))[0]?.organizationId;
+    if (organization === null || this.generation !== generation || this.sessions.has(hostId)) return;
+    this.lostAccess(hostId, shown && !asked);
   }
 
   /** The window lets go of every workspace it knows there. */
@@ -913,7 +981,10 @@ export class RemoteHostsService {
   reconnect(): void {
     for (const session of this.sessions.values()) void session.prove();
     void this.askZeros();
-    for (const { hostId } of this.current()?.paired() ?? []) this.comeBack(hostId, 0);
+    for (const { hostId } of this.current()?.paired() ?? []) {
+      void this.watchAccess(hostId);
+      this.comeBack(hostId, 0);
+    }
   }
 
   /** Connects a computer the person left connected, a few at a time, from this try on. */
@@ -1140,6 +1211,7 @@ export class RemoteHostsService {
     this.watched = new Set();
     this.draftStreams.clear();
     this.organizations.clear();
+    this.namedBy.clear();
     this.shown.clear();
     this.kept.clear();
     for (const { stop } of this.tries.values()) stop.abort();
@@ -1229,7 +1301,7 @@ export class RemoteHostsService {
   private views(): RemoteHostView[] {
     const controller = this.current();
     if (!controller) return [];
-    const reconnects = controller.reconnects.aliases();
+    const reconnects = controller.reconnects.aliases(), noAccess = controller.noAccess.aliases();
     return controller.paired().map(host => {
       const status = controller.status(host.hostId);
       const connected = status.connected && this.sessions.has(host.hostId);
@@ -1255,6 +1327,7 @@ export class RemoteHostsService {
         ...(this.organizations.has(host.hostId) && { organizationId: this.organizations.get(host.hostId)! }),
         ...(this.expired(host.hostId) && { expired: true as const }),
         ...(this.unconfirmed(host.hostId) && { unconfirmed: true as const }),
+        ...(noAccess.includes(host.pairingAlias) && { noAccess: true as const }),
         ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const }),
       };
     });
@@ -1280,12 +1353,19 @@ export class RemoteHostsService {
     this.setReconnects(hostId, true);
     this.tries.get(hostId)?.stop.abort();
     this.tries.delete(hostId);
-    const { generation } = this, reply = await this.reach(caller, hostId);
-    // Relay's word is all a computer that was removed can leave behind. "Ended": the host turned this device away before Relay heard of it.
-    if (!reply.ok && ["relay-pass-revoked", "relay-room-expired", "relay-ended"].includes(this.current()?.status(hostId).reading?.cause ?? "") && await this.removedAtZeros(hostId))
-      return refuse("access-revoked");
-    if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
-    return reply;
+    const { generation } = this;
+    this.asking.add(hostId);
+    try {
+      void this.watchAccess(hostId);
+      const reply = await this.reach(caller, hostId);
+      // Relay's word is all a computer that was removed can leave behind. "Ended": the host turned this device away before Relay heard of it.
+      if (!reply.ok && ["relay-pass-revoked", "relay-room-expired", "relay-ended"].includes(this.current()?.status(hostId).reading?.cause ?? "") && await this.removedAtZeros(hostId))
+        return refuse("access-revoked");
+      if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
+      return reply;
+    } finally {
+      this.asking.delete(hostId);
+    }
   }
 
   /** Also while the role is read again: the window says it once. */
@@ -1367,6 +1447,7 @@ export class RemoteHostsService {
     const standing = await registrations.standing([host], { account: owner.account, session: owner.session }).catch(() => undefined);
     if (!standing || standing.confirmed.includes(hostId) || this.generation !== generation || this.sessions.has(hostId) ||
         !controller.paired().some(entry => entry.pairingAlias === host.pairingAlias)) return false;
+    if (standing.gone.includes(hostId)) void this.turnedAway(hostId);
     this.endAccess(controller, hostId);
     return true;
   }
@@ -1540,6 +1621,7 @@ export class RemoteHostsService {
     const { state, cause } = reading;
     if (cause === "directory-expired") this.setOverdue(hostId, true);
     if (state !== "access-revoked" && cause !== "not-a-member") return;
+    if (cause === "not-a-member") void this.turnedAway(hostId);
     this.dropAll(hostId);
   }
 
@@ -1564,6 +1646,7 @@ export class RemoteHostsService {
       void this.names.answered(hostId, this.now(), access.machine?.kind === "organization" ? access.expiresInMs : null).catch(() => {});
       // A computer nobody enrolled answers for no organization.
       void this.learnOrganization(hostId, access.machine?.kind ?? "personal");
+      this.personNamed(hostId, access);
       if (this.history.prohibits(hostId) !== before[0] || this.organizations.get(hostId) !== before[1]) this.publish();
       else this.watchExpiry();
     }
@@ -2063,7 +2146,7 @@ export class RemoteHostsService {
       : controller.pairRelay({ ...request, ...confirmation, replace: async hostId => {
         // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
         const { state, cause } = controller.status(hostId).reading ?? {};
-        return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
+        return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
       } });
     void outcome.catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
     return { ok: true, pairingId };

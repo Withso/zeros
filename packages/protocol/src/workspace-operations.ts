@@ -12,7 +12,7 @@ import {
 /** Reads that need more than `read`. */
 const OTHER_READS = new Set([
   "agents.list", "agents.signIn", "PTY_LIST", "AGENT_BACKGROUND_TASK_OUTPUT", "workspace.runLog", "mcp.resolveComposed", "mcp.gateway.status",
-  "hostAgents.list", "hostAgents.signInState", "hostAgents.terminal", "hostUpdate.show",
+  "hostAgents.list", "hostAgents.signInState", "hostAgents.terminal", "hostUpdate.show", "hostSpaces.show",
 ]);
 /** Changes that need only `read`. */
 const OTHER_CHANGES = new Set(["workspace.share", "workspace.reassign", "workspace.stopSetup", "workspace.stopRun"]);

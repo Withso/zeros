@@ -26,7 +26,7 @@ function within(ms) {
 export function known(error) {
   const line = String(error?.message).split("\n")[0];
   return /^(?:[a-zA-Z.]+: )?Timeout \d+ms exceeded/.exec(line)?.[0] ??
-    (/^(?:Trial took too long|Timeout|Subprocess failed|Profile mismatch|Interrupted sample|Other applications are open|Other Zeros process|Background activity|Use AC and normal power|Expected one Local engine|Missing engine|Wrong engine mode|Process exited|Cleanup failed|Engine still running|Power assertion ended)$/.test(line) ? line : "unnamed");
+    (/^(?:Trial took too long|Timeout|Subprocess failed|Profile mismatch|Interrupted sample|Other applications are open|Other Zeros process|Background activity|Use AC and normal power|Expected one Local engine|Missing engine|Wrong engine mode|Process exited|Cleanup failed|Engine still running|Power assertion ended|.+ real Antigravity sign-in.+)$/.test(line) ? line : "unnamed");
 }
 
 export async function runTrials(report, controller, create, ms = hardStopMs - cleanupReserveMs) {

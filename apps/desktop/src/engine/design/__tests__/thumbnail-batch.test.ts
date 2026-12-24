@@ -26,7 +26,7 @@ import { readCanvas } from "../document-storage";
 import { designIdentityCacheStatsForTests, resetDesignIdentityCacheForTests } from "../identity-cache";
 import { prepareFrameRenderSource } from "../render-preparation";
 import { sharedDesignParseStatsForTests } from "../shared-parse";
-import { composeDesignThumbnailBatches, configureDesignThumbnailBatchTailwindForTests, readDesignThumbnails, renderDesignThumbnails } from "../thumbnail-batch";
+import { composeDesignThumbnailBatches, configureDesignThumbnailBatchTailwindForTests, inCaptureTurn, readDesignThumbnails, renderDesignThumbnails } from "../thumbnail-batch";
 import { currentDesignThumbnailPipeline, resetDesignThumbnailStoreForTests, settleDesignThumbnailStoreForTests, storeDesignThumbnail } from "../thumbnail-store";
 
 /** A valid RGBA PNG of the given size; the capture service checks each picture's dimensions. */
@@ -349,6 +349,24 @@ describe("batch Design thumbnails", () => {
     ]);
   });
 
+  it("keeps the line when one in the middle is cancelled", async () => {
+    const ran: string[] = [];
+    let done!: () => void;
+    const first = inCaptureTurn(undefined, () => { ran.push("first"); return new Promise<void>((resolve) => { done = resolve; }); });
+    const cancelled = new AbortController();
+    const second = inCaptureTurn(cancelled.signal, async () => { ran.push("second"); });
+    const third = inCaptureTurn(undefined, async () => { ran.push("third"); });
+    await vi.waitFor(() => expect(ran).toEqual(["first"]));
+    cancelled.abort(new Error("cancelled"));
+    await expect(second).rejects.toThrow("cancelled");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The first one is still being captured.
+    expect(ran).toEqual(["first"]);
+    done();
+    await Promise.all([first, third]);
+    expect(ran).toEqual(["first", "third"]);
+  });
+
   it("captures concurrent batches one at a time, and lets a cancelled one leave the line at once", async () => {
     const current = await versions(["page-1/a.html", "page-1/b.html"]);
     const frames = [...current].map(([file, sourceVersion]) => ({ file, sourceVersion }));
@@ -364,10 +382,11 @@ describe("batch Design thumbnails", () => {
       }) };
     });
     const first = renderDesignThumbnails(root, input([frames[0]!]), { capture });
+    // The one that is cancelled has to stand in line, so it starts only when another is being captured.
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     const second = renderDesignThumbnails(root, input([frames[1]!]), { capture });
     const cancelled = new AbortController();
     const third = renderDesignThumbnails(root, input(frames), { capture, signal: cancelled.signal });
-    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     cancelled.abort(new Error("cancelled"));
     await expect(third).rejects.toThrow(/cancelled/);
     expect(capture).toHaveBeenCalledTimes(1);

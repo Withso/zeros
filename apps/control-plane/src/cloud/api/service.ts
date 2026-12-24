@@ -128,7 +128,7 @@ export class CloudApiService {
       this.requirePrompts();
       initialPrompt = { chatId: randomUUID(), userMessageId: input.messageId ?? randomUUID(), agentId: input.agent!,
         message: input.message, model: input.model, effort: input.effort, sessionName: input.sessionName, startedAt: Date.now(), createdBySessionId,
-        senderCredential: { credentialId: credential.credentialId, kind: credential.kind, contextId: credential.contextId } };
+        senderCredential: { credentialId: credential.credentialId, kind: credential.kind, contextId: credential.contextId, workspaceId: credential.workspaceId } };
     }
     const requestHash = createHash("sha256").update(JSON.stringify({ api: "v0", organizationId: credential.organizationId,
       ...input, repository: input.repository.toLowerCase() })).digest("hex");
@@ -184,7 +184,7 @@ export class CloudApiService {
     const chatId = input.sessionId ?? randomUUID(), userMessageId = input.messageId ?? randomUUID();
     const result = await this.deps.store.prompts.enqueueApi(input.workspaceId, credential.userId,
       { strictReplay: input.strictReplay, chatId, userMessageId, agentId: input.agent, message: input.message, model: input.model, effort: input.effort, sessionName: input.name, createdBySessionId,
-        senderCredential: { credentialId: credential.credentialId, kind: credential.kind, contextId: credential.contextId } }, undefined,
+        senderCredential: { credentialId: credential.credentialId, kind: credential.kind, contextId: credential.contextId, workspaceId: credential.workspaceId } }, undefined,
       tx => this.deps.credentials.assertCurrent(credential, tx));
     return { session: await this.getSession(credential, chatId), message: { id: userMessageId, createdBySessionId: result.createdBySessionId } };
   }
@@ -192,7 +192,7 @@ export class CloudApiService {
     const { workspace } = await this.session(credential, id);
     const { epoch } = await this.deps.store.api.status(credential, workspace.id, id);
     await this.deps.credentials.assertCurrent(credential);
-    await this.deps.store.prompts.stop(workspace.id, credential.userId, id, epoch);
+    await this.deps.store.prompts.stop(workspace.id, credential.userId, id, epoch, undefined, credential.kind === "workspace_token" ? "agent" : "person");
     await this.touched(workspace.id);
     return this.sessionStatus(credential, id);
   }
@@ -222,7 +222,7 @@ export class CloudApiService {
     const { running } = await this.deps.store.api.status(credential, workspace.id, id);
     const result = await this.deps.store.prompts.enqueueApi(workspace.id, credential.userId, { chatId: id, userMessageId,
       agentId: agent.data, message: input.message, createdBySessionId, ...(running ? { mode: "steer" as const } : {}),
-      senderCredential: { credentialId: credential.credentialId, kind: credential.kind, contextId: credential.contextId },
+      senderCredential: { credentialId: credential.credentialId, kind: credential.kind, contextId: credential.contextId, workspaceId: credential.workspaceId },
       ...(typeof saved.row.model === "string" && saved.row.model ? { model: saved.row.model } : {}),
       ...(typeof saved.row.effort === "string" && saved.row.effort ? { effort: saved.row.effort } : {}) }, undefined,
     tx => this.deps.credentials.assertCurrent(credential, tx));

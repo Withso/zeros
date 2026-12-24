@@ -69,17 +69,18 @@ import {
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
-import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
-import { ListedPairings, OverdueList, ReconnectList } from "./reconnect-list";
+import { ListedPairings, OverdueList, PairingList, ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
@@ -539,6 +540,7 @@ const READ_RESULTS = {
   "agents.list": RemoteAgentsListResultSchema,
   "agents.signIn": RemoteAgentSignInStateSchema,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
+  "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
@@ -801,12 +803,17 @@ export class RemoteHostController {
   readonly reconnects: ReconnectList;
   readonly overdue: OverdueList;
   readonly listed: ListedPairings;
+  /** Those an administrator ended, and of them those whose person was added there again. */
+  readonly noAccess: PairingList;
+  readonly addedAgain: PairingList;
 
   constructor(private readonly deps: RemoteControllerDeps) {
     this.github = new GithubAgreements(deps.profile.root, deps.confirmGithub);
     this.reconnects = new ReconnectList(deps.profile.root);
     this.overdue = new OverdueList(deps.profile.root);
     this.listed = new ListedPairings(deps.profile.root);
+    this.noAccess = new PairingList(deps.profile.root, "no-access.json");
+    this.addedAgain = new PairingList(deps.profile.root, "added-again.json");
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
@@ -1929,7 +1936,7 @@ export function remoteLocalRefusal(input: {
   const parsed = RemoteDestinationSchema.safeParse(input.destination);
   if (!parsed.success) return "invalid-request";
   if (parsed.data.hostId !== principal.hostId) return "wrong-host";
-  if (remoteHostOperationPermission(input.operation)) return parsed.data.kind === "host" && (!input.required || Object.hasOwn(HOST_AGENT_READS, input.operation) || Object.hasOwn(HOST_UPDATE_READS, input.operation)) ? null : "invalid-request";
+  if (remoteHostOperationPermission(input.operation)) return parsed.data.kind === "host" && (!input.required || HOST_WIDE_READS.has(input.operation)) ? null : "invalid-request";
   const capability = remoteOperationCapability(input.operation);
   if (!capability || (input.required && capability !== input.required)) return "unknown-operation";
   // A repository destination only ever creates a workspace; every other operation names a workspace.

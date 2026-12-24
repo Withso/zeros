@@ -85,7 +85,7 @@ function fixtureController() {
       return { ok: true, session: { closed: false, close: () => {}, watch: () => {}, ended: new Promise(() => {}), pending: async () => ({ ok: true, result: { requests: [] } }) } };
     },
     shutdown: () => {},
-    reconnects: fakeReconnects(), overdue: fakeOverdue(),
+    noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
   } as unknown as RemoteHostController;
   return { state, controller };
 }
@@ -741,7 +741,7 @@ describe("remote_hosts_* Add a Mac", () => {
       },
       forget: (hostId: string) => void calls.forgot.push(hostId),
       shutdown: () => {},
-      reconnects: fakeReconnects(), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     setRemoteHostsServiceForTests(new RemoteHostsService({
       controller: () => controller,

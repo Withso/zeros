@@ -7,8 +7,8 @@ export const HOST_LAUNCHES = ["agent", "mcp", "terminal", "setup", "run"] as con
 export type HostLaunch = (typeof HOST_LAUNCHES)[number];
 
 /**
- * Whom this host's separated shell may serve. `trusted`: it runs, but nothing
- * has yet proved on this system that it keeps people's work apart.
+ * Whom this host's separated programs may serve. `trusted`: a shell runs, but nothing limits what it takes or proved
+ * that it keeps people's work apart. `anyone`: this computer keeps closed spaces too.
  */
 export type TerminalIsolation = "none" | "trusted" | "anyone";
 
@@ -22,6 +22,10 @@ export interface LaunchFacts {
   /** The host's own administrator accepted a full terminal for this device (`host_device_consents`). */
   fullTerminalAccepted: boolean;
   isolatedTerminal: TerminalIsolation;
+  /** The workspace is this person's own. */
+  owns: boolean;
+  /** Somebody isolated has run something in this workspace, in a space. What it left there never runs outside one. */
+  isolatedRan?: boolean;
   /** {@link untrustedCanEdit}, read with the rest: sharing a workspace can end what runs in it. */
   untrustedCanEdit: boolean;
 }
@@ -29,9 +33,10 @@ export interface LaunchFacts {
 /**
  * `full`: the host account's own shell or provider, as on the machine itself.
  * `isolated`: only this workspace's checkout, without network.
+ * `space`: a closed space, with a home of its own, limits and one way out.
  */
 export type LaunchDecision =
-  | { ok: true; shell: "full" | "isolated" }
+  | { ok: true; shell: "full" | "isolated" | "space" }
   | { ok: false; reason: "capability-not-granted" | "full-terminal-required" | Extract<RemoteAuthorityRefusal, "not-a-member" | "isolation-unavailable"> };
 
 const NEEDS: Record<HostLaunch, readonly RemoteCapability[]> = {
@@ -52,6 +57,11 @@ const refuse = (reason: Extract<LaunchDecision, { ok: false }>["reason"]): Launc
  * it runs a command, so a trusted person keeps theirs. A full shell, a script
  * and an MCP server ask nothing, so nobody gets those where someone who is not
  * trusted can edit.
+ *
+ * Someone isolated is not trusted and has Terminal. They get a space only in a
+ * workspace of their own: in another's it would show them what the app keeps
+ * from them there, such as an ignored file with its owner's keys. Once anything
+ * ran in it, that workspace stays closed for everybody, whoever is trusted later.
  */
 export function decideLaunch(launch: HostLaunch, facts: LaunchFacts): LaunchDecision {
   const needed: readonly RemoteCapability[] = facts.machine === null && (launch === "agent" || launch === "mcp")
@@ -62,13 +72,16 @@ export function decideLaunch(launch: HostLaunch, facts: LaunchFacts): LaunchDeci
   const trusted = !organization || facts.person?.trusted === true;
   const planted = organization && facts.untrustedCanEdit;
 
-  if (launch === "agent") return trusted ? { ok: true, shell: "full" } : refuse("isolation-unavailable");
-  if (launch === "mcp") return trusted && !planted ? { ok: true, shell: "full" } : refuse("isolation-unavailable");
+  const closed = organization && (!trusted || facts.isolatedRan === true);
 
+  if (launch === "agent") return !closed ? { ok: true, shell: "full" } : refuse("isolation-unavailable");
+  if (launch === "mcp") return !closed && !planted ? { ok: true, shell: "full" } : refuse("isolation-unavailable");
+
+  if (closed) return facts.isolatedTerminal === "anyone" && facts.owns ? { ok: true, shell: "space" } : refuse("isolation-unavailable");
   const accepted = facts.fullTerminalAccepted && (!organization || facts.person?.fullTerminal === true);
-  if (trusted && !planted && accepted) return { ok: true, shell: "full" };
-  if (launch === "terminal") return facts.isolatedTerminal === "anyone" || (trusted && facts.isolatedTerminal === "trusted") ? { ok: true, shell: "isolated" } : refuse("isolation-unavailable");
-  return refuse(trusted && !planted ? "full-terminal-required" : "isolation-unavailable");
+  if (!planted && accepted) return { ok: true, shell: "full" };
+  if (launch === "terminal") return facts.isolatedTerminal !== "none" ? { ok: true, shell: "isolated" } : refuse("isolation-unavailable");
+  return refuse(!planted ? "full-terminal-required" : "isolation-unavailable");
 }
 
 /** Whose a workspace is and who else sees it, as the host records it. */

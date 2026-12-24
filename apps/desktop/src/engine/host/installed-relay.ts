@@ -20,6 +20,7 @@ import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { HostSignIns } from "./agent-sign-in";
 import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { checkedBubblewrap, DEFAULT_BUBBLEWRAP, linuxBubblewrap, type LinuxBubblewrap } from "./bubblewrap-setting";
+import { profileSpaces } from "./spaces-setting";
 import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
@@ -123,7 +124,7 @@ export async function relayBubblewrap(root: string, pinned: z.infer<typeof hostE
   fallback = DEFAULT_BUBBLEWRAP): Promise<LinuxBubblewrap> {
   if (!pinned) return linuxBubblewrap(root, report, fallback);
   const binary = verifiedExecutable(pinned);
-  return { confirm: () => checkedBubblewrap(binary, report) };
+  return { confirm: () => checkedBubblewrap(binary, report), executable: binary };
 }
 
 async function serve(options: z.infer<typeof installedRelayStart>, link: RelayChildLink) {
@@ -169,7 +170,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       const binary = bubblewrap!.confirm();
       return current(new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
-        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, sessions, signIns));
+        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, sessions, signIns, profileSpaces(root, binary)));
     },
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);

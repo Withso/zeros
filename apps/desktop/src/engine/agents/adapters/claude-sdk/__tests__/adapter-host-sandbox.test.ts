@@ -115,12 +115,12 @@ describe("Claude on a remote host", () => {
     expect(asked[1]!.options.map(option => option.kind)).toContain("allow_always");
   });
 
-  it("runs as Local does where the sandbox can't, keeping the file-tool denies, and says why", async () => {
+  it("asks first where the sandbox can't run, keeping the file-tool denies, and says why", async () => {
     status = { available: false, reason: "bubblewrap can't start a sandbox here" };
     const { options, stderr } = await session(true);
     const built = options();
     expect(built.sandbox).toBeUndefined();
-    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES]);
+    expect(built.hooks?.PreToolUse?.map(hook => hook.matcher)).toEqual([CHECKOUT, READS, WRITES, undefined]);
     expect(built.disallowedTools).toEqual(["EnterWorktree", "ExitWorktree"]);
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toContain(`Edit(${rulePath(path.join(profile, "unlock-key"))})`);
     expect(built.settingSources).toEqual(["user"]);

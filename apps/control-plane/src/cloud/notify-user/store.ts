@@ -13,7 +13,7 @@ import { NotifyUserEventSchema, type NotifyUserEvent, type NotifyUserWorkerReque
 import type { CloudExecutionContexts } from "../execution/store.js";
 import { actorChanged } from "../execution/errors.js";
 
-export const CLOUD_NOTIFICATION_LIMITS = { hourly: 30, receipts: 10_000 };
+export const CLOUD_NOTIFICATION_LIMITS = { hourly: 30 };
 export type NotificationHint = { workspaceId: string; notificationId: string };
 export type NotificationAuthority = { token: string; bootId: string; workspaceId: string; accessEpoch: string };
 type Worker = { id: string; org_id: string; access_epoch: string; stop_generation: string; name: string; title: string | null; execution_mode: string };
@@ -70,9 +70,6 @@ export class CloudNotifyUser {
         FROM cloud_v2_workspaces w CROSS JOIN clock LEFT JOIN LATERAL unnest(w.notification_times) AS point(at)
           ON point.at>clock.at-interval '1 hour' WHERE w.id=$1 GROUP BY clock.at`,[workspace.id])).rows[0]!;
       if (rate.count >= this.limits.hourly) throw new NotificationRateLimit(rate.retry);
-      const retained = (await tx.query<{ count: number }>(`SELECT count(*)::int AS count FROM
-        (SELECT 1 FROM cloud_v2_notifications WHERE workspace_id=$1 LIMIT $2) bounded`,[workspace.id,this.limits.receipts])).rows[0]!;
-      if (retained.count >= this.limits.receipts) throw new HttpError(429,"notifications_full","Delete old conversations before sending more notifications");
       const sender = await cloudChatSender(tx,workspace,input.chatId,input.contextId);
       const userId = sender?.valid ? sender.creator_user_id : null;
       const now = rate.at;

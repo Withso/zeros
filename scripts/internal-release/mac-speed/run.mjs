@@ -11,6 +11,7 @@ import { engine, memory, otherApps, power, quiet, removeAttachment } from "./mac
 import { floors, rounds, schedule } from "./summary.mjs";
 import { argumentsFor, cleanupReserveMs, hardStopMs, known, runTrials } from "./runner.mjs";
 import { assemble, loadSession } from "./session.mjs";
+import { refuseRealSignIn } from "../../smoke-installed-engine.mjs";
 
 const timeout = 45_000;
 // A made-up home has no Keychain, and macOS then stops the app with a dialog. All three builds run this way.
@@ -200,6 +201,8 @@ try {
         process.stdout.write(JSON.stringify(report) + "\n", () => process.exit(1));
       }, hardStopMs);
     }
+    // The app gets a link to this account's Keychain.
+    if (action !== "clean") refuseRealSignIn();
     stage("load builds");
     const manifest = loadSession(target);
     session = target;

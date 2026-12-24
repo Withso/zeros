@@ -168,7 +168,7 @@ database("NotifyUser through the real worker and device routers", () => {
   });
 
   it("preserves the budget across a stop and wake and frees it only after the rolling hour", async () => {
-    const limited = replica(new CloudNotifyUser(pool,f.devices,{ hourly: 1,receipts: 100 }));
+    const limited = replica(new CloudNotifyUser(pool,f.devices,{ hourly: 1 }));
     const first = input(); expect((await limited(first)).status).toBe(202);
     await f.store.requestLifecycle(f.workspaceId,f.owner.id,"stop");
     await f.store.transition(f.workspaceId,["stopping"],"stopped");
@@ -185,13 +185,14 @@ database("NotifyUser through the real worker and device routers", () => {
     expect((await limited({ ...input(),userMessageId: "third-turn" })).status).toBe(429);
   });
 
-  it("bounds retained receipts without refusing an inert retry", async () => {
-    const limited = replica(new CloudNotifyUser(pool,f.devices,{ hourly: 30,receipts: 1 }));
-    const first = input(); expect((await limited(first)).status).toBe(202);
-    const full = await limited({ ...input(),userMessageId: "next-turn" });
-    expect(full.status).toBe(429); expect((await full.json()).error.code).toBe("notifications_full");
-    expect((await limited(first)).status).toBe(202);
-    expect((await rows()).rows).toHaveLength(1);
+  it("notifies in a workspace however many notifications it has sent", async () => {
+    const first = input(); expect((await notify(first)).status).toBe(202);
+    await pool.query(`INSERT INTO cloud_v2_notifications SELECT made.* FROM cloud_v2_notifications n, generate_series(1,10000) i, LATERAL jsonb_populate_record(n,jsonb_build_object('notification_id',gen_random_uuid(),
+        'user_message_id','earlier-'||i,'event',NULL,'created_at',now()-interval '1 day')) made
+      WHERE n.notification_id=$1`,[first.notificationId]);
+    expect((await notify({ ...input(),userMessageId: "next-turn" })).status).toBe(202);
+    expect((await notify(first)).status).toBe(202);
+    expect((await rows()).rows).toHaveLength(10_002);
   });
 
   it("keeps notification data private after the lease expires while retaining replay and once-per-turn receipts", async () => {

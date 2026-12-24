@@ -51,10 +51,11 @@ export function onStoredIdentityChange(listener: (user: AuthUser | null) => void
   return () => { identityListeners.delete(listener); };
 }
 
+const accountOf = (user: AuthUser | null | undefined) => user?.accountId ?? user?.sub;
+
 function publishIdentity(user: AuthUser | null): void {
   if (JSON.stringify(storedUser) === JSON.stringify(user)) return;
-  const previousAccount = storedUser?.accountId ?? storedUser?.sub;
-  const nextAccount = user?.accountId ?? user?.sub;
+  const previousAccount = accountOf(storedUser), nextAccount = accountOf(user);
   // Retire the old bearer before the new identity releases account caches.
   if (user === null || storedUser !== undefined && previousAccount !== nextAccount) notify(null);
   storedUser = user;
@@ -74,23 +75,29 @@ export async function getSession(options?: {
   notExpiringBefore?: number;
 }): Promise<AuthSessionInfo | null> {
   if (isLocalDevelopment() || storedUser === null || pendingSignOuts > 0) return null;
-  const version = generation;
+  const version = generation, account = accountOf(storedUser);
+  // Main's session was looked at again meanwhile, as its two messages at a sign-in make happen. For the same account that
+  // only means to look once more. After a sign-out or a switch there is no session for whoever asked.
+  const again = async () => {
+    const session = await getSession(options);
+    return account === undefined || accountOf(session?.user) === account ? session : null;
+  };
   // Token refresh can atomically update identity metadata. Read the user only
   // after main settles that refresh so both values describe one stored record.
   const tokenRes = await nativeInvoke<{ access_token: string | null; account?: string | null }>(
     "auth_get_access_token",
     ...(options?.notExpiringBefore ? [{ notExpiringBefore: options.notExpiringBefore }] as const : [] as const),
   );
-  if (version !== generation || !tokenRes?.access_token) return null;
+  if (version !== generation) return again();
+  if (!tokenRes?.access_token) return null;
   const user = await nativeInvoke<AuthUser | null>("auth_get_session_user");
   // An account switch between the two reads would pair one account's bearer
   // with another's identity. Older main processes send no account.
   if (user && typeof tokenRes.account === "string" && tokenRes.account !== (user.accountId ?? user.sub)) {
     return null;
   }
-  return version === generation && user
-    ? { access_token: tokenRes.access_token, user }
-    : null;
+  if (version !== generation) return again();
+  return user ? { access_token: tokenRes.access_token, user } : null;
 }
 
 /** Subscribe to session changes (install / sign-out / cross-instance resync).

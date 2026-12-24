@@ -295,6 +295,48 @@ describe("pty-host-client — out-of-process node-pty", () => {
     }, 10_000,
   );
 
+  it.skipIf(process.platform === "win32").each(["/bin/bash", "/bin/zsh"].filter(existsSync))(
+    "puts Zeros' Git folder in front once in %s, after the person's own files",
+    async (shell) => {
+      const home = await mkdtemp(path.join(tmpdir(), "zeros-pty-git-"));
+      vi.stubEnv("SHELL", shell);
+      vi.stubEnv("ZEROS_DATA_DIR", home);
+      try {
+        for (const name of [".bash_profile", ".zshrc", ".zlogin"]) await writeFile(path.join(home, name), 'PATH="/theirs:$PATH"\n');
+        const base = { ...buildPtyEnv({ scrub: true, cwd: home }), HOME: home, PATH: "/ours:/usr/bin:/bin" };
+        const look = async (env: Record<string, string>, ...lines: string[]) => {
+          const handle = createNodePtyShell({ cwd: home, cols: 200, rows: 24, env });
+          let output = "";
+          handle.onData((data) => { output += data; });
+          try {
+            const found: string[] = [];
+            for (const [index, line] of lines.entries()) {
+              handle.write(`${line}; echo "at${"$"}((${index}+0))=$PATH="\r`);
+              found.push(await vi.waitFor(() => {
+                const seen = new RegExp(`at${index}=([^=]*)=`).exec(output)?.[1];
+                if (seen === undefined) throw new Error(output);
+                return seen;
+              }, { timeout: 8000 }));
+            }
+            return found;
+          } finally { handle.kill(); }
+        };
+        const ours = { ...base, ZEROS_GIT_AUTH_HELPER: "/ours/git-credential-zeros" };
+        const [first, changed, later] = await look(ours, ":", 'PATH="/changed:$PATH"', ":");
+        expect(first).toMatch(/^\/ours:(?:.*:)?\/theirs:/);
+        expect(first!.split(":").filter(folder => folder === "/ours")).toHaveLength(1);
+        // What the person changes afterwards stays.
+        expect([changed, later]).toEqual([`/changed:${first}`, `/changed:${first}`]);
+        // Without the folder, and with a folder that isn't on the PATH, nothing changes.
+        expect((await look(base, ":"))[0]).toMatch(/^\/theirs:/);
+        expect((await look({ ...ours, PATH: "/usr/bin:/bin" }, ":"))[0]).not.toContain("/ours");
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(home, { recursive: true, force: true });
+      }
+    }, 40_000,
+  );
+
   it("streams shell output and round-trips keystrokes", async () => {
     const { handle, data } = makeHandle();
     // The PTY may echo the command marker as well as print it.

@@ -283,7 +283,7 @@ test("opens a pull request with exactly the words the device signed, and keeps t
   expect(await reply.json()).toEqual({ state: "pull-request", number: 12, url: "https://github.com/owner/web/pull/12", existing: false });
   expect(g.sent.map(({ method, body }) => [method, body])).toEqual([["GET", undefined], ["POST", asked]]);
   expect(g.sent.every(({ token }) => token === "Bearer " + f.scoped)).toBe(true);
-  expect(f.calls).toEqual([{ target: "owner", repositories: ["web"], permissions: { metadata: "read", pull_requests: "write" } }]);
+  expect(f.calls).toEqual([{ target: "owner", repositories: ["web"], permissions: { metadata: "read", contents: "read", pull_requests: "write" } }]);
   // The scoped token is over at once, and the same press opens nothing twice.
   expect(f.state.attempts).toBe(1);
   expect((await g.send(body)).status).toBe(409);
@@ -311,6 +311,30 @@ test.each([
   const f = setup(), g = github(f, answers as never);
   expect(await (await g.send(pull())).json()).toEqual(expected);
   expect(g.sent).toHaveLength(asks);
+});
+
+test("logs why GitHub refused, without a name or a word of theirs", async () => {
+  const f = setup(), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const said = async (answer: unknown, project = "owner/web") => {
+      warn.mockClear();
+      const g = github(setup(project), { create: () => Response.json(answer, { status: 422 }) }), body = request("pull-request", { pullRequest: digest(asked), project }, device, host, asked);
+      expect(await (await g.send(body)).json()).toEqual({ state: "refused", reason: "pull-request-refused" });
+      expect(warn).toHaveBeenCalledOnce();
+      return String(warn.mock.calls[0]).replace("[remote-machines] pull_request_refused: ", "");
+    };
+    expect(await said({ message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }, { field: "base", code: "invalid" }] })).toBe("head invalid; base invalid");
+    expect(await said({ message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: "not all refs are readable" }] })).toBe("custom not all refs are readable");
+    expect(await said({ message: "Validation Failed", errors: [{ code: "custom", message: `Can't merge Some-Owner:${asked.head} into MAIN of some-owner/a.b, not axb\n${asked.title}: ${asked.body}` }] }, "some-owner/a.b"))
+      .toBe("custom Can't merge …:… into … of …, not axb …: …");
+    expect(await said({ message: "Validation Failed", errors: ["x".repeat(900)] })).toBe("x".repeat(200));
+    expect(await said({ message: "Validation Failed" })).toBe("Validation Failed");
+    expect(await said("no")).toBe("no reason");
+    f.state.scopedStatus = 422;
+    warn.mockClear();
+    expect(await (await github(f, {}).send(pull())).json()).toEqual({ state: "refused", reason: "pull-request-refused" });
+    expect(warn).toHaveBeenCalledOnce();
+  } finally { warn.mockRestore(); }
 });
 
 test("never reads an outage as a refusal", async () => {

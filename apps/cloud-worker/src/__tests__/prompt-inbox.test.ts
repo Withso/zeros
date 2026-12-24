@@ -715,7 +715,7 @@ it("fences control-plane follow-ups when an older desktop sends Stop over the br
   await f.relay.receive({ t: "open", clientId: CLIENT_A });
   const cancel = browserFrame("AGENT_CANCEL", { agentId: "codex", chatId: "chat", sessionId: execution, executionId: execution });
   await f.relay.request(CLIENT_A, cancel);
-  expect(f.relay.calls.filter(call => call.op === "stop")).toEqual([{ op: "stop", body: { chatId: "chat", throughEpoch: "0" } }]);
+  expect(f.relay.calls.filter(call => call.op === "stop")).toEqual([{ op: "stop", body: { chatId: "chat", throughEpoch: "0", byPerson: true } }]);
   expect(f.relay.response(cancel.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { state: "cancelled" } });
   expect(f.driver.interrupts).toBe(1);
 });

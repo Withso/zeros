@@ -15,7 +15,7 @@ export interface HostMember {
   capabilities: readonly RemoteCapability[];
 }
 /** Null `device`: assigned on the machine, for a workspace made before it was enrolled. */
-export type HostWorkspaceSharing = WorkspaceSharing & { creator: { accountId: string; device: string | null } };
+export type HostWorkspaceSharing = WorkspaceSharing & { creator: { accountId: string; device: string | null }; nativeWorkspaceId?: string };
 
 /**
  * Who may do what here now, on a host someone enrolled. Never take these

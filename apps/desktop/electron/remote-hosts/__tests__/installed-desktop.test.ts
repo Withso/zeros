@@ -32,6 +32,7 @@ import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, visibleOnce, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
 import { manageAgents, serveForAgents } from "./agents-proof";
+import { archiveWithSubmodule, lastClicks } from "./last-clicks";
 import { servedAfterRefusedStart } from "./first-read-proof";
 import { holdsPowerOnlyWhileOn, killedWhileSwitchingOff } from "./power-proof";
 import { beRemoved, removeOther, type Account, type Round, type Seat } from "./removal-proof";
@@ -49,6 +50,7 @@ interface Installed {
   isolatedEnvironment(root: string, port: number): { data: string; project: string; env: Record<string, string> };
   reserveMacProfile(fixture: unknown): () => void;
   reserveSafeStorage(): () => void;
+  refuseRealSignIn(): void;
 }
 
 const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
@@ -343,7 +345,8 @@ type InstalledApp = ReturnType<typeof desktop>;
 /** The signed-in installed app under a profile of its own, both gone again afterwards. */
 async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<Account | undefined> }) => Promise<void>, model?: Model) {
   expect(process.platform).toBe("darwin");
-  const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
+  const { assertBuild, isolatedEnvironment, refuseRealSignIn, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
+  refuseRealSignIn();
   const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
   const contents = join(realpathSync(bundle!), "Contents");
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
@@ -579,6 +582,21 @@ it.runIf(twoMacs === "agents" || twoMacs === "agents-mac")("manages the agents o
     if (twoMacs === "agents-mac") return serveForAgents({ page: app.window, app: bundle!, files, stage, waitMs });
     await manageAgents({ page: app.window, files, stage, name: process.env.ZEROS_TEST_AGENTS_HOST ?? "empty", mac: process.env.ZEROS_TEST_AGENTS_MAC !== "0", waitMs });
   });
+  stage("complete");
+}, 60 * 60_000);
+
+// Only the first part needs an agent here, the real OpenCode with a loopback model. The second needs one Linux computer: relay-journey-host.ts --cursor.
+it.runIf(twoMacs === "last")("asks before it archives a submodule's work, installs Cursor on another computer and follows a Git row there", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n"), model = await localModel();
+  await installedApp(async ({ app, root, data, open }) => {
+    stage("sign-in");
+    await open();
+    const page = app.window, picture = picturesOf(page, `${process.env.ZEROS_TEST_HANDOVER!}-pictures`);
+    await chooseModel(page, model.openCode);
+    await archiveWithSubmodule({ page, data, root, chatId: await createPersonalChat(page, root, stage, model.openCode), stage, picture });
+    await lastClicks({ page, picture, files: handover(process.env.ZEROS_TEST_HANDOVER!), stage, name: process.env.ZEROS_TEST_AGENTS_HOST ?? "last", waitMs: 40 * 60_000,
+      opened: () => app.application!.evaluate(() => (globalThis as { openedUrl?: string }).openedUrl) });
+  }, model).finally(() => model.close());
   stage("complete");
 }, 60 * 60_000);
 

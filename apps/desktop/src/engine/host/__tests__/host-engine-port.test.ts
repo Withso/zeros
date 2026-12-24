@@ -2175,7 +2175,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       // A new chat names its provider; a saved one keeps it.
       expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID() } })))
         .toMatchObject({ ok: false });
-      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID(), agentId: "cursor" } })))
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID(), agentId: "another-agent" } })))
         .toEqual({ ok: false, reason: "invalid-params" });
       const chatId = randomUUID();
       expect(await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } })).toMatchObject({ chat: { agentId: "claude" } });

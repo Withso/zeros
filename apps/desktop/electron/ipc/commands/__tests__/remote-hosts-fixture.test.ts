@@ -79,7 +79,7 @@ const from = (sender: ReturnType<typeof contents>) => ({ sender, senderFrame: se
 
 const controller = {
   paired: () => [], repositoryLabels: () => ({}), pendingPairings: () => [], shutdown: () => {},
-  reconnects: fakeReconnects(),
+  noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(),
 } as unknown as RemoteHostController;
 const fixture = { identity: { account: "local", session: "local" }, authorizer: { entitled: () => true }, controller: () => controller };
 
