@@ -33,6 +33,7 @@ import {
   StretchHorizontal,
   StretchVertical,
   Type,
+  NewDesignIconsContext,
 } from "./design-icons";
 import { DesignComponentSign, type DesignComponentSignKind } from "./design-component-sign";
 import { useShallow } from "zustand/react/shallow";
@@ -57,7 +58,6 @@ import { noteDesignFrameIntent } from "./state/design-frame-intent";
 import { designComponentIdentityLabel, designFrameComponentPresentation, designLayerDisplayName, designLayerRowKind } from "./state/design-component-parts";
 import { isDesignNestedInstance } from "./state/design-main-component";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
-import { useInternalFeatureActive } from "../settings/internal-features";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { useReadRecovery } from "../../state/use-read-recovery";
 import { useDocumentActive } from "../../state/use-document-active";
@@ -568,7 +568,7 @@ function OwnedDesignWorkspaceSidebarPanels({
     [snapshotFrames],
   );
   const mainTitle = useCallback((file: string) => frameOf(file)?.title, [frameOf]);
-  const newDesignTab = useInternalFeatureActive("newDesignTab");
+  const newDesignTab = useContext(NewDesignIconsContext);
   const recovery = useReadRecovery(`design-layers:${JSON.stringify([workspaceId, folder])}`, {
     error: snapshot.error, pending: snapshot.loading || snapshot.refreshing,
     hasContent: snapshot.data !== undefined, retry: snapshot.refresh,
