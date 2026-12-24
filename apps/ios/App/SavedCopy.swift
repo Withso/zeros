@@ -167,10 +167,11 @@ nonisolated struct SavedCopy: Sendable {
     func settled() async { await last?.value }
 }
 
-/// The server couldn't be reached, or answered only for now: a read with nothing to show yet opens on the saved copy.
+/// The server couldn't be reached, answered only for now, or refuses this version: a read with nothing to show yet opens
+/// on the saved copy.
 nonisolated func showsSavedCopy(_ error: any Error) -> Bool {
     switch error {
-    case CloudReadFailure.transient, CloudReadFailure.maintenance: true
+    case CloudReadFailure.transient, CloudReadFailure.maintenance, AuthFailure.upgradeRequired: true
     default: NativeAccount.unreachable(error)
     }
 }

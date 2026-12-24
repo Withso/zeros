@@ -78,12 +78,25 @@ struct AuthorizationAttempt {
     }
 }
 
+/// An account that is to be deleted.
+public struct AccountDeletion: Sendable, Equatable {
+    public let email: String
+    public let date: Date
+
+    public init(email: String, date: Date) {
+        self.email = email
+        self.date = date
+    }
+}
+
 public enum AuthFailure: Error, Equatable {
     case upgradeRequired(String?)
     case callback, providerDenied, missingCallback, clientDisabled, timeout, unavailable, invalidGrant, binding, signedOut, busy, storage
     /// The provider answered a refresh and turned it down for a reason other than a used refresh token. Unlike
     /// `unavailable`, it is an answer, so it never counts as being offline.
     case refused
+    /// The account waits for its deletion, and `AuthSession.restoreAccount` still keeps it.
+    case deletionScheduled(AccountDeletion)
 
     var isUpgrade: Bool {
         if case .upgradeRequired = self { return true }
@@ -397,6 +410,22 @@ struct NativeAuthWire: Sendable {
         guard !me.user.id.isEmpty, expected == nil || me.user.id == expected,
               me.user.email.caseInsensitiveCompare(reply.user.email) == .orderedSame else { throw AuthFailure.binding }
         return me
+    }
+
+    /// The deletion this account waits for, while it can still be restored.
+    func scheduledDeletion(_ reply: TokenReply) async throws -> (id: String, account: AccountDeletion)? {
+        struct Answer: Decodable {
+            struct Deletion: Decodable { let id, state, purgeAfter: String }
+            let deletion: Deletion?
+        }
+        let data = try await request(.deletion, bearer: reply.access_token)
+        guard let deletion = try JSONDecoder().decode(Answer.self, from: data).deletion, deletion.state == "scheduled",
+              let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(deletion.purgeAfter) else { return nil }
+        return (deletion.id, AccountDeletion(email: reply.user.email, date: date))
+    }
+
+    func restoreAccount(_ bearer: String, deletion: String) async throws {
+        _ = try await request(.restoreAccount, bearer: bearer, body: ["requestId": deletion])
     }
 
     func revoke(_ bearer: String, scope: AuthScope) async throws {

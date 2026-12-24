@@ -14,11 +14,11 @@ actor FixtureTransport: ShellTransport {
     func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse {
         guard account == Self.account else { throw ShellError.mismatchedOwner }
         identityReads += 1
-        let removed = Self.accessRemoved && identityReads > 1
-        guard removed || Self.viewOnly, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
+        let removed = Self.accessRemoved && identityReads > 1, none = Self.noOrganization
+        guard removed || none || Self.viewOnly, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
               var me = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
               let organizations = me["organizations"] as? [[String: Any]] else { return try decode("FixtureIdentity") }
-        me["organizations"] = organizations.filter { !removed || $0["id"] as? String != organizationID }.map {
+        me["organizations"] = organizations.filter { !none && (!removed || $0["id"] as? String != organizationID) }.map {
             Self.viewOnly ? $0.merging(["seat": "free"]) { $1 } : $0
         }
         return try decode(me)
@@ -37,6 +37,8 @@ actor FixtureTransport: ShellTransport {
     /// as the server's does, and every read of the account after the first leaves it out.
     static let accessRemoved = ProcessInfo.processInfo.arguments.contains("-fixture-access-removed")
     private var identityReads = 0
+    /// `-fixture-no-organization`: a new account, before it has an organization.
+    static let noOrganization = ProcessInfo.processInfo.arguments.contains("-fixture-no-organization")
 
     private let personalID = "55555555-5555-4555-8555-555555555555"
     static let teamLinkID = "77777777-7777-4777-8777-777777777777"

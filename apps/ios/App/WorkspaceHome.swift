@@ -70,7 +70,6 @@ struct WorkspaceHome: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
         .toolbar {
-            // The disc fills the button, so it brings its own shape in place of the bar's glass.
             ToolbarItem(placement: .topBarLeading) { avatar }.sharedBackgroundVisibility(.hidden)
             // Where there is nothing to arrange the View menu goes. With only archived workspaces left it shows them, and
             // where they couldn't be read it hides them again.
@@ -275,41 +274,21 @@ struct WorkspaceHome: View {
     }
 
     private var avatar: some View {
-        Button { open(.organizations) } label: {
-            AvatarDisc(name: accountName, side: 44, share: 0.34)
-                .overlay { Circle().strokeBorder(ZerosColor.ink.opacity(0.14), lineWidth: 0.5) }
-                .opacity(state.menu?.kind == .organizations ? 0 : 1)
-                .modifier(menuButton(.organizations))
-                // The bar sets an item 10 points in, where its glass would begin. The disc stands in the glass's place.
-                .padding(.horizontal, -10)
-        }
-        .buttonStyle(.plain)
-        // As on the Accessibility board: "Account and organization, Zeros".
-        .accessibilityLabel("Account and organization")
-        .accessibilityValue(organization?.name ?? "")
-        .accessibilityIdentifier("Organization")
+        AccountButton(name: session.accountName, open: state.menu?.kind == .organizations,
+                      place: { buttons[.organizations] = $0 }) { open(.organizations) }
+            .accessibilityValue(organization?.name ?? "")
     }
 
     private var viewButton: some View {
         Button { open(.view) } label: {
             Label { Text("View options") } icon: { Image("lucide-list-filter") }
                 .opacity(state.menu?.kind == .view ? 0 : 1)
-                .modifier(menuButton(.view))
+                .modifier(WindowFrame { buttons[.view] = $0 })
         }
-    }
-
-    private func menuButton(_ kind: HomeState.Menu.Kind) -> some ViewModifier {
-        WindowFrame { buttons[kind] = $0 }
     }
 
     private func open(_ kind: HomeState.Menu.Kind) {
         state.menu = HomeState.Menu(kind: kind, button: buttons[kind] ?? .zero)
-    }
-
-    /// Whose avatar it is: the account's name, or its email before the server knows a name.
-    private var accountName: String {
-        guard let user = session.identity.value?.user else { return "" }
-        return user.displayName ?? user.email
     }
 }
 

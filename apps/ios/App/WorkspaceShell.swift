@@ -31,6 +31,14 @@ struct WorkspaceShell: View {
         creating = true
     }
 
+    /// Only in a build for development, with a real account.
+    private var requestCounts: (() -> Void)? {
+        #if DEBUG
+        if session.native != nil { return { home.requestCounts = true } }
+        #endif
+        return nil
+    }
+
     /// Home's menus, over the whole screen: a tap beside their cards, also on the bars, closes them.
     private var menus: some View {
         ZStack {
@@ -38,7 +46,9 @@ struct WorkspaceShell: View {
                 Group {
                     switch menu.kind {
                     case .organizations:
-                        OrganizationMenu(session: session, current: scope.key.organizationID, button: menu.button, home: home)
+                        OrganizationMenu(session: session, current: scope.key.organizationID, button: menu.button,
+                                         close: { home.menu = nil }, settings: { home.settingsOpen = true },
+                                         requestCounts: requestCounts)
                     case .view:
                         WorkspaceViewMenu(store: scope.workspaces, button: menu.button, close: { home.menu = nil }) {
                             home.menu = nil

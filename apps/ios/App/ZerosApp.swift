@@ -34,47 +34,50 @@ struct ZerosApp: App {
 }
 
 private struct SessionRoot: View {
+    /// The app's first second: the start plays over what the app opens on, then leaves it.
+    private enum Start { case playing, leaving, over }
+
     let session: SessionStore
     @State private var link: WorkspaceLink?
+    @State private var start = StartScreen.plays ? Start.playing : .over
+    /// The popup that asks for the update. It has no way past it, so it comes back after its button.
+    @State private var askingForUpdate = false
+    @State private var browser = NativeAuthBrowser()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
-            if let account = session.native, case .upgradeRequired(let version) = account.phase {
-                UpgradeRequiredView(account: account, minimum: version)
-            } else if let account = session.native, account.phase == .restoring {
-                // The saved sign-in is being checked: the icon for a moment, then Home or Welcome.
-                OpeningScreen().task { await account.restore() }
-            } else if let account = session.native, account.phase != .signedIn {
-                SignInScreen(account: account)
-            } else if let scope = session.scope {
-                WorkspaceShell(session: session, link: $link, scope: scope)
-                    .environment(scope.icons)
-                    .id(scope.generation)
-            } else if let name = session.removed {
-                AccessAccountFrame(session: session) { AccessRemovedScreen(session: session, name: name) }
-            } else if session.identity.value != nil && session.organizations.isEmpty {
-                AccessAccountFrame(session: session) {
-                    AccessScreen(mark: .badge("lucide-building-2"), title: String(localized: "No organization yet"),
-                                 line: "Create one in Zeros on your Mac.") {
-                        // Only checking again: the quiet glass button, as on the board.
-                        AccessButton(title: "Check again", prominent: false) { Task { await session.checkAgain() } }
-                            .disabled(session.identity.loading)
-                        if let native = session.native { AccessSignOut(account: native) }
+        let place = session.place, still = reduceMotion || place == .welcome
+        ZStack {
+            screen(place)
+                .scaleEffect(start == .playing && !still ? 0.985 : 1)
+                .animation(.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.24), value: start)
+                .accessibilityHidden(start == .playing)
+            if start != .over {
+                StartScreen(ready: { session.place != .opening }) {
+                    start = .leaving
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        start = .over
                     }
                 }
-            } else if session.identity.failed {
-                AccessScreen(mark: .badge("lucide-circle-alert"), title: String(localized: "Couldn’t load account")) {
-                    AccessButton(title: "Try again") { Task { await session.open() } }
-                    if let native = session.native { AccessSignOut(account: native) }
-                }
-            } else if let account = session.native, session.identity.value == nil, !session.identity.loading {
-                // Signed in, but nothing has started reading the account yet.
-                NativeAccountView(account: account)
-            } else {
-                // Signed in, and the account's organizations are on their way.
-                OpeningScreen()
+                .scaleEffect(start == .playing || still ? 1 : 1.04)
+                .opacity(start == .playing ? 1 : 0)
+                .animation(.easeOut(duration: 0.18), value: start)
+                .allowsHitTesting(start == .playing)
             }
+        }
+        .task { await session.native?.restore() }
+        .task(id: place == .outdated && start == .over && !askingForUpdate) {
+            guard place == .outdated, start == .over, !askingForUpdate else { return }
+            // Whatever stood over Home goes first.
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            askingForUpdate = true
+        }
+        .alert("Update Zeros", isPresented: $askingForUpdate) {
+            Button("Update") { openURL(session.native?.config?.channel == .production ? Self.store : Self.testFlight) }
+        } message: {
+            Text("This version no longer works.")
         }
         .onOpenURL { link = WorkspaceLink(url: $0, scheme: Bundle.main.bundleIdentifier) }
         .task(id: session.native?.phase) { if session.native != nil { await session.open() } }
@@ -95,6 +98,60 @@ private struct SessionRoot: View {
                 return
             }
             session.select(link.organizationID)
+        }
+    }
+
+    @Environment(\.openURL) private var openURL
+    private static let testFlight = URL(string: "itms-beta://")!
+    private static let store = URL(string: "itms-apps://apps.apple.com/account/updates")!
+
+    @ViewBuilder private func screen(_ place: SessionStore.Place) -> some View {
+        switch place {
+        case .home, .outdated:
+            if let scope = session.scope {
+                WorkspaceShell(session: session, link: $link, scope: scope)
+                    .environment(scope.icons)
+                    // Made again when this version stops working: the popup stands over Home, and over nothing else.
+                    .id([scope.generation.uuidString, String(place == .outdated)])
+            } else {
+                MarkScreen()
+            }
+        case .welcome:
+            if let account = session.native { WelcomeScreen(account: account) }
+        case .opening:
+            #if DEBUG
+            if let account = session.native, account.phase == .signedIn, account.live == nil {
+                ScriptedAccountView(account: account)
+            } else {
+                MarkScreen()
+            }
+            #else
+            MarkScreen()
+            #endif
+        case .removed(let name):
+            let line: LocalizedStringKey = name.isEmpty ? "No access to this organization" : "No access to \(name)"
+            if session.organizations.isEmpty {
+                AccountScreen(session: session, line: line, button: "Check again", busy: session.identity.loading) {
+                    Task { await session.checkAgain() }
+                }
+            } else {
+                AccountScreen(session: session, line: line, button: "Switch organization")
+            }
+        case .noOrganization:
+            AccountScreen(session: session, line: "No organization yet", button: "Check again", busy: session.identity.loading) {
+                Task { await session.checkAgain() }
+            }
+        case .failed:
+            AccountScreen(session: session, line: "Couldn’t load account", button: "Try again") {
+                Task { await session.open() }
+            }
+        case .deletion(let deletion):
+            let day = deletion.date.formatted(.dateTime.day().month(.wide))
+            AccountScreen(session: session, line: "Your account will be\ndeleted on \(day)", button: "Restore account",
+                          busy: session.native?.working == true, notice: session.native?.notice) {
+                Task { await session.native?.restoreAccount(using: browser) }
+            }
+            .background(AuthPresentationAnchor(browser: browser).accessibilityHidden(true))
         }
     }
 

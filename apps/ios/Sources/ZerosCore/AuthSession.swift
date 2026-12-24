@@ -71,6 +71,18 @@ public actor AuthSession {
     /// The session (`sid`) of the sign-in the server last turned down in this run, beside the mark in the vault: should
     /// the Keychain not keep that mark, a Try again in this run still opens nothing from the saved copy.
     private var refusedSession: String?
+    /// A sign-in whose account waits for its deletion: the server lets it do nothing but restore the account. Kept in
+    /// memory only, so a relaunch asks you to sign in again.
+    private var condemned: Condemned?
+    private struct Condemned {
+        var reply: TokenReply
+        let hints: TokenReply.Hints
+        let method: String?, since: Date?
+        let deletion: String
+        var unbound: UnboundRefresh {
+            UnboundRefresh(sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token, method: method, since: since)
+        }
+    }
 
     public init(config: NativeAuthConfig, accessGroup: String, cache: any ChatCache,
                 savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
@@ -148,6 +160,7 @@ public actor AuthSession {
                                      method: method, since: since)
             try saveActive(bound)
             publish(reply, hints, me)
+            wait(as: nil, sid: hints.sid)
             return me
         } catch let failure as AuthFailure where failure.isUpgrade {
             let hints = try reply.hints(config: wire.config)
@@ -161,8 +174,54 @@ public actor AuthSession {
         } catch AuthFailure.clientDisabled {
             throw AuthFailure.clientDisabled
         } catch {
+            if (error as? AuthHTTPError)?.code == "account_deleted", let hints = try? reply.hints(config: wire.config),
+               let deletion = try? await wire.scheduledDeletion(reply) {
+                wait(as: Condemned(reply: reply, hints: hints, method: method, since: since, deletion: deletion.id), sid: hints.sid)
+                throw AuthFailure.deletionScheduled(deletion.account)
+            }
             try? await wire.revoke(reply.access_token, scope: .current)
             throw AuthFailure.binding
+        }
+    }
+
+    /// Keeps the account that waits for its deletion, and signs in to it.
+    public func restoreAccount() async throws -> CloudMeResponse {
+        guard var waiting = condemned, !transitioning else { throw AuthFailure.signedOut }
+        transitioning = true
+        defer { transitioning = false }
+        // The screen may have stood there for longer than an access token lasts.
+        if Date(timeIntervalSince1970: try waiting.reply.hints(config: wire.config).exp).timeIntervalSince(now()) <= 60 {
+            waiting.reply = try await rotateUnbound(waiting.unbound)
+            condemned = waiting
+        }
+        do { try await wire.restoreAccount(waiting.reply.access_token, deletion: waiting.deletion) }
+        catch let error as AuthHTTPError where error.code == "deletion_not_pending" {
+            // Already restored: by a try whose answer was lost, or on the Mac.
+        }
+        condemned = nil
+        return try await bind(waiting.reply, method: waiting.method, since: waiting.since)
+    }
+
+    /// A new sign-in, `sid`, takes the place of the one that waited to restore its account.
+    private func wait(as next: Condemned?, sid: String) {
+        if let earlier = condemned, earlier.hints.sid != sid { signOutLater(earlier) }
+        condemned = next
+    }
+
+    /// Leaves the account that waits for its deletion as it is.
+    public func leaveAccount() {
+        guard let waiting = condemned else { return }
+        condemned = nil
+        signOutLater(waiting)
+    }
+
+    /// Owed until the server hears it, as any sign-out.
+    private func signOutLater(_ waiting: Condemned) {
+        try? changeVault { $0.pending.append(owed(waiting.unbound, scope: .current)) }
+        Task {
+            // One already on its way read what was owed before this.
+            await othersSend?.value
+            sendOwedSignOutsLater()
         }
     }
 
@@ -378,6 +437,14 @@ public actor AuthSession {
               terminal == nil, !transitioning, current == nil,
               (try? vault.read())?.active?.account == bound.account else { return nil }
         saved = me
+        return me
+    }
+
+    /// Who the saved sign-in belongs to, from the saved copy, once the server refuses this version: the app shows what it
+    /// saved behind the update it asks for, and can check nothing.
+    public func outdatedOwner() async -> CloudMeResponse? {
+        guard terminal?.isUpgrade == true, let bound = try? vault.read()?.active, bound.refused != true,
+              let me = await savedIdentity(bound.account), me.user.id == bound.account.accountID else { return nil }
         return me
     }
 
@@ -716,6 +783,7 @@ public actor AuthSession {
     #endif
 
     public func cloudRead(_ source: URLRequest, owner: ChatCacheKey.Account, route: CloudReadRoute) async throws -> Data {
+        if let terminal { throw terminal }
         guard let url = source.url, url.scheme == "https", url.host == wire.config.api.host,
               url.port == nil, url.user == nil, url.password == nil, url.path.hasPrefix("/v1/"),
               owner.environment == wire.config.environment, owner.accountID == (current?.me ?? saved)?.user.id

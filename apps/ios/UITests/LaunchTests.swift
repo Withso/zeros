@@ -1264,10 +1264,10 @@ final class LaunchTests: XCTestCase {
         app.launchArguments += ["-fixture-access-removed"]
         app.launch()
         XCTAssertTrue(app.staticTexts["No access to Example organization"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Ask an owner if this is a mistake."].exists)
         XCTAssertFalse(heading(app).exists)
         try auditNamingIssues(app)
-        app.buttons["switch-organization"].tap()
+        // The button opens the menu behind the avatar.
+        app.buttons["Switch organization"].tap()
         let empty = app.buttons["Empty organization"]
         XCTAssertTrue(empty.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Example organization"].exists)

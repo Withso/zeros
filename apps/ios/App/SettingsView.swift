@@ -64,8 +64,11 @@ struct SettingsView: View {
                 PolicyRow(title: "Privacy Policy", address: "https://zeros.build/privacy").settingsRow()
                 PolicyRow(title: "Terms of Service", address: "https://zeros.build/terms")
                     .settingsRow(last: true)
-                if let account = session.native, account.phase == .signedIn {
-                    SignOutRow(title: "Sign out") { signingOut = true }
+                if let account = session.native, account.phase == .signedIn || account.deletion != nil {
+                    SignOutRow(title: "Sign out") {
+                        // An account that waits for its deletion has only this session left.
+                        if account.deletion == nil { signingOut = true } else { Task { await account.logout(.current) } }
+                    }
                         .settingsRow(first: true, last: true, line: false)
                     if let notice = account.notice {
                         Text(notice).boardFont(13).foregroundStyle(ZerosColor.secondary)

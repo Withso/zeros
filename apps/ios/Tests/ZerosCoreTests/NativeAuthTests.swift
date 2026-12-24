@@ -73,6 +73,13 @@ private actor Script {
     var meFailure: MeFailure?
     func failMe(_ how: MeFailure?) { meFailure = how }
     var upgrade = false
+    /// The account waits for its deletion: the server answers nothing but that, until it is restored.
+    var deletion: (id: String, state: String)?
+    var restores = 0
+    /// How the server refuses to restore the account; nil restores it.
+    var restoreRefusal: String?
+    func delete(_ state: String? = "scheduled") { deletion = state.map { (UUID().uuidString.lowercased(), $0) } }
+    func refuseRestore(_ code: String?) { restoreRefusal = code }
     /// Refresh tokens of sessions signed out earlier whose sign-outs are still owed: the provider answers each once,
     /// beside the sign-in's own, for the person signed in here or for `person`.
     var owedRefreshes: Set<String> = []
@@ -123,6 +130,8 @@ private actor Script {
     func setLimit(_ count: Int) { rateLimits = count }
     /// No connection: every request fails before it reaches a server.
     var noNetwork = false
+    /// Requests that found none.
+    var refused = 0
     func setNetwork(_ reachable: Bool) { noNetwork = !reachable }
     func slept(_ seconds: TimeInterval) { delays.append(seconds) }
     func expectChallenge(_ value: String?) { challenge = value }
@@ -132,7 +141,7 @@ private actor Script {
     }
 
     func send(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        if noNetwork { throw URLError(.notConnectedToInternet) }
+        if noNetwork { refused += 1; throw URLError(.notConnectedToInternet) }
         #expect(req.value(forHTTPHeaderField: "X-Zeros-Client") == "ios/alpha/1.2.3")
         let url = try #require(req.url)
         let body = (try? JSONSerialization.jsonObject(with: req.httpBody ?? Data())) as? [String: String]
@@ -187,11 +196,25 @@ private actor Script {
                 break
             }
             if refuseMe { status = 401; break }
+            if deletion != nil { status = 401; json = ["error": ["code": "account_deleted"]]; break }
             if meFailure == .forbidden { status = 403; json = ["error": ["code": "forbidden"]]; break }
             if meFailure == .garbled { json = ["unexpected": true]; break }
             json = ["user": ["id": otherAccount ? UUID().uuidString : account, "email": wrongEmail ? "other@example.invalid" : "fixture@example.invalid"],
                     "capabilities": ["createOrganization": false, "pro": false], "workspaceAccess": "membership",
                     "organizations": [], "teams": []]
+        case "/v1/account/deletion":
+            #expect(req.httpMethod == "GET")
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer " + lastAccess)
+            json = ["deletion": deletion.map {
+                ["id": $0.id, "state": $0.state, "target": "account", "purgeAfter": "2026-12-26T09:30:00.000Z"]
+            } ?? NSNull()]
+        case "/v1/account/deletion/restore":
+            #expect(req.httpMethod == "POST")
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer " + lastAccess)
+            #expect(deletion == nil || body?["requestId"] == deletion?.id)
+            restores += 1
+            if let restoreRefusal { status = 403; json = ["error": ["code": restoreRefusal]]; break }
+            deletion = nil
         case "/v1/auth/snapshot":
             snapshots += 1
             if req.value(forHTTPHeaderField: "Authorization") != "Bearer " + lastAccess { staleSnapshot = true }
@@ -382,6 +405,114 @@ struct NativeAuthTests {
         #expect(await h.script.grants == 1)
         #expect(try await session.signOut(.current))
         #expect(await h.script.revokes == 1)
+    }
+
+    /// The day is the server's (`purgeAfter`), and the account is the one that signed in.
+    private func condemned(_ h: Harness) -> AuthFailure {
+        .deletionScheduled(AccountDeletion(email: "fixture@example.invalid", date: Date(timeIntervalSince1970: 1_798_277_400)))
+    }
+
+    @Test func anAccountThatWaitsForItsDeletionIsRestoredAndSignedIn() async throws {
+        let h = Harness(), session = h.actor()
+        await h.script.delete()
+        await #expect(throws: condemned(h)) { try await h.login(session) }
+        #expect(await h.script.revokes == 0, "the session still has to restore the account")
+        #expect(h.vault.empty, "nothing is kept: a relaunch asks to sign in again")
+        #expect(await session.signIn() == nil)
+        #expect(try await session.restoreAccount().user.id == h.script.account)
+        #expect(await h.script.restores == 1)
+        #expect(try h.vault.read()?.active != nil)
+        #expect(await session.signIn()?.method == "GoogleOAuth")
+        _ = try await h.list(session)
+        await #expect(throws: AuthFailure.signedOut) { _ = try await session.restoreAccount() }
+    }
+
+    @Test func aRefusedRestoreKeepsAskingAndLeavingEndsTheSession() async throws {
+        let h = Harness(), session = h.actor()
+        await h.script.delete()
+        await #expect(throws: condemned(h)) { try await h.login(session) }
+        await h.script.refuseRestore("reauthentication_required")
+        await #expect(throws: AuthHTTPError.self) { _ = try await session.restoreAccount() }
+        await h.script.refuseRestore(nil)
+        await h.script.setNetwork(false)
+        await #expect(throws: (any Error).self) { _ = try await session.restoreAccount() }
+        await h.script.setNetwork(true)
+        await session.leaveAccount()
+        #expect(try h.vault.read()?.pending.map(\.scope) == [.current], "owed until the server hears it")
+        try await waitUntil { h.vault.empty }
+        #expect(await h.script.revokes == 1)
+        #expect(await h.script.deletion != nil, "the account goes on its day, as asked")
+        await #expect(throws: AuthFailure.signedOut) { _ = try await session.restoreAccount() }
+        // Another sign-in can begin at once.
+        await #expect(throws: condemned(h)) { try await h.login(session) }
+    }
+
+    @Test func anExpiredSessionRefreshesBeforeItRestoresTheAccount() async throws {
+        let h = Harness(), clock = LoginClock(), session = h.actor(now: clock.now)
+        await h.script.delete()
+        await #expect(throws: condemned(h)) { try await h.login(session) }
+        clock.advance(3600)
+        _ = try await session.restoreAccount()
+        #expect(await h.script.grants == 2)
+    }
+
+    @Test func leavingWithoutAConnectionIsHeardAtTheNextLaunch() async throws {
+        let h = Harness(), session = h.actor()
+        await h.script.delete()
+        await #expect(throws: condemned(h)) { try await h.login(session) }
+        await h.script.setNetwork(false)
+        await session.leaveAccount()
+        try await waitUntil { await h.script.refused > 0 }
+        #expect(try h.vault.read()?.pending.count == 1)
+        await h.script.setNetwork(true)
+        #expect(try await h.launch() == nil)
+        #expect(await h.script.revokes == 1)
+        #expect(h.vault.empty)
+    }
+
+    @Test func aNewSignInEndsTheOneThatWaitedBeforeIt() async throws {
+        let h = Harness(), session = h.actor()
+        await h.script.delete()
+        await #expect(throws: condemned(h)) { try await h.login(session) }
+        await h.script.owe(h.script.rotation)
+        await h.script.changeBinding(sid: true)
+        await #expect(throws: condemned(h)) { try await h.login(session) }
+        try await waitUntil { await h.script.owedRefreshes.isEmpty }
+        try await waitUntil { h.vault.empty }
+    }
+
+    @Test func anAccountRestoredElsewhereOpens() async throws {
+        let h = Harness(), session = h.actor()
+        await h.script.delete()
+        await #expect(throws: condemned(h)) { try await h.login(session) }
+        await h.script.refuseRestore("deletion_not_pending")
+        await h.script.delete(nil)
+        #expect(try await session.restoreAccount().user.id == h.script.account)
+    }
+
+    @Test func anAccountAlreadyBeingDeletedOnlyFailsToSignIn() async throws {
+        let h = Harness(), session = h.actor()
+        await h.script.delete("purging")
+        await #expect(throws: AuthFailure.binding) { try await h.login(session) }
+        #expect(await h.script.revokes == 1)
+        #expect(h.vault.empty)
+    }
+
+    @Test func anOutdatedVersionKnowsWhoseSavedCopyItShows() async throws {
+        let h = Harness()
+        try await h.login(h.actor())
+        await h.script.requireUpgrade()
+        let account = h.script.account
+        let saved: @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = {
+            $0.accountID == account ? h.savedMe(account) : nil
+        }
+        let old = h.actor(savedIdentity: saved)
+        #expect(await old.outdatedOwner() == nil, "only once the server refused this version")
+        await #expect(throws: AuthFailure.upgradeRequired(nil)) { _ = try await old.restore() }
+        #expect(await old.outdatedOwner()?.user.id == account)
+        // It shows what was saved, and reads nothing.
+        await #expect(throws: AuthFailure.upgradeRequired(nil)) { _ = try await h.list(old) }
+        #expect(await h.actor(savedIdentity: { _ in nil }).outdatedOwner() == nil)
     }
 
     @Test(arguments: [false, true]) func anUpdatedBuildCanRestoreWithoutBrowserSignIn(alreadyBound: Bool) async throws {

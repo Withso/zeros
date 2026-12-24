@@ -355,8 +355,11 @@ struct QuietLine: View {
 struct QuietScreen: View {
     let line: LocalizedStringKey
     var button: LocalizedStringKey?
+    /// What the button asked for is under way: the loader stands in its words' place.
+    var busy = false
     var action: () -> Void = {}
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var since: Date?
 
     var body: some View {
         GeometryReader { space in
@@ -368,6 +371,8 @@ struct QuietScreen: View {
                 if let button {
                     Button(action: action) {
                         Text(button).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                            .opacity(since == nil ? 1 : 0)
+                            .overlay { if let since { RunStream(phase: 0, since: since) } }
                             .padding(.horizontal, 18)
                             .frame(minWidth: 140, minHeight: 36)
                             .glassEffect(.regular.interactive(), in: .capsule)
@@ -375,6 +380,8 @@ struct QuietScreen: View {
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .disabled(busy)
+                    .onChange(of: busy, initial: true) { _, busy in since = busy ? Date() : nil }
                 }
             }
             .padding(.horizontal, 32)
@@ -406,8 +413,16 @@ struct HomeNoticePill: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func pill(_ glass: Glass) -> some View {
-        Text(verbatim: notice.words).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+    private func pill(_ glass: Glass) -> some View { NoticePill(words: notice.words, glass: glass) }
+}
+
+/// A few quiet words on glass.
+struct NoticePill: View {
+    let words: String
+    var glass = Glass.regular
+
+    var body: some View {
+        Text(verbatim: words).font(.subheadline).foregroundStyle(ZerosColor.secondary)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .frame(minHeight: 36)

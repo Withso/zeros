@@ -547,49 +547,53 @@ final class ScreenTourTests: XCTestCase {
     }
 
     @MainActor func testAccessScreens() {
-        let unconfigured = XCUIApplication()
-        unconfigured.launch()
-        _ = unconfigured.staticTexts["Sign-in isn't available in this build"].waitForExistence(timeout: 10)
-        shoot(unconfigured, "access-01-unconfigured")
-        unconfigured.terminate()
+        let start = XCUIApplication()
+        start.launchArguments = ["-scripted-sign-in", "-start-animation"]
+        start.launch()
+        shoot(start, "access-06-opening")
+        _ = start.buttons["continue"].waitForExistence(timeout: 10)
+        shoot(start, "access-01-welcome")
+        start.buttons["continue"].tap()
+        start.buttons["continue"].tap()
+        _ = start.staticTexts["Sign-in didn’t finish"].waitForExistence(timeout: 5)
+        shoot(start, "access-05-did-not-finish")
+        start.terminate()
 
-        let app = XCUIApplication()
-        app.launchArguments = ["-scripted-sign-in"]
-        app.launch()
-        let signIn = app.buttons["continue"]
-        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
-        shoot(app, "access-02-welcome")
-        signIn.tap()
-        signIn.tap()
-        _ = app.staticTexts["Sign-in didn’t finish. Try again."].waitForExistence(timeout: 5)
-        shoot(app, "access-03-sign-in-refused")
-        app.terminate()
-
-        let upgrade = XCUIApplication()
-        upgrade.launchArguments = ["-scripted-sign-in", "-scripted-upgrade"]
-        upgrade.launch()
-        upgrade.buttons["continue"].tap()
-        _ = upgrade.staticTexts["Update required"].waitForExistence(timeout: 5)
-        shoot(upgrade, "access-04-update-required")
-        upgrade.terminate()
+        for (arguments, name) in [([], "access-01-not-configured"),
+                                  (["-scripted-sign-in", "-scripted-upgrade"], "access-07-update-before-sign-in"),
+                                  (["-scripted-sign-in", "-scripted-deletion"], "access-11-waits-for-deletion")] {
+            let app = XCUIApplication()
+            app.launchArguments = arguments
+            app.launch()
+            if app.buttons["continue"].waitForExistence(timeout: 5) { app.buttons["continue"].tap() }
+            shoot(app, name)
+            app.terminate()
+        }
 
         let ended = XCUIApplication()
         ended.launchArguments = ["-scripted-sign-in", "-scripted-ended-elsewhere"]
         ended.launch()
         ended.buttons["continue"].tap()
         if ended.buttons["Sign out other sessions"].waitForExistence(timeout: 10) { ended.buttons["Sign out other sessions"].tap() }
-        _ = ended.buttons["sign-in-again"].waitForExistence(timeout: 10)
-        shoot(ended, "access-05-signed-out")
+        _ = ended.staticTexts["Signed out from another device"].waitForExistence(timeout: 10)
+        shoot(ended, "access-08-signed-out")
         ended.terminate()
 
         let removed = launch(["-fixture-access-removed"])
-        _ = removed.buttons["switch-organization"].waitForExistence(timeout: 20)
-        shoot(removed, "access-06-access-removed")
+        _ = removed.buttons["Switch organization"].waitForExistence(timeout: 20)
+        shoot(removed, "access-09-access-removed")
+        removed.buttons["Switch organization"].tap()
+        shoot(removed, "access-09-switch-organization")
         removed.terminate()
+
+        let none = launch(["-fixture-no-organization"])
+        _ = none.buttons["Check again"].waitForExistence(timeout: 20)
+        shoot(none, "access-10-no-organization")
+        none.terminate()
 
         // No connection as the app opens: Home opens on what an earlier launch saved (Opening the app, offline).
         let offline = launch(["-fixture-offline-launch"])
         _ = offline.staticTexts["Offline"].waitForExistence(timeout: 20)
-        shoot(offline, "access-07-offline-launch")
+        shoot(offline, "access-06-offline-launch")
     }
 }

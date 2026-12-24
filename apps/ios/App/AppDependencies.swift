@@ -140,6 +140,39 @@ final class SessionStore {
     private(set) var identity = Resource<CloudMeResponse>()
     private(set) var scope: OrganizationStores?
     var organizations: [CloudOrganizationSummary] { identity.value?.organizations ?? [] }
+    /// The account's name, or its email before the server knows a name.
+    var accountName: String {
+        guard let user = identity.value?.user else { return native?.deletion?.email ?? "" }
+        return user.displayName ?? user.email
+    }
+
+    /// What the app shows.
+    enum Place: Equatable {
+        case opening, welcome, outdated, home, noOrganization, failed
+        /// The organization you were in, by name.
+        case removed(String)
+        case deletion(AccountDeletion)
+    }
+
+    var place: Place {
+        switch native?.phase {
+        case .restoring: return .opening
+        case .upgradeRequired: return .outdated
+        case .deletionScheduled(let deletion): return .deletion(deletion)
+        case .unavailable, .serverDisabled, .retry, .signedOut: return .welcome
+        case .signedIn, nil: break
+        }
+        if scope != nil { return .home }
+        if let removed { return .removed(removed) }
+        if identity.value != nil, organizations.isEmpty { return .noOrganization }
+        return identity.failed ? .failed : .opening
+    }
+
+    /// The server refuses this version: it shows what was saved and reads nothing.
+    private var outdated: Bool {
+        if case .upgradeRequired = native?.phase { return true }
+        return false
+    }
     /// The organization whose access ended while it was open, named on the Access board's "No access to" screen
     /// until you switch to another organization.
     private(set) var removed: String?
@@ -164,7 +197,7 @@ final class SessionStore {
         uuid = UUID.init
     }
 
-    /// Reads the account's organizations again, as on the no-organization and Access removed screens.
+    /// Reads the account's organizations again, as on the no-organization and access removed screens.
     func checkAgain() async {
         // The screen on show stays while the account is read, and stays if that read fails or still names no
         // organization: only one to open replaces it.
@@ -225,8 +258,10 @@ final class SessionStore {
             current = get()
             transport = fixture
         case .native(let native):
-            if case .upgradeRequired = native.phase { return }
-            guard native.phase == .signedIn, let me = native.identity, let live = native.live, let config = native.config else {
+            // What is on show stays as it is.
+            if outdated, scope != nil || native.identity == nil { return }
+            guard native.phase == .signedIn || outdated, let me = native.identity, let live = native.live,
+                  let config = native.config else {
                 resetScope()
                 return
             }
@@ -263,7 +298,7 @@ final class SessionStore {
         guard identity === request, account == current, request.value != nil else { return }
         // Only a server's answer is kept for a launch without a connection, and only it says what goes: a copy that
         // was only saved can be older than what was saved after it.
-        let answered = !request.failed && native?.unverified != true
+        let answered = !request.failed && native?.unverified != true && !outdated
         if answered, let me = request.value {
             let cache = cache, at = now()
             identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
@@ -309,7 +344,7 @@ final class SessionStore {
         switch credentials {
         case .fixture(let value, _): transport = value
         case .native(let native):
-            guard native.phase == .signedIn, let live = native.live else { return }
+            guard native.phase == .signedIn || outdated, let live = native.live else { return }
             transport = live
         }
         guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
