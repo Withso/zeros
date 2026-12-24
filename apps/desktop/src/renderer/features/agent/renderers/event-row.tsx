@@ -31,6 +31,7 @@ import { isContextMenuKey, useChatFileLinkMenu } from "../chat-file-link-menu";
 import { filePillPath, openFilePill, warmFilePill } from "@/renderer/shell/workbench/file-pill-navigation";
 import { useLocalLinks } from "../local-links/context";
 import { LocalLinkPill } from "../local-links/pill";
+import { ToolResourceLink } from "./tool-resource-link";
 import { localLinkSpans } from "../local-links/model";
 import { localCliPresentation, type LocalCliTarget } from "./local-cli-presentation";
 
@@ -144,7 +145,7 @@ export const EventRow = memo(function EventRow({
       .flatMap((text) => localLinkSpans(text, links.scheme).map((span) => span.href));
     return [...new Set(hrefs)].map((href) => ({ href }));
   }, [links.enabled, links.scheme, localCli, meta, fileRow]);
-  const separateTargets = fileRow || !!localCli || localTargets.length > 0;
+  const separateTargets = fileRow || !!localCli || !!meta.link || localTargets.length > 0;
   const active = ctx.attachmentImagesActive !== false;
   const destination = isTool && message.toolKind === "edit" ? "changes" : "file";
   const path = meta.filePath;
@@ -287,6 +288,7 @@ export const EventRow = memo(function EventRow({
       >
         {disclosure}
         {filePill}
+        {meta.link && <ToolResourceLink uri={meta.link.url} label={meta.link.text} ctx={ctx} className="text-accent-text text-reading shrink-0 leading-5 hover:underline" />}
         {localTargets.map((target) => <LocalLinkPill key={target.href} href={target.href} fallback={target.fallback} />)}
         {!fileRow && preview}
         {trailing}
