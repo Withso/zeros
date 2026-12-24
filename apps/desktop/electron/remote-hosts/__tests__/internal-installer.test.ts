@@ -238,7 +238,7 @@ async function interrupted() {
       const active = fs.existsSync(flag);
       if (verb === "status") console.log("Host service: enabled, " + (active ? "running (supervisor process 9)." : "not running."));
       if (verb === "status" && process.env.GONE === path.basename(dir)) process.exitCode = 1;
-      if (verb === "stop" && stage === "busy" && args.includes("--if-idle")) process.exitCode = 1;
+      if (verb === "stop" && (stage === "busy" ? args.includes("--if-idle") : stage === "adding" && args.includes("--by-itself"))) process.exitCode = 1;
       else if (verb === "stop" || verb === "disable") fs.rmSync(flag, {force:true});
       if (verb === "disable") {
         const config = JSON.parse(fs.readFileSync(path.join(dir, "service.json")));
@@ -749,6 +749,15 @@ installed("looks once a day by itself, and at once when somebody pressed Update"
   press(f.root);
   expect(await f.tick()).toMatchObject({ status: 0, output: expect.stringMatching(/version 2/) });
   expect([left(f.root, "update-request"), left(f.root, "update-result")]).toEqual([null, { outcome: "updated", version: 2, at: expect.any(Number) }]);
+}, 30000);
+
+installed("leaves a host alone while a device is being added, unless somebody pressed Update", async () => {
+  const f = await automatic();
+  f.configure();
+  expect((await f.tick("adding")).status).toBe(1);
+  expect([f.active(), left(f.root, "update-ended"), left(f.root, "update-result")]).toEqual([["a", "b"], null, null]);
+  press(f.root);
+  expect(await f.tick("adding")).toMatchObject({ status: 0, output: expect.stringMatching(/version 2/) });
 }, 30000);
 
 installed("installs nothing by itself where a host's organization turned that off, and still does when somebody presses", async () => {

@@ -126,7 +126,7 @@ const desktop = z.strictObject({ account: z.string().min(1).max(256), controller
 const expectedGrant = z.strictObject({ hostId: uuid, profileId: uuid, epoch: z.int().positive() }).optional();
 const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("status") }).strict(),
-  z.object({ ...envelope, op: z.literal("stop-if-idle"), bootId: uuid }).strict(),
+  z.object({ ...envelope, op: z.literal("stop-if-idle"), bootId: uuid, byItself: z.literal(true).optional() }).strict(),
   z.object({ ...envelope, op: z.literal("stop") }).strict(),
   z.object({ ...envelope, desktop, op: z.literal("grants.list") }).strict(),
   z.strictObject({ ...envelope, op: z.literal("devices.projects"), controllerId: uuid, choice: PersonalProjectChoiceSchema.optional() }),
@@ -270,7 +270,8 @@ export class HostAdminChannel {
   private readonly answering = new Set<Promise<void>>();
 
   constructor(private readonly deps: {
-    prepareUpdate?: () => boolean;
+    /** `byItself`: nobody asked for this update, so it also waits for a device that is being added. */
+    prepareUpdate?: (byItself: boolean) => boolean;
     /** The app exposes invitation actions only. Null means access has ended. */
     macProjects?: () => readonly string[] | null;
     profileRoot: string; runtimeDir: string;
@@ -454,7 +455,7 @@ export class HostAdminChannel {
           // The idle check and admission fence run synchronously on this boot.
           // A replacement host cannot consume another boot's stop request.
           return this.deps.requestStop && this.answering.size === 1 && this.deps.status().bootId === request.bootId &&
-            this.deps.prepareUpdate?.() === true ? { ok: true, stopping: true } : { ok: false, reason: "not-available" };
+            this.deps.prepareUpdate?.(request.byItself === true) === true ? { ok: true, stopping: true } : { ok: false, reason: "not-available" };
         case "status":
           return { ok: true, status: this.deps.status() };
         case "devices.projects":

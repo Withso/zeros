@@ -4,6 +4,7 @@ import { assertServiceSpec, type ServiceSpec } from "./service-definition";
 import { installService, runNightly, serviceState, uninstallService, type ServiceInstallDeps } from "./service-install";
 import { installedServices, serviceCommand, type ServiceInventoryDeps } from "./service-inventory";
 import { runningSupervisor } from "./service-runner";
+import { holdFirstUpdate } from "./update-files";
 import { HOST_SERVICE_PREFIX } from "./update-record";
 
 /** One per installation. Its own service: whatever a host's service starts ends with it, also an update that stops that host. */
@@ -20,6 +21,7 @@ export function updaterSpec(installation: string, node: string, logDirectory: st
 
 export function installUpdater(spec: ServiceSpec, deps: ServiceInstallDeps = {}): void {
   assertServiceSpec(spec, deps.platform);
+  try { holdFirstUpdate(spec.workingDirectory); } catch { /* Then it may update at once, as it does at each sign-in. */ }
   installService(spec, deps);
 }
 

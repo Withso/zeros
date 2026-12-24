@@ -22,7 +22,7 @@ import { WINDOWS_START } from "../../src/engine/host/service-definition";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
 import { checkHostInstallation, lockHostInstallation } from "./host-install";
-import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "../../src/engine/host/update-files";
+import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_EVERY_MS, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "../../src/engine/host/update-files";
 import { HostVersionSchema, type HostUpdateOutcome } from "@zeros/protocol/remote-host-update";
 import { builtPlace } from "../../src/cli-place";
 import { PENDING_UPDATE, UPDATE_ID, type UpdateBuild } from "../../src/engine/host/update-record";
@@ -572,10 +572,7 @@ async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: b
   return { source: ready, version, name };
 }
 
-/** The system starts this at sign-in and at night. After one that came to an end, the next by itself is due a day later. */
-const DAY_MS = 20 * 60 * 60_000;
-
-/** One run, as the system starts it: ends an interrupted update, then installs a newer release if somebody pressed Update or it is time to look. */
+/** One run, as the system starts it at sign-in and at night: ends an interrupted update, then installs a newer release if somebody pressed Update or it is time to look. */
 async function automaticUpdate(root: string) {
   const unlock = updateLock(root);
   try {
@@ -615,7 +612,7 @@ async function installNewest(root: string, pressed: boolean) {
     if (automaticUpdatesOff(root)) return console.log("Automatic updates are off for this computer.");
     if (configured === "deferred") return console.log("Automatic update deferred.");
     const last = readUpdateFile(root, UPDATE_ENDED), age = last && Date.now() - last.at;
-    if (age !== null && age >= 0 && age < DAY_MS) return console.log("No update is due.");
+    if (age !== null && age >= 0 && age < UPDATE_EVERY_MS) return console.log("No update is due.");
   }
   const policyNow = () => readPolicy(root, pressed);
   const chosen = policyNow();
@@ -642,7 +639,7 @@ async function installNewest(root: string, pressed: boolean) {
   const before = readRejected(root);
   try {
     serviceAwareUpdate(root, expected => publishNext(root, source, pressed, expected, confirm),
-      { releases: releases(root, source), beforeStop: confirm });
+      { releases: releases(root, source), beforeStop: confirm, byItself: !pressed });
   } catch (error) {
     // Rejected in this run, not in an earlier one.
     const rejected = readRejected(root);

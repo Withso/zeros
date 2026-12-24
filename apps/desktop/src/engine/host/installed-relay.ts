@@ -230,7 +230,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const controllerSocket = service.services.transport.socketPath;
   const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: controllerSocket !== null, relay: true });
   const channel = new HostAdminChannel({
-    prepareUpdate: () => service.services.transport.prepareUpdate(() => service.services.adapter.idleForUpdate()),
+    prepareUpdate: byItself => service.services.transport.prepareUpdate(() => service.services.adapter.idleForUpdate() && !(byItself && ingress.authority.adding())),
     profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, requestStop,
     // The host's own limit holds on both pairing routes. Only this computer's desktop app is attached without it.
     admin: { ...admin, relay, approvePairing: (pairingId, input) =>

@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { launchdPlist, systemdTimer, systemdUnit, windowsTaskXml } from "../service-definition";
 import type { ServiceInstallDeps } from "../service-install";
+import { holdFirstUpdate, readUpdateFile, UPDATE_EVERY_MS, writeUpdateFile } from "../update-files";
 import { installUpdater, removeUnusedUpdater, startUpdater, updaterLabel, updaterManages, updaterSpec } from "../updater-service";
 
 const root = "/opt/zeros", spec = updaterSpec(root, "/opt/node/bin/node", "/srv/p/logs", 95), label = updaterLabel(root);
@@ -53,6 +54,23 @@ it.each([
   calls.length = 0;
   expect(startUpdater(root, deps)).toBe(true);
   expect(calls).toEqual([press]);
+});
+
+it.each(["linux", "darwin", "win32"] as const)("isn't due while somebody sets the computer up on %s, and is by the first night", platform => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "zu-"))), MIN = 60_000;
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  chmodSync(dir, 0o700);
+  const { deps } = manager(platform), here = platform === "win32" ? { ...spec, program: "C:\\node.exe", logDirectory: "C:\\p" } : spec, held: (number | undefined)[] = [];
+  const ended = () => readUpdateFile(dir, "update-ended")?.at, due = () => ended()! + UPDATE_EVERY_MS - Date.now();
+  installUpdater({ ...here, workingDirectory: platform === "win32" ? "C:\\z" : dir }, { ...deps, run: (...args) => { held.push(ended()); return deps.run!(...args); } });
+  if (platform === "win32") return expect(ended()).toBeUndefined();
+  // Before the system hears of it, since that starts it.
+  expect(held[0]).toBeDefined();
+  expect([due() > 9 * MIN, due() <= 10 * MIN]).toEqual([true, true]);
+  // One that ended an hour ago stays as it is. One from last week, or from a clock that was wrong, doesn't count.
+  const hour = Date.now() - 60 * MIN; writeUpdateFile(dir, "update-ended", { at: hour }); holdFirstUpdate(dir);
+  expect(ended()).toBe(hour);
+  for (const at of [Date.now() - 7 * 24 * 60 * MIN, Date.now() + 24 * 60 * MIN]) { writeUpdateFile(dir, "update-ended", { at }); holdFirstUpdate(dir); expect(Math.abs(due() - 10 * MIN)).toBeLessThan(MIN); }
 });
 
 it("goes with the last host service of its installation", () => {

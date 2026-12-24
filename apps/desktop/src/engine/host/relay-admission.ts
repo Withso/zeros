@@ -81,6 +81,8 @@ export class HostRelayAdmission {
   }
 
   inviting(id: string) { return this.routes.inviting(id); }
+  /** An invitation is open, or a device is being paired with one. */
+  adding() { return this.routes.adding(); }
 
   review() {
     const row = this.routes.pending();
