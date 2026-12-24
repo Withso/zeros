@@ -122,6 +122,20 @@ it.each<[string, object, () => void, string]>([
   expect((await show(change)).parent.textContent).toBe(words);
 });
 
+it("has the computer look again each time the page opens, and takes its word after a change", async () => {
+  const surface = { active: true }, { parent, draw } = await show({}, true, surface);
+  rows[1] = agent("codex");
+  surface.active = false;
+  await draw({});
+  await settle(2_000);
+  surface.active = true;
+  await draw({});
+  expect(parent.textContent).not.toContain("Not signed in");
+  await menu("Claude");
+  await click(item("Don’t allow here"));
+  expect(hostAgents.list.mock.calls).toEqual([["h", true], ["h", true], ["h", false]]);
+});
+
 it("holds the rows' place while loading, and offers to try again once it failed", async () => {
   hostAgents.list.mockReturnValue(new Promise(() => {}));
   expect((await show()).parent.querySelector("[aria-busy=true]")).not.toBeNull();

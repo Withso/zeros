@@ -17,6 +17,12 @@ interface Host {
 const WRITE_CHARS = 8192;
 const FAST_MS = 50;
 const IDLE_MS = 1_000;
+/** Without new output for this long, a command is taken to have ended, or to wait. */
+const RESTED_MS = 1_000;
+/** Between two looks at the workspace: each asks the other computer several things. */
+const LOOK_MS = 5_000;
+/** The same for a command that goes on printing by itself. */
+const PRINTING_LOOK_MS = 15_000;
 /** The host ends a shell once its controller may no longer use it. */
 const ACCESS_ENDED = new Set(["capability-not-granted", "expired", "revoked", "unknown-workspace"]);
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -38,6 +44,11 @@ interface Session {
   reading: boolean;
   delay: number;
   timer?: ReturnType<typeof setTimeout>;
+  /** When it last printed something the workspace wasn't looked at after. */
+  printedAt?: number;
+  /** A command was entered since the last look. */
+  entered?: boolean;
+  lookedAt?: number;
 }
 
 const clamp = (value: number, max: number) => Math.min(Math.max(Math.floor(value) || 0, 2), max);
@@ -131,6 +142,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
 
   write(sessionId: string, data: string): void {
     const session = this.live(sessionId);
+    if (/[\r\n]/.test(data)) Object.assign(session, { printedAt: undefined, entered: true });
     const last = session.waiting.at(-1);
     if (last && "data" in last) last.data += data;
     else session.waiting.push({ data });
@@ -302,9 +314,10 @@ export class RemoteTerminals implements RemoteTerminalPort {
       session.next = page.next;
       if (page.output) {
         session.delay = FAST_MS;
+        session.printedAt = Date.now();
         // What came before is lost, so the screen starts over.
         notifyRemoteRouter({ type: "PTY_DATA", sessionId: session.id, data: page.gap ? `\x1bc${page.output}` : page.output });
-      }
+      } else this.look(session);
     } catch {
       session.delay = IDLE_MS;
       if (await this.gone(session, terminalId) && session.terminalId === terminalId && !session.closed && !session.opening) {
@@ -316,6 +329,15 @@ export class RemoteTerminals implements RemoteTerminalPort {
       this.schedule(session, session.delay);
       session.delay = Math.min(session.delay * 2, IDLE_MS);
     }
+  }
+
+  /** A host doesn't say when files change, so the panels read them again after a command. */
+  private look(session: Session): void {
+    const { signsIn, printedAt, entered, lookedAt } = session, now = Date.now();
+    if (signsIn || printedAt === undefined || (!entered && lookedAt === undefined) || now - printedAt < RESTED_MS) return;
+    if (lookedAt !== undefined && now - lookedAt < (entered ? LOOK_MS : PRINTING_LOOK_MS)) return;
+    Object.assign(session, { printedAt: undefined, entered: false, lookedAt: now });
+    notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [remoteWorkspaceKey(session.target)] });
   }
 
   /** Whether a shell that could not be read has ended. A lost connection says nothing about it. */

@@ -39,6 +39,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   onTestFinished(() => host.cleanup());
   const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, message =>
     message.includes(AWAY) ? { command: "", lines: 1_200 }
+      : message.includes(WHERE) ? { command: "", lines: 0, says: "It is in `notes/two.txt`." }
       : message.includes(promptFor("allow")) ? { command: `printf %s ${EDIT} > README.md`, lines: 0 }
       : message.includes(ASK) ? { command: "", lines: 0, tool: { name: "zeros_open_pull_request", arguments: PULL }, onTool: content => { heard.push(JSON.stringify(content)); } }
       : message.includes("Commit all changes.") ? { command: "git add README.md && git commit -m Walk", lines: 0 } : { command: "", lines: 1 });
@@ -131,6 +132,7 @@ interface Day {
 const EDIT = randomUUID();
 /** Asks for an answer that takes a few seconds. */
 const AWAY = "Count while I am away";
+const WHERE = "Where is the note?";
 const CONTENT = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/;
 async function walk({ page, step, terminal, host, commands, main, preview, relay, questions, operated }: Day) {
   const settings = () => page.getByRole("button", { name: "Settings", exact: true }).last().click();
@@ -222,6 +224,30 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     await page.keyboard.type("cat README.md");
     await page.keyboard.press("Enter");
     await page.locator(".xterm-rows").getByText(CONTENT).first().waitFor({ timeout: 10_000 });
+  });
+  await step("see, open and remove a file made in the terminal", async () => {
+    const changed = (count: number) => page.locator("[data-workbench-tab]").filter({ hasText: /^Changes/ }).getByText(String(count), { exact: true });
+    const opened = () => page.locator(".cm-content:visible").getByText("two", { exact: true });
+    await changed(1).waitFor();
+    await page.keyboard.type("mkdir notes && echo two > notes/two.txt && echo KEY=1 > .env");
+    await page.keyboard.press("Enter");
+    await changed(2).waitFor({ timeout: 10_000 });
+    await page.getByText("Files", { exact: true }).first().click();
+    await page.locator('[data-item-path="notes/"]:visible').first().click();
+    await page.locator('[data-item-path="notes/two.txt"]:visible').first().click();
+    expect(await page.locator('[data-item-path=".env"]').count()).toBe(0);
+    await opened().waitFor({ timeout: 10_000 });
+    await page.getByText("Changes", { exact: true }).first().click();
+    await opened().waitFor({ state: "hidden" });
+    await box().fill(WHERE);
+    await box().press("Enter");
+    await conversation().locator('[data-file-path="notes/two.txt"]').first().click({ timeout: 40_000 });
+    await opened().waitFor({ timeout: 10_000 });
+    await page.locator("[data-workbench-tab]").filter({ hasText: /^Terminal/ }).click();
+    await page.locator(".xterm:visible").first().click();
+    await page.keyboard.type("rm -r notes .env");
+    await page.keyboard.press("Enter");
+    await changed(1).waitFor({ timeout: 10_000 });
   });
   await step("share it", async () => {
     await row().click({ button: "right" });
@@ -421,8 +447,9 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
   const inView = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const first = () => page.getByRole("button", { name: `Open workspace ${promptFor("allow")}, ` }).first();
   const answered = async () => {
-    await inView("Finished").waitFor({ timeout: 40_000 });
-    const [question, answer] = [await inView(promptFor("allow")).boundingBox(), await inView("Finished").boundingBox()];
+    const said = (text: string) => conversation().filter({ visible: true, hasText: promptFor("allow") }).first().getByText(text, { exact: true });
+    await said("Finished").waitFor({ timeout: 40_000 });
+    const [question, answer] = [await said(promptFor("allow")).boundingBox(), await said("Finished").boundingBox()];
     if (!question || !answer || question.y >= answer.y) throw new Error(`The answer is at ${answer?.y}, its question at ${question?.y}`);
   };
   await step("open its workspace again, and read the question above its answer", async () => {
