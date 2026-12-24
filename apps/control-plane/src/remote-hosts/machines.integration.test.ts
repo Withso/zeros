@@ -146,7 +146,7 @@ suite("computers people control from another device", () => {
     expect(await status(w.question(null, { hostId: randomUUID() }))).toBe(403);
     expect(await status({ ...w.question(null), payload: w.question(null).payload })).toBe(403);
     expect(await status(w.question(null, { at: w.now() - 11 * 60_000 }))).toBe(409);
-    expect(await status(w.question(null, { formats: { oldest: 3, newest: 4 } }))).toBe(409);
+    expect(await status(w.question(null, { formats: { oldest: 4, newest: 5 } }))).toBe(409);
     expect(await status(w.question(null, { extra: 1 }))).toBe(400);
     expect(await status("x")).toBe(400);
     expect(await status({ ...w.question(null), payload: " ".repeat(5000) })).toBe(400);
@@ -466,6 +466,37 @@ suite("computers people control from another device", () => {
     // The app that asks for the rule gets it. An older one reads the answer strictly.
     expect((await w.as(w.admin, "GET", `/${machineId}?updates=1`)).body!.settings).toMatchObject({ automaticUpdates: true });
     expect((await w.as(w.admin, "GET", `/${machineId}`)).body!.settings).not.toHaveProperty("automaticUpdates");
+  });
+
+  it("says in format 3 that no agent from elsewhere may hand work to a computer, and to an older one everything but that", async () => {
+    const w = await setup({ holdMs: 20_000 }), machineId = await w.enrolled(), reads = (newest: number) => ({ formats: { oldest: 1, newest } });
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+    const rule = (body: unknown, who = w.admin) => w.as(who, "PATCH", `/${machineId}`, body);
+    const start = await w.ask(null, reads(3)) as RemoteDirectory;
+    expect([start.format, start.machine]).toEqual([1, expect.not.objectContaining({ agentsFromElsewhere: expect.anything() })]);
+    // It hears of the change while it waits.
+    const waiting = w.ask(start.revision, reads(3));
+    expect((await rule({ agentsFromElsewhere: false, expected: { agentsFromElsewhere: true } })).status).toBe(204);
+    const off = await waiting as RemoteDirectory;
+    expect(off).toMatchObject({ format: 3, machine: { agentsFromElsewhere: false }, members: start.members });
+    expect(await rule({ agentsFromElsewhere: false, expected: { agentsFromElsewhere: true } }, w.owner)).toMatchObject({ status: 409, body: { error: { code: "machine_changed" } } });
+    expect((await rule({ agentsFromElsewhere: false }, w.priya)).status).toBeGreaterThanOrEqual(403);
+
+    for (const newest of [1, 2]) {
+      const older = await w.ask(null, reads(newest)) as RemoteDirectory;
+      expect([older.format, older.machine, older.members]).toEqual([1, start.machine, start.members]);
+    }
+    await rule({ automaticUpdates: false });
+    const second = await w.ask(null, reads(2)) as RemoteDirectory;
+    expect([second.format, second.machine]).toEqual([2, { ...start.machine, automaticUpdates: false }]);
+    expect(await w.ask(null, reads(3))).toMatchObject({ format: 3, machine: { automaticUpdates: false, agentsFromElsewhere: false } });
+
+    await rule({ automaticUpdates: true }); await rule({ agentsFromElsewhere: true });
+    const on = await w.ask(null, reads(3)) as RemoteDirectory;
+    expect([on.format, on.machine]).toEqual([1, start.machine]);
+    // Each rule only for an app that says it knows it.
+    const settings = async (query: string) => (await w.as(w.admin, "GET", `/${machineId}${query}`)).body!.settings;
+    expect([await settings("?updates=1&elsewhere=1"), await settings("?updates=1")]).toEqual([expect.objectContaining({ agentsFromElsewhere: true, automaticUpdates: true }), expect.not.objectContaining({ agentsFromElsewhere: true })]);
   });
 
   it("allows trust on the machine in the same step as the first person trusted, and never against an administrator who has since ended it", async () => {

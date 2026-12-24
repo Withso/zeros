@@ -102,6 +102,11 @@ export class HostDirectory implements HostAccessDirectory {
   /** Whether Zeros may install its new versions here by itself. */
   get updatesItself(): boolean { return this.held?.machine.automaticUpdates !== false; }
 
+  /** An administrator's word on work from agents elsewhere. A yes opens nothing: each person decides. Null on a personal machine. */
+  get elsewhere(): "allowed" | "disabled" | null {
+    return this.held?.machine.kind !== "organization" ? null : this.held.machine.agentsFromElsewhere === false ? "disabled" : "allowed";
+  }
+
   /** No device is let in here by Zeros. */
   get unlisted(): boolean { return this.held !== null && this.people.size === 0; }
 

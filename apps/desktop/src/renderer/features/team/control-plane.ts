@@ -314,7 +314,7 @@ export const controlPlane = {
 
   /** Computers people control from another device, and who may use each. */
   listMachines: async () => RemoteMachineListSchema.parse(await request<unknown>("GET", MACHINES)).machines,
-  machine: async (machineId: string) => RemoteMachineDetailSchema.parse(await request<unknown>("GET", `${MACHINES}/${machineId}?updates=1`)),
+  machine: async (machineId: string) => RemoteMachineDetailSchema.parse(await request<unknown>("GET", `${MACHINES}/${machineId}?updates=1&elsewhere=1`)),
   remoteAccessPause: async () => RemoteAccessPauseSchema.parse(await request<unknown>("GET", "/v1/remote-hosts/pause")),
   setRemoteAccessPause: async (paused: boolean) => RemoteAccessPauseSchema.parse(await request<unknown>("PUT", "/v1/remote-hosts/pause", { paused, reason: null })),
   /** The pull request of one workspace's branch there, as this person sees it on GitHub. */

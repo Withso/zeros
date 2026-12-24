@@ -2656,11 +2656,15 @@ describe("shared host turns", () => {
       expect((await host.hand(open, true)).state).toBe("ask");
     });
 
-    it("starts nothing in a workspace it was still making when its person turned it off", async () => {
+    it.each(["disabled", "administrator"])("starts nothing in a workspace it was still making when it was turned off: %s", async reason => {
       const host = await handing(), work = apart(host), make = host.port.createWorkspace.bind(host.port);
       await host.hand(work);
-      vi.spyOn(host.port, "createWorkspace").mockImplementationOnce(async input => { const made = await make(input); await choose(host, { agents: "disabled" }, second); return made; });
-      expect(await host.hand(work, true)).toEqual({ state: "refused", reason: "disabled" });
+      vi.spyOn(host.port, "createWorkspace").mockImplementationOnce(async input => {
+        const made = await make(input);
+        if (reason === "disabled") await choose(host, { agents: "disabled" }, second); else host.directory.elsewhere = "disabled";
+        return made;
+      });
+      expect(await host.hand(work, true)).toEqual({ state: "refused", reason });
       await flush(); expect(host.start).not.toHaveBeenCalled();
     });
 

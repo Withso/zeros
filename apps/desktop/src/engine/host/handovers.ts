@@ -48,12 +48,12 @@ export class HostHandovers {
   }
 
   /** They don't want such work any more: a question that is still open counts for nothing later. */
-  forgetOpen(accountId: string): void {
-    this.db.prepare("DELETE FROM host_handovers WHERE chat_id IS NULL AND account_id = ?").run(accountId);
+  forgetOpen(accountId?: string): void {
+    this.db.prepare("DELETE FROM host_handovers WHERE chat_id IS NULL AND account_id = coalesce(?, account_id)").run(accountId ?? null);
   }
-  /** Whether this message carries work that was handed over for this person. */
-  carries(operationId: string, accountId: string): boolean {
-    return !!this.db.prepare("SELECT 1 FROM host_handovers WHERE operation_id = ? AND account_id = ?").get(operationId, accountId);
+  /** Whether this message carries work that was handed over: for this person, or for anybody. */
+  carries(operationId: string, accountId?: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM host_handovers WHERE operation_id = ? AND account_id = coalesce(?, account_id)").get(operationId, accountId ?? null);
   }
 
   /** Those of the last hour, without this one. */

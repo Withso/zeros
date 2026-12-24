@@ -415,7 +415,7 @@ export function composeHostServices(
     catch { console.error("This host could not save whether it may update by itself. Check its free space and permissions."); }
   };
   updates();
-  if (directory) directory.onTaken = updates;
+  if (directory) directory.onTaken = () => { updates(); adapter.elsewhereChecked(); };
   if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
   if (spaces && port instanceof RealHostEnginePort) {

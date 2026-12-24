@@ -29,6 +29,8 @@ export interface HostAccessDirectory {
   member(controllerId: string, repositoryId: string): HostMember | undefined;
   /** This device's person has these projects here now, by the list. Null on a personal machine, which has none. */
   projects?(controllerId: string): { projectId: string; revision: number; name: string }[] | null;
+  /** An administrator's rule for work from agents elsewhere. It can only forbid. */
+  elsewhere?: "allowed" | "disabled" | null;
   view?(controllerId: string, binding: RemoteWorkspaceBinding, capabilities: RemoteCapability[]): RemoteWorkspaceAccess;
   /** Null for anyone but the workspace's owner. */
   candidates?(controllerId: string, binding: RemoteWorkspaceBinding): RemoteShareCandidates | null;

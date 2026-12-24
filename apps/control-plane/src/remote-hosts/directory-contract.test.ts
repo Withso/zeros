@@ -43,6 +43,10 @@ describe("the directory contract", () => {
     ["format 2 with nothing new", true, value => { value.format = 2; }],
     ["updates in format 2", true, value => { value.format = 2; value.machine.automaticUpdates = false; }],
     ["updates in format 1", false, value => { value.machine.automaticUpdates = false; }],
+    ["agents from elsewhere in format 3", true, value => { value.format = 3; value.machine.agentsFromElsewhere = false; value.machine.automaticUpdates = false; }],
+    ["agents from elsewhere in format 2", false, value => { value.format = 2; value.machine.agentsFromElsewhere = false; }],
+    ["agents from elsewhere on a personal machine", false, value => { Object.assign(value, { format: 3, maxAgeMs: null, projects: [] });
+      Object.assign(value.machine, { kind: "personal", ownerId: value.members[0]!.accountId, agentsFromElsewhere: false }); Object.assign(value.members[0]!, { projects: [] }); }],
     ["agents per project", true, value => { value.format = 2; value.members[0]!.projects[0]!.agentsMayControl = true; }],
     ["agents per project in format 1", false, value => { value.members[0]!.projects[0]!.agentsMayControl = true; }],
     ["agents per person on an organization machine", false, value => { value.format = 2; value.members[0]!.agentsMayControl = true; }],

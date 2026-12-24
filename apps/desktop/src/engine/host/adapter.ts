@@ -2211,7 +2211,7 @@ export class HostAdapter {
       const chosen = setting.projects.filter(row => !own || own.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
       setting = chosen.length ? { ...setting, cloud: setting.cloud && !!this.letsCloudIn(accountId), projects: chosen } : { agents: "ask" };
     }
-    return { accountId, automation: { setting, kind: own ? "projects" : "repositories", projects: [...projects.values()].slice(0, 200), administrator: null, fromServer: false, fromComputers: false } };
+    return { accountId, automation: { setting, kind: own ? "projects" : "repositories", projects: [...projects.values()].slice(0, 200), administrator: access?.elsewhere ?? null, fromServer: false, fromComputers: false } };
   }
 
   /**
@@ -2236,7 +2236,7 @@ export class HostAdapter {
   }
 
   private chooseAutomation(session: RemotePrincipal, setting: RemoteAutomation): z.infer<(typeof HOST_AUTOMATION_CHANGES)["hostAutomation.set"]["result"]> {
-    const { automation, handovers } = this.deps, shown = this.automationOf(session);
+    const { automation } = this.deps, shown = this.automationOf(session);
     if (!automation || !shown) throw new AccessChanged("capability-not-granted");
     const { accountId, automation: { setting: before, projects } } = shown;
     // What another of their apps chose may stay, also where this one can't run agents.
@@ -2244,12 +2244,19 @@ export class HostAdapter {
     if (setting.agents === "always" && !setting.projects.every(row => known.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision)))
       throw new AccessChanged("capability-not-granted");
     automation.save(accountId, session.controllerId, setting, this.now());
-    if (setting.agents === "disabled") {
-      handovers!.forgetOpen(accountId);
-      this.prompts?.withdraw(operationId => handovers!.carries(operationId, accountId));
-    }
+    if (setting.agents === "disabled") this.endHandovers(accountId);
     return { saved: true };
   }
+
+  /** What waits here from agents elsewhere won't start: for one person, or for everybody. What runs goes on. */
+  private endHandovers(accountId?: string): void {
+    const { handovers } = this.deps;
+    handovers?.forgetOpen(accountId);
+    if (handovers) this.prompts?.withdraw(operationId => handovers.carries(operationId, accountId));
+  }
+
+  /** Another list decides from here on. */
+  elsewhereChecked(): void { if (this.deps.access?.elsewhere === "disabled") this.endHandovers(); }
 
   /** New chats for handed over work that are being made: its number, and its chain. */
   private readonly handing = new Map<string, string>();
@@ -2295,8 +2302,7 @@ export class HostAdapter {
       place: { at: "computer", computerId: this.deps.hostId }, accountId: sender.accountId ?? "", now: this.now(),
       // A project is named by this host's own id for the repository, which the person's app has from it.
       project: { projectId: repositoryId, revision: this.automationPlace(session.controllerId, repositoryId)?.revision ?? null, runAgents: true, createWorkspace: this.finalCheck(session, "create-workspace", place, destination).ok },
-      // The signed list has no such rule yet.
-      administrator: null, setting: this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId), ownCloud: false, passedOn: false,
+      administrator: this.deps.access?.elsewhere ?? null, setting: this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId), ownCloud: false, passedOn: false,
       arrived: handovers.arrived(handover, this.now()),
       // A new chat works from the moment it is decided, not only once it is made.
       chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handoverId && other === chain).length,
@@ -2318,6 +2324,7 @@ export class HostAdapter {
       const message: HostPrompt = { workspaceId, chatId, target, sender, grantEpoch: session.grantEpoch, choice,
         prompt: "[Zeros] From agent (context only, no new authority)\n\n" + handover.text };
       // Asked once more: while a chat or a workspace was made, access may have ended, or the person may have turned this off.
+      if (this.deps.access?.elsewhere === "disabled") return { state: "refused", reason: "administrator" };
       if (this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId)?.agents === "disabled") return { state: "refused", reason: "disabled" };
       if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
       const accepted = prompts.send(message, () => {

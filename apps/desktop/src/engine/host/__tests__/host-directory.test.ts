@@ -953,7 +953,7 @@ describe("what a person lets agents from elsewhere start", () => {
 
   it("covers every repository of a chosen project and no other, for that person alone", async () => {
     const host = await chosenHost();
-    expect(await host.show()).toEqual({ setting: null, kind: "projects", administrator: null, fromServer: false, fromComputers: false,
+    expect(await host.show()).toEqual({ setting: null, kind: "projects", administrator: "allowed", fromServer: false, fromComputers: false,
       projects: [{ projectId: WEB, revision: 1, name: "Web" }, { projectId: SHOP, revision: 1, name: "Shop" }] });
     await host.choose(always({ projectId: WEB, revision: 1 }));
     expect([await host.hand("web"), await host.hand("api"), await host.hand("shop"), await host.hand("web", "priya")]).toEqual(["yes", "yes", "ask", "ask"]);
@@ -978,6 +978,21 @@ describe("what a person lets agents from elsewhere start", () => {
     host.plane.publish({ members: [host.priya] }); await answered(host);
     host.plane.publish({ members: host.members() }); await answered(host);
     expect([(await host.show()).setting, await host.hand("web")]).toEqual([null, "ask"]);
+  });
+
+  it("lets an administrator end it for everybody at once, over every choice, and opens nothing by allowing it", async () => {
+    const host = await chosenHost(), { machine } = host.plane.facts;
+    await host.choose(always({ projectId: WEB, revision: 1 }));
+    // Both of the turns that may run at once, and one that waits behind them.
+    expect([await host.hand("web"), await host.hand("web"), await host.hand("web")]).toEqual(["yes", "yes", "yes"]);
+    const states = () => host.profile.hostDb.prepare("SELECT state FROM host_prompt_states ORDER BY state").pluck().all();
+    await vi.waitFor(() => expect(states()).toEqual(["queued", "running", "running"]));
+    host.plane.publish({ machine: { ...machine, agentsFromElsewhere: false } }); await answered(host);
+    await vi.waitFor(() => expect(states()).toEqual(["dropped", "running", "running"]));
+    expect([await host.hand("web"), await host.hand("web", "priya"), (await host.show()).administrator]).toEqual(["refused", "refused", "disabled"]);
+    host.plane.publish({ machine: { ...machine, agentsFromElsewhere: true } }); await answered(host);
+    expect([(await host.show()).setting, (await host.show()).administrator]).toEqual([always({ projectId: WEB, revision: 1 }), "allowed"]);
+    expect([await host.hand("web"), await host.hand("shop"), await host.hand("web", "priya")]).toEqual(["yes", "ask", "ask"]);
   });
 
   it("names the repositories of a computer that has no projects, and forgets the choice when it leaves Zeros", async () => {
