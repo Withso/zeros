@@ -13630,6 +13630,186 @@
         "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
         "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
       ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ed7bd4a9c28ea4076de1af7714cc13663925aafc8322651c9fa4538d099de58c",
+      "disposition": "generated-only",
+      "rationale": "The aggregate client request union adds account/organizationMessages/dismiss. It is classified generated-only; no Local or cloud caller sends it.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/ClientRequest.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "765673d8222f7c335c070a41676dc280224885d0325a8065a17f127c70c5e11c",
+      "disposition": "generated-only",
+      "rationale": "The aggregate v2 schema bundles the definition changes reviewed individually in this file for 0.180.0; the bundle itself is not read at runtime.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.schemas.json",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "78d1e15532418e111885129d622ddb7bad71b273d5ac8b2552b66c6a78cf5daa",
+      "disposition": "generated-only",
+      "rationale": "The aggregate client request union adds account/organizationMessages/dismiss. It is classified generated-only; no Local or cloud caller sends it.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/ClientRequest.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c0d6d90cdb2f94e354d4912af0fe7dc64a03fdabe15b9829be80d45233680dd7",
+      "disposition": "sdk-owned",
+      "rationale": "config/read adds optional excludeOrigins. Zeros leaves it out, so the answer keeps its origins as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/native-mcp.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/extensions.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4eb0d74bea543ce775c99c44e3d179e63c254df49b38ebc2e60e77ad4c9ebc79",
+      "disposition": "generated-only",
+      "rationale": "Parameters of the new dismiss request, which Zeros does not send.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/DismissOrganizationMessageParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "b2953edbae6445faca74bc4682025ab6916340adfc33cd86eb9721718356eced",
+      "disposition": "generated-only",
+      "rationale": "Answer to the new dismiss request, which Zeros does not send.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/DismissOrganizationMessageResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "49ecdc46914e0814b5bc3215727019d9d422d31cc9fb9dd9a9a8a4fcb490afe5",
+      "disposition": "generated-only",
+      "rationale": "experimentalFeature/list adds name filtering and a compact form. Zeros does not send this request.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ExperimentalFeatureListParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "8637efd297bee3259e8d7f8fd399c262f9a1d5128abb8b53f6d394324e7437c3",
+      "disposition": "generated-only",
+      "rationale": "The compact form adds optional states. Zeros does not send experimentalFeature/list.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ExperimentalFeatureListResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "a12322f1269cbc60a5dadf8320ab12fa852efe28eacc956e2f456a9d515cde21",
+      "disposition": "generated-only",
+      "rationale": "A row of the compact experimentalFeature/list, which Zeros does not request.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ExperimentalFeatureState.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "1bac82f34ff9ca8d313658242b4905eed23e64b082464e67b41f2d7bd58d536e",
+      "disposition": "generated-only",
+      "rationale": "Consent to share model requests with OpenAI feedback. Zeros does not send feedback/upload.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/FeedbackModelRequestShare.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f5c791b006c8f5a38f3b3ebe630682343353d6259a39547a9812890918c0231c",
+      "disposition": "generated-only",
+      "rationale": "feedback/upload adds optional modelRequestShare. Zeros does not send this request.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/FeedbackUploadParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9223ba00f3803f64ca80b477e2baa7c30bba1561bbdf4c5419e8210509a2ba64",
+      "disposition": "preserved-generically",
+      "rationale": "A display class for retained tool outputs that grants no authority. Local and cloud keep the whole item, bounded, in its row.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/transcript-fidelity.test.ts",
+        "apps/cloud-worker/src/drivers/codex/__tests__/fixtures/streams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f917640d9a2a82b7bf3ac48980c788faf7bf500999930d9c03652c6cb10cc033",
+      "disposition": "generated-only",
+      "rationale": "Which gateway message was dismissed. Zeros does not read workspace messages.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/GatewayOrganizationMessageState.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "dbea2fe0868fec6d61170855a404720b005af9c493e306276e95f258128eed08",
+      "disposition": "generated-only",
+      "rationale": "Workspace messages add the gateway's dismissal state. Zeros does not read them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/GetWorkspaceMessagesResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ef54a470379efeac64e1f160a1af5dae63565085359ce0ccb8a11e9806947379",
+      "disposition": "intentionally-deferred",
+      "rationale": "Where an assistant message's file links were resolved. Zeros resolves links against the workspace, which is the folder Codex runs in.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/MessageFileEnvironment.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "dadeda10fccf1e659ba333c20e745a522dd2c0ff97e8e99c333a9037ee2f75d7",
+      "disposition": "sdk-owned",
+      "rationale": "Managed policy may set telemetry resource attributes. Codex applies it; Zeros reads only approval, sandbox, reviewer and local-session requirements.",
+      "evidence": [
+        "packages/protocol/src/agent-modes.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/app-server-adapter-requirements.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9b412971e6c5c11dbafa315a99b556b530532e5e8b0b09734b6502103e53fe48",
+      "disposition": "preserved-generically",
+      "rationale": "Assistant messages add fileEnvironment, and retained tool outputs add optional kind and isSteer. Message text and order are unchanged, and retained outputs keep all fields.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/transcript-fidelity.test.ts",
+        "apps/cloud-worker/src/drivers/codex/__tests__/fixtures/streams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "2bd11a9fd45890bd87b26dd551adf77a01fa47f921e2b1ed43883ca61e1f296d",
+      "disposition": "sdk-owned",
+      "rationale": "Tool outputs a client sends with a turn add optional kind. Zeros starts turns with user input only.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts"
+      ]
     }
   ]
 }

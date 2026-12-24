@@ -67,16 +67,25 @@ const claude: readonly (readonly [version: string, systems: Record<string, reado
 ];
 export const CLAUDE = claude[0]![0];
 
-const CODEX = "0.179.0";
-/** `codex-package_SHA256SUMS` of the maker's release `rust-v0.179.0`, and the program each of its packages holds. */
-const codex: Record<string, readonly [target: string, bytes: number, sha256: string, unpacked: number, executableSha256: string]> = {
-  "darwin-arm64": ["aarch64-apple-darwin", 175_895_402, "f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333", 430_198_049, "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf"],
-  "darwin-x64": ["x86_64-apple-darwin", 190_376_738, "5010d99ff76640592280ef1a9af4b784ea7dd035baddca03894bc32892c03f61", 458_491_088, "0dc1100426aba1eaa168a979a71940ee48cdae25e7faa22d1ab2513b70eefc7b"],
-  "linux-arm64": ["aarch64-unknown-linux-musl", 199_794_820, "2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179", 453_219_471, "ee3d5dc0b4aa3dd3ad758d580b91dac0e88a464d24e49c4e506d965969bbf6ac"],
-  "linux-x64": ["x86_64-unknown-linux-musl", 197_932_681, "415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf", 457_838_526, "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316"],
-  "win32-arm64": ["aarch64-pc-windows-msvc", 191_446_397, "0e5247554fdec87255c6c3d660e9f73ed5ed2d5728480d93fc808a7c3778ce6c", 493_552_518, "324271badd93dfeec8e27adf65f393e9d8a9b8def4bc6ffacfae9635f81dc10c"],
-  "win32-x64": ["x86_64-pc-windows-msvc", 207_424_517, "8de841b1c6a3615a95f573ea20825d8b1f7f3c545a8dc6ebc5c1e0fcb0c1cf16", 575_167_209, "a6820f2e507da17ca63f7d27b0ab1dae8481895f99f8f3192924c6c0fddd2213"],
-};
+/** The newest first, each with `codex-package_SHA256SUMS` of the maker's release `rust-v<version>`, and the program each of its packages holds. */
+const codex: readonly (readonly [version: string, systems: Record<string, readonly [target: string, bytes: number, sha256: string, unpacked: number, executableSha256: string]>])[] = [
+  ["0.180.0", {
+    "darwin-arm64": ["aarch64-apple-darwin", 177_929_905, "5f97f7d00c22de7823bfd2da5561a0f76c444749b7b0917fd6ffaa33831934b1", 434_636_625, "80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c"],
+    "darwin-x64": ["x86_64-apple-darwin", 192_443_768, "e3f772f590c2faf3bfee44c96b3c24f6491cc5b142356a32a567110afede27de", 463_583_120, "7ce6b3eb5897d4606b5640a6ebafd35ff8dc991108843feff05ce29abb081eaa"],
+    "linux-arm64": ["aarch64-unknown-linux-musl", 201_463_014, "bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133925e5c580d8", 456_758_543, "d18547f82cd1c96d6610efd397cf313a64da3803bc2ee037fe20002ff65d624e"],
+    "linux-x64": ["x86_64-unknown-linux-musl", 199_672_769, "2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2", 461_948_182, "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b"],
+    "win32-arm64": ["aarch64-pc-windows-msvc", 193_367_123, "9cffd269f31e71f7910ce3f1517a272a931cd9a57fedc087a6e31dbae67130bd", 499_355_894, "f2e2da1d579b6e5793345761d3344b82fabd907974ce3bc8e5764f2c80ea6e8b"],
+    "win32-x64": ["x86_64-pc-windows-msvc", 209_374_184, "d2a45511115ca306fe7827d55e202af3ac25a200962a6ac4cdbb35a621dcfa8b", 582_959_861, "1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2"],
+  }],
+  ["0.179.0", {
+    "darwin-arm64": ["aarch64-apple-darwin", 175_895_402, "f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333", 430_198_049, "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf"],
+    "darwin-x64": ["x86_64-apple-darwin", 190_376_738, "5010d99ff76640592280ef1a9af4b784ea7dd035baddca03894bc32892c03f61", 458_491_088, "0dc1100426aba1eaa168a979a71940ee48cdae25e7faa22d1ab2513b70eefc7b"],
+    "linux-arm64": ["aarch64-unknown-linux-musl", 199_794_820, "2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179", 453_219_471, "ee3d5dc0b4aa3dd3ad758d580b91dac0e88a464d24e49c4e506d965969bbf6ac"],
+    "linux-x64": ["x86_64-unknown-linux-musl", 197_932_681, "415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf", 457_838_526, "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316"],
+    "win32-arm64": ["aarch64-pc-windows-msvc", 191_446_397, "0e5247554fdec87255c6c3d660e9f73ed5ed2d5728480d93fc808a7c3778ce6c", 493_552_518, "324271badd93dfeec8e27adf65f393e9d8a9b8def4bc6ffacfae9635f81dc10c"],
+    "win32-x64": ["x86_64-pc-windows-msvc", 207_424_517, "8de841b1c6a3615a95f573ea20825d8b1f7f3c545a8dc6ebc5c1e0fcb0c1cf16", 575_167_209, "a6820f2e507da17ca63f7d27b0ab1dae8481895f99f8f3192924c6c0fddd2213"],
+  }],
+];
 
 /** The program and what it starts beside itself. Its voice parts stay out: no host uses them. */
 function codexMembers(system: string): string[] {
@@ -171,11 +180,14 @@ export function agentReleases(provider: InstallableAgent, system = agentSystem()
     });
   }
   if (provider === "codex") {
-    const found = codex[plain];
-    if (!found) return [];
-    const [target, bytes, sha256, unpackedBytes, executableSha256] = found, members = codexMembers(plain);
-    return [{ version: CODEX, system: plain, url: `https://github.com/openai/codex/releases/download/rust-v${CODEX}/codex-package-${target}.tar.gz`, bytes, digest: ["sha256", sha256],
-      members, unpackedBytes, executable: members[0]!, executableSha256, hosts: ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"] }];
+    const members = codexMembers(plain);
+    return codex.flatMap(([version, systems]) => {
+      const found = systems[plain];
+      if (!found) return [];
+      const [target, bytes, sha256, unpackedBytes, executableSha256] = found;
+      return [{ version, system: plain, url: `https://github.com/openai/codex/releases/download/rust-v${version}/codex-package-${target}.tar.gz`, bytes, digest: ["sha256", sha256] as const,
+        members, unpackedBytes, executable: members[0]!, executableSha256, hosts: ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"] }];
+    });
   }
   if (provider === "cursor") {
     // Its package asks for this Node, and the host's own runs it.
