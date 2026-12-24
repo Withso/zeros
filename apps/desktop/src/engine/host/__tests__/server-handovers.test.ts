@@ -9,7 +9,8 @@ import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { generateDeviceKey } from "../device-keys";
 import { RealHostEnginePort } from "../engine-port";
-import { askHandoversAt } from "../handover-requests";
+import { EnrolledHost } from "../enrollment";
+import { askHandoversAt, HANDOVER_PROBLEM_TEXT } from "../handover-requests";
 import type { ComposedHostServices } from "../serve";
 import { HostTextTurns } from "../text-turns";
 import { loopbackHandovers } from "./handover-fixtures";
@@ -24,13 +25,15 @@ const PROMPT = agentHandoverPrompt({ text: "Run the benchmarks" });
 
 /**
  * An enrolled computer that asks a stand-in for Zeros' server for work. Its agents look, run a tool, and say how it went once the
- * test lets them finish (`go("finish")`); with `asks`, they first ask the person.
+ * test lets them finish (`go("finish")`); with `asks`, they first ask the person. `installed` asks as `zeros setup`'s program
+ * does, at the Zeros it was enrolled with, which serves such work there or, with `"off"`, answers 404; it writes to `said`.
  */
-async function world(options: { asks?: true } = {}) {
+async function world(options: { asks?: true; installed?: "on" | "off" } = {}) {
   let audience!: { hostId: string; profileId: string; hostKey: string };
   const server = await loopbackHandovers(() => audience);
   cleanups.push(() => server.close());
-  const started: string[] = [], problems: string[] = [], waiting = new Map<string, Array<() => void>>();
+  const started: string[] = [], problems: string[] = [], said: string[] = [], waiting = new Map<string, Array<() => void>>();
+  const installed = new EnrolledHost({ say: line => said.push(line), removed: () => undefined, signal: new AbortController().signal });
   const step = (name: string, signal: AbortSignal) => new Promise<void>(resolve => {
     signal.addEventListener("abort", () => resolve(), { once: true });
     waiting.set(name, [...waiting.get(name) ?? [], resolve]);
@@ -68,8 +71,10 @@ async function world(options: { asks?: true } = {}) {
     },
     handovers: seen => {
       audience = seen;
-      return { ask: askHandoversAt(server.origin), problem: reason => problems.push(reason), timing: { held: 150, stuck: 50, quiet: 1_000, paused: 200, timeout: 5_000 } };
+      const timing = { held: 150, stuck: 50, quiet: 1_000, paused: 200, timeout: 5_000 };
+      return options.installed ? { ...installed.handovers, timing } : { ask: askHandoversAt(server.origin), problem: reason => problems.push(reason), timing };
     },
+    ...(options.installed === "on" ? { handoversAt: server.origin } : {}),
   });
   let running = w.running;
   const services = () => running.services as ComposedHostServices, db = (): Database.Database => running.profile.hostDb;
@@ -114,7 +119,13 @@ async function world(options: { asks?: true } = {}) {
     running = await w.boot();
     cleanups.push(() => running.stop());
   };
-  return { ...w, server, started, problems, go, making, services, db, workspaceId, handover, answer, asking, reaches, states, sender, choose, always, pair, restart };
+  /** What this person's app is shown about work from Cloud. */
+  const fromCloud = async () => {
+    const { person } = w.principals;
+    const shown = await services().adapter.read(person, { principal: person, operation: "hostAutomation.show", destination: { kind: "host", hostId: w.hostId }, params: {} });
+    return shown.ok && (shown.result as { fromServer: boolean }).fromServer;
+  };
+  return { ...w, server, started, problems, said, fromCloud, go, making, services, db, workspaceId, handover, answer, asking, reaches, states, sender, choose, always, pair, restart };
 }
 
 describe("work that agents hand to this computer through Zeros' server", () => {
@@ -624,4 +635,65 @@ describe("handed over work across lost messages and restarts", () => {
     await w.reaches(work, "done");
     expect([w.states(work), w.started]).toEqual([[[1, "asking", null], [3, "done", null]], [PROMPT]]);
   }, 90_000);
+});
+
+describe("the program that zeros setup starts", () => {
+  itDirectHost("asks the Zeros it was enrolled with right after it starts, also after a restart, and takes work from there", async () => {
+    const w = await world({ installed: "on" });
+    await vi.waitFor(() => expect(w.server.questions.length).toBeGreaterThan(0), wait);
+    const before = Date.now();
+    await w.restart();
+    await vi.waitFor(() => expect(w.server.questions.some(question => question.receivedAt >= before)).toBe(true), { timeout: 2_000, interval: 10 });
+    const work = w.handover();
+    w.server.hand(work);
+    const challenge = await w.asking(work);
+    w.server.answer(work.handoverId, w.answer(w.people.person.key, work, challenge));
+    await vi.waitFor(() => expect(w.started).toEqual([PROMPT]), wait);
+    expect([await w.fromCloud(), w.said]).toEqual([true, []]);
+  }, 60_000);
+
+  itDirectHost("asks a Zeros without such work once an hour, writes nothing about it, and offers no Cloud until Zeros takes its question", async () => {
+    const w = await world({ installed: "off" });
+    // Its first question goes at its start, and the list that it hears then wakes it once more.
+    await vi.waitFor(() => expect(w.plane.handoversAsked.length).toBeGreaterThanOrEqual(4), wait);
+    const asked = w.plane.handoversAsked.slice(1, 4);
+    expect([asked[1]! - asked[0]!, asked[2]! - asked[1]!].every(gap => gap >= 950)).toBe(true);
+    expect([await w.fromCloud(), w.said, w.server.questions]).toEqual([false, [], []]);
+    // Zeros' switch goes on. The next signed list wakes the computer at once.
+    w.plane.handovers(w.server.origin);
+    w.plane.publish({});
+    await vi.waitFor(async () => expect(await w.fromCloud()).toBe(true), wait);
+    expect(w.said).toEqual([]);
+  }, 60_000);
+
+  itDirectHost("goes on with chats, files, choices and its list of people while its record of such work can't be read, and says so once", async () => {
+    const w = await world({ installed: "on" });
+    await vi.waitFor(() => expect(w.server.questions.length).toBeGreaterThan(0), wait);
+    w.db().exec("ALTER TABLE host_server_handovers RENAME TO host_server_handovers_lost");
+    w.server.hand(w.handover());
+    await vi.waitFor(() => expect(w.said).toEqual([HANDOVER_PROBLEM_TEXT.broken]), wait);
+    const chatId = randomUUID();
+    expect(await w.operate("person", "chats.upsert", w.workspaceId, { chat: { chatId } })).toMatchObject({ ok: true });
+    expect(await w.operate("person", "AGENT_PROMPT", w.workspaceId, { chatId, prompt: "Look at the tests" })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(w.started).toEqual([expect.stringContaining("Look at the tests")]), wait);
+    expect(await w.read("person", "checkout.read", w.workspaceId, { path: "README.md" })).toMatchObject({ ok: true, result: { text: "shared\n" } });
+    await w.choose(w.principals.other, { agents: "disabled" });
+    const { machine } = w.plane.facts;
+    w.plane.publish({ machine: { ...machine, agentsFromElsewhere: false } });
+    await w.heard();
+    expect(w.services().adapter.takesHandovers()).toBe(false);
+    expect(w.said).toEqual([HANDOVER_PROBLEM_TEXT.broken]);
+  }, 60_000);
+
+  itDirectHost("ends a person's own turn for their app also while the record of handed over work can't be read", async () => {
+    const w = await world({ installed: "on" }), told = vi.spyOn(w.services().transport, "publish"), chatId = randomUUID();
+    expect(await w.operate("person", "chats.upsert", w.workspaceId, { chat: { chatId } })).toMatchObject({ ok: true });
+    expect(await w.operate("person", "AGENT_PROMPT", w.workspaceId, { chatId, prompt: "Look at the tests" })).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(w.started).toHaveLength(1), wait);
+    w.db().pragma("legacy_alter_table = ON");
+    w.db().exec("ALTER TABLE host_handovers RENAME TO host_handovers_lost");
+    w.go("finish");
+    await vi.waitFor(() => expect(told.mock.calls.map(([, event]) => event)).toContainEqual(expect.objectContaining({ kind: "done", stopReason: "end_turn" })), wait);
+    expect(w.services().adapter.hasTurnIn(w.native(w.workspaceId))).toBe(false);
+  }, 60_000);
 });

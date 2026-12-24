@@ -15,6 +15,12 @@ export class HandoversNotAnswered extends Error {
   constructor(readonly status: number, readonly code: string | null = null) { super(`The control plane answered ${status}`); }
 }
 
+/** This computer's own record of such work failed. */
+class Broken extends Error {}
+const kept = <T>(work: () => T): T => {
+  try { return work(); } catch { throw new Broken(); }
+};
+
 /** Once an hour, as for an older server, a person who may not connect computers, or a computer that takes nothing. */
 const QUIET_MS = 60 * 60_000;
 const PAUSED_MS = 30_000;
@@ -72,7 +78,18 @@ async function codeOf(response: Response): Promise<string | null> {
 }
 
 /** For the computer's own log, once each time it changes. Fixed words, never what the server said. */
-export type HandoverProblem = "older" | "not-allowed" | "paused" | "refused" | "not-answered" | "unreadable" | "conflict";
+export type HandoverProblem = "older" | "not-allowed" | "paused" | "refused" | "not-answered" | "unreadable" | "conflict" | "broken";
+
+/**
+ * The log line of a computer that runs by itself. None where nothing is wrong here, or its list of people says it already:
+ * Zeros without such work or with it off, a person who may not connect computers, a pause, and no connection.
+ */
+export const HANDOVER_PROBLEM_TEXT: Readonly<Partial<Record<HandoverProblem, string>>> = {
+  refused: "Zeros did not answer this host's question for work from agents elsewhere. It asks again later.",
+  unreadable: "Update Zeros on this computer: it can't read the work that agents elsewhere hand to it.",
+  conflict: "Zeros holds another report about work handed to this host than the host sent. The host keeps its own.",
+  broken: "This host could not read or save the work that agents elsewhere hand to it. Check its free space and permissions.",
+};
 
 export interface HandoverRequestsOptions {
   identity: { hostId: string; profileId: string };
@@ -98,6 +115,7 @@ export class HandoverRequests {
   private hurry = false;
   private stuck = 0;
   private reported: HandoverProblem | null = null;
+  private answered = false;
 
   constructor(private readonly inbox: Pick<ServerHandovers, "take" | "expire" | "refresh" | "busy" | "open" | "unsent" | "sent">, private readonly server: AskHandovers,
     private readonly sign: (context: string, value: object) => RemoteSignedText, private readonly options: HandoverRequestsOptions) {
@@ -116,6 +134,19 @@ export class HandoverRequests {
     await this.running;
   }
 
+  /**
+   * Whether Zeros' server took this computer's last question for such work. A server without it or with it off, and one that
+   * doesn't let this computer's people connect computers, don't. False until its first answer after a start.
+   */
+  get heard(): boolean {
+    return this.answered;
+  }
+
+  /** Its record here failed beside the questions. Said once; the rest of this computer goes on. */
+  broken(): void {
+    this.note("broken");
+  }
+
   /** Drops the open question or the wait, and asks again: after the computer's own choice or its list of people changed. */
   askNow(): void {
     this.hurry = true;
@@ -129,10 +160,10 @@ export class HandoverRequests {
       this.hurry = false;
       let pause: number;
       try {
-        this.inbox.expire();
-        this.inbox.refresh();
+        kept(() => this.inbox.expire());
+        kept(() => this.inbox.refresh());
         await this.report();
-        const takes = this.options.takes?.() ?? true, quiet = !takes && !this.inbox.open(), started = performance.now();
+        const takes = this.options.takes?.() ?? true, quiet = !takes && !kept(() => this.inbox.open()), started = performance.now();
         const changed = await this.once(takes);
         this.retry.next({ kind: "connected" });
         this.note(null);
@@ -150,20 +181,21 @@ export class HandoverRequests {
 
   /** Each report until the server has it. The first that can't go stops the rest, and nothing is asked before they went. */
   private async report(): Promise<void> {
-    for (const report of this.inbox.unsent()) {
+    for (const report of kept(() => this.inbox.unsent())) {
       if (this.stopped) return;
       const said = await this.send(signal => this.server.report(this.signed(AGENT_HANDOVER_SERVER_CONTEXTS.report, { report }), signal));
       this.retry.next({ kind: "connected" });
       if (said === "conflict") this.note("conflict");
-      this.inbox.sent(report satisfies AgentHandoverReport);
+      kept(() => this.inbox.sent(report satisfies AgentHandoverReport));
     }
   }
 
   private async once(takes: boolean): Promise<boolean> {
     const reply = await this.send(signal => this.server.ask(this.signed(AGENT_HANDOVER_SERVER_CONTEXTS.request, { takes }), signal));
+    this.answered = true;
     const parsed = ReplySchema.safeParse(reply);
     if (!parsed.success) throw new Unreadable();
-    return await this.inbox.take(parsed.data.items, () => this.stopped);
+    return await this.inbox.take(parsed.data.items, () => this.stopped).catch(() => { throw new Broken(); });
   }
 
   private signed(context: string, value: object): RemoteSignedText {
@@ -181,6 +213,10 @@ export class HandoverRequests {
   }
 
   private failed(error: unknown): number {
+    if (error instanceof Broken) {
+      this.note("broken");
+      return Math.min(this.retry.next({ kind: "failed" }), LONGEST_WAIT_MS);
+    }
     if (error instanceof Unreadable) {
       this.note("unreadable");
       return Math.min(this.retry.next({ kind: "refused", status: 422 }), LONGEST_WAIT_MS);
@@ -190,8 +226,8 @@ export class HandoverRequests {
       return this.retry.next({ kind: "failed" });
     }
     // Without the switch there, or from an older Zeros, a computer hears 401 or 404: it has no person's sign-in.
-    if (error.status === 404 || error.status === 401) return this.note("older"), this.timing.quiet;
-    if (error.status === 403 && error.code === "remote_machines_not_available") return this.note("not-allowed"), this.timing.quiet;
+    if (error.status === 404 || error.status === 401) return this.answered = false, this.note("older"), this.timing.quiet;
+    if (error.status === 403 && error.code === "remote_machines_not_available") return this.answered = false, this.note("not-allowed"), this.timing.quiet;
     if (error.status === 503 && error.code === "remote-access-paused") return this.note("paused"), this.timing.paused;
     this.note("refused");
     return Math.min(this.retry.next({ kind: "refused", status: error.status }), LONGEST_WAIT_MS);

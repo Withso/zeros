@@ -1004,6 +1004,20 @@ describe("what a person lets agents from elsewhere start", () => {
     expect([await host.hand("web"), await host.hand("shop"), await host.hand("web", "priya")]).toEqual(["yes", "ask", "ask"]);
   });
 
+  it("tells who lost access, and keeps asking as before, when what waits here from agents can't be ended", async () => {
+    const host = await chosenHost(), { machine } = host.plane.facts, said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    cleanups.push(() => said.mockRestore());
+    expect(await host.hand("web", "priya")).toBe("ask");
+    host.profile.hostDb.exec("CREATE TRIGGER unwritable BEFORE DELETE ON host_handovers BEGIN SELECT raise(ABORT, 'full'); END");
+    const renewed = vi.spyOn(host.services.transport, "accessRenewed");
+    host.told.length = 0;
+    host.plane.publish({ machine: { ...machine, agentsFromElsewhere: false }, members: [host.priya] }); await answered(host);
+    // Within the turn that took the list, not at the next look at the clocks.
+    expect([host.told, renewed.mock.calls.length > 0, host.problems]).toEqual([expect.arrayContaining([host.people.arun.controllerId]), true, []]);
+    expect(await host.hand("web", "priya")).toBe("refused");
+    expect(said.mock.calls.map(([line]) => line)).toEqual(["This host could not end what waits here from agents elsewhere. Check its free space and permissions."]);
+  });
+
   it("names the repositories of a computer that has no projects, and forgets the choice when it leaves Zeros", async () => {
     const host = await chosenHost("personal");
     Object.assign(host.port, { repositoryName: (id: string) => id === "shop" ? null : `The ${id}` });

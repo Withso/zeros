@@ -147,7 +147,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const enrolled = new EnrolledHost({ signal: over.signal, say: line => process.stderr.write(`${line}\n`), removed() { removed = true; requestStop(); } });
   const service = await serveHost(hostServeSteps({
     root, expectRoot,
-    directory: enrolled.directory,
+    directory: enrolled.directory, handovers: enrolled.handovers,
     createPort: (repos, emit, signer) => {
       const { cloud, agent } = options;
       if (cloud && (agent || !signer || cloud.hostKey !== signer.publicKey || cloud.expiresAt <= Date.now() ||

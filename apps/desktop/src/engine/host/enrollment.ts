@@ -12,6 +12,7 @@ import { hostDeviceSigner, type HostKeyStore } from "./device-key-store";
 import { readHostIdentity, withImmediate, type HostIdentity } from "./host-db";
 import { canEdit, mayReceive } from "./launch-decision";
 import { askDirectoryAt, DIRECTORY_PROBLEM_TEXT, type AskDirectory, type DirectoryProblem } from "./directory-requests";
+import { HANDOVER_PROBLEM_TEXT, type HandoverProblem } from "./handover-requests";
 import { NamedRoom, nameRoom } from "./named-room";
 
 /** A reason written for the person at the terminal. */
@@ -228,6 +229,14 @@ export class EnrolledHost {
       this.letIn = this.listed();
       if (this.letIn === false && before !== false) void this.tell();
       return (this.send ??= askDirectoryAt(this.people!.read()!.origin))(question, signal);
+    },
+  };
+
+  /** Work that agents hand to it, asked of the same Zeros. */
+  readonly handovers = {
+    problem: (reason: HandoverProblem) => {
+      const line = HANDOVER_PROBLEM_TEXT[reason];
+      if (line) this.deps.say(line);
     },
   };
 

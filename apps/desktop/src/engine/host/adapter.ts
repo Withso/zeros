@@ -425,6 +425,8 @@ export interface HostAdapterDeps {
   automation?: HostAutomationChoices;
   /** Whether this host asks Zeros' server for work that agents hand to it. */
   fromServer?: boolean;
+  /** Whether Zeros' server last took such a question: only then may people let work from Cloud in. True without it. */
+  heardFromServer?: () => boolean;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
     creator?(binding: RemoteWorkspaceBinding): string | undefined;
@@ -2242,7 +2244,8 @@ export class HostAdapter {
       const chosen = setting.projects.filter(row => !own || own.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
       setting = chosen.length ? { ...setting, cloud: setting.cloud && !!this.letsCloudIn(accountId), projects: chosen } : { agents: "ask" };
     }
-    return { accountId, automation: { setting, kind: own ? "projects" : "repositories", projects: [...projects.values()].slice(0, 200), administrator: access?.elsewhere ?? null, fromServer: this.takesHandovers(), fromComputers: false } };
+    return { accountId, automation: { setting, kind: own ? "projects" : "repositories", projects: [...projects.values()].slice(0, 200), administrator: access?.elsewhere ?? null,
+      fromServer: this.takesHandovers() && (this.deps.heardFromServer?.() ?? true), fromComputers: false } };
   }
 
   /**
@@ -2508,7 +2511,9 @@ export class HostAdapter {
   }
 
   private messageChanged(operationId: string): void {
-    if (this.watching.size) this.handoverChanged(this.deps.handovers?.byOperation(operationId));
+    if (!this.watching.size) return;
+    try { this.handoverChanged(this.deps.handovers?.byOperation(operationId)); }
+    catch { /* Only a signal, which no chat waits for. Whoever listens looks at all of it again before asking Zeros. */ }
   }
 
   private turnChanged(turn: Turn | undefined): void {

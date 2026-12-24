@@ -197,12 +197,13 @@ describe("how often the computer asks for handed over work", () => {
   afterEach(() => { vi.useRealTimers(); });
 
   /** A loop with a stand-in for the server and for the computer's record, on fake time. */
-  function loop(server: Partial<AskHandovers>, inbox: Partial<{ open: boolean; unsent: AgentHandoverReport[]; changed: boolean; busy: boolean }> = {}, takes = () => true) {
+  function loop(server: Partial<AskHandovers>, inbox: Partial<{ open: boolean; unsent: AgentHandoverReport[]; changed: boolean; busy: boolean; broken: boolean }> = {}, takes = () => true) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
     const asked: Array<{ at: number; takes: boolean }> = [], reported: number[] = [], problems: string[] = [];
     let unsent = [...inbox.unsent ?? []];
     const requests = new HandoverRequests({
-      take: async () => inbox.changed ?? false, expire: () => false, refresh: () => false, busy: () => inbox.busy ?? false, open: () => inbox.open ?? false,
+      take: async () => inbox.changed ?? false, refresh: () => false,
+      expire: () => { if (inbox.broken) throw new Error("disk I/O error"); return false; }, busy: () => inbox.busy ?? false, open: () => inbox.open ?? false,
       unsent: () => unsent, sent: report => { unsent = unsent.filter(other => other !== report); },
     }, {
       ask: async (signed, signal) => {
@@ -246,6 +247,38 @@ describe("how often the computer asks for handed over work", () => {
       await l.requests.stop();
       vi.useRealTimers();
     }
+  });
+
+  it("lets people choose work from Cloud only while Zeros last took its question", async () => {
+    const pending: Array<{ resolve(said: unknown): void; reject(error: unknown): void }> = [];
+    const l = loop({ ask: (_signed, signal) => new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+      signal.addEventListener("abort", () => reject(new TypeError("aborted")), { once: true });
+    }) });
+    const before = l.requests.heard;
+    const answer = async (said: unknown) => {
+      await vi.advanceTimersByTimeAsync(0);
+      const next = pending.shift()!;
+      if (said instanceof Error) next.reject(said);
+      else next.resolve(said);
+      await vi.advanceTimersByTimeAsync(0);
+      const heard = l.requests.heard;
+      l.requests.askNow();
+      return heard;
+    };
+    const none = { items: [] }, lost = new TypeError("fetch failed");
+    expect([before, await answer(none), await answer(lost), await answer(new HandoversNotAnswered(503, "remote-access-paused")), await answer(new HandoversNotAnswered(404)),
+      await answer(lost), await answer(none), await answer(new HandoversNotAnswered(403, "remote_machines_not_available")), await answer(none), await answer(new HandoversNotAnswered(401))])
+      .toEqual([false, true, true, true, false, false, true, false, true, false]);
+  });
+
+  it("says once that its own record failed, waits longer each time, and asks as before once it reads again", async () => {
+    const inbox = { broken: true }, l = loop({}, inbox);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect([l.asked, l.problems]).toEqual([[], ["broken"]]);
+    inbox.broken = false;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect([l.asked.length > 0, l.problems, l.requests.heard]).toEqual([true, ["broken"], true]);
   });
 
   it("asks less and less often when the server answers at once with nothing it can take", async () => {
