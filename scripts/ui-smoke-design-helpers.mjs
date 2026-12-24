@@ -136,6 +136,11 @@ export async function waitForDesignInspectorSelection(page, tab = "Design") {
  * The tab is selected by a dispatched event so neither the pointer nor focus
  * moves: smokes that open Layers as setup still assert on both. */
 export async function openLayersDrawer(page) {
+  // The new Design tab lists the page's layers in a card, by L with no selection.
+  if (await page.locator("[data-design-new-tab]:visible").count()) {
+    await openLayersCard(page);
+    return;
+  }
   // Layers lives in the properties panel, which a new view keeps closed.
   const toggle = page
     .getByRole("button", { name: "Toggle properties panel" })
@@ -160,6 +165,23 @@ export async function openLayersDrawer(page) {
     .waitFor({ state: "visible", timeout: 15_000 });
 }
 
+async function openLayersCard(page) {
+  if (await page.locator('[data-design-card="layers"][data-design-card-page]').count()) return;
+  await page.evaluate(async () => {
+    const { closeDesignLayersCard, toggleDesignLayersCard } =
+      await import("/apps/desktop/src/renderer/features/design-workspace/state/design-layers-card.ts");
+    const { useDesignWorkspaceUiStore: ui } =
+      await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+    const id = document.querySelector("[data-design-workspace-surface]:not([inert])").dataset.designWorkspaceId;
+    closeDesignLayersCard(id);
+    const { byWorkspace } = ui.getState(), view = byWorkspace[id];
+    ui.setState({ byWorkspace: { ...byWorkspace, [id]: { ...view, frameSelected: false, selectedNodeIds: [] } } });
+    toggleDesignLayersCard(id);
+    ui.setState({ byWorkspace });
+  });
+  await page.locator('[data-design-sidebar-panel] [role="tree"]:visible').first().waitFor({ state: "visible", timeout: 15_000 });
+}
+
 /** Picks a row in the Layers tab, then shows the tab that edits it. */
 export async function editLayer(page, row, tab = "Design") {
   await openLayersDrawer(page);
@@ -170,6 +192,11 @@ export async function editLayer(page, row, tab = "Design") {
 /** Leaves the Layers tab for one of the inspector's own tabs (Design by
  * default), whose content a Layers selection then edits. */
 export async function showPropertiesTab(page, name = "Design") {
+  if (await page.locator("[data-design-new-tab]:visible").count()) {
+    const toggle = page.getByRole("button", { name: "Toggle properties panel" }).locator("visible=true").first();
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.evaluate((element) => element.click());
+    if (name === "Design" && !(await page.locator('[data-design-inspector] [role="tab"]:visible').count())) return;
+  }
   const tab = page
     .locator('[data-design-inspector] [role="tab"]:visible', { hasText: new RegExp(`^${name}$`) })
     .first();

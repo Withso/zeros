@@ -1,5 +1,6 @@
 import { DesignRadiusDot } from "./design-radius-dot";
-import { measureDesignCanvasInsets } from "./design-canvas-insets";
+import { measureDesignCanvasInsets, measureDesignFitInsets } from "./design-canvas-insets";
+import { DesignCanvasRoom } from "./design-canvas-room";
 import { DesignCanvasTools, DesignDrawingTools, DesignFramePresets } from "./design-canvas-controls";
 import { LocalDesignOpening } from "./design-opening-frame";
 import {
@@ -258,6 +259,7 @@ import { captureDeferredFocus } from "../../shared/ui/deferred-focus";
 import { designThemeView, effectiveDesignTheme } from "./design-themes";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 import { useDesignWorkspaceDisclosure } from "./state/design-layer-disclosure";
+import { useDesignLayersCard } from "./state/design-layers-card";
 import {
   clearDesignLivePreview,
   designLivePreviewValue,
@@ -1353,18 +1355,22 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (workspaceId && intentFile && view.selectedTargets.some((target) => target.frame === intentFile))
       clearDesignFrameIntent(workspaceId);
   }, [intentFile, view.selectedTargets, workspaceId]);
+  const newDesignTab = useInternalFeatureActive("newDesignTab");
+  const layersCard = useDesignLayersCard(newDesignTab ? workspaceId : null);
+  const layersShown = newDesignTab ? layersCard !== null : view.propertiesOpen && view.layersDrawerOpen;
+  const layersFrame = layersCard?.frame ?? null;
   const layersOpenFiles = useMemo(
     () => [
       ...(currentPlayback ? [currentPlayback.file] : []),
-      // Layers lives in the properties panel: closed, it consumes no tree.
-      ...Object.entries(view.propertiesOpen && view.layersDrawerOpen ? layerDisclosures : {})
-        .filter(([, disclosure]) => disclosure.treeExpanded)
+      // Closed, Layers consumes no tree.
+      ...Object.entries(layersShown ? layerDisclosures : {})
+        .filter(([file, disclosure]) => disclosure.treeExpanded && (layersFrame === null || file === layersFrame))
         .map(([file]) => file),
       ...agentDraftFiles,
       ...(nestLiveFile ? [nestLiveFile] : []),
       ...(intentFile && !currentPlayback ? [intentFile] : []),
     ],
-    [agentDraftFiles, currentPlayback, intentFile, layerDisclosures, nestLiveFile, view.layersDrawerOpen, view.propertiesOpen],
+    [agentDraftFiles, currentPlayback, intentFile, layerDisclosures, layersFrame, layersShown, nestLiveFile],
   );
   // The internal recorded canvas draws every passive frame from its Skia
   // recording on the GPU; bitmap pictures, covers and source surfaces stay off.
@@ -1625,7 +1631,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const focusCanvas = useCallback(() => viewportRef.current?.focus({ preventScroll: true }), []);
 
   const activeChatId = useActiveChatId();
-  const newDesignTab = useInternalFeatureActive("newDesignTab");
   const { askHostAvailable, askRequested, toggleAsk, setAskSlot, liveAskAgent } =
     useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId);
 
@@ -1735,7 +1740,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         frames,
         { width: bounds.width, height: bounds.height },
         undefined,
-        measureDesignCanvasInsets(viewportRef.current),
+        measureDesignFitInsets(viewportRef.current),
       );
       if (!next) return;
       // Toolbar intent wins over any wheel burst that has painted but not yet
@@ -1935,18 +1940,53 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     revealAgentRects(rects);
   }, [active, agentRevealRects, revealAgentRects, view.activePageId]);
 
+  /** The camera is painted at once and saved when input rests. */
+  const settleWheelSoon = useCallback(() => {
+    if (wheelSettleTimerRef.current !== null) window.clearTimeout(wheelSettleTimerRef.current);
+    wheelSettleTimerRef.current = window.setTimeout(() => {
+      wheelSettleTimerRef.current = null;
+      const settled = wheelViewportRef.current;
+      cancelPendingWheelGesture();
+      if (settled && workspaceId) {
+        paintDesignCanvasCamera(worldRef.current, settled, false);
+        setViewport(workspaceId, settled, canvasPageOwner);
+      }
+    }, 80);
+  }, [cancelPendingWheelGesture, canvasPageOwner, setViewport, workspaceId]);
+  const paintRoomRef = useRef<(camera: DesignViewport, last: boolean) => void>(() => {});
+  paintRoomRef.current = (camera, last) => {
+    if (!workspaceId) return;
+    if (last) {
+      cancelPendingWheelGesture();
+      paintDesignCanvasCamera(worldRef.current, camera, false);
+      setViewport(workspaceId, camera, canvasPageOwner);
+      return;
+    }
+    wheelViewportRef.current = camera;
+    paintPendingWheelGesture();
+    settleWheelSoon();
+  };
+  const canvasRoom = useMemo(() => new DesignCanvasRoom({
+    world: () => worldRef.current,
+    camera: () => wheelViewportRef.current ?? designWorkspaceView(workspaceId),
+    paint: (camera, last) => paintRoomRef.current(camera, last),
+  }), [workspaceId]);
+  useLayoutEffect(() => active ? () => canvasRoom.stop() : undefined, [active, canvasDocumentOwner, canvasRoom]);
+
   useLayoutEffect(() => {
     if (!active) return;
     const actions = designCameraActions(zoomAt, {
       zoomToFit: () => fitFrames(frameViews),
       zoomToSelection: fitSelection,
+      makeRoom: (distance, instant) => canvasRoom.make(distance, instant),
+      giveRoomBack: (instant) => canvasRoom.giveBack(instant),
       revealFrames: ({ files, pageId }) => revealAgentTarget({ files: [...files], rects: [], pageId: pageId ?? null }),
     });
     zoomActionsRef.current = actions;
     return () => {
       if (zoomActionsRef.current === actions) zoomActionsRef.current = null;
     };
-  }, [active, fitFrames, fitSelection, frameViews, revealAgentTarget, zoomActionsRef, zoomAt]);
+  }, [active, canvasRoom, fitFrames, fitSelection, frameViews, revealAgentTarget, zoomActionsRef, zoomAt]);
 
   /** Frame creation returns the aggregate snapshot, avoiding a follow-up read.
    * Drawn geometry is authored in that same mutation, so no default-size frame
@@ -8681,20 +8721,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       else wheelPaintFrameRef.current ??= window.requestAnimationFrame(paintPendingWheelGesture);
       // Optional captures and pictures wait until the camera rests.
       designBackgroundWork.touch();
-      if (wheelSettleTimerRef.current !== null) {
-        window.clearTimeout(wheelSettleTimerRef.current);
-      }
-      wheelSettleTimerRef.current = window.setTimeout(() => {
-        wheelSettleTimerRef.current = null;
-        const settled = wheelViewportRef.current;
-        cancelPendingWheelGesture();
-        if (settled) {
-          paintDesignCanvasCamera(worldRef.current, settled, false);
-          setViewport(workspaceId, settled, canvasPageOwner);
-        }
-      }, 80);
+      settleWheelSoon();
     },
-    [active, setViewport, view, workspaceId, canvasPageOwner, paintPendingWheelGesture, cancelPendingWheelGesture, gestureFrameClock],
+    [active, view, workspaceId, paintPendingWheelGesture, settleWheelSoon, gestureFrameClock],
   );
   useLayoutEffect(() => {
     const viewport = viewportRef.current;

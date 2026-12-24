@@ -46,3 +46,40 @@ export function placeDesignSelectionTools(
   return placeDesignSelectionTools(selection, target, tools,
     { ...area, bottom: Math.min(...covering.map((rect) => rect.y)) - GAP }, chrome);
 }
+
+/** Room between a frame and a card beside it. */
+const CARD_GAP = 12;
+
+/** Layers stands left of its frame, level with the frame's top, and stays in
+ * `area` when the frame leaves it no room. */
+export function placeDesignLayersCard(
+  frame: DesignCanvasRect,
+  card: { width: number; height: number },
+  area: DesignPlacementArea,
+): { x: number; y: number } {
+  return {
+    x: Math.round(Math.max(area.left, Math.min(frame.x - CARD_GAP - card.width, area.right - card.width))),
+    y: Math.round(Math.max(area.top, Math.min(frame.y, area.bottom - card.height))),
+  };
+}
+
+/** How far the canvas moves right so that a card of this width stands left of
+ * `frame`, or at least beside the selection. Zero when it has room already, or
+ * when more of the selection would leave the view than the card covers. */
+export function designRoomForLayers(
+  frame: DesignCanvasRect,
+  selection: DesignCanvasRect,
+  cardWidth: number,
+  area: DesignPlacementArea,
+): number {
+  const free = area.left + cardWidth + CARD_GAP, end = selection.x + selection.width;
+  if (frame.x >= free) return 0;
+  const covered = Math.min(end, area.left + cardWidth) - Math.max(selection.x, area.left);
+  for (const { x } of [frame, selection]) {
+    const distance = free - x;
+    const lost = Math.max(0, end + distance - area.right) - Math.max(0, end - area.right);
+    // An edge that is out of view itself is too far away to bring back.
+    if (x >= 0 && distance > 0 && lost <= Math.max(0, covered)) return Math.round(distance);
+  }
+  return 0;
+}

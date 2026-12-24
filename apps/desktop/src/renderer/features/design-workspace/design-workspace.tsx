@@ -63,6 +63,8 @@ import { designLintFindingsByFrame } from "./design-lint-summary";
 import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
 import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
 import { DesignInspector } from "./design-inspector";
+import { DesignLayersCard } from "./design-layers-card";
+import { useInternalFeatureActive } from "../settings/internal-features";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import { errorMessage } from "./design-workspace-error";
 import { DesignWorkspaceSidebarPanels } from "./design-workspace-sidebar-panels";
@@ -128,8 +130,10 @@ export function DesignWorkspaceColumn({
     workspaceId ? designDirectoryTargetKeyForWorkspace(workspaceId) : null,
     { enabled: surfaceActive && designSystemOpen },
   );
+  // The new Design tab shows Layers in a card at the selected frame.
+  const newDesignTab = useInternalFeatureActive("newDesignTab");
   const layersExpanded = useDesignWorkspaceUiStore((state) =>
-    workspaceId
+    workspaceId && !newDesignTab
       ? (state.byWorkspace[workspaceId]?.layersDrawerOpen ?? false)
       : false,
   );
@@ -521,7 +525,7 @@ export function DesignWorkspaceColumn({
       data-design-saved-editing={savedEditingState === 0 ? "viewing" : savedEditingState === 1 ? "preparing" : "ready"}
       onPointerMoveCapture={(event) => {
         if (isDesignTreeSelection(event.target) || !(event.target instanceof Element) || event.target.closest(SAVED_EDITING_EXEMPT) ||
-          !event.target.closest("[data-design-frame], [data-design-floating-panel]")) return;
+          !event.target.closest("[data-design-frame], [data-design-floating-panel], [data-design-card]")) return;
         pointerInsideRef.current = true;
         savedEditing.enter();
       }}
@@ -598,7 +602,7 @@ export function DesignWorkspaceColumn({
             />
           ) : null
         ),
-        layers: (
+        layers: newDesignTab ? null : (
           <DesignWorkspaceSidebarPanels
             surfaceActive={surfaceActive && panelShown}
             workspace={workspace}
@@ -633,11 +637,20 @@ export function DesignWorkspaceColumn({
             onAskAgent={askAgent}
             panelVisible={panelShown}
             layersShown={layersExpanded}
-            onLayersShownChange={setLayersExpanded}
+            onLayersShownChange={newDesignTab ? undefined : setLayersExpanded}
           />
           </div>
         ),
       }}
+      cards={newDesignTab && workspaceId && !designSystemOpen ? (
+        <DesignLayersCard workspaceId={workspaceId} surfaceRef={sectionRef} active={surfaceActive} zoomActionsRef={zoomActionsRef}
+          frameBounds={(file) => designFrameViews(pageSnapshot).find((frame) => frame.file === file)}>
+          {(frame) => (
+            <DesignWorkspaceSidebarPanels surfaceActive={surfaceActive} workspace={workspace} folder={folder}
+              panelId={`design-layers-panel-${workspaceId}`} only={frame} />
+          )}
+        </DesignLayersCard>
+      ) : null}
       overlay={designSystemOpen ? (
         <DesignSystemView
           workspaceId={workspaceId}

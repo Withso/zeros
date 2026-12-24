@@ -14,6 +14,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
   const viewport = page.locator("[data-design-canvas-viewport]");
   const tools = page.getByRole("toolbar", { name: "Selection tools" });
   const panel = page.locator("[data-design-floating-panel]");
+  const layers = page.locator('[data-design-card="layers"]');
   const open = async (query) => {
     await page.goto(`${origin}/${HARNESS}?panelClosed&${query}`, { waitUntil: "networkidle" });
     await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').waitFor();
@@ -106,21 +107,20 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await back();
 
     await page.keyboard.press("l");
-    await expect(panel).toBeVisible();
-    await expect(panel).toHaveAttribute("data-design-panel-view", "layers");
+    await expect(layers).toBeVisible();
     await expect(tools.getByRole("button", { name: "Layers", exact: true })).toHaveAttribute("aria-pressed", "true");
     await page.keyboard.press("s");
-    await expect(panel).toHaveAttribute("data-design-panel-view", "properties");
+    await expect(panel).toBeVisible();
     await expect(tools.getByRole("button", { name: "Style", exact: true })).toHaveAttribute("aria-pressed", "true");
-    check("L and S switch between Layers and the style", true);
+    check("L opens Layers and S the style, side by side", await layers.isVisible());
     const width = page.locator('[data-design-inspector] input[aria-label="W"]').first();
     await width.focus();
     await page.keyboard.press("l");
-    check("in a field they are letters", (await panel.getAttribute("data-design-panel-view")) === "properties");
+    check("in a field they are letters", await layers.isVisible());
     await page.keyboard.press("Escape");
     await page.getByRole("combobox", { name: "Weight" }).focus();
     await page.keyboard.press("l");
-    check("on a closed menu too", (await panel.getAttribute("data-design-panel-view")) === "properties");
+    check("on a closed menu too", await layers.isVisible());
     await width.focus();
     await page.keyboard.press("Shift+ArrowUp");
     check("a step in a field shows the size instead", await away() && await page.locator(SIZES).first().isVisible());
@@ -140,7 +140,9 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await expect(panel).toBeVisible();
     await tools.getByRole("button", { name: "Style", exact: true }).click();
     await expect(panel).toBeHidden();
-    check("the same key or icon closes it", true);
+    await tools.getByRole("button", { name: "Layers", exact: true }).click();
+    await expect(layers).toHaveCount(0);
+    check("the same key or icon closes them", true);
 
     await viewport.focus();
     await page.keyboard.press("Shift+Digit1");

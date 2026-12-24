@@ -10,7 +10,7 @@ type Panel = Pick<React.ComponentProps<typeof DesignFloatingPanel>, "inspector" 
  * inspector content and painting backend. */
 export function DesignCanvasSurface({
   workspaceId, active, surfaceRef, navigation, panelVisible, onTogglePanel, panel,
-  children, overlay, dialogs, ...events
+  children, cards, overlay, dialogs, ...events
 }: React.HTMLAttributes<HTMLElement> & {
   workspaceId: string | null;
   active: boolean;
@@ -19,6 +19,8 @@ export function DesignCanvasSurface({
   panelVisible: boolean;
   onTogglePanel: () => void;
   panel: Panel | null;
+  /** What floats over the canvas beside the panel. */
+  cards?: React.ReactNode;
   overlay?: React.ReactNode;
   dialogs?: React.ReactNode;
 }) {
@@ -49,6 +51,7 @@ export function DesignCanvasSurface({
       <div data-design-canvas-area="" className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div className="contents" {...(overlay ? { inert: "" } : {})}>{children}</div>
         {panel && <DesignFloatingPanel {...panel} ref={panelRef} workspaceId={workspaceId} active={active} visible={panelVisible} />}
+        {cards}
         {overlay}
       </div>
       {dialogs}
