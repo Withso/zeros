@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
@@ -43,6 +44,8 @@ actor FixtureTransport: ShellTransport {
     static let archivedID = "22222222-aaaa-4222-8222-222222222222"
     /// The one fixture workspace you can send to.
     static let writableID = "33333333-aaaa-4333-8333-333333333333"
+    /// With `-fixture-workspace-removed`: access to that workspace has ended.
+    static let gone = Mutex(false)
 
     private func rows(_ owner: OrganizationKey) throws -> [[String: Any]] {
         guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
@@ -83,7 +86,7 @@ actor FixtureTransport: ShellTransport {
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
-        return [template, shared, archived, revisited] + created + (Self.lists ? try Self.listRows(sample) : [])
+        return [template, shared, archived] + (Self.gone.withLock { $0 } ? [] : [revisited]) + created + (Self.lists ? try Self.listRows(sample) : [])
     }
 
     /// `-fixture-lists`: the Home board's rows in two repositories, dated from the real clock so their times read as on

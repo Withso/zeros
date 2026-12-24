@@ -32,7 +32,8 @@ final class AccountStreamConnection: StreamCoverage {
     private(set) var isLive = false
     /// Refused in a way that trying again wouldn't change.
     private var gaveUp = false
-    /// The app is opening the socket, or waits to try again: what it shows of agents at work is what it last knew.
+    /// The app wants the socket and nothing complete comes from it now: what it shows of agents at work is what it last
+    /// knew.
     var isAway: Bool { url != nil && active && !isLive && !gaveUp }
 
     init(auth: AuthSession, config: NativeAuthConfig, session: URLSession = .shared,
@@ -127,7 +128,7 @@ final class AccountStreamConnection: StreamCoverage {
             } catch {
                 guard generation == self.generation else { return }
                 self.connecting = false
-                guard NativeAccount.unreachable(error) else { return self.giveUp() }
+                guard Self.worthRetrying(error) else { return self.giveUp() }
                 self.retry(rejected: rejected)
                 self.apply(.coverageChanged)
                 return
@@ -218,7 +219,7 @@ final class AccountStreamConnection: StreamCoverage {
         if code == 4001 || code == 4002 || code == AccountStreamContract.reauthRefused || status == 401 {
             if let issued {
                 do { try await auth.socketClosed(code == AccountStreamContract.reauthRefused ? 4002 : code, using: issued) }
-                catch where !NativeAccount.unreachable(error) {
+                catch where !Self.worthRetrying(error) {
                     if generation + 1 == self.generation { giveUp() }
                     return
                 } catch {}
@@ -231,6 +232,11 @@ final class AccountStreamConnection: StreamCoverage {
             }
         }
         retry(rejected: code == 4002 || code == AccountStreamContract.reauthRefused ? issued : nil)
+    }
+
+    /// The sign-in may work later: nobody answered, or the Keychain couldn't be used just now.
+    private static func worthRetrying(_ error: any Error) -> Bool {
+        NativeAccount.unreachable(error) || error as? AuthFailure == .storage
     }
 
     /// No socket and no retry: nothing will prove coverage until the scene, the network or the offer changes.

@@ -37,8 +37,9 @@ struct WorkspaceSearch: View {
         .overlay {
             switch store.home {
             case .loading: EmptyView()
-            case .unavailable: WorkspacesUnavailable(online: scope.chats.online) { await store.openHome(refresh: true) }
-            case .rows, .empty, .onlyArchived: if !words.isEmpty, rows.isEmpty { SearchNothingFound(words: words) }
+            case .unavailable where rows.isEmpty:
+                WorkspacesUnavailable(online: scope.chats.online) { await store.openHome(refresh: true) }
+            case .rows, .empty, .onlyArchived, .unavailable: if !words.isEmpty, rows.isEmpty { SearchNothingFound(words: words) }
             }
         }
         .safeAreaBar(edge: .top, spacing: 0) {

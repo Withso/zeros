@@ -93,6 +93,20 @@ import ZerosCore
         #expect(await server.lists == 2, "nothing is missing any more")
     }
 
+    /// Its row scrolled away or its screen closed: the other rows of the account wait for the same picture.
+    @Test func aRowThatLeavesTheScreenTakesNoPictureAlong() async throws {
+        let server = IconServer(pictures: ["example": picture])
+        await server.set(wait: .milliseconds(50))
+        let icons = launch(server)
+        let leaving = Task { await icons.look(for: "example/project") }
+        for _ in 0..<200 where await server.asked.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        await icons.look(for: "example/other")
+        leaving.cancel()
+        await leaving.value
+        #expect(icons.icon(of: "example/other") == .picture(picture))
+        #expect(await server.asked == ["example"])
+    }
+
     @Test func aLaunchShowsTheIconsKeptByTheLastOne() async {
         let first = launch(IconServer(icons: ["example/notes": .picture(picture), "example/broken": .picture(nil)],
                                       pictures: ["example": picture]))
@@ -166,6 +180,7 @@ private actor IconServer: RepositoryIconReads {
     private var icons: [String: RepositoryIconChoice]
     private var pictures: [String: RepositoryPicture?]
     private var failing = false
+    private var wait = Duration.zero
     private(set) var lists = 0
     private(set) var asked: [String] = []
 
@@ -176,6 +191,7 @@ private actor IconServer: RepositoryIconReads {
 
     func set(pictures: [String: RepositoryPicture?]) { self.pictures = pictures }
     func set(failing: Bool) { self.failing = failing }
+    func set(wait: Duration) { self.wait = wait }
 
     func repositoryIcons(_ owner: OrganizationKey) async throws -> RepositoryIconList {
         lists += 1
@@ -185,6 +201,7 @@ private actor IconServer: RepositoryIconReads {
 
     func accountPicture(_ account: String) async throws -> RepositoryPicture? {
         asked.append(account)
+        try await Task.sleep(for: wait)
         if failing { throw CloudReadFailure.transient }
         return pictures[account] ?? nil
     }

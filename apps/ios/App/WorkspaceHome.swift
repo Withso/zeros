@@ -41,6 +41,8 @@ struct WorkspaceHome: View {
     @State private var pulled = false
     /// Since when the list is read again because you tapped the notice.
     @State private var retrying: Date?
+    /// The notice VoiceOver last spoke.
+    @State private var told: HomeNotice?
 
     var body: some View {
         let store = scope.workspaces
@@ -103,9 +105,11 @@ struct WorkspaceHome: View {
         let cloud = organization?.workspaceCapabilities.cloud ?? true, viewOnly = organization?.viewOnly ?? false
         let groups = content == .rows ? store.groups(now: today) : []
         let filteredOut = content == .rows && groups.allSatisfy(\.rows.isEmpty)
-        let notice = HomeNotice.of(store.page(store.shownFilter), missed: store.page(store.activeFilter)?.missed == true,
-                                   online: connection.online, reconnecting: connection.reconnecting,
-                                   viewOnly: viewOnly && content != .unavailable)
+        let notice = content == .unavailable ? nil
+            : HomeNotice.of(store.page(store.shownFilter), missed: store.page(store.activeFilter)?.missed == true,
+                            online: connection.online, reconnecting: connection.reconnecting, viewOnly: viewOnly)
+        // A read you asked for says itself what it came to, and where Home doesn't show only the network matters.
+        let quiet = pulled || retrying != nil || (place != .home || state.arranging) && notice != .offline
         return List {
             if let retrying {
                 RunStream(phase: 0, since: retrying).frame(maxWidth: .infinity, minHeight: 52).noticeRow()
@@ -152,13 +156,15 @@ struct WorkspaceHome: View {
             Task { await scope.icons.refresh(asked: true) }
             if viewOnly { Task { await session.accessMayHaveEnded(scope.key) } }
             await store.openHome(refresh: true)
-            return store.page(store.activeFilter)?.failed != true
+            if store.missed { told = .notUpToDate }
+            return !store.missed
         }
         .animation(motion, value: notice)
-        // Spoken as it appears, without moving focus. What a read you asked for comes to is said by that read.
-        .onChange(of: notice, initial: true) { _, notice in
-            guard let notice, !pulled, retrying == nil else { return }
-            AccessibilityNotification.Announcement(notice.words).post()
+        // Spoken once as it appears, without moving focus.
+        .onChange(of: quiet ? told : notice, initial: true) { _, notice in
+            guard notice != told else { return }
+            told = notice
+            if let notice { AccessibilityNotification.Announcement(notice.words).post() }
         }
         .onChange(of: connection.online && !connection.reconnecting) { _, back in if back { catchUp(store) } }
         .onChange(of: scenePhase) { _, phase in
@@ -205,8 +211,8 @@ struct WorkspaceHome: View {
             AccessibilityNotification.Announcement(String(localized: "Updating")).post()
             await store.openHome(refresh: true)
             _ = await least
-            let missed = store.page(store.activeFilter)?.missed == true
-            AccessibilityNotification.Announcement(missed ? String(localized: "Not up to date")
+            if store.missed { told = .notUpToDate }
+            AccessibilityNotification.Announcement(store.missed ? String(localized: "Not up to date")
                 : String(localized: "Up to date")).post()
             withAnimation(motion) { retrying = nil }
         }
@@ -214,7 +220,7 @@ struct WorkspaceHome: View {
 
     /// A list that couldn't be read is asked for again when there is reason to think that it comes now.
     private func catchUp(_ store: WorkspaceStore) {
-        guard store.page(store.activeFilter)?.missed == true else { return }
+        guard store.missed else { return }
         Task { await store.openHome(refresh: true) }
     }
 

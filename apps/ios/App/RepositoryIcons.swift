@@ -214,7 +214,8 @@ final class RepositoryIcons {
         asking.insert(account)
         defer { asking.remove(account) }
         do {
-            let picture = try await transport.accountPicture(account)
+            // In a task of its own: the row that asks can leave the screen, and others wait for the same picture.
+            let picture = try await Task { [transport] in try await transport.accountPicture(account) }.value
             guard valid else { return }
             retries[account] = nil
             saved.accounts[account] = .init(picture: picture, readAt: now())

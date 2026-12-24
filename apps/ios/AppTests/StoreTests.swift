@@ -1373,11 +1373,11 @@ struct StoreTests {
         #expect(store.page(store.activeFilter)?.value?.ids.isEmpty == true)
         #expect(store.home == .loading)
         await store.openHome()
-        #expect(store.home == .unavailable)
+        #expect(store.home == .unavailable && store.missed)
         // Try again reads it.
         failing.on = false
         await store.openHome()
-        #expect(store.home == .onlyArchived)
+        #expect(store.home == .onlyArchived && !store.missed)
         #expect(await transport.queries.map(\.archived) == [.exclude, .only, .only])
         // The View menu shows them.
         store.change { $0.showArchived = true }

@@ -95,6 +95,9 @@ final class WorkspaceStore {
         return homeRows(archivedFilter).isEmpty ? .empty : .onlyArchived
     }
 
+    /// The last time Home was read, an answer it needs didn't come.
+    var missed: Bool { page(activeFilter)?.missed == true || home == .unavailable }
+
     /// A list without the teammates' workspaces you don't follow. As on the Mac these stay off Home; Search finds them.
     private func homeRows(_ filter: ListFilter) -> [CloudWorkspaceDocument] { documents(filter).filter { ownership(of: $0) != nil } }
 

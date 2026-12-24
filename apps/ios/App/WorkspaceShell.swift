@@ -192,6 +192,7 @@ struct WorkspaceShell: View {
             if ProcessInfo.processInfo.arguments.contains("-fixture-workspace-removed") {
                 Task {
                     try? await Task.sleep(for: .seconds(4))
+                    FixtureTransport.gone.withLock { $0 = true }
                     scope.apply(.removed(workspaceId: FixtureTransport.writableID), visibleChat: nil)
                 }
             }
@@ -203,8 +204,9 @@ struct WorkspaceShell: View {
             }
             #endif
             for await online in networkPathUpdates() {
+                let back = online && !scope.chats.online
                 scope.chats.connectivity(online: online)
-                guard online else { continue }
+                guard back else { continue }
                 session.native?.stream?.networkReturned()
                 Task { await scope.icons.reconnected() }
             }
