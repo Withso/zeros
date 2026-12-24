@@ -27,6 +27,8 @@ export interface HostAccessDirectory {
   refusal(controllerId: string): RemoteAuthorityRefusal | null;
   machine: { kind: "personal" | "organization"; id: string } | null;
   member(controllerId: string, repositoryId: string): HostMember | undefined;
+  /** Whether this person may run agents there by the list, whichever of their devices is here. Null: in a workspace that doesn't exist yet. */
+  mayRunAgents?(accountId: string, repositoryId: string, binding: RemoteWorkspaceBinding | null): boolean;
   /** This device's person has these projects here now, by the list. Null on a personal machine, which has none. */
   projects?(controllerId: string): { projectId: string; revision: number; name: string }[] | null;
   /** An administrator's rule for work from agents elsewhere. It can only forbid. */

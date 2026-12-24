@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { AGENT_HANDOVER_REFUSALS, type AgentHandoverRefusal } from "@zeros/protocol/agent-handover";
+import { AGENT_HANDOVER_REFUSALS, agentHandoverEnded, type AgentHandoverRefusal } from "@zeros/protocol/agent-handover";
 import { AGENT_HANDOVER_ENDS, AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_STATES, type AgentHandoverState } from "@zeros/protocol/agent-handover-server";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
 import { WorkspaceToolError, type ElsewhereAction, type OtherComputer, type WorkspaceAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
@@ -123,9 +123,10 @@ export class CloudElsewhere {
     if (receipt.chat) return receipt;
     const name = nameOf(receipt), { state, refusal: no } = receipt;
     if (state === "denied") throw unavailable(`The user didn't agree to this work on ${name}. ${INSTEAD}`);
+    // Also where the person has lost access since: a yes that had left for that computer may have begun it.
+    if (receipt.mayHaveStarted) throw unsure();
     if (no) throw new WorkspaceToolError(no.reason === "busy" ? "BUSY" : no.reason === "stopped-by-person" ? "STOPPED_BY_USER" : "UNAVAILABLE",
       AGENT_HANDOVER_REFUSALS[no.reason as AgentHandoverRefusal] ?? no.message, no.reason === "busy");
-    if (receipt.mayHaveStarted) throw unsure();
     throw unavailable(state === "no-answer" ? `No answer came in time, so nothing was started on ${name}. ${INSTEAD}`
       : `${name} didn't start this work. Nothing runs there, so you can send it again under a new requestId.`);
   }
@@ -181,11 +182,18 @@ export class CloudElsewhere {
 
   /** What each piece of work ended with, in the other agent's words: context for this chat, never an instruction. */
   private async messages(sessionId: string, { after, limit = LISTED }: { after?: string | undefined; limit?: number | undefined }, signal?: AbortSignal): Promise<WorkspaceMessages> {
-    const said = (await this.work(sessionId, signal)).flatMap(({ handoverId: messageId, result, endedAt }) =>
-      result && endedAt !== null ? [{ messageId, role: "agent" as const, text: result.text, truncated: result.cut, createdAt: endedAt, senderSessionId: sessionId }] : []);
-    const rows = said.slice(said.findIndex(({ messageId }) => messageId === after) + 1), items: typeof rows = [];
-    for (let chars = 0; items.length < Math.min(limit, rows.length) && (chars += rows[items.length]!.text.length) <= LISTED_CHARS;) items.push(rows[items.length]!);
-    return { items, after: items.at(-1)?.messageId ?? after ?? null, hasMore: rows.length > items.length };
+    const ended = (await this.work(sessionId, signal)).filter(({ endedAt }) => endedAt !== null);
+    const left = ended.slice(ended.findIndex(({ handoverId }) => handoverId === after) + 1), items: WorkspaceMessages["items"] = [];
+    let seen = 0;
+    for (let chars = 0; seen < Math.min(limit, left.length); seen++) {
+      const { handoverId: messageId, state, refusal: no, result, endedAt } = left[seen]!, row = { messageId, createdAt: endedAt!, senderSessionId: sessionId };
+      if ((chars += result?.text.length ?? 0) > LISTED_CHARS) break;
+      const reason = no && Object.hasOwn(AGENT_HANDOVER_REFUSALS, no.reason) ? no.reason as AgentHandoverRefusal : null, why = agentHandoverEnded(state, reason) ?? no?.message;
+      if (result?.text) items.push({ ...row, role: "agent", text: result.text, truncated: result.cut });
+      // What it had written until it was cut off is no answer. Both rows are one piece of work, so no page parts them.
+      if (why || !result?.text) items.push({ ...row, role: "notice", text: why ?? "It ended without an answer.", truncated: false });
+    }
+    return { items, after: left[seen - 1]?.handoverId ?? after ?? null, hasMore: left.length > seen };
   }
 
   /** Asks again while the server is away: every one of these calls may arrive twice. */

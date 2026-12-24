@@ -63,6 +63,7 @@ export const AGENT_HANDOVER_REFUSALS = {
   "without-person": "Agents have handed work on too often without a person. Say what is open and end your turn. It goes on when the person writes.",
   "too-many": "Agents from elsewhere have sent this person's 300 messages for this hour. Say what is open and end your turn. Try again later.",
   "busy": "8 chats of this work are already working there, the most at once. Do the work here, or wait until one has finished and send it again.",
+  "unanswered": "The person didn't answer in time, so nothing was decided. Say what is open and end your turn.",
 } as const;
 export type AgentHandoverRefusal = keyof typeof AGENT_HANDOVER_REFUSALS;
 
@@ -161,6 +162,7 @@ export const AGENT_HANDOVER_ENDS = ["done", "failed", "refused", "denied", "no-a
 const REPORTED = AGENT_HANDOVER_STATES.filter(state => state !== "waiting") as [Exclude<AgentHandoverState, "waiting">, ...Exclude<AgentHandoverState, "waiting">[]];
 const IN_CHAT: readonly AgentHandoverState[] = ["queued", "running", "needs_answer", "done", "failed"];
 const BEFORE_CHAT: readonly AgentHandoverState[] = ["asking", "refused", "denied", "no-answer"];
+const CUT_OFF: readonly AgentHandoverRefusal[] = ["no-access", "unanswered"];
 
 const handoverReport = z.strictObject({
   kind: z.literal("handover"), handoverId: uuid,
@@ -176,7 +178,7 @@ const handoverReport = z.strictObject({
   const wrong = (message: string) => context.addIssue({ code: "custom", message });
   if ((challenge !== null) !== (state === "asking")) wrong("A challenge comes with asking, and only then");
   if (refusedAnswer !== null && state !== "asking") wrong("A refused answer leaves the question open");
-  if ((reason !== null) !== (state === "refused")) wrong("A reason comes with refused, and only then");
+  if (state === "refused" ? !reason || reason === "unanswered" : reason && !(state === "failed" && CUT_OFF.includes(reason))) wrong("That state doesn't have this reason");
   if (IN_CHAT.includes(state) ? chat === null : BEFORE_CHAT.includes(state) && chat !== null) wrong("Only work that began has a chat");
   if (result !== null && state !== "done" && state !== "failed") wrong("A result comes when its turn ended");
   if (stop === "ended" ? state !== "stopped" : stop === "person-since" && (chat === null || state === "stopped")) wrong("That isn't what a stop did");
