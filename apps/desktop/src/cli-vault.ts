@@ -16,6 +16,7 @@ import {
   withoutStoredSlot, type LoginHeader, type VaultUnlock,
 } from "./cli-vault-slots";
 import { z } from "zod";
+import { CLI_FOLDER, isPlaceName } from "./cli-place";
 
 const invalid = () => new Error("CLI vault unavailable");
 const windows = process.platform === "win32";
@@ -54,9 +55,9 @@ export function accountVault(home: string, lease: string, mirror?: string) {
  * it exits. Null when no live process holds it; `pid` null when a lock is there but its owner cannot be read. Reads
  * only: never creates the vault, and never retires a lock. */
 export function mirrorRunLock(home: string, lease: string, mirror: string): { pid: number | null } | null {
-  if (!LEASE_NAME.test(lease) || !/^[a-f0-9]{64}$/.test(mirror)) throw invalid();
+  if (!isPlaceName(lease) || !/^[a-f0-9]{64}$/.test(mirror)) throw invalid();
   let raw: string | null;
-  try { raw = readRegularFile(join(canonicalHostPath(home), ".zeros-cli-dev", lease + ".mirror-" + mirror + ".lock")); } catch {
+  try { raw = readRegularFile(join(canonicalHostPath(home), CLI_FOLDER, lease + ".mirror-" + mirror + ".lock")); } catch {
     return { pid: null };
   }
   if (raw === null) return null;
@@ -72,7 +73,6 @@ function publicVault(vault: ReturnType<typeof vaultFiles>) {
     begin: vault.begin, runOut: vault.runOut, forgetKept: vault.forgetKept };
 }
 
-const LEASE_NAME = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})-[0-9a-f]{12}$/;
 /** What stays of a login whose sign-in ran out: its key slots and account, so that the same person's next login still
  * opens its mirror records. No sign-in token. */
 const keptFile = (root: string, lease: string) => join(root, lease + ".kept");
@@ -83,7 +83,7 @@ export const holdsLogin = (root: string, lease: string) =>
 const loginBinding = (lease: string) => "zeros.cli.login.v1/" + lease;
 
 export function vaultRoot(home: string) {
-  const root = join(canonicalHostPath(home), ".zeros-cli-dev");
+  const root = join(canonicalHostPath(home), CLI_FOLDER);
   if (!lstatSync(root, { throwIfNoEntry: false })) {
     if (windows) createPrivateWindowsProfile(root);
     else mkdirSync(root, { mode: 0o700 });
@@ -101,7 +101,7 @@ export function vaultRoot(home: string) {
 
 function vaultFiles(home: string, lease: string, mirror?: string) {
   if (mirror !== undefined && !/^[a-f0-9]{64}$/.test(mirror)) throw invalid();
-  if (!LEASE_NAME.test(lease)) throw invalid();
+  if (!isPlaceName(lease)) throw invalid();
   const { root, check } = vaultRoot(home);
   const name = mirror ? lease + ".mirror-" + mirror : lease;
   const file = join(root, name + ".sealed");
@@ -285,7 +285,7 @@ function vaultKeyStore(lease: string) {
     credential: "zeros-cli-login-",
     context: "zeros.cli.login-key.v1",
     field: "login",
-    binding: z.string().regex(LEASE_NAME),
+    binding: z.string().refine(isPlaceName),
     words: VAULT_KEY_WORDS,
   });
 }
@@ -334,7 +334,7 @@ function opened(mirrors: ReturnType<typeof vaultFiles>[], phrase: string) {
 
 /** Which storage holds this login's key, or `null`. */
 export function storedVaultKey(home: string, lease: string, deps: SealedKeyStoreDeps = {}): SealedKeyStorage | null {
-  if (!LEASE_NAME.test(lease)) throw invalid();
+  if (!isPlaceName(lease)) throw invalid();
   return vaultKeyStore(lease).stored(vaultRoot(home).root, deps);
 }
 
@@ -420,7 +420,7 @@ export async function removeVaultKey(home: string, lease: string, phrase: string
 export async function loadStoredVaultKey(home: string, lease: string, deps: SealedKeyStoreDeps = {}): Promise<
   { ok: true; key: StoredVaultKey; storage: SealedKeyStorage } | ({ ok: false } & SealedKeyRefusal)
 > {
-  if (!LEASE_NAME.test(lease)) throw invalid();
+  if (!isPlaceName(lease)) throw invalid();
   const store = vaultKeyStore(lease);
   const { root } = vaultRoot(home);
   const loaded = await store.load(root, lease, deps);

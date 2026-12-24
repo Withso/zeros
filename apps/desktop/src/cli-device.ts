@@ -17,6 +17,7 @@ import {
 } from "@zeros/protocol/device-commands";
 import { CliLoginEnded, CliLoginPending, previewCalls, runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
 import { APPROVER_USAGE, runDevApprover } from "./cli-dev-approver";
+import { builtPlace, isPlace, wordsHere } from "./cli-place";
 import { alwaysAllowed, alwaysAllowFile } from "./cli-device-approvals";
 import { vaultRoot } from "./cli-vault";
 import { alwaysAllowText, machineRuntime, removedInZeros, REMOVED_IN_ZEROS, serveMachineCommands, type ApprovalTerminal, type CommandAccount, type ServeDeps } from "./cli-device-commands";
@@ -26,9 +27,8 @@ import { keptServing, openPassAccount } from "./cli-pass-account";
 import { MachineBusyError, openMachineStore, readMachineIdentity, type MachineRecord, type MachineSigner, type MachineStore } from "./cli-machine-store";
 import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
 
-const PREVIEW = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-export const MACHINE_USAGE = [
+export const MACHINE_USAGE = wordsHere([
   "Usage: zeros connect zc-<code> [--name <name>]",
   "       zeros connect [--name <name>]   (serve commands on this paired computer; pairing with a code goes on to it)",
   "       zeros machine status",
@@ -36,14 +36,14 @@ export const MACHINE_USAGE = [
   "       zeros machine always-allow off",
   ...APPROVER_USAGE,
   "Add --preview zd-<id>/<lease> for another preview than your last zeros login.",
-].join("\n");
-const CONNECT_USAGE = [
+].join("\n"));
+const CONNECT_USAGE = wordsHere([
   "Usage: zeros connect                                             Run commands for your Cloud chats here. Asks for a code first if needed.",
   "       zeros connect zc-<code>                                   Pair this computer with a Cloud chat first.",
   "       zeros connect --cloud <workspace-id> --folder <folder>    Copy a Cloud workspace's files to this computer.",
   "       zeros connect <comparison-code> --profile <folder>        Approve a device for a host on this computer.",
   "Add --preview zd-<id>/<lease> for another preview than your last zeros login.",
-].join("\n");
+].join("\n"));
 
 /** The login's paired-machine access (cli-account.ts). */
 export type MachineAccount = Pick<VerifiedCliAccount, "accountId" | "sessionId" | "deviceRequest">
@@ -118,7 +118,7 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
   if (command === "connect" && rest.length === 1 && rest[0] === "--help") { out(CONNECT_USAGE); return 0; }
   const preview = take("--preview");
   if (preview === undefined) out("No preview yet. Run zeros login --preview zd-<id>/<lease> first.");
-  if (!preview || !PREVIEW.test(preview)) { out(MACHINE_USAGE); return 2; }
+  if (!preview || !isPlace(preview)) { out(MACHINE_USAGE); return 2; }
   const lease = preview.replace("/", "-"), home = deps.home ?? homedir();
   const account = deps.account ?? ((value, step, signedOut) =>
     runCliAccount(["whoami", "--preview", value], deps, step, signedOut ? { signedOut } : {}));
@@ -170,7 +170,7 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
       if (!store) return 1;
       try {
         const state = await store.read();
-        if (state.kind === "none") { out("This computer isn't paired in this preview."); return 0; }
+        if (state.kind === "none") { out(`This computer isn't paired${builtPlace ? "" : " in this preview"}.`); return 0; }
         if (state.kind !== "ready") { out(state.message); return 1; }
         const { record } = state;
         out(record.machineId ? `Paired machine ${record.machineId}.` : "This computer has a machine key but no completed pairing.");
@@ -208,7 +208,7 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
       if (rest.length) { out(MACHINE_USAGE); return 2; }
       const forget = (store: MachineStore) => {
         alwaysAllowFile(store.root, lease).disable();
-        out(store.forget() ? "Removed this computer's machine key and pairing record." : "This computer had no machine identity in this preview.");
+        out(store.forget() ? "Removed this computer's machine key and pairing record." : `This computer had no machine identity${builtPlace ? "" : " in this preview"}.`);
         return 0;
       };
       const local = async () => {
@@ -243,7 +243,7 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
       });
     }
   } catch (error) {
-    out(error instanceof SealedKeyStoreError ? error.message : "The machine command failed. Check the preview and retry.");
+    out(error instanceof SealedKeyStoreError ? error.message : `The machine command failed. Check ${builtPlace ? "your connection" : "the preview"} and retry.`);
     return 1;
   }
   out(MACHINE_USAGE);
@@ -280,7 +280,7 @@ async function serve(deps: DeviceCliDeps, preview: string, lease: string, name: 
       const state = await store.read();
       if (state.kind === "none" || state.kind === "ready" && !state.record.machineId) {
         if (!login) return null;
-        out("This computer isn't paired in this preview. Pair it from a Cloud chat with zeros connect zc-<code> first.");
+        out(`This computer isn't paired${builtPlace ? "" : " in this preview"}. Pair it from a Cloud chat with zeros connect zc-<code> first.`);
         return 1;
       }
       if (state.kind !== "ready") { out(state.message); return 1; }

@@ -13,6 +13,7 @@ import { runInternalHost } from "./engine/host/internal-launch";
 import { runInstalledRelay } from "./engine/host/installed-relay";
 import { manageMirrorService } from "./engine/host/mirror-service";
 import { inviteRelayDevice, removeRelayRoom, runRelayHost } from "./engine/host/relay-host";
+import { wordsHere } from "./cli-place";
 
 async function main(args: string[]) {
   const [action, ...options] = args;
@@ -34,7 +35,7 @@ async function main(args: string[]) {
   if (machineCommand(args)) return runMachineCli(args);
   if ((action === "connect" || action === "disconnect") && options[0] === "--cloud") return runCloudCli(args);
   if (action === "connect" || action === "devices" || action === "disconnect") return runDeviceCli(args);
-  console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, machine, agents or host.\n" +
+  console.error(wordsHere("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, machine, agents or host.\n" +
     "zeros login --preview <slot>/<lease> names the preview once; later commands use it unless they name another.\n" +
     "To pair this computer from a Cloud chat, use connect zc-<code>, then connect serves its commands; host pair <code> --profile <folder> approves a device.\n" +
     "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal] [--stored-unlock].\n" +
@@ -47,7 +48,7 @@ async function main(args: string[]) {
     "For Linux terminals with a private Bubblewrap, use host bubblewrap set|status|clear --profile <folder>.\n" +
     "To keep a Cloud mirror running across sign-ins and reboots, use mirror service enable|status|start|stop|disable --cloud <id> --folder <folder>.\n" +
     "To check, start or stop the engine of the Zeros app on this Mac, use engine status|start|stop.\n" +
-    "To copy files between your own Cloud workspaces on the server, use link create|list|status|pause|resume|paths|remove --preview <slot>/<lease>.");
+    "To copy files between your own Cloud workspaces on the server, use link create|list|status|pause|resume|paths|remove --preview <slot>/<lease>."));
   return action === "--help" ? 0 : 2;
 }
 

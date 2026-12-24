@@ -17,8 +17,9 @@ import { HostUpdatingError } from "./update-gate";
 import { protectedHostKeys } from "./protected-host";
 import { failed, Refused, unlocked, type RelayHostDeps } from "./relay-host";
 import { openHostProfile } from "./start";
+import { isPlace, wordsHere } from "../../cli-place";
 
-export const ENROLLMENT_USAGE = `Usage:
+export const ENROLLMENT_USAGE = wordsHere(`Usage:
   zeros host enroll (--personal | --organization <id>) [--name <name>] --preview <slot>/<lease> --profile <dir>
   zeros host release (--preview <slot>/<lease> | --this-computer-only) --profile <dir>
   zeros host enrollment --profile <dir> [--json]
@@ -29,10 +30,9 @@ export const ENROLLMENT_USAGE = `Usage:
   zeros host projects create <name> --preview <slot>/<lease> --profile <dir>
   zeros host repositories place <repository-id> (--project <id> | --none) --profile <dir>
   zeros host workspaces owners --profile <dir> [--json]
-  zeros host workspaces assign <workspace-id> --to <account-id> --profile <dir>`;
+  zeros host workspaces assign <workspace-id> --to <account-id> --profile <dir>`);
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const LEASE = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
 const VALUED = new Set(["--profile", "--preview", "--organization", "--name", "--project", "--limit", "--to"]);
 const PLAIN = new Set(["--personal", "--this-computer-only", "--json", "--own-workspaces", "--isolated", "--trusted", "--full-terminal", "--none"]);
 
@@ -66,7 +66,7 @@ export function parseEnrollment(args: readonly string[]): Command | null {
   }
   const only = (...names: string[]) => [...given.keys()].every(name => name === "--profile" || names.includes(name));
   const root = given.get("--profile")?.[0], lease = given.get("--preview")?.[0] ?? "";
-  if (!root || !isAbsolute(root) || (given.has("--preview") && !LEASE.test(lease))) return null;
+  if (!root || !isAbsolute(root) || (given.has("--preview") && !isPlace(lease))) return null;
   const [verb, sub, target, ...extra] = words;
   if (extra.length) return null;
   if (verb === "enroll" && !sub && lease && only("--preview", "--personal", "--organization", "--name")) {
