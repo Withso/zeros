@@ -7,7 +7,7 @@ const ALL: RemoteCapability[] = ["read", "edit", "create-workspace", "commit-loc
 
 /** One letter for each launch, in the order of HOST_LAUNCHES: agent, mcp, terminal, setup, run. */
 const LETTERS: Record<string, string> = {
-  full: "F", isolated: "I", "isolation-unavailable": "x", "full-terminal-required": "c", "not-a-member": "m",
+  full: "F", isolated: "I", space: "S", "isolation-unavailable": "x", "full-terminal-required": "c", "not-a-member": "m",
 };
 const row = (facts: Partial<LaunchFacts>) => HOST_LAUNCHES.map(launch => {
   const answer = decideLaunch(launch, {
@@ -34,11 +34,11 @@ describe("every launch, for everyone who may use all of a repository", () => {
     ["personal", untrusted, true, "anyone", false, "FFFFF"],
     ["personal", untrusted, true, "none", false, "FFFFF"],
 
-    ["organization", untrusted, false, "anyone", false, "xxIxx"],
+    ["organization", untrusted, false, "anyone", false, "xxSSS"],
     ["organization", untrusted, false, "none", false, "xxxxx"],
-    ["organization", untrusted, true, "anyone", false, "xxIxx"],
+    ["organization", untrusted, true, "anyone", false, "xxSSS"],
     ["organization", untrusted, true, "none", false, "xxxxx"],
-    ["organization", untrusted, true, "anyone", true, "xxIxx"],
+    ["organization", untrusted, true, "anyone", true, "xxSSS"],
     ["organization", untrusted, true, "none", true, "xxxxx"],
 
     ["organization", trusted, false, "anyone", false, "FFIcc"],
@@ -84,9 +84,19 @@ describe("every launch, for everyone who may use all of a repository", () => {
 
 it("opens a space for someone isolated only in a workspace of their own, and only where it is proven", () => {
   const facts = (isolatedTerminal: LaunchFacts["isolatedTerminal"], owns: boolean) => ({ person: untrusted, capabilities: ALL.filter(name => name !== "run-agent"), isolatedTerminal, owns, untrustedCanEdit: true });
-  expect([row(facts("anyone", true)), row(facts("anyone", false)), row(facts("trusted", true)), row(facts("none", true))]).toEqual(["??Ixx", "??xxx", "??xxx", "??xxx"]);
+  expect([row(facts("anyone", true)), row(facts("anyone", false)), row(facts("trusted", true)), row(facts("none", true))]).toEqual(["??SSS", "??xxx", "??xxx", "??xxx"]);
   // A trusted person's closed terminal doesn't depend on whose it is.
   expect(row({ person: trusted, isolatedTerminal: "anyone", owns: false })).toBe(row({ person: trusted, isolatedTerminal: "anyone", owns: true }));
+});
+
+it("keeps a workspace closed for good once somebody isolated ran something in it", () => {
+  for (const person of [trusted, trustedFull]) for (const untrustedCanEdit of [true, false]) {
+    const facts = { person, fullTerminalAccepted: true, isolatedRan: true, untrustedCanEdit };
+    // Its owner, who is trusted now, goes on in the space. Nobody else runs anything there.
+    expect(row({ ...facts, isolatedTerminal: "anyone", owns: true })).toBe("xxSSS");
+    expect(row({ ...facts, isolatedTerminal: "anyone", owns: false })).toBe("xxxxx");
+    expect(row({ ...facts, isolatedTerminal: "trusted", owns: true })).toBe("xxxxx");
+  }
 });
 
 describe("what the device was granted comes first", () => {

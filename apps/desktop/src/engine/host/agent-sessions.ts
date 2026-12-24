@@ -599,6 +599,14 @@ export class HostAgentSessions {
     this.tripwire?.zero();
   }
 
+  /** Ends the open sessions of a workspace's chats, with whatever they left running. A running turn ends by its own check. */
+  async endIn(native: string): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway) return;
+    await Promise.all([...this.sessions].filter(([chatId, session]) => session.nativeWorkspaceId === native && !this.turns.has(chatId))
+      .map(([chatId, session]) => { this.sessions.delete(chatId); return this.retireIdle(gateway, chatId, session); }));
+  }
+
   private allowed(turn: Turn): boolean {
     if (turn.abort.signal.aborted) return false;
     if (authorized(turn.authorize)) return true;

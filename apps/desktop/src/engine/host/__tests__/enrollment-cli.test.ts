@@ -86,10 +86,10 @@ async function profile() {
   cleanups.push(() => fs.rmSync(parent, { recursive: true, force: true }));
   const quiet = { out: () => undefined, err: () => undefined };
   expect(await runInternalHost(["init", "--profile", root], { secret: async () => PHRASE, io: quiet })).toBe(0);
-  const service = await zeros(), said: string[] = [];
+  const service = await zeros(), said: string[] = [], lacks: string[] = [];
   const run = async (...args: string[]) => {
     said.length = 0;
-    const code = await runEnrollment([...args, "--profile", root], { secret: async () => PHRASE, out: line => said.push(line), err: line => said.push(`! ${line}`), signedIn: service.signedIn as never });
+    const code = await runEnrollment([...args, "--profile", root], { secret: async () => PHRASE, out: line => said.push(line), err: line => said.push(`! ${line}`), signedIn: service.signedIn as never, spacesProblems: async () => lacks });
     return { code, said: [...said] };
   };
   const records = <T>(read: (db: ReturnType<typeof openHostProfile>["hostDb"]) => T): T => {
@@ -113,7 +113,7 @@ async function profile() {
     cleanups.push(stop);
     return { ...running, stop };
   };
-  return { root, parent, service, run, records, repository, serve };
+  return { root, parent, service, run, records, lacks, repository, serve };
 }
 
 it("takes exactly the commands it documents", () => {
@@ -249,6 +249,14 @@ describe("a workspace whose owner is gone", () => {
     expect((await host.run("workspaces", "assign", before, "--to", PRIYA)).said).toEqual([`Workspace ${before} is Priya's now.`, expect.stringContaining("Look at what is in it")]);
     expect(allowed(before)).toBe(true);
     expect(told).toEqual([controllerId]);
+    host.lacks.push("Python 3 is missing.", "Bubblewrap isn't installed.");
+    const isolate = () => host.run("people", "set", PRIYA, "--project", `${WEB}=read,edit`, "--isolated", "--preview", LEASE), asked = host.service.calls.length;
+    expect(await isolate()).toEqual({ code: 1, said: ["! This computer can't keep a space for them yet. Nothing was changed.\nPython 3 is missing.\nBubblewrap isn't installed."] });
+    expect(host.service.calls).toHaveLength(asked);
+    host.lacks.length = 0;
+    expect((await isolate()).code).toBe(0);
+    await vi.waitFor(() => expect(hostDb.prepare("SELECT document FROM host_directory").pluck().get()).toContain('"terminal"'), { timeout: 5_000 });
+    expect((await host.run("workspaces", "assign", before, "--to", PRIYA)).said).toEqual([`Workspace ${before} is Priya's now.`, expect.stringContaining("Priya is isolated here. Their terminal shows them every file in it")]);
     for (const id of [retired, randomUUID()]) expect(await host.run("workspaces", "assign", id, "--to", PRIYA)).toMatchObject({ code: 1, said: [expect.stringContaining("No such workspace")] });
 
     await running.stop();

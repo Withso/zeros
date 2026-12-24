@@ -7,6 +7,8 @@ export const NAMES = ["registry.npmjs.org", "registry.yarnpkg.com", "repo.yarnpk
   "crates.io", "index.crates.io", "static.crates.io", "github.com", "codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
   "proxy.golang.org", "sum.golang.org", "rubygems.org", "index.rubygems.org", "repo1.maven.org", "repo.maven.apache.org"];
 const LIMIT = 64;
+/** So often a second, for so many seconds on end, and it is no longer somebody who installs something. */
+const OFTEN = 500, LONG = 3;
 
 const closed = new BlockList();
 for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
@@ -24,13 +26,27 @@ export interface DoorOptions {
   /** Hears the words somebody in the space got, for a tool that shows only a number. */
   refused?: (name: string | null, text: string) => void;
   dial?: (options: NetConnectOpts) => Socket;
+  /** Told once, when programs ask more than 500 times a second for three seconds on end. */
+  tooMany?: () => void;
 }
 
-export function openDoor(path: string, { names = NAMES, lookup = name => resolve(name, { all: true }), refused = () => {}, dial = connect }: DoorOptions = {}): Promise<Door> {
+export function openDoor(path: string, { names = NAMES, lookup = name => resolve(name, { all: true }), refused = () => {}, tooMany = () => {}, dial = connect }: DoorOptions = {}): Promise<Door> {
   const allowed = new Set(names), sockets = new Set<Socket>();
   const answer = (client: Socket, status: number, text: string) => client.end(`HTTP/1.1 ${status} ${text}\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(text) + 1}\r\n\r\n${text}\n`);
   const no = (client: Socket, name: string | null, text: string) => { refused(name, text); answer(client, 403, text); };
+  let second = 0, asked = 0, busy = 0, told = false;
+  const knock = () => {
+    const now = Math.floor(performance.now() / 1_000);
+    if (now !== second) {
+      busy = now === second + 1 && asked > OFTEN ? busy + 1 : 0;
+      second = now;
+      asked = 0;
+    }
+    asked++;
+    if (busy >= LONG && !told) { told = true; tooMany(); }
+  };
   const server = createServer(client => {
+    knock();
     if (sockets.size >= LIMIT * 2) return client.destroy();
     sockets.add(client);
     client.on("error", () => client.destroy()).on("close", () => sockets.delete(client)).setTimeout(5 * 60_000, () => client.destroy());

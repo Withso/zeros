@@ -800,6 +800,13 @@ describe("changes through a paired workspace", () => {
     expect(commands.operate).not.toHaveBeenCalled();
   });
 
+  it("starts setup for somebody isolated, whose computer runs it in their closed space", async () => {
+    const { commands } = setup(() => ok({ ...access, may: { ...access.may, terminal: "isolated", agents: false } }), undefined, scripts);
+    commands.operate = vi.fn(async () => ok({ alreadyRunning: false, operationId: TURN(1) }));
+    expect(await workspaceOp(runtime, "workspace.rerunSetup", { workspaceId: key })).toMatchObject({ ok: true });
+    expect(commands.operate).toHaveBeenCalledExactlyOnceWith(HOST, "workspace.rerunSetup", { kind: "workspace", ...target }, {});
+  });
+
   it("qualifies each run session and pins log and stop to the displayed operation", async () => {
     const actionId = "check", operationId = TURN(3), sessionId = runSessionId(key, actionId);
     const { commands } = setup(op => op === "workspace.runLog" ?

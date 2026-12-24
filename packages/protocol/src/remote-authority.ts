@@ -140,7 +140,7 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'not-a-member': 'Your account no longer has access to this computer. Ask its administrator.',
   'directory-required': 'This computer has not received its list of people yet. Try again when it is online.',
   'directory-expired': 'This computer has been offline too long to check who may use it. Connect it to the internet, then try again.',
-  'isolation-unavailable': 'This computer can’t keep that separate from other people’s work, so only people its administrator trusts can use it.',
+  'isolation-unavailable': 'Only people this computer’s administrator trusts can use that, and only in a workspace that only trusted people could change.',
   'full-terminal-required': 'This needs a full terminal, which the owner of this computer has not allowed for this device.',
   'owner-required': 'Only the owner of this workspace can change who sees it.',
   'access-changed': 'Who can see this workspace changed. Check it, then try again.',

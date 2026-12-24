@@ -28,6 +28,8 @@ export interface HostSpacesDeps {
   runtimeDir: () => string;
   bwrap: () => string;
   setting: () => SpacesSetting;
+  /** Why a folder of tools can't be in a space now, though it could when it was added. */
+  refusesTools?: (folder: string) => Promise<string | null>;
   /** Tests replace what the computer does. */
   problems?: (all: Limits) => SpaceProblem[] | Promise<SpaceProblem[]>;
   groups?: (slice: string, all: Limits) => SpaceGroups | Promise<SpaceGroups>;
@@ -116,7 +118,7 @@ export class HostSpaces {
     if (this.stopped) throw new SpaceUnavailable("This computer is stopping.");
     let entry = this.entries.get(native);
     if (!entry) {
-      const opened: Entry = { account, uses: 0, hears: new Set(), opening: this.open(native, account, checkout, line => { for (const hear of opened.hears) hear(line); }) };
+      const opened: Entry = { account, uses: 0, hears: new Set(), opening: this.open(native, account, checkout, line => { for (const hear of opened.hears) hear(line); }, why => { opened.why ??= why; void this.end(native, opened); }) };
       entry = opened;
       this.entries.set(native, entry);
       entry.opening.then(space => {
@@ -138,7 +140,7 @@ export class HostSpaces {
     try { return { space: await own.opening, entry: own, leave }; } catch (error) { leave(); throw error; }
   }
 
-  private async open(native: string, account: string, checkout: string, say: (line: string) => void): Promise<Space> {
+  private async open(native: string, account: string, checkout: string, say: (line: string) => void, give: (why: string) => void): Promise<Space> {
     if (await this.problem()) throw new SpaceUnavailable("This computer can't keep a space at the moment. Ask its administrator.");
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     if (free(this.folder) < STAYS_FREE) throw new SpaceUnavailable("This computer has less than 10 GB free, so no space opens. Ask its administrator.");
@@ -160,14 +162,16 @@ export class HostSpaces {
     const name = createHash("sha256").update(folderName(native, account)).digest("hex").slice(0, 16), socket = join(this.sockets ??= this.deps.runtimeDir(), name + ".door");
     rmSync(socket, { force: true });
     const { names, tools } = this.deps.setting(), heard = new Map<string, number>();
-    const door: Door = await (this.deps.door ?? openDoor)(socket, { names: [...NAMES, ...names], refused: (_, text) => {
+    const door: Door = await (this.deps.door ?? openDoor)(socket, { names: [...NAMES, ...names], tooMany: () => give("A program in it asked for the internet more than 500 times a second."), refused: (_, text) => {
       // Many tools ask again and again. Once a minute is enough to know.
       if (Date.now() - (heard.get(text) ?? -Infinity) < 60_000 || heard.size > 200) return;
       heard.set(text, Date.now());
       say(text);
     } });
     try {
-      const space = await (this.deps.open ?? openSpace)({ bwrap: this.deps.bwrap(), folder: join(this.folder, folderName(native, account)), checkout, tools: tools.filter(existsSync), group: groups.group(name, one), door: socket });
+      const found = [];
+      for (const path of tools.filter(existsSync)) if (await this.deps.refusesTools?.(path)) say(`${path} isn't in this space any more. Its administrator has to look at it.`); else found.push(path);
+      const space = await (this.deps.open ?? openSpace)({ bwrap: this.deps.bwrap(), folder: join(this.folder, folderName(native, account)), checkout, tools: found, group: groups.group(name, one), door: socket });
       void space.ended.then(() => { door.close(); rmSync(socket, { force: true }); });
       return space;
     } catch (error) {

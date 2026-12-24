@@ -242,7 +242,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
   await step("trust the other person", async () => {
     await page.getByRole("button", { name: /^Access for Person B/ }).click();
     await page.getByRole("menuitemradio", { name: "Isolated", exact: true }).hover();
-    await page.getByRole("tooltip").filter({ hasText: "Update Zeros on this computer first." }).first().waitFor({ state: "attached" });
+    await page.getByRole("tooltip").filter({ hasText: "This computer isn’t ready for Isolated." }).first().waitFor({ state: "attached" });
     await page.screenshot({ path: join(SHOTS, "levels.png") });
     await page.getByRole("menuitemradio", { name: "Trusted", exact: true }).click();
     await page.getByRole("button", { name: /^Access for Person B.*: Trusted$/ }).waitFor({ timeout: 10_000 });

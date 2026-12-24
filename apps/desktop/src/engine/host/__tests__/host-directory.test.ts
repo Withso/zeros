@@ -206,10 +206,10 @@ describe("an enrolled host", () => {
       return { terminalId: randomUUID() };
     };
     const open = (principal: RemotePrincipal, id: string) => run(host, principal, "PTY_CREATE", workspaceDestination(id), { cols: 80, rows: 24 });
-    host.port.terminalIsolation = "trusted";
+    host.port.terminalIsolation = () => "trusted";
     expect(await open(host.people.priya, theirs)).toEqual({ ok: false, started: false, reason: "isolation-unavailable" });
     expect(await open(host.people.arun, mine)).toMatchObject({ ok: true });
-    host.port.terminalIsolation = "anyone";
+    host.port.terminalIsolation = () => "anyone";
     expect(await open(host.people.priya, theirs)).toMatchObject({ ok: true });
     expect(await open(host.people.priya, mine)).toEqual({ ok: false, started: false, reason: "unknown-workspace" });
     expect(opened).toHaveLength(2);
@@ -460,9 +460,9 @@ describe("a workspace", () => {
     await answered(host);
     const id = await workspaceOf(host, host.people.arun), arun = await connect(host, "arun");
     const may = async () => (await arun.access(id)).may;
-    host.port.terminalIsolation = "anyone";
+    host.port.terminalIsolation = () => "anyone";
     expect(await may()).toMatchObject({ share: true, agents: true, terminal: "isolated", untrackedFiles: true });
-    host.port.terminalIsolation = "none";
+    host.port.terminalIsolation = () => "none";
     expect(await may()).toMatchObject({ terminal: "none" });
     host.plane.publish({ members: [{ ...host.arun, fullTerminal: true }, host.priya] });
     await answered(host);
@@ -614,7 +614,7 @@ it("lets only an administrator change the agent sign-ins everyone here uses", as
   host.plane.publish({ members: [{ ...host.arun, role: "admin" }, host.priya] });
   await answered(host);
   const signIns: string[] = [];
-  host.port.terminalIsolation = "anyone";
+  host.port.terminalIsolation = () => "anyone";
   Object.assign(host.port, { signIn: async (_native: string, _repository: string, scope: { controllerId: string }) => { signIns.push(scope.controllerId); return { terminalId: randomUUID() }; } });
   for (const [who, allowed] of [["priya", false], ["arun", true]] as const) {
     const principal = host.people[who], id = await workspaceOf(host, principal);
@@ -1003,7 +1003,7 @@ it("withdraws both machine sign-ins, their links and last outcome on demotion", 
   const signInLinkState = vi.fn(() => ({ state: "checking" }));
   const agent = { provider: "codex", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] };
   const lastSignIn = { outcome: "signed-out", at: 1 };
-  host.port.terminalIsolation = "anyone";
+  host.port.terminalIsolation = () => "anyone";
   Object.assign(host.port, {
     listAgents: async () => ({ checkedAt: 1, agents: [{ ...agent, lastSignIn }] }),
     signIn: async (...args: [unknown, unknown, unknown, unknown, () => boolean]) => {

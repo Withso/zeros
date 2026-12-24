@@ -657,6 +657,28 @@ os.chdir("/tmp"); os.mkdir("closed"); open("closed/file", "w").close(); os.symli
       await next.says("again");
     } finally { await host.stop(); }
   },
+  "asking at the door without end ends the space": async () => {
+    if (free(root) < 10 * GB) throw new NotAvailable("Less than 10 GB are free here.");
+    const host = new HostSpaces({ root: join(root, "knocking"), runtimeDir: () => mkdtempSync(join(root, "sockets-")), bwrap: () => options.bwrap, setting: () => ({ names: [], tools }) }), path = checkout("work-knocking"), other = await space();
+    mkdirSync(join(root, "knocking"));
+    let out = "", slowest = 0;
+    try {
+      const at = Date.now(), run = await host.command("blue-fox", "one", path, python(`
+import os, socket
+for _ in range(3): os.fork()
+while True:
+    s = socket.socket(socket.AF_UNIX)
+    try: s.connect("/run/door.sock")
+    except OSError: pass
+    s.close()`), text => { out += text; }, () => true);
+      let over = false;
+      void run.over.then(() => { over = true; });
+      while (!over && Date.now() - at < 60_000) { const asked = Date.now(); equal((await other.run("echo fine", { timeout: 60_000 })).out.trim(), "fine", "another space"); slowest = Math.max(slowest, Date.now() - asked); await sleep(200); }
+      holds(over, "it still runs");
+      holds(out.includes("asked for the internet more than 500 times a second"), "it said " + out.slice(-200));
+      report.numbers.knocking = { endSeconds: Math.round((Date.now() - at) / 100) / 10, slowestSpaceSeconds: slowest / 1000 };
+    } finally { await host.stop(); await close(other); }
+  },
   "a killed host leaves no process": async () => {
     const folder = join(root, "killed");
     mkdirSync(folder, { mode: 0o700 });
