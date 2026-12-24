@@ -12,7 +12,7 @@ const LETTERS: Record<string, string> = {
 const row = (facts: Partial<LaunchFacts>) => HOST_LAUNCHES.map(launch => {
   const answer = decideLaunch(launch, {
     capabilities: ALL, machine: "organization", person: { trusted: false, fullTerminal: false },
-    fullTerminalAccepted: false, isolatedTerminal: "anyone", untrustedCanEdit: false, ...facts,
+    fullTerminalAccepted: false, isolatedTerminal: "anyone", owns: true, untrustedCanEdit: false, ...facts,
   });
   return LETTERS[answer.ok ? answer.shell : answer.reason] ?? "?";
 }).join("");
@@ -65,7 +65,7 @@ describe("every launch, for everyone who may use all of a repository", () => {
     ["personal", null, true, "anyone", false, "mmmmm"],
   ] as const)("%s machine, %o, accepted %s, isolated %s, untrusted editor %s: %s",
     (machine, person, fullTerminalAccepted, isolatedTerminal, editor, expected) => {
-      expect(row({ machine, person, fullTerminalAccepted, isolatedTerminal, untrustedCanEdit: editor })).toBe(expected);
+      expect(row({ machine, person, fullTerminalAccepted, isolatedTerminal, owns: true, untrustedCanEdit: editor })).toBe(expected);
     });
 
   it("never gives a full shell to someone not trusted, or where someone not trusted can edit", () => {
@@ -75,11 +75,18 @@ describe("every launch, for everyone who may use all of a repository", () => {
         if (isTrusted && (!editor || launch === "agent")) continue;
         const answer = decideLaunch(launch, {
           capabilities: ALL, machine: "organization", person: { trusted: isTrusted, fullTerminal },
-          fullTerminalAccepted, isolatedTerminal, untrustedCanEdit: editor,
+          fullTerminalAccepted, isolatedTerminal, owns: true, untrustedCanEdit: editor,
         });
         expect(answer.ok && answer.shell === "full", `${launch} ${JSON.stringify(answer)}`).toBe(false);
       }
   });
+});
+
+it("opens a space for someone isolated only in a workspace of their own, and only where it is proven", () => {
+  const facts = (isolatedTerminal: LaunchFacts["isolatedTerminal"], owns: boolean) => ({ person: untrusted, capabilities: ALL.filter(name => name !== "run-agent"), isolatedTerminal, owns, untrustedCanEdit: true });
+  expect([row(facts("anyone", true)), row(facts("anyone", false)), row(facts("trusted", true)), row(facts("none", true))]).toEqual(["??Ixx", "??xxx", "??xxx", "??xxx"]);
+  // A trusted person's closed terminal doesn't depend on whose it is.
+  expect(row({ person: trusted, isolatedTerminal: "anyone", owns: false })).toBe(row({ person: trusted, isolatedTerminal: "anyone", owns: true }));
 });
 
 describe("what the device was granted comes first", () => {
@@ -88,7 +95,7 @@ describe("what the device was granted comes first", () => {
     ["terminal", ["read", "edit", "terminal"]], ["setup", ["read", "edit", "terminal"]], ["run", ["read", "edit", "terminal"]],
   ])("%s needs %o, each of them", (launch, needed) => {
     const facts: LaunchFacts = {
-      capabilities: needed, machine: "organization", person: trustedFull, fullTerminalAccepted: true, isolatedTerminal: "anyone", untrustedCanEdit: false,
+      capabilities: needed, machine: "organization", person: trustedFull, fullTerminalAccepted: true, isolatedTerminal: "anyone", owns: true, untrustedCanEdit: false,
     };
     expect(decideLaunch(launch, facts)).toEqual({ ok: true, shell: "full" });
     for (const missing of needed)
@@ -97,7 +104,7 @@ describe("what the device was granted comes first", () => {
 
   it("refuses a launch it doesn't know", () => {
     expect(decideLaunch("browser" as HostLaunch, {
-      capabilities: ALL, machine: null, person: null, fullTerminalAccepted: true, isolatedTerminal: "anyone", untrustedCanEdit: false,
+      capabilities: ALL, machine: null, person: null, fullTerminalAccepted: true, isolatedTerminal: "anyone", owns: true, untrustedCanEdit: false,
     })).toEqual({ ok: false, reason: "capability-not-granted" });
   });
 });
@@ -138,7 +145,7 @@ describe("who can edit a workspace", () => {
 
 it.each(["agent", "mcp"] as const)("does not add command grants to %s on an unenrolled host", launch => {
   const facts: LaunchFacts = { capabilities: ["read","run-agent"], machine: null, person: null,
-    fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false };
+    fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false };
   expect(decideLaunch(launch, facts)).toEqual({ ok: true, shell: "full" });
   expect(decideLaunch(launch, { ...facts, machine: "personal", person: trusted })).toMatchObject({ ok: false });
 });

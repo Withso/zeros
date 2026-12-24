@@ -241,6 +241,9 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
   });
   await step("trust the other person", async () => {
     await page.getByRole("button", { name: /^Access for Person B/ }).click();
+    await page.getByRole("menuitemradio", { name: "Isolated", exact: true }).hover();
+    await page.getByRole("tooltip").filter({ hasText: "Update Zeros on this computer first." }).first().waitFor({ state: "attached" });
+    await page.screenshot({ path: join(SHOTS, "levels.png") });
     await page.getByRole("menuitemradio", { name: "Trusted", exact: true }).click();
     await page.getByRole("button", { name: /^Access for Person B.*: Trusted$/ }).waitFor({ timeout: 10_000 });
   });
@@ -250,7 +253,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
       await updates.click();
       // The computer itself has it, from its next signed list.
       await expect.poll(() => updatesOff(host.profile), { timeout: 40_000 }).toBe(!on);
-      expect(await updates.isChecked()).toBe(on);
+      await expect.poll(() => updates.isChecked(), { timeout: 10_000 }).toBe(on);
     }
   });
   await step("disconnect", async () => {
