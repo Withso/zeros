@@ -95,8 +95,9 @@ export async function revokeWorkOSDesktopSessions(options: {
   subject: string;
   sessionId: string;
   provider: WorkOSDesktopProvider;
+  otherDevicesOff?: ((subject: string, sessionId: string) => Promise<void>) | undefined;
 }): Promise<{ revoked: number }> {
-  const { scope, subject, sessionId, provider } = options;
+  const { scope, subject, sessionId, provider, otherDevicesOff } = options;
   if (!requiredIdentifier(subject) || !requiredIdentifier(sessionId)) {
     throw new TypeError("Verified desktop session identity is incomplete");
   }
@@ -105,7 +106,9 @@ export async function revokeWorkOSDesktopSessions(options: {
     return { revoked: 1 };
   }
   const sessionIds = await revocableWorkOSSessions(provider, subject, sessionId);
-  await revokeInBatches(provider, [...sessionIds]);
+  // Neither waits for the other: whatever fails, the rest is done, and the person hears that it isn't finished.
+  const done = await Promise.allSettled([revokeInBatches(provider, [...sessionIds]), otherDevicesOff?.(subject, sessionId)]);
+  if (done.some(({ status }) => status === "rejected")) throw new Error("Session revocation incomplete");
   return { revoked: sessionIds.size };
 }
 
@@ -195,6 +198,8 @@ type NativeBearerVerifier = WorkOSDesktopProvider["verifyDesktopBearer"];
 
 type NativeRevocationOptions = {
   phones?: { platform: PhonePlatform; verifyBearer: NativeBearerVerifier }[];
+  /** Takes every other device of the person off their computers. */
+  otherDevicesOff?: (subject: string, sessionId: string) => Promise<void>;
   onAllSessionsRevoked?: (input: {
     providerSubject: string;
     revoked: number;
@@ -228,6 +233,7 @@ export function createWorkOSNativeRevocationRoutes(
         subject: claims.subject,
         sessionId: claims.sessionId,
         provider,
+        otherDevicesOff: options.otherDevicesOff,
       });
       if (scope === "all" && options.onAllSessionsRevoked) {
         // Revocation is the security boundary. A notification-database outage

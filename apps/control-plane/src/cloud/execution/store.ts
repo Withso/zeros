@@ -73,6 +73,8 @@ export type ExecutionDeps = {
     startedWith: ReadonlySet<string>, account?: string | null): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
   /** Always allow (mcp-always-allow-v1): McpStore.allowTool as the context's person. */
   mcpAlwaysAllow?(context: ExecutionContext, id: string, input: { tool: string; readOnly?: boolean }): Promise<{ revision: number }>;
+  /** agent-handovers-v1: whether this person has a computer that their agents may hand work to. */
+  handsOver?(tx: Tx, workspaceId: string, userId: string): Promise<boolean>;
 };
 type PromptRow = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   state: CloudV2PromptState; cancel_requested: boolean; payload: CloudV2Prompt | null; delivery_id: string; dispatch_id: string | null;
@@ -732,13 +734,14 @@ export class CloudExecutionContexts {
         // the sealed material; the worker route drops it for a worker that does not read it.
         const servers = (value.mcpServers as RuntimeMcpServer[] | undefined) ?? [];
         const editable = await mcpEditableServers(tx, current.org_id, current.user_id!, servers.map(server => server.id));
+        const agentHandovers = await this.deps.handsOver?.(tx, current.workspace_id, current.user_id!);
         // Each server's account name, for the Ask card (mcp-tool-account-v1), as it is now. Added to the lease only, never
         // to the sealed material, which a replica without the field re-issues; the worker route drops it for older workers.
         const named = await withMcpAccountNames(tx, current.user_id!, value.mcpServers as RuntimeMcpServer[] | undefined, accounts);
         current = await this.issueLease(tx, current, proof, true);
         await dispatch(tx, current);
         assertExecutionLifetime(current.expires_at.getTime());
-        return CloudV2TurnLeaseSchema.parse({ ...value, ...(named ? { mcpServers: named } : {}), ...(editable.length ? { mcpEditable: editable } : {}),
+        return CloudV2TurnLeaseSchema.parse({ ...value, ...(named ? { mcpServers: named } : {}), ...(editable.length ? { mcpEditable: editable } : {}), ...(agentHandovers ? { agentHandovers: 1 } : {}),
           expiresAt: current.expires_at.getTime() });
         } catch (error) {
           // Same precedence as before: an access or context refusal wins over whatever the writes refused with

@@ -3,7 +3,8 @@ import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, MCP_GATEWAY_CAPABILITY_ENV, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
 import type { McpGatewayCaller, McpGatewayCallers } from "./gateway/callers";
-import { McpToolApprovals, type HandoverQuestion } from "./gateway/tool-approvals";
+import { McpToolApprovals } from "./gateway/tool-approvals";
+import type { HandoverQuestion } from "../../../shared/agent-handover";
 import type { McpRouteSpec, McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
 import {
   deliveredMcpInventory,
@@ -4298,6 +4299,10 @@ export class AgentGateway {
   /** The question for work on another computer, in the chat whose agent wants it (local-orchestration/elsewhere.ts). */
   confirmHandover(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<boolean> {
     return this.mcpApprovals.confirm(caller, question, signal);
+  }
+  /** Whether agents may go on, in the chat where the person last wrote (local-orchestration/hand-ons.ts). */
+  confirmGoOn(caller: { agentId: string; executionId: string }, title: string, signal: AbortSignal): Promise<boolean | null> {
+    return this.mcpApprovals.goOn(caller, title, signal);
   }
   /** Each chat gets its own gateway capability, so a tool set to Ask is
    * asked in that chat (gateway/callers.ts). */

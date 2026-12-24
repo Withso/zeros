@@ -21,7 +21,8 @@ export function config({ issuer, ticket }: Keys, on: boolean) {
   return {
     name: NAME, main: "worker.mjs", compatibility_date: "2026-10-23", workers_dev: true, preview_urls: false,
     observability: { enabled: false }, logpush: false,
-    // An update ends every open connection at once, so switching off does too.
+    // At once, so a room in use ends its connections with the update. A sleeping one keeps them until the next message, which
+    // wakes it with the new setting and ends them too: nothing passes a Relay that is off.
     durable_objects: { code_update_strategy: { mode: "immediate" }, bindings: Object.entries(classes).map(([name, class_name]) => ({ name, class_name })) },
     migrations: [{ tag: "v1", new_sqlite_classes: Object.values(classes) }],
     ratelimits: [

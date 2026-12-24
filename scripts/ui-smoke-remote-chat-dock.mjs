@@ -162,7 +162,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await box.fill("Fix the build");
   await expect(button("Send message")).toHaveAttribute("aria-disabled", "true");
   await button("Send message").hover();
-  await expect(page.getByRole("tooltip")).toContainText("No agent is ready on studio-linux");
+  await expect(page.getByRole("tooltip")).toContainText("Sign in an agent on studio-linux first.");
   await shot("new-no-agent");
   check("Without an agent that can work there, it says so", true);
 

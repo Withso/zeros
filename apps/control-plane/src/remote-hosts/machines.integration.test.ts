@@ -615,7 +615,7 @@ suite("computers people control from another device", () => {
     expect((await pool.query("SELECT id FROM remote_machines")).rowCount).toBe(2);
     await daysAgo(31);
     // By itself, and again and again: no host asks here.
-    const stop = startRemovedPurge(pool, 20);
+    const stop = startRemovedPurge(pool, true, 20);
     try {
       const left = async () => (await pool.query("SELECT id FROM remote_machines")).rows;
       await expect.poll(left).toEqual([{ id: again }]);

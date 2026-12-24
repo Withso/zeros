@@ -1006,6 +1006,8 @@ export interface RequestPermissionRequest {
    * and grants nothing further, so the card labels it "Approve once". Older
    * clients ignore it and show their explicit Yes/No gate. */
   approveOnce?: boolean;
+  /** A question of Zeros' own that takes `requiresExplicitApproval`: its two answers keep their names. Only Zeros sets it. */
+  ownAnswers?: boolean;
   /** A tool set to Ask in Customize, asked by Zeros rather than the agent.
    * The card names the server and tool and shows the call's arguments
    * (`toolCall.rawInput`). Older clients show the ordinary card. */

@@ -25,6 +25,7 @@ import {
 } from "../permission-card";
 import type { RequestPermissionRequest } from "../../../platform/bridge/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
+import { goOnAskRequest } from "../../../../engine/agents/gateway/tool-approvals";
 import { mapApprovalToCanonical } from "../../../../engine/agents/adapters/codex/app-server-adapter";
 
 const CWD = "/Users/x/repos/ws-feverfew";
@@ -108,6 +109,12 @@ describe("describePermission", () => {
     expect(html).not.toContain("Allow for this");
     const yes = html.match(/<button\b[^>]*>.*?>Yes<.*?<\/button>/)?.[0];
     expect(yes).not.toContain("↵");
+  });
+  it("asks whether agents may go on with its own two answers, and starts on the one that changes nothing", () => {
+    const title = "Agents passed work on 24 times in 4 minutes without you. Continue?";
+    const html = renderToStaticMarkup(createElement(PermissionCard, { request: goOnAskRequest("e", title, "p"), onRespond: () => {} }));
+    expect(html.split(title)).toHaveLength(2);
+    expect([...html.matchAll(/<button\b.*?<\/button>/g)].map(([button]) => button.replace(/<[^>]+>/g, " ").trim().split(/\s{2,}/))).toEqual([["Continue"], ["Stop here", "↵"]]);
   });
   it("asks about a call Auto mode couldn't check with Approve once or No", () => {
     const request = {

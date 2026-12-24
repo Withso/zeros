@@ -115,13 +115,13 @@ describe("CI scope job mapping", () => {
     expect(decide([change("package.json")], ["ci:full"]).lanes.ios).toBe(true);
     expect(decideScope({ policy: POLICY, changes: [change("package.json")], forceFull: true }).lanes.ios).toBe(true);
     expect(decideScope({ policy: POLICY, changes: [change("package.json")], mode: "full" }).lanes.ios).toBe(true);
-    expect(ios("apps/marketing/public/zeros-logo.svg")).toBe(true);
+    expect(ios("apps/web/lib/page.ts")).toBe(true);
     // The phone has its own copy of this answer, and a contract test compares the two.
     expect(decide([change("apps/control-plane/src/cloud/__fixtures__/agent-options-response.json")]).lanes).toMatchObject({ ios: false, "repository-contracts": true });
     // What the app's folder names outside of it. Anything else has to come into its rule first, or a change there leaves a broken phone unseen.
     const outside = spawnSync("git", ["grep", "-hoE", "(packages|styles|apps/[a-z-]+)/[A-Za-z0-9_./-]+", "--", "apps/ios/*.swift", "apps/ios/*.yml", "apps/ios/*.sh", "apps/ios/*.py"], { encoding: "utf8" });
     expect([...new Set(outside.stdout.split("\n").map(path => path.replace(/\.$/, "")).filter(path => path && !path.startsWith("apps/ios/")))].sort()).toEqual([
-      "apps/marketing/public/zeros-logo.svg",
+      "apps/web/lib/page.ts",
       "styles/tokens", // design-colors.py, which Vitest runs and not the iPhone job
     ]);
   });
