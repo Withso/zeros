@@ -1,8 +1,8 @@
 # Zeros for Android
 
 The Android team owns this native app, written in Kotlin with Jetpack Compose, and its versions, signing and
-distribution. It is a client for cloud workspaces. The app opens, signs in and shows who is signed in; the list of
-workspaces follows.
+distribution. It is a client for cloud workspaces. The app signs in and shows the list of an organization's workspaces;
+opening one follows.
 
 ## Parts
 
@@ -11,14 +11,15 @@ workspaces follows.
 | `core`   | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.                                                                 |
 | `cloud`  | The network, the file that keeps the sign-in, and one database for each account.                                                                                |
 | `design` | The colors, the type, the mark with its start animation, and the controls that screens share. A test compares the colors with `styles/tokens/base.tokens.json`. |
+| `home`   | Home and Search of a signed-in person, with their menus.                                                                                                        |
 | `app`    | The application `build.zeros.android.alpha`, named Zeros Alpha, with the screens around the sign-in.                                                            |
 
-A new part comes with its first content. `core`, `cloud` and `design` declare every public name (`explicitApi`), so what
-a part offers to the others is a decision.
+Each group of screens is a part of its own, as `home` is. A new part comes with its first content. Every part but `app`
+declares every public name (`explicitApi`), so what it offers to the others is a decision.
 
-Nothing here depends on another app's code. Two inputs are shared: the design tokens, and the recorded server replies in
-`apps/ios/Tests/ZerosCoreTests/Fixtures`, which both phone apps are tested with. A change to either also runs the Android
-checks.
+Nothing here depends on another app's code. Three inputs are shared: the design tokens, the recorded server replies in
+`apps/ios/Tests/ZerosCoreTests/Fixtures`, and the boards of the working mark in `apps/ios/AppTests/PuzzleVectors.json`.
+Both phone apps are tested with the last two. A change to any of them also runs the Android checks.
 
 ## Build and test
 
@@ -79,12 +80,13 @@ certificate, both as PEM. Only the job that signs sees it, on a machine where ne
 
 The iPhone app is the model for behavior, words and design. This table names what differs on purpose.
 
-| Topic                       | iPhone                                 | Android                                                               |
-| --------------------------- | -------------------------------------- | --------------------------------------------------------------------- |
-| Placement                   | Read as text; every workspace is Cloud | Part of the address; anything but Cloud is not available              |
-| Fields of a reply           | The whole workspace document           | Only the fields the app uses; the first screen that needs one adds it |
-| Way back from the browser   | The app's own link scheme              | A web address that Android has verified to belong to the app          |
-| A sign-in under way         | Lives as long as the app runs          | Saved, because Android may close the app behind the browser           |
-| Launch without a connection | Three tries, then what is saved        | One try, then what is saved                                           |
-| Update required             | Opens TestFlight                       | Google Play's own update screen inside the app, else its page         |
-| Way into the app            | The system's sign-in sheet             | An Auth Tab of the person's own browser                               |
+| Topic                       | iPhone                                     | Android                                                               |
+| --------------------------- | ------------------------------------------ | --------------------------------------------------------------------- |
+| Placement                   | Read as text; every workspace is Cloud     | Part of the address; anything but Cloud is not available              |
+| Fields of a reply           | The whole workspace document               | Only the fields the app uses; the first screen that needs one adds it |
+| Way back from the browser   | The app's own link scheme                  | A web address that Android has verified to belong to the app          |
+| A sign-in under way         | Lives as long as the app runs              | Saved, because Android may close the app behind the browser           |
+| Launch without a connection | Three tries, then what is saved            | One try, then what is saved                                           |
+| Update required             | Opens TestFlight                           | Google Play's own update screen inside the app, else its page         |
+| Way into the app            | The system's sign-in sheet                 | An Auth Tab of the person's own browser                               |
+| Menus of Home               | Each menu is a card over the one before it | One menu changes its content, with an arrow back                      |

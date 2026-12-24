@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!--
+            The empty activity that the tests draw in, with the window of MainActivity. It has to be said here: Android 12
+            forgets a windowSoftInputMode that is set later, and then pushes the whole screen up for the keyboard.
+        -->
+        <activity
+            android:name="androidx.activity.ComponentActivity"
+            android:theme="@style/Theme.Zeros"
+            android:windowSoftInputMode="adjustResize"
+            tools:replace="android:theme" />
+    </application>
+</manifest>

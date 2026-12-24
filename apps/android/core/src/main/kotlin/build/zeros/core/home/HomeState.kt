@@ -31,6 +31,9 @@ public enum class HomeContent {
     /** Neither active nor archived workspaces. */
     Empty,
 
+    /** Archived workspaces, which the View menu can show, and no others. */
+    OnlyArchived,
+
     /** Nothing to show, because it couldn't be read. */
     Unavailable,
 }

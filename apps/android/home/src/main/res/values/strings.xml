@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="home_account">Account and organization</string>
+    <string name="home_add">Add photos or files</string>
+    <string name="home_all">All</string>
+    <string name="home_archived">Archived</string>
+    <string name="home_back">Back</string>
+    <string name="home_back_to_menu">Back to the menu</string>
+    <string name="home_check_again">Check again</string>
+    <string name="home_clear">Clear</string>
+    <string name="home_cloud_off">Cloud workspaces are off</string>
+    <string name="home_composer">Plan, ask, build…</string>
+    <string name="home_dictate">Dictate</string>
+    <string name="home_done" tools:ignore="DuplicateStrings">Done</string>
+    <string name="home_empty">No workspaces yet</string>
+    <string name="home_filter_button">Filter workspaces</string>
+    <string name="home_fold">Fold</string>
+    <string name="home_hide">Hide %1$s</string>
+    <string name="home_home">Home</string>
+    <string name="home_loading">Loading your workspaces</string>
+    <string name="home_missed">Couldn’t load your workspaces</string>
+    <string name="home_move_down">Move down</string>
+    <string name="home_move_up">Move up</string>
+    <string name="home_no_access">No access to %1$s</string>
+    <string name="home_no_matches">No workspaces match these filters</string>
+    <string name="home_no_organization">No organization yet</string>
+    <string name="home_no_results">No results for “%1$s”</string>
+    <string name="home_not_yet">Not on Android yet</string>
+    <string name="home_offline">You’re offline</string>
+    <string name="home_organization">Organization</string>
+    <string name="home_recent">Recent</string>
+    <string name="home_refresh">Refresh</string>
+    <string name="home_refreshing">Refreshing</string>
+    <string name="home_reset_filters">Reset filters</string>
+    <string name="home_search">Search</string>
+    <string name="home_search_field">Agents and workspaces…</string>
+    <string name="home_settings">Settings</string>
+    <string name="home_show">Show %1$s</string>
+    <string name="home_sign_out">Sign out</string>
+    <string name="home_switch_organization">Switch organization</string>
+    <string name="home_try_again">Try again</string>
+    <string name="home_unfold">Unfold</string>
+    <string name="home_unsent_draft">Unsent draft</string>
+
+    <string name="home_notice_missed">Not up to date</string>
+    <string name="home_notice_offline">Offline</string>
+    <string name="home_notice_reconnecting">Reconnecting…</string>
+    <string name="home_notice_view_only">View only</string>
+
+    <string name="home_state_asleep">Asleep</string>
+    <string name="home_state_done" tools:ignore="DuplicateStrings">Done</string>
+    <string name="home_state_machine_failed">Cloud error</string>
+    <string name="home_state_needs_input">Needs input</string>
+    <string name="home_state_setup_failed">Setup failed</string>
+    <string name="home_state_working">Working</string>
+
+    <string name="home_status_idle">Idle</string>
+    <string name="home_status_needs_you">Needs you</string>
+    <string name="home_owner_following">Following</string>
+    <string name="home_owner_mine">Mine</string>
+    <string name="home_pr_closed">Closed</string>
+    <string name="home_pr_draft">Draft</string>
+    <string name="home_pr_merged">Merged</string>
+    <string name="home_pr_none">No pull request</string>
+    <string name="home_pr_open">Open</string>
+    <string name="home_updated_month">This month</string>
+    <string name="home_updated_older">Older</string>
+    <string name="home_updated_today">Today</string>
+    <string name="home_updated_week">This week</string>
+
+    <string name="home_view">View options</string>
+    <string name="home_view_always">Always shown</string>
+    <string name="home_view_archived">Show archived</string>
+    <string name="home_view_ascending">A to Z</string>
+    <string name="home_view_compact">Compact view</string>
+    <string name="home_view_created">Created</string>
+    <string name="home_view_descending">Z to A</string>
+    <string name="home_view_draft_only">Has unsent draft</string>
+    <string name="home_view_filter">Filter</string>
+    <string name="home_view_group">Group</string>
+    <string name="home_view_hide_empty">Hide empty groups</string>
+    <string name="home_view_last_updated">Last updated</string>
+    <string name="home_view_name">Name</string>
+    <string name="home_view_needs_you_on_top">Needs you on top</string>
+    <string name="home_view_newest">Newest first</string>
+    <string name="home_view_none">None</string>
+    <string name="home_view_oldest">Oldest first</string>
+    <string name="home_view_owner">Owner</string>
+    <string name="home_view_pr_state">PR state</string>
+    <string name="home_view_project_name">Project name</string>
+    <string name="home_view_pull_requests">Pull requests</string>
+    <string name="home_view_recency">Recency</string>
+    <string name="home_view_reorder">Reorder sections</string>
+    <string name="home_view_repository">Repository</string>
+    <string name="home_view_reset">Reset</string>
+    <string name="home_view_show">Show</string>
+    <string name="home_view_sort">Sort</string>
+    <string name="home_view_status">Status</string>
+    <string name="home_view_sub_group">Sub-group</string>
+    <string name="home_view_unread_only">Unread only</string>
+
+    <string name="home_age_now" tools:ignore="DuplicateStrings">Now</string>
+    <string name="home_age_yesterday">Yesterday</string>
+    <string name="home_age_last_year">Last year</string>
+    <string name="home_age_short_now" tools:ignore="DuplicateStrings">now</string>
+    <string name="home_age_short_minutes">%1$dm</string>
+    <string name="home_age_short_hours">%1$dh</string>
+    <string name="home_age_short_days">%1$dd</string>
+    <string name="home_age_short_years">%1$dy</string>
+    <plurals name="home_age_minutes">
+        <item quantity="one">%1$d minute ago</item>
+        <item quantity="other">%1$d minutes ago</item>
+    </plurals>
+    <plurals name="home_age_hours">
+        <item quantity="one">%1$d hour ago</item>
+        <item quantity="other">%1$d hours ago</item>
+    </plurals>
+    <plurals name="home_age_days">
+        <item quantity="one">%1$d day ago</item>
+        <item quantity="other">%1$d days ago</item>
+    </plurals>
+    <plurals name="home_age_weeks">
+        <item quantity="one">%1$d week ago</item>
+        <item quantity="other">%1$d weeks ago</item>
+    </plurals>
+    <plurals name="home_age_months">
+        <item quantity="one">%1$d month ago</item>
+        <item quantity="other">%1$d months ago</item>
+    </plurals>
+    <plurals name="home_age_years">
+        <item quantity="one">%1$d year ago</item>
+        <item quantity="other">%1$d years ago</item>
+    </plurals>
+
+    <plurals name="home_workspaces">
+        <item quantity="one">%1$d workspace</item>
+        <item quantity="other">%1$d workspaces</item>
+    </plurals>
+    <plurals name="home_pr_open_count">
+        <item quantity="one">%1$d open pull request</item>
+        <item quantity="other">%1$d open pull requests</item>
+    </plurals>
+    <plurals name="home_pr_draft_count">
+        <item quantity="one">%1$d draft pull request</item>
+        <item quantity="other">%1$d draft pull requests</item>
+    </plurals>
+    <plurals name="home_pr_merged_count">
+        <item quantity="one">%1$d merged pull request</item>
+        <item quantity="other">%1$d merged pull requests</item>
+    </plurals>
+    <plurals name="home_pr_closed_count">
+        <item quantity="one">%1$d closed pull request</item>
+        <item quantity="other">%1$d closed pull requests</item>
+    </plurals>
+</resources>

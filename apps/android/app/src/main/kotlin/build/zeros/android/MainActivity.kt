@@ -1,12 +1,9 @@
 package build.zeros.android
 
 import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -18,15 +15,13 @@ import build.zeros.android.access.SignInBrowser
 import build.zeros.cloud.isOnline
 import build.zeros.core.auth.SignInFlow
 import build.zeros.design.ZerosTheme
+import build.zeros.home.AccountScreen
 
 class MainActivity : ComponentActivity() {
     private val model: AccessModel by viewModels { AccessModel.Factory }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-        )
+        useWholeScreen()
         super.onCreate(savedInstanceState)
         // The first frame shows the same mark at the same place, so the splash screen goes without a transition.
         splashScreen.setOnExitAnimationListener { it.remove() }
@@ -42,6 +37,7 @@ class MainActivity : ComponentActivity() {
             val step by model.signIn.step.collectAsState()
             val isBusy by model.isBusy.collectAsState()
             val isOnline by remember { isOnline(app) }.collectAsState(true)
+            val home by app.home.collectAsState()
             LaunchedEffect(step) {
                 (step as? SignInFlow.Step.Open)?.let { model.signIn.opened(browser.open(it.address)) }
             }
@@ -54,11 +50,16 @@ class MainActivity : ComponentActivity() {
                     isBusy = isBusy,
                     onContinue = model::startSignIn,
                     onRetry = model::check,
-                    onStartOver = model::startOver,
-                    onSignOut = model::signOut,
+                    onSignOut = model::leave,
+                    onSignInAgain = model::signInAgain,
                     onUpdate = update::start,
                     onLeave = { moveTaskToBack(true) },
-                )
+                ) { person ->
+                    // After a change of the account, the last one's home may end a moment later.
+                    home?.takeIf { it.accountId == person.id }?.let {
+                        AccountScreen(it, person, isBusy, model::signOut)
+                    }
+                }
             }
         }
     }

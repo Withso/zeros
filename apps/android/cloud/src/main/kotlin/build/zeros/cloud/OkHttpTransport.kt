@@ -137,7 +137,7 @@ private fun HttpRequest.outgoing(): Request.Builder =
 
 private fun refusal(response: Response): Exception =
     try {
-        StreamRefused(response.complete())
+        StreamRefused(response.use { it.complete() })
     } catch (broken: IOException) {
         broken
     }
@@ -146,13 +146,11 @@ private val Response.isEventStream: Boolean
     get() = code == 200 && body.contentType()?.subtype == "event-stream"
 
 private fun Response.complete(): HttpResponse =
-    use {
-        HttpResponse(
-            status = it.code,
-            headers = it.headers.toMultimap().mapValues { (_, all) -> all.joinToString(", ") },
-            body = it.body.bytes(),
-        )
-    }
+    HttpResponse(
+        status = code,
+        headers = headers.toMultimap().mapValues { (_, all) -> all.joinToString(", ") },
+        body = body.bytes(),
+    )
 
 /**
  * OkHttp repeats a request by itself when a connection breaks. One with a body may have reached the server already, and
@@ -173,8 +171,10 @@ private class OnceBody(
     }
 }
 
-/** Reads the whole reply before it returns, so a caller that goes away also stops a reply that is still arriving. */
-private suspend fun Call.reply(): HttpResponse =
+private suspend fun Call.reply(): HttpResponse = await { it.complete() }
+
+/** Runs [read] on the reply before it returns, so a caller that goes away also stops a reply that is still arriving. */
+internal suspend fun <T> Call.await(read: (Response) -> T): T =
     suspendCancellableCoroutine { waiting ->
         waiting.invokeOnCancellation { cancel() }
         enqueue(
@@ -192,7 +192,7 @@ private suspend fun Call.reply(): HttpResponse =
                 ) {
                     val reply =
                         try {
-                            response.complete()
+                            response.use(read)
                         } catch (broken: IOException) {
                             waiting.resumeWithException(broken)
                             return
