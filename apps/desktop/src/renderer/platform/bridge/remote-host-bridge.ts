@@ -84,6 +84,7 @@ export interface RemoteHostView {
   unconfirmed?: true;
   /** Its organization gives this person no access any more. */
   noAccess?: true;
+  takenOff?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
   /** It isn't connected because Zeros has paused everybody's connections. */

@@ -86,13 +86,15 @@ function MachineEndings({ machine, onForget, onRemove }: { machine: RemoteMachin
   </SettingsGroup>;
 }
 
+const NOT_ADDED = "Not added on this Mac";
+
 const machineIcon = <Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />;
 
 /** One of the person's own computers that this Mac was never added to. */
 function UnaddedRow({ machine, onRemove }: { machine: ListedMachine; onRemove(): void }) {
   const name = machineName(machine.name);
   return (
-    <SettingsRow leading={machineIcon} label={<bdi>{name}</bdi>} hint={"Not added on this Mac" + lastSeen(machine.lastAnsweredAt)}>
+    <SettingsRow leading={machineIcon} label={<bdi>{name}</bdi>} hint={NOT_ADDED + lastSeen(machine.lastAnsweredAt)}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <IconButton size="inline" label={`More actions for ${name}`}><Ellipsis /></IconButton>
@@ -108,7 +110,7 @@ function UnaddedRow({ machine, onRemove }: { machine: ListedMachine; onRemove():
 function MachineRow({ machine, onForget, onRemove, onOpen }: { machine: RemoteMachine; onForget(): void; onRemove?(): void; onOpen?(): void }) {
   const [busy, setBusy] = useState(false);
   const name = machineName(machine.name);
-  const state = machine.noAccess ? "No access" : machine.connected ? "Online" : machine.paused ? PAUSED_BY_ZEROS : "Offline";
+  const state = machine.takenOff ? NOT_ADDED : machine.noAccess ? "No access" : machine.connected ? "Online" : machine.paused ? PAUSED_BY_ZEROS : "Offline";
   const row = { leading: machineIcon, label: <bdi>{name}</bdi>, hint: machine.local ? `This Mac · ${state}` : state };
   const menu = (
     <DropdownMenu>
@@ -118,7 +120,7 @@ function MachineRow({ machine, onForget, onRemove, onOpen }: { machine: RemoteMa
         </IconButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {!machine.connected && <DropdownMenuItem onSelect={() => {
+        {!machine.connected && !machine.takenOff && <DropdownMenuItem onSelect={() => {
           setBusy(true);
           void connectMachine(machine).then(result => { if (result && !result.ok) toast.error(connectRefusal(result.reason, machine.organizationId === null)); }, () => toast.error(connectRefusal()))
             .finally(() => setBusy(false));
@@ -309,7 +311,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
           const machine = administered.get(row.hostId);
           return <MachineRow key={row.pairing} machine={row} onForget={() => setDialog(row)}
             onRemove={removal(row)}
-            onOpen={onOpenMachine && mayOpen(row) ? () => onOpenMachine({ machine: machine ?? null, hostId: row.hostId, name: machineName(row.name) }) : undefined} />;
+            onOpen={onOpenMachine && mayOpen(row) && (machine || !row.takenOff) ? () => onOpenMachine({ machine: machine ?? null, hostId: row.hostId, name: machineName(row.name) }) : undefined} />;
         })}
         {unadded.map(machine => <UnaddedRow key={machine.machineId} machine={machine} onRemove={() => setRemoving({ machine })} />)}
         {failed && <SettingsRow label={<span role="alert">Couldn’t load your other machines.</span>}>
