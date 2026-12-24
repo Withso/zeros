@@ -29,6 +29,7 @@ import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureK
 import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
 import { ensureHostIdentity, type HostIdentity } from "./host-db";
+import { endEarlierCommands } from "./session-marks";
 import { HostReceiptLedger } from "./receipt-ledger";
 import { recoverHostWorkspaceCreates } from "./recovery";
 import { HostRepositories } from "./repositories";
@@ -93,6 +94,8 @@ export interface HostServeSteps<P extends HostServeProfile, S extends HostServic
   /** Takes the profile's lock and opens both databases, recovering interrupted receipts. */
   openProfile(): P;
   installChatWorkspaceResolver(profile: P): void;
+  /** Ends what agents left running under a host that was ended hard. Never stops the start. */
+  endEarlierCommands?(profile: P): Promise<void>;
   /**
    * Finishes or rolls back workspace creates an earlier run left open, and
    * only those proven to be this profile's own; refuses to start when the
@@ -180,6 +183,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     step("install-chat-resolver");
     steps.installChatWorkspaceResolver(profile);
     resolverInstalled = true;
+    await steps.endEarlierCommands?.(profile);
     step("recover-lifecycles");
     await steps.recoverWorkspaceLifecycles(profile);
     step("compose-services");
@@ -464,6 +468,7 @@ export function composeHostServices(
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
+    endCommands: native => port.endAgentsIn(native),
   }) : null;
   const enrollment = new HostEnrollments(db, now, directory);
   enrollment.onChanged = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
@@ -535,6 +540,7 @@ export function hostServeSteps(options: {
     },
     installChatWorkspaceResolver: () => setChatWorkspaceResolver(hostChatWorkspaceResolver),
     uninstallChatWorkspaceResolver: () => setChatWorkspaceResolver(null),
+    endEarlierCommands: profile => endEarlierCommands(profile.identity.profileId, profile.layout.runtimeDir),
     // Host recovery, never the desktop lifecycle recovery: only creates proven
     // to be this profile's own are rolled forward or back.
     recoverWorkspaceLifecycles: profile => recoverHostWorkspaceCreates({

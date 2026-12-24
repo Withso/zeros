@@ -33,6 +33,7 @@ import { verifiedRuntime, type HostAgentFiles } from "./installed-files";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { bounded, hostPathProjector, permissionText } from "./permission-text";
 import { SessionCommands } from "./session-commands";
+import type { SessionMarks } from "./session-marks";
 import { type SessionCommand, HOST_ASK_MODES, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
 import { savedCursorLogin } from "./host-cli-login";
 import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
@@ -78,15 +79,17 @@ const OPENCODE_HOST_ENV = {
  * picker: `until-listed`, where the provider's own list says what the account
  * may use, or `always`, where it names only the newest of each kind.
  * `planExit`: its prompt to leave planning. `errorsEnd`: what it notes as an
- * error ends the turn, and nothing else says why.
+ * error ends the turn, and nothing else says why. `shells`: it starts the
+ * person's shell for each command outside of any sandbox, and lets go of what
+ * that leaves running.
  */
 const PROVIDER_SESSIONS: Record<HostSessionProvider, {
-  model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true;
+  model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; shells?: true;
   env?: Readonly<Record<string, string>>;
 }> = {
-  claude: { model: { env: "ANTHROPIC_MODEL" }, catalog: "always", planExit: request => request.toolCall?.title === "ExitPlanMode" },
+  claude: { model: { env: "ANTHROPIC_MODEL" }, catalog: "always", shells: true, planExit: request => request.toolCall?.title === "ExitPlanMode" },
   codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed" },
-  opencode: { model: "option", env: OPENCODE_HOST_ENV },
+  opencode: { model: "option", env: OPENCODE_HOST_ENV, shells: true },
   antigravity: { model: "option", errorsEnd: true },
   cursor: { model: { env: "CURSOR_MODEL" }, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
 };
@@ -339,6 +342,16 @@ type OpenSession = {
 
 type SessionToEnd = Pick<OpenSession, "provider" | "sessionId" | "idle">;
 
+/** What a session's commands leave running is known by its mark, also long after its program has ended. */
+type Marked = {
+  mark: string; chatId: string; nativeWorkspaceId: string; sessionId?: string;
+  /** Whether whoever ran its last turn may still run it. */
+  allowed: () => boolean;
+  /** Its program has ended. */
+  over?: true;
+  ending?: Promise<void>;
+};
+
 /**
  * A chat's mode and model for one turn, checked, and what the turn says about
  * a choice it couldn't use. A provider whose sessions list their own models
@@ -383,6 +396,8 @@ export class HostAgentSessions {
   /** Each open session's chat, from before the provider can report anything, for the bindings it reports. */
   private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider }>();
   private readonly pending = new Map<string, Pending>();
+  /** Every session since this host started whose commands may still run. A new start ends them all, so memory is enough. */
+  private readonly marked = new Set<Marked>();
   /**
    * The list the last session of each provider whose sessions list their
    * own models reported, this host run: what a chat without an open session
@@ -425,6 +440,7 @@ export class HostAgentSessions {
     private readonly log: (line: string) => void = line => console.error(line),
     private readonly choices?: HostChatChoices,
     private readonly windowsStorage: (base: string, file: string) => Promise<void> = inspectWindowsManagedFile,
+    private readonly marks?: SessionMarks,
   ) {}
 
   /**
@@ -627,15 +643,17 @@ export class HostAgentSessions {
     this.retiring.clear();
     this.routes.clear();
     await gateway.dispose();
+    await this.marks?.end().catch(() => this.log("Not everything that agents left running could be ended."));
     this.tripwire?.zero();
   }
 
-  /** Ends the open sessions of a workspace's chats, with whatever they left running. A running turn ends by its own check. */
+  /** Ends the open sessions of a workspace's chats, with whatever they and earlier ones left running. A running turn ends by its own check. */
   async endIn(native: string): Promise<void> {
     const gateway = this.gateway;
     if (!gateway) return;
     await Promise.all([...this.sessions].filter(([chatId, session]) => session.nativeWorkspaceId === native && !this.turns.has(chatId))
       .map(([chatId, session]) => { this.sessions.delete(chatId); return this.retireIdle(gateway, chatId, session); }));
+    await Promise.all([...this.marked].filter(marked => marked.over && marked.nativeWorkspaceId === native).map(marked => this.endLeft(marked)));
   }
 
   /**
@@ -647,6 +665,23 @@ export class HostAgentSessions {
     if (!gateway) return;
     for (const [chatId, session] of [...this.sessions])
       if (!this.turns.has(chatId) && !authorized(() => session.commands.allowed())) void this.letGo(gateway, chatId, session);
+    for (const marked of this.marked) if (marked.over && !authorized(marked.allowed)) this.endLeft(marked).catch(() => undefined);
+  }
+
+  /** The session's program has ended, for whatever reason. What its commands left running goes on while its person may run it. */
+  private async leave(marked: Marked): Promise<void> {
+    marked.over = true;
+    if (!authorized(marked.allowed)) return this.endLeft(marked);
+    if (this.marks && !await this.marks.runs(marked.mark)) this.gone(marked);
+  }
+
+  private endLeft(marked: Marked): Promise<void> {
+    return marked.ending ??= (this.marks?.end(marked.mark) ?? Promise.resolve()).then(() => { this.gone(marked); }).finally(() => { marked.ending = undefined; });
+  }
+
+  private gone(marked: Marked): void {
+    this.marked.delete(marked);
+    this.marks?.forget(marked.mark);
   }
 
   private allowed(turn: Turn): boolean {
@@ -790,8 +825,11 @@ export class HostAgentSessions {
   private endSession(gateway: HostSessionGateway, session: SessionToEnd, failClosed = false): Promise<void> {
     if (session.idle) clearTimeout(session.idle);
     this.routes.delete(session.sessionId);
-    if (failClosed) return gateway.endSession(session.provider, session.sessionId, { failClosed: true });
-    return gateway.endSession(session.provider, session.sessionId).catch(() => undefined);
+    const marked = [...this.marked].find(entry => entry.sessionId === session.sessionId);
+    const ended = failClosed ? gateway.endSession(session.provider, session.sessionId, { failClosed: true })
+      : gateway.endSession(session.provider, session.sessionId).catch(() => undefined);
+    const left = async () => { if (marked && !this.stopped) await this.leave(marked).catch(() => undefined); };
+    return ended.then(left, async error => { await left(); throw error; });
   }
 
   // Expiry and eviction can race a new turn. A native binding cannot be resumed until shutdown
@@ -1095,6 +1133,7 @@ export class HostAgentSessions {
     if (runtime.interpreter) this.verify(runtime.interpreter);
     const model = PROVIDER_SESSIONS[turn.provider].model;
     const created: string[] = [];
+    const marked: Marked | undefined = this.marks && { mark: this.marks.create(), chatId: turn.chatId, nativeWorkspaceId: input.nativeWorkspaceId, allowed: input.authorize };
     // The turn's own signal ends with it. The session, and what it was opened with, stays for the chat's next turns.
     const opening = new AbortController(), stopOpening = () => opening.abort();
     const open: HostSessionOpen = {
@@ -1111,6 +1150,7 @@ export class HostAgentSessions {
         ...(input.gitActor !== undefined && withoutOwnGitLogin()),
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
         ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
+        ...(marked && this.marks!.variables(marked.mark, !!PROVIDER_SESSIONS[turn.provider].shells)),
       },
       admissionSignal: opening.signal,
       onExecutionCreated: executionId => {
@@ -1130,6 +1170,7 @@ export class HostAgentSessions {
     let resumeFailed = false;
     if (turn.abort.signal.aborted) opening.abort();
     turn.abort.signal.addEventListener("abort", stopOpening, { once: true });
+    if (marked) this.marked.add(marked);
     try {
       if (binding) {
         this.requireAccess(turn);
@@ -1157,6 +1198,7 @@ export class HostAgentSessions {
       }
     } catch (error) {
       for (const id of created) this.routes.delete(id);
+      if (marked) void this.leave(marked).catch(() => undefined);
       throw error;
     } finally { turn.abort.signal.removeEventListener("abort", stopOpening); }
     for (const id of created) if (id !== sessionId) this.routes.delete(id);
@@ -1175,6 +1217,7 @@ export class HostAgentSessions {
       ...(model === "option" ? { models: reported?.listed.map(entry => entry.value) ?? null, resumeId: bound?.resumeId } : {}),
       ...(offered ? { modes: offered } : {}), ...((modes?.currentModeId ?? choice.modeId) ? { modeId: modes?.currentModeId ?? choice.modeId! } : {}),
     };
+    if (marked) Object.assign(marked, { sessionId, allowed: () => session.commands.allowed(input.authorize) });
     if (!this.allowed(turn)) {
       await this.endSession(gateway, session);
       throw new Error("Turn cancelled.");

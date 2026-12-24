@@ -61,6 +61,7 @@ import type { PrepareRepositoryRequest } from "./repository-preparation";
 import { HostAgents } from "./host-agents";
 import { HostInstalls } from "./host-installs";
 import { hostProfileLayout } from "./profile";
+import { SessionMarks } from "./session-marks";
 
 /** What removing a retired workspace's checkout did. `incomplete` started the engine's delete and could not confirm it. */
 export type RetiredCheckoutRemoval =
@@ -214,10 +215,11 @@ export class RealHostEnginePort implements HostEnginePort {
     this.installs = agents ? new HostInstalls(agents) : null;
     if (agents && signIns) this.hostAgents = new HostAgents(agents, signIns, this.installs!);
     this.scriptDetector = sessions?.tripwire;
-    const profile = repositories.profileRoot;
+    const profile = repositories.profileRoot, { profileId } = repositories;
     this.sessions = agents && sessions && !textTurns
       ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
-        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings, undefined, hostChatChoices)
+        provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings, undefined, hostChatChoices, undefined,
+        profileId ? SessionMarks.of(profileId, hostProfileLayout(profile).runtimeDir) : undefined)
       : null;
     const chooser = this.sessions;
     if (chooser) {
