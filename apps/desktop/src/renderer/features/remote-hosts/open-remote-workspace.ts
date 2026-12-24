@@ -12,6 +12,7 @@ import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { forgetRemoteProject, openRemoteWorkspaceKeys, publishRemoteProject, rememberRemotePlaces, remoteProjectForFolder, restoredRemoteChats, setRemoteChatsKnown } from "../../state/remote-workspace-catalog";
 import { forgetRemoteWorkspaceRow, publishRemoteWorkspaceRow } from "../../state/use-projects";
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
+import { forgetRemoteUnread } from "../agent/chat-unread";
 import { useSessionsStore } from "../agent/sessions-store";
 import { isInternalFeatureActive } from "../settings/internal-features";
 
@@ -162,6 +163,7 @@ export async function confirmRemoteWorkspaces(bridge: RemoteHostBridge): Promise
 
 /** Removes from the window what it holds of remote workspaces it may no longer show. */
 export function forgetRemoteWorkspaces(keeps: (workspace: RemoteWorkspaceTarget) => boolean = () => false): void {
+  forgetRemoteUnread(keeps);
   const folders = openRemoteWorkspaceKeys().filter(key => !keeps(parseRemoteWorkspaceKey(key)!));
   if (!folders.length) return;
   const { chats, dispatch } = useWorkspaceStore.getState();

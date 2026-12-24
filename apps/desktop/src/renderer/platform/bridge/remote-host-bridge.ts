@@ -178,6 +178,8 @@ export interface RemoteHostCommands {
 export interface RemoteHostBridgeDeps {
   commands: RemoteHostCommands;
   hostsChanged?(hosts: Iterable<RemoteHostView>): void;
+  /** An agent there ended its turn by itself, not by a Stop. */
+  chatFinished?(chatKey: string): void;
   /** The effective internal gate, read at every dispatch. */
   active: () => boolean;
   now?: () => number;
@@ -617,6 +619,9 @@ export class RemoteHostBridge implements RemoteRouter {
       const turnId = message.kind === "event" ? (message.event as RemoteChatEvent).turnId : undefined;
       // Not for each word an agent writes.
       if (!turnId || before?.live[turnId]?.done !== content.live[turnId]?.done) activityMoved();
+      const ended = turnId ? content.live[turnId] : undefined;
+      if (ended?.done && ended.done !== "cancelled" && !before?.live[turnId!]?.done)
+        this.deps.chatFinished?.(remoteScopedId({ hostId, workspaceId: ended.workspaceId }, ended.chatId));
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
