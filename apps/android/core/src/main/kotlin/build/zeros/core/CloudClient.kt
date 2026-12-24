@@ -34,6 +34,7 @@ public class CloudClient(
     private val send: suspend (HttpRequest) -> HttpResponse,
 ) {
     private val workspaces = "$api/v1/cloud-v2/workspaces"
+    private val organizations = "$api/v1/cloud-v2/organizations"
 
     public suspend fun workspaces(query: WorkspaceListQuery): WorkspaceListResponse {
         val parameters = query.parameters.joinToString("&") { (name, value) -> "$name=${encoded(value)}" }
@@ -54,6 +55,12 @@ public class CloudClient(
         }
         return workspace
     }
+
+    /** What the organization set for everyone, by `owner/name` in lowercase. */
+    internal suspend fun repositoryIcons(organizationId: String): Map<String, SharedIcon> =
+        get("$organizations/${encoded(organizationId)}/repository-icons", RepositoryIconsResponse.serializer())
+            .icons
+            .associate { it.repository.lowercase() to it.icon }
 
     private fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 

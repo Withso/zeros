@@ -9,8 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import java.time.Clock
 import java.time.Instant
@@ -72,7 +70,7 @@ public class WorkspaceLists(
     /** Workspaces to read again, one after the other, by [reading]. */
     private val changed = linkedSetOf<String>()
     private var reading: Job? = null
-    private val saving = Mutex()
+    private val saves = OrderedSaves(account, saved, scope, clock)
 
     private val mutableState = MutableStateFlow(WorkspaceListsState())
     public val state: StateFlow<WorkspaceListsState> = mutableState.asStateFlow()
@@ -154,7 +152,7 @@ public class WorkspaceLists(
             if (id !in read.ids) reads[filter] = Read(setOf(id) + read.ids, read.at, read.isSaved)
         }
         publish()
-        workspace.address?.let { save(listOf(change(it, WireJson.encodeToString(workspace)))) }
+        workspace.address?.let { saves.save(listOf(change(it, WireJson.encodeToString(workspace)))) }
         reads.keys.forEach { saveIds(it) }
         return true
     }
@@ -172,7 +170,7 @@ public class WorkspaceLists(
         removed[id] = maxOf(order, removed[id] ?: 0)
         val address = rows.remove(id)?.workspace?.address
         publish()
-        if (address != null) save(listOf(change(address, null)))
+        if (address != null) saves.save(listOf(change(address, null)))
     }
 
     private suspend fun read(filter: ArchivedFilter) {
@@ -190,7 +188,7 @@ public class WorkspaceLists(
                 openCopy(filter, before)
             } else if (shown?.isSaved == true && failure.reason == CloudFailure.Reason.Refused) {
                 reads -= filter
-                save(listOf(SavedReadChange(owner, filter.savedName, value = null)))
+                saves.save(listOf(SavedReadChange(owner, filter.savedName, value = null)))
             }
         }
     }
@@ -248,28 +246,18 @@ public class WorkspaceLists(
             newest(filter).mapNotNull { workspace ->
                 workspace.address?.let { change(it, WireJson.encodeToString(workspace)) }
             }
-        save(rows)
+        saves.save(rows)
         saveIds(filter)
     }
 
     /** With the time of the whole list: one workspace read alone doesn't make the others newer. */
     private fun saveIds(filter: ArchivedFilter) {
         val ids = WireJson.encodeToString(newest(filter).map { it.id.lowercase() })
-        save(listOf(SavedReadChange(owner, filter.savedName, ids)), reads.getValue(filter).at)
+        saves.save(listOf(SavedReadChange(owner, filter.savedName, ids)), reads.getValue(filter).at)
     }
 
     /** A phone without a connection needs no more than these. */
     private fun newest(filter: ArchivedFilter): List<Workspace> = workspaces(filter).orEmpty().take(MAX_SAVED)
-
-    /** In the order asked for, so an older answer never lands on a newer one. */
-    private fun save(
-        changes: List<SavedReadChange>,
-        at: Instant = clock.instant(),
-    ) {
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            saving.withLock { saved.save(account, changes, at) }
-        }
-    }
 
     private val owner get() = SavedReadOwner.Organization(organizationId)
 

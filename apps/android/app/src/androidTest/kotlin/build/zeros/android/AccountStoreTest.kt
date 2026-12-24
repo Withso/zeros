@@ -147,6 +147,7 @@ class AccountStoreTest {
                     role = "member",
                     isPersonal = false,
                     workspaceCapabilities = OrganizationWorkspaceCapabilities(local = false, cloud = true),
+                    seat = null,
                 )
             },
     )

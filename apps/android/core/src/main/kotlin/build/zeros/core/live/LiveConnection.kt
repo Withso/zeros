@@ -65,6 +65,14 @@ public class LiveConnection(
      */
     public val turns: StateFlow<Map<String, Map<String, LiveState>>> = mutableTurns.asStateFlow()
 
+    private val mutableIsAway = MutableStateFlow(false)
+
+    /** While this runs without both connections open. Most of the time they are back sooner than anyone needs to know. */
+    public val isAway: StateFlow<Boolean> = mutableIsAway.asStateFlow()
+
+    private val hasEvents = MutableStateFlow(false)
+    private val hasSocket = MutableStateFlow(false)
+
     private val followed = MutableStateFlow(emptySet<String>())
     private val retries = MutableStateFlow(0)
 
@@ -91,14 +99,24 @@ public class LiveConnection(
             val connections =
                 launch {
                     launch {
+                        combine(hasEvents, hasSocket, offer) { events, socket, url ->
+                            !events ||
+                                (url != null && !socket)
+                        }.collect { mutableIsAway.value = it }
+                    }
+                    launch {
                         offer.collectLatest { url ->
                             if (url != null) keepOpen { listen(url, it, notice) }
                         }
                     }
                     keepOpen { issued -> events(cursor ?: newest(notice), issued, offer, notice) }
                 }
-            session.state.first { (it as? SignInState.SignedIn)?.me?.user?.id != account.accountId }
-            connections.cancel()
+            try {
+                session.state.first { (it as? SignInState.SignedIn)?.me?.user?.id != account.accountId }
+            } finally {
+                connections.cancel()
+                mutableIsAway.value = false
+            }
         }
     }
 
@@ -166,15 +184,31 @@ public class LiveConnection(
     ) {
         val headers = mapOf("Accept" to "text/event-stream", "Last-Event-ID" to "$after")
         val request = session.authorized(HttpRequest("GET", "$api/v1/auth/events", headers), issued)
-        transport.lines(request).serverEvents().collect { event ->
-            when (event.name) {
-                "ready" -> offer.value = offeredSocket(event)
-                in REVOCATIONS -> session.confirm(issued)
-                in ACCESS_CHANGES -> refresh(notice)
-                else -> if (event.isAboutOrganization) session.refresh() else event.notice()?.let(notice)
+        try {
+            transport.lines(request).serverEvents().collect { event ->
+                when (event.name) {
+                    "ready" -> {
+                        offer.value = offeredSocket(event)
+                        hasEvents.value = true
+                    }
+
+                    in REVOCATIONS -> {
+                        session.confirm(issued)
+                    }
+
+                    in ACCESS_CHANGES -> {
+                        refresh(notice)
+                    }
+
+                    else -> {
+                        if (event.isAboutOrganization) session.refresh() else event.notice()?.let(notice)
+                    }
+                }
+                // Only now, so that an event whose reading failed comes again.
+                event.id?.let { cursor = it }
             }
-            // Only now, so that an event whose reading failed comes again.
-            event.id?.let { cursor = it }
+        } finally {
+            hasEvents.value = false
         }
     }
 
@@ -229,6 +263,7 @@ public class LiveConnection(
                         is StreamFrame.Ready -> {
                             features = frame.features.orEmpty()
                             workspaces.ready(frame)
+                            hasSocket.value = true
                             starts.value += 1
                         }
 
@@ -260,6 +295,7 @@ public class LiveConnection(
                 }
             } finally {
                 following.cancel()
+                hasSocket.value = false
                 mutableTurns.value = emptyMap()
             }
         }

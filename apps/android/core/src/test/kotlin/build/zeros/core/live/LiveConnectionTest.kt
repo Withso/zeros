@@ -185,6 +185,30 @@ class LiveConnectionTest {
         }
 
     @Test
+    fun `it is away until both connections are open, but not for a socket the server doesn't offer`() =
+        runTest {
+            val app = app()
+            app.run()
+            assertTrue(app.live.isAway.value)
+            app.ready()
+            assertTrue(app.live.isAway.value)
+            app.frame("""{"type":"ready","state":"live","features":["live-v1"]}""")
+            assertFalse(app.live.isAway.value)
+            app.socket.end()
+            runCurrent()
+            assertTrue(app.live.isAway.value)
+
+            val without = app()
+            without.run()
+            without.events.event("ready", """{"cursor":7,"features":[]}""")
+            runCurrent()
+            assertFalse(without.live.isAway.value)
+            without.running.cancel()
+            runCurrent()
+            assertFalse(without.live.isAway.value, "a stopped connection misses nothing")
+        }
+
+    @Test
     fun `a connection that comes back during a try starts the next one at once`() =
         runTest {
             val app = app()
