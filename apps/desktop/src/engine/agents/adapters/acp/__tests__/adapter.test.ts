@@ -1288,14 +1288,15 @@ it("reaps an idle process and reopens its native session for the next prompt", a
 it("refuses to start or run a turn while the provider rejects the checkout, before the agent sees either", async () => {
   const refuse = join(cwd, "refuse");
   const { adapter, opts, prompt } = setup({
-    checkCheckout: async dir => { if (existsSync(join(dir, "refuse"))) throw new Error("Checkout refused"); },
+    checkoutRefusal: async dir => existsSync(join(dir, "refuse")) ? "Checkout refused" : undefined,
   });
   await writeFile(refuse, "");
-  await expect(adapter.newSession(opts)).rejects.toThrow("Checkout refused");
+  const refused = (stage: string) => ({ failure: { kind: "protocol-error", stage, message: "Checkout refused" } });
+  await expect(adapter.newSession(opts)).rejects.toMatchObject(refused("newSession"));
   await rm(refuse);
   await adapter.newSession(opts);
   await writeFile(refuse, "");
-  await expect(prompt("hello")).rejects.toThrow("Checkout refused");
+  await expect(prompt("hello")).rejects.toMatchObject(refused("prompt"));
   expect((await calls()).filter(call => call.method === "session/prompt")).toEqual([]);
 });
 

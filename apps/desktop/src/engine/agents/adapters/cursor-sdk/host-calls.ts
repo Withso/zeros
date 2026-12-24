@@ -9,7 +9,7 @@ import { openBoundedFileSync, readBoundedBufferDescriptorSync } from "../../../f
 import { AgentFailureError } from "../../types";
 import type { PreparedBoundary } from "../../containment/types";
 import { openCodeCheckoutInstructions } from "../opencode/checkout-instructions";
-import { openCodeOutsideInstructionLink, shownPath } from "../opencode/instruction-links";
+import { outsideInstructionRefusal } from "../opencode/instruction-links";
 import { stripEngineAuthorityEnv } from "../shared/config-isolation";
 import { insideCheckout } from "../shared/inside-checkout";
 import { spawnStdioAgent } from "../shared/stdio-process";
@@ -46,9 +46,8 @@ export const cursorHostAgentOptions = (cwd: string, env: Readonly<Record<string,
 
 /** Refuses a checkout whose instruction files lead out of it, as OpenCode's and Antigravity's sessions on a host do. */
 export async function checkCursorHostCheckout(cwd: string): Promise<void> {
-  const link = await openCodeOutsideInstructionLink(cwd);
-  if (link) throw new AgentFailureError({ kind: "protocol-error", agentId: "cursor", stage: "newSession",
-    message: `Cursor can't run in this checkout: ${shownPath(link)} links outside it, and Cursor would read that file as instructions. Replace the link with a plain file.` });
+  const message = await outsideInstructionRefusal("Cursor", cwd);
+  if (message) throw new AgentFailureError({ kind: "protocol-error", agentId: "cursor", stage: "newSession", message });
 }
 
 /** Said before a session's first message: Cursor loads nothing from the checkout itself there. */

@@ -4,7 +4,7 @@ import { buildSpawnEnvWithLoginPath } from "../shared/login-shell-path";
 import { openCodeEmptyPromptNotice, projectOpenCodeCommands } from "./commands";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV, openCodeCheckoutInstructions, writeOpenCodeInstructions } from "./checkout-instructions";
 import { openCodeEnvironment, openCodeLaunchEnvironment } from "./environment";
-import { openCodeOutsideInstructionLink, shownPath } from "./instruction-links";
+import { outsideInstructionRefusal } from "./instruction-links";
 import { OPENCODE_HOST_QUESTIONS_ENV, prepareOpenCodeHostQuestions, prepareOpenCodePermissions } from "./permission-defaults";
 import { openCodeRuntime } from "./runtime";
 import { openCodePermissionChild, projectOpenCodeTool, receiveOpenCodeChild } from "./updates";
@@ -23,10 +23,7 @@ export const openCodeDescriptor: AcpProviderDescriptor = {
   loginCommand: { binary: "opencode", args: ["auth", "login"] },
   outputTokens: "excludes-thought",
   clientMetadata: { "opencode/child-session-updates": true },
-  async checkCheckout(cwd) {
-    const link = await openCodeOutsideInstructionLink(cwd);
-    if (link) throw new Error(`OpenCode can't run in this checkout: ${shownPath(link)} links outside it, and OpenCode would read that file as instructions. Replace the link with a plain file.`);
-  },
+  checkoutRefusal: cwd => outsideInstructionRefusal("OpenCode", cwd),
   launch: async context => {
     const env = await buildSpawnEnvWithLoginPath(context.env);
     const text = env[OPENCODE_CHECKOUT_INSTRUCTIONS_ENV] === "1" ? openCodeCheckoutInstructions(context.cwd) : "";
