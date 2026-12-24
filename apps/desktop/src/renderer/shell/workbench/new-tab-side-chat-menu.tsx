@@ -191,6 +191,6 @@ function SideChatItems({ scope, folder, onDone }: { scope: string; folder: strin
 function ClosedSideChatStatus({ chatId }: { chatId: string }) {
   const awaiting = useChatAwaitingKind(chatId);
   const working = useSessionsStore((state) =>
-    workingActivity(state.sessions[chatId], state.pendingLocalTurns[chatId]) !== null);
+    workingActivity(state.sessions[chatId], state.pendingLocalTurns[chatId], state.askingChats.has(chatId)) !== null);
   return awaiting ? "Closed · Needs you" : working ? "Closed · Working" : "Closed";
 }

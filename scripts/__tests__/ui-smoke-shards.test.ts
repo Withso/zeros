@@ -128,6 +128,7 @@ const originalOrder = [
   "scroll-area-drag",
   "cloud-chat-edits",
   "local-commands",
+  "cloud-handouts",
   "notify-user",
   "cloud-workspace-details",
   "file-links",
