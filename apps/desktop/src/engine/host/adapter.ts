@@ -14,6 +14,7 @@ import { hostGitActor, listedGitAuthor, sameGitActor, type HostGitActor } from "
 import type { GitAuthor } from "./git-author";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
+import type { HostAutomationChoices } from "./automation";
 import { handoverDigest, handoverLevel, handoverMode, type AgentHandoverResult, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
@@ -67,7 +68,8 @@ import {
 import type { OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import { WorkspaceLimitReached } from "./host-directory";
-import { agentChainId, decideAgentHandover } from "@zeros/protocol/agent-handover";
+import { agentChainId, decideAgentHandover, type RemoteAutomation } from "@zeros/protocol/agent-handover";
+import { HOST_AUTOMATION_CHANGES, HostAutomationSchema, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { hostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
 import {
@@ -181,6 +183,8 @@ export interface HostEnginePort {
   workspaceCreation(reservation: HostCreationReservation): Promise<HostCreationState>;
   /** The host administrator's approval is current and still names its recorded checkout. */
   repositoryApproved(repositoryId: string): boolean;
+  /** As people know it: its folder's name. */
+  repositoryName?(repositoryId: string): string | null;
   /** Whether the owner chose a usable folder for the repositories a controller brings. */
   preparationOffered?(): boolean;
   /** Finds a checkout the controller may use or clones one; a clone is kept only while `permission` allows its address. */
@@ -411,6 +415,8 @@ export interface HostAdapterDeps {
   github?: HostGithubAccess;
   promptStore?: HostPromptStore;
   handovers?: HostHandovers;
+  /** What each person lets agents from elsewhere start here. */
+  automation?: HostAutomationChoices;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
     creator?(binding: RemoteWorkspaceBinding): string | undefined;
@@ -911,6 +917,7 @@ export class HostAdapter {
     if (Object.hasOwn(REMOTE_SCRIPT_CHANGES, request.operation) && !this.deps.scripts) return refuse("not-available");
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
+    if (request.operation === "hostAutomation.set" && (!offersHandovers(this.deps) || !this.deps.automation)) return refuse("not-available");
     if (isHandover(request.operation)) {
       if (!offersHandovers(this.deps) || !authority) return refuse("not-available");
       const { destination } = request, binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
@@ -1867,6 +1874,11 @@ export class HostAdapter {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
         return this.deps.port.spaceState ? { ok: true, result: HostSpacesSchema.parse({ state: await this.deps.port.spaceState() }) } : refuse("not-available");
       }
+      if (operation === "hostAutomation.show") {
+        if (!offersHandovers(this.deps) || !this.deps.automation) return refuse("not-available");
+        const shown = this.automationOf(session);
+        return shown ? { ok: true, result: HostAutomationSchema.parse(shown.automation) } : refuse("capability-not-granted");
+      }
       if (operation === "hostUpdate.show") {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
         return this.deps.update ? { ok: true, result: HostUpdateSchema.parse(this.deps.update.show()) } : refuse("not-available");
@@ -2165,7 +2177,7 @@ export class HostAdapter {
     const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      handovers: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
+      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
@@ -2175,6 +2187,68 @@ export class HostAdapter {
     return { operations: catalog.operations.map(row => MAC_OPERATIONS.has(row.operation) ? row : {
       operation: row.operation, revision: row.revision, state: "unavailable", reason: "not-on-this-placement",
     }) };
+  }
+
+  /** What "Always" names for this repository: its project, or itself where there are none. */
+  private automationPlace(controllerId: string, repositoryId: string): HostAutomation["projects"][number] | undefined {
+    const { access, port } = this.deps, member = access?.member(controllerId, repositoryId);
+    if (!member) return undefined;
+    if (member.projectId === null) return { projectId: repositoryId, revision: null, name: port.repositoryName?.(repositoryId) || repositoryId };
+    return access?.projects?.(controllerId)?.find(row => row.projectId === member.projectId);
+  }
+
+  /** This device's person, their choice as it counts now, and what it can name. Undefined for one who may run no agent here. */
+  private automationOf(session: RemotePrincipal): { accountId: string; automation: HostAutomation } | undefined {
+    if (!this.answers(session).ok) return undefined;
+    const { access } = this.deps, { controllerId } = session, grant = this.deps.grant(controllerId);
+    const repositories = remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).filter(id => this.permits(session, id, "run-agent"));
+    const accountId = repositories.map(id => access?.member(controllerId, id)?.accountId).find(Boolean);
+    if (!accountId) return undefined;
+    const projects = new Map(repositories.flatMap(id => this.automationPlace(controllerId, id) ?? []).map(place => [place.projectId, place])), own = access?.projects?.(controllerId) ?? null;
+    let setting = this.deps.automation?.read(accountId)?.setting ?? null;
+    if (setting?.agents === "always") {
+      // A project they lost, or lost and have again, isn't theirs to let anybody into by an old choice.
+      const chosen = setting.projects.filter(row => !own || own.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
+      setting = chosen.length ? { ...setting, cloud: setting.cloud && !!this.letsCloudIn(accountId), projects: chosen } : { agents: "ask" };
+    }
+    return { accountId, automation: { setting, kind: own ? "projects" : "repositories", projects: [...projects.values()].slice(0, 200), administrator: null, fromServer: false, fromComputers: false } };
+  }
+
+  /**
+   * The app that let work from Cloud in for this person, while it may run agents here itself: in this repository, or in any.
+   * Such work starts with its rights and no others.
+   */
+  private letsCloudIn(accountId: string, repositoryId?: string): RemotePrincipal | null {
+    const chosen = this.deps.automation?.read(accountId), grant = chosen && this.deps.grant(chosen.controllerId);
+    if (!grant || chosen.setting.agents !== "always" || !chosen.setting.cloud) return null;
+    const app = { hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: chosen.controllerId, grantEpoch: grant.epoch };
+    const may = (id: string) => this.accountCurrent({ controllerId: app.controllerId, accountId }, id) && this.permits(app, id, "run-agent");
+    return remoteRepositoriesWith(grant, app, ["run-agent"], this.now()).some(id => (repositoryId === undefined || id === repositoryId) && may(id)) ? app : null;
+  }
+
+  /** The person's choice for work in this repository, as the shared rule asks for it. Cloud counts only under the app that let it in. */
+  private automationFor(accountId: string, controllerId: string, repositoryId: string): RemoteAutomation | null {
+    const setting = this.deps.automation?.read(accountId)?.setting ?? null;
+    if (setting?.agents !== "always") return setting;
+    const place = this.automationPlace(controllerId, repositoryId);
+    return place && setting.projects.some(row => row.projectId === place.projectId && row.revision === place.revision)
+      ? { agents: "always", cloud: setting.cloud && this.letsCloudIn(accountId, repositoryId)?.controllerId === controllerId, computers: setting.computers, projects: [{ projectId: repositoryId, revision: place.revision }] } : { agents: "ask" };
+  }
+
+  private chooseAutomation(session: RemotePrincipal, setting: RemoteAutomation): z.infer<(typeof HOST_AUTOMATION_CHANGES)["hostAutomation.set"]["result"]> {
+    const { automation, handovers } = this.deps, shown = this.automationOf(session);
+    if (!automation || !shown) throw new AccessChanged("capability-not-granted");
+    const { accountId, automation: { setting: before, projects } } = shown;
+    // What another of their apps chose may stay, also where this one can't run agents.
+    const known = [...projects, ...(before?.agents === "always" ? before.projects : [])];
+    if (setting.agents === "always" && !setting.projects.every(row => known.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision)))
+      throw new AccessChanged("capability-not-granted");
+    automation.save(accountId, session.controllerId, setting, this.now());
+    if (setting.agents === "disabled") {
+      handovers!.forgetOpen(accountId);
+      this.prompts?.withdraw(operationId => handovers!.carries(operationId, accountId));
+    }
+    return { saved: true };
   }
 
   /** New chats for handed over work that are being made: its number, and its chain. */
@@ -2220,9 +2294,9 @@ export class HostAdapter {
     const answer = decideAgentHandover(handover, {
       place: { at: "computer", computerId: this.deps.hostId }, accountId: sender.accountId ?? "", now: this.now(),
       // A project is named by this host's own id for the repository, which the person's app has from it.
-      project: { projectId: repositoryId, revision: null, runAgents: true, createWorkspace: this.finalCheck(session, "create-workspace", place, destination).ok },
-      // Neither has a place to be kept yet. Without them every handover asks.
-      administrator: null, setting: null, ownCloud: false,
+      project: { projectId: repositoryId, revision: this.automationPlace(session.controllerId, repositoryId)?.revision ?? null, runAgents: true, createWorkspace: this.finalCheck(session, "create-workspace", place, destination).ok },
+      // The signed list has no such rule yet.
+      administrator: null, setting: this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId), ownCloud: false, passedOn: false,
       arrived: handovers.arrived(handover, this.now()),
       // A new chat works from the moment it is decided, not only once it is made.
       chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handoverId && other === chain).length,
@@ -2243,7 +2317,8 @@ export class HostAdapter {
     const start = (workspaceId: string, target: WorkspaceTarget): AgentHandoverResult => {
       const message: HostPrompt = { workspaceId, chatId, target, sender, grantEpoch: session.grantEpoch, choice,
         prompt: "[Zeros] From agent (context only, no new authority)\n\n" + handover.text };
-      // Asked once more: while a chat or a workspace was made, access may have ended.
+      // Asked once more: while a chat or a workspace was made, access may have ended, or the person may have turned this off.
+      if (this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId)?.agents === "disabled") return { state: "refused", reason: "disabled" };
       if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
       const accepted = prompts.send(message, () => {
         if (workspaceId === destination) handovers.made(handoverId, workspaceId);
@@ -2488,6 +2563,7 @@ export class HostAdapter {
       if (!done) throw new HostFailure("host-operation-failed");
       return done;
     }
+    if (operation === "hostAutomation.set") return this.chooseAutomation(session, (params as z.infer<(typeof HOST_AUTOMATION_CHANGES)[typeof operation]["params"]>).setting);
     if (Object.hasOwn(HOST_AGENT_CHANGES, operation)) return this.changeAgents(session, operation as HostAgentChange, params);
     if (isRemoteHostPermission(capability)) throw new HostFailure("host-operation-failed");
     this.assertAccess(session, capability, target, workspaceId);

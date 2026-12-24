@@ -1,4 +1,5 @@
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
@@ -140,6 +141,7 @@ export const HOST_OPERATION_PARAMS = {
   "hostAgents.cancel": HOST_AGENT_CHANGES["hostAgents.cancel"].params,
   "hostUpdate.start": HOST_UPDATE_CHANGES["hostUpdate.start"].params,
   "hostUpdate.cancel": HOST_UPDATE_CHANGES["hostUpdate.cancel"].params,
+  "hostAutomation.set": HOST_AUTOMATION_CHANGES["hostAutomation.set"].params,
 } as const;
 
 export const TRANSCRIPT_WINDOW_LIMIT = 200;
@@ -161,6 +163,7 @@ export const HOST_READ_PARAMS = {
   "workspace.access": RemoteWorkspaceAccessParamsSchema,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].params,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].params,
+  "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].params,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].params,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].params,
@@ -189,4 +192,4 @@ export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
 export type HostReadName = keyof typeof HOST_READ_PARAMS;
 
 /** Reads about the whole computer. They name it, and no workspace. */
-export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS].flatMap(reads => Object.keys(reads)));
+export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS].flatMap(reads => Object.keys(reads)));

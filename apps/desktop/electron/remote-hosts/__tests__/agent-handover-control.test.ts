@@ -135,6 +135,19 @@ describe("the way from the engine to another computer", () => {
     expect((await ask({ action: "computers" }))?.data).toMatchObject([{ takesWork: "no", agents: [] }, {}]);
   });
 
+  it("tells an agent what the person chose there, and still that a computer asks when it can't say", async () => {
+    const { ask, hosts } = setup(), WEB = { projectId: "web", revision: null }, APP = { projectId: "app", revision: null }, read = vi.mocked(hosts.read), before = read.getMockImplementation()!;
+    const says = async (setting: object | null, change: object = {}) => {
+      read.mockImplementation(async (host, operation, ...rest) => operation !== "hostAutomation.show" ? before(host, operation, ...rest) : { ok: true, result: {
+        setting, kind: "repositories", projects: [{ ...WEB, name: "website" }, { ...APP, name: "app" }], administrator: null, fromServer: false, fromComputers: false, ...change } });
+      return ((await ask({ action: "computers" }))?.data as { takesWork: string }[])[0]!.takesWork;
+    };
+    const always = (...projects: object[]) => ({ agents: "always", cloud: false, computers: false, projects });
+    expect([await says(null), await says({ agents: "ask" }), await says({ agents: "disabled" }), await says(always(WEB)), await says(always(WEB, APP)), await says(always(WEB, { ...APP, revision: 3 }))])
+      .toEqual(["asks", "asks", "no", "asks", "yes", "asks"]);
+    expect([await says(always(WEB, APP), { administrator: "disabled" }), await says({ agents: "later" })]).toEqual(["no", "asks"]);
+  });
+
   it("reads one chat's state and its text, not its tools", async () => {
     const { ask, hosts } = setup(), at = 5, turnId = randomUUID();
     const entries: object[] = [{ seq: 1, turnId, recordedAt: at, kind: "user", text: "Run the tests" }, { seq: 2, turnId, recordedAt: at, kind: "update", update: {} }, { seq: 3, turnId, recordedAt: at, kind: "text", text: "All " },

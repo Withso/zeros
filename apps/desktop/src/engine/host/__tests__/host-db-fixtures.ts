@@ -33,11 +33,14 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
   const handed = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 25").get();
   if (handed && db.prepare("SELECT 1 FROM host_handovers UNION ALL SELECT 1 FROM host_stopped_chats").get())
     throw new Error("A schema 7 host cannot preserve work that agents elsewhere handed over.");
+  const chosen = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 26").get();
+  if (chosen && db.prepare("SELECT 1 FROM host_automation").get()) throw new Error("A schema 7 host cannot preserve what a person let agents elsewhere do.");
   const people = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 21").get();
   if (people && db.prepare("SELECT 1 FROM host_directory UNION ALL SELECT 1 FROM host_prompt_states UNION ALL SELECT 1 FROM host_device_consents").get())
     throw new Error("A schema 7 host cannot preserve an enrollment, a waiting message or a device's consents.");
   db.exec(`
     BEGIN IMMEDIATE;
+    ${chosen ? "DROP TABLE host_automation;" : ""}
     ${handed ? "DROP TABLE host_handovers; DROP TABLE host_stopped_chats;" : ""}
     ${personal ? `DROP TRIGGER host_personal_projects_follow; DROP TRIGGER host_personal_projects_listed;
       DROP TRIGGER host_personal_projects_release; DROP TABLE host_personal_projects;` : ""}

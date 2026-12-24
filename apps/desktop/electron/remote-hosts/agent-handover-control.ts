@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { HostAutomationSchema } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
   HANDOVER_START_MS, HandoverAnswerSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent,
@@ -78,14 +79,18 @@ export class AgentHandoverControl {
   private async computers(): Promise<HandoverComputer[]> {
     return Promise.all(this.deps.hosts.list().map(async ({ hostId, name, online, repositories, labels }) => {
       const usable = Object.entries(repositories).filter(([, may]) => may.includes("run-agent") && may.includes("read"));
-      const [takes, agents] = online ? await Promise.all([
+      const [takes, agents, automation] = online ? await Promise.all([
         this.deps.hosts.takes(hostId).catch(() => false),
         this.deps.hosts.read(hostId, "agents.list", undefined, {}).catch(() => null),
-      ]) : [false, null];
+        this.deps.hosts.read(hostId, "hostAutomation.show", { kind: "host", hostId }, {}).catch(() => null),
+      ]) : [false, null, null];
+      const chosen = automation?.ok ? HostAutomationSchema.safeParse(automation.result).data : undefined, setting = chosen?.setting;
+      const off = chosen?.administrator === "disabled" || setting?.agents === "disabled";
+      const always = setting?.agents === "always" && chosen!.projects.every(row => setting.projects.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
       return {
         computer: hostId, name, online,
-        // Nobody can choose anything else yet: every computer that takes work asks first.
-        takesWork: takes && usable.length ? "asks" as const : "no" as const,
+        // "yes" only where nothing would ask. What this says is a hint: the computer decides about each piece of work.
+        takesWork: !takes || !usable.length || off ? "no" as const : always ? "yes" as const : "asks" as const,
         repositories: usable.map(([repository, may]) => ({ repository, name: labels[repository] ?? repository, newWorkspaces: may.includes("create-workspace") })),
         agents: agents?.ok ? (agents.result as RemoteAgentsList).agents.filter(row => row.allowed && !row.unavailable.length).map(row => row.provider) : [],
       };

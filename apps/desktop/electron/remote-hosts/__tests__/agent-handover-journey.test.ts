@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { expect, it, onTestFinished, vi } from "vitest";
+import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
+import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { REMOTE_PROTOCOL } from "@zeros/protocol/remote-host";
 import { REMOTE_DEVICE_KEY_VERSIONS, signRemoteAdmission, verifyRemoteWelcome, type RemoteIntroduction } from "@zeros/protocol/remote-pairing";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../../src/engine/db/index";
@@ -93,4 +95,17 @@ it("hands work from a Local chat to another computer, which starts it once and t
   const { items } = await elsewhere.messages("lead", row.sessionId, {});
   expect(items.filter(item => item.role === "user").map(item => item.text.split("\n").at(-1))).toEqual(["Run the tests", "And the linter"]);
   expect(asked).toHaveLength(2);
+  h.port.finish(started()[1]!.turnId);
+
+  // The person chooses "Always" for the project of that repository on the computer itself, and turns it off again.
+  const choose = async (setting: RemoteAutomation) => expect(await hosts.operate(HOST, "hostAutomation.set", { kind: "host", hostId: HOST }, { setting })).toEqual({ ok: true, result: { saved: true } });
+  const shown = await read("hostAutomation.show", { kind: "host", hostId: HOST }) as { result: HostAutomation };
+  await choose({ agents: "always", cloud: false, computers: false, projects: shown.result.projects.map(({ projectId, revision }) => ({ projectId, revision })) });
+  expect(await line.computers()).toMatchObject([{ takesWork: "yes" }]);
+  await elsewhere.start(from, { ...start, text: "Without a question" }, claim("three"), () => {});
+  await expect.poll(() => started().length).toBe(3);
+  await choose({ agents: "disabled" });
+  expect(await line.computers()).toMatchObject([{ takesWork: "no" }]);
+  await expect(elsewhere.start(from, start, claim("four"), () => {})).rejects.toThrow("The person doesn't let agents from elsewhere work there.");
+  expect([asked.length, started().length]).toEqual([2, 3]);
 }, 30_000);

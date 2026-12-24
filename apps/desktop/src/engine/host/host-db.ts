@@ -1202,6 +1202,29 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE TABLE host_stopped_chats (chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
     `,
   },
+  {
+    version: 26,
+    name: "what each person lets agents elsewhere start",
+    sql: `
+      CREATE TABLE host_automation (
+        account_id    TEXT PRIMARY KEY,
+        setting       TEXT NOT NULL CHECK (json_valid(setting)),
+        -- The app that chose it last. Work that Zeros' server passes on has no more rights than this app.
+        controller_id TEXT NOT NULL,
+        chosen_at     INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      -- "Every repository, also those you add later" stays while the list names no device of the owner, as when they may not
+      -- connect computers for a time. It gives nothing then, and the server never lists a removed device again.
+      DROP TRIGGER host_personal_projects_listed;
+      CREATE TRIGGER host_personal_projects_listed AFTER UPDATE OF document ON host_directory
+        BEGIN
+          DELETE FROM host_personal_projects
+          WHERE machine_id IS NOT NEW.machine_id OR machine_id IS NOT json_extract(NEW.document, '$.machine.machineId')
+            OR owner_id IS NOT json_extract(NEW.document, '$.machine.ownerId')
+            OR json_extract(NEW.document, '$.machine.kind') IS NOT 'personal';
+        END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

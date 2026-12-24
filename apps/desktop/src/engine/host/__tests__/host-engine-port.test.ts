@@ -414,6 +414,7 @@ describe("approved repositories", () => {
     fs.renameSync(w.repo, `${w.repo}-other`);
     fs.renameSync(`${w.repo}-old`, w.repo);
     expect(port.repositoryApproved("a")).toBe(true);
+    expect([port.repositoryName("a"), port.repositoryName("unknown")]).toEqual([path.basename(w.repo), null]);
   });
 
   it("keeps an existing workspace readable after a macOS restart gives the volume a new device number", async () => {

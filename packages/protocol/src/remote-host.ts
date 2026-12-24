@@ -81,8 +81,8 @@ export type RemoteCapability = z.infer<typeof RemoteCapabilitySchema>;
 
 /** Permissions over the host itself. Kept apart from the repository
  * capabilities, so no grant on a repository can carry one. */
-export type RemoteHostPermission = 'prepare-repository' | 'manage-agents';
-const HOST_PERMISSIONS: ReadonlySet<string> = new Set<RemoteHostPermission>(['prepare-repository', 'manage-agents']);
+export type RemoteHostPermission = 'prepare-repository' | 'manage-agents' | 'own-automation';
+const HOST_PERMISSIONS: ReadonlySet<string> = new Set<RemoteHostPermission>(['prepare-repository', 'manage-agents', 'own-automation']);
 export const isRemoteHostPermission = (authority: string): authority is RemoteHostPermission => HOST_PERMISSIONS.has(authority);
 
 /** Identities are compared byte for byte (host.db keys, digests, bindings), so
@@ -182,7 +182,9 @@ export function authorizeRemoteHost(
 ): RemoteDecision {
   const standing = grantStanding(grant, principal, now);
   if (!standing.ok || !grant) return standing;
-  const held = { 'prepare-repository': !!grant.preparation, 'manage-agents': grant.manageAgents === true }[permission];
+  const held = { 'prepare-repository': !!grant.preparation, 'manage-agents': grant.manageAgents === true,
+    // Only about themselves. The host checks what the choice names.
+    'own-automation': true }[permission];
   return held ? { ok: true } : deny('capability-not-granted');
 }
 
@@ -425,6 +427,8 @@ const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = O
     'hostAgents.write': 'manage-agents', 'hostAgents.resize': 'manage-agents', 'hostAgents.allow': 'manage-agents',
     'hostAgents.install': 'manage-agents', 'hostAgents.cancel': 'manage-agents',
     // remote-host-update.ts
+    // remote-host-automation.ts
+    'hostAutomation.show': 'own-automation', 'hostAutomation.set': 'own-automation',
     // remote-host-spaces.ts
     'hostSpaces.show': 'manage-agents',
     'hostUpdate.show': 'manage-agents', 'hostUpdate.start': 'manage-agents', 'hostUpdate.cancel': 'manage-agents',

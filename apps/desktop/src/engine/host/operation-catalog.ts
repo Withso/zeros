@@ -26,6 +26,7 @@ const notSetUp = (detail: string): Missing => ({ reason: "not-set-up", detail })
 /** What a host may lack, the operations that need it, and how a client is told. */
 export const HOST_FEATURE_OPERATIONS = {
   handovers: { missing: absent, operations: ["agent.handover", "agent.handoverApart"] },
+  automation: { missing: absent, operations: ["hostAutomation.show", "hostAutomation.set"] },
   scripts: { missing: absent, operations: [...Object.keys(REMOTE_SCRIPT_CHANGES), ...Object.keys(REMOTE_SCRIPT_READS)] },
   publishing: { missing: notSetUp("github"), operations: ["git.fetch", "git.push", "git.merge"] },
   preparation: { missing: notSetUp("clone-folder"), operations: ["repository.prepare", "repository.cancelPrepare"] },

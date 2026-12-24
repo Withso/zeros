@@ -244,6 +244,12 @@ export class HostPromptQueue {
     return true;
   }
 
+  /** What waits and is named here won't start any more. */
+  withdraw(which: (operationId: string) => boolean): void {
+    for (const chat of this.chats.values()) for (const { sender: { operationId } } of chat.waiting) if (which(operationId)) this.revoked.add(operationId);
+    this.recheck();
+  }
+
   recheck(): void {
     if (this.closed) return;
     try { this.observe(); } catch { return; }

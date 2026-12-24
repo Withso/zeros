@@ -6,7 +6,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
 import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
+import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
 import type { RemoteAccessFrame, RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal } from "@zeros/protocol/remote-host";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
@@ -905,6 +907,91 @@ it.each([403, 410])("asks at least every five minutes while it is refused with %
   } finally { vi.useRealTimers(); }
 });
 
+describe("what a person lets agents from elsewhere start", () => {
+  const SHOP = randomUUID();
+  const project = (projectId: string, revision = 1): Member["projects"][number] => ({ projectId, revision, capabilities: ALL, otherWorkspaces: true, workspaceLimit: null });
+  /** Repositories `web` and `api` are in one project, `shop` in another. */
+  async function chosenHost(kind: "organization" | "personal" = "organization") {
+    const host = await enrolledHost({ kind }), { hostDb } = host.profile, all = { web: ALL, api: ALL, shop: ALL };
+    for (const id of ["api", "shop"]) {
+      const repo = tempDir("zhd-repo-");
+      cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+      execFileSync("git", ["init", "-q", repo], { env: { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+      host.services.repositories.approve(id, repo);
+      if (kind === "organization") hostDb.prepare("INSERT INTO host_repository_projects VALUES (?, ?, 0)").run(id, id === "api" ? WEB : SHOP);
+    }
+    const people = Object.fromEntries((["arun", "priya"] as const).map(who => {
+      const grant = host.services.controllers.regrant(host.people[who].controllerId, { repositories: all });
+      return [who, { ...host.people[who], grantEpoch: grant.epoch }];
+    })) as Host["people"];
+    const members = (arun: Partial<Member> = {}) => [{ ...host.arun, projects: [project(WEB), project(SHOP)], ...arun }, host.priya];
+    if (kind === "organization") host.plane.publish({ projects: [{ projectId: WEB, name: "Web" }, { projectId: SHOP, name: "Shop" }], members: members() });
+    await answered(host);
+    const place = { kind: "host", hostId: HOST } as const;
+    const show = async (principal = people.arun) => {
+      const read = await host.services.adapter.read(principal, { principal, operation: "hostAutomation.show", destination: place });
+      if (!read.ok) throw new Error(read.reason);
+      return read.result as HostAutomation;
+    };
+    const choose = async (setting: RemoteAutomation, principal = people.arun) => {
+      const sent = operation(principal, "hostAutomation.set", place as never, { setting });
+      expect(await host.services.adapter.operate(principal, sent.request, sent.params)).toEqual({ ok: true, result: { saved: true } });
+    };
+    const lead = { at: "computer", computerId: randomUUID(), workspaceId: "ws", chatId: "lead" } as const;
+    /** What the host answers to new work in this repository. */
+    const hand = async (repositoryId: string, who: "arun" | "priya" = "arun") => {
+      const handover: AgentHandover = { version: 1, handoverId: randomUUID(), sentBy: "agent", startedBy: { accountId: who === "arun" ? ARUN : PRIYA, name: null, chat: lead },
+        from: { chat: lead, title: null, depth: 0, mode: "ask" }, handOns: 1, personAt: Date.now(), text: "Look at the tests",
+        to: { kind: "new-chat", at: { at: "computer", computerId: HOST }, projectId: repositoryId, workspace: { kind: "new", name: null, baseBranch: null }, provider: "claude", model: null, effort: null, name: null, mode: "ask" } };
+      const answer = await run(host, people[who], "agent.handoverApart", repoDestination(repositoryId), { handover, agreed: false });
+      const state = answer.ok ? (answer.result as { state: string }).state : answer.reason;
+      return state === "queued" || state === "started" ? "yes" : state;
+    };
+    return { ...host, people, members, show, choose, hand };
+  }
+  const always = (...projects: { projectId: string; revision: number | null }[]): RemoteAutomation => ({ agents: "always", cloud: false, computers: false, projects });
+
+  it("covers every repository of a chosen project and no other, for that person alone", async () => {
+    const host = await chosenHost();
+    expect(await host.show()).toEqual({ setting: null, kind: "projects", administrator: null, fromServer: false, fromComputers: false,
+      projects: [{ projectId: WEB, revision: 1, name: "Web" }, { projectId: SHOP, revision: 1, name: "Shop" }] });
+    await host.choose(always({ projectId: WEB, revision: 1 }));
+    expect([await host.hand("web"), await host.hand("api"), await host.hand("shop"), await host.hand("web", "priya")]).toEqual(["yes", "yes", "ask", "ask"]);
+    // A repository that belongs to another project now follows that one.
+    host.profile.hostDb.prepare("UPDATE host_repository_projects SET project_id = ? WHERE repository_id = 'api'").run(SHOP);
+    expect([await host.hand("web"), await host.hand("api")]).toEqual(["yes", "ask"]);
+  });
+
+  it("asks again in a project that was lost and given back, and says so", async () => {
+    const host = await chosenHost();
+    await host.choose(always({ projectId: WEB, revision: 1 }, { projectId: SHOP, revision: 1 }));
+    host.plane.publish({ members: host.members({ projects: [project(SHOP)] }) }); await answered(host);
+    expect((await host.show()).setting).toEqual(always({ projectId: SHOP, revision: 1 }));
+    host.plane.publish({ members: host.members({ projects: [project(WEB, 2), project(SHOP, 2)] }) }); await answered(host);
+    expect([(await host.show()).setting, await host.hand("web"), await host.hand("shop")]).toEqual([{ agents: "ask" }, "ask", "ask"]);
+  });
+
+  it("forgets the choice of somebody who was taken off the computer", async () => {
+    const host = await chosenHost();
+    await host.choose({ agents: "disabled" });
+    expect(await host.hand("web")).toBe("refused");
+    host.plane.publish({ members: [host.priya] }); await answered(host);
+    host.plane.publish({ members: host.members() }); await answered(host);
+    expect([(await host.show()).setting, await host.hand("web")]).toEqual([null, "ask"]);
+  });
+
+  it("names the repositories of a computer that has no projects, and forgets the choice when it leaves Zeros", async () => {
+    const host = await chosenHost("personal");
+    Object.assign(host.port, { repositoryName: (id: string) => id === "shop" ? null : `The ${id}` });
+    const shown = await host.show();
+    expect([shown.kind, shown.projects.map(({ projectId, revision, name }) => [projectId, revision, name])]).toEqual(["repositories", [["web", null, "The web"], ["api", null, "The api"], ["shop", null, "shop"]]]);
+    await host.choose(always({ projectId: "api", revision: null }));
+    expect([await host.hand("api"), await host.hand("web")]).toEqual(["yes", "ask"]);
+    new HostDirectoryStore(host.profile.hostDb).release(Date.now());
+    expect(host.profile.hostDb.prepare("SELECT count(*) FROM host_automation").pluck().get()).toBe(0);
+  });
+});
+
 describe("a personal machine", () => {
   it("keeps personal projects bound to the same device, owner, machine and workspace restriction across restart", async () => {
     const host = await enrolledHost({ kind: "personal" });
@@ -1037,26 +1124,46 @@ describe("a personal machine", () => {
     expect(() => host.services.controllers.personalProjects(host.people.arun.controllerId)).toThrow(/organization/);
   });
 
-  it("never expands a pairing or carries all personal projects past removal and re-registration", async () => {
+  it("never expands a pairing, and keeps all personal projects while the list names no device, without any access meanwhile", async () => {
     const host = await enrolledHost({ kind: "personal" });
     await answered(host);
-    const { controllers } = host.services, id = host.people.arun.controllerId;
+    const { controllers, repositories } = host.services, id = host.people.arun.controllerId;
     controllers.regrant(id, { repositories: { web: ["read"] } });
     const preview = controllers.personalProjects(id).preview;
     expect(() => controllers.personalProjects(id, { preview, capabilities: ["read", "edit"] })).toThrow(/pairing/);
     controllers.personalProjects(id, { preview, capabilities: ["read"] });
+    const repo = tempDir("zhd-later-");
+    cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+    execFileSync("git", ["init", "-q", repo]);
+    repositories.approve("notes", repo);
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ["read"], notes: ["read"] });
     const saved = () => host.profile.hostDb.prepare("SELECT count(*) FROM host_personal_projects").pluck().get();
-    expect(saved()).toBe(1);
     const members = host.plane.facts.members;
     host.plane.publish({ members: [{ ...members[0]!, devices: [] }] });
     await answered(host);
-    expect(saved()).toBe(0);
+    expect(saved()).toBe(1);
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ["read"] });
+    expect(() => controllers.personalProjects(id)).toThrow(/listed/);
     host.plane.publish({ members });
     await answered(host);
-    expect(controllers.personalProjects(id).capabilities).toBeNull();
-    controllers.personalProjects(id, { preview: controllers.personalProjects(id).preview, capabilities: ["read"] });
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ["read"], notes: ["read"] });
     controllers.revoke(id);
     expect(saved()).toBe(0);
+  });
+
+  it.each<[string, Pick<RemoteDirectory["machine"], "kind" | "ownerId">]>([
+    ["somebody else", { kind: "personal", ownerId: PRIYA }],
+    ["an organization", { kind: "organization", ownerId: ORG }],
+  ])("ends all personal projects for good once the computer is listed for %s", async (_, owned) => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { controllers } = host.services, id = host.people.arun.controllerId, { machine, members } = host.plane.facts;
+    controllers.personalProjects(id, { preview: controllers.personalProjects(id).preview, capabilities: ["read"] });
+    host.plane.publish({ maxAgeMs: owned.kind === "personal" ? null : DAY, machine: { ...machine, ...owned }, members: [{ ...members[0]!, ...(owned.kind === "personal" && { accountId: owned.ownerId }) }] });
+    await answered(host);
+    host.plane.publish({ maxAgeMs: null, machine, members });
+    await answered(host);
+    expect(controllers.personalProjects(id).capabilities).toBeNull();
   });
 
   it("gives its owner every workspace it had, for all their devices, and never runs out", async () => {
