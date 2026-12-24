@@ -11,7 +11,7 @@ import { requestMachineSettings } from "../settings-navigation";
 
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
-  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; noAccess?: true; organizationId?: string | null }[],
+  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; paused?: true; noAccess?: true; organizationId?: string | null }[],
   disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0, ownHosts: [] as string[],
 }));
 // Each test signs in anew, so none sees the list another one read.
@@ -506,6 +506,15 @@ it.each([["says no", async () => false], ["fails", async () => { throw new Error
   expect(dialog()).not.toBeNull();
   await click("Cancel");
   expect([rowOf("studio-linux"), forget.mock.calls]).toEqual(["studio-linuxOffline", []]);
+});
+
+it("says at a computer that Zeros paused, instead of Offline", async () => {
+  state.machines = [{ ...machine, reconnects: true, paused: true }];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId })]);
+  mount();
+  await settle();
+  expect(rowOf("studio-linux")).toBe("studio-linuxPaused by Zeros");
 });
 
 it("offers to try again when Zeros' list can't be loaded, and keeps the ones it has", async () => {

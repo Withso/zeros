@@ -38,7 +38,7 @@ function computer() {
   };
   const list = { agents, checkedAt: 1 };
   h.bridge = bridge as never;
-  const connect = async (connected: boolean) => { host = { ...host, connected }; await act(async () => { for (const listener of [...h.listeners]) listener(); }); await settle(); };
+  const connect = async (connected: boolean, paused?: true) => { host = { ...host, connected, ...(paused && { paused }) }; await act(async () => { for (const listener of [...h.listeners]) listener(); }); await settle(); };
   return { calls, saved, statuses, agents, rows, host, answers, bridge, connect, sent: () => calls.map(call => call.operation) };
 }
 let c: ReturnType<typeof computer>;
@@ -332,6 +332,8 @@ it("creates nothing while the computer is offline", async () => {
   expect(off()).toBe(true);
   await act(async () => { prompt().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
   expect(line()).toContain("studio is offline.");
+  await c.connect(false, true);
+  expect([off(), line()?.includes("Paused by Zeros."), line()?.includes("offline")]).toEqual([true, true, false]);
   expect(c.calls).toEqual([]);
   expect(prompt().value).toBe("Fix the menu");
 });

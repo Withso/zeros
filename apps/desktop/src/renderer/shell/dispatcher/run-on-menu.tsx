@@ -5,6 +5,7 @@ import { machineOwner } from "../../features/remote-hosts/remote-create-here";
 import { remoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { useTeams } from "../../features/team/team-store";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
+import { PAUSED_BY_ZEROS } from "../../features/remote-hosts/remote-chat-words";
 import { Button } from "../../shared/ui/primitives/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -60,7 +61,7 @@ export function RunOnMenu({ machines, value, disabled, onPlacement, onMachine }:
             >
               <Server strokeWidth={1.5} aria-hidden />
               <span className="flex-1 truncate">{machine.name}</span>
-              {machine.connected ? elsewhere(machine) && <span className="text-fg3 max-w-24 truncate text-3xxs">{elsewhere(machine)}</span> : <span className="text-fg3 text-3xxs">Offline</span>}
+              {machine.connected ? elsewhere(machine) && <span className="text-fg3 max-w-24 truncate text-3xxs">{elsewhere(machine)}</span> : <span className="text-fg3 text-3xxs">{machine.paused ? PAUSED_BY_ZEROS : "Offline"}</span>}
               {typeof value !== "string" && value.pairing === machine.pairing && <Check className="text-fg1" aria-hidden />}
             </DropdownMenuItem>
           ))}

@@ -38,6 +38,9 @@ const REFUSALS: Record<string, string> = {
   uncertain: "No answer came back. The message may have been sent.",
 };
 
+/** Instead of "Offline" while Zeros has paused everybody's connections. The app connects again by itself, so nobody is asked to. */
+export const PAUSED_BY_ZEROS = "Paused by Zeros";
+export const offlineLine = (line: string, paused: boolean | undefined) => paused ? `${PAUSED_BY_ZEROS}.` : line;
 export const CHATS_OFFLINE = "Offline. Connect to see its chats.";
 export const FILES_OFFLINE = "Offline. Connect to see its files.";
 export const CHANGES_OFFLINE = "Offline. Connect to see its changes.";
