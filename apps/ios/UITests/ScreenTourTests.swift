@@ -50,6 +50,12 @@ final class ScreenTourTests: XCTestCase {
     @MainActor private func workspace(_ app: XCUIApplication, _ id: String) -> XCUIElement { app.buttons["workspace-" + id] }
     private let example = "44444444-4444-4444-8444-444444444444"
 
+    /// A choice leaves the View menu open; a tap beside it closes it.
+    @MainActor private func dismissMenu(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6)).tap()
+        _ = app.buttons["Reset"].firstMatch.waitForNonExistence(timeout: 5)
+    }
+
     /// Home's rows as on the board: every state, each grouping of the View menu, compact rows, archived workspaces and
     /// folded groups.
     @MainActor func testHomeRows() {
@@ -63,17 +69,32 @@ final class ScreenTourTests: XCTestCase {
         _ = app.buttons["Stop"].waitForExistence(timeout: 3)
         shoot(app, "home-13-stop-from-list")
         working.swipeRight()
-        for (choice, name) in [("Status", "home-39-by-status"), ("Pull request", "home-42-by-pull-request"),
-                               ("Last updated", "home-41-by-last-updated"), ("Archived", "home-48-archived"),
-                               ("Compact rows", "home-46-compact"), ("Repository", "home-46-compact-by-repository")] {
-            app.buttons["View options"].tap()
-            let option = app.buttons[choice]
-            guard option.waitForExistence(timeout: 5) else { return }
-            option.tap()
-            // Archived workspaces are the last group, below the first screen.
-            if choice == "Archived" { app.swipeUp() }
+        app.buttons["View options"].tap()
+        for (menu, name) in [("Sort", "home-17-sort"), ("Group", "home-23-group"), ("Show", "home-26-show")] {
+            app.buttons[menu].firstMatch.tap()
             shoot(app, name)
-            if choice == "Archived" { app.swipeDown() }
+            // A submenu's own title closes it again.
+            app.buttons[menu].firstMatch.tap()
+        }
+        dismissMenu(app)
+        for (path, name) in [(["Sort", "Created"], "home-27-by-created"), (["Sort", "Name"], "home-28-by-name"),
+                             (["Sort", "Last updated"], "home-01-by-last-updated"),
+                             (["Group", "Status"], "home-38-by-status"), (["Group", "Recency"], "home-39-by-recency"),
+                             (["Group", "PR state"], "home-40-by-pr-state"), (["Group", "None"], "home-42-no-groups"),
+                             (["Group", "Repository"], "home-01-by-repository"),
+                             (["Show", "Project name"], "home-45-project-name"), (["Compact view"], "home-46-compact"),
+                             (["Show archived"], "home-48-archived"), (["Reset"], "home-01-reset")] {
+            app.buttons["View options"].tap()
+            for title in path {
+                let option = app.buttons[title].firstMatch
+                guard option.waitForExistence(timeout: 5) else { return }
+                option.tap()
+            }
+            dismissMenu(app)
+            // Archived workspaces are the last group, below the first screen.
+            if path == ["Show archived"] { app.swipeUp() }
+            shoot(app, name)
+            if path == ["Show archived"] { app.swipeDown() }
         }
         app.buttons["group-repository:example/project"].tap()
         shoot(app, "home-05-folded")
@@ -134,7 +155,7 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 5))
         app.buttons["View options"].tap()
         shoot(app, "home-03-view-menu")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        dismissMenu(app)
         app.buttons["New Workspace"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["workspace-draft"].firstMatch.waitForExistence(timeout: 5))
         shoot(app, "new-01-new-workspace")

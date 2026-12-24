@@ -1,0 +1,113 @@
+import SwiftUI
+
+/// The Mac's View menu: the order and the groups of Home, what its rows show, compact rows and archived workspaces, each
+/// with a Reset at its end. A choice leaves the menu open, so the list changes behind it while you try several. Saved for
+/// the account.
+struct WorkspaceViewMenu: View {
+    let store: WorkspaceStore
+
+    var body: some View {
+        let view = store.view
+        Menu {
+            Section {
+                submenu("Sort", "lucide-arrow-up-down") { sort(view) }
+                submenu("Group", "lucide-rows-3") { group(view) }
+                submenu("Show", "lucide-eye") { show(view) }
+            }
+            Section {
+                toggle("Compact view", "lucide-rows-2", \.compact)
+                // Grouped by status, Archived is a group of its own.
+                toggle("Show archived", "lucide-archive", \.showArchived).disabled(view.grouping == .status)
+            }
+            reset(.all)
+        } label: {
+            Label { Text("View options") } icon: { Image("lucide-list-filter") }
+        }
+        .menuOrder(.fixed)
+        .menuActionDismissBehavior(.disabled)
+    }
+
+    @ViewBuilder private func sort(_ view: WorkspaceView) -> some View {
+        Section {
+            choice("Last updated", "lucide-clock-4", \.sort, .updated)
+            choice("Created", "lucide-calendar-plus", \.sort, .created)
+            choice("Name", "lucide-case-sensitive", \.sort, .name)
+        }
+        Section {
+            choice(view.sort == .name ? "A to Z" : "Newest first", "lucide-arrow-down", \.reversed, false)
+            choice(view.sort == .name ? "Z to A" : "Oldest first", "lucide-arrow-up", \.reversed, true)
+        }
+        Section { toggle("Needs you on top", "lucide-message-circle-question-mark", \.needsYouOnTop) }
+        reset(.sort)
+    }
+
+    @ViewBuilder private func group(_ view: WorkspaceView) -> some View {
+        Section {
+            ForEach(WorkspaceGrouping.allCases, id: \.self) { choice($0.title, $0.icon, \.grouping, $0) }
+        }
+        reset(.group)
+    }
+
+    @ViewBuilder private func show(_ view: WorkspaceView) -> some View {
+        Section("Always shown") {
+            Group {
+                Button {} label: { Label("Status", image: "lucide-circle-dot") }
+                Button {} label: { Label("Pull requests", image: "lucide-git-pull-request") }
+                Button {} label: { Label("Last updated", image: "lucide-clock-4") }
+            }
+            .disabled(true)
+        }
+        // A compact row has no line for it.
+        Section { toggle("Project name", "lucide-folder-git-2", \.showProjectName).disabled(view.compact) }
+        reset(.show)
+    }
+
+    private func submenu(_ title: LocalizedStringKey, _ icon: String, @ViewBuilder _ content: () -> some View) -> some View {
+        Menu(content: content) { Label(title, image: icon) }
+    }
+
+    /// One of several, with a tick on the one chosen; choosing it again changes nothing.
+    private func choice<Value: Equatable>(_ title: LocalizedStringKey, _ icon: String,
+                                          _ key: WritableKeyPath<WorkspaceView, Value> & Sendable, _ value: Value) -> some View {
+        Toggle(isOn: Binding(get: { store.view[keyPath: key] == value },
+                             set: { picked in if picked { store.change { $0[keyPath: key] = value } } })) {
+            Label(title, image: icon)
+        }
+    }
+
+    private func toggle(_ title: LocalizedStringKey, _ icon: String,
+                        _ key: WritableKeyPath<WorkspaceView, Bool> & Sendable) -> some View {
+        Toggle(isOn: Binding(get: { store.view[keyPath: key] }, set: { value in store.change { $0[keyPath: key] = value } })) {
+            Label(title, image: icon)
+        }
+    }
+
+    private func reset(_ menu: WorkspaceView.Menu) -> some View {
+        Section {
+            Button { store.change { $0.reset(menu) } } label: { Label("Reset", image: "lucide-rotate-ccw") }
+                .disabled(!store.view.changed(menu))
+        }
+    }
+}
+
+extension WorkspaceGrouping {
+    var title: LocalizedStringKey {
+        switch self {
+        case .repository: "Repository"
+        case .status: "Status"
+        case .recency: "Recency"
+        case .pullRequest: "PR state"
+        case .none: "None"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .repository: "lucide-book-marked"
+        case .status: "lucide-circle-dot"
+        case .recency: "lucide-calendar-clock"
+        case .pullRequest: "lucide-git-pull-request"
+        case .none: "lucide-minus"
+        }
+    }
+}

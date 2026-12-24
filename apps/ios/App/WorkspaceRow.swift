@@ -44,7 +44,7 @@ extension AccountStreamLiveState {
 }
 
 /// A workspace as in the Mac sidebar: its state's dot or the moving mark, its name, and below it what it reports, or when
-/// it was last active, with its pull requests. Compact rows are one line.
+/// it was last active, with its pull requests, and its project where the View menu shows it. Compact rows are one line.
 struct WorkspaceRowLink: View {
     let scope: OrganizationStores
     let row: CloudWorkspaceDocument
@@ -67,7 +67,7 @@ struct WorkspaceRowLink: View {
     }
 
     private var view: WorkspaceView { scope.workspaces.view }
-    private var marks: [PullRequestMark] { view.showPullRequests ? row.pullRequests : [] }
+    private var marks: [PullRequestMark] { row.pullRequests }
 
     private var state: RowState {
         let store = scope.workspaces
@@ -103,6 +103,11 @@ struct WorkspaceRowLink: View {
                     VStack(alignment: .leading, spacing: 2) {
                         name(state)
                         details(state)
+                        if view.showProjectName {
+                            Text(verbatim: row.project?.name ?? row.repository.repositoryName)
+                                .font(.subheadline).foregroundStyle(ZerosColor.quiet)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

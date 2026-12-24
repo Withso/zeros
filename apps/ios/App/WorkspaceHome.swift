@@ -27,9 +27,10 @@ struct WorkspaceHome: View {
         ZStack {
             ScrollViewReader { list in
                 home(store, content) {
-                    guard let first = store.groups(now: today).first else { return }
+                    guard let first = store.groups(now: today).first,
+                          let top = first.key == .all ? first.rows.first?.id : first.key.id else { return }
                     withAnimation(reduceMotion ? nil : .default) {
-                        list.scrollTo(first.key.id, anchor: .top)
+                        list.scrollTo(top, anchor: .top)
                         // Above the first group while it shows, and nothing to scroll to otherwise.
                         list.scrollTo(StaleBanner.row, anchor: .top)
                     }
@@ -49,7 +50,7 @@ struct WorkspaceHome: View {
             ToolbarItem(placement: .topBarLeading) { organizationMenu }.sharedBackgroundVisibility(.hidden)
             // Where there is nothing to arrange the View menu goes. With only archived workspaces left it shows them, and
             // where they couldn't be read it hides them again.
-            if place == .home, content != .empty, content != .unavailable || store.view.showArchived {
+            if place == .home, content != .empty, content != .unavailable || store.view.includesArchived {
                 ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
             }
         }
@@ -136,10 +137,12 @@ struct WorkspaceHome: View {
         let groups = store.groups(now: today)
         return ForEach(groups, id: \.key) { group in
             let folded = store.view.folds(group.key)
-            GroupHeading(group: group.key, count: group.rows.count, folded: folded, first: group.key == groups.first?.key) {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.change { $0.fold(group.key, !folded) } }
+            if group.key != .all {
+                GroupHeading(group: group.key, count: group.rows.count, folded: folded, first: group.key == groups.first?.key) {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.change { $0.fold(group.key, !folded) } }
+                }
+                .id(group.key.id)
             }
-            .id(group.key.id)
             if !folded {
                 ForEach(group.rows, id: \.id) { row in
                     WorkspaceRowLink(scope: scope, row: row, showsRepository: group.key.repository == nil)
@@ -364,58 +367,6 @@ private struct PlaceholderShape: View {
                 guard !reduceMotion else { return }
                 withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { dim = true }
             }
-    }
-}
-
-/// The board's View menu, as on the Mac: how Home groups, what rows show, and compact rows. Saved for the account.
-struct WorkspaceViewMenu: View {
-    let store: WorkspaceStore
-
-    var body: some View {
-        Menu {
-            Section("Group by") {
-                ForEach(WorkspaceGrouping.allCases, id: \.self) { grouping in
-                    // A tick on the one chosen; choosing it again changes nothing.
-                    Toggle(isOn: Binding(get: { store.view.grouping == grouping },
-                                         set: { picked in if picked { store.change { $0.grouping = grouping } } })) {
-                        Label { Text(grouping.title) } icon: { Image(grouping.icon) }
-                    }
-                }
-            }
-            Section("Show") {
-                Toggle(isOn: binding(\.showPullRequests)) { Label("Pull requests", image: "lucide-git-pull-request") }
-                Toggle(isOn: binding(\.showArchived)) { Label("Archived", image: "lucide-archive") }
-            }
-            Section {
-                Toggle(isOn: binding(\.compact)) { Label("Compact rows", image: "lucide-rows-2") }
-            }
-        } label: {
-            Label { Text("View options") } icon: { Image("lucide-list-filter") }
-        }
-    }
-
-    private func binding(_ key: WritableKeyPath<WorkspaceView, Bool>) -> Binding<Bool> {
-        Binding(get: { store.view[keyPath: key] }, set: { value in store.change { $0[keyPath: key] = value } })
-    }
-}
-
-extension WorkspaceGrouping {
-    var title: LocalizedStringKey {
-        switch self {
-        case .repository: "Repository"
-        case .status: "Status"
-        case .pullRequest: "Pull request"
-        case .lastUpdated: "Last updated"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .repository: "lucide-folder-git-2"
-        case .status: "lucide-circle-dot"
-        case .pullRequest: "lucide-git-pull-request"
-        case .lastUpdated: "lucide-clock-4"
-        }
     }
 }
 

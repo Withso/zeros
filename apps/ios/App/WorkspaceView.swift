@@ -6,19 +6,30 @@ extension String {
     nonisolated var repositoryName: String { split(separator: "/").last.map(String.init) ?? self }
 }
 
-/// How Home groups its rows: the Mac View menu's Group by.
-nonisolated enum WorkspaceGrouping: String, Codable, CaseIterable, Sendable {
-    case repository, status, pullRequest, lastUpdated
+/// The order of Home's rows: the Mac View menu's Sort.
+nonisolated enum WorkspaceSort: String, Codable, CaseIterable, Sendable {
+    case updated, created, name
 }
 
-/// The Mac's View menu as the phone keeps it: how Home groups, what rows show, whether archived workspaces join them,
-/// and the groups folded away; and, for Search, the workspaces opened last. Kept on this iPhone for the account, so the choice outlives a relaunch and leaves at
-/// sign-out.
+/// How Home groups its rows, in the order of the Mac View menu's Group.
+nonisolated enum WorkspaceGrouping: String, Codable, CaseIterable, Sendable {
+    case repository, status
+    case recency = "lastUpdated"
+    case pullRequest, none
+}
+
+/// The Mac's View menu as the phone keeps it, with the groups folded away and, for Search, the workspaces opened last.
+/// Kept on this iPhone for the account, so the choice outlives a relaunch and leaves at sign-out.
 nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
+    var sort = WorkspaceSort.updated
+    /// The order turned around: the oldest first, or Z to A.
+    var reversed = false
+    /// What needs you stands first in every group. The Mac starts with this off, the phone with it on.
+    var needsYouOnTop = true
     var grouping = WorkspaceGrouping.repository
-    var showPullRequests = true
-    var showArchived = false
+    var showProjectName = false
     var compact = false
+    var showArchived = false
     /// Folded groups by `RowGroupKey.id`, the latest last.
     private(set) var folded: [String] = []
     /// The workspaces opened last, by their lowercase id, the latest first.
@@ -34,16 +45,47 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
 
     /// A copy saved by another version keeps what it can read; anything else stays at its default.
     init(from decoder: any Decoder) throws {
-        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        let saved = try decoder.container(keyedBy: CodingKeys.self), start = Self()
         func read<Value: Decodable>(_ key: CodingKeys, _ fallback: Value) -> Value {
             ((try? saved.decodeIfPresent(Value.self, forKey: key)) ?? nil) ?? fallback
         }
-        grouping = read(.grouping, WorkspaceGrouping.repository)
-        showPullRequests = read(.showPullRequests, true)
-        showArchived = read(.showArchived, false)
-        compact = read(.compact, false)
-        folded = read(.folded, [])
-        opened = read(.opened, [])
+        sort = read(.sort, start.sort)
+        reversed = read(.reversed, start.reversed)
+        needsYouOnTop = read(.needsYouOnTop, start.needsYouOnTop)
+        grouping = read(.grouping, start.grouping)
+        showProjectName = read(.showProjectName, start.showProjectName)
+        compact = read(.compact, start.compact)
+        showArchived = read(.showArchived, start.showArchived)
+        folded = read(.folded, start.folded)
+        opened = read(.opened, start.opened)
+    }
+
+    /// Archived workspaces join the list: always as the last status, else when the menu shows them.
+    var includesArchived: Bool { grouping == .status || showArchived }
+
+    /// The menu and its submenus, each with a Reset of its own.
+    enum Menu { case all, sort, group, show }
+
+    /// Puts a menu's choices back to where they start. Folded groups are not one of them.
+    mutating func reset(_ menu: Menu) {
+        let start = Self()
+        if menu == .sort || menu == .all {
+            sort = start.sort
+            reversed = start.reversed
+            needsYouOnTop = start.needsYouOnTop
+        }
+        if menu == .group || menu == .all { grouping = start.grouping }
+        if menu == .show || menu == .all { showProjectName = start.showProjectName }
+        if menu == .all {
+            compact = start.compact
+            showArchived = start.showArchived
+        }
+    }
+
+    func changed(_ menu: Menu) -> Bool {
+        var start = self
+        start.reset(menu)
+        return start != self
     }
 
     static func decoded(_ data: Data?) -> Self? {
@@ -122,6 +164,8 @@ nonisolated enum RecencyGroup: Int, CaseIterable, Sendable {
 
 /// One group of Home under the chosen grouping.
 nonisolated enum RowGroupKey: Hashable, Sendable {
+    /// Every row of an ungrouped list, which has no heading.
+    case all
     case repository(String)
     case status(WorkspaceAgentStatus)
     case pullRequest(PullRequestState?)
@@ -135,6 +179,7 @@ nonisolated enum RowGroupKey: Hashable, Sendable {
     /// What a folded group is remembered by.
     var id: String {
         switch self {
+        case .all: "all"
         case .repository(let name): "repository:" + name.lowercased()
         case .status(let status): "status:" + status.rawValue
         case .pullRequest(let state): "pull-request:" + (state?.rawValue ?? "none")
@@ -145,6 +190,7 @@ nonisolated enum RowGroupKey: Hashable, Sendable {
 
     var title: String {
         switch self {
+        case .all: ""
         case .repository(let name): name.repositoryName
         case .status(.needsYou): String(localized: "Needs you")
         case .status(.working): String(localized: "Working")
@@ -166,11 +212,13 @@ nonisolated enum RowGroupKey: Hashable, Sendable {
 
 /// What grouping and sorting need to know about a row.
 nonisolated struct RowFacts: Sendable {
+    var name: String
     var repository: String
     var status: WorkspaceAgentStatus
     var archived: Bool
     var pullRequest: PullRequestState?
     var updated: Date?
+    var created: Date?
 }
 
 nonisolated struct RowGroup<Row> {
@@ -179,40 +227,57 @@ nonisolated struct RowGroup<Row> {
 }
 
 nonisolated enum RowGroups {
-    /// The rows, latest first, in the Mac sidebar's groups; repositories stand in the order of their latest row. Rows
-    /// that need you come first in each group and the others keep their order. Archived rows are always a group of their own, the last; empty groups are left out.
-    static func sections<Row>(_ rows: [Row], by grouping: WorkspaceGrouping, facts: (Row) -> RowFacts, now: Date,
+    /// The rows, given latest first, in the View menu's groups and order. Repositories stand in the order of their latest
+    /// row whatever the order inside them. Archived rows are always a group of their own, the last, the latest first;
+    /// empty groups are left out.
+    static func sections<Row>(_ rows: [Row], in view: WorkspaceView, facts: (Row) -> RowFacts, now: Date,
                               calendar: Calendar = .current) -> [RowGroup<Row>] {
-        var groups: [RowGroupKey: (needsYou: [Row], others: [Row])] = [:]
-        var repositories: [RowGroupKey] = []
+        let known = rows.map { (row: $0, facts: facts($0)) }
+        let live = known.filter { !$0.facts.archived }
         // One read can spell a repository's owner differently from another: the first spelling names the group.
-        var spelled: [String: String] = [:]
-        for row in rows {
-            let fact = facts(row)
-            let key: RowGroupKey = if fact.archived { .archived } else {
-                switch grouping {
-                case .repository: .repository(spelled[fact.repository.lowercased(), default: fact.repository])
-                case .status: .status(fact.status)
-                case .pullRequest: .pullRequest(fact.pullRequest)
-                case .lastUpdated: .recency(RecencyGroup.of(fact.updated, now: now, calendar: calendar))
-                }
-            }
-            if case .repository(let name) = key, groups[key] == nil {
-                repositories.append(key)
-                spelled[name.lowercased()] = name
-            }
-            if !fact.archived, fact.status == .needsYou { groups[key, default: ([], [])].needsYou.append(row) }
-            else { groups[key, default: ([], [])].others.append(row) }
+        var spelled: [String: RowGroupKey] = [:]
+        var repositories: [RowGroupKey] = []
+        for repository in live.map(\.facts.repository) where spelled[repository.lowercased()] == nil {
+            repositories.append(.repository(repository))
+            spelled[repository.lowercased()] = .repository(repository)
         }
-        let order: [RowGroupKey] = switch grouping {
+        let groups = Dictionary(grouping: live.sorted(in: view, by: \.facts)) { entry -> RowGroupKey in
+            let facts = entry.facts
+            return switch view.grouping {
+            case .repository: spelled[facts.repository.lowercased()] ?? .repository(facts.repository)
+            case .status: .status(facts.status)
+            case .recency: .recency(RecencyGroup.of(facts.updated, now: now, calendar: calendar))
+            case .pullRequest: .pullRequest(facts.pullRequest)
+            case .none: .all
+            }
+        }
+        let order: [RowGroupKey] = switch view.grouping {
         case .repository: repositories
         case .status: WorkspaceAgentStatus.allCases.map(RowGroupKey.status)
+        case .recency: RecencyGroup.allCases.map(RowGroupKey.recency)
         case .pullRequest: PullRequestState.allCases.map(RowGroupKey.pullRequest) + [.pullRequest(nil)]
-        case .lastUpdated: RecencyGroup.allCases.map(RowGroupKey.recency)
+        case .none: [.all]
         }
-        return (order + [.archived]).compactMap { key in
-            groups[key].map { RowGroup(key: key, rows: $0.needsYou + $0.others) }
-        }
+        let archived = known.filter(\.facts.archived).map(\.row)
+        return order.compactMap { key in groups[key].map { RowGroup(key: key, rows: $0.map(\.row)) } }
+            + (archived.isEmpty ? [] : [RowGroup(key: .archived, rows: archived)])
+    }
+}
+
+extension Array {
+    /// The rows in the View menu's order. Those it doesn't tell apart keep the order they came in.
+    fileprivate nonisolated func sorted(in view: WorkspaceView, by facts: (Element) -> RowFacts) -> [Element] {
+        enumerated().map { (offset: $0.offset, row: $0.element, facts: facts($0.element)) }.sorted { left, right in
+            let a = left.facts, b = right.facts
+            if view.needsYouOnTop, (a.status == .needsYou) != (b.status == .needsYou) { return a.status == .needsYou }
+            let order: ComparisonResult = switch view.sort {
+            case .updated: (b.updated ?? .distantPast).compare(a.updated ?? .distantPast)
+            case .created: (b.created ?? .distantPast).compare(a.created ?? .distantPast)
+            case .name: a.name.localizedStandardCompare(b.name)
+            }
+            if order == .orderedSame { return left.offset < right.offset }
+            return (order == .orderedAscending) != view.reversed
+        }.map(\.row)
     }
 }
 

@@ -36,7 +36,6 @@ final class WorkspaceStore {
     let repositories = Resource<RepositoryAvailability>()
     private var branchLists: [String: Resource<[CloudSourceBranches.Branch]>] = [:]
     let isPersonal: Bool
-    var sort = WorkspaceSort.activity
     private var valid = true
     private var backgroundSince: Date?
     var filter = ListFilter()
@@ -58,7 +57,7 @@ final class WorkspaceStore {
     var page: Resource<WorkspacePage>? { pages[readFilter] }
     var documents: [CloudWorkspaceDocument] { documents(filter) }
     /// What Home reads: archived workspaces join it while the View menu shows them.
-    var activeFilter: ListFilter { ListFilter(archived: view.showArchived ? .include : .exclude, mine: filter.mine) }
+    var activeFilter: ListFilter { ListFilter(archived: view.includesArchived ? .include : .exclude, mine: filter.mine) }
     /// The list Home shows: the active workspaces it already has until the list with archived ones is in.
     var shownFilter: ListFilter {
         page(activeFilter)?.value == nil ? ListFilter(archived: .exclude, mine: filter.mine) : activeFilter
@@ -82,7 +81,7 @@ final class WorkspaceStore {
     /// shown as none.
     var home: HomeContent {
         if !documents(shownFilter).isEmpty { return .rows }
-        for filter in view.showArchived ? [activeFilter] : [activeFilter, archivedFilter] where page(filter)?.value == nil {
+        for filter in view.includesArchived ? [activeFilter] : [activeFilter, archivedFilter] where page(filter)?.value == nil {
             return page(filter)?.failed == true ? .unavailable : .loading
         }
         return documents(archivedFilter).isEmpty ? .empty : .onlyArchived
@@ -98,10 +97,8 @@ final class WorkspaceStore {
         let rows = (pages[readFilter(filter)]?.value?.ids ?? []).filter { revoked[$0.lowercased()] == nil }.compactMap { confirmed[$0] }.filter {
             filter.archived == .include || ($0.document.archivedAt != nil) == (filter.archived == .only)
         }
-        let time: KeyPath<Record, Date> = sort == .activity ? \.activity : \.creation
         return rows.sorted { left, right in
-            let a = left[keyPath: time], b = right[keyPath: time]
-            return a == b ? left.document.id < right.document.id : a > b
+            left.activity == right.activity ? left.document.id < right.document.id : left.activity > right.activity
         }.map(\.document)
     }
 
@@ -148,7 +145,7 @@ final class WorkspaceStore {
 
     private func apply(_ next: WorkspaceView) {
         view = next
-        filter.archived = next.showArchived ? .include : .exclude
+        filter.archived = next.includesArchived ? .include : .exclude
     }
 
     /// Finishes once the account's saved View menu is applied.
@@ -156,9 +153,11 @@ final class WorkspaceStore {
 
     /// Home's groups under the View menu's choices.
     func groups(now: Date) -> [RowGroup<CloudWorkspaceDocument>] {
-        RowGroups.sections(documents(shownFilter), by: view.grouping, facts: { row in
-            RowFacts(repository: row.repository, status: status(of: row), archived: row.archivedAt != nil,
-                     pullRequest: row.pullRequest, updated: row.activityDate)
+        RowGroups.sections(documents(shownFilter), in: view, facts: { row in
+            let record = confirmed[row.id]
+            return RowFacts(name: row.title ?? row.name, repository: row.repository, status: status(of: row),
+                            archived: row.archivedAt != nil, pullRequest: row.pullRequest, updated: record?.activity,
+                            created: record?.creation)
         }, now: now)
     }
 
@@ -300,7 +299,7 @@ final class WorkspaceStore {
         await viewRestored()
         if refresh || page?.value == nil || savedPages.contains(readFilter) { await load() }
         // With nothing active, only archived workspaces may be left, which `home` has to know.
-        if !isPersonal, !view.showArchived, page?.value != nil, documents(activeFilter).isEmpty,
+        if !isPersonal, !view.includesArchived, page?.value != nil, documents(activeFilter).isEmpty,
            refresh || page(archivedFilter)?.value == nil || savedPages.contains(readFilter(archivedFilter)) {
             await load(filter: archivedFilter)
         }

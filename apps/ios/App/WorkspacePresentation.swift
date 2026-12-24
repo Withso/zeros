@@ -1,8 +1,6 @@
 import Foundation
 import ZerosCore
 
-enum WorkspaceSort: Hashable { case activity, creation }
-
 extension CloudWorkspaceDocument {
     var activityDate: Date? { Self.instant(activeAt) ?? Self.instant(createdAt) }
 

@@ -33,6 +33,19 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(heading(app).waitForExistence(timeout: 10))
     }
 
+    /// Opens the View menu, chooses down the path and closes it with a tap beside it: a choice leaves the menu open.
+    @MainActor private func choose(_ app: XCUIApplication, _ path: String...) {
+        app.buttons["View options"].tap()
+        for title in path {
+            let option = app.buttons[title].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5), title)
+            option.tap()
+        }
+        XCTAssertTrue(app.buttons["Reset"].firstMatch.exists, "The choice closed the menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6)).tap()
+        XCTAssertTrue(app.buttons["Reset"].firstMatch.waitForNonExistence(timeout: 5))
+    }
+
     /// Home as on the board: every workspace under its repository, what needs you first, its state below its name. A
     /// heading folds its rows away, and the View menu groups them another way.
     @MainActor
@@ -63,8 +76,7 @@ final class LaunchTests: XCTestCase {
         try auditNamingIssues(app)
         project.tap()
         XCTAssertTrue(row(3).waitForExistence(timeout: 5))
-        app.buttons["View options"].tap()
-        app.buttons["Status"].tap()
+        choose(app, "Group", "Status")
         let needsYou = heading(app, "status:needsYou")
         XCTAssertTrue(needsYou.waitForExistence(timeout: 5))
         XCTAssertEqual(needsYou.label, "Needs you")
@@ -240,25 +252,26 @@ final class LaunchTests: XCTestCase {
         XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
         // Both fixture rows have a draft pull request: grouped by pull request they share one section, in the same order.
         XCTAssertEqual(earlier.value as? String, "1 draft pull request")
-        app.buttons["View options"].tap()
-        app.buttons["Pull request"].tap()
+        choose(app, "Group", "PR state")
         XCTAssertTrue(heading(app, "pull-request:draft").waitForExistence(timeout: 5))
         XCTAssertTrue(earlier.exists && revisited.exists)
         XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
         XCTAssertTrue(earlier.label.contains("Asleep"))
-        app.buttons["View options"].tap()
-        app.buttons["Compact rows"].tap()
+        choose(app, "Compact view")
         XCTAssertTrue(earlier.waitForExistence(timeout: 5))
         // A compact row has no second line; VoiceOver still hears its state.
         XCTAssertFalse(earlier.label.contains("Asleep"))
         XCTAssertTrue((earlier.value as? String)?.hasPrefix("Asleep") == true)
         let archived = app.buttons["workspace-22222222-aaaa-4222-8222-222222222222"]
         XCTAssertFalse(archived.exists)
-        app.buttons["View options"].tap()
-        app.buttons["Archived"].tap()
+        choose(app, "Show archived")
         XCTAssertTrue(heading(app, "archived").waitForExistence(timeout: 5))
         XCTAssertTrue(archived.waitForExistence(timeout: 5))
         XCTAssertLessThan(earlier.frame.midY, archived.frame.midY)
+        choose(app, "Reset")
+        XCTAssertTrue(heading(app, "repository:example/project").waitForExistence(timeout: 5))
+        XCTAssertTrue(earlier.label.contains("Asleep"))
+        XCTAssertFalse(archived.exists)
     }
 
     @MainActor
