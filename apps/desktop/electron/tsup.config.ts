@@ -16,9 +16,10 @@ import { defineConfig } from "tsup";
 import { readFileSync } from "node:fs";
 import { cloudWorkspaceChannelEnabled } from "../shared/cloud-workspace-channel";
 
+import { appPlace } from "../../../scripts/internal-release/place.mjs";
 import { controllerBuild } from "./remote-hosts/controller-build";
 const remote = controllerBuild(process.env.ZEROS_CHANNEL, process.env.ZEROS_INTERNAL_RELAY_PORT,
-  process.env.ZEROS_INTERNAL_RELAY_ORIGIN, process.env.ZEROS_INTERNAL_DIRECT_HOSTS);
+  process.env.ZEROS_INTERNAL_RELAY_ORIGIN, process.env.ZEROS_INTERNAL_DIRECT_HOSTS, appPlace(process.env.ZEROS_CHANNEL));
 
 export default defineConfig({
   esbuildPlugins: remote.plugins,

@@ -36,7 +36,7 @@ import {
  * the owner it entitled. Arguments are checked strictly, against the same
  * operation and read schemas the host admits, before anything else happens.
  * Entitlement comes from the account's `/v1/me` staff role, read once per
- * account session in main. Only explicitly configured Dev builds supply a controller.
+ * account session in main. Only a build that controller-build.ts turned on supplies a controller.
  */
 export const REMOTE_HOSTS_EVENT = "remote-hosts";
 
