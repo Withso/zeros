@@ -4,6 +4,7 @@ agp = "9.5.3"
 androidx-test-junit = "1.3.0"
 androidx-test-runner = "1.7.0"
 compose-bom = "2026.12.00"
+coroutines = "1.11.0"
 junit = "6.1.3"
 kotlin = "2.5.0"
 ktlint = "1.8.0"
@@ -16,6 +17,8 @@ androidx-test-runner = { module = "androidx.test:runner", version.ref = "android
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 kotlin-test-junit5 = { module = "org.jetbrains.kotlin:kotlin-test-junit5", version.ref = "kotlin" }
