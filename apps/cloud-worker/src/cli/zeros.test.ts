@@ -274,6 +274,7 @@ it("distinguishes disabled prompt delivery from a send whose outcome is unknown"
 it.each([
   [409, "workspace_creator_required", "UNAVAILABLE", false],
   [409, "agent_login_required", "AUTH_REQUIRED", false],
+  [409, "stopped_by_person", "STOPPED_BY_USER", false],
   [429, "workspace_creator_required", "BUSY", true],
   [503, "workspace_creator_required", "OUTCOME_UNKNOWN", false],
 ] as const)("explains a %i %s refusal as %s", async (status, reason, code, retryable) => {

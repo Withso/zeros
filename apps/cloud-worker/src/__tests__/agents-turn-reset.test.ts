@@ -74,6 +74,18 @@ it("fails a cut closed when its HTTP Stop cannot be acknowledged", async () => {
   expect(f.drivers[0].disposed).toBe(true);
 });
 
+it.each<[string, boolean, (f: Awaited<ReturnType<typeof setup>>) => Promise<unknown>]>([
+  ["a person's Stop", true, f => f.agents.handle(f.client, browserFrame("AGENT_CANCEL", { agentId: "codex", chatId: "chat", sessionId: f.executionId }) as BridgeMessage)],
+  ["a person's Stop while the chat closes", true, f => f.agents.handle(f.client, browserFrame("AGENT_CLOSE_SESSION", { agentId: "codex", sessionId: f.executionId, userStop: true }) as BridgeMessage)],
+  ["a cut", false, f => f.chats.handle("messages.truncateFrom", { chatId: "chat", fromMsgId: "first" })],
+  ["a stop of its own", false, f => f.agents.closeChat("chat")],
+])("tells the control plane whether a person stopped the chat: %s", async (_, byPerson, act) => {
+  const f = await setup(), stop = vi.fn(async (_chatId: string, _throughEpoch: string, _byPerson: boolean) => "1");
+  f.agents.setOutboxDispatch(async () => true, stop);
+  await act(f);
+  expect(stop.mock.calls).toEqual([["chat", "0", byPerson]]);
+});
+
 it("cancels an old delivery whose inbox acknowledgement arrives after the cut", async () => {
   const f = await setup(), hold = gate(), entered = gate();
   f.agents.setOutboxDispatch(async () => true, async () => "1");

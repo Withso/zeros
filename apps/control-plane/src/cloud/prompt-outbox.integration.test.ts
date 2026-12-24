@@ -279,6 +279,37 @@ suite("durable cloud prompt delivery", () => {
       .rejects.toMatchObject({ code: "prompt_outbox_full" });
   });
 
+  it("closes a chat to agents after a person's Stop by either way, and after no other, until a person writes", async () => {
+    const chatId = "native-chat", outbox = store.prompts, token = await store.rotateWorkerToken(workspace.id), bootId = randomUUID();
+    await store.acceptWorkerHello(token, bootId);
+    const send = (kind: "workspace_token" | "api_key") => outbox.enqueueApi(workspace.id, creator, { chatId, userMessageId: randomUUID(), agentId: "codex", message: "Go on",
+      senderCredential: { kind, credentialId: randomUUID() } });
+    const refused = () => expect(send("workspace_token")).rejects.toMatchObject({ status: 409, code: "stopped_by_person" });
+    const epoch = async () => (await pool.query("SELECT epoch::text FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2", [workspace.id, chatId])).rows[0].epoch as string;
+
+    await send("workspace_token");
+    await outbox.stop(workspace.id, creator, chatId, await epoch(), undefined, "agent");
+    await send("workspace_token");
+    await outbox.stopWorker(token, bootId, { chatId, throughEpoch: await epoch() });
+    await send("workspace_token");
+
+    await outbox.stopWorker(token, bootId, { chatId, throughEpoch: await epoch() }, true);
+    await refused();
+    await send("api_key");
+    await send("workspace_token");
+
+    // The person's Stop comes a moment after an agent's.
+    const before = await epoch();
+    await outbox.stop(workspace.id, creator, chatId, before, undefined, "agent");
+    await outbox.stop(workspace.id, creator, chatId, before);
+    await refused();
+    const own = prompt(randomUUID(), { chatId });
+    expect((await submit(own)).status).toBe(201);
+    // Its answer was lost and it is sent again, after the person has written.
+    await outbox.stop(workspace.id, creator, chatId, before);
+    await send("workspace_token");
+  });
+
   it("compacts old terminal payloads while retaining idempotency and pending payloads", async () => {
     const input = prompt(); expect((await submit(input)).status).toBe(201);
     await stop();

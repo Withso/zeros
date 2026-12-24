@@ -190,6 +190,34 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     expect(await contexts(target)).toHaveLength(2);
   });
 
+  it("lets no agent start a chat again that a person stopped, until a person writes there", async () => {
+    const source = await viewerWorkspace(), caller = randomUUID(), target = f.workspace.id;
+    await source.chat(caller);
+    const agent = await tools({ ZEROS_API_URL: source.api.url, ZEROS_API_TOKEN: source.api.token, ZEROS_WORKSPACE_ID: source.id, ZEROS_SESSION_ID: caller });
+    const { data: { sessionId } } = await agent.call("session.create", { workspaceId: target, agent: "claude", text: "Run the fixture check" }, "create");
+    const [first] = await outbox(target);
+    const turn = await deliver(first.user_message_id);
+
+    // An agent's own stop doesn't end its work with that chat.
+    expect(await agent.call("session.cancel", { sessionId })).toMatchObject({ ok: true });
+    await end(turn, "cancelled");
+    const again = await agent.call("message.send", { sessionId, text: "Try once more" }, "again");
+    expect(again).toMatchObject({ ok: true, data: { delivery: "queued" } });
+    const second = await deliver(again.data.messageId);
+
+    expect((await f.call(`/v1/cloud-v2/workspaces/${target}/prompts/stop`, "POST", { chatId: sessionId, throughEpoch: "1" }, f.viewer)).status).toBe(200);
+    await end(second, "cancelled");
+    const saved = (await outbox(target)).length;
+    for (const [operation, input] of [["message.send", {}], ["message.send", { delivery: "steer_or_queue" }]] as const)
+      expect(await agent.call(operation, { sessionId, text: "Go on", ...input }, randomUUID())).toMatchObject({ ok: false, error: { code: "STOPPED_BY_USER" } });
+    expect(await outbox(target)).toHaveLength(saved);
+
+    const userMessageId = randomUUID();
+    expect((await f.send(f.prompt(userMessageId, { chatId: sessionId }), f.viewer)).status).toBe(201);
+    await end(await deliver(userMessageId), "completed");
+    expect(await agent.call("message.send", { sessionId, text: "Go on" }, "after")).toMatchObject({ ok: true, data: { delivery: "queued" } });
+  });
+
   it("refuses a read-only turn, a missing payer login and a withdrawn grant before saving a prompt or execution", async () => {
     const source = await viewerWorkspace(), caller = randomUUID();
     await source.chat(caller);

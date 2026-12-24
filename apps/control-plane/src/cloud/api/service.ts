@@ -192,7 +192,7 @@ export class CloudApiService {
     const { workspace } = await this.session(credential, id);
     const { epoch } = await this.deps.store.api.status(credential, workspace.id, id);
     await this.deps.credentials.assertCurrent(credential);
-    await this.deps.store.prompts.stop(workspace.id, credential.userId, id, epoch);
+    await this.deps.store.prompts.stop(workspace.id, credential.userId, id, epoch, undefined, credential.kind === "workspace_token" ? "agent" : "person");
     await this.touched(workspace.id);
     return this.sessionStatus(credential, id);
   }

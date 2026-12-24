@@ -585,6 +585,16 @@ it("offers an existing turn context in a header while keeping the strict begin b
   });
   expect(await f.transport.promptRequest("begin", body, undefined, contextId)).toEqual({ dispatch: false, state: "cancelled" });
 });
+
+it("sends a person's Stop with a header, so that an earlier control plane still takes it", async () => {
+  const f = await fixture(), seen: [string | null, unknown][] = [];
+  vi.mocked(f.fetcher).mockImplementation(async (_url, init) => {
+    seen.push([new Headers(init?.headers).get("x-zeros-stopped-by-person"), JSON.parse(String(init?.body))]);
+    return Response.json({ chatId: "chat", epoch: "1" });
+  });
+  for (const byPerson of [{ byPerson: true }, {}]) await f.transport.promptRequest("stop", { chatId: "chat", throughEpoch: "0", ...byPerson });
+  expect(seen).toEqual([["1", { chatId: "chat", throughEpoch: "0" }], [null, { chatId: "chat", throughEpoch: "0" }]]);
+});
 it("history-batch-v1: a batch takes consecutive sequences and a single frame continues after it", async () => {
   const f = await fixture({ batch: true });
   expect(await f.transport.sendHistoryBatch([{ t: "history", chats: [{ id: "a" }] }, { t: "history", messages: { chatId: "a", rows: [] } },
