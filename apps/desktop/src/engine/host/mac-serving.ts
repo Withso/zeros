@@ -18,6 +18,7 @@ import { MachineRemovedError, nameRoom, NamedRoom } from "./named-room";
 import { hostProfileLayout } from "./profile";
 import { issuerPost } from "./issuer-post";
 import { signedRequest } from "./relay-room";
+import { ACCOUNT_RELAY } from "../../cli-place";
 import { HostRepositories } from "./repositories";
 
 type Options = {
@@ -191,7 +192,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
             known = now;
           },
           relay: controllers => ingress = new RelayIngress({
-            db, controllers, link, token, roomId, roomKey, invitationKey: keys.invitationKey, enabled: true, environment: "staging",
+            db, controllers, link, token, roomId, roomKey, invitationKey: keys.invitationKey, enabled: true, environment: ACCOUNT_RELAY,
           }),
         });
         await host.start();
