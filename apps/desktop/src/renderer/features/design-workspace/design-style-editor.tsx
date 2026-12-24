@@ -7,7 +7,7 @@
 // USED IN: DesignInspector for the exact selected data-oid
 // ============================================
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Blend, Minus, Plus } from "./design-icons";
 
 import type { DesignStyleClient } from "./design-workspace-client";
@@ -33,6 +33,8 @@ import { DesignAdvancedStyleSection } from "./design-advanced-style-section";
 import {
   DesignAddableSections,
   DesignAddPropertyRow,
+  useDesignAddedRow,
+  useDesignSectionHidden,
 } from "./design-addable-sections";
 import { DesignAutoLayoutControls } from "./design-auto-layout-controls";
 import { designAutoLayoutFlow } from "./design-auto-layout-values";
@@ -145,6 +147,7 @@ const OBJECT_FIT_TAGS = new Set(["img", "video", "canvas", "svg", "iframe"]);
 
 /** A new frame fill starts white, as in Figma. Authored CSS, not chrome. */
 const NEW_FILL_COLOR = "#FFFFFF"; // check:ui ignore-line -- authored CSS default
+const FILL = ["fill"] as const, NO_FILL: readonly "fill"[] = [];
 
 const CORNERS = [
   ["Top left", "border-top-left-radius", "radius-tl"],
@@ -277,12 +280,10 @@ export function DesignStyleEditor({
     fillProperty,
     textLayer ? "currentColor" : "transparent",
   );
-  // An added fill is a row at once, as in Figma, while its save lands.
-  const [addedFill, setAddedFill] = useState<string | null>(null);
-  const fillAdding = !textLayer && addedFill === details.oid && designFillIsEmpty(confirmedFillColor, editableFillImage);
-  useEffect(() => {
-    if (addedFill && (addedFill !== details.oid || !designFillIsEmpty(confirmedFillColor, editableFillImage))) setAddedFill(null);
-  }, [addedFill, confirmedFillColor, details.oid, editableFillImage]);
+  const [pendingFill, showAddedFill] = useDesignAddedRow(
+    details.oid, designFillIsEmpty(confirmedFillColor, editableFillImage) ? NO_FILL : FILL,
+  );
+  const fillAdding = !textLayer && pendingFill !== null;
   const fillColor = fillAdding ? NEW_FILL_COLOR : confirmedFillColor;
   const fillMixed = designStyleMixed(
     selection,
@@ -314,6 +315,22 @@ export function DesignStyleEditor({
         )
       );
     });
+
+  const addFill = () => {
+    if (fillEmpty) requestDesignPaintPicker("background-color");
+    const save = commit({ "background-color": NEW_FILL_COLOR }, "fill");
+    if (fillEmpty) showAddedFill("fill", save);
+  };
+
+  // What the card leaves out is offered by the plus in its head.
+  const rows = card && !only;
+  const radiusMixed = designStyleMixed(selection, selectionCount, CORNERS.map(([, property]) => property));
+  const radiusUnused = radii.every((radius) => radius === "0px") && !radiusMixed
+    && !isAuthored("border-top-left-radius") && !OBJECT_FIT_TAGS.has(details.tag);
+  const opacityUnused = styleValue(details, "opacity", "1") === "1" && !designStyleMixed(selection, selectionCount, "opacity");
+  useDesignSectionHidden(rows && fillCanAdd ? { id: "fill", written: true, onAdd: addFill } : undefined, fillEmpty, "Fill");
+  const radiusHidden = useDesignSectionHidden(rows && !textLayer ? { id: "radius", field: "border-radius" } : undefined, radiusUnused, "Radius");
+  const opacityHidden = useDesignSectionHidden(rows ? { id: "opacity", field: "opacity" } : undefined, opacityUnused, "Opacity");
 
   const transitionDuration = styleValue(details, "transition-duration", "0s");
   const transitionActive =
@@ -369,7 +386,7 @@ export function DesignStyleEditor({
                   onPreview={preview} onCancelPreview={cancelPreview} onCommit={(styles) => commit(styles, "fill")} />
               </DesignCardRow>
             )}
-            {textLayer || (radii.every((radius) => radius === "0px") && !isAuthored("border-top-left-radius") && !OBJECT_FIT_TAGS.has(details.tag)) ? null
+            {textLayer || radiusHidden ? null
               : cornersDiffer ? (
                 <DesignCardRow label="Radius">
                   {CORNERS.map(([label, property]) => (
@@ -382,8 +399,7 @@ export function DesignStyleEditor({
             <DesignStrokeSection {...shared} />
             <DesignEffectsSection {...shared} group="shadow" textLayer={textLayer} isAuthored={isAuthored} />
             <DesignEffectsSection {...shared} group="blur" textLayer={textLayer} isAuthored={isAuthored} />
-            {styleValue(details, "opacity", "1") === "1" && !designStyleMixed(selection, selectionCount, "opacity") ? null
-              : row("Opacity", "opacity", "1", { percentage: true })}
+            {opacityHidden ? null : row("Opacity", "opacity", "1", { percentage: true })}
           </>
         )}
       </div>
@@ -595,15 +611,7 @@ export function DesignStyleEditor({
             <InspectorIconButton
               label="Add fill"
               disabled={disabled}
-              onClick={() => {
-                if (fillEmpty) {
-                  requestDesignPaintPicker("background-color");
-                  setAddedFill(details.oid);
-                }
-                void commit({ "background-color": NEW_FILL_COLOR }, "fill").catch(() =>
-                  setAddedFill(null),
-                );
-              }}
+              onClick={addFill}
             >
               <Plus />
             </InspectorIconButton>

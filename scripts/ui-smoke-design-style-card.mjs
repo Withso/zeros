@@ -281,6 +281,34 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe("home-hero");
   check("its name selects it", true);
 
+  // What a layer could have waits behind the plus in the head.
+  await settled();
+  const field = (name) => card.getByRole("textbox", { name, exact: true });
+  const plus = card.locator("[data-design-card-add]"), offer = (name) => page.getByRole("menuitem", { name, exact: true });
+  await plus.click();
+  const offered = await page.getByRole("menuitem").allInnerTexts();
+  await offer("Radius").click();
+  const radius = field("Radius");
+  await expect(radius).toBeFocused();
+  check("a row added from the head is there at once, its number ready", offered.includes("Radius") && await radius.inputValue() === "0", JSON.stringify(offered));
+  await page.keyboard.type("12");
+  await page.keyboard.press("Enter");
+  await settled();
+  await plus.focus();
+  await page.keyboard.press("Enter");
+  await expect(offer("Stroke")).toBeVisible();
+  check("what the layer has now isn't offered again", await offer("Radius").count() === 0);
+  await offer("Stroke").press("Enter");
+  await expect(field("Stroke weight")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await settled();
+  await canvas.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(field("Stroke weight")).toHaveCount(0);
+  await plus.click();
+  check("undone, it is offered again", await offer("Stroke").count() === 1);
+  await page.keyboard.press("Escape");
+
   // A component's controls are rows of the card like every other value.
   await open("newDesignTab&panelClosed&styleOrigins&componentOptions");
   await surface(page, "view", { zoom: 0.4, panX: 280, panY: 90 });
