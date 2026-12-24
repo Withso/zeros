@@ -18,6 +18,8 @@ import type {
   PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
   RemoteHostSnapshot, RemoteScope, RemoteWorkspaceList, UncertainStatus,
 } from "./controller";
+import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
+import type { HandoverHosts } from "./agent-handover-control";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
 import type { PairedHost } from "./paired-hosts";
 import { computerName, pairingName } from "../local-commands/device-identity";
@@ -289,6 +291,8 @@ export interface RemoteHostsServiceDeps {
   /** Absent where there is no Zeros account to register a device with. */
   registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf"> & Partial<Pick<DeviceRegistrations, "standing" | "again">>;
   notices?: RemoteNotices;
+  /** Whether this person has a computer paired. False again once nobody is admitted. */
+  hostsChanged?: (any: boolean) => void;
   consent?: {
     devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
@@ -1230,6 +1234,7 @@ export class RemoteHostsService {
       run.answer?.(false);
       run.stop.abort();
     }
+    this.deps.hostsChanged?.(false);
     controller?.shutdown();
     this.deps.registrations?.stop();
     this.deps.notices?.clear();
@@ -1291,6 +1296,27 @@ export class RemoteHostsService {
     this.toldExpiries = this.expiries(hosts.map(host => host.hostId));
     this.watchExpiry();
     this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts });
+    this.deps.hostsChanged?.(hosts.length > 0);
+  }
+
+  /** The person's computers for work that an agent hands over. Empty while nobody is admitted, or their role is read again. */
+  handoverHosts(): HandoverHosts {
+    const as = <T>(run: (caller: RemoteHostsCaller) => Promise<T>) => { const caller = this.ownerCaller(); return caller ? run(caller) : Promise.resolve(refuse("feature-off")); };
+    return {
+      list: () => {
+        const caller = this.ownerCaller();
+        return caller ? this.hosts(caller).hosts.map(({ hostId, name, connected, grant, repositoryLabels }) => ({ hostId, name, online: connected, repositories: grant.repositories, labels: repositoryLabels })) : [];
+      },
+      takes: async hostId => {
+        const reply = await as(caller => this.read(caller, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}));
+        const catalog = reply.ok ? OperationCatalogSchema.safeParse(reply.result) : null;
+        return !!catalog?.success && ["agent.handover", "agent.handoverApart"].every(name => catalog.data.operations.some(row => row.operation === name && row.state === "available"));
+      },
+      operate: (hostId, operation, destination, params) => as(caller => this.operate(caller, hostId, operation, destination, params)),
+      read: (hostId, operation, destination, params) => as(caller => this.read(caller, hostId, operation, destination, params)),
+      pending: hostId => as(caller => this.pending(caller, hostId)),
+      status: (hostId, operationId) => as(caller => this.checkStatus(caller, hostId, operationId)),
+    };
   }
 
   /** What the window lets go of has nothing a replay could go on from: it would ask for a second connection. */

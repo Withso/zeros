@@ -31,6 +31,7 @@ import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 import { HostHandovers } from "../handovers";
 import type { HostPromptChoice } from "../agent-sessions";
+import { WorkspaceLimitReached } from "../host-directory";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
 import type { HostAccessDirectory, HostWorkspaceSharing } from "../workspace-access";
 
@@ -281,7 +282,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -2587,11 +2588,12 @@ describe("shared host turns", () => {
       const handover = (change: Partial<AgentHandover> = {}): AgentHandover => ({
         version: 1, handoverId: uuid(numbers++), sentBy: "agent", startedBy: { accountId: senderId, name: "Priya", chat: lead },
         from: { chat: lead, title: "Benchmarks", depth: 0, mode: "ask" }, handOns: 1, personAt: NOW,
-        to: { kind: "new-chat", at: { at: "computer", computerId: HOST }, projectId: uuid(11), workspace: { kind: "existing", workspaceId: host.workspaceId },
+        to: { kind: "new-chat", at: { at: "computer", computerId: HOST }, projectId: "web", workspace: { kind: "existing", workspaceId: host.workspaceId },
           provider: "claude", model: null, effort: null, name: "Checks", mode: "ask" }, text: "Run the benchmarks", ...change });
       const send = async (work: AgentHandover, agreed = false, principal: RemotePrincipal = me) => {
-        const result = await host.run(request("agent.handover", host.destination, { handover: work, agreed }, principal));
-        return result.ok ? result.result as { state: string; reason?: string; chatId?: string } : { state: "failed", reason: result.reason };
+        const apart = work.to.kind === "new-chat" && work.to.workspace.kind === "new";
+        const result = await host.run(request(apart ? "agent.handoverApart" : "agent.handover", apart ? repo() : host.destination, { handover: work, agreed }, principal));
+        return result.ok ? result.result as { state: string; reason?: string; chatId?: string; workspaceId?: string } : { state: "failed", reason: result.error?.code ?? result.reason };
       };
       const begin = async (work: AgentHandover) => { await send(work); return send(work, true); };
       const toChat = (chatId: string): AgentHandover["to"] => ({ kind: "chat", chat: { at: "computer", computerId: HOST, workspaceId: host.workspaceId, chatId } });
@@ -2615,6 +2617,69 @@ describe("shared host turns", () => {
       expect(await host.hand({ ...work, text: "Delete the benchmarks" }, true)).toMatchObject({ state: "failed", reason: "invalid-params" });
       expect(await host.hand(work, true, second)).toMatchObject({ state: "started" });
       expect(host.start).toHaveBeenCalledTimes(1);
+    });
+
+    /** Work for a workspace of its own, as this host makes them. */
+    const apart = (host: Awaited<ReturnType<typeof handing>>, workspace: object = {}) => {
+      const { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      return host.handover({ to: { ...to, workspace: { kind: "new", name: null, baseBranch: null, ...workspace } } });
+    };
+
+    it("makes a workspace for the work only after the yes, once, and from the branch that was asked for", async () => {
+      const host = await handing(), create = vi.spyOn(host.port, "createWorkspace"), work = apart(host, { baseBranch: "feature-x" });
+      expect(await host.hand(work)).toEqual({ state: "ask" });
+      expect(create).not.toHaveBeenCalled();
+      const [one, two] = await Promise.all([host.hand(work, true), host.hand(work, true, second)]);
+      await flush();
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0]![0]).toMatchObject({ repositoryId: "web", baseBranch: "feature-x" });
+      expect([one.workspaceId, one.chatId]).toEqual([two.workspaceId, two.chatId]);
+      expect(one.workspaceId).not.toBe(host.workspaceId);
+      expect(host.prompts()).toHaveLength(1);
+      expect(await host.port.chatWorkspace(one.chatId!)).toBe(host.bindings.get(one.workspaceId!)!.nativeWorkspaceId);
+    });
+
+    it("keeps to this host's own rules for a new workspace", async () => {
+      const host = await handing(), create = vi.spyOn(host.port, "createWorkspace");
+      expect(await host.hand(apart(host, { name: "Speed" }))).toEqual({ state: "refused", reason: "not-possible" });
+      const reserve = vi.spyOn(host.bindings, "reserve").mockImplementationOnce(() => { throw new WorkspaceLimitReached(); });
+      const work = apart(host); await host.hand(work);
+      expect(await host.hand(work, true)).toEqual({ state: "failed", reason: "workspace-limit" });
+      reserve.mockRestore();
+      const member = host.directory.member;
+      for (const missing of ["create-workspace", "run-agent", "read"]) {
+        host.directory.member = (id, repository) => ({ ...member(id, repository)!, capabilities: COMMAND.filter(name => name !== missing) });
+        expect(await host.hand(apart(host)), missing).toEqual({ state: "failed", reason: "capability-not-granted" });
+        expect(await host.hand(work, true), missing).toEqual({ state: "failed", reason: "capability-not-granted" });
+      }
+      // The right to make one ends while the host still looks for the agent.
+      host.directory.member = member;
+      Object.assign(host.port, { agentAvailable: async () => { host.directory.member = (id, repository) => ({ ...member(id, repository)!, capabilities: COMMAND.filter(name => name !== "create-workspace") }); return true; } });
+      expect(await host.hand(work, true)).toEqual({ state: "failed", reason: "capability-not-granted" });
+      Object.assign(host.port, { agentAvailable: async () => true });
+      expect(create).not.toHaveBeenCalled();
+      host.directory.member = member;
+      expect((await host.hand(work, true)).state).toBe("started");
+    });
+
+    it("goes on in the workspace it made when the chat couldn't begin there", async () => {
+      const host = await handing(), create = vi.spyOn(host.port, "createWorkspace"), work = apart(host);
+      await host.hand(work);
+      vi.spyOn(host.port, "upsertChatIfOwnedOrAbsent").mockResolvedValueOnce({ status: "tombstoned" });
+      expect(await host.hand(work, true)).toEqual({ state: "failed", reason: "chat-unavailable" });
+      expect((await host.hand(work, true)).state).toBe("started");
+      expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    it("makes no more than eight workspaces when twelve yeses arrive together, and starts nothing once access ended meanwhile", async () => {
+      const host = await handing(), create = vi.spyOn(host.port, "createWorkspace"), works = Array.from({ length: 12 }, () => apart(host));
+      for (const work of works) expect((await host.hand(work)).state).toBe("ask");
+      const answers = await Promise.all(works.map(work => host.hand(work, true)));
+      expect([answers.filter(answer => answer.chatId).length, answers.filter(answer => answer.reason === "busy").length, create.mock.calls.length]).toEqual([8, 4, 8]);
+      const late = await handing(), work = apart(late), make = late.port.createWorkspace.bind(late.port); await late.hand(work);
+      vi.spyOn(late.port, "createWorkspace").mockImplementationOnce(async input => { const made = await make(input); late.accounts.delete(ME); return made; });
+      expect((await late.hand(work, true)).state).toBe("failed");
+      await flush(); expect(late.start).not.toHaveBeenCalled();
     });
 
     it("never begins the same work twice, also when an answer was lost", async () => {

@@ -56,9 +56,9 @@ export class LocalHandOns {
       "Do the work here, or say what is open and end your turn.");
   }
 
-  /** Refuses a message that this chat's agent would send now, to a chat or for a new one. */
-  assert(senderChatId: string, toChatId?: string): void {
-    const { count, personAt, chainId } = this.of(senderChatId), now = Date.now(), minutes = Math.floor((now - personAt) / 60_000);
+  /** Refuses the next message of this chat's agent, wherever it goes. */
+  assertCount(senderChatId: string): Readonly<HandOns> {
+    const chat = this.of(senderChatId), { count, personAt } = chat, now = Date.now(), minutes = Math.floor((now - personAt) / 60_000);
     if (count + 1 > allowed(minutes)) {
       throw new LocalOrchestrationError("UNAVAILABLE", `Zeros stopped this message: agents have handed work on ${times(count, "time")} ${within(minutes)} without a person. ` +
         "Say what is open and end your turn. It goes on when the person writes.");
@@ -68,6 +68,15 @@ export class LocalHandOns {
       throw new LocalOrchestrationError("UNAVAILABLE", `Zeros stopped this message: agents on this computer have sent ${PER_HOUR} messages within an hour. ` +
         `Say what is open and end your turn. The next one can go out in ${times(Math.ceil((this.sent[0]! + HOUR_MS - now) / 60_000), "minute")}.`);
     }
+    return chat;
+  }
+
+  /** A message to another computer went out. It counts here for the hour, and there for what works at once. */
+  sendElsewhere(): void { this.sent.push(Date.now()); }
+
+  /** Refuses a message that this chat's agent would send now, to a chat or for a new one. */
+  assert(senderChatId: string, toChatId?: string): void {
+    const { chainId } = this.assertCount(senderChatId);
     const places = [...this.places].filter((place) => place.chainId === chainId), starting = new Set(places.map((place) => place.chatId));
     const working = (chatId: string) => starting.has(chatId) || this.works(chatId);
     // What works already only hears more. The person's own chat always hears from its agents, and so does the chat that made

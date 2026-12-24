@@ -72,7 +72,7 @@ describe("a workspace someone can't see", () => {
   itDirectHost("answers every read and operation as one that never existed, and does no work in it", async () => {
     const w = await world();
     expect(Object.keys(w.ask.reads).sort()).toEqual(Object.keys(HOST_READ_PARAMS).filter(name => name !== "workspace.list" && name !== "agents.list" && !remoteHostOperationPermission(name)).sort());
-    expect(Object.keys(w.ask.operations).sort()).toEqual(Object.keys(HOST_OPERATION_PARAMS).filter(name => !["workspace.create", "workspace.createFromBranch"].includes(name) && !remoteHostOperationPermission(name)).sort());
+    expect(Object.keys(w.ask.operations).sort()).toEqual(Object.keys(HOST_OPERATION_PARAMS).filter(name => !["workspace.create", "workspace.createFromBranch", "agent.handoverApart"].includes(name) && !remoteHostOperationPermission(name)).sort());
     const all = [
       ...Object.entries(w.ask.reads).map(([name, params]) => ({ name, send: (id: string) => w.read("priya", name, id, params) })),
       ...Object.entries(w.ask.operations).map(([name, params]) => ({ name, send: (id: string) => w.operate("priya", name, id, params) })),

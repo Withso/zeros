@@ -15,7 +15,7 @@
 // get nothing.
 // ──────────────────────────────────────────────────────────
 
-import { workspaceToolDefinitions, workspaceToolRequest } from "@zeros/protocol/workspace-tools";
+import { elsewhereToolDefinitions, workspaceToolDefinitions, workspaceToolRequest } from "@zeros/protocol/workspace-tools";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import {
   LOCAL_ORCHESTRATION_ENV,
@@ -234,7 +234,7 @@ export class LocalOrchestrationAdmissions {
         assertActive: () => {
           if (revoked) throw new Error("Zeros Local CLI access for this agent has ended.");
         },
-        listTools: () => [RUN_TOOL, ...workspaceToolDefinitions],
+        listTools: () => [RUN_TOOL, ...(service.reachesElsewhere() ? elsewhereToolDefinitions : workspaceToolDefinitions)],
         callTool: async (name, raw, signal) => {
           if (revoked) return text(localFail("NO_CAPABILITY", "Zeros Local CLI access for this agent has ended."), true);
           if (name === "ListWorkspaceTools" || name === "CallWorkspaceTool") {

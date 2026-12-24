@@ -17,6 +17,8 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("electron", async () => { const os = await import("node:os"); return { app: { getPath: () => os.tmpdir() } }; });
 vi.mock("../../events", () => ({ getMainWindow: () => native.window, emitEvent: () => {}, IPC_EVENT_CHANNEL: "zeros:event" }));
+vi.mock("../../../sidecar", () => ({ attachHandovers: () => ({ write: () => false, any: () => {} }) }));
+vi.mock("../app", () => ({ getAppSetting: () => null, setAppSetting: () => {} }));
 vi.mock("../auth-session", () => ({
   getSessionUserForMain: () => native.user,
   onMainAuthSessionChanged: (listener: () => void) => native.changed.push(listener),

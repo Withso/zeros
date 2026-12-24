@@ -1,0 +1,65 @@
+import { randomUUID } from "node:crypto";
+import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
+import { HANDOVER_RESULTS, HANDOVER_START_MS, HandoverResponseSchema, type AgentHandoverDraft, type HandoverResults } from "../../../shared/agent-handover";
+
+const CLOSED = "Zeros has to be open on this Mac to hand work to another computer.";
+const closed = () => new LocalOrchestrationError("UNAVAILABLE", CLOSED);
+const TIMEOUT_MS = 90_000;
+type Waiting = { action: keyof HandoverResults; done(data: unknown): void; fail(error: Error): void };
+
+/**
+ * The engine's end of the private pipe to the app's main process, for handed over work alone. Nothing waits for an app that
+ * isn't there. An answer that comes after the pipe was replaced belongs to nobody.
+ */
+export class HandoverLine {
+  private readonly waiting = new Map<string, Waiting>();
+  private others = false;
+
+  /** Main asks what became of the work for as long as it may take to begin, and answers before this gives up. */
+  constructor(private readonly write: (line: string) => void, private readonly timeoutMs = TIMEOUT_MS, private readonly startMs = HANDOVER_START_MS + TIMEOUT_MS) {}
+
+  readonly available = (): boolean => this.others;
+  readonly computers = (signal?: AbortSignal) => this.ask("computers", {}, signal);
+  readonly send = (draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal) => this.ask("send", { draft, agreed }, signal);
+  readonly read = (at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal) => this.ask("read", { ...at, messages }, signal);
+
+  private ask<K extends keyof HandoverResults>(action: K, fields: object, signal?: AbortSignal): Promise<HandoverResults[K]> {
+    signal?.throwIfAborted();
+    const requestId = randomUUID();
+    return new Promise((resolve, reject) => {
+      const end = () => { this.waiting.delete(requestId); clearTimeout(timer); signal?.removeEventListener("abort", stop); };
+      const fail = (error: Error) => { end(); reject(error); };
+      // A yes may have arrived there although nothing came back: also when the agent's program gives up on this call.
+      const stop = () => action === "send" && "agreed" in fields && fields.agreed ? done({ state: "unknown" }) : fail(new LocalOrchestrationError("STALE", "The turn that asked for this has ended."));
+      const timer = setTimeout(() => action === "send" ? done({ state: "unknown" }) : fail(new LocalOrchestrationError("TIMEOUT", "The other computer didn't answer.", { retryable: true })), action === "send" ? this.startMs : this.timeoutMs);
+      timer.unref?.();
+      const done = (data: unknown) => {
+        const parsed = HANDOVER_RESULTS[action].safeParse(data);
+        if (!parsed.success) return fail(new LocalOrchestrationError("UNAVAILABLE", "The other computer's answer can't be read."));
+        end(); resolve(parsed.data as HandoverResults[K]);
+      };
+      this.waiting.set(requestId, { action, done, fail });
+      signal?.addEventListener("abort", stop, { once: true });
+      try { this.write(`${JSON.stringify({ type: "handover.request", requestId, action, ...fields })}\n`); }
+      catch { fail(closed()); }
+    });
+  }
+
+  accept(message: unknown): boolean {
+    const { type, any } = (message ?? {}) as { type?: unknown; any?: unknown };
+    if (type === "host.handover.computers") { this.others = any === true; return true; }
+    if (type !== "host.handover.response") return false;
+    const parsed = HandoverResponseSchema.safeParse(message), waiting = parsed.success ? this.waiting.get(parsed.data.requestId) : undefined;
+    if (!parsed.success || !waiting) return true;
+    const { data, refused } = parsed.data;
+    if (refused !== undefined) waiting.fail(new LocalOrchestrationError("UNAVAILABLE", refused));
+    else waiting.done(data);
+    return true;
+  }
+
+  /** The app went, or another one came. What it was asked may have happened: a yes on its way is unclear, the rest just ends. */
+  reset(): void {
+    this.others = false;
+    for (const waiting of [...this.waiting.values()]) if (waiting.action === "send") waiting.done({ state: "unknown" }); else waiting.fail(closed());
+  }
+}

@@ -109,7 +109,7 @@ export const AGENT_HANDOVER_REFUSALS = {
   "other-person": "This work belongs to another person.",
   "no-access": "The person may not run agents there.",
   "no-chat": "That chat isn't there.",
-  "not-possible": "That place can't start a chat with this agent, model, effort or mode. Leave it out or choose another, then send it again.",
+  "not-possible": "That place can't do this as asked: with this agent, model, effort or mode, this branch, or a name for the workspace. Leave it out or choose another, then send it again.",
   "administrator": "An administrator doesn't let agents from elsewhere work there.",
   "disabled": "The person doesn't let agents from elsewhere work there.",
   "stopped-by-person": "The user stopped that chat. Agents cannot restart it until the user sends a message there.",

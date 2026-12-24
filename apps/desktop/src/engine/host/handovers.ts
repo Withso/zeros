@@ -7,12 +7,12 @@ import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { HOST_SESSION_MODES } from "./operation-params";
 
 const HOUR_MS = 60 * 60_000, UNANSWERED_MS = 24 * HOUR_MS;
-type Row = { digest: string; account_id: string; chat_id: string | null; operation_id: string | null };
+type Row = { digest: string; account_id: string; chat_id: string | null; operation_id: string | null; workspace_id: string | null };
 export type AgentHandoverResult =
   | { state: "ask" }
   | { state: "refused"; reason: AgentHandoverRefusal }
   /** `dropped`: it never started, and won't. */
-  | { state: "started" | "queued" | "running" | "dropped"; chatId: string };
+  | { state: "started" | "queued" | "running" | "dropped"; workspaceId: string; chatId: string };
 
 /** The provider's mode for a new chat, or undefined when it has none that strict here. */
 export function handoverMode(provider: keyof typeof HOST_SESSION_MODES, level: LocalModeLevel): string | null | undefined {
@@ -28,7 +28,7 @@ export class HostHandovers {
   constructor(private readonly db: Database.Database) {}
 
   find(handoverId: string): Row | undefined {
-    return this.db.prepare<[string], Row>("SELECT digest, account_id, chat_id, operation_id FROM host_handovers WHERE handover_id = ?").get(handoverId);
+    return this.db.prepare<[string], Row>("SELECT digest, account_id, chat_id, operation_id, workspace_id FROM host_handovers WHERE handover_id = ?").get(handoverId);
   }
 
   /** It arrived and waits for an answer. A question that nobody answered in a day is forgotten: a later yes asks anew. */
@@ -36,6 +36,11 @@ export class HostHandovers {
     this.db.prepare("DELETE FROM host_handovers WHERE chat_id IS NULL AND arrived_at < ?").run(now - UNANSWERED_MS);
     this.db.prepare("INSERT OR IGNORE INTO host_handovers (handover_id, digest, account_id, chain_id, arrived_at) VALUES (?, ?, ?, ?, ?)")
       .run(work.handoverId, handoverDigest(work), work.startedBy.accountId, agentChainId(work.startedBy.chat), now);
+  }
+
+  /** This host made a workspace for it. A yes after a failure goes on there. */
+  made(handoverId: string, workspaceId: string): void {
+    this.db.prepare("UPDATE host_handovers SET workspace_id = ? WHERE handover_id = ?").run(workspaceId, handoverId);
   }
 
   begin(handoverId: string, chatId: string, operationId: string): void {

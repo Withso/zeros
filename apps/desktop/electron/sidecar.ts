@@ -124,6 +124,19 @@ const state: SidecarStateShape = {
 let mcpControlClient: McpControlClient | null = null;
 let macControl: ((message: unknown) => void) | undefined;
 let macAttached: (() => void) | undefined;
+let handoverRequest: ((message: unknown) => void) | undefined;
+let handoverWrite: ((line: string) => boolean) | undefined;
+let otherComputers = false;
+
+const tellOtherComputers = () => handoverWrite?.(`${JSON.stringify({ type: "host.handover.computers", any: otherComputers })}\n`);
+/** Work that agents hand to another computer (remote-hosts/agent-handover-control.ts). `any`: whether the person has one, also for the next engine. */
+export function attachHandovers(receive: (message: unknown) => void) {
+  handoverRequest = receive;
+  return {
+    write: (line: string) => handoverWrite?.(line) ?? false,
+    any: (any: boolean) => { if (any !== otherComputers) { otherComputers = any; tellOtherComputers(); } },
+  };
+}
 
 /** `attached` runs for each engine this app attaches to, which knows nothing of the one before. */
 export function attachMacControl(receive: (message: unknown) => void, attached: () => void) {
@@ -1379,6 +1392,7 @@ async function doSpawnEngine(
     resolveFeatures: () => mcpResolveFeatures(channel()),
   });
   mcpControlClient = mcpControl;
+  handoverWrite = writeMcpControl;
   child.once("close", () => { mcpControl.dispose(); if (mcpControlClient === mcpControl) mcpControlClient = null; });
   const healthActivity = createEngineHealthActivityTracker();
   state.healthActivity = healthActivity;
@@ -1446,6 +1460,7 @@ async function doSpawnEngine(
         // Bind the secret to the exact child generation whose pipe delivered
         // it. A stale child racing after replacement cannot overwrite state.
         if (state.child === child) state.localToken = authority;
+        tellOtherComputers();
         return;
       }
       let controlValue: unknown;
@@ -1478,6 +1493,10 @@ async function doSpawnEngine(
       }
       if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === "mcp.request") {
         void mcpControl.receive(controlValue);
+        return;
+      }
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === "handover.request") {
+        if (currentMcpChild()) handoverRequest?.(controlValue);
         return;
       }
       if (

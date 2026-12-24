@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { McpToolApprovals } from "../tool-approvals";
 import type { McpToolApprovalRequest } from "../callers";
+import { assertAnswerAllowed, cardKind } from "../../../local-orchestration/cards";
 
 function harness(timeoutMs = 60_000) {
   const requested: { agentId: string; permissionId: string; request: unknown }[] = [];
@@ -65,5 +66,21 @@ describe("McpToolApprovals", () => {
     const abort = new AbortController(); abort.abort();
     await expect(approvals.request(ask(abort.signal))).resolves.toBe("expired");
     expect(requested).toHaveLength(0);
+  });
+
+  it("asks about work for another computer once, in full, and takes only the person's own yes", async () => {
+    const { approvals, requested } = harness(), caller = { agentId: "claude", executionId: "exec-1" }, signal = new AbortController().signal;
+    const question = { computer: "Server", title: "Hand this work to Server?", text: "Run the tests\n".repeat(400), details: ["Claude", "website"] };
+    const yes = approvals.confirm(caller, question, signal);
+    expect(requested[0]!.request).toMatchObject({ sessionId: "exec-1", title: question.title, text: question.text, contextItems: question.details, requiresExplicitApproval: true, approveOnce: true, allowLocalPolicies: false,
+      options: [{ kind: "allow_once" }, { kind: "reject_once" }] });
+    approvals.respond(requested[0]!.permissionId, { outcome: { outcome: "selected", optionId: "allow_once" } });
+    expect(await yes).toBe(true);
+    for (const outcome of [{ outcome: "selected", optionId: "deny" }, { outcome: "selected", optionId: "allow_always" }, { outcome: "cancelled" }] as const) {
+      const no = approvals.confirm(caller, question, signal); approvals.respond(requested.at(-1)!.permissionId, { outcome }); expect(await no).toBe(false);
+    }
+    const stopped = approvals.confirm(caller, question, signal); approvals.cancelExecution("exec-1"); expect(await stopped).toBe(false);
+    const card = { type: "permission", id: "p1", agentId: "claude", executionId: "exec-1", chatId: "c", permission: requested[0]!.request } as never;
+    expect(() => assertAnswerAllowed({ kind: cardKind(card), approving: true, callerLevel: "full", targetLevel: "plan", requiresExplicitApproval: true })).toThrow("needs the user's own approval");
   });
 });

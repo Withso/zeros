@@ -29,7 +29,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
   const history = { expectedHead: head, expectedTarget: head, ...index };
   const stash = { expectedStash: head, expectedHead: head, ...index };
   const ref = { name: "topic", expectedTarget: head };
-  const operations: Record<Exclude<HostOperationName, "workspace.create" | "workspace.createFromBranch" | "repository.prepare" | "repository.cancelPrepare" | HostAgentChange | HostUpdateChange>, unknown> = {
+  const operations: Record<Exclude<HostOperationName, "workspace.create" | "agent.handoverApart" | "workspace.createFromBranch" | "repository.prepare" | "repository.cancelPrepare" | HostAgentChange | HostUpdateChange>, unknown> = {
     "workspace.rerunSetup": {}, "workspace.startRun": { actionId: "run" },
     "workspace.stopRun": { actionId: "run", operationId: randomUUID() }, "workspace.stopSetup": { operationId: randomUUID() },
     "workspace.share": { visibility: "private", accounts: [], expectedRevision: 1 },

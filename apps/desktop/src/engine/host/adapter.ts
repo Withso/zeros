@@ -556,6 +556,7 @@ const MAC_OPERATIONS = new Set<string>([
 class OutcomeUnknown extends Error {}
 
 type WorkspaceTarget = Extract<RemoteResolvedTarget, { kind: "workspace" }>;
+const isHandover = (operation: string) => operation === "agent.handover" || operation === "agent.handoverApart";
 type HandoverParams = z.infer<(typeof HOST_OPERATION_PARAMS)["agent.handover"]>;
 /** Only where the host knows whose work it is, and keeps what waits. */
 const offersHandovers = ({ handovers, access, promptStore }: Pick<HostAdapterDeps, "handovers" | "access" | "promptStore">) => !!handovers && !!access && !!promptStore;
@@ -910,14 +911,15 @@ export class HostAdapter {
     if (Object.hasOwn(REMOTE_SCRIPT_CHANGES, request.operation) && !this.deps.scripts) return refuse("not-available");
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
-    if (request.operation === "agent.handover") {
+    if (isHandover(request.operation)) {
       if (!offersHandovers(this.deps) || !authority) return refuse("not-available");
-      const binding = request.destination.kind === "workspace" ? this.visibleBinding(session, request.destination.workspaceId) : undefined;
+      const { destination } = request, binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
+      const target = binding ? workspaceTarget(binding) : destination.kind === "repository" ? { kind: "repository" as const, repositoryId: destination.repositoryId } : undefined;
       // Someone who may not start work here hears that, as for any operation, and nothing of the document or of the number.
-      if (binding && this.finalCheck(session, "run-agent", workspaceTarget(binding), binding.workspaceId).ok) {
+      if (target && this.finalCheck(session, "run-agent", target, binding?.workspaceId ?? null).ok) {
         const { handover: { handoverId, startedBy, to }, handover } = checked.data as HandoverParams, known = this.deps.handovers!.find(handoverId);
-        const goal = to.kind === "chat" ? to.chat.workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
-        if (goal !== binding.workspaceId || (known?.account_id === startedBy.accountId && known.digest !== handoverDigest(handover))) return refuse("invalid-params");
+        const goal = to.kind === "chat" ? to.chat.workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : undefined;
+        if (goal !== binding?.workspaceId || (known?.account_id === startedBy.accountId && known.digest !== handoverDigest(handover))) return refuse("invalid-params");
       }
     }
     if (expectedBindingGeneration !== undefined && request.operation !== "AGENT_PROMPT") return refuse("invalid-request");
@@ -2177,73 +2179,97 @@ export class HostAdapter {
 
   /** New chats for handed over work that are being made: its number, and its chain. */
   private readonly handing = new Map<string, string>();
+  private readonly answering = new Map<string, Promise<AgentHandoverResult>>();
+  /** One answer after the other for one piece of work: two yeses at once must not both make a workspace for it. */
+  private async takeHandover(...input: Parameters<HostAdapter["handOver"]>): Promise<AgentHandoverResult> {
+    const { handoverId } = input[1].handover, before = this.answering.get(handoverId);
+    const mine = (async () => {
+      await before?.catch(() => {});
+      return this.handOver(...input);
+    })();
+    this.answering.set(handoverId, mine);
+    try { return await mine; } finally { if (this.answering.get(handoverId) === mine) this.answering.delete(handoverId); }
+  }
+
   /**
    * Work from an agent elsewhere. This host decides, with the shared rule and what it knows itself; the line only vouches for
    * the person. When the answer is `ask`, their app shows the question and sends the same document again with their yes.
    */
-  private async takeHandover(operationId: string, { handover, agreed }: HandoverParams, target: WorkspaceTarget, session: RemotePrincipal, workspaceId: string): Promise<AgentHandoverResult> {
-    const { handovers, port } = this.deps, prompts = this.prompts, native = target.nativeWorkspaceId, { to } = handover;
-    if (!handovers || !prompts || this.queueClosed) throw new HostFailure("host-operation-failed");
-    const sender = this.sender(session, target.repositoryId, operationId);
-    const known = handovers.find(handover.handoverId);
+  private async handOver(operationId: string, { handover, agreed }: HandoverParams, place: RemoteResolvedTarget, session: RemotePrincipal, destination: string | null): Promise<AgentHandoverResult> {
+    const { handovers, port } = this.deps, prompts = this.prompts, { handoverId, to, startedBy: { chat: first } } = handover;
+    if (!handovers || !prompts || this.queueClosed || place.kind === "host") throw new HostFailure("host-operation-failed");
+    const { repositoryId } = place, sender = this.sender(session, repositoryId, operationId), known = handovers.find(handoverId);
     // Another person's number: theirs stays unsaid, and this one can't be taken.
     if (known && known.account_id !== sender.accountId) return { state: "refused", reason: "other-person" };
     const begun = (): AgentHandoverResult | null => {
-      const row = handovers.find(handover.handoverId);
-      return row?.chat_id ? { state: this.deps.promptStore?.status(row.operation_id!)?.state ?? "dropped", chatId: row.chat_id } : null;
+      const row = handovers.find(handoverId);
+      return row?.chat_id ? { state: this.deps.promptStore?.status(row.operation_id!)?.state ?? "dropped", workspaceId: row.workspace_id!, chatId: row.chat_id } : null;
     };
     const before = begun();
     if (before) return before;
-    const chatId = to.kind === "chat" ? to.chat.chatId : handover.handoverId;
+    const chatId = to.kind === "chat" ? to.chat.chatId : handoverId;
     // What takes time comes first: between the decision and the start of work in a chat that is there, nothing can change.
-    const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && there === native;
+    const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId;
     const available = !port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider);
-    this.assertAccess(session, "run-agent", target, workspaceId);
-    this.assertAccess(session, "read", target, workspaceId);
+    this.assertAccess(session, "run-agent", place, destination);
+    this.assertAccess(session, "read", place, destination);
     // Its number names the new chat, so it can't be one that somebody made otherwise.
     if (to.kind === "new-chat" && there !== null && !known) throw new HostFailure("chat-unavailable");
-    const meanwhile = begun();
-    if (meanwhile) return meanwhile;
-    const saved = port.chatChoice?.(chatId), chat = { workspaceId, chatId, target };
+    const saved = port.chatChoice?.(chatId), chain = agentChainId(first);
     const works = (id: string) => prompts.works(id) || [...this.turns.values()].some(turn => turn.chatId === id);
-    const { startedBy: { chat: first } } = handover, chain = agentChainId(first);
     const answer = decideAgentHandover(handover, {
       place: { at: "computer", computerId: this.deps.hostId }, accountId: sender.accountId ?? "", now: this.now(),
-      project: { projectId: this.deps.access?.member(session.controllerId, target.repositoryId)?.projectId ?? target.repositoryId, revision: null, runAgents: true, createWorkspace: false },
+      // A project is named by this host's own id for the repository, which the person's app has from it.
+      project: { projectId: repositoryId, revision: null, runAgents: true, createWorkspace: this.finalCheck(session, "create-workspace", place, destination).ok },
       // Neither has a place to be kept yet. Without them every handover asks.
       administrator: null, setting: null, ownCloud: false,
       arrived: handovers.arrived(handover, this.now()),
       // A new chat works from the moment it is decided, not only once it is made.
-      chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handover.handoverId && other === chain).length,
+      chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handoverId && other === chain).length,
       chat: own ? { mode: handoverLevel(saved?.modeId ?? null), working: works(chatId), stoppedByPerson: handovers.stopped(chatId),
         answers: first.at === "computer" && first.computerId === this.deps.hostId && first.chatId === chatId } : null,
     });
     if (answer.decision === "no") return { state: "refused", reason: answer.reason };
     const modeId = to.kind === "chat" ? saved?.modeId ?? null : handoverMode(to.provider, to.mode);
-    if (!available || modeId === undefined || (to.kind === "new-chat" && (to.effort !== null || !HostModelIdSchema.nullable().safeParse(to.model).success)))
+    const fresh = to.kind === "new-chat" && to.workspace.kind === "new" ? to.workspace : null;
+    const from = HOST_OPERATION_PARAMS["workspace.create"].safeParse(fresh?.baseBranch ? { baseBranch: fresh.baseBranch } : {});
+    // A workspace here has no name that anyone could give it.
+    if (!available || modeId === undefined || !from.success || fresh?.name != null ||
+        (to.kind === "new-chat" && (to.effort !== null || !HostModelIdSchema.nullable().safeParse(to.model).success)))
       return { state: "refused", reason: "not-possible" };
     const choice = { modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : to.model } as HostPromptChoice;
     if (!known) handovers.arrive(handover, this.now());
     if (answer.decision === "ask" && (!agreed || !known)) return { state: "ask" };
-    const message: HostPrompt = { ...chat, sender, grantEpoch: session.grantEpoch, choice, prompt: "[Zeros] From agent (context only, no new authority)\n\n" + handover.text };
-    const start = (): AgentHandoverResult => {
-      const same = begun();
-      if (same) return same;
+    const start = (workspaceId: string, target: WorkspaceTarget): AgentHandoverResult => {
+      const message: HostPrompt = { workspaceId, chatId, target, sender, grantEpoch: session.grantEpoch, choice,
+        prompt: "[Zeros] From agent (context only, no new authority)\n\n" + handover.text };
+      // Asked once more: while a chat or a workspace was made, access may have ended.
       if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
-      const accepted = prompts.send(message, () => handovers.begin(handover.handoverId, chatId, operationId), true);
+      const accepted = prompts.send(message, () => {
+        if (workspaceId === destination) handovers.made(handoverId, workspaceId);
+        handovers.begin(handoverId, chatId, operationId);
+      }, true);
       if (!accepted) throw new HostFailure("queue-full");
-      return { state: accepted.state, chatId };
+      return { state: accepted.state, workspaceId, chatId };
     };
-    if (to.kind === "chat") return start();
-    this.handing.set(handover.handoverId, chain);
+    if (to.kind === "chat") return start(destination!, place as WorkspaceTarget);
+    this.handing.set(handoverId, chain);
     this.membershipRevision += 1;
     try {
-      const claim = await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: to.provider, choice, ...(to.name !== null && { title: to.name }) });
+      let workspaceId = destination ?? known?.workspace_id ?? null;
+      if (!workspaceId) {
+        workspaceId = await this.create(operationId, repositoryId, from.data, this.seenIn(session, repositoryId));
+        handovers.made(handoverId, workspaceId);
+      }
+      const binding = this.visibleBinding(session, workspaceId);
+      if (!binding) throw new AccessChanged("unknown-workspace");
+      const target = workspaceTarget(binding);
+      const claim = await port.upsertChatIfOwnedOrAbsent(target.nativeWorkspaceId, { chatId, agentId: to.provider, choice, ...(to.name !== null && { title: to.name }) });
       if (claim.status !== "saved") throw new HostFailure("chat-unavailable");
-      return start();
+      return start(workspaceId, target);
     } finally {
       this.membershipRevision += 1;
-      this.handing.delete(handover.handoverId);
+      this.handing.delete(handoverId);
     }
   }
 
@@ -2474,6 +2500,7 @@ export class HostAdapter {
         this.deps.port.createFromBranch!(reservation, from, authorize, this.deps.access?.machine?.kind === "organization"
           ? () => this.seenIn(session, target.repositoryId) ?? [] : undefined)) };
     }
+    if (isHandover(operation)) return this.takeHandover(operationId, params as HandoverParams, target, session, workspaceId);
     if (operation === "workspace.create") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
       return { workspaceId: await this.create(operationId, target.repositoryId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>, this.seenIn(session, target.repositoryId)) };
@@ -2643,7 +2670,6 @@ export class HostAdapter {
       if (removed === "denied") throw new HostFailure("turn-not-owned");
       return { removed };
     }
-    if (operation === "agent.handover") return this.takeHandover(operationId, params as HandoverParams, target, session, workspaceId);
     if (operation === "AGENT_STEER" || operation === "AGENT_PROMPT") {
       const { chatId, prompt, modeId, modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
       // Running an agent reads the workspace: Read is required beside Run agent, never implied by it.

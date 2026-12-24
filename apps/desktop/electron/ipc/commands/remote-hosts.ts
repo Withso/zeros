@@ -7,7 +7,6 @@ import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
 import { app, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
-import { deviceNameFor } from "../../local-commands/device-identity";
 import { emitEvent, getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
   getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired, onMainSignOutFailed,
@@ -26,6 +25,10 @@ import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
 import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
+import { AgentHandoverControl } from "../../remote-hosts/agent-handover-control";
+import { deviceIdFor, deviceNameFor } from "../../local-commands/device-identity";
+import { attachHandovers } from "../../sidecar";
+import { getAppSetting, setAppSetting } from "./app";
 import {
   readSshIdentity, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
 } from "../../remote-hosts/ssh-enrollment";
@@ -90,6 +93,16 @@ const registrations = new DeviceRegistrations({
   identity: signedInIdentity, request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
 });
 
+const handovers = new AgentHandoverControl({
+  hosts: { list: () => service.handoverHosts().list(), takes: host => service.handoverHosts().takes(host), pending: host => service.handoverHosts().pending(host),
+    operate: (...input) => service.handoverHosts().operate(...input), read: (...input) => service.handoverHosts().read(...input),
+    status: (...input) => service.handoverHosts().status(...input) },
+  person: () => { const user = signedInIdentity() && getSessionUserForMain(); return user ? { accountId: user.accountId, name: user.name ?? null } : null; },
+  computerId: accountId => deviceIdFor({ get: getAppSetting, set: setAppSetting }, accountId),
+  write: line => handoverPipe.write(line),
+});
+const handoverPipe = attachHandovers(message => { void handovers.receive(message); });
+
 let noticeSink: RemoteNoticeSink | null = null;
 /** Where alerts are shown, once the app has a notification center. */
 export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
@@ -105,11 +118,8 @@ service = new RemoteHostsService({
     },
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, ...systemSsh,
-  deviceName: async () => {
-    const { getAppSetting, setAppSetting } = await import("./app");
-    return deviceNameFor({ get: getAppSetting, set: setAppSetting });
-  },
+  deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, hostsChanged: any => handoverPipe.any(any), ...systemSsh,
 });
 
 let authWired = false;
