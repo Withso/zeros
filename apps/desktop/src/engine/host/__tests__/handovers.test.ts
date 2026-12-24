@@ -112,7 +112,8 @@ describe("a host's record of handed over work", () => {
     it("may hand on nothing where nobody knows the numbers, until a person writes, and takes a person's own message for theirs", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-handovers-")), older = openSqlite(path.join(dir, "host.db")); dirs.push(dir);
       older.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (datetime('now')))");
-      for (const migration of hostMigrations().filter(({ name }) => name !== "how far agents have handed work on")) {
+      // Everything before that version, and nothing after: a host never runs a version below its newest one.
+      for (const migration of hostMigrations().slice(0, hostMigrations().findIndex(({ name }) => name === "how far agents have handed work on"))) {
         older.exec(migration.sql); older.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(migration.version, migration.name);
       }
       older.prepare("INSERT INTO host_ledger_identity (singleton, ledger_id, created_at) VALUES (1, ?, 1)").run(randomUUID());

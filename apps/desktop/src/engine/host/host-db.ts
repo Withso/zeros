@@ -1246,6 +1246,32 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ) WITHOUT ROWID;
     `,
   },
+  {
+    version: 28,
+    name: "work that agents hand over through Zeros",
+    sql: `
+      -- One row for each piece of work Zeros' server offered, by its number. The document itself is never here:
+      -- Zeros sends it again with a person's answer, and its digest has to match.
+      CREATE TABLE host_server_handovers (
+        handover_id TEXT PRIMARY KEY CHECK (handover_id = lower(handover_id)),
+        digest      TEXT NOT NULL CHECK (length(digest) = 64),
+        arrived_at  INTEGER NOT NULL,
+        -- By this host's own clock: after it, a person's answer is too late.
+        deadline    INTEGER NOT NULL,
+        -- While it asks: this host's number for the question, saved before the question goes out, and since when.
+        challenge   TEXT,
+        asked_at    INTEGER,
+        -- Its newest report, numbered, and the newest that Zeros confirmed.
+        counter     INTEGER NOT NULL DEFAULT 0,
+        state       TEXT,
+        report      TEXT CHECK (report IS NULL OR json_valid(report)),
+        sent        INTEGER NOT NULL DEFAULT 0,
+        CHECK ((report IS NULL) = (counter = 0) AND (state IS NULL) = (counter = 0))
+      ) WITHOUT ROWID;
+      CREATE INDEX host_server_handovers_unsent ON host_server_handovers (arrived_at) WHERE counter > sent;
+      CREATE INDEX host_server_handovers_open ON host_server_handovers (state, deadline);
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never
