@@ -80,6 +80,10 @@ internal class FakeHome : HomeActions {
         answer.await()
     }
 
+    override fun restoreAccount() {
+        done += "restore"
+    }
+
     override fun signOut() {
         done += "sign out"
     }

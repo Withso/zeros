@@ -10,6 +10,7 @@
     <string name="home_clear">Clear</string>
     <string name="home_cloud_off">Cloud workspaces are off</string>
     <string name="home_composer">Plan, ask, build…</string>
+    <string name="home_deletion">Your account will be deleted on %1$s</string>
     <string name="home_dictate">Dictate</string>
     <string name="home_done" tools:ignore="DuplicateStrings">Done</string>
     <string name="home_empty">No workspaces yet</string>
@@ -25,6 +26,7 @@
     <string name="home_no_matches">No workspaces match these filters</string>
     <string name="home_no_organization">No organization yet</string>
     <string name="home_no_results">No results for “%1$s”</string>
+    <string name="home_not_restored">Couldn’t restore your account</string>
     <string name="home_not_yet">Not on Android yet</string>
     <string name="home_offline">You’re offline</string>
     <string name="home_organization">Organization</string>
@@ -32,6 +34,7 @@
     <string name="home_refresh">Refresh</string>
     <string name="home_refreshing">Refreshing</string>
     <string name="home_reset_filters">Reset filters</string>
+    <string name="home_restore_account">Restore account</string>
     <string name="home_search">Search</string>
     <string name="home_search_field">Agents and workspaces…</string>
     <string name="home_settings">Settings</string>

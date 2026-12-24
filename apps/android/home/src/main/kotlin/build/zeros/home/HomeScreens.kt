@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,9 +55,11 @@ import build.zeros.design.ZerosMenuItem
 import build.zeros.design.ZerosMenuLabel
 import build.zeros.design.ZerosMenuLine
 import build.zeros.design.ZerosMenuRole
+import build.zeros.design.ZerosPill
 import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosTopBar
 import kotlinx.coroutines.launch
+import java.time.Instant
 import java.time.ZonedDateTime
 import build.zeros.design.R as DesignR
 
@@ -76,6 +79,14 @@ public sealed interface HomePlace {
     public data class AccessEnded(
         val organizationName: String,
     ) : HomePlace
+
+    /** Nothing opens here any more, except by keeping the account. */
+    public data class DeletionScheduled(
+        val at: Instant,
+        val isRestoring: Boolean,
+        /** The last try to keep the account didn't go through. */
+        val hasFailed: Boolean,
+    ) : HomePlace
 }
 
 /** What a person can do on these screens. */
@@ -94,6 +105,9 @@ public interface HomeActions {
 
     /** Looks whether the person is in an organization now. */
     public suspend fun checkAgain()
+
+    /** Keeps the account that waits for its deletion. */
+    public fun restoreAccount()
 
     public fun signOut()
 }
@@ -128,7 +142,7 @@ public fun HomeScreens(
                 showsOrganizations = true
             }
         }
-    val isOutside = place is HomePlace.AccessEnded || place == HomePlace.NoOrganization
+    val isOutside = place !is HomePlace.Inside && place != HomePlace.Opening
     LaunchedEffect(isOutside) {
         if (!isOutside) return@LaunchedEffect
         viewMenu = null
@@ -164,7 +178,7 @@ public fun HomeScreens(
                 }
 
                 else -> {
-                    OutsideScreen(place, organizations.isNotEmpty(), profile, actions)
+                    OutsideScreen(place, organizations.isNotEmpty(), profile, actions, clock)
                 }
             }
         }
@@ -289,13 +303,14 @@ private fun Disc(
 private val String.letter: String
     get() = trim().let { if (it.isEmpty()) "·" else it.substring(0, it.offsetByCodePoints(0, 1)).uppercase() }
 
-/** Signed in, but in no organization. */
+/** Signed in, but in no organization, or in an account that waits for its deletion. */
 @Composable
 private fun OutsideScreen(
     place: HomePlace,
     hasOther: Boolean,
     profile: Profile,
     actions: HomeActions,
+    clock: () -> ZonedDateTime,
 ) {
     val scope = rememberCoroutineScope()
     var isChecking by remember { mutableStateOf(false) }
@@ -303,7 +318,8 @@ private fun OutsideScreen(
         when (place) {
             is HomePlace.AccessEnded -> stringResource(R.string.home_no_access, place.organizationName)
             HomePlace.NoOrganization -> stringResource(R.string.home_no_organization)
-            else -> null
+            is HomePlace.DeletionScheduled -> stringResource(R.string.home_deletion, day(place.at, clock().zone))
+            is HomePlace.Inside, HomePlace.Opening -> null
         }
     Box(Modifier.fillMaxSize()) {
         when {
@@ -313,6 +329,20 @@ private fun OutsideScreen(
 
             hasOther && place is HomePlace.AccessEnded -> {
                 ZerosQuiet(line, action = stringResource(R.string.home_switch_organization), onAction = profile.onOpen)
+            }
+
+            place is HomePlace.DeletionScheduled -> {
+                ZerosQuiet(
+                    text = line,
+                    action = stringResource(R.string.home_restore_account),
+                    busy = place.isRestoring,
+                    onAction = actions::restoreAccount,
+                )
+                if (place.hasFailed) {
+                    Box(Modifier.fillMaxWidth().padding(top = topBarHeight()), Alignment.TopCenter) {
+                        ZerosPill(stringResource(R.string.home_not_restored))
+                    }
+                }
             }
 
             else -> {

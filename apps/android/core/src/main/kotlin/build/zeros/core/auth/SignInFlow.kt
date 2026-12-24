@@ -33,16 +33,48 @@ public class SignInFlow(
     private val mutableStep = MutableStateFlow<Step>(Step.Idle)
     public val step: StateFlow<Step> = mutableStep.asStateFlow()
 
+    /** The account that the sign-in under way is there to keep. */
+    private var toKeep: SignInState.DeletionScheduled? = null
+
+    private val isUnderWay get() = step.value != Step.Idle && step.value != Step.Failed
+
     /** Does nothing while one is under way. */
     public suspend fun start() {
-        if (step.value != Step.Idle && step.value != Step.Failed) return
+        if (isUnderWay) return
         mutableStep.value = Step.Starting
-        mutableStep.value =
-            try {
-                Step.Open(session.begin())
-            } catch (_: AuthFailure) {
-                Step.Failed
-            }
+        mutableStep.value = begin(toKeep = null)
+    }
+
+    private suspend fun begin(toKeep: SignInState.DeletionScheduled?): Step {
+        this.toKeep = toKeep
+        return try {
+            Step.Open(session.begin(fresh = toKeep != null))
+        } catch (_: AuthFailure) {
+            Step.Failed
+        }
+    }
+
+    /** Keeps the account that waits for its deletion. The server may want to see a new sign-in for that. */
+    public suspend fun restoreAccount() {
+        val account = session.state.value as? SignInState.DeletionScheduled
+        if (isUnderWay || account == null) return
+        mutableStep.value = Step.Finishing
+        mutableStep.value = restore() ?: begin(toKeep = account)
+    }
+
+    /** Null when the server wants to see a new sign-in first. */
+    private suspend fun restore(): Step? =
+        try {
+            session.restoreAccount()
+            Step.Idle
+        } catch (failure: AuthFailure) {
+            Step.Failed.takeIf { failure.reason != AuthFailure.Reason.NeedsFreshSignIn }
+        }
+
+    /** The person signs out, so nothing before that is worth a word, and no late answer keeps the account after all. */
+    public fun forget() {
+        toKeep = null
+        if (!isUnderWay) mutableStep.value = Step.Idle
     }
 
     /** [isOpen] is false when no browser could. */
@@ -77,13 +109,18 @@ public class SignInFlow(
             } catch (failure: AuthFailure) {
                 // Any page or app can open that address, so one nobody waits for says nothing.
                 val isUnasked = failure.reason == AuthFailure.Reason.Callback && before != Step.Browser
+                val state = session.state.value
                 when {
                     isUnasked -> before
 
                     // Someone signed in, but this version may not open the account.
-                    session.state.value is SignInState.Closed -> Step.Idle
+                    state is SignInState.Closed -> Step.Idle
 
-                    else -> Step.Failed
+                    failure.reason != AuthFailure.Reason.DeletionScheduled -> Step.Failed
+
+                    state == toKeep -> restore() ?: Step.Failed
+
+                    else -> Step.Idle
                 }
             }
     }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
@@ -31,6 +32,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Instant
 
 @RunWith(AndroidJUnit4::class)
 class AccessTest {
@@ -57,6 +59,7 @@ class AccessTest {
                     onRetry = { done += "retry" },
                     onSignOut = { done += "sign out" },
                     onSignInAgain = { done += "sign in again" },
+                    onRestoreAccount = { done += "restore" },
                     onUpdate = { done += "update" },
                     onLeave = { done += "leave" },
                 ) { person -> ZerosQuiet(person.email, action = "Go on", onAction = { done += "go on" }) }
@@ -143,6 +146,22 @@ class AccessTest {
         save("access-15-sign-in-again")
         compose.onNodeWithText("Sign in again").performClick()
         assertEquals(listOf("sign in again"), done)
+    }
+
+    @Test
+    fun anAccountThatWaitsForItsDeletionCanBeKeptOrLeft() {
+        state = SignInState.DeletionScheduled("ada@example.invalid", Instant.parse("2026-12-26T10:00:00Z"))
+        show()
+        compose.onNodeWithText("Restore account").performClick()
+        step = Step.Browser
+        compose.onNodeWithText("Couldn’t restore your account").assertDoesNotExist()
+        step = Step.Failed
+        compose.onNodeWithText("Couldn’t restore your account").assertIsDisplayed()
+        compose.onNodeWithText("Restore account").assertIsEnabled()
+        compose.onNodeWithContentDescription("Account and organization").performClick()
+        compose.onNodeWithText("Settings").performClick()
+        compose.onNodeWithText("Sign out").performClick()
+        assertEquals(listOf("restore", "sign out"), done)
     }
 
     @Test

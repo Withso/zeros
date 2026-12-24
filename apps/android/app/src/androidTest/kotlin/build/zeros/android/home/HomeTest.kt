@@ -510,6 +510,30 @@ class HomeTest {
         assertEquals(listOf("check again"), home.done)
     }
 
+    @Test
+    fun anAccountThatWaitsForItsDeletionCanBeKept() {
+        home.organizations = emptyList()
+        val waiting = HomePlace.DeletionScheduled(HomeSamples.DELETION, isRestoring = false, hasFailed = false)
+        home.place = waiting
+        seen("Your account will be deleted on December 26")
+        gone("Plan, ask, build…")
+        tap("Restore account")
+        compose.mainClock.autoAdvance = false
+        home.place = waiting.copy(isRestoring = true)
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Restore account").assertIsNotEnabled()
+        home.place = waiting.copy(hasFailed = true)
+        compose.mainClock.advanceTimeBy(300)
+        seen("Couldn’t restore your account")
+        compose.mainClock.autoAdvance = true
+        press(ACCOUNT)
+        gone("Organization")
+        tap("Settings")
+        seen("ada@example.invalid")
+        tap("Sign out")
+        assertEquals(listOf("restore", "sign out"), home.done)
+    }
+
     private fun openReorder() {
         press(VIEW)
         tap("Group")
