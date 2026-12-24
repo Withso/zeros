@@ -27,10 +27,10 @@ extension View {
         modifier(BoardFont(size: size, weight: weight, design: design, style: style))
     }
 
-    /// A line of words as high as on the boards, 22 points for the body and 20 for the subheadline, since Apple's own
-    /// lines are lower. It grows with the text size.
+    /// A line of words as high as on the boards, 22 points for the body, 20 for the subheadline and 18 for the footnote,
+    /// since Apple's own lines are lower. It grows with the text size.
     func boardLine(_ style: Font.TextStyle = .subheadline) -> some View {
-        modifier(BoardLine(height: style == .body ? 22 : 20, style: style))
+        modifier(BoardLine(height: style == .body ? 22 : style == .footnote ? 18 : 20, style: style))
     }
 
     /// Apple's glass with the boards' fill: by itself it is almost as dark as the canvas.
