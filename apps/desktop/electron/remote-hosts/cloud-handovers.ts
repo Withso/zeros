@@ -26,6 +26,10 @@ const noWay = (status: number, data: unknown) => status === 404 && [undefined, "
 /** What an agent may read as it stands: the server's own words. `gone`: Cloud answered that it doesn't have it. */
 export class HandoverRefused extends Error { constructor(message: string, readonly gone = false) { super(message); } }
 
+/** Which computer's agent asks, and the organization that it belongs to. Zeros answers only for work from that computer. */
+export interface CloudAsker { organization?: string | null | undefined; computer: string }
+const asked = ({ organization, computer }: CloudAsker, query: Record<string, string> = {}) => new URLSearchParams({ ...query, ...(organization && { organization }), computer }).toString();
+
 /** Cloud as a place for an agent's work. The server decides about each piece and knows what became of it. `organization`: an
  * organization's computer asks, and Zeros then answers for that organization alone. */
 export class CloudHandovers {
@@ -67,12 +71,11 @@ export class CloudHandovers {
   }
 
   /** `known`: the state the agent has. The server then answers with another one, or after 25 seconds. `after`: the last message it has read. */
-  async read(at: { workspaceId: string; chatId: string }, whole: boolean, { known, after, signal, organization }: { known?: HandoverChat["state"] | undefined; after?: string | undefined; signal?: AbortSignal; organization?: string | null } = {}): Promise<HandoverChat> {
+  async read(at: { workspaceId: string; chatId: string }, whole: boolean, by: CloudAsker, { known, after, signal }: { known?: HandoverChat["state"] | undefined; after?: string | undefined; signal?: AbortSignal } = {}): Promise<HandoverChat> {
     const path = `${ROOT}/chats/${at.workspaceId}/${encodeURIComponent(at.chatId)}`;
     const get = async <T>(schema: z.ZodType<T>, rest: string, query: Record<string, string>) => {
-      const asked = new URLSearchParams({ ...query, ...(organization && { organization }) }).toString();
       for (const from = Date.now();;) {
-        const { status, data } = await this.request("GET", path + rest + (asked && `?${asked}`), undefined, { timeoutMs: HELD_MS, ...(signal && { signal }) }), read = schema.safeParse(data);
+        const { status, data } = await this.request("GET", `${path}${rest}?${asked(by, query)}`, undefined, { timeoutMs: HELD_MS, ...(signal && { signal }) }), read = schema.safeParse(data);
         if (status === 200 && read.success) return read.data;
         if (status !== 429) throw new HandoverRefused((status !== 200 && this.said(status, data)) || "Cloud couldn't be asked.", status === 404 && !noWay(status, data));
         // Too many ask at once. That says nothing about the chat: the same question goes out again in a moment.
@@ -93,9 +96,9 @@ export class CloudHandovers {
   }
 
   /** The same stop can be asked for again: what it ended the first time has already ended the second. */
-  async stop(handoverId: string, organization: string | null = null): Promise<HandoverStopped> {
+  async stop(handoverId: string, by: CloudAsker): Promise<HandoverStopped> {
     for (let left = 3; ; left -= 1) {
-      const reply = await this.request("POST", `${ROOT}/${handoverId}/stop${organization ? `?organization=${organization}` : ""}`, {}).catch(() => null), read = stopped.safeParse(reply?.data).data;
+      const reply = await this.request("POST", `${ROOT}/${handoverId}/stop?${asked(by)}`, {}).catch(() => null), read = stopped.safeParse(reply?.data).data;
       if (reply?.status === 200 && read) return read;
       if (reply && reply.status !== 429 && reply.status < 500) throw new HandoverRefused(this.said(reply.status, reply.data) ?? "Cloud didn't stop this work.", reply.status === 404 && !noWay(reply.status, reply.data));
       if (left <= 1) throw new HandoverRefused("Cloud didn't answer. The work there may still be running.");

@@ -105,6 +105,10 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
         expect((await get(`${at(id, rest)}?organization=${f.organizationId}`))[0]).toBe(200);
         expect(await get(`${at(id, rest)}?organization=${randomUUID()}`)).toEqual(missing);
         expect((await get(`${at(id, rest)}?organization=all`))[0]).toBe(400);
+        // Another of the person's own computers sent nothing here.
+        expect((await get(`${at(id, rest)}?computer=${MAC}`))[0]).toBe(200);
+        expect(await get(`${at(id, rest)}?computer=${randomUUID()}`)).toEqual(missing);
+        expect((await get(`${at(id, rest)}?computer=mine`))[0]).toBe(400);
       }
       await pool.query("UPDATE cloud_v2_workspaces SET state='deleted' WHERE id=$1", [f.workspace.id]);
       expect(await get(at(id))).toEqual(missing);

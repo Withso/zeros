@@ -216,6 +216,6 @@ it("hands an agent's work on that computer to Cloud, once its person has agreed,
   expect((await agent.call("session.cancel", { sessionId })).data).toEqual({ sessionId, outcome: "already-ended" });
   expect((await agent.call("session.wait", { sessionId, timeoutMs: 1_000 })).data).toMatchObject({ state: "idle", timedOut: false });
   expect(await agent.call("session.status", { sessionId: `cloud:${organization}:${randomUUID()}:${randomUUID()}` })).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
-  // Every question names the organization whose computer asks.
-  expect(paths.filter(path => !path.startsWith("POST /") || path.includes("/stop")).filter(path => !path.includes(`organization=${organization}`) && path !== "POST ")).toEqual([]);
+  // Every question names the organization, and each about that work the computer that sent it.
+  expect(paths.filter(path => path !== "POST " && !path.includes(`organization=${organization}${path.includes("/places") ? "" : `&computer=${office.hostId}`}`))).toEqual([]);
 }, 30_000);

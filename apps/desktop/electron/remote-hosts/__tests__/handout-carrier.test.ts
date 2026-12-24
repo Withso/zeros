@@ -229,10 +229,10 @@ describe("an app that carries work for another computer", () => {
       const s = await setup(), read = { kind: "read", ...chat, messages: true, after: "m1", known: null, waitMs: 0 }; await s.carrier.connected(OFFICE);
       const there: HandoverChat = { state: "idle", revision: "2", messages: [{ id: "m2", role: "assistant", text: "All pass.", createdAt: 5 }] }; s.cloud.read.mockResolvedValue(there);
       expect((await s.ask(OFFICE, read)).answer()).toEqual({ chat: there });
-      expect(s.cloud.read.mock.calls[0]).toEqual([chat, true, { after: "m1", signal: expect.any(AbortSignal), organization: ORG }]);
-      s.cloud.read.mockImplementation((_at, _whole, { signal } = {}) => new Promise((_, reject) => { signal!.addEventListener("abort", () => reject(new Error("over"))); }));
+      expect(s.cloud.read.mock.calls[0]).toEqual([chat, true, { organization: ORG, computer: OFFICE }, { after: "m1", signal: expect.any(AbortSignal) }]);
+      s.cloud.read.mockImplementation((_at, _whole, _by, { signal } = {}) => new Promise((_, reject) => { signal!.addEventListener("abort", () => reject(new Error("over"))); }));
       const held = await s.ask(OFFICE, { ...read, messages: false, after: null, known: "working", waitMs: 20 });
-      expect(s.cloud.read.mock.calls.at(-1)![2]).toMatchObject({ known: "working" });
+      expect(s.cloud.read.mock.calls.at(-1)![3]).toMatchObject({ known: "working" });
       await vi.waitFor(() => expect(held.answer()).toEqual({ chat: { state: "working", revision: "", messages: [] } }));
       s.cloud.read.mockRejectedValue(new HandoverRefused("That work isn't here.", true)); expect((await s.ask(OFFICE, read)).answer()).toEqual({ chat: null });
       s.cloud.read.mockRejectedValue(new HandoverRefused("Cloud is busy right now.")); expect((await s.ask(OFFICE, read)).answer()).toEqual({ away: true });
@@ -249,7 +249,7 @@ describe("an app that carries work for another computer", () => {
     it("stops work there by its number, and never claims an end that nobody confirmed", async () => {
       const s = await setup(), handoverId = randomUUID(), stop = async () => (await s.ask(OFFICE, { kind: "stop", computerId: "cloud", handoverId })).answer(); await s.carrier.connected(OFFICE);
       s.cloud.stop.mockResolvedValueOnce({ result: "person-since" }); expect(await stop()).toEqual({ stop: "person-since" });
-      expect(s.cloud.stop.mock.calls[0]).toEqual([handoverId, ORG]);
+      expect(s.cloud.stop.mock.calls[0]).toEqual([handoverId, { organization: ORG, computer: OFFICE }]);
       s.cloud.stop.mockRejectedValueOnce(new HandoverRefused("That work isn't here.", true)); expect(await stop()).toEqual({ stop: null });
       s.cloud.stop.mockRejectedValueOnce(new HandoverRefused("Cloud didn't answer. The work there may still be running.")); expect(await stop()).toEqual({ away: true });
       s.cloud.entitled = false; expect(await stop()).toEqual({ away: true });

@@ -128,9 +128,9 @@ export class AgentHandoverControl {
     switch (request.action) {
       case "computers": return this.computers();
       case "send": return this.send(request.draft, request.agreed, request.always === true, person);
-      case "read": return request.hostId === CLOUD ? this.cloud.read(request, request.messages, { known: request.known, after: request.after, signal }) : this.read(request);
+      case "read": return request.hostId === CLOUD ? this.cloud.read(request, request.messages, { computer: this.deps.computerId(person.accountId) }, { known: request.known, after: request.after, signal }) : this.read(request);
       // Cloud ends all that a chat does at once.
-      case "stop": return request.hostId === CLOUD ? this.cloud.stop(request.handoverIds[0]!) : this.stop(request.hostId, request.handoverIds, person);
+      case "stop": return request.hostId === CLOUD ? this.cloud.stop(request.handoverIds[0]!, { computer: this.deps.computerId(person.accountId) }) : this.stop(request.hostId, request.handoverIds, person);
     }
   }
 

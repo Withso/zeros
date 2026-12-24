@@ -232,6 +232,20 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     expect(await stop(f.organizationId)).toEqual([200, { result: "ended" }]);
   });
 
+  it("knows the computer that sent it, and is stopped by that one alone", async () => {
+    const handover = work(), path = `/v1/cloud-v2/agent-handovers/${handover.handoverId}/stop`; expect((await send(handover, true))[1]).toMatchObject({ state: "queued" });
+    expect((await outbox(handover.handoverId))[0].sender_computer_id).toBe(MAC);
+    const stop = async (query: string) => { const reply = await f.call(path + query, "POST", {}, f.creator); return [reply.status, await reply.json()]; };
+    for (const other of [randomUUID(), "mine"]) expect(await stop(`?computer=${other}`)).toMatchObject([404, { error: { message: "That work isn't here." } }]);
+    // Work from before names none, so no computer can claim it. An app from before still stops its own.
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET sender_computer_id=NULL WHERE sender_credential_id=$1", [handover.handoverId]);
+    expect((await stop(`?computer=${MAC}`))[0]).toBe(404);
+    expect((await outbox(handover.handoverId))[0].state).toBe("queued");
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET sender_computer_id=$2 WHERE sender_credential_id=$1", [handover.handoverId, MAC]);
+    expect(await stop(`?computer=${MAC}`)).toEqual([200, { result: "ended" }]);
+    expect(await stop("")).toEqual([200, { result: "over" }]);
+  });
+
   it("isn't there while the switch is off, and refuses what isn't the document", async () => {
     expect((await f.call("/v1/cloud-v2/agent-handovers", "POST", { handover: { ...work(), to: toNew({ mode: "full" }) }, agreed: true })).status).toBe(400);
     expect((await f.call("/v1/cloud-v2/agent-handovers", "POST", { handover: work() })).status).toBe(400);

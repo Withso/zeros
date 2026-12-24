@@ -267,7 +267,7 @@ describe("the way from the engine to another computer", () => {
     // Cloud ends all of a chat at once, so it hears one number.
     const numbers = [randomUUID(), randomUUID()];
     expect((await ask({ action: "stop", hostId: "cloud", handoverIds: numbers }))?.data).toEqual({ result: "person-since" });
-    expect(cloud.stop.mock.calls).toEqual([[numbers[0]]]);
+    expect(cloud.stop.mock.calls).toEqual([[numbers[0], { computer: THIS }]]);
     // An agent on a computer that doesn't know Cloud as a place: neither the list nor the way there.
     expect(await control.deliver(work, true, { own: true })).toMatchObject({ state: "failed" });
     expect((await control.computers({ own: true, may: () => true })).map(({ computer }) => computer)).not.toContain("cloud");
@@ -331,7 +331,7 @@ describe("the way from the engine to another computer", () => {
 
   it("lets Cloud hold a question without keeping others from asking, and ends it when nobody waits", async () => {
     const { ask, cloud, control, lines } = setup(), signals: AbortSignal[] = [];
-    cloud.read.mockImplementation((async (_at: object, _whole: boolean, { signal }: { signal: AbortSignal }) => { signals.push(signal); await new Promise(resolve => signal.addEventListener("abort", resolve)); throw new Error("ended"); }) as never);
+    cloud.read.mockImplementation((async (_at: object, _whole: boolean, _by: object, { signal }: { signal: AbortSignal }) => { signals.push(signal); await new Promise(resolve => signal.addEventListener("abort", resolve)); throw new Error("ended"); }) as never);
     const ids = Array.from({ length: 20 }, () => randomUUID()), held = ids.map(requestId => control.receive({ type: "handover.request", requestId, action: "read", hostId: "cloud", workspaceId: WORKSPACE, chatId: CHAT, messages: false, known: "working" }));
     expect((await ask({ action: "send", draft: draft(), agreed: false }))?.data).toMatchObject({ state: "ask" });
     await control.receive({ type: "handover.cancel", requestId: ids[0] });

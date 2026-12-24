@@ -147,7 +147,7 @@ export class HandoutCarrier {
   private async stopInCloud(hostId: string, open: Open, handoverId: string): Promise<HandoutAnswer> {
     const at = await this.cloud(hostId, open);
     if (!at) return { away: true };
-    try { return { stop: (await at.cloud.stop(handoverId, at.organization)).result }; }
+    try { return { stop: (await at.cloud.stop(handoverId, at.by)).result }; }
     catch (error) { return error instanceof HandoverRefused && error.gone ? { stop: null } : { away: true }; }
   }
 
@@ -155,7 +155,7 @@ export class HandoutCarrier {
   private async chat(hostId: string, open: Open, { workspaceId, chatId, messages, after, known, waitMs }: Extract<HandoutAsk, { kind: "read" }>): Promise<HandoutAnswer> {
     const at = await this.cloud(hostId, open), holds = known !== null && waitMs > 0, over = AbortSignal.timeout(holds ? waitMs : HANDOUT_LIMITS.holdMs);
     if (!at) return { away: true };
-    try { return { chat: handoutChat(await at.cloud.read({ workspaceId, chatId }, messages, { ...(holds && { known }), after: after ?? undefined, signal: over, organization: at.organization })) }; }
+    try { return { chat: handoutChat(await at.cloud.read({ workspaceId, chatId }, messages, at.by, { ...(holds && { known }), after: after ?? undefined, signal: over })) }; }
     catch (error) {
       if (error instanceof HandoverRefused && error.gone) return { chat: null };
       // Nothing new was heard in that time. An empty revision says so, as the read itself does.
@@ -164,7 +164,7 @@ export class HandoutCarrier {
   }
   private async cloud(hostId: string, open: Open) {
     const cloud = this.deps.control.carriedCloud(), reach = cloud && (await this.reach(hostId, open, CLOUD)).cloud;
-    return cloud && reach ? { cloud, organization: reach.organization } : null;
+    return cloud && reach ? { cloud, by: { organization: reach.organization, computer: hostId } } : null;
   }
 
   /** Everything that this app reaches, but that computer itself. From an organization's computer only its other computers and its
