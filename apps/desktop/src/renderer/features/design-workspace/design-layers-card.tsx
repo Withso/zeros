@@ -11,7 +11,7 @@ import { designBoundsOf, designRoomForLayers, placeDesignLayersCard } from "./de
 import { observeDesignSelectionRest } from "./design-selection-rest";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import {
-  closeDesignLayersCard, useDesignLayersCard, useOpenDesignLayersCard, type DesignLayersCardState,
+  closeDesignLayersCard, setDesignLayersCardOutOfView, useDesignLayersCard, useOpenDesignLayersCard, type DesignLayersCardState,
 } from "./state/design-layers-card";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
@@ -121,11 +121,22 @@ function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, fram
       else place();
     };
 
+    /** Opened for a frame out of view it stands at the edge; once the frame was
+     * in view, it leaves together with it. */
+    let seen = settledIn.has(card);
+    const leftWithFrame = () => {
+      const rect = frame === null ? undefined : frameRect();
+      const inView = !rect || rect.x < canvas.clientWidth && rect.x + rect.width > 0 && rect.y < canvas.clientHeight && rect.y + rect.height > 0;
+      if (inView) seen = true;
+      setDesignLayersCardOutOfView(card, seen && !inView);
+      return seen && !inView;
+    };
+
     const stopRest = observeDesignSelectionRest(surface, (state) => {
-      if (frame !== null && state !== "rest") {
+      if (frame !== null && state !== "rest" || leftWithFrame()) {
         // What the card itself changes must not take it from under the pointer.
         if (state === "aside" && element.matches(":hover")) return;
-        if (state === "quiet" && element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
+        if (state !== "aside" && element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
         element.removeAttribute("data-entering");
         element.setAttribute("data-aside", "");
         return;

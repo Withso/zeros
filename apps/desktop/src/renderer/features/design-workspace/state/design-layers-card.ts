@@ -1,21 +1,27 @@
 import { create } from "zustand";
 
 import { revealDesignLayerPath } from "./design-layer-disclosure";
-import { designWorkspaceView, useDesignWorkspaceUiStore, type DesignWorkspaceViewState } from "./design-workspace-ui";
+import { designWorkspaceView, hasDesignSelection, useDesignWorkspaceUiStore, type DesignWorkspaceViewState } from "./design-workspace-ui";
 
 /** The open Layers card of a workspace. It belongs to the frame it was opened
- * on: another selection hides it, and that frame brings it back. Opened with
- * nothing selected, it lists every frame of the page and stays. */
+ * on: another selection hides it, and that frame brings it back. Deleting what
+ * is selected leaves it there. Opened with nothing selected, it lists every
+ * frame of the page and stays. */
 export interface DesignLayersCardState { readonly frame: string | null }
 
 const useDesignLayersCardStore = create<{ byWorkspace: Readonly<Record<string, DesignLayersCardState>> }>(
   () => ({ byWorkspace: {} }),
 );
 
-const hasSelection = (view: DesignWorkspaceViewState) => view.frameSelected || view.selectedNodeIds.length > 0;
+/** Open cards that are out of view together with their frame. */
+const outOfView = new WeakSet<DesignLayersCardState>();
+export const setDesignLayersCardOutOfView = (card: DesignLayersCardState, out: boolean): void => { outOfView[out ? "add" : "delete"](card); };
+
+const frameAtHand = (view: DesignWorkspaceViewState): string | null =>
+  hasDesignSelection(view) || view.selectionRemoved ? view.selectedFrame : null;
 
 const shows = (card: DesignLayersCardState | null | undefined, view: DesignWorkspaceViewState | undefined): boolean =>
-  !!card && (card.frame === null || (!!view && card.frame === view.selectedFrame && hasSelection(view)));
+  !!card && (card.frame === null || (!!view && card.frame === frameAtHand(view)));
 
 /** The card that is open, also while another selection hides it. */
 export function useOpenDesignLayersCard(workspaceId: string | null): DesignLayersCardState | null {
@@ -39,14 +45,14 @@ export function closeDesignLayersCard(workspaceId: string): void {
   useDesignLayersCardStore.setState(({ byWorkspace: { [workspaceId]: closed, ...byWorkspace } }) => closed ? { byWorkspace } : {});
 }
 
-/** Closes the card that shows, else opens one for the selection's frame. */
+/** Closes the card a person sees, else opens one for the frame at hand. */
 export function toggleDesignLayersCard(workspaceId: string): void {
-  if (shownDesignLayersCard(workspaceId)) {
+  const shown = shownDesignLayersCard(workspaceId);
+  if (shown && !outOfView.has(shown)) {
     closeDesignLayersCard(workspaceId);
     return;
   }
-  const view = designWorkspaceView(workspaceId);
-  const frame = hasSelection(view) ? view.selectedFrame : null;
+  const frame = frameAtHand(designWorkspaceView(workspaceId));
   // A frame's own card would otherwise open as one folded row.
   if (frame) revealDesignLayerPath(workspaceId, frame, []);
   useDesignLayersCardStore.setState(({ byWorkspace }) => ({ byWorkspace: { ...byWorkspace, [workspaceId]: { frame } } }));
