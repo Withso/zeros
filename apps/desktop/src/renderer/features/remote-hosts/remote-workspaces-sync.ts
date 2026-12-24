@@ -86,7 +86,7 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
 };
 
 /** `local`: a separate host on this Mac itself, which the app attaches without asking. */
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess"> & { local?: true };
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess" | "takenOff"> & { local?: true };
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
 const machineListeners = new Set<() => void>();
@@ -129,8 +129,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
       const hosts = [...listed];
       if (activeRemoteHostBridge() !== bridge) return;
       retainCreates(new Set(hosts.map(host => host.hostId)));
-      machines = hosts.map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess, carrier }) =>
-        ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }),
+      machines = hosts.map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess, takenOff, carrier }) =>
+        ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }), ...(takenOff && { takenOff }),
           ...(carrier === "local" && { local: true as const }) }));
       for (const listener of machineListeners) listener();
     },

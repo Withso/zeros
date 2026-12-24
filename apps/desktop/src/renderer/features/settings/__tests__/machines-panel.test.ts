@@ -11,7 +11,7 @@ import { requestMachineSettings } from "../settings-navigation";
 
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
-  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; paused?: true; noAccess?: true; organizationId?: string | null; local?: true }[],
+  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; paused?: true; noAccess?: true; takenOff?: true; organizationId?: string | null; local?: true }[],
   disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0,
 }));
 // Each test signs in anew, so none sees the list another one read.
@@ -444,6 +444,14 @@ it.each([true, false])("says that there is no access any more, connected or not:
   mount();
   await settle();
   expect(rowOf("studio-linux")).toBe("studio-linuxNo access");
+});
+
+it("offers no Connect for the person's own computer that this Mac was taken off, only Forget", async () => {
+  state.machines = [{ ...machine, connected: false, takenOff: true, organizationId: null }];
+  mount();
+  await settle();
+  expect(rowOf("studio-linux")).toBe("studio-linuxNot added on this Mac");
+  expect(await choose("studio-linux", "Forget")).toEqual(["Forget"]);
 });
 
 it.each([["hasn't said which computer it is", undefined, 0], ["can't be reached itself", null, 1]])("while this Mac %s, shows its other computers: %s", async (_, view, shown) => {

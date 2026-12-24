@@ -63,7 +63,7 @@ export function RunOnMenu({ machines, value, disabled, onPlacement, onMachine }:
             >
               <Server strokeWidth={1.5} aria-hidden />
               <span className="flex-1 truncate">{machine.name}</span>
-              {machine.connected ? note(machine) && <span className="text-fg3 max-w-24 truncate text-3xxs">{note(machine)}</span> : <span className="text-fg3 text-3xxs">{machine.paused ? PAUSED_BY_ZEROS : "Offline"}</span>}
+              {machine.connected ? note(machine) && <span className="text-fg3 max-w-24 truncate text-3xxs">{note(machine)}</span> : <span className="text-fg3 text-3xxs">{machine.takenOff ? "Not added" : machine.paused ? PAUSED_BY_ZEROS : "Offline"}</span>}
               {typeof value !== "string" && value.pairing === machine.pairing && <Check className="text-fg1" aria-hidden />}
             </DropdownMenuItem>
           ))}

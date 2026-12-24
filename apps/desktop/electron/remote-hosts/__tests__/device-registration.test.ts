@@ -212,7 +212,7 @@ describe("the app with an enrolled host", () => {
 
   /** A real host, its directory asked over loopback HTTP, and the app's own service and controller. */
   async function world(options: { enrolled: boolean; kind?: "personal" | "organization" }) {
-    const dir = tempDir(), repo = tempDir(), project = randomUUID(), account = randomUUID();
+    const dir = tempDir(), repo = tempDir(), project = randomUUID(), account = randomUUID(), { kind = "organization" } = options, own = kind === "personal";
     cleanups.push(() => { for (const at of [dir, repo]) rmSync(at, { recursive: true, force: true }); });
     execFileSync("git", ["init", "-q", repo]);
     let plane: Awaited<ReturnType<typeof loopbackDirectory>> | null = null, requests: DirectoryRequests | null = null;
@@ -221,13 +221,13 @@ describe("the app with an enrolled host", () => {
       if (!enrolled) return undefined as never;
       if (!plane) {
         plane = await loopbackDirectory({ ...deps.identity, hostKey: deps.signer.publicKey }, {
-          revision: 1, maxAgeMs: 86_400_000, projects: [{ projectId: project, name: "Web" }],
-          machine: { machineId: MACHINE, kind: "organization", ownerId: randomUUID(), trustedPeople: true, offlineHistory: "prohibited" },
-          members: [{ accountId: account, name: "Priya", role: "member", trusted: true, fullTerminal: false, git: null, devices: [],
-            projects: [{ projectId: project, revision: 1, capabilities: ["read", "create-workspace"], otherWorkspaces: true, workspaceLimit: null }] }],
+          revision: 1, maxAgeMs: own ? null : 86_400_000, projects: own ? [] : [{ projectId: project, name: "Web" }],
+          machine: { machineId: MACHINE, kind, ownerId: own ? account : randomUUID(), trustedPeople: !own, offlineHistory: "prohibited" },
+          members: [{ accountId: account, name: "Priya", role: own ? "owner" : "member", trusted: !own, fullTerminal: false, git: null, devices: [],
+            projects: own ? [] : [{ projectId: project, revision: 1, capabilities: ["read", "create-workspace"], otherWorkspaces: true, workspaceLimit: null }] }],
         });
         cleanups.push(() => plane!.close());
-        new HostDirectoryStore(deps.db).enroll({ machineId: MACHINE, origin: plane.origin, trust: plane.trust, personalOwner: null }, Date.now());
+        new HostDirectoryStore(deps.db).enroll({ machineId: MACHINE, origin: plane.origin, trust: plane.trust, personalOwner: own ? account : null }, Date.now());
         deps.db.prepare("INSERT INTO host_repository_projects VALUES ('web', ?, 0)").run(project);
       }
       const directory = heard = HostDirectory.open({ ...deps, clock: { wall: Date.now, awake: () => performance.now() } })!;
@@ -251,7 +251,7 @@ describe("the app with an enrolled host", () => {
       if (!reachable) throw new TypeError("fetch failed");
       const audience = { hostId: h.pairings ? c.store.list()[0]!.hostId : "", profileId: c.store.list()[0]!.profileId, hostKey: signer!.publicKey };
       const member = plane?.facts.members[0];
-      if (method === "GET") return { status: 200, data: { machines: member ? [{ machineId: MACHINE, kind: "organization", organizationId: randomUUID(), name: "Build box", ...audience,
+      if (method === "GET") return { status: 200, data: { machines: member ? [{ machineId: MACHINE, kind, organizationId: own ? null : randomUUID(), name: "Build box", ...audience,
         lastAnsweredAt: null, administer: false, devices: member.devices }] : [] } };
       const input = RemoteMachineDeviceSchema.parse(body);
       if (!nodeRemoteCrypto.verify(input.deviceKey, Buffer.from(remoteMachineDeviceProof({ accountId: account, machineId: MACHINE, at: input.at })), input.signature)) return { status: 403, code: "machine_proof_invalid", data: null };
@@ -373,6 +373,46 @@ describe("the app with an enrolled host", () => {
   const told = (w: Awaited<ReturnType<typeof world>>) => w.events.filter(event => event.kind === "access-ended").length;
   const back = (w: Awaited<ReturnType<typeof world>>) => w.events.filter(event => event.kind === "access-back").length;
   const shown = (w: Awaited<ReturnType<typeof world>>) => w.app.hosts(CALLER).hosts[0]!;
+
+  it("says of the person's own computer that this device has to be added again, also after a restart, until it is", async () => {
+    const w = await world({ enrolled: true, kind: "personal" });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await list(w)).toMatchObject({ ok: true }));
+    await vi.waitFor(() => expect(shown(w)).toMatchObject({ connected: true, organizationId: null }));
+    expect(shown(w).takenOff).toBeUndefined();
+    await vi.waitFor(() => expect(w.posted).toHaveLength(1));
+    w.signOutFromElsewhere(w.session());
+    await vi.waitFor(() => expect(w.refusal()).toBe("not-a-member"));
+    for (let start = 0; start < 2; start++) {
+      w.signIn();
+      expect(["not-a-member", "access-revoked"]).toContain((await connect(w)).reason);
+      await vi.waitFor(() => expect(shown(w)).toMatchObject({ connected: false, takenOff: true }));
+    }
+    // Nobody took anything from this person, so there is nothing to tell them.
+    expect([told(w), back(w), shown(w).noAccess]).toEqual([0, 0, undefined]);
+    const { hostId } = w.c.store.list()[0]!;
+    expect(w.app.forget(CALLER, hostId)).toMatchObject({ ok: true });
+    expect(w.app.hosts(CALLER).hosts).toEqual([]);
+  }, 30_000);
+
+  it.each(["personal", "organization"] as const)("says it too when Zeros is the first to say so, without a press on Connect: %s", async kind => {
+    const w = await world({ enrolled: true, kind });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await list(w)).toMatchObject({ ok: true }));
+    await vi.waitFor(() => expect(w.posted).toHaveLength(1));
+    expect(await w.app.saveWorkspaces(CALLER, w.c.store.list()[0]!.hostId, [])).toEqual({ ok: true });
+    // The computer is off when the other device signs everything out, so only Zeros' list can tell.
+    await w.away();
+    w.signIn();
+    await vi.waitFor(() => expect(w.posted).toHaveLength(2));
+    w.signOutFromElsewhere(w.session());
+    w.signIn();
+    await vi.waitFor(() => expect(shown(w)).toMatchObject({ connected: false, state: "access-revoked" }), { timeout: 8_000 });
+    await vi.waitFor(() => expect(shown(w)).toMatchObject({ takenOff: true }));
+    expect(shown(w).noAccess).toBeUndefined();
+  }, 20_000);
 
   it("says once that an administrator took the person's access, and once that they were added again, and keeps the connection", async () => {
     const w = await world({ enrolled: true });
