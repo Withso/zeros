@@ -49,6 +49,7 @@ interface Installed {
   isolatedEnvironment(root: string, port: number): { data: string; project: string; env: Record<string, string> };
   reserveMacProfile(fixture: unknown): () => void;
   reserveSafeStorage(): () => void;
+  refuseRealSignIn(): void;
 }
 
 const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
@@ -343,7 +344,8 @@ type InstalledApp = ReturnType<typeof desktop>;
 /** The signed-in installed app under a profile of its own, both gone again afterwards. */
 async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<Account | undefined> }) => Promise<void>, model?: Model) {
   expect(process.platform).toBe("darwin");
-  const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
+  const { assertBuild, isolatedEnvironment, refuseRealSignIn, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
+  refuseRealSignIn();
   const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
   const contents = join(realpathSync(bundle!), "Contents");
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
