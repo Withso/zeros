@@ -134,10 +134,10 @@ export function createAcpAdapter(
     checkConnection(launch);
     const runtime = await resolveAcpRuntime(provider, launch.cliBinary, launch);
     checkConnection(launch);
-    await provider.checkCheckout?.(launch.cwd);
+    await provider.checkCheckout?.(launch.cwd, launch.env);
     checkConnection(launch);
     const credential = acpCredentialSnapshot(agentId);
-    const input = await provider.launch(launch, credential);
+    const { guard, ...input } = await provider.launch(launch, credential);
     const childEnv =
       provider.projectEnvironment?.(input.env, credential) ?? input.env;
     checkConnection(launch);
@@ -159,6 +159,7 @@ export function createAcpAdapter(
         if (slot.native === session) slot.native = undefined;
       },
       slot.settings,
+      guard,
     );
     slot.native = session;
     try {
@@ -445,7 +446,7 @@ export function createAcpAdapter(
       const admission = new AbortController();
       slot.admission = admission;
       try {
-        await provider.checkCheckout?.(slot.launch.cwd);
+        await provider.checkCheckout?.(slot.launch.cwd, slot.launch.env);
         const session = await live(opts.sessionId);
         return await session.prompt(opts, admission.signal);
       } finally {

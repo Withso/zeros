@@ -25,7 +25,7 @@ import {
   JsonRpcStdioClient,
 } from "../shared/jsonrpc";
 import { type StdioAgentProcess } from "../shared/stdio-process";
-import type { AcpExtensionContext, AcpProviderDescriptor } from "./descriptor";
+import type { AcpExtensionContext, AcpProviderDescriptor, AcpSessionGuard } from "./descriptor";
 import { gatewaySchemaDialectUrl, MCP_GATEWAY_SERVER_NAME, type McpSchemaDialect } from "../../gateway/capability";
 import {
   configOptions,
@@ -206,6 +206,7 @@ export class AcpSession {
     private readonly onActivity: () => void,
     private readonly onExit: () => void,
     private readonly settings: { revision: number; posture: string },
+    private readonly guard?: AcpSessionGuard,
   ) {
     this.rpc = new JsonRpcStdioClient(process.child, { logTag: descriptor.id });
     process.child.stderr?.resume();
@@ -290,11 +291,12 @@ export class AcpSession {
         });
       }
     }
+    await this.checkGuard();
     const sessionCaps = record(this.capabilities.sessionCapabilities);
     const mcpServers = acpMcpServers(
       servers,
       env,
-      record(this.capabilities.mcpCapabilities),
+      { ...record(this.capabilities.mcpCapabilities), ...this.guard?.mcpTransports },
       this.descriptor.mcpSchemaDialect,
       this.descriptor.name,
     );
@@ -367,6 +369,22 @@ export class AcpSession {
     this.earlyBytes = 0;
     this.replaying = false;
     return !!resumeId && method === "session/new";
+  }
+
+  private async checkGuard() {
+    if (!this.guard) return;
+    try {
+      await this.guard.check((method, params) => this.rpc.request(method, params));
+    } catch (error) {
+      if (!(error instanceof JsonRpcRequestError) || error.code !== -32000) throw error;
+      throw new AgentFailureError({
+        kind: "auth-required",
+        stage: "newSession",
+        message: "Sign in to " + this.descriptor.name + " to start a chat.",
+      });
+    }
+    this.early = [];
+    this.earlyBytes = 0;
   }
 
   private owns(sid: unknown) {
@@ -646,6 +664,10 @@ export class AcpSession {
     const options = permissionOptions.safeParse(params.options);
     if (!options.success || typeof tool.toolCallId !== "string")
       return cancelled;
+    if (this.guard?.decide(tool, this.mcpServerNames) === "allow") {
+      const allow = options.data.find((o) => o.kind === "allow_once");
+      if (allow) return { outcome: { outcome: "selected", optionId: allow.optionId } };
+    }
     const id = randomUUID();
     const fields = toolFields(tool);
     const hint = this.descriptor.permissionChild?.(tool);

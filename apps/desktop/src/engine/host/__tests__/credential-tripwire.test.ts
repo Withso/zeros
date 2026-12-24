@@ -221,6 +221,9 @@ describe("the host's credential sources", () => {
     await mkdir(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
     const antigravityFile = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
     await writeFile(antigravityFile, JSON.stringify({ token: { access_token: antigravity, token_type: "Bearer", expiry: "2026-12-23T00:00:00.000000000Z" } }));
+    const hostAntigravity = token(), hostFile = path.join(home, ".zeros-host", "antigravity", "antigravity-cli", "antigravity-oauth-token");
+    await mkdir(path.dirname(hostFile), { recursive: true });
+    await writeFile(hostFile, JSON.stringify({ token: { access_token: hostAntigravity, token_type: "Bearer" }, auth_method: "consumer" }));
     const [geminiAccess, geminiRefresh, geminiSealed] = [token(), token(), token()];
     await writeFile(path.join(home, ".gemini", "oauth_creds.json"), JSON.stringify({ access_token: geminiAccess, refresh_token: geminiRefresh, token_type: "Bearer", expiry_date: 1 }));
     await writeFile(path.join(home, ".gemini", "gemini-credentials.json"), geminiSealed);
@@ -243,13 +246,13 @@ describe("the host's credential sources", () => {
     expect(read["Cursor SDK auth.json"]).toEqual([cursor]);
     expect(read["Cursor sign-in"]).toEqual(cursorCli.slice(0, 2));
     expect(await providerCredentialSources({ APPDATA: path.join(home, "AppData") }, home).find(({ name }) => name === "Cursor sign-in")!.read(scratch)).toEqual(cursorCli);
-    expect(read["Antigravity sign-in"]).toEqual([antigravity]);
+    expect(read["Antigravity sign-in"]).toEqual([antigravity, hostAntigravity]);
     expect(read["Gemini CLI sign-in"]).toEqual([geminiAccess, geminiRefresh, geminiSealed]);
     expect(providerCredentialSources({ GEMINI_CLI_HOME: "/elsewhere" }, home).find(({ name }) => name === "Gemini CLI sign-in")!.watch)
       .toEqual(["oauth_creds.json", "gemini-credentials.json"].map(file => path.join("/elsewhere", ".gemini", file)));
     // One that isn't JSON counts as a whole.
     await writeFile(antigravityFile, `${antigravity}\n`);
-    expect(await sources.find(({ name }) => name === "Antigravity sign-in")!.read(scratch)).toEqual([antigravity]);
+    expect(await sources.find(({ name }) => name === "Antigravity sign-in")!.read(scratch)).toEqual([antigravity, hostAntigravity]);
     expect((await readdir(data)).sort()).toEqual(before);
     // The private copy it read, and anything SQLite made beside it, are gone.
     expect(await readdir(scratch)).toEqual([]);

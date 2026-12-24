@@ -28,6 +28,8 @@ import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { bounded, hostPathProjector, permissionText } from "./permission-text";
 import { SessionCommands } from "./session-commands";
 import { type SessionCommand, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
+import { antigravityHostFolder } from "./agent-settings";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
 import { OPENCODE_HOST_QUESTIONS_ENV } from "../agents/adapters/opencode/permission-defaults";
 
@@ -74,6 +76,7 @@ const PROVIDER_SESSIONS: Record<HostSessionProvider, {
   claude: { model: { env: "ANTHROPIC_MODEL" }, planExit: request => request.toolCall?.title === "ExitPlanMode" },
   codex: { model: { env: "OPENAI_MODEL" } },
   opencode: { model: "option", env: OPENCODE_HOST_ENV },
+  antigravity: { model: "option" },
 };
 
 /** The model option a session reports, flattened by its adapter: its choices and the one it runs on. */
@@ -1035,6 +1038,7 @@ export class HostAgentSessions {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
+        ...(turn.provider === "antigravity" && { [ANTIGRAVITY_HOST_DIR_ENV]: antigravityHostFolder(this.home) }),
         // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
         ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),
         ...gitActorEnvironment(input.gitActor),

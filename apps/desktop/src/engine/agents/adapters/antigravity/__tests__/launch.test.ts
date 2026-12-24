@@ -100,6 +100,16 @@ describe("Antigravity Local launch", () => {
     expect(antigravityEnvironment(inherited, null)).toEqual(native);
   });
 
+  it("keeps a host's session off the key store on Linux, and with the Mac's own sign-in elsewhere", () => {
+    const host = { ...inherited, ZEROS_ANTIGRAVITY_HOST_DIR: "/fixture/own" };
+    for (const [platform, bus] of [["linux", "unix:path=/nonexistent/zeros"], ["darwin", keyringEnvironment.DBUS_SESSION_BUS_ADDRESS]] as const) {
+      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+      // A key this app saved is never the host account's.
+      for (const credential of [null, { method: "api-key", revision: "r", keys }]) expect(antigravityEnvironment(host, credential)).toEqual({ ...native, DBUS_SESSION_BUS_ADDRESS: bus });
+    }
+    vi.restoreAllMocks();
+  });
+
   it("gives the API-key mode only the saved device key and fails closed after removal", () => {
     const credential = { method: "api-key", revision: "r", keys };
     expect(antigravityEnvironment(inherited, credential)).toEqual({ ...native, GEMINI_API_KEY: "fixture-selected" });

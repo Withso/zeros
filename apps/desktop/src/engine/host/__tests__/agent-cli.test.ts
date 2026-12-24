@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { symlinkSync, chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, symlinkSync, chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -10,6 +10,7 @@ import { HostAgentInventory } from "../agent-inventory";
 import { agentCli, hostDoctor, trustedExecutable } from "../agent-cli";
 import { hostAgentRulesFile, readForbiddenAgents } from "../agent-settings";
 import * as pins from "../agent-releases";
+import * as logins from "../host-cli-login";
 import { groupWriteIsPrivate, type PrivateGroupSource } from "../private-group";
 
 function harness() {
@@ -33,7 +34,8 @@ esac
   function prepare(body: string) {
     const { options, bin, lines } = harness(), { home } = options, [release] = pins.agentReleases("claude");
     onTestFinished(() => { execFileSync("chmod", ["-R", "u+rwX", home]); });
-    const pinned = { ...release!, bytes: Buffer.byteLength(body), digest: ["sha256", createHash("sha256").update(body).digest("hex")] as const, executableSha256: createHash("sha256").update(body).digest("hex") };
+    const pinned = { ...release!, bytes: Buffer.byteLength(body), digest: ["sha256", createHash("sha256").update(body).digest("hex")] as const, executableSha256: createHash("sha256").update(body).digest("hex"),
+      macosTeamId: undefined }; // A Mac would check the maker's signature, which this script has none of.
     const releases = vi.spyOn(pins, "agentReleases").mockImplementation(provider => provider === "claude" ? [pinned] : []);
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body));
     onTestFinished(() => { fetch.mockRestore(); releases.mockRestore(); });
@@ -346,9 +348,30 @@ it.skipIf(process.platform === "win32")("leaves the Antigravity install unchange
     test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 3
     test "$1" = "--version" && { echo "1.5.23"; exit 0; }
     echo "$*" > "$HOME/argv"
+    echo "$DBUS_SESSION_BUS_ADDRESS" > "$HOME/bus"
   `, { mode: 0o700 });
+  vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fixture/own-bus");
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const own = join(options.home, ".zeros-host", "antigravity");
+  const saved = vi.spyOn(logins, "antigravityLoginStatus").mockResolvedValue("not-configured");
+  onTestFinished(() => saved.mockRestore());
   expect(await agentCli(["login", "antigravity"], options)).toBe(0);
-  expect(readFileSync(join(options.home, "argv"), "utf8").trim()).toBe("acp --login");
+  expect(readFileSync(join(options.home, "argv"), "utf8").trim()).toBe(`acp --login --gemini-dir ${own}`);
+  // On Linux the sign-in goes into that folder, never into the person's key store.
+  expect(readFileSync(join(options.home, "bus"), "utf8").trim()).toBe(process.platform === "linux" ? "unix:path=/nonexistent/zeros" : "");
+});
+
+it.skipIf(process.platform === "win32")("never replaces the Antigravity sign-in a Mac shares with the account", async () => {
+  const { options, bin, lines } = harness();
+  writeFileSync(join(bin, "agy"), '#!/bin/sh\ntest "$1" = "--version" && { echo "1.5.23"; exit 0; }\ntouch "$HOME/ran"', { mode: 0o700 });
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin"), saved = vi.spyOn(logins, "antigravityLoginStatus");
+  onTestFinished(() => { platform.mockRestore(); saved.mockRestore(); });
+  for (const [status, code, said] of [["configured", 0, "already signed in"], ["unverified", 1, "Sign in with agy."]] as const) {
+    saved.mockResolvedValueOnce(status);
+    expect(await agentCli(["login", "antigravity"], options)).toBe(code);
+    expect(lines.at(-1)).toContain(said);
+  }
+  expect(existsSync(join(options.home, "ran"))).toBe(false);
 });
 
 it.skipIf(process.platform === "win32")("signs in to OpenCode without starting its background service", async () => {

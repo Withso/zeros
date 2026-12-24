@@ -12,7 +12,7 @@ import type { HostAccessDirectory } from "./workspace-access";
 import { readMacCheckout, readMacDiff } from "./mac-checkout";
 import { MacActivity } from "./mac-activity";
 import { MacWorkspaces, newMacChatId, type ProjectSelection } from "./mac-workspaces";
-import { HOST_SESSION_PROVIDERS } from "./operation-params";
+import type { HostSessionProvider } from "./agent-sessions";
 import type { HistoryProtection } from "./stored-history-row";
 
 type Options = {
@@ -30,8 +30,9 @@ const models = z.object({
   default_plan_mode: z.boolean().optional(),
   permission_preferences: z.array(z.object({ agent: z.string(), mode: z.string() })).optional(),
 });
-const supported = (agent: string | null | undefined): agent is typeof HOST_SESSION_PROVIDERS[number] =>
-  HOST_SESSION_PROVIDERS.some(id => id === agent);
+/** The agents of this Mac's own chats, which run with the Mac's settings, that a paired device may use. */
+const PROVIDERS: readonly HostSessionProvider[] = ["claude", "codex", "opencode"];
+const supported = (agent: string | null | undefined): agent is HostSessionProvider => PROVIDERS.some(id => id === agent);
 
 /** A new chat uses the same user settings that feed the Mac's new-chat menu.
  * The incoming chat supplies no permission or provider launch settings. */

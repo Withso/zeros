@@ -3,14 +3,14 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContentBlock, RequestPermissionResponse, SessionNotification, SessionUpdate } from "@zeros/protocol/agent-events";
 import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { resolveAgentCapabilityPorts } from "../../../capabilities";
 import type { AgentGatewayEvents } from "../../../types";
 import { acpCredentialSnapshot, acpCredentialUnavailable, providerCredential, seedProviderCredentials } from "../../../provider-credentials";
-import type { AcpProviderDescriptor } from "../descriptor";
+import type { AcpProviderDescriptor, AcpSessionGuard } from "../descriptor";
 import { acpManifestEntry, createAcpAdapter, discoverAcpSessionOptions } from "../index";
 
 const fixture = fileURLToPath(new URL("./fake-agent.mjs", import.meta.url));
@@ -1297,4 +1297,53 @@ it("refuses to start or run a turn while the provider rejects the checkout, befo
   await writeFile(refuse, "");
   await expect(prompt("hello")).rejects.toThrow("Checkout refused");
   expect((await calls()).filter(call => call.method === "session/prompt")).toEqual([]);
+});
+
+describe("a session with a guard", () => {
+  const guarded = (guard: AcpSessionGuard) => setup({ launch: ({ cwd, env }) => ({ cwd, env: { FIXTURE_AUDIT: "1", ...env }, args: [fixture], guard }) });
+  const opened = async () => (await calls()).filter(call => /^session\/(new|load|resume)$/.test(call.method)).length;
+
+  it("opens the chat's own only once the guard has checked, and shows nothing of the check", async () => {
+    let checked: unknown;
+    const { adapter, opts, updates } = guarded({ decide: () => "ask", check: async request => {
+      checked = await request("session/new", { cwd, mcpServers: [] });
+      expect(await opened()).toBe(1);
+    } });
+    const { session } = await adapter.newSession({ ...opts, env: { FIXTURE_COMMAND_CATALOG: "1" } });
+    expect(await opened()).toBe(2);
+    expect(session.providerBinding.resumeId).not.toBe((checked as { sessionId: string }).sessionId);
+    expect(updates().filter(update => update.sessionUpdate === "available_commands_update")).toHaveLength(1);
+  });
+
+  it("opens none, and ends the process, when the check fails", async () => {
+    const { adapter, opts } = guarded({ decide: () => "ask", check: async () => { throw new Error("limits missing"); } });
+    await expect(adapter.newSession(opts)).rejects.toThrow("limits missing");
+    expect(await opened()).toBe(0);
+  });
+
+  it("says to sign in when the check meets no sign-in", async () => {
+    const { adapter, opts } = guarded({ decide: () => "ask", check: async request => { await request("session/load", { sessionId: "x", cwd, mcpServers: [] }); } });
+    await expect(adapter.newSession({ ...opts, env: { FIXTURE_LOAD_ERROR: "-32000" } })).rejects.toMatchObject({ failure: { kind: "auth-required" } });
+  });
+
+  it("answers itself only what the guard allows, once", async () => {
+    let said: "allow" | "ask" = "allow";
+    const decide = vi.fn(() => said);
+    const { adapter, opts, prompt, emit } = guarded({ decide, check: async () => {} });
+    await adapter.newSession(opts);
+    expect((await prompt("gate")).stopReason).toBe("end_turn");
+    expect(emit.onPermissionRequest).not.toHaveBeenCalled();
+    said = "ask";
+    const turn = prompt("gate");
+    await vi.waitFor(() => expect(emit.onPermissionRequest).toHaveBeenCalledTimes(1));
+    const [, permissionId] = emit.onPermissionRequest.mock.calls[0]!;
+    resolveAgentCapabilityPorts(adapter).interaction!.respondToPermission!({ permissionId, response: { outcome: { outcome: "cancelled" } } });
+    await turn;
+    const outcomes = (await calls()).filter(call => call.method === "permission reply").map(call => call.outcome);
+    expect(outcomes).toEqual([{ outcome: "selected", optionId: "this-edit" }, { outcome: "cancelled" }]);
+    // One that offers no single yes is a person's to answer.
+    said = "allow";
+    void prompt("persistent gate").catch(() => {});
+    await vi.waitFor(() => expect(emit.onPermissionRequest).toHaveBeenCalledTimes(2));
+  });
 });

@@ -4,6 +4,7 @@ import { isAntigravityStartupEnvName } from "@zeros/protocol";
 import type { AcpCredentialSnapshot } from "@zeros/protocol/provider-auth";
 import { zerosDataDir } from "../../../db/paths";
 import { stripEngineAuthorityEnv } from "../shared/config-isolation";
+import { ANTIGRAVITY_HOST_DIR_ENV, antigravityHostKeyStore } from "./host";
 
 const GOOGLE_AUTH_AND_ROUTING = new Set([
   "GOOGLE_GEMINI_BASE_URL",
@@ -55,6 +56,11 @@ export function antigravityEnvironment(
     }
   }
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  if (env[ANTIGRAVITY_HOST_DIR_ENV]) {
+    // The computer's own sign-in alone: a key saved for this app isn't the host account's.
+    delete env[ANTIGRAVITY_HOST_DIR_ENV];
+    return { ...env, ...antigravityHostKeyStore() };
+  }
   if (credential?.method === "api-key") {
     const key = credential.keys[GEMINI_KEY_SLOT];
     if (!key)

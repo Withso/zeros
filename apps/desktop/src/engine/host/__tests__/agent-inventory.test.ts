@@ -14,7 +14,6 @@ import { searchExecutable } from "../agent-cli";
 import { hostAgentRulesFile, hostAgentRulesVersion, readForbiddenAgents, setAgentAllowed } from "../agent-settings";
 import { platformRuntimeTarget } from "../../agents/adapters/codex/binary-resolver";
 import { findAgent } from "../../agents/registry";
-import { antigravityRuntime } from "../../agents/adapters/antigravity/runtime";
 
 const posix = process.platform !== "win32";
 
@@ -58,10 +57,10 @@ const claude = 'case "$1" in --version) echo "2.1.341 (Claude Code)";; auth) ech
 const codex = 'case "$1" in --version) echo "codex-cli 0.176.0-alpha.2";; login) echo "Not logged in" >&2; exit 1;; esac';
 
 describe("host agent inventory", () => {
-  it("keeps Local's minimum versions, but for the first Claude Code that says whether it is signed in", () => {
+  it("keeps Local's minimum versions, but for the first Claude Code that says whether it is signed in and the Antigravity its limits were tried with", () => {
     expect(HOST_AGENT_MINIMUM_VERSIONS).toEqual({
       claude: "2.1.40", codex: findAgent("codex")!.minCliVersion,
-      opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
+      opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: "1.5.23",
     });
   });
 
@@ -108,7 +107,7 @@ describe("host agent inventory", () => {
       { provider: "opencode", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] },
       // Too old to start, so its sign-in is never probed.
       { provider: "antigravity", installed: { version: "1.4.0", supported: false }, runtime: { source: "installed", version: "1.4.0", supported: false },
-        signIn: "unverified", allowed: false, unavailable: ["unsupported-version", "not-allowed"] },
+        signIn: "unverified", allowed: true, unavailable: ["unsupported-version"] },
     ]);
     const text = JSON.stringify(list);
     for (const detail of [home, "person@example.com", "/bin/"]) expect(text).not.toContain(detail);
@@ -223,7 +222,7 @@ describe("host agent inventory", () => {
     const rows = Object.fromEntries((await inventory.list()).agents.map(row => [row.provider, row]));
     expect(rows.codex).toMatchObject({ allowed: false, unavailable: ["not-installed", "not-allowed"] });
     expect(rows.cursor).toMatchObject({ runtime: { source: "packaged", version: null, supported: true }, actsWithoutAsking: true, signIn: "configured", allowed: false, unavailable: ["not-allowed"] });
-    expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform", "not-allowed"] });
+    expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform"] });
     const cursor = { provider: "cursor", source: "packaged", executable: __filename, sha256: createHash("sha256").update(readFileSync(__filename)).digest("hex"), version: null };
     expect(inventory.runtime("cursor")).toBeUndefined();
     expect(inventory.signInTarget("cursor")?.runtime).toEqual(cursor);
