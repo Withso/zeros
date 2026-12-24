@@ -18,6 +18,8 @@ const mocks = await vi.hoisted(async () => {
     /** One-pixel reads and waits for painted frames, in order. */
     painting: [] as string[],
     readPixel: async () => {},
+    /** Whether a sheet's frame has anything in its body. */
+    filled: (_index: number) => true,
   };
   class Window {
     record = { destroyed: false, loads: [] as string[], sizes: [] as Array<[number, number]> };
@@ -26,6 +28,7 @@ const mocks = await vi.hoisted(async () => {
       setWindowOpenHandler: vi.fn(),
       executeJavaScript: vi.fn(async (script: string) => {
         if (script.includes("requestAnimationFrame")) state.painting.push("frames");
+        if (script.includes("childElementCount")) return Array.from({ length: 64 }, (_, index) => state.filled(index));
         return script === "devicePixelRatio" ? 2 : 1;
       }),
       debugger: { attach: vi.fn(), sendCommand: vi.fn(async () => ({})) },
@@ -100,6 +103,7 @@ beforeEach(() => {
   mocks.state.onCapture = () => {};
   mocks.state.painting = [];
   mocks.state.readPixel = async () => {};
+  mocks.state.filled = () => true;
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -159,16 +163,60 @@ it("destroys working capture windows on cancellation and never returns late pixe
   expect(mocks.state.windows.every(window => window.destroyed)).toBe(true);
 });
 
-it.each([0, 1, 2])("rechecks a uniform compositor surface once before splitting it (%i blank captures)", async blanks => {
+it.each([[0, 128], [1, 128], [0, 512], [1, 512]])("rechecks a uniform compositor surface before splitting it (%i blank captures, %i px)", async (blanks, size) => {
   const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
   const capture = vi.fn();
   mocks.state.blankCaptures = blanks;
   mocks.state.onCapture = capture;
-  const reply = await host(request(14), new AbortController().signal);
+  const reply = await host(request(14, size), new AbortController().signal);
   expect(capture).toHaveBeenCalledTimes(blanks ? 2 : 1);
   expect(mocks.state.repaints).toBe(blanks ? 1 : 0);
   expect(reply.items).toHaveLength(14);
-  for (const item of reply.items) expect("bytes" in item && item.bytes.at(-1)).toBe(blanks === 2 ? 0 : 1);
+  for (const item of reply.items) expect("bytes" in item && item.bytes.at(-1)).toBe(1);
+  host.retire();
+});
+
+/** Pages loaded after about:blank, and the last byte of each picture. */
+const sheets = () => mocks.state.windows.flatMap(window => window.loads).filter(url => url !== "about:blank").length;
+const drawn = (reply: { items: Array<{ bytes: Uint8Array } | { error: string }> }) => reply.items.map(item => "bytes" in item && item.bytes.at(-1));
+
+it("draws frames that stay blank once more, a few in a page of their own", async () => {
+  const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
+  mocks.state.blankCaptures = 2;
+  const reply = await host(request(6), new AbortController().signal);
+  expect(sheets()).toBe(3);
+  expect(reply.items.map(item => item.id)).toEqual(["f0", "f1", "f2", "f3", "f4", "f5"]);
+  expect(drawn(reply)).toEqual([1, 1, 1, 1, 1, 1]);
+  host.retire();
+});
+
+it("keeps the picture of a frame that really is one color after one more try", async () => {
+  const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
+  mocks.state.blankCaptures = Infinity;
+  const reply = await host(request(3), new AbortController().signal);
+  expect(sheets()).toBe(2);
+  expect(drawn(reply)).toEqual([0, 0, 0]);
+  host.retire();
+});
+
+it("does not draw a frame with an empty body again", async () => {
+  const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
+  mocks.state.blankCaptures = Infinity;
+  mocks.state.filled = () => false;
+  const reply = await host(request(3), new AbortController().signal);
+  expect(sheets()).toBe(1);
+  expect(drawn(reply)).toEqual([0, 0, 0]);
+  host.retire();
+});
+
+it("keeps the first pictures when the page of their own fails", async () => {
+  const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
+  mocks.state.blankCaptures = Infinity;
+  let loads = 0;
+  mocks.state.failLoad = url => url.startsWith("zeros-capture://sheet/") && ++loads === 2;
+  const reply = await host(request(3), new AbortController().signal);
+  expect(sheets()).toBe(2);
+  expect(drawn(reply)).toEqual([0, 0, 0]);
   host.retire();
 });
 

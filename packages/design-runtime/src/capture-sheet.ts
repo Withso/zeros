@@ -11,6 +11,8 @@ import { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } from "./source";
 /** One capture document lays out this many frames at most; more frames per
  * paint stop helping once a sheet's own layout dominates. */
 export const DESIGN_CAPTURE_SHEET_ITEMS = 50;
+/** Frames that came out blank are drawn again, this many together. */
+export const DESIGN_CAPTURE_REDRAW_ITEMS = 4;
 /** A sheet's longest side in device pixels: one bounded compositor surface. */
 export const DESIGN_CAPTURE_SHEET_SIDE = 2048;
 
@@ -115,3 +117,10 @@ export const DESIGN_CAPTURE_SHEET_READY_SCRIPT = `(async () => {
 /** Host-evaluated next: two frames have painted. */
 export const DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT =
   "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))";
+
+/** Host-evaluated for pictures of one color: whether each frame's document
+ * has anything in its body, in cell order. */
+export const DESIGN_CAPTURE_SHEET_FILLED_SCRIPT = `Array.from(document.querySelectorAll("iframe"), frame => {
+  const body = frame.contentDocument && frame.contentDocument.body;
+  return !!body && (body.childElementCount > 0 || body.textContent.trim() !== "");
+})`;

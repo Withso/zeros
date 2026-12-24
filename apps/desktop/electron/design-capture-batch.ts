@@ -4,6 +4,8 @@ import os from "node:os";
 import { DESIGN_CAPTURE_SHEET_SCHEME } from "@zeros/protocol/design-capture";
 import type { DesignBatchCaptureHost } from "../src/engine/design/capture-service";
 import {
+  DESIGN_CAPTURE_REDRAW_ITEMS,
+  DESIGN_CAPTURE_SHEET_FILLED_SCRIPT,
   DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT,
   DESIGN_CAPTURE_SHEET_READY_SCRIPT,
   designCaptureSheetDocument,
@@ -40,6 +42,13 @@ function uniformThumbnail(bytes: Buffer) {
     most = Math.max(most, frequency);
     if (i + 1 - most > allowed) return false;
   }
+  return true;
+}
+
+/** Every pixel the same: a frame that was not drawn at all, or one color. */
+function solidThumbnail(bytes: Buffer) {
+  const first = bytes.readUInt32LE(0);
+  for (let at = 4; at + 4 <= bytes.length; at += 4) if (bytes.readUInt32LE(at) !== first) return false;
   return true;
 }
 
@@ -136,7 +145,7 @@ export function createElectronDesignBatchCapture(partition: Session, options: {
   };
 
   const renderSheet = async (slot: Slot, sheet: DesignCaptureSheet, html: string, colorScheme: "light" | "dark",
-    signal: AbortSignal): Promise<Array<[string, Uint8Array]>> => {
+    signal: AbortSignal): Promise<{ pictures: Array<[string, Uint8Array]>; blank: string[] }> => {
     const whileAlive = <T>(operation: Promise<T>): Promise<T> => Promise.race([
       operation,
       slot.retired.then(() => { throw signal.reason ?? new Error("Design capture document was destroyed."); }),
@@ -185,11 +194,14 @@ export function createElectronDesignBatchCapture(partition: Session, options: {
         const picture = crop(image, cell);
         const bytes = picture.toPNG();
         // A subset of a hidden sheet can still show the backing surface.
-        // Only sample unusually compressible thumbnails, never full-size captures.
-        if (cell.width <= 384 && cell.height <= 384 && bytes.length <= 512 + cell.width * cell.height / 4 &&
-            uniformThumbnail(picture.toBitmap())) retry.push(index);
+        // Only sample unusually compressible thumbnails, and read a larger
+        // picture only when it is as small as one color compresses to.
+        const area = cell.width * cell.height;
+        if (cell.width <= 384 && cell.height <= 384 ? bytes.length <= 512 + area / 4 && uniformThumbnail(picture.toBitmap())
+          : bytes.length <= 512 + area / 128 && solidThumbnail(picture.toBitmap())) retry.push(index);
         return [cell.id, bytes];
       });
+      let blank: string[] = [];
       if (retry.length) {
         contents.invalidate();
         await painted();
@@ -198,9 +210,18 @@ export function createElectronDesignBatchCapture(partition: Session, options: {
         // documents remain valid and already painted cells are untouched.
         const next = await capture();
         signal.throwIfAborted();
-        for (const index of retry) results[index]![1] = crop(next, sheet.cells[index]!).toPNG();
+        for (const index of retry) {
+          const cell = sheet.cells[index]!, picture = crop(next, cell);
+          results[index]![1] = picture.toPNG();
+          if (solidThumbnail(picture.toBitmap())) blank.push(cell.id);
+        }
       }
-      return results;
+      if (blank.length) {
+        const filled: boolean[] = await whileAlive(contents.executeJavaScript(DESIGN_CAPTURE_SHEET_FILLED_SCRIPT));
+        signal.throwIfAborted();
+        blank = blank.filter((id) => filled[sheet.cells.findIndex((cell) => cell.id === id)]);
+      }
+      return { pictures: results, blank };
     } finally {
       documents.delete(token);
     }
@@ -209,7 +230,8 @@ export function createElectronDesignBatchCapture(partition: Session, options: {
   const renderBatch: DesignBatchCaptureHost = async (input, signal) => {
     signal.throwIfAborted();
     const items = new Map(input.items.map((item) => [item.id, item]));
-    const sheets = layoutDesignCaptureSheets(input.items).map((sheet) => ({ sheet, html: new Map<number, string>() }));
+    const planned = (sheet: DesignCaptureSheet, redraw = false) => ({ sheet, redraw, html: new Map<number, string>() });
+    const sheets = layoutDesignCaptureSheets(input.items).map((sheet) => planned(sheet));
     for (const [hash, css] of Object.entries(input.stylesheets)) stylesheets.set(hash, css);
     const results = new Map<string, { id: string; bytes: Uint8Array } | { id: string; error: string }>();
     const queue = [...sheets];
@@ -225,13 +247,21 @@ export function createElectronDesignBatchCapture(partition: Session, options: {
             working.add(slot);
             let html = next.html.get(slot.ratio);
             if (html === undefined) next.html.set(slot.ratio, html = designCaptureSheetDocument(next.sheet, items, input.colorScheme, slot.ratio));
-            for (const [id, bytes] of await renderSheet(slot, next.sheet, html, input.colorScheme, signal)) results.set(id, { id, bytes });
+            const { pictures, blank } = await renderSheet(slot, next.sheet, html, input.colorScheme, signal);
+            for (const [id, bytes] of pictures) results.set(id, { id, bytes });
+            // Very heavy frames can exhaust what one page may draw, and then
+            // stay blank there however long one waits. A few in a page of
+            // their own are drawn. Once: a frame may really be one color.
+            if (blank.length && !next.redraw)
+              queue.push(...layoutDesignCaptureSheets(blank.map((id) => items.get(id)!), undefined, DESIGN_CAPTURE_REDRAW_ITEMS)
+                .map((sheet) => planned(sheet, true)));
           } catch (error) {
             // A failed sheet keeps no window: the next sheet starts clean.
             if (slot) destroy(slot);
             slot = null;
             const message = error instanceof Error ? error.message : String(error);
-            for (const cell of next.sheet.cells) results.set(cell.id, { id: cell.id, error: message.slice(0, 500) || "Design batch capture failed." });
+            for (const cell of next.sheet.cells)
+              if (!next.redraw) results.set(cell.id, { id: cell.id, error: message.slice(0, 500) || "Design batch capture failed." });
           } finally {
             if (slot) { working.delete(slot); release(slot); }
           }
