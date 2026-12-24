@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { LocalErrorCode } from "./local-orchestration";
+import { parseRemoteScopedId } from "./remote-host";
 
 export const WORKSPACE_TOOL_VERSION = 1;
 const id = z.string().min(1).max(256).regex(/^[A-Za-z0-9_:-][A-Za-z0-9_.:-]*$/);
@@ -112,6 +113,8 @@ export interface WorkspaceBackend {
   sessionId?: string;
   workspaceId?: string;
   run(action: WorkspaceAction, signal?: AbortSignal): Promise<unknown>;
+  /** The only operations that exist there, beside `elsewhere`'s own. Absent: all of them. */
+  only?: ReadonlySet<WorkspaceOperation>;
   /** Set only while the person has another computer. */
   elsewhere?: ((action: ElsewhereAction, signal?: AbortSignal) => Promise<unknown>) | undefined;
 }
@@ -140,11 +143,12 @@ function describeElsewhere(host: WorkspaceBackend, filter?: string) {
       ...(filter ? { inputSchema: z.toJSONSchema(input, { io: "input" }), outputSchema: z.toJSONSchema(output) } : {}) };
   });
 }
+const has = ({ only }: WorkspaceBackend, operation: WorkspaceOperation) => !only || only.has(operation);
 function describe(host: WorkspaceBackend, filter?: string) {
   return {
     workspaceId: host.workspaceId, sessionId: host.sessionId,
     delivery: host.placement === "local" ? ["auto", "steer", "new_turn"] : ["auto", "steer_or_queue"],
-    operations: [...operations.filter(k => !filter || filter === k).map(name => {
+    operations: [...operations.filter(k => (!filter || filter === k) && has(host, k)).map(name => {
       const item = workspaceOperations[name];
       const writable = item.effect !== "read";
       return { name, description: item.description, presentation: item.presentation, writable,
@@ -159,7 +163,7 @@ function describe(host: WorkspaceBackend, filter?: string) {
 const invalid = (message: string) => new WorkspaceToolError("USAGE", message);
 /** Null for everything that stays here. */
 function parseElsewhere({ operation, input = {}, requestId }: z.infer<typeof workspaceToolRequest>, host: WorkspaceBackend): ElsewhereAction | null {
-  if (!host.elsewhere || !(operation === "computer.list" || (operation === "session.create" && Object.hasOwn(input, "computer")))) return null;
+  if (!host.elsewhere || !(operation === "computer.list" || (operation === "session.create" && (Object.hasOwn(input, "computer") || !has(host, operation))))) return null;
   const spec = elsewhereOperations[operation], parsed = spec.input.safeParse(input);
   if (!parsed.success) throw invalid(`Invalid ${operation} input at ${parsed.error.issues[0]?.path.join(".") || "root"}.`);
   if (spec.effect !== "receipt" && requestId) throw invalid("This operation does not use a requestId.");
@@ -168,7 +172,7 @@ function parseElsewhere({ operation, input = {}, requestId }: z.infer<typeof wor
   return { operation, input: parsed.data, requestId: requestId ?? "" } as ElsewhereAction;
 }
 function parseAction(request: z.infer<typeof workspaceToolRequest>, host: WorkspaceBackend): WorkspaceAction {
-  if (!Object.hasOwn(workspaceOperations, request.operation)) throw invalid("Unknown workspace operation.");
+  if (!Object.hasOwn(workspaceOperations, request.operation) || !has(host, request.operation as WorkspaceOperation)) throw invalid("Unknown workspace operation.");
   const operation = request.operation as WorkspaceOperation;
   const spec = workspaceOperations[operation];
   if (spec.effect !== "receipt" && request.requestId) throw invalid("This operation does not use a requestId.");
@@ -220,9 +224,15 @@ async function perform(host: WorkspaceBackend, action: WorkspaceAction, signal?:
   return host.run(action, signal);
 }
 
+/** Which other computer a call is about, by what the agent asked for. */
+function computerOf({ operation, input }: z.infer<typeof workspaceToolRequest>): string | null {
+  const named = operation === "session.create" ? z.uuid().safeParse(input?.computer).data : undefined;
+  return named ?? parseRemoteScopedId(input?.sessionId)?.hostId ?? null;
+}
+
 export async function executeWorkspaceTool(host: WorkspaceBackend, raw: unknown, signal?: AbortSignal) {
-  const base = { version: WORKSPACE_TOOL_VERSION, placement: host.placement };
-  const parsed = workspaceToolRequest.safeParse(raw);
+  const parsed = workspaceToolRequest.safeParse(raw), computer = parsed.success && host.only ? computerOf(parsed.data) : null;
+  const base = { version: WORKSPACE_TOOL_VERSION, placement: host.placement, ...(computer && { computer }) };
   let writing = false;
   try {
     signal?.throwIfAborted();
@@ -230,8 +240,9 @@ export async function executeWorkspaceTool(host: WorkspaceBackend, raw: unknown,
     const request = parsed.data;
     if (request.operation === "catalog") {
       const query = catalog.safeParse(request.input ?? {});
-      if (!query.success || (query.data.name === "computer.list" && !host.elsewhere)) throw invalid("Specify a valid operation name.");
-      return { ...base, ok: true as const, operation: "catalog", data: describe(host, query.data.name) };
+      const name = query.data?.name;
+      if (!query.success || (name && !(host.elsewhere && Object.hasOwn(elsewhereOperations, name)) && (name === "computer.list" || !has(host, name)))) throw invalid("Specify a valid operation name.");
+      return { ...base, ok: true as const, operation: "catalog", data: describe(host, name) };
     }
     const elsewhere = parseElsewhere(request, host), action = elsewhere ?? parseAction(request, host);
     const spec = elsewhere ? elsewhereOperations[elsewhere.operation] : workspaceOperations[action.operation as WorkspaceOperation];
@@ -244,7 +255,9 @@ export async function executeWorkspaceTool(host: WorkspaceBackend, raw: unknown,
     const failure = error instanceof WorkspaceToolError ? error : writing
       ? new WorkspaceToolError("OUTCOME_UNKNOWN", "Could not confirm the change. Reconcile before retrying.")
       : new WorkspaceToolError("UNAVAILABLE", "The workspace request did not complete.");
-    return { ...base, ok: false as const, error: { code: failure.code, message: failure.message, retryable: failure.retryable } };
+    // Where a chat's row holds no call, only this says what failed.
+    const operation = parsed.success && host.only && (Object.hasOwn(workspaceOperations, parsed.data.operation) || Object.hasOwn(elsewhereOperations, parsed.data.operation)) ? { operation: parsed.data.operation } : {};
+    return { ...base, ok: false as const, ...operation, error: { code: failure.code, message: failure.message, retryable: failure.retryable } };
   }
 }
 
@@ -258,11 +271,16 @@ export const workspaceToolDefinitions: Array<{
     inputSchema: { type: "object" as const, properties: { operation: { type: "string", enum: operations }, input: { type: "object" }, requestId: { type: "string" } }, required: ["operation"], additionalProperties: false } },
 ];
 
-/** The same tools where the person has another computer: one more operation to name. */
-export const elsewhereToolDefinitions: typeof workspaceToolDefinitions = workspaceToolDefinitions.map(tool => {
+/** The same tools with these operations to name. */
+const toolDefinitionsFor = (names: readonly string[]): typeof workspaceToolDefinitions => workspaceToolDefinitions.map(tool => {
   const { inputSchema } = tool, key = tool.name === "ListWorkspaceTools" ? "name" : "operation";
-  return { ...tool, inputSchema: { ...inputSchema, properties: { ...inputSchema.properties, [key]: { type: "string", enum: [...operations, "computer.list"] } } } };
+  return { ...tool, inputSchema: { ...inputSchema, properties: { ...inputSchema.properties, [key]: { type: "string", enum: names } } } };
 });
+/** Where the person has another computer: one more operation to name. */
+export const elsewhereToolDefinitions = toolDefinitionsFor([...operations, "computer.list"]);
+/** On a connected computer, whose agents only hand work to others and follow it there. */
+export const HANDED_OVER_OPERATIONS: ReadonlySet<WorkspaceOperation> = new Set(["session.status", "session.wait", "session.cancel", "message.list", "message.send"] as const);
+export const handedOverToolDefinitions = toolDefinitionsFor([...Object.keys(elsewhereOperations), ...HANDED_OVER_OPERATIONS]);
 
 export function workspaceToolReply(result: Awaited<ReturnType<typeof executeWorkspaceTool>>) {
   return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result, ...(!result.ok ? { isError: true } : {}) };

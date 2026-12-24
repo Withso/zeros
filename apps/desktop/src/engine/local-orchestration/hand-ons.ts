@@ -1,5 +1,6 @@
 import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
 import { WORKSPACE_CHAIN_LIMITS, type WorkspaceStartedBy } from "@zeros/protocol/workspace-tools";
+import { roundsPast, roundsSince, tooDeep, tooManyAnHour, tooManyRounds, withinTheHour, type HandedOverFailure } from "../agents/handed-over";
 import { getLocalLink } from "../db/local-orchestration";
 
 /** What each message between agents carries, and Zeros' notes too, since a note starts a turn as well: how often agents
@@ -7,11 +8,10 @@ import { getLocalLink } from "../db/local-orchestration";
  * below a chat of the person's it was made. */
 interface HandOns { count: number; personAt: number; chainId: string; depth: number }
 
-const HOUR_MS = 60 * 60_000, PER_HOUR = 300;
-/** Useless rounds take seconds and honest work takes minutes, so the time that has passed allows more. */
-const allowed = (minutes: number) => Math.min(500, 20 + minutes);
-const times = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
-const within = (minutes: number) => minutes ? `in ${times(minutes, "minute")}` : "within a minute";
+/** Refuses with what the agent hears. */
+function refuse(failure: HandedOverFailure | null): void {
+  if (failure) throw new LocalOrchestrationError(failure.code, failure.message, { retryable: failure.retryable });
+}
 
 /** Ends rounds between agents that no person is part of, and keeps what they start within bounds. It lives with the engine:
  * whoever starts Zeros again is there. */
@@ -58,33 +58,24 @@ export class LocalHandOns {
 
   /** Refuses a new chat that this chat's agent would make. */
   assertDepth(chatId: string): void {
-    if (this.of(chatId).depth < WORKSPACE_CHAIN_LIMITS.depth) return;
-    throw new LocalOrchestrationError("UNAVAILABLE", "Zeros didn't make this chat: agents may make chats three below the one where a person wrote, and this chat is the third. " +
-      "Do the work here, or say what is open and end your turn.");
+    refuse(tooDeep(this.of(chatId).depth));
   }
 
   /** Refuses the next message of this chat's agent, wherever it goes. */
   assertCount(senderChatId: string): Readonly<HandOns> {
-    const chat = this.of(senderChatId), { count, personAt } = chat, now = Date.now(), minutes = Math.floor((now - personAt) / 60_000);
-    if (count + 1 > allowed(minutes)) {
-      const passed = this.held(senderChatId);
-      throw new LocalOrchestrationError("UNAVAILABLE", `Zeros stopped this message: agents have handed work on ${passed} without a person. ` +
-        "Say what is open and end your turn. It goes on when the person writes.");
-    }
-    this.sent = this.sent.filter((at) => at > now - HOUR_MS);
-    if (this.sent.length >= PER_HOUR) {
-      throw new LocalOrchestrationError("UNAVAILABLE", `Zeros stopped this message: agents on this computer have sent ${PER_HOUR} messages within an hour. ` +
-        `Say what is open and end your turn. The next one can go out in ${times(Math.ceil((this.sent[0]! + HOUR_MS - now) / 60_000), "minute")}.`);
-    }
+    const chat = this.of(senderChatId), { count, personAt } = chat, now = Date.now();
+    if (roundsPast(count, personAt, now)) this.held(senderChatId);
+    refuse(tooManyRounds(count, personAt, now));
+    this.sent = this.sent.filter(withinTheHour(now));
+    refuse(tooManyAnHour(this.sent, now));
     return chat;
   }
 
   /** This chat's agent may not hand work on without a person, by the count here or by that of another place, whose clock can
    * differ. The person is asked once. */
-  held(senderChatId: string): string {
-    const { count, personAt, chainId } = this.of(senderChatId), passed = `${times(count, "time")} ${within(Math.max(0, Math.floor((Date.now() - personAt) / 60_000)))}`;
-    this.limit?.(senderChatId, chainId, passed);
-    return passed;
+  held(senderChatId: string): void {
+    const { count, personAt, chainId } = this.of(senderChatId);
+    this.limit?.(senderChatId, chainId, roundsSince(count, personAt, Date.now()));
   }
 
   /** A message to another computer went out. It counts here for the hour, and there for what works at once. */

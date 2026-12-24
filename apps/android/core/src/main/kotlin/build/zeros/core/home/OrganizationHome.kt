@@ -7,6 +7,7 @@ import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
 import build.zeros.core.WireJson
 import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceList
 import build.zeros.core.WorkspaceLists
 import build.zeros.core.WorkspaceListsState
 import build.zeros.core.auth.AccountKey
@@ -100,7 +101,7 @@ public class OrganizationHome internal constructor(
         scope.launch {
             preferences.restored()
             launch { lists.load(ArchivedFilter.Exclude) }
-            preferences.view.filter { it.includesArchived }.first()
+            combine(lists.state, preferences.view, ::needsArchived).filter { it }.first()
             // From now on every refresh reads it as well.
             lists.load(ArchivedFilter.Only)
         }
@@ -209,9 +210,9 @@ public class OrganizationHome internal constructor(
         agents: Agents,
         unread: UnreadWorkspaces,
     ): HomeState {
-        val needed = listOfNotNull(lists.active, lists.archived.takeIf { choices.includesArchived })
+        val needed = listOfNotNull(lists.active, lists.archived.takeIf { needsArchived(lists, choices) })
         val rows =
-            needed
+            listOfNotNull(lists.active, lists.archived.takeIf { choices.includesArchived })
                 .flatMap { it.workspaces.orEmpty() }
                 .map { row(it, agents, unread) }
                 .sortedWith(compareByDescending<HomeRow> { it.updatedAt ?: Instant.MIN }.thenBy { it.id })
@@ -224,6 +225,7 @@ public class OrganizationHome internal constructor(
                     rows.any { it.owner != null } -> HomeContent.Rows
                     missing.any { it.failure != null } -> HomeContent.Unavailable
                     missing.isNotEmpty() -> HomeContent.Loading
+                    lists.archived.hasOwned -> HomeContent.OnlyArchived
                     else -> HomeContent.Empty
                 },
             rows = rows,
@@ -232,6 +234,23 @@ public class OrganizationHome internal constructor(
             isMissed = needed.any { it.failure != null },
         )
     }
+
+    /** Without an active one, only the archived list can say whether there are workspaces. */
+    private fun needsArchived(
+        lists: WorkspaceListsState,
+        choices: HomeView,
+    ): Boolean = choices.includesArchived || (lists.active.workspaces != null && !lists.active.hasOwned)
+
+    private val WorkspaceList.hasOwned: Boolean get() = workspaces.orEmpty().any { it.owner != null }
+
+    /** Whose work it is, as on the Mac. */
+    private val Workspace.owner: WorkspaceOwner?
+        get() =
+            when {
+                following == null || creatorUserId == account.accountId -> WorkspaceOwner.Mine
+                following || pinned == true -> WorkspaceOwner.Following
+                else -> null
+            }
 
     private fun row(
         workspace: Workspace,
@@ -245,12 +264,7 @@ public class OrganizationHome internal constructor(
             workspace = workspace,
             status = status,
             state = RowState.of(workspace, chats, status),
-            owner =
-                when {
-                    workspace.following == null || workspace.creatorUserId == account.accountId -> WorkspaceOwner.Mine
-                    workspace.following || workspace.pinned == true -> WorkspaceOwner.Following
-                    else -> null
-                },
+            owner = workspace.owner,
             pullRequests = workspace.pullRequestMarks,
             isUnread = isUnread,
             // The first screen that can write a message brings the drafts.

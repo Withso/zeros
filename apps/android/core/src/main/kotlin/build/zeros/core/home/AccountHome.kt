@@ -69,6 +69,9 @@ public class AccountHome(
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.systemUTC(),
 ) {
+    /** Whose home it is. */
+    public val accountId: String get() = account.accountId
+
     private val client = CloudClient(api) { session.send(it, account) }
     private val saves = OrderedSaves(account, saved, scope, clock)
     private val preferences = HomePreferences(account, saved, saves, scope)
@@ -104,12 +107,11 @@ public class AccountHome(
             session.state.filterIsInstance<SignInState.SignedIn>().collect { arrive(it.me.organizations, last) }
         }
         scope.launch { live.turns.collect { home?.heard(it) } }
+        // A server that is back may answer what it didn't before.
+        scope.launch { connection.collect { if (it == Connection.Live) home?.catchUp() } }
         scope.launch {
             isOnline.distinctUntilChanged().collect { isOnline ->
-                if (isOnline) {
-                    live.retry()
-                    home?.catchUp()
-                }
+                if (isOnline) live.retry()
             }
         }
     }
@@ -190,7 +192,8 @@ public class AccountHome(
             when (val place = place.value) {
                 AccountPlace.NoOrganization -> true
                 is AccountPlace.Inside -> with(place.organization) { isViewOnly || !workspaceCapabilities.cloud }
-                AccountPlace.Opening, is AccountPlace.AccessEnded -> false
+                is AccountPlace.AccessEnded -> organizations.value.isEmpty()
+                AccountPlace.Opening -> false
             }
 
     /** Asks the server again who this account is and which organizations it has. False without an answer. */

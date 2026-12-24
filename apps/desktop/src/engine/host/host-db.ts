@@ -1280,6 +1280,31 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ALTER TABLE host_handovers ADD COLUMN stopped_at INTEGER;
     `,
   },
+  {
+    version: 30,
+    name: "work that agents here hand to other computers",
+    sql: `
+      -- One row for each piece of work, by its number and in the order it went out. Its text is never here.
+      CREATE TABLE host_sent_work (
+        handover_id  TEXT PRIMARY KEY CHECK (handover_id = lower(handover_id)),
+        -- SHA-256 of where it goes and its text: the same number never stands for other work.
+        digest       TEXT NOT NULL CHECK (length(digest) = 64),
+        account_id   TEXT NOT NULL,
+        chat_id      TEXT NOT NULL,
+        computer_id  TEXT NOT NULL,
+        -- The rest of its document, so that asking again sends the same one.
+        numbers      TEXT NOT NULL CHECK (json_valid(numbers)),
+        sent_at      INTEGER NOT NULL,
+        -- Where it began there.
+        workspace_id TEXT,
+        to_chat_id   TEXT,
+        declined     INTEGER NOT NULL DEFAULT 0 CHECK (declined IN (0, 1)),
+        CHECK ((workspace_id IS NULL) = (to_chat_id IS NULL))
+      );
+      CREATE INDEX host_sent_work_chat ON host_sent_work (chat_id);
+      CREATE INDEX host_sent_work_sent ON host_sent_work (sent_at);
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

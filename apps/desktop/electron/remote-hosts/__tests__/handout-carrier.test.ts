@@ -11,15 +11,17 @@ const draft = (computerId: string, change: Partial<HandoutDraft> = {}): HandoutD
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 /** LAPTOP and TOWER are the person's own, OFFICE and LAB belong to one organization, FAR to another. */
-async function setup(offers = true) {
+async function setup(offers: { follows: boolean } | null = { follows: true }) {
   const clock = { now: 1_000 };
   let person: { accountId: string } | null = { accountId: ME }, go = true, waiting: HandoutAsk[] = [];
   const owners = new Map<string, string | null>([[LAPTOP, null], [TOWER, null], [OFFICE, ORG], [LAB, ORG], [FAR, OTHER_ORG]]);
-  const answers: { hostId: string; askId: string; answer: { places?: HandoverComputer[]; sent?: { state: string } } }[] = [], shown: HandoutCard[] = [], over: string[] = [];
+  const answers: { hostId: string; askId: string; answer: { places?: HandoverComputer[]; sent?: { state: string }; standing?: object; stop?: string; away?: true } }[] = [], shown: HandoutCard[] = [], over: string[] = [];
   const rows = [...owners.keys()].map(hostId => ({ hostId, name: `name of ${hostId.slice(0, 4)}`, online: true, repositories: {}, labels: { web: "website" } }));
   const deliver = vi.fn(async (): Promise<HandoverSent> => ({ state: "ask", computer: "tower", repository: "website" }));
   const read = vi.fn(async (hostId: string, operation: string, _at: unknown, params: Record<string, unknown>) => {
     if (operation === "handout.answer") { answers.push({ hostId, ...params } as never); return { ok: true, result: { taken: true } }; }
+    if (operation === "agent.handoverState") return { ok: true, result: { standing: { state: "running", reason: null, chat: null, result: null } } };
+    if (operation === "agent.handoverStop") return { ok: true, result: { stop: "ended" } };
     return { ok: true, result: operation === "handout.open" ? { asks: waiting } : { go } };
   });
   const zeros = vi.fn(async (): Promise<ReadonlyMap<string, string | null> | undefined> => new Map(owners));
@@ -32,7 +34,7 @@ async function setup(offers = true) {
 
 describe("an app that carries work for another computer", () => {
   it("never answers an older computer, and carries nothing for one that Zeros doesn't name", async () => {
-    const older = await setup(false); await older.carrier.connected(LAPTOP);
+    const older = await setup(null); await older.carrier.connected(LAPTOP);
     await older.ask(LAPTOP, { kind: "places" }); await older.ask(LAPTOP, { kind: "send", draft: draft(TOWER) });
     expect([older.read.mock.calls, older.deliver.mock.calls]).toEqual([[], []]);
     const s = await setup(); s.owners.delete(LAPTOP); await s.carrier.connected(LAPTOP);
@@ -102,6 +104,27 @@ describe("an app that carries work for another computer", () => {
     s.rows[1]!.online = false;
     await s.ask(LAPTOP, { kind: "card", draft: draft(TOWER), leftMs: 1_000 });
     expect(s.shown).toEqual([]);
+  });
+
+  it("asks another computer how work stands, or stops it there, in the name of the line that asks and only where its work may go", async () => {
+    const s = await setup(), handoverId = randomUUID(); await s.carrier.connected(LAPTOP); await s.carrier.connected(OFFICE);
+    const about = async (from: string, computerId: string, what: object = { kind: "state", known: "running", waitMs: 5_000 }) => (await s.ask(from, { computerId, handoverId, ...what })).answer();
+    const reads = () => s.read.mock.calls.filter(([, operation]) => operation.startsWith("agent."));
+    expect([await about(LAPTOP, TOWER), await about(LAPTOP, TOWER, { kind: "stop" })]).toEqual([{ standing: { state: "running", reason: null, chat: null, result: null } }, { stop: "ended" }]);
+    expect(reads()).toEqual([[TOWER, "agent.handoverState", { kind: "host", hostId: TOWER }, { handoverId, from: LAPTOP, known: "running", waitMs: 5_000 }], [TOWER, "agent.handoverStop", { kind: "host", hostId: TOWER }, { handoverId, from: LAPTOP }]]);
+    s.read.mockClear();
+    expect([await about(OFFICE, TOWER), await about(OFFICE, FAR), await about(LAPTOP, LAPTOP), await about(LAPTOP, randomUUID())]).toEqual(Array(4).fill({ away: true }));
+    s.rows[1]!.online = false; expect(await about(LAPTOP, TOWER)).toEqual({ away: true });
+    // A sender that the computer names itself doesn't exist.
+    expect(await about(LAPTOP, LAB, { kind: "stop", from: OFFICE })).toBeUndefined();
+    expect(reads()).toEqual([]);
+  });
+
+  it("says that it can follow work only to a computer that knows of it", async () => {
+    for (const follows of [true, false]) {
+      const s = await setup({ follows }); await s.carrier.connected(LAPTOP);
+      expect(s.read.mock.calls[0]).toEqual([LAPTOP, "handout.open", { kind: "host", hostId: LAPTOP }, follows ? { follows: true } : {}]);
+    }
   });
 
   it("takes no yes from the computer, and no document that names another person or computer", async () => {

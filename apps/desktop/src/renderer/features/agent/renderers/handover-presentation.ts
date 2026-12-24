@@ -32,34 +32,61 @@ function reasonOf(message: string): string | undefined {
     : message.endsWith(" needs a newer Zeros before it can take work from agents.") ? "Needs a newer Zeros" : undefined;
 }
 
-/** The row of a Zeros tool that reached for another computer, or null for any other call. It says what this agent did and
- * stays true later; whether the work there runs or has failed is shown by the chat behind the pill. */
-export function handoverRow(tool: AgentToolMessage): HandoverRow | null {
-  const call = productToolCall(tool, LOCAL_ORCHESTRATION_TOOL_SERVER);
-  if (call?.name !== "CallWorkspaceTool") return null;
-  const input = toolRecord(call.args.input), operation = call.args.operation, there = elsewhere(input.sessionId);
-  if (operation === "computer.list") return { computer: null, label: () => "Computers listed" };
-  const starts = operation === "session.create", computer = starts ? word(input.computer)?.toLowerCase() : there?.hostId;
+interface Handing { operation: unknown; computer: string | null | undefined; chatId?: string | undefined; running: boolean; reply(): Record<string, unknown> }
+/** All words for what an agent did with another computer, wherever the agent runs. It says what this agent did and stays true
+ * later; whether the work there runs or has failed is shown by the chat behind the pill. */
+function handoverWords({ operation, computer, chatId, running, reply }: Handing): HandoverRow | null {
+  if (operation === "computer.list") return { computer: null, label: () => reply().ok === false ? "Computers couldn’t be listed" : "Computers listed" };
   if (!computer) return null;
   const where = (name: string) => `${computer === CLOUD ? "in" : "on"} ${name}`;
-  const running = tool.status === "pending" || tool.status === "in_progress";
-  const chat = there ? { chatId: input.sessionId as string } : {};
+  const chat = chatId ? { chatId } : {}, starts = operation === "session.create";
   if (starts || operation === "message.send") {
     if (running) return { computer, label: name => `Asking to hand work to ${name}` };
-    const { ok, data, error } = reply(tool), made = toolRecord(data), failed = toolRecord(error);
+    const { ok, data, error } = reply(), made = toolRecord(data), failed = toolRecord(error);
     if (ok !== true) return failed.code === "OUTCOME_UNKNOWN" || ok === undefined
       ? { computer, label: name => `Work may have started ${where(name)}. Look there before sending it again.` }
       : { computer, label: name => [`Work not handed to ${name}`, reasonOf(word(failed.message) ?? "")].filter(Boolean).join(" · ") };
     return starts ? { computer, label: name => `Handed work to ${name}`, ...(elsewhere(made.sessionId) && { chatId: made.sessionId as string }), name: word(made.name), agentId: word(made.agent) ?? null }
       : { computer, label: name => `Message sent to ${name}`, ...chat, ...(made.delivery === "queued" && { after: "Waiting there" }) };
   }
+  if (operation === "session.cancel") {
+    const { outcome } = toolRecord(reply().data);
+    return { computer, ...chat, label: name => running ? `Stopping work ${where(name)}` : outcome === "stopped" ? `Stopped work ${where(name)}` : outcome === "already-ended" ? `Work ${where(name)} had already ended`
+      : outcome === "goes-on-for-a-person" ? `Work ${where(name)} goes on · You wrote there` : `Work ${where(name)} not stopped` };
+  }
   const label = operation === "session.status" ? "Checked" : operation === "session.wait" ? "Waited for" : operation === "message.list" ? "Read chat" : null;
   return label && { computer, label: name => `${label} ${operation === "message.list" ? where(name) : name}`, ...chat };
+}
+
+const isRunning = ({ status }: AgentToolMessage) => status === "pending" || status === "in_progress";
+/** The row of a Zeros tool that reached for another computer, or null for any other call. */
+export function handoverRow(tool: AgentToolMessage): HandoverRow | null {
+  const call = productToolCall(tool, LOCAL_ORCHESTRATION_TOOL_SERVER);
+  if (call?.name !== "CallWorkspaceTool") return tool.rawInput === undefined ? resultRow(tool) : null;
+  const input = toolRecord(call.args.input), operation = call.args.operation, there = elsewhere(input.sessionId);
+  return handoverWords({ operation, computer: operation === "session.create" ? word(input.computer)?.toLowerCase() : there?.hostId, chatId: there ? input.sessionId as string : undefined, running: isRunning(tool), reply: () => reply(tool) });
+}
+
+/** The same tools on a connected computer (engine/host/publish-tool.ts), as each agent spells them. */
+const ON_COMPUTER = /^(?:mcp__zeros__|zeros:|MCP |zeros_)(ListWorkspaceTools|CallWorkspaceTool)$/;
+/** The answer names the operation and the computer first, so also one that was cut says them. OpenCode can put a note before it. */
+const HEAD = /\{"version":1,"placement":"local"(?:,"computer":"([0-9a-f-]{36})")?,"ok":(true|false)(?:,"operation":"([a-z.]+)")?/;
+/** A row from there never holds the call itself: while it runs, nobody can say what it does. */
+function resultRow(tool: AgentToolMessage): HandoverRow | null {
+  const name = ON_COMPUTER.exec(tool.title)?.[1];
+  if (!name) return null;
+  if (name === "ListWorkspaceTools") return { computer: null, label: () => "Tools for other computers listed" };
+  if (isRunning(tool)) return { computer: null, label: () => "Asking another computer" };
+  const text = toolResultText(tool), said = HEAD.exec(text), answer = said ? parsed(text.slice(said.index)) : {}, data = toolRecord(answer.data);
+  const session = [data.sessionId, ...(Array.isArray(data.items) ? data.items.map(row => toolRecord(row).senderSessionId) : [])].find(id => elsewhere(id)) as string | undefined;
+  const words = said?.[3] ? handoverWords({ operation: said[3], computer: said[1], chatId: session, running: false, reply: () => answer }) : null;
+  return words ?? { computer: null, label: () => "Another computer wasn’t reached" };
 }
 
 /** The tool's own answer, or nothing where its text isn't one: a call that ended without it may have begun something. */
 function reply(tool: AgentToolMessage): Record<string, unknown> {
   const kept = toolRecord(toolRecord(tool.rawOutput).structuredContent);
   if (typeof kept.ok === "boolean") return kept;
-  try { return toolRecord(JSON.parse(toolResultText(tool))); } catch { return {}; }
+  return parsed(toolResultText(tool));
 }
+function parsed(text: string): Record<string, unknown> { try { return toolRecord(JSON.parse(text)); } catch { return {}; } }

@@ -4,7 +4,7 @@ import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/prot
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { z } from "zod";
-import { HANDOUT_READS } from "../../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
 import { unsignedFetch } from "../../../shared/remote-checkout-contract";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
@@ -15,7 +15,7 @@ import { SAVED_WORKSPACE_LIMIT, SavedNamesSchema, SavedPageSchema, SavedWorkspac
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const operationNames = Object.keys(HOST_OPERATION_PARAMS) as [keyof typeof HOST_OPERATION_PARAMS, ...Array<keyof typeof HOST_OPERATION_PARAMS>];
 /** Only main carries work between computers: a window gets its cards from main and answers them there. */
-const readNames = Object.keys(HOST_READ_PARAMS).filter(name => !(name in HANDOUT_READS)) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
+const readNames = Object.keys(HOST_READ_PARAMS).filter(name => !(name in HANDOUT_READS) && !(name in HANDED_WORK_READS)) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
 
 export const FeatureArgs = z.object({ enabled: z.boolean() }).strict();
 export const NoArgs = z.union([z.undefined(), z.object({}).strict()]);

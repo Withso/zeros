@@ -107,6 +107,22 @@ class OrganizationHomeTest {
         }
 
     @Test
+    fun `without an active workspace the archived ones decide what Home says`() =
+        home { phone ->
+            phone.workspaces += listOf(workspace("a"), workspace("old", isArchived = true))
+            phone.start()
+            assertEquals(listOf("active"), phone.asked)
+            phone.workspaces.removeAll { it.name == "a" }
+            assertTrue(phone.home.refresh())
+            runCurrent()
+            assertEquals(HomeContent.OnlyArchived, phone.state.content)
+            assertEquals(emptyList(), phone.names)
+            change(phone) { it.copy(showsArchived = true) }
+            assertEquals(HomeContent.Rows, phone.state.content)
+            assertEquals(listOf("old"), phone.names)
+        }
+
+    @Test
     fun `a change made before the saved menu was read joins it`() =
         home { phone ->
             phone.start()

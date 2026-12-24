@@ -67,9 +67,13 @@ public class LiveConnection(
 
     private val mutableIsAway = MutableStateFlow(false)
 
-    /** While this runs without both connections open. Most of the time they are back sooner than anyone needs to know. */
+    /**
+     * While this runs and lost a connection it had. Most of the time it is back sooner than anyone needs to know. Before
+     * the first one, a list that couldn't be read says more.
+     */
     public val isAway: StateFlow<Boolean> = mutableIsAway.asStateFlow()
 
+    private var hadEvents = false
     private val hasEvents = MutableStateFlow(false)
     private val hasSocket = MutableStateFlow(false)
 
@@ -100,8 +104,7 @@ public class LiveConnection(
                 launch {
                     launch {
                         combine(hasEvents, hasSocket, offer) { events, socket, url ->
-                            !events ||
-                                (url != null && !socket)
+                            hadEvents && (!events || (url != null && !socket))
                         }.collect { mutableIsAway.value = it }
                     }
                     launch {
@@ -189,6 +192,7 @@ public class LiveConnection(
                 when (event.name) {
                     "ready" -> {
                         offer.value = offeredSocket(event)
+                        hadEvents = true
                         hasEvents.value = true
                     }
 

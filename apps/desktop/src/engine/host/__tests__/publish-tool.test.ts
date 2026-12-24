@@ -31,6 +31,27 @@ it("gives an agent one tool, which waits for its person and says how it ended", 
   expect(await call).toEqual({ content: [{ type: "text", text: "Opened pull request #12: https://github.com/owner/web/pull/12" }] });
 });
 
+it("offers what this computer can do when the session starts, and gives the other calls to it", async () => {
+  const hand = vi.fn(async () => ({ content: [{ type: "text" as const, text: "tower" }] })), start = async (publishes: boolean, hands: boolean) => {
+    const tools = await publishTools(() => publishes, vi.fn() as never, { offered: () => hands, call: hand })({ executionId: "s1", cwd: "/x", signal: new AbortController().signal });
+    if (!tools) return null;
+    onTestFinished(() => tools.dispose());
+    const [server] = tools.mcpServers as unknown as [{ url: string }], client = new Client({ name: "agent", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: { authorization: Object.values(tools.env)[0]! } } }));
+    onTestFinished(() => client.close());
+    return { client, hint: String(await tools.preparePrompt!()), names: (await client.listTools()).tools.map(tool => tool.name) };
+  };
+  expect(await start(false, false)).toBeNull();
+  const both = (await start(true, true))!, only = (await start(false, true))!, publish = (await start(true, false))!;
+  expect([both.names, only.names, publish.names]).toEqual([["open_pull_request", "ListWorkspaceTools", "CallWorkspaceTool"], ["ListWorkspaceTools", "CallWorkspaceTool"], ["open_pull_request"]]);
+  expect([both, only, publish].map(({ hint }) => [hint.includes("pull request"), hint.includes("another of the person's computers")])).toEqual([[true, true], [false, true], [true, false]]);
+  const input = { operation: "computer.list" };
+  expect(await only.client.callTool({ name: "CallWorkspaceTool", arguments: input })).toMatchObject({ content: [{ text: "tower" }] });
+  expect(hand).toHaveBeenCalledExactlyOnceWith("s1", "CallWorkspaceTool", input, expect.any(AbortSignal));
+  for (const [client, name] of [[publish.client, "CallWorkspaceTool"], [only.client, "open_pull_request"], [both.client, "run"]] as const) expect(await client.callTool({ name, arguments: input }).then(reply => reply.isError, () => true)).toBe(true);
+  expect(hand).toHaveBeenCalledOnce();
+});
+
 it("refuses words that can't be on GitHub, and another caller", async () => {
   const publish = vi.fn(), s = (await session(publish as never))!;
   for (const bad of [{}, { title: "a\nb" }, { title: "a", base: "../x" }, { title: "a", labels: [] }, { title: "a\u200bb" }, { title: "a", body: "b\u{e0041}" }, { title: "a", body: "b\u001b[8m" }])

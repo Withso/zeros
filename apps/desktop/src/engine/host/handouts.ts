@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { HANDOUT_LIMITS, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutPlaces, type HandoutSent } from "../../../shared/agent-handout";
+import { HANDOUT_LIMITS, type HandoutAnswer, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutPlaces, type HandoutSent, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 
 /** One connection of a person's app that can carry work. */
-export interface HandoutApp { accountId: string; send(frame: HandoutFrame): void }
+export interface HandoutApp { accountId: string; follows?: boolean; send(frame: HandoutFrame): void }
+/** What an agent hears of work that it sent. `outdated`: an older Zeros on the person's device can't say. */
+export type HandoutNews<T> = { state: "told"; told: T | null } | Says<"no-app" | "not-there" | "outdated" | "unknown">;
+type Says<S extends string> = S extends string ? { state: S } : never;
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 export type HandoutOutcome =
   | Exclude<HandoutSent, { state: "ask" | "elsewhere" }>
   /** `no-app`: none is open. `not-there`: none of them reaches that computer. `full`: too many questions wait already. */
-  | { state: "no-app" | "not-there" | "full" | "declined" | "no-answer" | "ended" | "asks-again" };
+  | Says<"no-app" | "not-there" | "full" | "declined" | "no-answer" | "ended" | "asks-again">;
 type Known = HandoutApp & { reaches: ReadonlySet<string> };
 type Card = { accountId: string; draft: HandoutDraft; until: number; press(app: Known, yes: boolean): boolean };
 
@@ -19,7 +23,7 @@ export class HostHandouts {
   private readonly apps = new Map<HandoutApp, Known>();
   private readonly cards = new Map<string, Card>();
   /** Questions to one app: `null` when its line broke. */
-  private readonly asked = new Map<string, { app: Known; end(answer: { places: HandoutPlaces } | { sent: HandoutSent } | null): void }>();
+  private readonly asked = new Map<string, { app: Known; end(answer: HandoutAnswer | null): void }>();
 
   /** Pieces of work on their way or waiting for an answer, by person. */
   private readonly sending = new Map<string, number>();
@@ -39,7 +43,7 @@ export class HostHandouts {
     for (const asked of [...this.asked.values()]) if (asked.app === known) asked.end(null);
   }
 
-  answer(app: HandoutApp, askId: string, answer: { places: HandoutPlaces } | { sent: HandoutSent }): boolean {
+  answer(app: HandoutApp, askId: string, answer: HandoutAnswer): boolean {
     const asked = this.asked.get(askId);
     if (!asked || asked.app !== this.apps.get(app)) return false;
     asked.end(answer);
@@ -98,6 +102,35 @@ export class HostHandouts {
     }
   }
 
+  /** How work stands that an agent here sent there. With `known` only once that is another state, or after `waitMs`. */
+  state(accountId: string, computerId: string, handoverId: string, known: HandoutStanding["state"] | null, waitMs: number, signal?: AbortSignal): Promise<HandoutNews<HandoutStanding>> {
+    return this.about(accountId, computerId, { kind: "state", computerId, handoverId, known, waitMs }, answer => "standing" in answer ? { told: answer.standing } : null, signal);
+  }
+  stop(accountId: string, computerId: string, handoverId: string, signal?: AbortSignal): Promise<HandoutNews<HandoutStop>> {
+    return this.about(accountId, computerId, { kind: "stop", computerId, handoverId }, answer => "stop" in answer ? { told: answer.stop } : null, signal);
+  }
+
+  /** Any app that reaches the computer can say it, so the next one does when a line breaks. */
+  private async about<T>(accountId: string, computer: string, what: DistributiveOmit<Extract<HandoutAsk, { kind: "state" | "stop" }>, "askId">, of: (answer: HandoutAnswer) => { told: T | null } | null, signal?: AbortSignal): Promise<HandoutNews<T>> {
+    const tried = new Set<HandoutApp>();
+    for (let looked = false; ;) {
+      const apps = this.of(accountId).filter(app => app.reaches.has(computer)), app = apps.filter(app => app.follows && !tried.has(app)).at(-1);
+      if (app) {
+        tried.add(app);
+        const answer = await this.ask(app, what, HANDOUT_LIMITS.aboutMs, signal), told = answer && of(answer);
+        if (told) return { state: "told", ...told };
+        if (signal?.aborted) return { state: "unknown" };
+        continue;
+      }
+      if (!looked) {
+        looked = true;
+        if (await this.places(accountId, signal) === null) return { state: "no-app" };
+        continue;
+      }
+      return { state: tried.size ? "unknown" : apps.length ? "outdated" : "not-there" };
+    }
+  }
+
   /** The other computer asks the person: each app that reaches it shows a card, also one that opens only now. */
   private person(accountId: string, computer: string, draft: HandoutDraft, may: () => boolean, signal?: AbortSignal): Promise<HandoutOutcome> {
     const askId = randomUUID(), until = this.now() + HANDOUT_LIMITS.cardMs;
@@ -130,15 +163,15 @@ export class HostHandouts {
     return this.of(accountId).filter(app => app.reaches.has(computer) && !tried.has(app)).at(-1);
   }
 
-  private ask(app: Known, what: { kind: "places" } | { kind: "send"; draft: HandoutDraft }, ms: number, signal?: AbortSignal) {
+  private ask(app: Known, what: DistributiveOmit<HandoutAsk, "askId">, ms: number, signal?: AbortSignal) {
     const askId = randomUUID(), answer = this.wait(app, askId, ms, signal);
     app.send({ type: "handout", ask: { askId, ...what } });
     return answer;
   }
 
-  private wait(app: Known, askId: string, ms: number, signal?: AbortSignal): Promise<{ places: HandoutPlaces } | { sent: HandoutSent } | null> {
+  private wait(app: Known, askId: string, ms: number, signal?: AbortSignal): Promise<HandoutAnswer | null> {
     return new Promise(resolve => {
-      const end = (answer: { places: HandoutPlaces } | { sent: HandoutSent } | null) => {
+      const end = (answer: HandoutAnswer | null) => {
         this.asked.delete(askId); clearTimeout(timer); signal?.removeEventListener("abort", stop);
         resolve(answer);
       };
