@@ -71,20 +71,20 @@ function LinkSignIn({ hostId, provider, computer, onEnd, onClose }: SignIn & { c
       if (running) cancel(running);
     };
   }, [hostId, provider, onEnd]);
-  const code = link && "code" in link ? link.code : null;
+  const code = link && "code" in link ? link.code : null, coded = provider === "codex", site = coded ? "ChatGPT" : "Cursor";
   return (
     <>
       <DialogBody aria-busy={!link}>
-        <p className="text-fg2 m-0 text-xs">Enter this code in ChatGPT.</p>
-        {code ? <CopyableCode value={code} /> : <SkeletonLine className="h-8 w-full" />}
+        <p className="text-fg2 m-0 text-xs">{coded ? "Enter this code in ChatGPT." : "Continue with your Cursor account in your browser."}</p>
+        {code ? <CopyableCode value={code} /> : coded && <SkeletonLine className="h-8 w-full" />}
         <p className="text-fg2 m-0 text-xs">Only continue if you started this sign-in on {computer}.</p>
       </DialogBody>
       <DialogFooter>
         <Button variant="secondary" onClick={onClose}>Cancel</Button>
         <Button variant="primary" disabled={!link} onClick={() => {
-          void navigator.clipboard.writeText(code!).catch(() => toast.error("Could not copy code"));
-          void shellOpenUrl(link!.url).catch(() => toast.error("Could not open ChatGPT"));
-        }}>Copy code and open ChatGPT</Button>
+          if (code) void navigator.clipboard.writeText(code).catch(() => toast.error("Could not copy code"));
+          void shellOpenUrl(link!.url).catch(() => toast.error(`Could not open ${site}`));
+        }}>{coded ? "Copy code and open ChatGPT" : "Open Cursor"}</Button>
       </DialogFooter>
     </>
   );
