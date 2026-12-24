@@ -130,7 +130,6 @@ function parse(args: readonly string[]): Options | null {
   if (!options.origin || !options.root) return null;
   if (options.prepareFolder && !options.prepare!.length) return null;
   if (options.prepare!.length && !options.grant!.includes("create-workspace")) return null;
-  // A Dev preview issues staging tickets only, so every host room is a staging room.
   options.target = { account: { origin: options.origin } };
   try { relayEndpoint(options.target); } catch { return null; }
   return options as Options;
@@ -562,7 +561,7 @@ export async function inviteRelayDevice(args: readonly string[], deps: Pick<Rela
     out(JSON.stringify(reply.invitation));
     return 0;
   } catch (error) {
-    err(error instanceof HostNotRunningError ? "No Relay host is running for this profile. Start it with host start --relay first."
+    err(error instanceof HostNotRunningError ? wordsHere("No Relay host is running for this profile. Start it with host start --relay first.")
       : "The host did not issue an invitation. Retry once it is online.");
     return 1;
   }

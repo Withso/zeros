@@ -404,6 +404,11 @@
       ]
     },
     {
+      "id": "packages-for-other-computers",
+      "include": ["install.sh", "scripts/packages/**"],
+      "lanes": ["desktop-engine", "packaging", "repository-contracts"]
+    },
+    {
       "id": "license-generators",
       "include": [
         "scripts/prepare-third-party-license-graphs.mjs",

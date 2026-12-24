@@ -121,6 +121,12 @@ it("deploys nothing for another Worker, another account or missing keys, and say
     await expect(switchAlpha(true, keys, env, deps)).rejects.toThrow(said);
     expect(deployed).toEqual([]);
   }
+  // An address that the packages have wrongly stops the Relay from being put up, never from being switched off.
+  const named = cloudflare(), wrong = { ...keys, origin: "https://zeros-relay-alpha.other-name.workers.dev" };
+  await expect(switchAlpha(true, wrong, env, named.deps)).rejects.toThrow("another address");
+  expect(named.deployed).toEqual([]);
+  expect(await switchAlpha(false, wrong, env, named.deps)).toBe(origin);
+  expect(await switchAlpha(true, { ...keys, origin }, env, named.deps)).toBe(origin);
   const { deps, deployed, asked } = cloudflare({ answers: Array(200).fill(503) });
   await expect(switchAlpha(true, { issuer: "", ticket: "" }, env, deps)).rejects.toThrow("both public keys");
   await expect(switchAlpha(true, keys, {}, deps)).rejects.toThrow("RELAY_ALPHA_API_TOKEN is missing");

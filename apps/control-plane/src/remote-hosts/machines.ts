@@ -18,6 +18,7 @@ import {
   type RemoteMachinePersonSchema, type RemoteMachineProjectSchema, type RemoteMachineSettingsSchema,
 } from "./machine-contract.js";
 import type { MachineScope, RemoteMachineSignals } from "./machine-signals.js";
+import { MAY_CONNECT } from "./staff.js";
 
 type Input<T extends z.ZodType> = z.infer<T>;
 type MachineRow = {
@@ -90,7 +91,7 @@ async function factsOf(tx: Tx, machine: MachineRow): Promise<Facts> {
       "SELECT id, display_name AS name, 'owner' AS role, false AS trusted, false AS full_terminal FROM users WHERE id = $1", [machine.owner_user_id])).rows;
   const ids = people.map(person => person.id);
   const devices = (await tx.query<{ user_id: string; device_key: string }>(`SELECT d.user_id, d.device_key FROM remote_machine_devices d
-    JOIN users u ON u.id = d.user_id AND u.deleted_at IS NULL AND u.auth_status = 'active'
+    JOIN users u ON u.id = d.user_id AND u.deleted_at IS NULL AND u.auth_status = 'active' AND ${MAY_CONNECT("u")}
     WHERE d.machine_id = $1 ORDER BY d.device_key`, [machine.id])).rows;
   const access = organization ? (await tx.query<{ user_id: string; project_id: string; name: string; revision: string; capabilities: Capabilities;
     other_workspaces: boolean; workspace_limit: number | null }>(`
@@ -137,7 +138,7 @@ const documentOf = (machine: MachineRow, format: 1 | 2, facts: Facts, revision: 
 /** Computers people control from another device, who may use each, and the signed directory each one asks for. */
 export class RemoteMachines {
   private purgedAt = 0;
-  constructor(private readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
+  constructor(readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
     private readonly options: { now?: () => number; holdMs?: number } = {}) {}
 
   private now() { return (this.options.now ?? Date.now)(); }

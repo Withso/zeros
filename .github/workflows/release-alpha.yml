@@ -378,3 +378,18 @@ jobs:
       alpha_ci_fast_path: ${{ vars.ZEROS_ALPHA_CI_FAST_PATH }}
       alpha_forward_only: ${{ vars.ZEROS_ALPHA_FORWARD_ONLY }}
     secrets: inherit
+
+  # After the app, so that a package that fails never holds it back. On and off in scripts/packages/alpha.json.
+  packages:
+    name: Alpha packages
+    needs: [metadata, publication]
+    if: github.event.repository.fork == false && needs.publication.result == 'success'
+    concurrency:
+      group: alpha-packages
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    uses: ./.github/workflows/alpha-packages.yml
+    with:
+      name: ${{ needs.metadata.outputs.version }}
+    secrets: inherit

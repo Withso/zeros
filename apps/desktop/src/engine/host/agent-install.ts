@@ -8,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
-import { agentReleases, installedCursorRipgrep, type AgentDownload, type AgentRelease, type InstallableAgent } from "./agent-releases";
+import { agentReleases, claudeLibraries, installedCursorRipgrep, type AgentDownload, type AgentRelease, type InstallableAgent, type InstalledPart } from "./agent-releases";
 import { hostAgentSettingsFile } from "./agent-settings";
 import { filesDigest, type HostAgentFiles } from "./installed-files";
 import { trustedExecutable, trustedPath } from "./trusted-executable";
@@ -42,13 +42,14 @@ export interface InstallOptions {
   freeBytes?(folder: string): Promise<number>;
 }
 
+const releasesOf = (part: InstalledPart) => part === "claude-library" ? claudeLibraries : agentReleases(part);
 const runtimes = (home: string) => join(dirname(hostAgentSettingsFile(home)), "agent-runtimes");
 /** One folder per version, as earlier versions of Zeros made them: one that went back finds its own again. */
-export const agentFolder = (home: string, provider: InstallableAgent, release: AgentRelease) => join(runtimes(home), provider, release.version, release.system);
-export const agentExecutable = (home: string, provider: InstallableAgent, release: AgentRelease) => join(agentFolder(home, provider, release), ...release.executable.split("/"));
+export const agentFolder = (home: string, provider: InstalledPart, release: AgentRelease) => join(runtimes(home), provider, release.version, release.system);
+export const agentExecutable = (home: string, provider: InstalledPart, release: AgentRelease) => join(agentFolder(home, provider, release), ...release.executable.split("/"));
 
 /** Zeros' own copies on this computer, the newest first. Whether one is still what was installed is checked before each use. */
-export async function installedReleases(home: string, provider: InstallableAgent, releases = agentReleases(provider)): Promise<AgentRelease[]> {
+export async function installedReleases(home: string, provider: InstalledPart, releases = releasesOf(provider)): Promise<AgentRelease[]> {
   const there = await Promise.all(releases.map(release => lstat(agentExecutable(home, provider, release)).then(info => info.isFile(), () => false)));
   return releases.filter((_, index) => there[index]);
 }
@@ -70,7 +71,8 @@ async function digestOf(file: string, algorithm = "sha256"): Promise<string | nu
 }
 
 /** Whether only this account or root can change the program. Cursor's is a file that Node loads, with a search beside it that is started. */
-export async function trustedAgentFile(executable: string, provider: InstallableAgent): Promise<boolean> {
+export async function trustedAgentFile(executable: string, provider: InstalledPart): Promise<boolean> {
+  if (provider === "claude-library") return trustedPath(executable).catch(() => false);
   return provider === "cursor" ? await trustedPath(executable).catch(() => false) && await trustedExecutable(installedCursorRipgrep(executable), "rg")
     : trustedExecutable(executable, provider);
 }
@@ -82,8 +84,8 @@ async function isRelease(folder: string, release: AgentRelease): Promise<boolean
 }
 
 /** Installs the newest version Zeros has, or replaces a damaged copy of it. What was there stays until the new one runs. */
-export async function installAgent(provider: InstallableAgent, options: InstallOptions): Promise<{ release: AgentRelease; replaced: string | null }> {
-  const { home, signal, releases = agentReleases(provider) } = options, release = releases[0];
+export async function installAgent(provider: InstalledPart, options: InstallOptions): Promise<{ release: AgentRelease; replaced: string | null }> {
+  const { home, signal, releases = releasesOf(provider) } = options, release = releases[0];
   if (!release) throw new AgentInstallError("failed");
   const root = agentFolder(home, provider, release), executable = agentExecutable(home, provider, release);
   let unlock: (() => void) | undefined;
@@ -130,7 +132,7 @@ async function prepareFolder(home: string, target: string): Promise<void> {
   }
 }
 
-async function place(provider: InstallableAgent, release: AgentRelease, root: string, options: InstallOptions): Promise<void> {
+async function place(provider: InstalledPart, release: AgentRelease, root: string, options: InstallOptions): Promise<void> {
   const parent = dirname(root);
   // Only the holder of the lock works here, so any other scratch folder was left by a run that was killed.
   for (const name of await readdir(parent)) if (name.startsWith(SCRATCH)) await discard(join(parent, name));
@@ -243,16 +245,20 @@ async function readOnly(folder: string, marked: boolean): Promise<void> {
 /** Cursor is a package for Node: it has to load, and says its version in its own file. */
 const CURSOR_VERSION = `if (typeof require(process.argv[1]).Agent.create === "function") console.log(require(require("node:path").join(process.argv[1], "../../../package.json")).version)`;
 
+/** Claude's library is a module for Node: the same for it. */
+const LIBRARY_VERSION = `import { readFileSync } from "node:fs"; import { dirname, join } from "node:path"; import { pathToFileURL } from "node:url";
+const file = process.argv[1]; if (typeof (await import(pathToFileURL(file))).query === "function") console.log(JSON.parse(readFileSync(join(dirname(file), "package.json"), "utf8")).version)`;
+
 /**
  * Its own version check, with nothing of this host's environment, no login and no update of itself. What it writes on the way
  * goes into a folder that is removed. A virus scanner can read all of it before it starts.
  */
-async function starts(provider: InstallableAgent, executable: string, { version }: AgentRelease, parent: string, signal?: AbortSignal): Promise<boolean> {
+async function starts(provider: InstalledPart, executable: string, { version }: AgentRelease, parent: string, signal?: AbortSignal): Promise<boolean> {
   const own = await mkdtemp(join(parent, SCRATCH));
   // Codex and Claude Code ask Windows for the real profile unless their own folder is named.
   const folders = Object.fromEntries(["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMPDIR", "TEMP", "TMP", "CODEX_HOME", "CLAUDE_CONFIG_DIR"].map(name => [name, own]));
   const env = { ...folders, ...(windows ? { SystemRoot: process.env.SystemRoot ?? "" } : { PATH: "/usr/bin:/bin" }), DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
-  const [program, ...args] = provider === "cursor" ? [process.execPath, "--no-global-search-paths", "-e", CURSOR_VERSION, executable] : [executable, "--version"];
+  const [program, ...args] = provider === "claude-library" ? [process.execPath, "--no-global-search-paths", "--input-type=module", "-e", LIBRARY_VERSION, executable] : provider === "cursor" ? [process.execPath, "--no-global-search-paths", "-e", CURSOR_VERSION, executable] : [executable, "--version"];
   const said = await run(program!, args, { cwd: dirname(executable), env, signal, timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 32_768, windowsHide: true })
     .then(({ stdout }) => stdout, () => "");
   await discard(own).catch(() => undefined);
@@ -260,7 +266,7 @@ async function starts(provider: InstallableAgent, executable: string, { version 
 }
 
 /** At most the version in use before this one is kept beside it. */
-async function removeOthers(provider: InstallableAgent, releases: readonly AgentRelease[], { home, running }: InstallOptions): Promise<void> {
+async function removeOthers(provider: InstalledPart, releases: readonly AgentRelease[], { home, running }: InstallOptions): Promise<void> {
   const parent = join(runtimes(home), provider), kept = new Set((await installedReleases(home, provider, releases)).slice(0, 2).map(({ version }) => version));
   const others = (await readdir(parent)).filter(name => !kept.has(name));
   if (!others.length) return;

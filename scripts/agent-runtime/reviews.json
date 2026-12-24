@@ -13122,6 +13122,218 @@
       ]
     },
     {
+      "provider": "cursor",
+      "fingerprint": "ef6c484b15c3227c151cb5278f002d065e51f4f6ade2375270321c9c68500e7a",
+      "disposition": "sdk-owned",
+      "rationale": "AgentShells: 1.7.0 keeps an agent's background commands in one list for the agent: they outlive the run that started them and stop when the agent closes. Zeros closes the agent with its chat and ends the host process; the cloud worker tracks background commands from the tool events themselves.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/cursor/background-shells.ts",
+        "apps/cloud-worker/src/__tests__/provider-background-idle.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "8ec7d0f0206d8515ee8e78a794eb7241452310da9e8ae1373dcff8ea4a15982a",
+      "disposition": "intentionally-deferred",
+      "rationale": "CloudAgentLifecycleStatus: 1.7.0 reports more about Cursor-hosted cloud agents and their runs. Zeros runs Cursor only as a local agent, in the Local host and the cloud worker's VM, and never calls Cursor's hosted cloud API, where alone this is set.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "c7fb5f1de59435eaf12cbb3c3d8ed91ecfce3f6de669df30f4fe0f928b7a08a5",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKAgentInfo: 1.7.0 reports more about Cursor-hosted cloud agents and their runs. Zeros runs Cursor only as a local agent, in the Local host and the cloud worker's VM, and never calls Cursor's hosted cloud API, where alone this is set.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "cb0efe20fa2543e49304fbea3ed5ba097fe22d2aa6dc9a217cd8e73c19b19710",
+      "disposition": "implemented",
+      "rationale": "expiredRunError: 1.7.0 reports a run that expired as an error with the code `expired`. Both error classifiers read that code as an expired session, as they read the EXPIRED status, so the turn ends and recovers as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/shared/provider-error.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/cancel-during-send.test.ts",
+        "apps/cloud-worker/src/drivers/shared/provider-error.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "516979caa1ad4aecc3819f7f98915beaf95811264b835772279f53371ca0a031",
+      "disposition": "sdk-owned",
+      "rationale": "trackSdkLoginLegacyKeyFallback: 1.7.0's own usage counter for its browser login. The SDK sends its analytics itself; Zeros neither calls nor reads them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "b901eda4740eae114f6bb8b3f29ef973a7738edc86609d1acf9c4296b40c77eb",
+      "disposition": "sdk-owned",
+      "rationale": "Re-exported analytics types: 1.7.0's own usage counter for its browser login. The SDK sends its analytics itself; Zeros neither calls nor reads them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "d0289f71752444ceb63275f1747ae56b8372b7398896b694de7ae37b57beec79",
+      "disposition": "sdk-owned",
+      "rationale": "Re-exported analytics types: 1.7.0's own usage counter for its browser login. The SDK sends its analytics itself; Zeros neither calls nor reads them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "ebaee4ff1bec1ee8513b31c324121fe17517bf17296f66ba04a54c6008ef535c",
+      "disposition": "sdk-owned",
+      "rationale": "loginApiKeyName: 1.7.0's browser login asks for a fine-grained key with its own name and scopes, and falls back to the earlier kind where the backend has none. Zeros starts the public Cursor.auth.login and reads the key the SDK saved, whatever its kind; the request to Cursor stays the SDK's.",
+      "evidence": [
+        "apps/desktop/src/engine/host/agent-link-sign-in.ts",
+        "apps/desktop/src/engine/host/credential-sources.ts",
+        "apps/desktop/src/engine/host/__tests__/agent-link-sign-in.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "a770d5bc790467570cb31a293ee8a113e9e76d9285103a5ce8d40937064a7fe1",
+      "disposition": "sdk-owned",
+      "rationale": "MintApiKeyOptions: 1.7.0's browser login asks for a fine-grained key with its own name and scopes, and falls back to the earlier kind where the backend has none. Zeros starts the public Cursor.auth.login and reads the key the SDK saved, whatever its kind; the request to Cursor stays the SDK's.",
+      "evidence": [
+        "apps/desktop/src/engine/host/agent-link-sign-in.ts",
+        "apps/desktop/src/engine/host/credential-sources.ts",
+        "apps/desktop/src/engine/host/__tests__/agent-link-sign-in.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "c3119a52a41099c382ef9be6a5e67e413ac354d4c648b8290a3888802cb06e99",
+      "disposition": "sdk-owned",
+      "rationale": "MintClient: 1.7.0's browser login asks for a fine-grained key with its own name and scopes, and falls back to the earlier kind where the backend has none. Zeros starts the public Cursor.auth.login and reads the key the SDK saved, whatever its kind; the request to Cursor stays the SDK's.",
+      "evidence": [
+        "apps/desktop/src/engine/host/agent-link-sign-in.ts",
+        "apps/desktop/src/engine/host/credential-sources.ts",
+        "apps/desktop/src/engine/host/__tests__/agent-link-sign-in.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "d1989f4b366c037177188ff5119fe4bc1e3e20b5200831cb80b71be321e4d99f",
+      "disposition": "sdk-owned",
+      "rationale": "SDK_LOGIN_API_KEY_SCOPES: 1.7.0's browser login asks for a fine-grained key with its own name and scopes, and falls back to the earlier kind where the backend has none. Zeros starts the public Cursor.auth.login and reads the key the SDK saved, whatever its kind; the request to Cursor stays the SDK's.",
+      "evidence": [
+        "apps/desktop/src/engine/host/agent-link-sign-in.ts",
+        "apps/desktop/src/engine/host/credential-sources.ts",
+        "apps/desktop/src/engine/host/__tests__/agent-link-sign-in.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "e3c8d4f08300b634e00d95b0b3e7d1a944cf8958dea3c9e3da9890735c4f9a85",
+      "disposition": "intentionally-deferred",
+      "rationale": "CloudRun: 1.7.0 reports more about Cursor-hosted cloud agents and their runs. Zeros runs Cursor only as a local agent, in the Local host and the cloud worker's VM, and never calls Cursor's hosted cloud API, where alone this is set.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "b7992ca895f00ede0824eac5e151e36e614790e271706f66c095bd8995eafbf3",
+      "disposition": "implemented",
+      "rationale": "expiredRunError: 1.7.0 reports a run that expired as an error with the code `expired`. Both error classifiers read that code as an expired session, as they read the EXPIRED status, so the turn ends and recovers as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/shared/provider-error.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/cancel-during-send.test.ts",
+        "apps/cloud-worker/src/drivers/shared/provider-error.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "828933bdcda5d2464677d2afa41fc7e23cf8dc630fa22ab9f7b829c2c15a1c89",
+      "disposition": "sdk-owned",
+      "rationale": "RunExecutorOptions: 1.7.0 keeps an agent's background commands in one list for the agent: they outlive the run that started them and stop when the agent closes. Zeros closes the agent with its chat and ends the host process; the cloud worker tracks background commands from the tool events themselves.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/cursor/background-shells.ts",
+        "apps/cloud-worker/src/__tests__/provider-background-idle.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "62346ba38a64f616122ceb1ca03e34b31eae8092cbf79b2efb9ab88975a33e1a",
+      "disposition": "sdk-owned",
+      "rationale": "FileSystemSessionContext: 1.7.0 lets the SDK's Auto-review take block and allow instructions from Cursor's own team, project and user settings. Zeros passes the setting sources it already did and neither reads nor writes these instructions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "b21c843bc1455755f2fbc2f28af25e63bdbefea3fe9b417bc4bb1367b01878d8",
+      "disposition": "sdk-owned",
+      "rationale": "FileSystemSessionSettings: 1.7.0 lets the SDK's Auto-review take block and allow instructions from Cursor's own team, project and user settings. Zeros passes the setting sources it already did and neither reads nor writes these instructions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "59fc5e1956b98eb1d7c33032b9967ad509a3f36a662a3c8381537d55ba30f4b5",
+      "disposition": "generated-only",
+      "rationale": "\"./public-api.js\": The entry point re-exports the types of 1.7.0's hosted cloud agents; it adds no call Zeros makes.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "96eda345e5f9a86e350a47d483626f411b867840b4d2d3f514c6d84a6a28c7c2",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKStatusMessage: 1.7.0 reports more about Cursor-hosted cloud agents and their runs. Zeros runs Cursor only as a local agent, in the Local host and the cloud worker's VM, and never calls Cursor's hosted cloud API, where alone this is set.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "7f64743fcc43b7ad45ff92e354fd7f0e1d1e6ec1c120f13421e9e9b9d9f5c693",
+      "disposition": "generated-only",
+      "rationale": "\"./agent.js\": The entry point re-exports the types of 1.7.0's hosted cloud agents; it adds no call Zeros makes.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "6b2aa1da8805fd35458462ad72c5e34ac390919445ab16af3fcf1e96759a6fce",
+      "disposition": "intentionally-deferred",
+      "rationale": "Run: 1.7.0 reports more about Cursor-hosted cloud agents and their runs. Zeros runs Cursor only as a local agent, in the Local host and the cloud worker's VM, and never calls Cursor's hosted cloud API, where alone this is set.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
       "provider": "claude",
       "fingerprint": "0e47744fb25ddd8069ff84067b2f2d61fd3f4bba4d22e86b99e68f48bd8d0bde",
       "disposition": "sdk-owned",

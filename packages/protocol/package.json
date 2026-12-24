@@ -32,6 +32,7 @@
     "./relay/pairing": "./src/relay/pairing.ts",
     "./relay/replies": "./src/relay/replies.ts",
     "./relay/credentials": "./src/relay/credentials.ts",
+    "./relay/environments": "./src/relay/environments.ts",
     "./relay/passes": "./src/relay/passes.ts",
     "./relay/noise": "./src/crypto/noise/relay-noise.ts",
     "./relay/records": "./src/relay/records.ts",

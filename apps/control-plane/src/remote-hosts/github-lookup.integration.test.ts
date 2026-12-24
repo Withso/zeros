@@ -24,7 +24,7 @@ afterAll(() => pool.end());
 /** A person with an account and a team, and one computer: their own or the team's. Nobody here has Pro, and Cloud for Personal is off. */
 async function world(computer: "own" | "team", { cloud = true, accountConnection = true } = {}) {
   const user = id(), team = id(), personal = id(), machine = id(), project = id(), hostId = id(), profileId = id(), host = pair(), device = pair(), own = computer === "own";
-  await pool.query("INSERT INTO users(id,email) VALUES ($1,$2)", [user, user + "@example.test"]);
+  await pool.query("INSERT INTO users(id,email,staff_role) VALUES ($1,$2,'developer')", [user, user + "@example.test"]);
   await pool.query(`INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed)
     VALUES ($1,$2,'Team',$3,false,$6),($4,$5,'Personal',$3,true,false)`, [team, "team-" + team, user, personal, "personal-" + personal, cloud]);
   await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$3,'owner'),($2,$3,'owner')", [team, personal, user]);

@@ -1,7 +1,7 @@
 import { createPrivateKey } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { stagingTarget } from "../../../../relay/src/staging-proof";
+import { relayEndpoint } from "../../../electron/remote-hosts/relay-target";
 import { encoded } from "@zeros/protocol/relay/credentials";
 import { RelayConnector, RelayRefusedError } from "../../../electron/remote-hosts/relay-connector";
 import { RelayChildLink } from "../transport/relay-child";
@@ -45,7 +45,7 @@ export async function runMacRelay() {
     process.send!({ channel: "mac-relay", id, action, ...(value === undefined ? {} : { value }) });
   });
   await call("ready");
-  if (!stagingTarget(origin).startsWith("https://")) throw new Error("Expected a staging Relay");
+  if (!relayEndpoint({ account: { origin } }).origin.startsWith("https://")) throw new Error("Unexpected Relay");
   const account = { origin };
   let known = saved, attached = false;
   const reserve = async () => {

@@ -16,9 +16,10 @@ import { acquireHostProfileLock, HostProfileHeldError } from "../../src/engine/h
 import { assertWindowsStorage, createPrivateWindowsProfile, publishWindowsLedger } from "../../src/engine/host/windows-profile";
 import { createPrivateDirectory } from "../../src/engine/env/private-directory";
 import { syncDirectory } from "./controller-identity";
+import { HOST_RELAY_ENVIRONMENTS } from "@zeros/protocol/relay/environments";
 
 const manifest = z.strictObject({
-  version: z.int().positive(), environment: z.enum(["dev", "staging"]),
+  version: z.int().positive(), environment: z.enum(HOST_RELAY_ENVIRONMENTS),
   platform: z.enum(["linux", "darwin", "win32"]), arch: z.enum(["arm64", "x64"]),
   bytes: z.int().positive().max(64 * 1024 * 1024),
   sha256: z.string().regex(/^[0-9a-f]{64}$/), signature: z.string().regex(/^[\w-]{86}$/),
@@ -207,7 +208,7 @@ async function prepareHost<T>(options: Options, consume: (ready: Prepared) => T,
     const entries = readdirSync(root);
     for (const entry of entries) {
       if (entry === "install.lock" || entry === name) continue;
-      const match = /^(dev|staging)-([1-9][0-9]*)-[0-9a-f]{64}\.cjs$/.exec(entry);
+      const match = /^([a-z]+)-([1-9][0-9]*)-[0-9a-f]{64}\.cjs$/.exec(entry);
       if (!match || match[1] !== release.environment || Number(match[2]) >= release.version) throw unavailable();
     }
     if (!entries.includes(name)) {

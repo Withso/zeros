@@ -4,7 +4,7 @@ import { lstatSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readRegularFile } from "../../../scripts/exclusive-file-lock.mjs";
-import { builtPlace, CLI_FOLDER, isPlace } from "./cli-place";
+import { builtPlace, CLI_FOLDER, isPlace, type BuiltPlace } from "./cli-place";
 
 const FILE = "last-preview";
 
@@ -42,18 +42,31 @@ function place(args: readonly string[]): number | null {
   return first === "enroll" || first === "release" || first === "people" || first === "remove-room" || (first === "projects" && second === "create") ? args.length : null;
 }
 
+/** A released program's commands always act at its own server, and its hosts are reached over its own Relay. */
+function atBuiltPlace(args: readonly string[], { place: name, relay }: BuiltPlace): string[] {
+  const [command, first, second] = args, starts = command === "host" && first === "start" && !args.includes("--help");
+  const at = starts ? args.length : place(args), named = [...args];
+  if (at !== null && at <= args.length) named.splice(at, 0, "--preview", name);
+  const relayed = starts || command === "host" && first === "remove-room" ? 2 : command === "host" && first === "service" && second === "enable" ? 3 : null;
+  if (relayed !== null && !args.includes("--relay") && !args.includes("--help")) named.splice(relayed, 0, "--relay", relay);
+  return named;
+}
+
 type Deps = { home?: string; say?: (line: string) => void; fetch?: typeof fetch };
 /** Runs a command, with the preview last signed in to when it needs one and names none, or with the built-in place. */
 export async function withLastPreview(args: readonly string[], run: (args: string[]) => Promise<number>,
   { home = homedir(), say = line => console.error(line), fetch: ask = fetch }: Deps = {}): Promise<number> {
-  if (builtPlace && args.some(arg => /^--preview(?:=|$)/.test(arg))) { say("Unknown option --preview."); return 2; }
-  const at = place(args), preview = at === null ? null : builtPlace?.place ?? lastPreview(home);
+  const built = builtPlace;
+  if (built) {
+    const other = args.find((arg, i) => /^--preview(?:=|$)|^--relay=/.test(arg) || arg === "--relay" && args[i + 1] !== built.relay);
+    if (other) { say(`Unknown option ${other.split("=")[0]}.`); return 2; }
+    return run(atBuiltPlace(args, built));
+  }
+  const at = place(args), preview = at === null ? null : lastPreview(home);
   if (at === null || preview === null || at > args.length) return run([...args]);
-  const named = [...args.slice(0, at), "--preview", preview, ...args.slice(at)];
-  if (builtPlace) return run(named);
   // On the error stream: some commands print JSON.
   say(`Using preview ${preview}.`);
-  const code = await run(named);
+  const code = await run([...args.slice(0, at), "--preview", preview, ...args.slice(at)]);
   if (code !== 0 && code !== 2) {
     // Any Zeros refuses this without a sign-in.
     const there = await ask(`https://dev-api.zeros.build/p/${preview}/v1/me`, { redirect: "error", credentials: "omit", signal: AbortSignal.timeout(5_000) })

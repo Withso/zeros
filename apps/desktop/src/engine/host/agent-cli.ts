@@ -13,6 +13,7 @@ import { hostProviderHomes } from "./provider-homes";
 import { resolveAgentLaunch } from "./agent-launch";
 import { verifiedExecutable } from "./pinned-executable";
 import { trustedExecutable } from "./trusted-executable";
+import { ClaudeLibraryError, fetchClaudeLibrary } from "./claude-library";
 import { AgentInstallError, installAgent, managedAgent, runningPrograms, type InstallFailure, type InstallOptions } from "./agent-install";
 import { HOST_AGENT_MINIMUM_VERSIONS, parseAgentVersion } from "./agent-inventory";
 import { isInstallableAgent, knowsOpenCode, type AgentRelease, type InstallableAgent } from "./agent-releases";
@@ -156,6 +157,7 @@ async function keepsSignIn(provider: InstallableProgram, home: string): Promise<
 
 /** What `zeros agents install` and the app do alike. An explicit choice is the owner's and is never replaced. */
 export async function installHostAgent(provider: InstallableAgent, options: Pick<InstallOptions, "home" | "signal" | "progress">) {
+  if (provider === "claude") await fetchClaudeLibrary(options);
   return installAgent(provider, { ...options,
     // Cursor's sign-in is read by Zeros itself, whichever version is installed.
     check: isProgram(provider) ? await keepsSignIn(provider, options.home) : undefined, running: runningPrograms });
@@ -171,7 +173,14 @@ async function install(provider: InstallableAgent, io: IO) {
   const chosen = isProgram(provider) && !!(await readHostAgentSettings(io.home)).executables[provider];
   if (isProgram(provider) && (chosen || !await managedAgent(io.home, provider))) {
     const own = await agentChoice(provider, io.home).catch(() => undefined), version = own ? await versionOf(provider, own.executable, io.home) : null;
-    if (accepts(provider, version)) { io.out(`${name} ${version} already available.${signIn}`); return 0; }
+    if (accepts(provider, version)) {
+      try { if (provider === "claude") await fetchClaudeLibrary({ home: io.home }); } catch (error) {
+        io.out(new ClaudeLibraryError(error).message);
+        return 1;
+      }
+      io.out(`${name} ${version} already available.${signIn}`);
+      return 0;
+    }
     if (chosen) { io.out(`The ${name} chosen with zeros agents use can't run here. Choose another, or clear it with zeros agents use ${provider} --clear.`); return 1; }
   }
   try {

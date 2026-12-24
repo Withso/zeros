@@ -1,7 +1,8 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
+import type { RelayEnvironment } from "@zeros/protocol/relay/environments";
 
 export const ticketLife = 10 * 60_000;
-export type Environment = "dev" | "staging" | "alpha" | "production";
+export type Environment = RelayEnvironment;
 export type Reservation = {
   owner: string;
   roomId: string;

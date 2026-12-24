@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -20,6 +20,7 @@ import { syncDirectory } from "./controller-identity";
 import { checkHostInstallation, lockHostInstallation } from "./host-install";
 import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "../../src/engine/host/update-files";
 import { HostVersionSchema, type HostUpdateOutcome } from "@zeros/protocol/remote-host-update";
+import { builtPlace } from "../../src/cli-place";
 import { PENDING_UPDATE, UPDATE_ID, type UpdateBuild } from "../../src/engine/host/update-record";
 import {
   automaticUpdatesOff, checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
@@ -36,7 +37,7 @@ const launcher = windows ? "zeros.ps1" : "zeros";
 const bootstrapNames = standalone ? ["bootstrap.json", runtime, "NODE-LICENSE", launcher] : [];
 const unavailable = () => new Error("Host package unavailable");
 const names = z.enum(["zeros.cjs", "host.cjs", "host-process-supervisor.mjs", "sqlite.node", "pty.node", "terminal.exe", "spawn-helper",
-  "claude", "claude.cjs", "codex", "cursor.cjs", "cursor-host.cjs", "cursor-rg", "cursor-rg.exe", "cursor-sandbox", "cursor-sandbox.exe"]);
+  "claude", "claude.cjs", "codex", "cursor.cjs", "cursor-host.cjs", "LICENSES.txt", "cursor-rg", "cursor-rg.exe", "cursor-sandbox", "cursor-sandbox.exe"]);
 const asset = z.strictObject({ name: names, bytes: z.int().positive().max(512 * 1024 * 1024),
   digest: z.string().regex(/^[a-f0-9]{64}$/) });
 const manifest = z.tuple([z.literal("zeros.internal.release.v1"), z.literal(process.platform), z.literal(process.arch),
@@ -389,26 +390,44 @@ const policy = z.discriminatedUnion("enabled", [
     deferUntil: z.iso.datetime().optional(),
   }).refine(({ port, feed }) => (port === undefined) !== (feed === undefined)),
 ]);
-/** Where releases come from: an HTTPS folder, or a loopback port for tests. */
-type Feed = URL | number;
+/** Where releases come from: an HTTPS folder, or a loopback port for tests. `listed`: the packages of a released build, see `listing`. */
+type Feed = URL | number | { listed: URL };
+/** A file of the release by its own name. */
+type Fetch = (name: string, limit: number) => Promise<Buffer>;
+
+/** For a released build only when to look: where is built in. */
+const schedule = z.strictObject({ enabled: z.boolean(), hourUTC: z.int().min(0).max(23).optional(), deferUntil: z.iso.datetime().optional() });
 
 /** `pressed`: somebody asked for it, so no time or date holds it back. */
 function readPolicy(root: string, pressed = false) {
   const text = readPrivateFile(root, POLICY, 4096);
-  if (text === null) return null;
-  const configured = policy.parse(JSON.parse(text));
+  const built = builtPlace && { listed: new URL(builtPlace.packages) };
+  if (text === null) return built && { text, feed: built };
+  const { feed, port, ...configured } = { feed: undefined, port: undefined, ...(built ? schedule : policy).parse(JSON.parse(text)) };
   if (!configured.enabled) return null;
   if (!pressed && ((configured.deferUntil && Date.parse(configured.deferUntil) > Date.now()) ||
       (configured.hourUTC !== undefined && configured.hourUTC !== new Date().getUTCHours()))) return "deferred";
-  return { text, feed: configured.feed ? new URL(configured.feed.replace(/\/?$/, "/")) : configured.port! };
+  return { text, feed: built ?? (feed ? new URL(feed.replace(/\/?$/, "/")) : port!) };
 }
 
-/** A release's maker is known by its signature, so its address needs none of its own. Names are fixed, and no redirect is followed. */
-async function download(feed: Feed, name: string, limit: number, signal: AbortSignal) {
-  const response = await new Promise<IncomingMessage>((done, fail) => {
-    (typeof feed === "number" ? get({ host: "127.0.0.1", port: feed, path: "/" + name, agent: false, signal }, done)
-      : getSecure(new URL(name, feed), { agent: false, signal }, done)).on("error", fail);
-  });
+const ask = (url: URL, signal: AbortSignal) => new Promise<IncomingMessage>((done, fail) => {
+  (url.protocol === "http:" ? get : getSecure)(url, { agent: false, signal }, done).on("error", fail);
+});
+/** GitHub keeps a release's files on a server of its own and sends each download there, once. */
+function forwarded(from: URL, response: IncomingMessage): URL | null {
+  if (response.statusCode !== 302 || from.origin !== "https://github.com") return null;
+  const to = URL.parse(response.headers.location ?? "");
+  return to?.protocol === "https:" && to.port === "" && !to.username && !to.password && to.hostname.endsWith(".githubusercontent.com") ? to : null;
+}
+/** A release's maker is known by its signature, so its address needs none of its own. Names are fixed, and no other redirect is followed. */
+async function download(feed: URL | number, name: string, limit: number, signal: AbortSignal) {
+  const url = typeof feed === "number" ? new URL(`http://127.0.0.1:${feed}/${name}`) : new URL(name, feed);
+  let response = await ask(url, signal);
+  const to = forwarded(url, response);
+  if (to) {
+    response.destroy();
+    response = await ask(to, signal);
+  }
   if (response.statusCode !== 200 || response.headers["content-encoding"]) {
     response.destroy();
     throw unavailable();
@@ -422,6 +441,32 @@ async function download(feed: Feed, name: string, limit: number, signal: AbortSi
   return data.subarray(0, size);
 }
 
+/**
+ * A released build's packages: one list for each system, which names its newest version, and every file under its own
+ * digest. So whoever loads during a release gets one version or the other, never a mix. The list needs no check here:
+ * each record it leads to is signed by itself.
+ */
+async function listing(feed: URL, signal: AbortSignal): Promise<Fetch> {
+  const text = (await download(feed, `zeros-${process.platform}-${process.arch}`, 32 * 1024, signal)).toString();
+  const files = new Map<string, z.infer<typeof listed>>();
+  for (const line of text.split("\n").slice(1)) {
+    const [digest, bytes, name, ...rest] = line.split(" ");
+    const file = listed.safeParse({ digest, bytes: Number(bytes) });
+    if (rest.length || !name || !file.success) break;
+    files.set(name, file.data);
+  }
+  return async (name, limit) => {
+    const file = files.get(name);
+    if (!file || file.bytes > limit) throw unavailable();
+    const data = await download(feed, file.digest, file.bytes, signal);
+    if (data.length !== file.bytes || digest(data) !== file.digest) throw unavailable();
+    return data;
+  };
+}
+const listed = asset.pick({ digest: true, bytes: true });
+const fetching = async (feed: Feed, signal: AbortSignal): Promise<Fetch> => typeof feed === "object" && "listed" in feed ? listing(feed.listed, signal)
+  : (name, limit) => download(feed, name, limit, signal);
+
 function compatible(active: Compatibility, next: Compatibility) {
   return active.node === 24 && active.node === next.node && active.protocol === next.protocol &&
     // A version that migrates a database and fails is undone, so a newer schema needs nobody there.
@@ -430,33 +475,33 @@ function compatible(active: Compatibility, next: Compatibility) {
 }
 
 /** The feed's release when it is newer and this installation can take it. */
-async function newest(root: string, feed: Feed, signal: AbortSignal) {
+async function newest(root: string, fetch: Fetch) {
   const current = installedVersions(root);
   const active = current.update?.compatibility;
   if (!active) throw new UpdateRefused("This build lacks signed compatibility information. Use a manual update.");
-  const release = await download(feed, "release.json", 16384, signal);
+  const release = await fetch("release.json", 16384);
   const { version, files } = parseRelease(release);
   if (version < current.latest || (version === current.latest && digest(release) !== current.digest)) throw unavailable();
   if (version === current.latest) return null;
-  const metadata = await download(feed, "update.json", 16384, signal);
+  const metadata = await fetch("update.json", 16384);
   if (!compatible(active, parseUpdate(metadata, release).compatibility)) throw new UpdateRefused("The update is incompatible with installed clients or storage.");
-  return { version, files, release, metadata, name: await versionName(feed, digest(release), signal) };
+  return { version, files, release, metadata, name: await versionName(fetch, digest(release)) };
 }
 
 /**
  * What people call that release, in a signed file of its own: every installed updater reads a release's own record strictly
  * and would refuse one that says more. Without it the release has only its number.
  */
-async function versionName(feed: Feed, release: string, signal: AbortSignal): Promise<string | undefined> {
+async function versionName(fetch: Fetch, release: string): Promise<string | undefined> {
   try {
-    const [, hash, name] = z.tuple([z.literal("zeros.internal.version.v1"), asset.shape.digest, HostVersionSchema]).parse(signed(await download(feed, "version.json", 4096, signal)).contents);
+    const [, hash, name] = z.tuple([z.literal("zeros.internal.version.v1"), asset.shape.digest, HostVersionSchema]).parse(signed(await fetch("version.json", 4096)).contents);
     return hash === release ? name : undefined;
   } catch { return undefined; }
 }
 
 async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: boolean) {
   const signal = AbortSignal.timeout(30 * 60_000);
-  const next = await newest(root, feed, signal);
+  const fetch = await fetching(feed, signal), next = await newest(root, fetch);
   writeUpdateFile(root, UPDATE_FEED, { version: next?.version ?? null, at: Date.now(), ...(next?.name && { name: next.name }) });
   if (!next) return null;
   const { version, files, release, metadata, name } = next;
@@ -483,7 +528,7 @@ async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: b
   const created: string[] = [];
   try {
     for (const item of files) {
-      const data = await download(feed, item.name, item.bytes, signal);
+      const data = await fetch(item.name, item.bytes);
       if (data.length !== item.bytes || digest(data) !== item.digest) throw unavailable();
       check();
       save(join(staging, item.name), data, executableAsset(item.name), created);
@@ -606,7 +651,7 @@ function removeOlder(root: string) {
 async function checkFeed(root: string) {
   const configured = readPolicy(root, true);
   if (!configured || configured === "deferred") return;
-  const next = await newest(root, configured.feed, AbortSignal.timeout(30_000));
+  const next = await newest(root, await fetching(configured.feed, AbortSignal.timeout(30_000)));
   writeUpdateFile(root, UPDATE_FEED, { version: next?.version ?? null, at: Date.now(), ...(next?.name && { name: next.name }) });
 }
 
@@ -645,9 +690,12 @@ function emptiedByUninstall(base: string, root: string, check: (dir: string, pri
   } catch { return false; }
 }
 
+/** Its folder in the account's home. A released build never touches one made for Dev, nor the folder `.zeros-<channel>`, which is the app's. */
+const HOME = builtPlace ? `.local-zeros-${builtPlace.place}` : ".local-zeros";
+
 function installUser() {
   const home = realpathSync.native(homedir());
-  const base = join(home, ".local-zeros"), root = join(base, "install"), profile = join(base, "profile");
+  const base = join(home, HOME), root = join(base, "install"), profile = join(base, "profile");
   const check = (dir: string, privateMode: boolean) => {
     const stat = lstatSync(dir);
     if (!stat.isDirectory() || realpathSync.native(dir) !== dir) throw unavailable();
@@ -659,18 +707,26 @@ function installUser() {
   const kept = !!lstatSync(base, { throwIfNoEntry: false });
   // Uninstall keeps the profile, and leaves an empty folder or only its own finished locks where the program was.
   const removed = kept && emptiedByUninstall(base, root, check);
-  const reuse = kept && !removed;
+  const reuse = kept && !removed, source = dirname(__filename);
+  let updated = false;
   if (reuse) {
+    let current: number;
     try {
       check(base, true);
       check(root, true);
-      const { versions } = installedVersions(root);
+      const { versions, latest } = installedVersions(root);
       bootstrap(root, read(join(root, "build-" + versions[0], "release.json")), read(join(root, "zeros.cjs"), 8 * 1024 * 1024));
+      current = latest;
     } catch {
-      throw new UpdateRefused("Installation in progress or existing folder unverified. Check .local-zeros before retrying.");
+      throw new UpdateRefused(`Installation in progress or existing folder unverified. Check ${HOME} before retrying.`);
+    }
+    // The same command again brings the newer version it has loaded, as `update` does: with the services here, and with its own words.
+    if (inspect(source, false).version > current) {
+      const { status } = spawnSync(join(root, runtime), ["--no-global-search-paths", join(root, "zeros.cjs"), "update", source], { stdio: "inherit", windowsHide: true });
+      if (status !== 0) { process.exitCode = status ?? 1; return; }
+      updated = true;
     }
   } else {
-    const source = dirname(__filename);
     const staged = join(source, "verified");
     installFiles(staged, source);
     // Reserve a new parent only after the whole installation, including its runtime, is durable.
@@ -692,7 +748,7 @@ function installUser() {
   }
   const quote = (path: string) => "'" + path.replaceAll("'", windows ? "''" : "'\\''") + "'";
   const verb = lstatSync(profile, { throwIfNoEntry: false }) ? "status" : "init";
-  console.log(`${reuse ? "Reused" : "Installed"} Zeros. Next run ${windows ? "& " : ""}${quote(join(root, launcher))} host ${verb} --profile ${quote(profile)}`);
+  console.log(`${updated ? "Updated" : reuse ? "Reused" : "Installed"} Zeros. Next run ${windows ? "& " : ""}${quote(join(root, launcher))} host ${verb} --profile ${quote(profile)}`);
 }
 
 function main(args: string[]) {

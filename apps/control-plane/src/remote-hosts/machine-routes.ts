@@ -10,6 +10,7 @@ import {
 } from "./machine-contract.js";
 import type { RemoteMachines } from "./machines.js";
 import type { RelayIssuer } from "./relay-issuer.js";
+import { staffOnly } from "./staff.js";
 
 const ROOT = "/v1/remote-hosts/machines";
 export const DIRECTORY_PATH = "/v1/remote-hosts/directory";
@@ -115,5 +116,5 @@ export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "direct
     await machines.removeDevice(me(c), id(c, "machine"), deviceKey);
     return c.body(null, 204);
   });
-  return app;
+  return staffOnly(machines.pool, app, [`DELETE ${ROOT}/:machine`, `POST ${ROOT}/:machine/release`, `POST ${ROOT}/:machine/devices/remove`, `DELETE ${ROOT}/:machine/people/:person`]);
 }

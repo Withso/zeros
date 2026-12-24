@@ -4,8 +4,8 @@
 // A ready handshake alone is insufficient; store.open must yield a store, and
 // agent.create must reach authentication rather than fail on runtime capabilities.
 // Without a key, a loopback backend rejects probe keys without remote retries.
-// Live model discovery requires CURSOR_API_KEY; --require-models makes its absence
-// fail. Required IDs must resolve; liveRequired compatibility rows can be absent,
+// Only --require-models uses CURSOR_API_KEY, for live model discovery, and fails
+// without it. Required IDs must resolve; liveRequired compatibility rows can be absent,
 // and level-free bases may resolve through a suffixed live variant.
 // Environment keys are the only source: the app's safeStorage blobs need Electron.
 
@@ -34,6 +34,7 @@ const requireModels = process.argv.includes("--require-models");
 /** The app's secret-store values are safeStorage ciphertext, not API keys;
  * only Electron with its OS keychain can decrypt them. */
 function resolveCursorKey() {
+  if (!requireModels) return null;
   const fromEnv = process.env.CURSOR_API_KEY?.trim();
   return fromEnv ? { key: fromEnv, from: "CURSOR_API_KEY" } : null;
 }
@@ -120,6 +121,7 @@ if (requireModels && !cursorKey) {
 }
 
 const env = { ...process.env };
+if (!cursorKey) delete env.CURSOR_API_KEY;
 if (asNode) env.ELECTRON_RUN_AS_NODE = "1";
 
 let smokeBackend = null;
@@ -194,8 +196,8 @@ function finish(passed, reason) {
     console.log(
       cursorKey
         ? `  Curated cursor model ids verified — ${modelNote}.`
-        : "  Curated cursor model ids NOT verified: CURSOR_API_KEY is unset\n" +
-            "  (pass --require-models to make that a failure instead of a skip).",
+        : "  Curated cursor model ids NOT verified: pass --require-models with\n" +
+            "  CURSOR_API_KEY set to check them against that account.",
     );
   } else {
     console.error(`✗ FAIL — ${reason || "host did not come up cleanly"}.`);
@@ -266,8 +268,8 @@ child.stdout.on("data", (chunk) => {
         op: "store.open",
         args: { workspaceRef: tmp, stateRoot: tmp },
       });
-      // With a real key this doubles as the curated-id gate; without one it is
-      // still the undici/fetch module-resolution probe it always was.
+      // With a real key this doubles as the curated-id gate; without one it
+      // still probes undici/fetch module resolution.
       send({
         k: "req",
         id: 2,

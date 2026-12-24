@@ -36,7 +36,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
   const notifications = new CloudNotifyUser(pool,devices), machines = new CloudDeviceMachines(pool), pairings = new CloudDevicePairings(pool, devices);
   async function actor(): Promise<AuthedUser> {
     const id = randomUUID(), subject = `user_${id}`, sessionId = `session_${randomUUID()}`;
-    const row = (await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'Fixture') RETURNING auth_revision", [id, `${id}@example.test`])).rows[0];
+    const row = (await pool.query("INSERT INTO users(id,email,display_name,staff_role) VALUES($1,$2,'Fixture','developer') RETURNING auth_revision", [id, `${id}@example.test`])).rows[0];
     await grantTestPro(pool, id);
     await pool.query("INSERT INTO user_identities(user_id,provider,provider_sub,email_at_link) VALUES($1,'workos',$2,$3)", [id, subject, `${id}@example.test`]);
     await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)

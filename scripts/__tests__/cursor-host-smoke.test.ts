@@ -49,10 +49,11 @@ function stopSmoke(child: ChildProcess) {
 async function runSmoke(
   runtime: "Node" | "Electron",
   environment: NodeJS.ProcessEnv,
+  args: string[] = [],
 ) {
   const child = spawn(
     process.execPath,
-    [SMOKE, ...(runtime === "Electron" ? ["--electron"] : [])],
+    [SMOKE, ...(runtime === "Electron" ? ["--electron"] : []), ...args],
     {
       cwd: ROOT,
       detached: process.platform !== "win32",
@@ -94,7 +95,7 @@ async function runSmoke(
 
 describe("Cursor host smoke", () => {
   it.each(["Node", "Electron"] as const)(
-    "runs the %s probe without contacting the configured backend",
+    "runs the %s probe without contacting the configured backend, even with a key set",
     async (runtime) => {
       const requests: string[] = [];
       const backend = await listen(
@@ -107,7 +108,10 @@ describe("Cursor host smoke", () => {
         }),
       );
 
-      const result = await runSmoke(runtime, { CURSOR_BACKEND_URL: backend });
+      const result = await runSmoke(runtime, {
+        CURSOR_API_KEY: "key_cursor_smoke_fixture",
+        CURSOR_BACKEND_URL: backend,
+      });
 
       expect(result.timedOut, result.output).toBe(false);
       expect(result.code, result.output).toBe(0);
@@ -152,7 +156,7 @@ describe("Cursor host smoke", () => {
       const result = await runSmoke("Node", {
         CURSOR_API_KEY: "key_cursor_smoke_fixture",
         CURSOR_BACKEND_URL: backend,
-      });
+      }, ["--require-models"]);
 
       expect(result.timedOut, result.output).toBe(false);
       expect(result.code, result.output).toBe(missingRequiredModel ? 1 : 0);

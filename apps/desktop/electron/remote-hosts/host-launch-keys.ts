@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { windowsLaunchFile } from "./windows-launch-file";
 import { z } from "zod";
 import { encoded, uuid } from "@zeros/protocol/relay/credentials";
+import { isHostRelayEnvironment, type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
 import { deviceSigner, generateDeviceKey } from "../../src/engine/host/device-keys";
 import {
   accountControllerProfile, changeDirectory, readPrivateFile, writeNewPrivateFile, type DeviceKeySealing,
@@ -16,7 +17,7 @@ interface LaunchProfile {
   userData: string;
   account: string;
   installation: string;
-  environment: "dev" | "staging";
+  environment: HostRelayEnvironment;
   sealing: DeviceKeySealing;
 }
 const record = z.strictObject({
@@ -26,7 +27,7 @@ const unavailable = () => new Error("host-launch-keys-unavailable");
 
 export async function hostLaunchKeys(profile: LaunchProfile, mode: "provision" | "resume") {
   const { userData, account, installation, environment, sealing } = profile;
-  if (!uuid.safeParse(installation).success || !["dev", "staging"].includes(environment) || !account || !await sealing.available())
+  if (!uuid.safeParse(installation).success || !isHostRelayEnvironment(environment) || !account || !await sealing.available())
     throw unavailable();
   const subject = createHash("sha256").update(JSON.stringify(["zeros.host.launch.v1", account, installation, environment])).digest("base64url");
   async function open(text: string | null) {

@@ -1,5 +1,6 @@
 // Where this program signs in. A Dev package names a preview (`--preview zd-<id>/<lease>`), once or each time. A released
 // one has its only place built in, and nothing on the computer names another: no option, variable or file.
+import type { HostRelayEnvironment } from "@zeros/protocol/relay/environments";
 import { previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
 
 export interface BuiltPlace {
@@ -9,6 +10,10 @@ export interface BuiltPlace {
   title: string;
   api: string;
   auth: { clientId: string; issuer: string; jwksUrl: string; audience: string };
+  /** The origin of its Relay, the only one a host or an app of this build ever dials. */
+  relay: string;
+  /** Where its packages lie: a GitHub release of our own repository. */
+  packages: string;
 }
 declare const __ZEROS_CLI_PLACE__: BuiltPlace | null | undefined;
 export const builtPlace: BuiltPlace | null = typeof __ZEROS_CLI_PLACE__ === "undefined" ? null : __ZEROS_CLI_PLACE__;
@@ -31,14 +36,18 @@ export function placeBase(value: string): string | null {
   return builtPlace ? builtPlace.api : previewControlPlaneBase(new URL("https://dev-api.zeros.build/p/" + value));
 }
 
+/** Of an account's rooms: a Dev preview issues staging tickets only. */
+export const ACCOUNT_RELAY: HostRelayEnvironment = builtPlace?.place ?? "staging";
+
 /** For a command a person is told to run: nothing where the place is built in. `value`: also as the name of its files. */
 export const atPlace = (value: string): string => builtPlace ? "" : ` --preview ${value.replace(/-(?=[0-9a-f]{12}$)/, "/")}`;
 
 /** What a person reads about its commands, as this program takes them: without the option, and without the lines that are only about it. */
 export function wordsHere(text: string): string {
   if (!builtPlace) return text;
-  return text.split("\n").filter(line => !/^Add --preview |--preview .* names the preview once|\(Dev previews only\)| machine approver /.test(line)).join("\n")
+  return text.split("\n").filter(line => !/^For a direct host|^Add --preview |--preview .* names the preview once|\(Dev previews only\)| machine approver /.test(line)).join("\n")
     .replace(/\(--preview (?:<slot>|zd-<id>)\/<lease> \| ([^)]*)\)/g, "[$1]")
+    .replace(/ \[--relay <origin>\]| --relay(?: <origin>)?/g, "")
     .replace(/ \[--preview (?:<slot>|zd-<id>)\/<lease>\]/g, "").replace(/ add --preview <slot>\/<lease> and/g, "")
     .replace(/(?: with)? --preview(?: (?:<slot>|zd-<id>)\/<lease>)?/g, "");
 }

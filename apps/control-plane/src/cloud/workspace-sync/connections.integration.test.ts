@@ -146,6 +146,8 @@ suite("device-scoped sync discovery through the production router and PostgreSQL
     await pool.query("INSERT INTO users(id,email) SELECT id,id::text||'@example.test' FROM unnest($1::uuid[]) id", [freeMembers]);
     await pool.query("INSERT INTO organization_members(org_id,user_id,role,created_at) SELECT $1,id,'member',now()-interval '1 day' FROM unnest($2::uuid[]) id", [f.organizationId, freeMembers]);
     await pool.query("UPDATE account_entitlements SET status='cancelled' WHERE user_id=$1", [f.owner.id]);
+    // Staff are never on Hold.
+    f.owner.accountRevision = Number((await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1 RETURNING auth_revision", [f.owner.id])).rows[0].auth_revision);
     expect((await pool.query("SELECT count(*)::int AS count FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.owner.id])).rows[0].count).toBe(1);
     expect(await page(mac)).toEqual({ connections: [], nextCursor: null });
   });

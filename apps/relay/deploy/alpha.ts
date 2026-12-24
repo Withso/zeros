@@ -13,7 +13,8 @@ import { validKey } from "../src/ticket";
 export const NAME = "zeros-relay-alpha";
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const classes = { DIRECTORY: "Directory", ROOMS: "Room", OWNERS: "OwnerRooms" };
-export interface Keys { issuer: string; ticket: string }
+/** `origin`: the address that Alpha's app and packages have built in. Empty until the Relay is up for the first time. */
+export interface Keys { issuer: string; ticket: string; origin?: string }
 
 export function config({ issuer, ticket }: Keys, on: boolean) {
   if (!validKey(issuer) || !validKey(ticket) || issuer === ticket) throw new Error("alpha.json needs both public keys of Alpha's issuer");
@@ -62,6 +63,7 @@ export async function switchAlpha(on: boolean, keys: Keys, env: NodeJS.ProcessEn
   const { subdomain } = await read<{ subdomain?: { enabled?: boolean; url?: string } }>(worker + "workers/" + NAME);
   const origin = new URL(subdomain?.url ?? "https://missing.invalid").origin;
   if (subdomain?.enabled !== true || !new RegExp(`^https://${NAME}\\.[a-z0-9-]+\\.workers\\.dev$`).test(origin)) throw new Error("This Worker has no workers.dev address");
+  if (on && keys.origin && keys.origin !== origin) throw new Error("alpha.json names another address than this Worker's");
   checkTarget(await read<Settings>(`${worker}scripts/${NAME}/settings`));
   const dir = mkdtempSync(join(tmpdir(), "relay-alpha-"));
   try {

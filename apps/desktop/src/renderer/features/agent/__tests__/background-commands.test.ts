@@ -37,17 +37,17 @@ describe("backgroundCommandsOf", () => {
 });
 
 describe("hasCommandOutput", () => {
-  it("offers output for shell commands: Claude tasks and Codex terminals", () => {
+  it("offers output for shell commands: Claude tasks, and Codex and Cursor terminals", () => {
     expect(hasCommandOutput({ taskType: "local_bash", command: "pnpm dev" })).toBe(true);
     expect(hasCommandOutput({ command: "pnpm dev" })).toBe(true);
-    expect(hasCommandOutput({ taskType: "codex_terminal", command: "pnpm dev" })).toBe(true);
+    for (const taskType of ["codex_terminal", "cursor_shell"]) expect(hasCommandOutput({ taskType, command: "pnpm dev" })).toBe(true);
     expect(hasCommandOutput({ taskType: "local_agent", command: "x" })).toBe(false);
     expect(hasCommandOutput({ taskType: "local_bash" })).toBe(false);
   });
 
-  it("lists live Codex terminals as running and ended ones as done", () => {
+  it.each(["codex_terminal", "cursor_shell"])("lists live terminals (%s) as running and ended ones as done", taskType => {
     const live = [
-      { taskId: "c1", name: "pnpm dev", taskType: "codex_terminal", command: "pnpm dev", startedAt: 3_000, updatedAt: 3_500 },
+      { taskId: "c1", name: "pnpm dev", taskType, command: "pnpm dev", startedAt: 3_000, updatedAt: 3_500 },
       { taskId: "w1", name: "Explore", taskType: "local_agent", command: "x", startedAt: 3_000, updatedAt: 3_000 },
     ];
     const ended = [{ taskId: "c0", command: "pnpm build", startedAt: 1_000, endedAt: 2_000 }];

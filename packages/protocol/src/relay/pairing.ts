@@ -31,13 +31,14 @@ import {
   verifyDecision,
   type SignedReply,
 } from "./replies";
+import { RELAY_ENVIRONMENTS } from "./environments";
 export { verifyReply, respondToOffer } from "./replies";
 
 const minute = 60_000;
 const invitation = z.strictObject({
   version: z.literal(4),
   mode: z.enum(["pair", "reentry"]),
-  environment: z.enum(["dev", "production", "staging"]),
+  environment: z.enum(RELAY_ENVIRONMENTS),
   roomId: encoded(16),
   hostId: uuid,
   profileId: uuid,
