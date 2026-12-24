@@ -8,6 +8,8 @@ const APPS = Object.freeze({
       // Android 17 and newer: the classical key, then the post-quantum one.
       "78:0A:D5:30:66:14:0D:EE:B0:B4:68:06:61:27:AE:A5:94:C7:5E:87:FE:3F:00:E7:92:FA:6A:07:BE:6D:25:78",
       "6D:0F:8C:4B:90:FC:0A:79:CE:49:1A:FC:98:5A:BD:07:6B:32:AF:E3:DD:8B:88:85:9E:9C:8F:D8:86:28:0F:75",
+      // Android 16 and older.
+      "3B:5C:6A:7C:57:5D:DB:A7:42:EA:3C:49:DD:43:DE:EA:0E:82:6D:CB:C3:9F:D3:B1:FE:3B:FC:7D:23:0D:16:C7",
     ],
   },
 });
