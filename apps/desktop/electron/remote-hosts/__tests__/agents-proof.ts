@@ -48,7 +48,7 @@ export async function clickAgents(page: Page, { typed }: AgentsReady, stage: (st
   await says(claude("Not signed in"), 60_000);
   await says(codex("Not signed in"));
   await group.getByText("OpenCode", { exact: true }).waitFor({ timeout });
-  await says("Not installed");
+  await button("Install: OpenCode").waitFor({ timeout });
   stage("agents-shown");
 
   await codexAsks();

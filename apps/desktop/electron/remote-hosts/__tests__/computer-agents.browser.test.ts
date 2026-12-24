@@ -157,7 +157,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
     await page.getByRole("button", { name: /Online$/ }).click();
     await says("Not signed in · 2.1.353");
     await says("Not signed in · 0.179.0");
-    await says("Not installed");
+    await button("Install: OpenCode").waitFor({ timeout: 15_000 });
     await picture("signed-out");
   });
   await step("see which Zeros it has, and that one started by hand is updated there", async () => {
