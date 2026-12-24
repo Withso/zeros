@@ -1189,6 +1189,23 @@
   color: var(--fg3);
 }
 
+/* In the new Design tab a selection at rest shows its outline and tools; its
+ * size shows while it changes. A placed component keeps its name. */
+[data-design-new-tab]:not([data-design-selection-changing="size"])
+  :is(
+    [data-design-frame-size-badge],
+    [data-design-group-size],
+    [data-design-selection-dimensions],
+    [data-design-selection-size]:not([data-design-selection-component])
+  ) {
+  display: none;
+}
+/* The name stays where it is when the size arrives beside it. */
+[data-design-new-tab] [data-design-selection-component] > [data-design-selection-dimensions] {
+  position: absolute;
+  left: calc(100% + 4px);
+}
+
 /* Dashed and dotted chrome draws its dashes as gradients for the same
  * reason; a dashed border is rounded like a solid one. */
 .zd-design-dashed-line {
