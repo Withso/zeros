@@ -304,7 +304,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       writeFileSync(join(FOLDER!, `host-${agent}.log`), computer.hostLog.join(""));
       const { found, unread, read } = computer.holding([planted], [computer.dir, FOLDER!]);
       // The chat, the file it asked for, and the agent's own session: a person finds it in these.
-      const belongs = [/\/README\.md$/, /^~\/private\/.*\.db(-wal)?$/, /^~\/\.(claude|codex|local\/share\/opencode|config\/opencode)/, /^~\/private\/data\/(agent|provider-state\/cursor\/)/], elsewhere = found.filter(file => !belongs.some(place => place.test(file)));
+      const belongs = [/\/README\.md$/, /^~\/private\/.*\.db(-wal)?$/, /^~\/\.(claude|codex|cursor|local\/share\/opencode|config\/opencode)/, /^~\/private\/data\/(agent|provider-state\/cursor\/)/], elsewhere = found.filter(file => !belongs.some(place => place.test(file)));
       results.plantedIn = found;
       if (keys) {
         const leaked = computer.holding(Object.values(keys), [computer.dir, FOLDER!], file => computer.keyFiles.includes(file));
