@@ -21,6 +21,8 @@ const chatState = z.object({ state: z.enum(HANDOVER_CHAT_STATES), revision: z.st
 const stopped = z.object({ result: z.enum(HANDOVER_STOPS) });
 const messages = z.object({ data: z.array(z.object({ id: z.string(), content: z.unknown(), createdAt: z.string() })), hasMore: z.boolean() });
 
+/** From an older server, or one where this is switched off. That says nothing about the work itself, which may still run. */
+const noWay = (status: number, data: unknown) => status === 404 && [undefined, "Not found"].includes(refusal.safeParse(data).data?.error.message);
 /** What an agent may read as it stands: the server's own words. `gone`: Cloud answered that it doesn't have it. */
 export class HandoverRefused extends Error { constructor(message: string, readonly gone = false) { super(message); } }
 
@@ -72,7 +74,7 @@ export class CloudHandovers {
       for (const from = Date.now();;) {
         const { status, data } = await this.request("GET", path + rest + (asked && `?${asked}`), undefined, { timeoutMs: HELD_MS, ...(signal && { signal }) }), read = schema.safeParse(data);
         if (status === 200 && read.success) return read.data;
-        if (status !== 429) throw new HandoverRefused((status !== 200 && this.said(status, data)) || "Cloud couldn't be asked.", status === 404);
+        if (status !== 429) throw new HandoverRefused((status !== 200 && this.said(status, data)) || "Cloud couldn't be asked.", status === 404 && !noWay(status, data));
         // Too many ask at once. That says nothing about the chat: the same question goes out again in a moment.
         if (Date.now() - from >= HELD_MS) return null;
         await new Promise<void>((resolve, reject) => { const timer = setTimeout(resolve, FULL_MS); signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true }); });
@@ -95,7 +97,7 @@ export class CloudHandovers {
     for (let left = 3; ; left -= 1) {
       const reply = await this.request("POST", `${ROOT}/${handoverId}/stop${organization ? `?organization=${organization}` : ""}`, {}).catch(() => null), read = stopped.safeParse(reply?.data).data;
       if (reply?.status === 200 && read) return read;
-      if (reply && reply.status !== 429 && reply.status < 500) throw new HandoverRefused(this.said(reply.status, reply.data) ?? "Cloud didn't stop this work.", reply.status === 404);
+      if (reply && reply.status !== 429 && reply.status < 500) throw new HandoverRefused(this.said(reply.status, reply.data) ?? "Cloud didn't stop this work.", reply.status === 404 && !noWay(reply.status, reply.data));
       if (left <= 1) throw new HandoverRefused("Cloud didn't answer. The work there may still be running.");
       await new Promise(resolve => setTimeout(resolve, FULL_MS));
     }
@@ -108,9 +110,8 @@ export class CloudHandovers {
     if (status !== 200 || !read.success) throw new Error("Unavailable");
     return read.data.organizations;
   }
-  /** An older server doesn't know the way. Everything else it says for itself. */
+  /** Everything but a missing way it says for itself. */
   private said(status: number, data: unknown): string | null {
-    const message = refusal.safeParse(data).data?.error.message;
-    return status === 404 && (!message || message === "Not found") ? "Cloud can't take work from agents yet." : message ?? null;
+    return noWay(status, data) ? "Cloud can't take work from agents yet." : refusal.safeParse(data).data?.error.message ?? null;
   }
 }

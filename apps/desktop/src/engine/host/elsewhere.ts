@@ -179,10 +179,13 @@ export class HostElsewhere {
     refuse(tooManyRounds(handOns, personAt, now));
     refuse(tooManyAnHour(sent.lastHour(now), now));
     let outcome = await handouts.send(accountId, known.draft, may, signal);
-    // The line broke on the way. Any app that is open now can ask the other computer what it has by this number.
+    // The line broke on the way. Any app that is open now can ask the other computer, or Cloud, what it has by this number.
     if (outcome.state === "unknown") {
-      const news = await handouts.state(accountId, computer, document.data.handoverId, null, 0, signal);
-      if (news.state === "told") outcome = news.told?.chat ? { state: "started", ...news.told.chat } : { state: "failed", message: `The line broke before this work began on ${name}. Send it again with the same requestId.` };
+      const cloud = computer === CLOUD, news = cloud ? await handouts.inCloud(accountId, known.draft, signal) : await handouts.state(accountId, computer, document.data.handoverId, null, 0, signal);
+      if (news.state === "told") {
+        const { told } = news, begun = !told ? null : "chat" in told ? told.chat && { state: "started" as const, ...told.chat } : "chatId" in told ? told : null;
+        outcome = begun ?? { state: "failed", message: `The line broke before this work began ${cloud ? "in" : "on"} ${name}. Send it again with the same requestId.` };
+      }
     }
     if ("chatId" in outcome && outcome.state !== "dropped") {
       sent.begun(document.data.handoverId, outcome);

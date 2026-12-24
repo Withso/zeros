@@ -50,7 +50,7 @@ describe("Cloud as a place for an agent's work", () => {
     expect(request.mock.calls.map(([method, path]) => `${method} ${path.replace(root, "")}`)).toEqual([`GET /places?organization=${ORG}`, "POST ", `GET /places?organization=${ORG}`,
       `GET /chats/${WORKSPACE}/${CHAT}?known=working&organization=${ORG}`, `GET /chats/${WORKSPACE}/${CHAT}/messages?limit=100&after=a+b&organization=${ORG}`, `POST /${CHAT}/stop?organization=${ORG}`]);
     expect((request.mock.calls[1] as unknown[])[2]).toEqual({ handover: work, agreed: false, organization: ORG });
-    for (const [answer, gone] of [[says(404, "That work isn't here."), true], [says(403, "No"), false]] as const) {
+    for (const [answer, gone] of [[says(404, "That work isn't here."), true], [says(403, "No"), false], [says(404, "Not found"), false], [{ status: 404, data: null }, false]] as const) {
       await expect(cloud(answer).place.read(at, false)).rejects.toMatchObject({ gone }); await expect(cloud(answer).place.stop(CHAT)).rejects.toMatchObject({ gone });
     }
   });

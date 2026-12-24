@@ -254,17 +254,17 @@ describe("the same agent and Cloud", () => {
   const ORG = randomUUID(), PROJECT = `${ORG}/${randomUUID()}`, OTHER = randomUUID();
   async function inCloud() {
     const s = setup(), at = place(), sessionId = `cloud:${ORG}:${at.workspaceId}:${at.chatId}`, reads: Extract<HandoutAsk, { kind: "read" }>[] = [], stops: string[] = [];
-    let chat: HandoverChat | null = { state: "working", revision: "1", messages: [] }, sent: HandoutSent = { state: "started", organizationId: ORG, ...at };
+    let chat: HandoverChat | null = { state: "working", revision: "1", messages: [] }, sent: HandoutSent[] = [{ state: "started", organizationId: ORG, ...at }];
     const app: HandoutApp = { accountId: ME, follows: true, send: frame => { if ("ask" in frame) queueMicrotask(() => {
       const { ask } = frame;
       if (ask.kind === "places") s.handouts.answer(app, ask.askId, { places: [{ computer: "cloud", name: "Cloud", online: true, takesWork: "asks", repositories: [{ repository: PROJECT, name: "web", newWorkspaces: true }], agents: ["claude"] }] });
-      if (ask.kind === "send") { s.sends.push(ask); s.handouts.answer(app, ask.askId, { sent }); }
+      if (ask.kind === "send") { s.sends.push(ask); s.handouts.answer(app, ask.askId, { sent: sent.length > 1 ? sent.shift()! : sent[0]! }); }
       if (ask.kind === "read") { reads.push(ask); if (ask.known) now += ask.waitMs; s.handouts.answer(app, ask.askId, { chat }); }
       if (ask.kind === "stop") { stops.push(ask.handoverId); s.handouts.answer(app, ask.askId, { stop: "ended" }); }
     }); } };
     s.handouts.open(app);
     const start = () => s.start("one", { computer: "cloud", repository: PROJECT }), ask = async (operation: string, input: object = {}) => { const reply = await s.call(operation, { sessionId, ...input }); return reply.ok ? reply.data : reply.error; };
-    return { s, at, sessionId, reads, stops, start, ask, says: (next: HandoverChat | null) => { chat = next; }, answers: (next: HandoutSent) => { sent = next; } };
+    return { s, at, sessionId, reads, stops, start, ask, says: (next: HandoverChat | null) => { chat = next; }, answers: (...next: HandoutSent[]) => { sent = next; } };
   }
 
   it("begins work there, and names its chat by the workspace's own organization", async () => {
@@ -276,6 +276,17 @@ describe("the same agent and Cloud", () => {
     expect(c.s.sends).toHaveLength(1);
     await c.s.call("message.send", { sessionId: c.sessionId, text: "And the slow ones" }, { requestId: "two" });
     expect(c.s.sends[1]!.draft.to).toEqual({ kind: "chat", chat: { at: "cloud", ...c.at } });
+  });
+
+  it("asks Cloud by the number whether it has begun when the line broke on the way", async () => {
+    const c = await inCloud(); c.answers({ state: "unknown" }, { state: "ask" });
+    expect(await c.s.failure(c.start())).toBe("UNAVAILABLE: The line broke before this work began in Cloud. Send it again with the same requestId.");
+    c.answers({ state: "unknown" }, { state: "queued", organizationId: ORG, ...c.at });
+    expect(await c.start()).toMatchObject({ ok: true, data: { sessionId: c.sessionId, workspaceId: c.at.workspaceId } });
+    // One number and one document throughout, so that Cloud never begins it twice.
+    expect(new Set(c.s.sends.map(({ draft }) => JSON.stringify(draft))).size).toBe(1);
+    // Nobody can say it.
+    c.answers({ state: "unknown" }); expect(await c.s.failure(c.s.start("two", { computer: "cloud", repository: PROJECT }))).toMatch(/^OUTCOME_UNKNOWN/);
   });
 
   it("reads how the chat stands and what it said, and waits with a held question", async () => {

@@ -116,8 +116,13 @@ export class HostHandouts {
     return this.about(accountId, CLOUD, { kind: "read", ...at, messages, after, known, waitMs }, answer => "chat" in answer ? { told: answer.chat } : null, signal);
   }
 
+  /** What became of work for Cloud whose answer was lost: sent once more without a yes, which begins nothing there, Cloud says it by its number. */
+  inCloud(accountId: string, draft: HandoutDraft, signal?: AbortSignal): Promise<HandoutNews<Extract<HandoutSent, { chatId: string } | { state: "ask" }>>> {
+    return this.about(accountId, CLOUD, { kind: "send", draft }, answer => "sent" in answer && ("chatId" in answer.sent || answer.sent.state === "ask") ? { told: answer.sent } : null, signal);
+  }
+
   /** Any app that reaches that place can say it, so the next one does when a line breaks. */
-  private async about<T>(accountId: string, computer: string, what: DistributiveOmit<Extract<HandoutAsk, { kind: "state" | "stop" | "read" }>, "askId">, of: (answer: HandoutAnswer) => { told: T | null } | null, signal?: AbortSignal): Promise<HandoutNews<T>> {
+  private async about<T>(accountId: string, computer: string, what: DistributiveOmit<Extract<HandoutAsk, { kind: "state" | "stop" | "read" | "send" }>, "askId">, of: (answer: HandoutAnswer) => { told: T | null } | null, signal?: AbortSignal): Promise<HandoutNews<T>> {
     const tried = new Set<HandoutApp>();
     for (let looked = false; ;) {
       const apps = this.of(accountId).filter(app => app.reaches.has(computer)), app = apps.filter(app => app.follows && !tried.has(app)).at(-1);
