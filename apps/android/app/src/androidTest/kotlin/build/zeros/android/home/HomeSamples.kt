@@ -24,6 +24,7 @@ import build.zeros.core.home.RowState
 import build.zeros.core.home.WorkspaceOwner
 import java.io.ByteArrayOutputStream
 import java.time.Duration
+import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.time.Duration.Companion.days
@@ -35,6 +36,9 @@ import kotlin.time.Duration as Age
 /** The workspaces of the design's frames. */
 internal object HomeSamples {
     val NOW: ZonedDateTime = ZonedDateTime.of(2026, 12, 24, 15, 30, 0, 0, ZoneId.of("Asia/Kolkata"))
+
+    /** When the account goes. */
+    val DELETION: Instant = Instant.parse("2026-12-26T10:00:00Z")
 
     private const val INTERNAL = "withso/Zeros-Internal"
     private const val ZEROS = "withso/zeros"

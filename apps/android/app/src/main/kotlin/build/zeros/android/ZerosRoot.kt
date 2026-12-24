@@ -16,6 +16,7 @@ import build.zeros.core.auth.SignInFlow.Step
 import build.zeros.core.auth.SignInState
 import build.zeros.design.ZerosMark
 import build.zeros.design.ZerosStart
+import build.zeros.home.DeletionScreen
 
 /** The whole app for each state of the sign-in. */
 @Composable
@@ -29,6 +30,7 @@ fun ZerosRoot(
     onRetry: () -> Unit,
     onSignOut: () -> Unit,
     onSignInAgain: () -> Unit,
+    onRestoreAccount: () -> Unit,
     onUpdate: () -> Unit,
     onLeave: () -> Unit,
     /** The screens of the person who is signed in. */
@@ -62,6 +64,18 @@ fun ZerosRoot(
 
             is SignInState.SignedIn -> {
                 account(state.me.user)
+            }
+
+            is SignInState.DeletionScheduled -> {
+                DeletionScreen(
+                    email = state.email,
+                    at = state.at,
+                    hasFailed = step == Step.Failed,
+                    isRestoring = step != Step.Idle && step != Step.Failed,
+                    isSigningOut = isBusy,
+                    onRestore = onRestoreAccount,
+                    onSignOut = onSignOut,
+                )
             }
 
             is SignInState.Closed -> {

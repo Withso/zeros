@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
                     onRetry = model::check,
                     onSignOut = model::leave,
                     onSignInAgain = model::signInAgain,
+                    onRestoreAccount = model::restoreAccount,
                     onUpdate = update::start,
                     onLeave = { moveTaskToBack(true) },
                 ) { person ->

@@ -45,8 +45,16 @@ class AccessModel(
         viewModelScope.launch { signIn.answered(callback) }
     }
 
+    /** Keeps the account that waits for its deletion. */
+    fun restoreAccount() {
+        viewModelScope.launch { signIn.restoreAccount() }
+    }
+
     fun signOut() {
-        run { session.signOut(SignOutScope.Current) }
+        run {
+            session.signOut(SignOutScope.Current)
+            signIn.forget()
+        }
     }
 
     /** Leaves a sign-in that doesn't open. */

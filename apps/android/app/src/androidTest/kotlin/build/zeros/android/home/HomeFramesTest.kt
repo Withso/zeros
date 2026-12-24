@@ -187,6 +187,8 @@ class HomeFramesTest {
         save("access-09")
         home.place = HomePlace.NoOrganization
         save("access-10")
+        home.place = HomePlace.DeletionScheduled(HomeSamples.DELETION, isRestoring = false, hasFailed = false)
+        save("access-11")
     }
 
     @Test

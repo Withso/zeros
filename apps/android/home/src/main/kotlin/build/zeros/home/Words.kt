@@ -1,9 +1,11 @@
 package build.zeros.home
 
+import android.text.format.DateFormat
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import build.zeros.core.home.AgeUnit
@@ -17,6 +19,9 @@ import build.zeros.core.home.RowAge
 import build.zeros.core.home.RowState
 import build.zeros.core.home.WorkspaceOwner
 import build.zeros.design.ZerosColors
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /** The part of `owner/name` that people know a repository by. */
 internal val String.repositoryName: String get() = substringAfterLast('/')
@@ -94,6 +99,18 @@ internal fun RowAge.letters(): String =
         AgeUnit.Days, AgeUnit.Weeks, AgeUnit.Months -> stringResource(R.string.home_age_short_days, count)
         AgeUnit.Years -> stringResource(R.string.home_age_short_years, count)
     }
+
+/** "26 December", or as the language of the phone puts it. */
+@Composable
+@ReadOnlyComposable
+internal fun day(
+    at: Instant,
+    zone: ZoneId,
+): String {
+    val locale = LocalConfiguration.current.locales[0]
+    val pattern = DateFormat.getBestDateTimePattern(locale, "dMMMM")
+    return DateTimeFormatter.ofPattern(pattern, locale).format(at.atZone(zone))
+}
 
 @get:StringRes
 internal val HomeNotice.word: Int
