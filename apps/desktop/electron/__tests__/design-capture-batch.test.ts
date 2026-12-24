@@ -18,8 +18,8 @@ const mocks = await vi.hoisted(async () => {
     /** One-pixel reads and waits for painted frames, in order. */
     painting: [] as string[],
     readPixel: async () => {},
-    /** Whether a sheet's frame has anything in its body. */
-    filled: (_index: number) => true,
+    /** A frame that was not drawn is transparent; a drawn one can be one color. */
+    solid: false,
   };
   class Window {
     record = { destroyed: false, loads: [] as string[], sizes: [] as Array<[number, number]> };
@@ -28,7 +28,6 @@ const mocks = await vi.hoisted(async () => {
       setWindowOpenHandler: vi.fn(),
       executeJavaScript: vi.fn(async (script: string) => {
         if (script.includes("requestAnimationFrame")) state.painting.push("frames");
-        if (script.includes("childElementCount")) return Array.from({ length: 64 }, (_, index) => state.filled(index));
         return script === "devicePixelRatio" ? 2 : 1;
       }),
       debugger: { attach: vi.fn(), sendCommand: vi.fn(async () => ({})) },
@@ -61,7 +60,7 @@ const mocks = await vi.hoisted(async () => {
       getSize: () => ({ width, height }),
       crop: (rect) => image(rect.width, rect.height, blank || rect.x === state.blankCells[0] && state.blankCells.shift() !== undefined),
       resize: (size) => image(size.width, size.height, blank),
-      toBitmap: () => Buffer.from([0, 0, 0, 0, blank ? 0 : 200, 0, 0, 0]),
+      toBitmap: () => Buffer.from(blank ? Array(8).fill(state.solid ? 255 : 0) : [0, 0, 0, 0, 200, 0, 0, 0]),
       toPNG: () => {
         const bytes = Buffer.alloc(24);
         Buffer.from("89504e470d0a1a0a", "hex").copy(bytes);
@@ -103,7 +102,7 @@ beforeEach(() => {
   mocks.state.onCapture = () => {};
   mocks.state.painting = [];
   mocks.state.readPixel = async () => {};
-  mocks.state.filled = () => true;
+  mocks.state.solid = false;
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -180,7 +179,7 @@ it.each([[0, 128], [1, 128], [0, 512], [1, 512]])("rechecks a uniform compositor
 const sheets = () => mocks.state.windows.flatMap(window => window.loads).filter(url => url !== "about:blank").length;
 const drawn = (reply: { items: Array<{ bytes: Uint8Array } | { error: string }> }) => reply.items.map(item => "bytes" in item && item.bytes.at(-1));
 
-it("draws frames that stay blank once more, a few in a page of their own", async () => {
+it("draws missing frames again, a few in a page of their own", async () => {
   const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
   mocks.state.blankCaptures = 2;
   const reply = await host(request(6), new AbortController().signal);
@@ -190,22 +189,23 @@ it("draws frames that stay blank once more, a few in a page of their own", async
   host.retire();
 });
 
-it("keeps the picture of a frame that really is one color after one more try", async () => {
+it("draws them a second time, then keeps the picture of an empty frame", async () => {
   const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
+  mocks.state.blankCaptures = 4;
+  expect(drawn(await host(request(3), new AbortController().signal))).toEqual([1, 1, 1]);
+  expect(sheets()).toBe(3);
   mocks.state.blankCaptures = Infinity;
-  const reply = await host(request(3), new AbortController().signal);
-  expect(sheets()).toBe(2);
-  expect(drawn(reply)).toEqual([0, 0, 0]);
+  expect(drawn(await host(request(3), new AbortController().signal))).toEqual([0, 0, 0]);
+  expect(sheets()).toBe(6);
   host.retire();
 });
 
-it("does not draw a frame with an empty body again", async () => {
+it("does not draw a frame of one color again", async () => {
   const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
   mocks.state.blankCaptures = Infinity;
-  mocks.state.filled = () => false;
-  const reply = await host(request(3), new AbortController().signal);
+  mocks.state.solid = true;
+  expect(drawn(await host(request(3), new AbortController().signal))).toEqual([0, 0, 0]);
   expect(sheets()).toBe(1);
-  expect(drawn(reply)).toEqual([0, 0, 0]);
   host.retire();
 });
 
