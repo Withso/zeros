@@ -23,3 +23,8 @@ export function builtPlace(env = process.env, relay = env.ZEROS_PACKAGE_CHANNEL 
   if (!RELAY[channel].test(relay)) throw Error("apps/relay/deploy/alpha.json has no address of Alpha's Relay yet.");
   return { place: channel, title: "Zeros Alpha", api: API[channel], auth: { clientId, issuer, jwksUrl, audience }, relay, packages: PACKAGES[channel] };
 }
+
+/** What Alpha's app has built in, from the same two files as the packages: both are off, or both are on with one address. */
+export function appPlace(channel, env = process.env, on = JSON.parse(readFileSync(new URL("../packages/alpha.json", import.meta.url), "utf8")).enabled === true, relay = undefined) {
+  return channel === "alpha" && on ? builtPlace({ ...env, ZEROS_PACKAGE_CHANNEL: "alpha" }, relay) : null;
+}

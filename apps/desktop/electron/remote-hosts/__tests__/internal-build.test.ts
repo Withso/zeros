@@ -1,5 +1,6 @@
 import { build } from "esbuild";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { appPlace } from "../../../../../scripts/internal-release/place.mjs";
 import { controllerBuild } from "../controller-build";
 import { relayEndpoint } from "../relay-target";
 
@@ -43,6 +44,35 @@ it("rejects conflicting or malformed direct host settings", () => {
   expect(() => controllerBuild("dev", undefined, undefined, "yes")).toThrow();
   expect(() => controllerBuild("dev", "8765", undefined, "1")).toThrow();
   expect(() => controllerBuild("dev", undefined, origin, "1")).toThrow();
+});
+
+const API = "https://api-alpha.zeros.build", RELAY = "https://zeros-relay-alpha.example.workers.dev";
+const env = { VITE_CONTROL_PLANE_URL: API, AUTH_AUDIENCE: API, AUTH_DESKTOP_CLIENT_ID: "client_desktop", AUTH_ISSUER: "https://api.workos.com/user_management/client_web", AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web" };
+
+it("turns Alpha's app on by the repository's own files alone, and no other channel", () => {
+  for (const channel of ["stable", "production", "beta", "dev", "", undefined]) expect(appPlace(channel, env, true, RELAY)).toBeNull();
+  expect(appPlace("alpha", { ...env, ZEROS_PACKAGE_CHANNEL: "alpha", ZEROS_INTERNAL_RELAY_ORIGIN: RELAY }, false, RELAY)).toBeNull();
+  const place = appPlace("alpha", env, true, RELAY)!;
+  expect(place).toMatchObject({ place: "alpha", api: API, relay: RELAY });
+  // Without an address, or with another server's sign-in, the build ends.
+  expect(() => appPlace("alpha", env, true, "")).toThrow("no address");
+  expect(() => appPlace("alpha", { ...env, VITE_CONTROL_PLANE_URL: "https://api.zeros.build" }, true, RELAY)).toThrow();
+  for (const [port, origin, direct] of [["8787", undefined, undefined], [undefined, RELAY, undefined], [undefined, undefined, "1"]]) expect(() => controllerBuild("alpha", port, origin, direct, place)).toThrow();
+  for (const channel of ["dev", "stable", undefined]) expect(() => controllerBuild(channel, undefined, undefined, undefined, place)).toThrow();
+});
+
+it("gives Alpha's app the real controller, at its own Relay and no other, and nothing that serves this Mac", async () => {
+  const place = appPlace("alpha", env, true, RELAY)!, built = controllerBuild("alpha", undefined, undefined, undefined, place);
+  expect(built.define).toEqual({ __ZEROS_INTERNAL_RELAY_TARGET__: JSON.stringify({ account: { origin: RELAY } }), __ZEROS_CLI_PLACE__: JSON.stringify(place) });
+  const { metafile } = await build({ entryPoints: ["apps/desktop/electron/main.ts"], bundle: true, write: false, metafile: true, platform: "node", packages: "external", format: "cjs", logLevel: "silent", ...built });
+  const inputs = Object.keys(metafile.inputs);
+  expect(["/dev-controller.ts", "/controller-relay.ts"].every(name => inputs.some(input => input.endsWith(name)))).toBe(true);
+  vi.resetModules();
+  vi.stubGlobal("__ZEROS_CLI_PLACE__", place);
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.resetModules(); });
+  const alpha = await import("../relay-target");
+  expect(alpha.relayEndpoint({ account: { origin: RELAY } })).toEqual({ environment: "alpha", origin: RELAY });
+  expect(() => alpha.relayEndpoint({ account: { origin } })).toThrow();
 });
 
 it("includes only the chosen Dev controller and excludes Relay from direct builds", async () => {

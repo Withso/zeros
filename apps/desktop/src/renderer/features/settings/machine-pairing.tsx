@@ -12,10 +12,14 @@ import { Textarea } from "../../shared/ui/primitives/textarea";
 import { nativeInvoke } from "../../platform/runtime";
 import { machineName, OTHER as other } from "./machine-text";
 import { dropMachine, machineAdded } from "./machine-people-store";
+import { isAlphaChannel } from "../../config/release-channel";
 import { useRemotePairing } from "../remote-hosts/use-remote-pairing";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 
-const command = "zeros host invite";
+/** Alpha's line also installs Zeros there, or updates it. Without `install.sh` nobody has the command yet. */
+const command = isAlphaChannel
+  ? "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh && ~/.local-zeros-alpha/install/zeros setup"
+  : "zeros host invite";
 const damaged = "This invitation isn’t valid. Copy it again from the other computer.";
 const expired = "This invitation has expired. Make a new one on the other computer.";
 const unavailable = "Couldn’t reach the other computer. Check that it’s online and try again.";
@@ -175,8 +179,8 @@ export function AddMachine({ onClose }: Close) {
               </div>
             ) : (
               <>
-                <div className="bg-bg2 flex h-8 items-center justify-between rounded-md pr-1 pl-3">
-                  <code className="text-fg1 font-mono text-xs">{command}</code>
+                <div className="bg-bg2 flex h-8 items-center justify-between gap-2 rounded-md pr-1 pl-3">
+                  <code className="text-fg1 min-w-0 truncate font-mono text-xs">{command}</code>
                   <IconButton size="compact" label="Copy command" onClick={() => void copyToClipboardWithFallback(command)
                     .then(ok => ok ? toast.success("Copied") : toast.error("Could not copy"))}><Copy /></IconButton>
                 </div>

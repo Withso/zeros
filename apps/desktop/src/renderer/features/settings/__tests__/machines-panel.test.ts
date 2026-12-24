@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { MachinesPanel, type OpenMachine } from "../machines-panel";
@@ -96,6 +97,20 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("names in Alpha the one line that installs Zeros and sets the computer up", async () => {
+  vi.resetModules();
+  vi.stubEnv("VITE_ZEROS_CHANNEL", "alpha");
+  onTestFinished(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+  const { AddMachine } = await import("../machine-pairing");
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(createElement(AddMachine, { onClose: () => {} } as never)));
+  const line = [...document.querySelectorAll("code")].at(-1)!.textContent!;
+  expect(line).toBe("curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh && ~/.local-zeros-alpha/install/zeros setup");
+  // The folder and the address are the installer's own.
+  expect(readFileSync("install.sh", "utf8")).toContain(line.slice(0, line.indexOf(" && ")));
+  expect(readFileSync("install.sh", "utf8")).toContain("~/.local-zeros-alpha");
 });
 
 it.each([true, false])("sends one invitation, handles the code before the IPC reply, and cancels while waiting, named %s", async wrapped => {
