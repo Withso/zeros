@@ -6,6 +6,7 @@ import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { generateKeyPairSync } from "node:crypto";
 import type { Config } from "../../config.js";
+import { purgeRemoved } from "../../remote-hosts/removed.js";
 import { createCloudV2 } from "../composition.js";
 import { createCloudV2Routes } from "../routes.js";
 import { localCommandsFixture } from "../local-commands/test-fixture.js";
@@ -934,6 +935,22 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await pool.query("DELETE FROM organizations WHERE id=$1", [t.organizationId]).catch(() => pool.query("DELETE FROM users WHERE id=$1", [t.owner.id]));
     expect(await count()).toEqual({ links: 0, paths: 0 });
   });
+  it("forgets a link 30 days after one of its workspaces was deleted, also a paused one, and no other", async () => {
+    const t = await setup();
+    const third = await t.store.createWorkspace({ id: randomUUID(), organizationId: t.organizationId, creatorUserId: t.owner.id, name: "Third",
+      repository: "example/third", branch: "work", baseBranch: "main", computerBuildId: null });
+    const { body } = await t.create(["a.md"]);
+    await t.call(`/${body.id}/pause`, "POST");
+    const other = (await t.call("", "POST", { source: { workspaceId: t.source }, destination: { workspaceId: third.id }, paths: ["a.md"] })).body.id;
+    const left = async () => (await pool.query("SELECT DISTINCT link_id AS id FROM cloud_v2_file_link_paths")).rows.map(row => row.id).sort();
+    const deleted = (days: number) => pool.query("UPDATE cloud_v2_workspaces SET state='deleted',updated_at=now()-make_interval(days => $2) WHERE id=$1", [t.destination, days]);
+    for (const days of [0, 29]) { await deleted(days); await purgeRemoved(pool); expect(await left()).toEqual([body.id, other].sort()); }
+    await deleted(31);
+    await purgeRemoved(pool);
+    expect(await left()).toEqual([other]);
+    expect((await pool.query("SELECT id FROM cloud_v2_file_links")).rows).toEqual([{ id: other }]);
+  });
+
   it("builds nothing of connected computers with the flags off, nor in Alpha without their switch: no route answers", async () => {
     const f = await localCommandsFixture(pool);
     const signing = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" }).toString("base64");

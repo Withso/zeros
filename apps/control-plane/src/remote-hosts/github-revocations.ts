@@ -39,7 +39,6 @@ export class GithubRevocations {
     const due = await withSystemTx(this.pool, async tx => {
       await tx.query("DELETE FROM remote_github_revocations WHERE expires_at <= clock_timestamp()");
       await tx.query("DELETE FROM remote_github_claims WHERE expires_at <= clock_timestamp()");
-      await tx.query("DELETE FROM remote_github_access WHERE created_at < clock_timestamp()-interval '30 days'");
       return (await tx.query<Held>(`WITH due AS (
         SELECT claim FROM remote_github_revocations WHERE revoke_at <= clock_timestamp() OR ${PAUSED}
         ORDER BY revoke_at LIMIT 32 FOR UPDATE SKIP LOCKED

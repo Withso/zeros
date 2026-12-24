@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:cryp
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "../../auth.js";
+import { purgeRemoved } from "../../remote-hosts/removed.js";
 import { createCloudV2WorkerRoutes } from "../worker-routes.js";
 import { deviceMachineProofMessage, type DeviceMachineProof } from "./machine-contract.js";
 import { localCommandsFixture, localDeviceStream, type LocalCommandsFixture } from "./test-fixture.js";
@@ -108,6 +109,44 @@ database("local commands to a paired machine (CLOUD_V2_DEVICE_COMMANDS)", () => 
     expect(await (await worker(`/${call.requestId}`)).json()).toMatchObject({ state: "terminal", mac: "Build box", result: { ...result, mac: "Build box" } });
     // A claim used the link: its 12-hour window starts again.
     expect((await pool.query("SELECT last_used_at>connected_at AS used FROM cloud_v2_machine_links WHERE machine_id=$1", [m.machineId])).rows).toEqual([{ used: true }]);
+  });
+
+  it("forgets a command's text a day after it ended and a removed computer 30 days later, and still says how the command ended", async () => {
+    const { worker } = await setup(), m = await machine(), kept = await machine(f.owner, "Other box");
+    for (const { machineId } of [m, kept]) await link(machineId);
+    await beat(f.owner, m.device);
+    const stream = await localDeviceStream(f, { device: m.device, headers: headers(f.owner, m.device) } as never); streams.push(stream);
+    await stream.event("ready");
+    const call = input({ device: "Build box" });
+    expect((await worker("", "POST", call)).status).toBe(201);
+    await onDevice(f.owner, m.device, call.requestId, "claim", claimBody(f.owner, m.key, m.machineId, m.device, call.requestId));
+    expect((await onDevice(f.owner, m.device, call.requestId, "result", { result: { outcome: "completed", code: 0, stdout: "fixture text", stderr: "" } })).status).toBe(200);
+    const texts = async () => (await pool.query("SELECT (input_envelope IS NOT NULL) AS input,(result_envelope IS NOT NULL) AS result FROM local_command_requests WHERE request_id=$1", [call.requestId])).rows[0];
+    const ended = (hours: number) => pool.query("UPDATE local_command_requests SET terminal_at=now()-make_interval(hours => $2) WHERE request_id=$1", [call.requestId, hours]);
+    await ended(23);
+    expect(await f.requests.sweep()).toBe(0);
+    expect(await texts()).toEqual({ input: true, result: true });
+    await ended(25);
+    // The regular work finds it due, though nobody asks for this command again.
+    expect(await f.requests.nextDue()).toBeLessThanOrEqual(0);
+    expect(await f.requests.sweep()).toBe(1);
+    expect(await texts()).toEqual({ input: false, result: false });
+
+    expect((await f.call(`/v1/cloud-v2/machines/${m.machineId}`, "DELETE", {}, as(f.owner))).status).toBe(204);
+    const removed = (days: number) => pool.query("UPDATE cloud_v2_device_machines SET revoked_at=now()-make_interval(days => $2) WHERE id=$1", [m.machineId, days]);
+    const rows = async () => (await pool.query(`SELECT (SELECT count(*) FROM cloud_v2_device_machines)::int AS computers,
+      (SELECT count(*) FROM local_command_devices WHERE machine_ref IS NOT NULL)::int AS registrations,(SELECT count(*) FROM cloud_v2_machine_links)::int AS links`)).rows[0];
+    const named = async () => (await pool.query("SELECT 1 FROM local_command_requests r WHERE position('Build box' IN r::text)>0")).rowCount;
+    await removed(29);
+    await purgeRemoved(pool);
+    expect(await rows()).toEqual({ computers: 2, registrations: 2, links: 2 });
+    expect(await named()).toBe(1);
+    await removed(31);
+    await purgeRemoved(pool);
+    expect(await rows()).toEqual({ computers: 1, registrations: 1, links: 1 });
+    expect(await named()).toBe(0);
+    expect(await (await worker(`/${call.requestId}`)).json()).toMatchObject({ state: "terminal", mac: null, result: { outcome: "completed" } });
+    expect(await (await f.call("/v1/cloud-v2/machines", "GET", undefined, as(f.owner))).json()).toMatchObject({ machines: [{ machineId: kept.machineId }] });
   });
 
   it("says which paired machines are online, and when each last was, only to a client that asks", async () => {
