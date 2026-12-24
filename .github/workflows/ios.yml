@@ -7,7 +7,7 @@ on:
     branches: [main]
     paths:
       - "apps/ios/**"
-      - "apps/marketing/public/zeros-logo.svg" # Tools/app-icons.py draws the icons from it.
+      - "apps/web/lib/page.ts" # Tools/app-icons.py draws the icons from it.
       - ".github/workflows/ios.yml"
 
 permissions:

@@ -103,7 +103,7 @@
   "path_rules": [
     {
       "id": "ios-boundary",
-      "include": ["apps/ios/**", "apps/marketing/public/zeros-logo.svg", ".github/workflows/ios.yml", ".github/workflows/ci.yml"],
+      "include": ["apps/ios/**", "apps/web/lib/page.ts", ".github/workflows/ios.yml", ".github/workflows/ci.yml"],
       "lanes": ["ios", "repository-contracts"]
     },
     {
