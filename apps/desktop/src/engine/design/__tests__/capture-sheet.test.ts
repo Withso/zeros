@@ -2,6 +2,7 @@ import { sharedDesignParseStatsForTests } from "../shared-parse";
 import { expect, it } from "vitest";
 import { designCaptureRasterSize } from "@zeros/protocol/design-capture";
 import {
+  DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT,
   DESIGN_CAPTURE_SHEET_READY_SCRIPT,
   designCaptureSheetDocument,
   layoutDesignCaptureSheets,
@@ -50,9 +51,9 @@ it("builds a sheet of sandboxed, script-free frame documents that paint their ex
   // 1440 CSS px painted as 128 device px at a device pixel ratio of 2.
   expect(frames[0]).toContain(`transform:scale(${128 / (1440 * 2)})`);
   expect(html).toContain(`width:${128 / 2}px`);
-  // The readiness check stills timelines in each frame and waits for paint.
+  // A sheet stills the timelines of each frame, then waits for paint.
   expect(DESIGN_CAPTURE_SHEET_READY_SCRIPT).toContain("stillAuthoredTimelines");
-  expect(DESIGN_CAPTURE_SHEET_READY_SCRIPT).toContain("requestAnimationFrame");
+  expect(DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT).toContain("requestAnimationFrame");
 });
 
 it("shares one located parse per unchanged cell and still reparses after sanitizing", () => {

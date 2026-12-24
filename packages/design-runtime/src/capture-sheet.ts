@@ -96,8 +96,8 @@ export function designCaptureSheetDocument(
 }
 
 /** Host-evaluated in a loaded sheet: every frame document is complete, its
- * fonts and images are decoded, its timelines are still, and two frames
- * have painted. Resolves to the number of frames whose documents loaded. */
+ * fonts and images are decoded, and its timelines are still. Resolves to the
+ * number of frames whose documents loaded. */
 export const DESIGN_CAPTURE_SHEET_READY_SCRIPT = `(async () => {
   const frames = Array.from(document.querySelectorAll("iframe"));
   await Promise.all(frames.map(frame => frame.contentDocument && frame.contentDocument.readyState === "complete" ? null :
@@ -109,6 +109,9 @@ export const DESIGN_CAPTURE_SHEET_READY_SCRIPT = `(async () => {
     try { still(document)(); } catch (_error) {}
     return Promise.all([document.fonts.ready, ...Array.from(document.images, image => image.decode().catch(() => {}))]);
   }));
-  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   return frames.filter(frame => frame.contentDocument).length;
 })()`;
+
+/** Host-evaluated next: two frames have painted. */
+export const DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT =
+  "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))";

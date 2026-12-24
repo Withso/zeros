@@ -15,16 +15,23 @@ const mocks = await vi.hoisted(async () => {
     repaints: 0,
     failLoad: (_url: string) => false,
     onCapture: () => {},
+    /** One-pixel reads and waits for painted frames, in order. */
+    painting: [] as string[],
+    readPixel: async () => {},
   };
   class Window {
     record = { destroyed: false, loads: [] as string[], sizes: [] as Array<[number, number]> };
     width = 64; height = 64;
     webContents = Object.assign(new EventEmitter(), {
       setWindowOpenHandler: vi.fn(),
-      executeJavaScript: vi.fn(async (script: string) => (script === "devicePixelRatio" ? 2 : 1)),
+      executeJavaScript: vi.fn(async (script: string) => {
+        if (script.includes("requestAnimationFrame")) state.painting.push("frames");
+        return script === "devicePixelRatio" ? 2 : 1;
+      }),
       debugger: { attach: vi.fn(), sendCommand: vi.fn(async () => ({})) },
       invalidate: () => { state.repaints++; },
-      capturePage: vi.fn(async () => {
+      capturePage: vi.fn(async (rect: { width: number; height: number }) => {
+        if (rect.width === 1 && rect.height === 1) { state.painting.push("pixel"); await state.readPixel(); return image(1, 1); }
         state.onCapture();
         const width = this.width * state.captureScale, height = this.height * state.captureScale;
         return image(width, height, state.blankCaptures-- > 0);
@@ -91,6 +98,8 @@ beforeEach(() => {
   mocks.state.repaints = 0;
   mocks.state.failLoad = () => false;
   mocks.state.onCapture = () => {};
+  mocks.state.painting = [];
+  mocks.state.readPixel = async () => {};
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -160,6 +169,21 @@ it.each([0, 1, 2])("rechecks a uniform compositor surface once before splitting 
   expect(mocks.state.repaints).toBe(blanks ? 1 : 0);
   expect(reply.items).toHaveLength(14);
   for (const item of reply.items) expect("bytes" in item && item.bytes.at(-1)).toBe(blanks === 2 ? 0 : 1);
+  host.retire();
+});
+
+it.each([
+  ["answers", async () => {}],
+  ["fails", async () => { throw new Error("no frame yet"); }],
+  ["never answers", () => new Promise<void>(() => {})],
+])("asks a hidden sheet for a pixel beside every wait for its frames, whether that read %s or not", async (_name, readPixel) => {
+  const host = createElectronDesignBatchCapture(partition as never, { windows: 1 });
+  mocks.state.readPixel = readPixel;
+  mocks.state.blankCaptures = 1;
+  const reply = await host(request(3), new AbortController().signal);
+  // Once for the sheet and once for its repaint.
+  expect(mocks.state.painting).toEqual(["pixel", "frames", "pixel", "frames"]);
+  expect(reply.items.map(item => "bytes" in item && item.bytes.at(-1))).toEqual([1, 1, 1]);
   host.retire();
 });
 

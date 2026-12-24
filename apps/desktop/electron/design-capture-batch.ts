@@ -4,6 +4,7 @@ import os from "node:os";
 import { DESIGN_CAPTURE_SHEET_SCHEME } from "@zeros/protocol/design-capture";
 import type { DesignBatchCaptureHost } from "../src/engine/design/capture-service";
 import {
+  DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT,
   DESIGN_CAPTURE_SHEET_READY_SCRIPT,
   designCaptureSheetDocument,
   layoutDesignCaptureSheets,
@@ -151,10 +152,21 @@ export function createElectronDesignBatchCapture(partition: Session, options: {
       }));
       await whileAlive(slot.window.loadURL(`${DESIGN_CAPTURE_SHEET_SCHEME}://sheet/${token}`));
       signal.throwIfAborted();
-      await whileAlive(slot.window.webContents.executeJavaScript(DESIGN_CAPTURE_SHEET_READY_SCRIPT));
-      signal.throwIfAborted();
       const contents = slot.window.webContents;
-      const capture = () => whileAlive(contents.capturePage({ x: 0, y: 0, width, height }, { stayHidden: true, stayAwake: false }));
+      const read = (size: { width: number; height: number }) =>
+        contents.capturePage({ x: 0, y: 0, ...size }, { stayHidden: true, stayAwake: false });
+      const capture = () => whileAlive(read({ width, height }));
+      // Chromium holds a page nobody sees to one frame a second once a few of
+      // its frames went undrawn. Reading one pixel counts as drawing. A page
+      // without a finished frame may never answer, so nothing waits for it.
+      const painted = () => {
+        void read({ width: 1, height: 1 }).catch(() => {});
+        return whileAlive(contents.executeJavaScript(DESIGN_CAPTURE_SHEET_PAINTED_SCRIPT));
+      };
+      await whileAlive(contents.executeJavaScript(DESIGN_CAPTURE_SHEET_READY_SCRIPT));
+      signal.throwIfAborted();
+      await painted();
+      signal.throwIfAborted();
       const crop = (image: NativeImage, cell: DesignCaptureSheet["cells"][number]) => {
         const scale = image.getSize().width / width;
         let picture = image.crop({
@@ -180,8 +192,7 @@ export function createElectronDesignBatchCapture(partition: Session, options: {
       });
       if (retry.length) {
         contents.invalidate();
-        await whileAlive(contents.executeJavaScript(
-          "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))"));
+        await painted();
         signal.throwIfAborted();
         // One extra compositor read for the sheet. Intentionally solid
         // documents remain valid and already painted cells are untouched.
