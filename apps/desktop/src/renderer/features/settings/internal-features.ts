@@ -34,6 +34,7 @@ export type InternalFeature =
   | "copyLogs"
   | "resourceSummary"
   | "designGpuCanvas"
+  | "newDesignTab"
   | "releaseCandidates"
   | "remoteWorkspaces"
   | "bots"
@@ -47,6 +48,7 @@ const KNOWN: ReadonlySet<string> = new Set<InternalFeature>([
   "copyLogs",
   "resourceSummary",
   "designGpuCanvas",
+  "newDesignTab",
   "releaseCandidates",
   "remoteWorkspaces",
   "bots",

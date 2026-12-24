@@ -38,7 +38,9 @@ import React, {
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { useActiveChatId } from "../../state/workspace-store";
+import { useInternalFeatureActive } from "../settings/internal-features";
 import { DesignPageTools, useDesignCanvasAsk } from "./design-page-tools";
+import { DesignSelectionTools, designSelectionPanelShortcut, toggleDesignSelectionPanel } from "./design-selection-tools";
 
 import {
   DESIGN_FRAME_COORDINATE_LIMIT,
@@ -204,7 +206,7 @@ import { startDesignLayoutDrag } from "./design-layout-drag-gesture";
 import { designFrameCopyGeometry, presentDesignFrameCopy, startDesignFrameCopy } from "./design-frame-copy-gesture";
 import { handDesignSelectionPresentation } from "./state/design-selection-handoff";
 import { DESIGN_REPARENT_HYSTERESIS_PIXELS, designMovementDelta, designNodeMovementStyles, designNudgeStep } from "./design-movement-geometry";
-import { designSelectionFitRects, designSelectionMutationTargets } from "./design-selected-targets";
+import { designSelectionFitRects, designSelectionMutationTargets, type DesignSelectionTarget } from "./design-selected-targets";
 import {
   DESIGN_SPACING_DRAG_THRESHOLD,
   designConstraintGuidesApply,
@@ -517,6 +519,7 @@ function designFrameSizeModes(
 }
 
 const frameRootPreviewQueue = createDesignSerialQueue();
+const NO_SELECTED_TARGETS: readonly DesignSelectionTarget[] = [];
 
 function blocksDesignCanvasDoubleClick(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -967,6 +970,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const worldRef = useRef<HTMLDivElement | null>(null);
   const frameGeometryPreviewsRef = useRef(new Map<string, FrameGeometryPreview>());
   const frameElementsRef = useRef(new Map<string, HTMLElement>());
+  const frameElementOf = useCallback((file: string) => frameElementsRef.current.get(file), []);
   const marqueeRef = useRef<HTMLDivElement | null>(null);
   const creationDraftRef = useRef<HTMLDivElement | null>(null);
   const verticalGuideRef = useRef<HTMLDivElement | null>(null);
@@ -1620,6 +1624,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const focusCanvas = useCallback(() => viewportRef.current?.focus({ preventScroll: true }), []);
 
   const activeChatId = useActiveChatId();
+  const newDesignTab = useInternalFeatureActive("newDesignTab");
   const { askHostAvailable, askRequested, toggleAsk, setAskSlot, liveAskAgent } =
     useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId);
 
@@ -6745,9 +6750,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // canvas-owned tool and nudge keys still act without a click back.
       // Keyboard-focused Layers rows keep every tree arrow, including edges
       // the tree itself cannot move past.
+      const selectionPanel = newDesignTab ? designSelectionPanelShortcut(event) : null;
       const panelShortcutFocus =
         designSurfaceFocused &&
-        (arrowShortcut || toolShortcut || escapeShortcut) &&
+        (arrowShortcut || toolShortcut || selectionPanel || escapeShortcut) &&
         !panelControlKeepsArrows &&
         !(arrowShortcut && (keyboardTreeFocus || (keyboardSegmentFocus && !event.shiftKey)));
       if (!viewport.contains(document.activeElement) && !panelShortcutFocus) return;
@@ -6925,6 +6931,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (handled) event.preventDefault();
         return;
       }
+      if (selectionPanel && workspaceId) {
+        event.preventDefault();
+        if (event.repeat) return;
+        toggleDesignSelectionPanel(workspaceId, selectionPanel);
+        // A closed panel cannot keep the focus its own row or field held.
+        if (!viewport.contains(document.activeElement)) viewport.focus({ preventScroll: true });
+        return;
+      }
       const cameraShortcut = designCameraShortcut(event);
       if (cameraShortcut === "select" || cameraShortcut === "hand") {
         event.preventDefault();
@@ -7040,6 +7054,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     fitSelection,
     hitStackMenu,
     itemsWritable,
+    newDesignTab,
     stopFramePlayback,
     nudgeSelectedNode,
     navigateToNode,
@@ -8745,6 +8760,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       <div
         ref={viewportRef}
         data-design-canvas-viewport=""
+        data-design-new-tab={newDesignTab ? "" : undefined}
         data-design-active-tool={activeTool}
         tabIndex={0}
         className={cn(
@@ -10029,6 +10045,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           </ContextMenu>
         ) : null}
 
+        {newDesignTab && active && workspaceId ? (
+          <DesignSelectionTools workspaceId={workspaceId} viewport={viewportRef} world={worldRef} frames={frameViews}
+            frameElement={frameElementOf}
+            targets={activeTool === "select" && !inlineTextEdit && !renamingFrame && !currentPlayback ? paintedSelectedTargets : NO_SELECTED_TARGETS}
+            moving={selectionOverlaySuppressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
+            askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk} />
+        ) : null}
         {askRequested ? (
           // The chat's composer renders in here; the canvas treats it as chrome.
           <div ref={setAskSlot} data-design-controls="" data-design-canvas-ask="" className="zd-design-ask-slot pointer-events-auto absolute" />
