@@ -13,7 +13,8 @@ import {
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
-import type { HandoutCard, HandoutPressed } from "../../../../shared/agent-handout";
+import { parseCloudScopedId } from "./cloud-workspace-key";
+import type { HandoutCard, HandoutElsewhere, HandoutPressed } from "../../../../shared/agent-handout";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
@@ -84,6 +85,7 @@ export interface RemoteHostView {
   unconfirmed?: true;
   /** Its organization gives this person no access any more. */
   noAccess?: true;
+  takenOff?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
   /** It isn't connected because Zeros has paused everybody's connections. */
@@ -97,7 +99,7 @@ export type RemoteHostsMessage =
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
   /** Everything that agents there now ask this person to let them hand on. */
-  | { kind: "handouts"; cards: readonly HandoutCard[] }
+  | { kind: "handouts"; cards: readonly HandoutCard[]; elsewhere: readonly HandoutElsewhere[] }
   /** What is held of these workspaces is no longer valid. The removed ones can't be seen any more. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   /** An administrator took this person's access there, or added them again: each said once. */
@@ -419,6 +421,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly looks = new Map<string, { at: number; waiting?: ReturnType<typeof setTimeout> }>();
   private handouts: readonly HandoutCard[] = [];
+  private handoutsElsewhere: readonly HandoutElsewhere[] = [];
 
   readonly hostAgents = new RemoteHostAgents({
     connected: hostId => this.connectedHost(hostId),
@@ -546,8 +549,21 @@ export class RemoteHostBridge implements RemoteRouter {
 
   /** What an agent in that chat asks to hand to another computer. */
   handout(chatKey: string): HandoutCard | null {
-    const at = parseRemoteScopedId(chatKey);
-    return at && this.connectedHost(at.hostId) && this.handouts.find(({ hostId, draft: { from } }) => hostId === at.hostId && from.workspaceId === at.workspaceId && from.chatId === at.id) || null;
+    const remote = parseRemoteScopedId(chatKey), at = remote ?? parseCloudScopedId(chatKey);
+    if (!at || (remote && !this.connectedHost(remote.hostId))) return null;
+    return this.handouts.find(({ hostId, draft: { from } }) => hostId === (remote?.hostId ?? null) && from.workspaceId === at.workspaceId && from.chatId === at.id) ?? null;
+  }
+
+  /** The computer on whose behalf a chat in Cloud waits for another of the person's devices. */
+  handoutElsewhere(chatKey: string): string | null {
+    const at = parseCloudScopedId(chatKey);
+    return at && this.handoutsElsewhere.find(({ workspaceId, chatId }) => workspaceId === at.workspaceId && chatId === at.id)?.computer || null;
+  }
+
+  /** Every chat in Cloud that waits for this person so. `askId`: null for one that another device answers. */
+  cloudHandouts(): { workspaceId: string; chatId: string; askId: string | null }[] {
+    return [...this.handouts.flatMap(({ hostId, askId, draft: { from: { workspaceId, chatId } } }) => hostId === null ? [{ workspaceId, chatId, askId }] : []),
+      ...this.handoutsElsewhere.map(({ workspaceId, chatId }) => ({ workspaceId, chatId, askId: null }))];
   }
 
   /** With what the person pressed on that card. */
@@ -799,6 +815,7 @@ export class RemoteHostBridge implements RemoteRouter {
     if (message.kind === "answered") return this.answered(message);
     if (message.kind === "handouts") {
       this.handouts = message.cards;
+      this.handoutsElsewhere = message.elsewhere;
       return promptsMoved();
     }
     if (message.kind === "access-ended" || message.kind === "access-back") return;
@@ -807,6 +824,7 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!message.enabled) {
       this.epoch += 1;
       this.handouts = [];
+      this.handoutsElsewhere = [];
     }
     const changed: string[] = [], back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);

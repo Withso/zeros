@@ -64,6 +64,7 @@ import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
+import { CloudHandoutHost } from "./features/remote-hosts/cloud-handouts";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
 import { useGoHomeHotkey } from "./shell/use-go-home-hotkey";
@@ -1399,6 +1400,7 @@ export function AppShell() {
         <AuthGate>
           <AppShellBody />
           <LocalCommandApprovalHost />
+          <CloudHandoutHost />
           <NotifyUserHost />
         </AuthGate>
       </AuthProvider>

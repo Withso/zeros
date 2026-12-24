@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
-import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
+import { automationAllowing, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
@@ -2640,6 +2640,18 @@ describe("shared host turns", () => {
       expect((await host.hand(host.handover({ startedBy: { accountId: ownerId, name: null, chat: host.handover().startedBy.chat } }), false, other)).state).toBe("ask");
       expect(await choose(host, { agents: "ask" }, second)).toMatchObject({ ok: true });
       expect((await host.hand(host.handover())).state).toBe("ask");
+    });
+
+    it("names the project of the repository that work goes to, and one press on the card lets that project in", async () => {
+      const host = await handing(), { to } = host.handover(), repositoryId = to.kind === "new-chat" ? to.projectId : "";
+      const show = async (params: object, principal = me) => { const read = await host.adapter.read(principal, { principal, operation: "hostAutomation.show", destination: { kind: "host", hostId: HOST }, params }); return read.ok ? read.result as HostAutomation : read.reason; };
+      const shown = await show({ repositoryId }) as HostAutomation;
+      expect([repositoryId === uuid(11), shown.repository]).toEqual([false, { projectId: uuid(11), revision: 3, name: "Website" }]);
+      expect([await show({}), await show({ repositoryId: "nowhere" }), await show({ repository: repositoryId })]).toMatchObject([expect.not.objectContaining({ repository: expect.anything() }), { repository: null }, "invalid-params"]);
+      expect((await host.hand(host.handover())).state).toBe("ask");
+      expect(await choose(host, automationAllowing(shown, shown.repository!.projectId, "app")!)).toEqual({ ok: true, result: { saved: true } });
+      expect((await host.hand(host.handover())).state).toBe("started");
+      expect(await chosen(host)).toMatchObject({ setting: always });
     });
 
     it("starts nothing more once it is off: what runs goes on, what waits is dropped, and an open question counts for nothing later", async () => {

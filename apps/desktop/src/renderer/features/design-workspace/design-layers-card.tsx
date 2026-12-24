@@ -28,11 +28,14 @@ const movesAtOnce = () => getLastInputModality() === "keyboard" ||
 /** Openings the canvas already made room for. */
 const settledIn = new WeakSet<DesignLayersCardState>();
 
+/** The card stands in the Design surface beside the canvas element, which so
+ * never takes its presses, keys or scrolling. Both are found from the card: a
+ * ref of the surface is set only after the card's first effects. */
+const canvasBeside = (element: Element | null): HTMLElement | null =>
+  element?.closest("[data-design-workspace-surface]")?.querySelector<HTMLElement>("[data-design-canvas-viewport]") ?? null;
+
 interface DesignLayersCardProps {
   workspaceId: string;
-  /** The card stands in the Design surface beside the canvas element, which
-   * so never takes its presses, keys or scrolling. */
-  surfaceRef: RefObject<HTMLElement>;
   active: boolean;
   zoomActionsRef: RefObject<DesignCanvasZoomActions | null>;
   /** Where a frame is, for one too far away to be drawn. */
@@ -56,7 +59,7 @@ export function DesignLayersCard(props: DesignLayersCardProps) {
   return shown ? <ShownLayersCard key={shown.frame ?? ""} {...props} card={shown} /> : null;
 }
 
-function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, frameBounds, children, card }: DesignLayersCardProps & {
+function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, children, card }: DesignLayersCardProps & {
   card: DesignLayersCardState;
 }) {
   const { frame } = card;
@@ -65,8 +68,8 @@ function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, fram
   frameBoundsRef.current = frameBounds;
 
   useLayoutEffect(() => {
-    const element = elementRef.current, surface = surfaceRef.current;
-    const canvas = surface?.querySelector<HTMLElement>("[data-design-canvas-viewport]");
+    const element = elementRef.current, canvas = canvasBeside(element);
+    const surface = element?.closest("[data-design-workspace-surface]");
     const panel = surface?.querySelector<HTMLElement>("[data-design-floating-panel]");
     const list = element?.querySelector<HTMLElement>('[role="tree"]')?.parentElement;
     if (!active || !element || !surface || !canvas || !list) return;
@@ -157,16 +160,15 @@ function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, fram
       stopRest();
       sizes.disconnect();
     };
-  }, [active, card, frame, surfaceRef, workspaceId, zoomActionsRef]);
+  }, [active, card, frame, workspaceId, zoomActionsRef]);
 
   // The canvas keeps the keys when the card that had the focus goes away.
   useLayoutEffect(() => {
-    const element = elementRef.current, surface = surfaceRef.current;
+    const element = elementRef.current;
     return () => {
-      if (element?.contains(document.activeElement))
-        surface?.querySelector<HTMLElement>("[data-design-canvas-viewport]")?.focus({ preventScroll: true });
+      if (element?.contains(document.activeElement)) canvasBeside(element)?.focus({ preventScroll: true });
     };
-  }, [surfaceRef]);
+  }, []);
 
   return (
     <div

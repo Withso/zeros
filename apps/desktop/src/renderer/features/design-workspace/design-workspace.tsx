@@ -643,7 +643,7 @@ export function DesignWorkspaceColumn({
         ),
       }}
       cards={newDesignTab && workspaceId && !designSystemOpen ? (
-        <DesignLayersCard workspaceId={workspaceId} surfaceRef={sectionRef} active={surfaceActive} zoomActionsRef={zoomActionsRef}
+        <DesignLayersCard workspaceId={workspaceId} active={surfaceActive} zoomActionsRef={zoomActionsRef}
           frameBounds={(file) => designFrameViews(pageSnapshot).find((frame) => frame.file === file)}>
           {(frame) => (
             <DesignWorkspaceSidebarPanels surfaceActive={surfaceActive} workspace={workspace} folder={folder}

@@ -535,7 +535,11 @@ final class ChatSender {
 
 /// Whether the phone has a usable network path, as it changes. Queues wait offline and go when it returns.
 func networkPathUpdates() -> AsyncStream<Bool> {
-    AsyncStream { continuation in
+    #if DEBUG
+    // No network on the first screen, as on the Access board's Offline.
+    if ProcessInfo.processInfo.arguments.contains("-scripted-offline") { return AsyncStream { $0.yield(false) } }
+    #endif
+    return AsyncStream { continuation in
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { continuation.yield($0.status == .satisfied) }
         continuation.onTermination = { _ in monitor.cancel() }

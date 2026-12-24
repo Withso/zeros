@@ -146,7 +146,7 @@ import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-s
 import { toggleSidebarCollapsed } from "./sidebar-collapsed";
 import { sidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { canRequestRun, requestRun } from "./terminal/run-shortcut-request";
-import { useTerminalStore } from "./terminal/terminal-store";
+import { addWorkbenchTerminal } from "./workbench/open-terminal";
 import { workspaceLabel } from "./workspace-tabs";
 import { buildDirectFileOpenAction } from "./workbench/direct-file-open";
 import {
@@ -542,14 +542,7 @@ function CommandPaletteSession({
         return folder && spawnTerminalTab({ folder, dispatch });
       case "new-terminal": {
         if (!folder) return;
-        const terminal = useTerminalStore.getState().createSession(folder);
-        dispatch({
-          type: "OPEN_WORKBENCH_TERMINAL",
-          scope,
-          terminalId: terminal.id,
-          title: terminal.title,
-          placement: "tab",
-        });
+        addWorkbenchTerminal(folder, "tab", scope);
         return revealWorkbench();
       }
       case "files":
