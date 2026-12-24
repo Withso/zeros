@@ -118,6 +118,8 @@ struct WorkspaceViewMenu: View {
         }
     }
 
+    // Each sets what it shows, never flips it: a change is made again on the saved copy, which may hold the opposite.
+
     /// One of several; choosing the one chosen changes nothing.
     private func choice<Value: Equatable>(_ title: LocalizedStringKey, _ icon: String,
                                           _ key: WritableKeyPath<WorkspaceView, Value> & Sendable, _ value: Value) -> some View {
@@ -128,16 +130,16 @@ struct WorkspaceViewMenu: View {
 
     private func toggle(_ title: LocalizedStringKey, _ icon: String,
                         _ key: WritableKeyPath<WorkspaceView, Bool> & Sendable) -> some View {
-        MenuRow(title: Text(title), lead: .icon(icon), checked: store.view[keyPath: key]) { _ in
-            store.change { $0[keyPath: key].toggle() }
-        }
+        let on = store.view[keyPath: key]
+        return MenuRow(title: Text(title), lead: .icon(icon), checked: on) { _ in store.change { $0[keyPath: key] = !on } }
     }
 
     /// One of a filter's values, of which several can be on.
     private func value<Value: Hashable>(_ title: String, _ key: WritableKeyPath<WorkspaceView, Set<Value>> & Sendable,
                                         _ value: Value) -> some View {
-        MenuRow(title: Text(verbatim: title), checked: store.view[keyPath: key].contains(value)) { _ in
-            store.change { if $0[keyPath: key].remove(value) == nil { $0[keyPath: key].insert(value) } }
+        let on = store.view[keyPath: key].contains(value)
+        return MenuRow(title: Text(verbatim: title), checked: on) { _ in
+            store.change { if on { $0[keyPath: key].remove(value) } else { $0[keyPath: key].insert(value) } }
         }
     }
 

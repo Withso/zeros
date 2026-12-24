@@ -312,9 +312,10 @@ final class WorkspaceStore {
         }
     }
 
-    /// Workspaces whose changes the account stream should announce: what Home shows, plus the one open.
+    /// Workspaces whose changes the account stream should announce: those of the list on screen, which stays until the one
+    /// Home asks for is in, plus the one open.
     func followTargets(open: ChatCacheKey.Workspace?) -> [AccountStreamTarget] {
-        var ids = documents.filter { $0.archivedAt == nil }.map(\.id)
+        var ids = documents(shownFilter).filter { $0.archivedAt == nil }.map(\.id)
         if let open, open.organizationID == owner.organizationID, !ids.contains(open.workspaceID) { ids.insert(open.workspaceID, at: 0) }
         return ids.map { AccountStreamTarget(organizationId: owner.organizationID, workspaceId: $0) }
     }

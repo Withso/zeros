@@ -149,7 +149,11 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         if hides { hidden = Array((hidden + [group.id]).suffix(Self.mostGroups)) }
     }
 
-    mutating func showEveryGroup() { hidden = [] }
+    /// Those of other groupings and organizations stay hidden.
+    mutating func unhide(_ groups: [RowGroupKey]) {
+        let ids = Set(groups.map(\.id))
+        hidden.removeAll { ids.contains($0) }
+    }
 
     /// The groups in the order you gave them, then the others as they come.
     func inOrder(_ groups: [RowGroupKey]) -> [RowGroupKey] {

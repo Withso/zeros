@@ -1266,8 +1266,12 @@ struct StoreTests {
         await store.openHome()
         let active = store.groups(now: .now).map(\.key)
         #expect(!active.isEmpty && !active.contains(.archived))
+        let followed = store.followTargets(open: nil)
+        #expect(!followed.isEmpty)
         store.change { $0.showArchived = true }
         #expect(store.home == .rows && store.groups(now: .now).map(\.key) == active)
+        // Their agents are heard of meanwhile, too.
+        #expect(store.followTargets(open: nil) == followed)
         await store.openHome()
         #expect(store.page(store.activeFilter)?.failed == true)
         #expect(store.home == .rows && store.groups(now: .now).map(\.key) == active)

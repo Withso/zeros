@@ -27,6 +27,7 @@ struct SectionOrder: View {
                 }
             }
             .padding(.top, 6)
+            .transaction { if reduceMotion { $0.animation = nil } }
         }
         .background(ZerosColor.canvas)
         .sensoryFeedback(.selection, trigger: drag.map { target($0, among: keys.count) }) { $0 != nil && $1 != nil }
@@ -34,10 +35,10 @@ struct SectionOrder: View {
 
     private func row(_ key: RowGroupKey, count: Int?, at index: Int, of keys: [RowGroupKey]) -> some View {
         let hidden = store.view.hides(key), moves = key != .archived
-        return HStack(spacing: 12) {
+        return HStack(spacing: 0) {
             Image("lucide-grip-vertical").boardFont(18, relativeTo: .body).foregroundStyle(ZerosColor.quiet)
                 .frame(maxHeight: .infinity)
-                .padding(.leading, 14)
+                .padding(.leading, 14).padding(.trailing, 12)
                 .contentShape(.rect)
                 .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .updating($drag) { value, drag, _ in drag = Drag(from: index, by: value.translation.height) }

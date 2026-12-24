@@ -48,8 +48,9 @@ gallery, and no step compared screens with the boards.
   commands · 12s".
 - Markdown: headings, Geist Mono inline code, code blocks with language label and Copy, tables with
   header row.
-- Home: plain list on canvas, smart cards, repository rows with a letter tile, bottom "Plan, ask,
-  build…" pill opening New workspace, search as a top-bar circle beside the View menu.
+- Home: every workspace in groups that fold, as the Mac's sidebar shows them, with the Mac's View menu
+  as stacked cards (`App/Design/CardMenu.swift`: Apple's own submenus fold away after each choice),
+  the "Plan, ask, build…" pill opening New workspace, and a bottom menu with Home and Search.
 - Lists, workspace sessions, Settings (plain rows, red Sign out, version footer), New workspace
   (chips inside the glass card, agent chip beside +).
 - Accessibility: hidden decorative images in circle buttons, 44 pt hit areas for code and table

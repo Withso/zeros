@@ -183,6 +183,9 @@ struct WorkspaceViewTests {
         view.grouping = .status
         view.hide(.archived, true)
         #expect(listed(view) == ["Needs you 0", "Working 1", "Idle 1", "Archived -"])
+        // Showing these sections again leaves those of the other groupings hidden.
+        view.unhide([.status(.working), .archived])
+        #expect(!view.hides(.archived) && view.hides(.repository("example/notes")))
     }
 
     @Test func theOrderOfOtherGroupsIsKept() throws {
