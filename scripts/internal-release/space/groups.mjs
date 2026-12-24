@@ -15,12 +15,24 @@ export function groupsProblem(controllers) {
     `"[Service]" and "Delegate=cpu cpuset io memory pids", then restarts the computer.`;
 }
 
+/** The least the kernel charges a group for one watched file. */
+const WATCHED = 128, WATCHES = 100_000_000_000;
+
+/**
+ * Why somebody in a space could leave the account's own programs without watched files: the kernel counts them for the whole account.
+ * With a number so high that a space runs out of memory first, only that space ends. Null when it is.
+ */
+export function watchesProblem(watches, memory) {
+  if (watches * WATCHED >= memory) return null;
+  return `One person could use up the account's watched files. An administrator runs: echo fs.epoll.max_user_watches=${WATCHES} | sudo tee /etc/sysctl.d/60-zeros-spaces.conf && sudo sysctl -p /etc/sysctl.d/60-zeros-spaces.conf`;
+}
+
 /** `slice`: letters and digits only, since a dash means a slice inside a slice. */
 export function systemdGroups(slice, all) {
   const runtime = process.env.XDG_RUNTIME_DIR;
   if (!runtime || !existsSync(join(runtime, "systemd"))) throw Error("No systemd user session. Sign in fully, or run: sudo loginctl enable-linger <user>");
   const manager = join(ROOT, systemctl("show", "--property=ControlGroup", "--value")), controllers = words(join(manager, "cgroup.controllers"));
-  const problem = groupsProblem(controllers);
+  const problem = groupsProblem(controllers) ?? watchesProblem(Number(readFileSync("/proc/sys/fs/epoll/max_user_watches", "utf8")), all.memory);
   if (problem) throw Error(problem);
   const folder = join(runtime, "systemd/user"), file = join(folder, slice + ".slice"), cpu = controllers.includes("cpu");
   mkdirSync(folder, { recursive: true });

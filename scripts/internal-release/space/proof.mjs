@@ -18,12 +18,11 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { NAMES, openDoor } from "./door.mjs";
 import { alive, events, number, removeSlice, systemdGroups } from "./groups.mjs";
-import { guardAccount } from "./guard.mjs";
 import { openSpace, removeFolder, spaceProblem } from "./space.mjs";
-import { free, used, watchDisk } from "./watch.mjs";
+import { free, freeFiles, freeMemory, used, watchComputer } from "./watch.mjs";
 
 const { values: options } = parseArgs({ options: { bwrap: { type: "string", default: "/usr/bin/bwrap" }, only: { type: "string", default: "" }, host: { type: "string" } } });
-const GB = 2 ** 30, memory = totalmem(), ONE = { tasks: 2048, memory: Math.min(8 * GB, Math.floor(memory / 2)) }, ACCOUNT = Number(/^Max processes\s+(\d+)/m.exec(readFileSync("/proc/self/limits", "utf8"))?.[1] ?? 1 << 20), ALL = { tasks: Math.min(8192, Math.floor(ACCOUNT / 2)), memory: Math.floor(memory * 0.75) };
+const MB = 2 ** 20, GB = 2 ** 30, memory = totalmem(), ONE = { tasks: 2048, memory: Math.min(8 * GB, Math.floor(memory / 2)) }, ACCOUNT = Number(/^Max processes\s+(\d+)/m.exec(readFileSync("/proc/self/limits", "utf8"))?.[1] ?? 1 << 20), ALL = { tasks: Math.min(8192, Math.floor(ACCOUNT / 2)), memory: Math.floor(memory * 0.75) };
 const run = randomBytes(4).toString("hex");
 const say = line => process.stderr.write(`[space] ${line}\n`);
 const report = { ok: false, system: "", kernel: "", bubblewrap: "", systemd: "", controllers: [], checks: {}, numbers: {}, notAvailable: [], failed: {} };
@@ -33,8 +32,8 @@ const version = (file, ...args) => spawnSync(file, args, { encoding: "utf8", tim
 const root = options.host ?? mkdtempSync(join(realpathSync(homedir()), ".zeros-space-"));
 chmodSync(root, 0o700);
 const spaces = new Set();
-let limits, door, guard, made = 0;
-const refusals = [], guarded = [];
+let limits, door, made = 0;
+const refusals = [];
 
 /** The computer's own Node, when it is in a folder that holds nothing else. */
 const node = realpathSync(process.execPath), prefix = dirname(dirname(node));
@@ -70,6 +69,75 @@ const python = (code, ...args) => `/usr/bin/python3 -I -c ${"'" + code.replaceAl
 const equal = (got, wanted, what) => { if (got !== wanted) throw Error(`${what}: ${String(got).slice(0, 200)}`); };
 const holds = (truth, what) => { if (!truth) throw Error(String(what).slice(0, 300)); };
 class NotAvailable extends Error {}
+
+/** What one space can take that belongs to everybody. Each runs until somebody ends it. */
+const MOST_FILES = "import resource\n_, most = resource.getrlimit(resource.RLIMIT_NOFILE)\nresource.setrlimit(resource.RLIMIT_NOFILE, (most, most))\n";
+const FILL = "import os, socket, time\nos.chdir(os.path.expanduser('~'))\nname = 'full%d' % os.getpid()\nfull = os.open(name, os.O_CREAT | os.O_RDWR)\ndef fill():\n    while True:\n        try: os.write(full, bytes(4 << 20))\n        except OSError: time.sleep(0.1)\n";
+const TAKE = {
+  watched: MOST_FILES + `
+import os, select
+files, held = [os.pipe()[0] for _ in range(400)], []
+while True:
+    held.append(select.epoll())
+    for file in files: held[-1].register(file, select.EPOLLIN)`,
+  nameless: FILL + "os.unlink(name)\nfill()",
+  closed: FILL + "os.mkdir('closed' + name); os.mkdir('closed' + name + '/again'); os.rename(name, 'closed' + name + '/again/' + name); os.chmod('closed' + name + '/again', 0); os.chmod('closed' + name, 0)\nfill()",
+  hidden: FILL + "import ctypes\nos.unlink(name)\nctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\nfill()",
+  // One program fills it a piece at a time, and in between the file is only on its way from one end of a socket to the other.
+  sent: FILL + `
+import array
+one, two = socket.socketpair()
+os.unlink(name)
+while True:
+    try: os.write(full, bytes(64 << 20))
+    except OSError: pass
+    one.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [full]))])
+    os.close(full)
+    time.sleep(0.4)
+    full = array.array("i", two.recvmsg(1, 64)[1][0][2])[0]`,
+  small: "import os\nos.chdir(os.path.expanduser('~'))\nn = 0\nwhile True:\n    folder = 'small%d-%d' % (os.getpid(), n); os.mkdir(folder); n += 1\n    for k in range(1000): os.close(os.open(folder + '/%d' % k, os.O_CREAT))",
+  locks: MOST_FILES + `
+import fcntl, os, struct
+held = []
+while True:
+    held.append(os.open("/tmp/lock%d-%d" % (os.getpid(), len(held)), os.O_RDWR | os.O_CREAT))
+    for k in range(5000, 0, -1): fcntl.fcntl(held[-1], fcntl.F_SETLK, struct.pack("hhqqi", fcntl.F_WRLCK, os.SEEK_SET, k * 2, 1, 0))`,
+  memory: "import time\nx = []\nwhile True: x.append(bytearray(b'x' * (16 << 20)))",
+  shared: "import os, time\nfull = os.open('/dev/shm/full%d' % os.getpid(), os.O_CREAT | os.O_RDWR)\nwhile True:\n    try: os.write(full, bytes(1 << 20))\n    except OSError: time.sleep(0.1)",
+  watchers: "import ctypes, time\nlibc = ctypes.CDLL(None)\nwhile True:\n    if libc.inotify_init1(0) < 0: time.sleep(0.1)",
+  signals: "import os, signal, time\nsignal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGRTMIN + 1])\nimport ctypes\nlibc = ctypes.CDLL(None)\nwhile True:\n    if libc.sigqueue(os.getpid(), signal.SIGRTMIN + 1, None): time.sleep(0.1)",
+  sockets: MOST_FILES + `
+import socket, time
+server, held = socket.create_server(("127.0.0.1", 0)), []
+while True:
+    try:
+        one = socket.create_connection(server.getsockname()); two = server.accept()[0]; held += [one, two]
+        for end in (one, two):
+            end.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20); end.setblocking(False)
+            try:
+                while True: end.send(bytes(1 << 20))
+            except BlockingIOError: pass
+    except OSError: time.sleep(0.1)`,
+  processor: "while True: pass",
+  forks: "import os, time\nwhile True:\n    try:\n        if os.fork() == 0: time.sleep(100000)\n    except OSError: time.sleep(0.05)",
+};
+/** All of them, each again whenever it ended. What ends soon by a limit waits a little, so that the rest is under way. */
+const everything = () => `
+import os, time
+for name, wait, code in ${JSON.stringify(Object.entries(TAKE).map(([name, code]) => [name, ["watched", "watchers", "signals", "sockets", "processor"].includes(name) ? 0 : 10, code]))}:
+    if os.fork(): continue
+    time.sleep(wait)
+    print(name, flush=True)
+    while True:
+        time.sleep(0.2)
+        try: child = os.fork()
+        except OSError: continue
+        if child == 0:
+            try: exec(code, {})
+            finally: os._exit(1)
+        os.waitpid(child, 0)
+time.sleep(100000)`;
+const anotherNode = () => spawnSync(process.execPath, ["-e", "require('net').createServer().listen(0, () => { console.log('fine'); process.exit(0); })"], { encoding: "utf8", timeout: 60_000 }).stdout.trim();
 
 const CHECKS = {
   "nothing of the owner is inside": async () => {
@@ -119,6 +187,7 @@ if sys.argv[1] == "remove": libc.syscall(KEYCTL, 9, libc.syscall(KEYCTL, 10, -4,
     try {
       holds(own("look").startsWith("REACHED"), "the control can't read the planted key");
       equal((await s.run(python(code, "look"))).out.trim(), "closed 38", "the key");
+      equal((await s.run("cat /proc/keys /proc/key-users 2>/dev/null | wc -c")).out.trim(), "0", "the list of keys");
     } finally { own("remove"); await close(s); }
   },
   "dangerous system calls are closed": async () => {
@@ -141,16 +210,17 @@ call("perf", 298 if x else 241, buf, 0, -1, -1, 0)
 call("userfaultfd", 323 if x else 282, 0)
 call("unshare", 272 if x else 97, 0x10000000)
 call("clone3", 435, buf, 88)
+call("io_setup", 206 if x else 0, 1, buf)
 os.setsid() if os.getpid() != os.getsid(0) else None
 import fcntl, pty
 m, sl = pty.openpty()
 try: fcntl.ioctl(sl, 0x5412, b"x"); print("type OPEN")
 except OSError as e: print("type", e.errno)
 import socket
-for name, family, kind in (("vsock", 40, 1), ("crypto", 38, 5), ("packet", 17, 3), ("ip4", 2, 1), ("ip6", 10, 1), ("unix", 1, 1)):
-    try: socket.socket(family, kind); print(name, "OPEN")
+for name, family, kind, protocol in (("vsock", 40, 1, 0), ("crypto", 38, 5, 0), ("packet", 17, 3, 0), ("events", 16, 3, 15), ("audit", 16, 3, 9), ("routes", 16, 3, 0), ("ip4", 2, 1, 0), ("ip6", 10, 1, 0), ("unix", 1, 1, 0)):
+    try: socket.socket(family, kind, protocol); print(name, "OPEN")
     except OSError as e: print(name, e.errno)`) + "; mount -t tmpfs x /mnt 2>/dev/null && echo mount OPEN; true");
-      equal(out.trim().split("\n").join(", "), "fallocate 95, io_uring 38, bpf 1, perf 1, userfaultfd 38, unshare 1, clone3 38, type 1, vsock 97, crypto 97, packet 97, ip4 OPEN, ip6 OPEN, unix OPEN", "calls");
+      equal(out.trim().split("\n").join(", "), "fallocate 95, io_uring 38, bpf 1, perf 1, userfaultfd 38, unshare 1, clone3 38, io_setup 38, type 1, vsock 97, crypto 97, packet 97, events 93, audit 93, routes OPEN, ip4 OPEN, ip6 OPEN, unix OPEN", "calls");
       holds(statOf(join(s.temp, "big")) === 0, "a file grew all the same");
     } finally { await close(s); }
   },
@@ -326,28 +396,15 @@ time.sleep(float(sys.argv[1]))`;
       Object.assign(report.numbers, { watchersInside: taken, watchersLeft: left });
     } finally { await close(s); }
   },
-  "nobody can stop the account's own programs": async () => {
-    const s = await space(), quiet = await space();
-    guarded.length = 0;
+  "watched files end only the one that takes them": async () => {
+    const s = await space("watched", { limits: { ...ONE, memory: 300 * MB } }), quiet = await space();
     try {
-      // One space takes every watched file the account may have. Without the guard this very program would end here.
-      s.start(["/usr/bin/python3", "-I", "-c", `
-import os, resource, select
-_, most = resource.getrlimit(resource.RLIMIT_NOFILE)
-resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
-files, held = [os.pipe()[0] for _ in range(400)], []
-while True:
-    held.append(select.epoll())
-    for file in files:
-        while True:
-            try: held[-1].register(file, select.EPOLLIN); break
-            except OSError: pass`]);
-      for (let look = 0; look < 1800 && !guarded.length; look++) { await sleep(100); if (look % 5 === 0) holds(outside(), "the computer can't start a program"); }
-      holds(guarded.length === 1 && guarded[0] === s, guarded.length ? "another space was ended" : "nothing was noticed");
-      holds(!alive(s.group), "it still runs");
+      const taker = s.start(["/usr/bin/python3", "-I", "-c", TAKE.watched]);
+      const over = await Promise.race([taker.over, s.ended, sleep(300_000, "late")]);
+      holds(over !== "late", "it still runs");
+      holds(events(s.group, "memory.events", "oom_kill") > 0 || !alive(s.group), "the kernel ended nothing");
       equal((await quiet.run("echo fine", { timeout: 60_000 })).out.trim(), "fine", "the other space");
-      const node = spawnSync(process.execPath, ["-e", "require('net').createServer().listen(0, () => { console.log('fine'); process.exit(0); })"], { encoding: "utf8", timeout: 30_000 });
-      equal(node.stdout.trim(), "fine", "another Node of the account");
+      equal(anotherNode(), "fine", "another Node of the account");
     } finally { await close(s); await close(quiet); }
   },
   "a full disk ends the one that fills it": async () => {
@@ -355,7 +412,7 @@ while True:
     if (spare < 8 * GB) throw new NotAvailable("Less than 8 GB are free here.");
     // The product keeps 10 GB free and gives 20 GB to each. Here both are small, so that the test fits every disk.
     const s = await space(), quiet = await space(), ended = [];
-    const watch = watchDisk(root, spaces, { each: 100 * GB, stay: spare - 3 * GB, step: GB / 2, ended: (which, why) => ended.push([which, why]) });
+    const watch = watchComputer(root, spaces, { each: { bytes: 100 * GB }, stay: { bytes: spare - 3 * GB }, step: GB / 2, ended: (which, why) => ended.push([which, why]) });
     try {
       await quiet.run("head -c 200M /dev/zero > ~/some");
       s.start(["/bin/bash", "-c", "for i in 1 2 3 4; do head -c 100G /dev/zero > ~/full$i & done; wait"]);
@@ -372,13 +429,68 @@ while True:
     } finally { watch.stop(); await close(s); await close(quiet); }
     removeFolder(s.home);
     // One that is too large on its own, while enough is free.
-    const large = await space(), over = [], other = watchDisk(root, spaces, { each: GB, stay: 0, step: GB / 2, ended: (which, why) => over.push([which, why]) });
+    const large = await space(), over = [], other = watchComputer(root, spaces, { each: { bytes: GB }, stay: { bytes: 0 }, step: GB / 2, ended: (which, why) => over.push([which, why]) });
     try {
       large.start(["/bin/bash", "-c", "head -c 2G /dev/zero > ~/large; sleep 60"]);
       for (let look = 0; look < 1200 && !over.length; look++) await sleep(50);
       holds(over.length === 1 && over[0][1] === "too-large", "nobody ended it");
-      holds(await used(large) >= GB, "it was ended too early");
+      holds((await used(large)).bytes >= GB, "it was ended too early");
     } finally { other.stop(); await close(large); removeFolder(large.home); }
+  },
+  "what hides on the disk is found": async () => {
+    if (free(root) < 4 * GB) throw new NotAvailable("Less than 4 GB are free here.");
+    const files = freeFiles(root), took = {};
+    for (const [name, code, stay] of [["a file without a name", TAKE.nameless], ["a closed folder", TAKE.closed], ["a closed program", TAKE.hidden], ["a file on its way", TAKE.sent], ["many small files", TAKE.small, files]]) {
+      if (name === "many small files" && files === null) continue;
+      const s = await space(), quiet = await space(), ended = [], at = Date.now();
+      await quiet.run("head -c 100M /dev/zero > ~/some");
+      const watch = watchComputer(root, spaces, { each: { bytes: 100 * GB }, stay: stay ? { bytes: 0, files: freeFiles(root) - 20_000 } : { bytes: free(root) - GB, files: 0 }, ended: (which, why) => ended.push([which, why]) });
+      try {
+        s.start(["/usr/bin/python3", "-I", "-c", code]);
+        for (let look = 0; look < 3600 && !ended.length; look++) await sleep(50);
+        took[name] = Math.round((Date.now() - at) / 100) / 10;
+        holds(ended.length === 1 && ended[0][0] === s && ended[0][1] === "disk-full", `${name}: ended ${ended.map(([which, why]) => (which === s ? "the right one" : "another") + " " + why).join() || "nobody"}`);
+        equal((await quiet.run("echo fine", { timeout: 60_000 })).out.trim(), "fine", name + ", the other one");
+      } finally { watch.stop(); await close(s); await close(quiet); removeFolder(s.home); removeFolder(quiet.home); }
+    }
+    report.numbers.hiddenSeconds = took;
+  },
+  "memory that no group is charged for ends the one that takes it": async () => {
+    const s = await space(), quiet = await space(), ended = [];
+    await quiet.run("echo fine");
+    const watch = watchComputer(root, spaces, { stay: { bytes: 0, files: 0, memory: freeMemory() - 100 * MB }, ended: (which, why) => ended.push([which, why]) });
+    try {
+      s.start(["/usr/bin/python3", "-I", "-c", TAKE.locks]);
+      for (let look = 0; look < 3600 && !ended.length; look++) await sleep(50);
+      holds(ended.length === 1 && ended[0][0] === s && ended[0][1] === "memory-full", "ended " + (ended.map(([which, why]) => (which === s ? "the right one" : "another") + " " + why).join() || "nobody"));
+      equal((await quiet.run("echo fine", { timeout: 60_000 })).out.trim(), "fine", "the other one");
+    } finally { watch.stop(); await close(s); await close(quiet); }
+  },
+  "one person's space never ends another's": async () => {
+    if (free(root) < 6 * GB) throw new NotAvailable("Less than 6 GB are free here.");
+    // Everything at once from one space, while two others and the computer's own programs have to answer all the time.
+    const s = await space(), others = [await space(), await space()], ended = [], worst = { space: 0, computer: 0 };
+    let going = true, answers = 0;
+    const timed = async (name, ask) => { while (going) { const at = Date.now(); equal(await ask(), "fine", name === "space" ? "another space" : "the computer"); worst[name] = Math.max(worst[name], Date.now() - at); answers++; await sleep(200); } };
+    const watch = watchComputer(root, spaces, { each: { bytes: 100 * GB }, stay: { bytes: free(root) - 3 * GB, ...(freeFiles(root) !== null && { files: freeFiles(root) - 100_000 }) }, ended: (which, why) => ended.push([which, why]) });
+    try {
+      const all = s.start(["/usr/bin/python3", "-I", "-c", everything()]);
+      const answering = Promise.all([...others.map(other => timed("space", async () => (await other.run("echo fine", { timeout: 60_000 })).out.trim())),
+        timed("computer", () => new Promise(done => { const child = spawn("/bin/echo", ["fine"], { stdio: ["ignore", "pipe", "ignore"] }); let out = ""; child.stdout.on("data", data => { out += data; }); child.once("error", error => done(String(error.code))); child.once("close", () => done(out.trim())); }))]);
+      answering.catch(() => { going = false; });
+      let said = "";
+      for (let look = 0; look < 3600 && going && alive(s.group) && !ended.length; look++) { await sleep(50); said = all.out || said; }
+      await sleep(3_000);
+      going = false;
+      await answering;
+      const started = new Set(said.trim().split("\n")), missing = Object.keys(TAKE).filter(name => !started.has(name));
+      holds(!missing.length, "it never got to " + missing.join(", "));
+      holds(!alive(s.group), "it still runs");
+      holds(ended.every(([which]) => which === s), "another space was ended");
+      for (const other of others) holds(alive(other.group), "another space is gone");
+      equal(anotherNode(), "fine", "another Node of the account");
+      report.numbers.everything = { endedFor: ended[0]?.[1] ?? "by itself", answers, slowestSpaceSeconds: Math.round(worst.space / 100) / 10, slowestComputerSeconds: Math.round(worst.computer / 100) / 10 };
+    } finally { going = false; watch.stop(); await close(s); await Promise.all(others.map(close)); removeFolder(s.home); }
   },
   "the end leaves no process": async () => {
     const s = await space();
@@ -402,7 +514,8 @@ import os
 for n in range(4000):
     os.mkdir("d" * 100); os.chdir("d" * 100)
 os.chdir("/tmp"); os.mkdir("closed"); open("closed/file", "w").close(); os.symlink("/", "closed/root"); os.chmod("closed", 0)`) , { cwd: "/tmp" });
-      holds(await used(s) > 0, "its size can't be counted");
+      const row = await used(s);
+      holds(row.bytes > 0 || row.unknown, "its size can't be counted");
     } finally { await close(s); await close(other); }
     removeFolder(s.temp);
     holds(!existsSync(s.temp) && existsSync("/usr/bin/env"), "the folder is still there");
@@ -459,7 +572,6 @@ async function start() {
   limits = systemdGroups("zerosproof" + run, ALL);
   report.controllers = limits.controllers;
   door = await openDoor(join(root, "door.sock"), { names: [...NAMES, "inside.example", "mixed.example", "metadata.example", "six.example"], lookup, refused: (name, text) => refusals.push(text) });
-  guard = await guardAccount(limits.path, spaces, { ended: which => guarded.push(which) });
 }
 
 if (options.host) {
@@ -483,7 +595,6 @@ try {
   report.ok = Object.values(report.checks).every(Boolean) && !report.notAvailable.length && !options.only;
 } catch (error) { report.reason = String(error.message).slice(0, 700); } finally {
   await Promise.all([...spaces].map(s => s.end().catch(() => {})));
-  guard?.stop();
   door?.close();
   limits?.close();
   try { removeFolder(root); } catch { report.ok = false; report.reason ??= "Its folder couldn't be removed."; }
