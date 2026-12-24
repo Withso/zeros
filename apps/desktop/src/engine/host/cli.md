@@ -295,6 +295,26 @@ zeros host bubblewrap clear --profile <absolute-folder>
 
 `set` refuses a path too long to record (the setting holds 4096 bytes), an executable reached through a link, one that you or root don't own, one that another account could change through write access to it or a folder above it, one whose digest doesn't match, and one that can't start the isolated shell. A refused `set` keeps the previous setting. Every start with `--terminal` (in a terminal, as a service or through Relay) checks the file the same way, and before each terminal or agent command confirms the file itself is unchanged. If a check fails, or the setting changes while the host is starting, terminals stay unavailable, and the host never falls back to `/usr/bin/bwrap`. Its console says why and what to run, and files, Git and chats keep working. `status` checks it now. `clear` returns to `/usr/bin/bwrap` from the next start. The setting is kept in the profile's private `bubblewrap.json`. Only these commands change it, and no controller can. The isolation is the same with either executable, and nothing is downloaded.
 
+### Let somebody run programs without trusting them
+
+On a Linux computer of an organization, someone you set to **Isolated** gets a terminal, Setup and Run in their own workspaces. All three share one closed space per workspace: it sees that checkout, a home folder of its own and the programs in `/usr`, and nothing else of this computer. It has at most half of the memory (8 GB at most) and 2,048 processes. Agents need trust.
+
+```sh
+zeros host spaces status --profile <absolute-folder>
+zeros host people set <account> --project <project>=read,edit --isolated --preview <slot>/<lease> --profile <absolute-folder>
+zeros host spaces allow packages.example.com --profile <absolute-folder>
+zeros host spaces add-tools /opt/node --profile <absolute-folder>
+```
+
+- **`status`** names everything this computer lacks, with the commands to run. None of them needs a restart of the host, except where it says so. `zeros host doctor` shows the same.
+- **The way out** is HTTPS to the usual package registries and to the names you allow, and nothing else: no other port, and no address in your own network. All of GitHub can be reached, so somebody can send their files there. Only the name is checked, so another site behind the same provider as an allowed one may be reachable too.
+- **Private packages** need a sign-in that the space doesn't have. Someone can add their own in its home folder, which stays until the workspace is removed.
+- **`add-tools`** puts a folder into every space, read-only, with its `bin` first in the path. It refuses folders that hold files only this account may read, such as sign-ins, and those that others can change. Each opening looks again, and leaves such a folder out.
+- **What a space can still see:** the names of folders on this computer that lead to its own checkout, with the name of this account in them.
+- **A space that takes too much ends:** more than 20 GB or two million files, the most of what is left when this computer has less than 10 GB or little memory free, or more than 500 requests to the internet a second. Its terminal says why. Files stay, and it opens again only when that person asks.
+- **Once somebody isolated ran something in a workspace, it stays closed for everybody,** also when you trust them later: no agent and no full terminal there. Its files can still be read, committed and pushed. Make a new workspace from the branch to go on with an agent, after you have looked at what is in it.
+- **Handing a workspace to somebody isolated** shows them every file in it, also ignored ones with keys.
+
 ### Store the unlock key
 
 `host init` offers to store the profile's unlock key so the host can start without the phrase, as a startup service must after a reboot. Answer `y` to store it, or store it later while the host is stopped:

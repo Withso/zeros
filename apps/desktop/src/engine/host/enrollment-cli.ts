@@ -8,6 +8,7 @@ import { runCliAccount, type CliAccountDependencies } from "../../cli-account";
 import { callHostAdmin, HostNotRunningError, type HostAdminOp, type HostAdminResult } from "./admin-channel";
 import { hostDeviceSigner } from "./device-key-store";
 import { HostDirectoryStore } from "./directory-store";
+import { problemsHere } from "./spaces-setting";
 import { EnrollmentError, enrollHost, HostEnrollments, MachineAdministration, type Assigned, type EditableWorkspace, type EnrollmentAccount, type EnrollmentView, type MachinePerson, type OwnedWorkspace } from "./enrollment";
 import { readHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
@@ -118,6 +119,8 @@ const levelWord = (person: MachinePerson) => { const { level, partly } = remoteP
 
 export type EnrollmentDeps = Pick<RelayHostDeps, "secret" | "unlockStore" | "out" | "err"> & {
   account?: CliAccountDependencies;
+  /** What this computer lacks for closed spaces. */
+  spacesProblems?: (root: string) => Promise<string[]>;
   /** Runs `work` as the signed-in person of this Dev preview; tests replace it. */
   signedIn?: (lease: string, work: (account: EnrollmentAccount) => Promise<void>) => Promise<number>;
 };
@@ -263,11 +266,16 @@ export async function runEnrollment(args: readonly string[], deps: EnrollmentDep
         const { workspaceId, accountId } = command;
         const assigned = await onHost<Assigned>(root, { op: "enrollment.assign", workspaceId, accountId }, result => "assigned" in result ? result.assigned : undefined, records => records.assign(workspaceId, accountId));
         out(`Workspace ${workspaceId} is ${assigned.name}'s now.`);
+        if (assigned.isolated) out(`${assigned.name} is isolated here. Their terminal shows them every file in it, also those the app hides, such as ignored ones with keys.`);
         if (!assigned.trusted) out("Nobody trusted here had it before. Look at what is in it before anyone runs it.");
         return 0;
       }
       default: {
         const { machineId } = await enrolled(root);
+        if (command.kind === "people-set" && remotePersonLevel(command.person).level === "isolated") {
+          const missing = await (deps.spacesProblems ?? problemsHere)(root);
+          if (missing.length) throw new EnrollmentError(["This computer can't keep a space for them yet. Nothing was changed.", ...missing].join("\n"));
+        }
         // Read before the change: afterwards the host no longer says what this person could reach.
         const could = "accountId" in command ? await editable(root, command.accountId) : [];
         return await signedIn(command.lease, async account => {

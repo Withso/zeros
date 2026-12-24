@@ -1,12 +1,13 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import type { DoorOptions } from "../space/door";
-import type { JobOptions, Space, SpaceProblem } from "../space/space";
+import type { JobOptions, Space, SpaceOptions, SpaceProblem } from "../space/space";
 import type { EndedFor } from "../space/watch";
 import { HostSpaces, type HostSpacesDeps } from "../spaces";
 
 /** Spaces that are only noted down: what each job was asked, and an end to every one of them. */
-export function notedSpaces(root: string, checkout: string, deps: Partial<HostSpacesDeps> = {}) {
+export function notedSpaces(root: string, checkout: string, { stoppable = true, ...deps }: Partial<HostSpacesDeps> & { stoppable?: boolean } = {}) {
+  const asked: SpaceOptions[] = [];
   const log: string[] = [], doors: DoorOptions[] = [], jobs: { argv: readonly string[]; options: JobOptions; exit(code: number | null): void; typed: string[] }[] = [];
   let ended!: (space: Space, why: EndedFor) => void, problem: SpaceProblem | null = null;
   const live: Space[] = [];
@@ -17,6 +18,7 @@ export function notedSpaces(root: string, checkout: string, deps: Partial<HostSp
     door: async (_, options) => { doors.push(options!); return { close: () => { log.push("door closed"); } }; },
     watch: (_, __, options) => { ended = options.ending as unknown as typeof ended; return { stop: () => { log.push("watch stopped"); } }; },
     open: async options => {
+      asked.push(options);
       hooks.onOpen?.();
       log.push("opens " + options.folder.split("/").at(-1));
       mkdirSync(join(options.folder, "home"), { recursive: true });
@@ -29,7 +31,7 @@ export function notedSpaces(root: string, checkout: string, deps: Partial<HostSp
           const exit = (code: number | null) => { running.delete(exit); done({ code, out: "" }); }, typed: string[] = [];
           running.add(exit);
           jobs.push({ argv, options, exit, typed });
-          return { over: new Promise(resolve => { done = resolve; }), out: "", stop: () => exit(-9), write: (text: string) => typed.push(text), resize() {} };
+          return { over: new Promise(resolve => { done = resolve; }), out: "", stop: () => { if (stoppable) exit(-9); }, write: (text: string) => typed.push(text), resize() {} };
         },
         async end() { if (gone) return true; gone = true; log.push("ends"); for (const exit of [...running]) exit(null); over(0); return true; },
       } as unknown as Space;
@@ -43,5 +45,5 @@ export function notedSpaces(root: string, checkout: string, deps: Partial<HostSp
     pty.onExit(() => { seen.exits++; });
     return { pty, seen };
   };
-  return { host, log, set onOpen(hear: () => void) { hooks.onOpen = hear; }, doors, jobs, live, terminal, ended: (space: Space, why: EndedFor) => ended(space, why), setProblem: (next: SpaceProblem | null) => { problem = next; } };
+  return { host, log, options: asked, set onOpen(hear: () => void) { hooks.onOpen = hear; }, doors, jobs, live, terminal, ended: (space: Space, why: EndedFor) => ended(space, why), setProblem: (next: SpaceProblem | null) => { problem = next; } };
 }

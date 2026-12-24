@@ -119,6 +119,28 @@ it("says which name was refused, once, to everybody in the space", async () => {
   expect(doors[0]!.names).toEqual(expect.arrayContaining(["registry.npmjs.org", "packages.example.com"]));
 });
 
+it("ends a space that asks for the internet without end", async () => {
+  const { host, doors, terminal } = made(), { pty, seen } = terminal();
+  await pty.ready;
+  doors[0]!.tooMany!();
+  await vi.waitFor(() => expect(seen.text).toContain("This space was ended. A program in it asked for the internet more than 500 times a second."));
+  expect(host.active).toBe(false);
+  pty.kill("SIGKILL");
+});
+
+it("leaves a folder of tools out once a file only this account may read lies in it, and says so", async () => {
+  const good = folder(), bad = folder(), given: (readonly string[] | undefined)[] = [], root = folder(), checkout = folder();
+  const { host, options } = notedSpaces(root, checkout, { setting: () => ({ names: [], tools: [good, bad, join(good, "gone")] }), refusesTools: async path => path === bad ? bad + "/auth.json is only for this account." : null });
+  const pty = host.shell("blue-fox", "one")(checkout, { cols: 80, rows: 24 }, () => true), seen: string[] = [];
+  pty.onData(text => seen.push(text));
+  await pty.ready;
+  given.push(options[0]!.tools);
+  expect(given).toEqual([[good]]);
+  expect(seen.join("")).toContain(`${bad} isn't in this space any more. Its administrator has to look at it.`);
+  expect(seen.join("")).not.toContain("auth.json");
+  pty.kill("SIGKILL");
+});
+
 it("opens nothing when the computer can't keep it apart, is nearly full or the person lost access meanwhile", async () => {
   const { host, log, terminal, setProblem } = made();
   setProblem({ state: "apparmor", text: "for the administrator only" });

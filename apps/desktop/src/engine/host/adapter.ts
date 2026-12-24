@@ -48,6 +48,7 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
+import { HostSpacesSchema } from "@zeros/protocol/remote-host-spaces";
 import { HostUpdateSchema } from "@zeros/protocol/remote-host-update";
 import type { HostUpdate } from "./host-update";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS, type HostAgentChange, type HostAgentRead } from "@zeros/protocol/remote-host-agents";
@@ -131,7 +132,9 @@ export interface HostEnginePort {
   openHistory?(notify: (event: RemoteHistoryEvent) => void): StoredChatHistory;
   scriptCheckout?(native: string, repository: string, start: boolean): Promise<{ cwd: string; current(): boolean } | null>;
   /** Whom its workspace terminals may serve. Absent: it has none. */
-  readonly terminalIsolation?: TerminalIsolation;
+  terminalIsolation?(forSpace: boolean): TerminalIsolation;
+  /** Whether it keeps closed spaces: `ready`, or one fixed word for what is missing. */
+  spaceState?(): Promise<string>;
   terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
     { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean): Promise<unknown>;
   /** `seen`: leaves out names that work in any other workspace gave the shared repository. */
@@ -202,6 +205,8 @@ export interface HostEnginePort {
    */
   startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
+  /** Ends the closed spaces, with everything in them. */
+  stopSpaces?(): Promise<void>;
   busyForUpdate?(): boolean;
   /**
    * Opens a terminal running the provider's own login, while `authorized`
@@ -1453,7 +1458,11 @@ export class HostAdapter {
 
   /** A turn in this native workspace has not finished, whatever became of its binding. */
   hasTurnIn(nativeWorkspaceId: string): boolean {
-    return !!this.deps.scripts?.inWorkspace(nativeWorkspaceId) || [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
+    return !!this.deps.scripts?.inWorkspace(nativeWorkspaceId) || this.runsAgentIn(nativeWorkspaceId);
+  }
+
+  runsAgentIn(nativeWorkspaceId: string): boolean {
+    return [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
   }
 
   /** An attachment stays in use until its originating turn ends. */
@@ -1833,7 +1842,10 @@ export class HostAdapter {
     if (Object.hasOwn(HOST_AGENT_READS, operation) || operation === "hostUpdate.show" || operation === "hostSpaces.show") {
       if (destination?.kind !== "host") return refuse("invalid-request");
       if (destination.hostId !== session.hostId) return refuse("wrong-host");
-      if (operation === "hostSpaces.show") return refuse(this.managesAgents(session) ? "not-available" : "capability-not-granted");
+      if (operation === "hostSpaces.show") {
+        if (!this.managesAgents(session)) return refuse("capability-not-granted");
+        return this.deps.port.spaceState ? { ok: true, result: HostSpacesSchema.parse({ state: await this.deps.port.spaceState() }) } : refuse("not-available");
+      }
       if (operation === "hostUpdate.show") {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
         return this.deps.update ? { ok: true, result: HostUpdateSchema.parse(this.deps.update.show()) } : refuse("not-available");
@@ -2135,7 +2147,7 @@ export class HostAdapter {
       scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
-      hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: false, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
+      hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
     if (!port.macOwner) return catalog;
@@ -2212,15 +2224,17 @@ export class HostAdapter {
     if (!access || !account || !port.scriptCheckout) return null;
     const current = () => this.finalCheck(session, "read", target, workspaceId).ok &&
       access.member(session.controllerId, repositoryId)?.accountId === account;
-    const allowed = () => {
-      const binding = this.visibleBinding(session, workspaceId);
-      return !!binding && this.launchDecision(session, binding, launch).ok;
+    const shell = () => {
+      const binding = this.visibleBinding(session, workspaceId), decision = binding && this.launchDecision(session, binding, launch);
+      return decision?.ok ? decision.shell : null;
     };
+    // It ends when it would start in another way now, also into and out of a space.
+    const first = shell(), allowed = () => first !== null && shell() === first;
     if (!current() || (start && !allowed())) return null;
     const checkout = await port.scriptCheckout(native, repositoryId, start);
     const binding = this.visibleBinding(session, workspaceId);
     if (!checkout || !binding || !current()) return null;
-    return { native, generation, cwd: checkout.cwd, account, owner: access.sharing(binding)?.owner === account,
+    return { native, generation, cwd: checkout.cwd, account, owner: access.sharing(binding)?.owner === account, ...(first === "space" && { space: true }),
       current: () => current() && checkout.current(), launch: allowed };
   }
 
@@ -2290,7 +2304,8 @@ export class HostAdapter {
     else this.waiting.delete(chatId);
   }
 
-  async stopScripts() { await this.deps.scripts?.close(); }
+  /** Before the terminals: somebody in a closed space can keep each program there from ending, but not the space. */
+  async stopScripts() { await Promise.all([this.deps.scripts?.close(), this.deps.port.stopSpaces?.()]); }
 
   stopQueuedTurns(): void {
     this.deps.port.stopPreparations?.();
@@ -2436,19 +2451,21 @@ export class HostAdapter {
       if (capability === "run-agent") this.assertAdministersSignIns(session);
       this.assertAccess(session, "read", target, workspaceId);
       this.assertAccess(session, "edit", target, workspaceId);
-      const fullAllowed = () => {
-        const binding = this.visibleBinding(session, workspaceId);
-        if (!binding) return false;
-        const decision = this.launchDecision(session, binding, "terminal");
-        return decision.ok && decision.shell === "full";
+      const kind = () => {
+        const binding = this.visibleBinding(session, workspaceId), decision = binding && this.launchDecision(session, binding, "terminal");
+        return decision?.ok ? decision.shell : null;
       };
-      const full = command.operation === "PTY_CREATE" && !!this.deps.access && fullAllowed();
+      // A terminal ends when it would open in another way now.
+      const opens = command.operation === "PTY_CREATE" && this.deps.access ? kind() : null;
+      const account = opens === "space" ? this.deps.access?.member(session.controllerId, target.repositoryId)?.accountId : undefined;
+      // Without it the port would open the separated shell instead, which nothing limits.
+      if (opens === "space" && !account) throw new HostFailure("access-changed");
       const result = await this.deps.port.terminal?.(native, target.repositoryId, {
         controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
-        ...(full && { fullTerminal: true }),
+        ...(opens === "full" && { fullTerminal: true }), ...(account && { space: account }),
       }, command, () => capability === "run-agent"
         ? this.loginTerminal(operation, params) && this.signInAllowed(session, target, workspaceId)
-        : this.terminalAllowed(session, target, workspaceId) && (!full || fullAllowed()));
+        : this.terminalAllowed(session, target, workspaceId) && (!opens || kind() === opens));
       if (result == null) throw new HostFailure("host-operation-failed");
       const verified = terminalResults[command.operation].safeParse(result);
       if (!verified.success) throw new OutcomeUnknown();

@@ -4,6 +4,7 @@ import { accountGitAuthor, hasGitAuthor, writesCommit } from "./git-author";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { TerminalIsolation } from "./launch-decision";
 import { accountShell } from "./account-shell";
+import type { HostSpaces } from "./spaces";
 import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { HOST_SESSION_MODES, isHostSessionProvider, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
@@ -173,13 +174,17 @@ export class RealHostEnginePort implements HostEnginePort {
   readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   /**
-   * Nobody untrusted, on any system. The shell runs as the account that runs
-   * this host and everyone's agents, with no limit on its processes, memory or
-   * disk, so one person could stop the computer for all of them.
+   * Nobody untrusted without a closed space. The separated shell runs as the
+   * account that runs this host and everyone's agents, with no limit on its
+   * processes, memory or disk, so one person could stop the computer for all
+   * of them. `forSpace`: whether it is asked for one.
    */
-  get terminalIsolation(): TerminalIsolation {
-    return this.terminals.hasIsolatedShell ? "trusted" : "none";
+  terminalIsolation(forSpace: boolean): TerminalIsolation {
+    if (!this.terminals.hasIsolatedShell) return "none";
+    return forSpace && this.spaces?.state === "ready" ? "anyone" : "trusted";
   }
+  /** `ready`, or one fixed word for what this computer lacks for closed spaces. */
+  async spaceState(): Promise<string> { return await this.spaces?.look() ?? (process.platform === "linux" ? "off" : "not-linux"); }
   /**
    * Provider sign-ins, on a host with an inventory: terminals that run a
    * provider's own login outside any workspace sandbox. They need no terminal
@@ -202,6 +207,7 @@ export class RealHostEnginePort implements HostEnginePort {
     // Built where the inventory is, so this module never loads a provider's
     // login code: a bundle of the port alone stays free of provider SDKs.
     signIns?: HostSignIns,
+    readonly spaces?: HostSpaces,
   ) {
     if (agents) this.listAgents = params => this.agentRows(agents, params);
     this.signIns = signIns ?? null;
@@ -536,6 +542,7 @@ export class RealHostEnginePort implements HostEnginePort {
       started = true;
       await deleteWorkspace({ workspaceId: nativeWorkspaceId, includeBranch: options.deleteBranch });
       const settled = await settleBackgroundRemovals();
+      await this.spaces?.forget(nativeWorkspaceId);
       if (!settled || getWorkspaceById(nativeWorkspaceId) || lstatSync(ws.path, { throwIfNoEntry: false })) return { state: "incomplete" };
       return { state: "removed", branchRemoved: options.deleteBranch && !(await branchRef()) };
     } catch {
@@ -564,10 +571,15 @@ export class RealHostEnginePort implements HostEnginePort {
     }
   }
 
+  /** Ends what agents of this workspace's chats keep open between turns. */
+  async endAgentsIn(nativeWorkspaceId: string): Promise<void> {
+    await this.sessions?.endIn(nativeWorkspaceId);
+  }
+
   /** A shell the host started in this workspace's checkout has not exited yet. */
-  terminalsIn(nativeWorkspaceId: string): boolean {
+  terminalsIn(nativeWorkspaceId: string, outsideOnly = false): boolean {
     const ws = getWorkspaceById(nativeWorkspaceId);
-    return !!ws && !!this.terminals.usesDirectory(ws.path);
+    return !!ws && !!this.terminals.usesDirectory(ws.path, outsideOnly);
   }
 
   /** Approved, not retired, and still the recorded checkout (folder and Git directory identity). */
@@ -833,13 +845,15 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   busyForUpdate(): boolean {
-    return !!this.terminals.activeForUpdate || !!this.signIns?.activeForUpdate || !!this.installs?.activeForUpdate ||
+    return !!this.terminals.activeForUpdate || !!this.spaces?.active || !!this.signIns?.activeForUpdate || !!this.installs?.activeForUpdate ||
       !!this.sessions?.activeForUpdate || !!this.textTurns?.activeForUpdate;
   }
 
   async stopTurns(): Promise<void> {
-    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop(), this.installs?.stop()]);
+    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop(), this.installs?.stop(), this.spaces?.stop()]);
   }
+
+  async stopSpaces(): Promise<void> { await this.spaces?.stop(); }
 
   /**
    * Opens a terminal running `provider`'s own login (`HostSignIns`) for a
@@ -898,12 +912,12 @@ export class RealHostEnginePort implements HostEnginePort {
       if (command.operation !== "PTY_LIST") return this.signIns.control(scope, command);
       return this.signIns.list(scope, command.params as Extract<TerminalQuery, { terminalId: string }>);
     }
-    if (command.operation === "PTY_CREATE" && !scope.fullTerminal && !this.terminals.hasIsolatedShell) return null;
+    if (command.operation === "PTY_CREATE" && (scope.space ? !this.spaces : !scope.fullTerminal && !this.terminals.hasIsolatedShell)) return null;
     const proof = command.operation === "PTY_CREATE" ? await this.programCheckout(native, repository) : await this.ownedCheckout(native, repository, true);
     if (!proof || !authorized()) return null;
     const valid = () => this.sameWorktree(proof) && authorized();
     if (command.operation === "PTY_CREATE") return this.terminals.open(scope, proof.path, command.params, valid,
-      scope.fullTerminal ? { spawn: accountShell } : undefined);
+      scope.space ? { spawn: this.spaces!.shell(native, scope.space), readyMs: 60_000 } : scope.fullTerminal ? { spawn: accountShell } : undefined);
     if (command.operation === "PTY_LIST") return this.terminals.list(scope, command.params);
     return this.terminals.control(scope, command);
   }

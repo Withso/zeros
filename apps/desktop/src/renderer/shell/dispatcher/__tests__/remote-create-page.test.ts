@@ -193,7 +193,7 @@ it("goes on with the workspace it has when only the chat was refused", async () 
   await show();
   await write("Fix the menu");
   await click("Create");
-  expect(refused()).toContain("only people its administrator trusts");
+  expect(refused()).toContain("Only people this computer’s administrator trusts");
   expect([prompt().value, offered(), off()]).toEqual(["Fix the menu", "Open workspace", false]);
   c.answers["chats.upsert"] = made;
   await write("Fix the menu and the tab");

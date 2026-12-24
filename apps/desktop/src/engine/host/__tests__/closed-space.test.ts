@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmdirSync, rmSync, statSync, symlink
 import { connect, createServer, type AddressInfo, type NetConnectOpts } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { openDoor, reachable } from "../space/door";
 import { COUNT } from "../space/count";
 import { spaceFilter } from "../space/filter";
@@ -44,6 +44,20 @@ it.skipIf(process.platform === "win32")("lets a space out only by HTTPS, to allo
   for (const head of ["GET http://good.example/ HTTP/1.1", "CONNECT 10.0.0.1:443:443 HTTP/1.1", "nonsense"]) expect(await first(head)).toBe("HTTP/1.1 403 Only HTTPS leaves this space.");
   expect(refused).toHaveLength(8);
   expect(dialed).toHaveLength(1);
+});
+
+it.skipIf(process.platform === "win32")("says when a space knocks at its door without end, and not for one busy second", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "door-")), path = join(folder, "door.sock");
+  let told = 0, at = 1_000;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => at);
+  const door = await openDoor(path, { names: [], tooMany: () => { told++; } });
+  onTestFinished(() => { clock.mockRestore(); door.close(); rmSync(folder, { recursive: true, force: true }); });
+  const knock = async (times: number) => { for (let left = times; left > 0; left -= 50) await Promise.all(Array.from({ length: Math.min(50, left) }, () => new Promise<void>(done => { const client = connect(path, () => client.end()); client.on("close", () => done()).on("error", () => done()).resume(); }))); at += 1_000; };
+  for (const times of [600, 600, 20, 600, 600]) await knock(times);
+  await knock(1);
+  expect(told).toBe(0);
+  for (const times of [600, 600, 600, 600]) await knock(times);
+  expect(told).toBe(1);
 });
 
 /** Runs the filter as the kernel does, for one call. */

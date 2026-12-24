@@ -8,10 +8,11 @@ import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { createRunDirectory } from "../env/private-directory";
 import { linuxBubblewrap } from "./bubblewrap-setting";
 import { readPrivateFile, writePrivateFile } from "./private-file";
 import { NAMES } from "./space/door";
-import { spacesProblems, type SpacesSetting } from "./spaces";
+import { HostSpaces, spacesProblems, type SpacesSetting } from "./spaces";
 import { trustedPath } from "./trusted-executable";
 import { checkedProfileRoot } from "./unlock-cli";
 
@@ -90,3 +91,7 @@ export async function problemsHere(root: string): Promise<string[]> {
   try { bubblewrap = (await linuxBubblewrap(root, line => { said = line; })).executable(); } catch { return [said || "This profile's Bubblewrap can't be used. Run: zeros host bubblewrap status"]; }
   return (await spacesProblems(bubblewrap)).map(({ text }) => text);
 }
+
+/** The spaces of the host that serves this profile. */
+export const profileSpaces = (root: string, bwrap: () => string): HostSpaces =>
+  new HostSpaces({ root, bwrap, runtimeDir: () => createRunDirectory("spaces-", "0123456789abcdef.door"), setting: () => readSpacesSetting(root), refusesTools: folder => toolsProblem(folder, root) });
