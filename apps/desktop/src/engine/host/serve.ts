@@ -17,6 +17,7 @@ import { HostEnrollments } from "./enrollment";
 import { HostAutomationChoices } from "./automation";
 import { askHandoversAt, HandoverRequests, type AskHandovers, type HandoverRequestsOptions } from "./handover-requests";
 import { HostHandouts } from "./handouts";
+import { HostSentWork } from "./sent-work";
 import { HostHandovers } from "./handovers";
 import { hostSigned } from "./named-room";
 import { ServerHandovers } from "./server-handovers";
@@ -397,7 +398,7 @@ export function composeHostServices(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
-    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), fromServer: !!fromServer, heardFromServer: () => heard(),
+    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });

@@ -16,8 +16,13 @@ import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueu
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import type { HostAutomationChoices } from "./automation";
 import type { HandoutApp, HostHandouts } from "./handouts";
-import { HANDOUT_READS, type HandoutFrame, type HandoutRead } from "../../../shared/agent-handout";
-import { handoverDigest, handoverEnd, handoverLevel, handoverMode, type AgentHandoverResult, type HandoverStanding, type HostHandovers } from "./handovers";
+import { HostElsewhere } from "./elsewhere";
+import { standingOnce } from "./handed-work";
+import type { HostSentWork } from "./sent-work";
+import { executeWorkspaceTool, workspaceToolReply } from "@zeros/protocol/workspace-tools";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { HANDED_WORK_READS, HANDOUT_READS, type HandoutFrame, type HandoutRead } from "../../../shared/agent-handout";
+import { handoverDigest, handoverEnd, handoverLevel, handoverMode, sendingLevel, type AgentHandoverResult, type HandoverStanding, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
 import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } from "./host-agents";
@@ -150,6 +155,7 @@ export interface HostEnginePort {
   readCheckout?(native: string, repository: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string, seesNewFiles?: () => boolean): Promise<unknown>;
   readonly publishingEnabled?: boolean;
   offerPublishing?(offered: () => boolean): void;
+  offerHanding?(handing: { offered(): boolean; call(turnId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult> }): void;
   /** Whether the agent's call still waits, and its end. False: nobody waits any more. */
   publishWaits?(id: string): boolean;
   endPublish?(id: string, outcome: PublishOutcome): boolean;
@@ -210,6 +216,8 @@ export interface HostEnginePort {
   /** `provider`: for a chat that isn't there yet. */
   agentAvailable?(chatId: string, provider?: string): Promise<boolean>;
   chatProvider?(chatId: string): string | null;
+  /** The mode the chat's open session is in now, whatever the chat has saved. */
+  runningMode?(chatId: string): string | null;
   chatChoice?(chatId: string): HostPromptChoice;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
   /**
@@ -421,6 +429,8 @@ export interface HostAdapterDeps {
   handovers?: HostHandovers;
   /** What agents here ask of their person's open apps, to hand work to another computer. */
   handouts?: HostHandouts;
+  /** Where that work went. */
+  sentWork?: HostSentWork;
   /** What each person lets agents from elsewhere start here. */
   automation?: HostAutomationChoices;
   /** Whether this host asks Zeros' server for work that agents hand to it. */
@@ -532,6 +542,9 @@ type Pending = RemotePendingAnswer & {
   event: Extract<RemoteHostEvent, { kind: "permission" | "question" }>;
 };
 
+/** How long an app waits for a stop is 20 seconds. */
+const STOP_TRIES = 10, STOP_AGAIN_MS = 1_000;
+
 /** What a chat says of a request nobody answered before it ran out. */
 const UNANSWERED = "Nobody answered in time, so the agent stopped";
 
@@ -626,6 +639,10 @@ export class HostAdapter {
 
   constructor(private readonly deps: HostAdapterDeps) {
     deps.port.offerPublishing?.(() => !!deps.access && !!deps.github);
+    if (deps.handouts && deps.sentWork) {
+      const elsewhere = new HostElsewhere({ handouts: deps.handouts, sent: deps.sentWork, now: deps.now ?? Date.now });
+      deps.port.offerHanding?.({ offered: () => offersHandovers(deps), call: (turnId, name, raw, signal) => this.handOn(elsewhere, turnId, name, raw, signal) });
+    }
     this.digest = deps.digest ?? (input => createHash("sha256").update(input).digest("hex"));
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? randomUUID;
@@ -1188,12 +1205,29 @@ export class HostAdapter {
     return !added.length || !!this.seesNewFiles(session, this.visibleBinding(session, workspaceId))?.();
   }
 
+  private turnOwner({ sender, grantEpoch }: Turn): RemotePrincipal {
+    return { hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: sender.controllerId, grantEpoch };
+  }
+
+  /** A turn's agent hands work to its person's other computers, or follows it there. Only for that person, and only while the turn runs. */
+  private async handOn(elsewhere: HostElsewhere, turnId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult> {
+    const turn = this.turns.get(turnId), { port, handovers } = this.deps, accountId = turn?.sender.accountId;
+    if (!turn || !accountId || !handovers) return { isError: true, content: [{ type: "text", text: "This turn is over." }] };
+    const { chatId, workspaceId, repositoryId, nativeWorkspaceId, bindingGeneration, operationId } = turn, target = { kind: "workspace", repositoryId, nativeWorkspaceId, bindingGeneration } as const;
+    return workspaceToolReply(await executeWorkspaceTool(elsewhere.backend({
+      chatId, workspaceId, accountId, mode: sendingLevel(port.chatProvider?.(chatId) ?? null, port.runningMode?.(chatId) ?? null),
+      title: async () => (await port.listChats(nativeWorkspaceId)).find(chat => chat.chatId === chatId)?.title ?? null,
+      handOns: () => handovers.handOns(chatId, operationId, accountId, this.now()),
+      runs: () => this.turns.get(turnId) === turn && this.finalCheck(this.turnOwner(turn), "run-agent", target, workspaceId).ok,
+    }), name === "ListWorkspaceTools" ? { operation: "catalog", input: raw ?? {} } : raw, signal));
+  }
+
   /** Shows the turn's person what would be on GitHub, in the words that would be there. */
   private async askToPublish(turn: Turn, { providerRequestId, ask }: Extract<HostAgentEvent, { kind: "publish" }>): Promise<void> {
     const { port, access, github } = this.deps, { workspaceId, repositoryId, nativeWorkspaceId, bindingGeneration } = turn;
     const stop = (reason: string) => this.endPublish(providerRequestId, reason);
     if (!access || !github || !port.publishFacts || !port.commitEverything || turn.local) return stop("not-available");
-    const owner: RemotePrincipal = { hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: turn.sender.controllerId, grantEpoch: turn.grantEpoch };
+    const owner = this.turnOwner(turn);
     if (!this.mayPublish(owner, { kind: "workspace", repositoryId, nativeWorkspaceId, bindingGeneration }, workspaceId)) return stop("capability-not-granted");
     const project = github.project(repositoryId);
     if (!project) return stop("github-not-set");
@@ -1907,6 +1941,7 @@ export class HostAdapter {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
         return this.deps.port.spaceState ? { ok: true, result: HostSpacesSchema.parse({ state: await this.deps.port.spaceState() }) } : refuse("not-available");
       }
+      if (operation === "agent.handoverState" || operation === "agent.handoverStop") return this.readHandedWork(session, operation, params);
       if (operation === "hostAutomation.show") {
         if (!offersHandovers(this.deps) || !this.deps.automation) return refuse("not-available");
         const shown = this.automationOf(session);
@@ -2210,7 +2245,7 @@ export class HostAdapter {
     const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, handouts: offersHandovers(this.deps) && !!this.deps.handouts, scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
+      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
@@ -2245,7 +2280,7 @@ export class HostAdapter {
       setting = chosen.length ? { ...setting, cloud: setting.cloud && !!this.letsCloudIn(accountId), projects: chosen } : { agents: "ask" };
     }
     return { accountId, automation: { setting, kind: own ? "projects" : "repositories", projects: [...projects.values()].slice(0, 200), administrator: access?.elsewhere ?? null,
-      fromServer: this.takesHandovers() && (this.deps.heardFromServer?.() ?? true), fromComputers: false } };
+      fromServer: this.takesHandovers() && (this.deps.heardFromServer?.() ?? true), fromComputers: true } };
   }
 
   /**
@@ -2282,6 +2317,23 @@ export class HostAdapter {
     return { saved: true };
   }
 
+  /** Work that another of the person's computers sent here, through their app: for exactly that computer and person, by its number. */
+  private async readHandedWork(session: RemotePrincipal, operation: keyof typeof HANDED_WORK_READS, params: unknown): Promise<HostResult> {
+    const { handovers } = this.deps, accountId = this.automationOf(session)?.accountId;
+    if (!handovers || !offersHandovers(this.deps)) return refuse("not-available");
+    if (!accountId) return refuse("capability-not-granted");
+    const asked = HANDED_WORK_READS[operation].params.parse(params) as { handoverId: string; from: string }, { handoverId } = asked, own = handovers.sentBy(handoverId, asked.from, accountId);
+    if (operation === "agent.handoverStop") {
+      let said = own ? await this.stopHandover(handoverId) : null;
+      // Its end was on its way already, which takes a moment.
+      for (let tries = 0; own && !said && tries < STOP_TRIES; tries++) { await new Promise(resolve => { setTimeout(resolve, STOP_AGAIN_MS).unref?.(); }); said = await this.stopHandover(handoverId); }
+      return own && !said ? hostFailed() : { ok: true, result: HANDED_WORK_READS[operation].result.parse({ stop: said && (said.stop ?? "over") }) };
+    }
+    const work = { standing: (id: string) => { const now = this.handoverStanding(id); return now && { state: now.state, reason: null, chat: now.chat, result: now.result }; }, watch: (changed: (id: string) => void) => this.watchHandovers(changed) };
+    const { known, waitMs } = HANDED_WORK_READS[operation].params.parse(params);
+    return { ok: true, result: HANDED_WORK_READS[operation].result.parse({ standing: own ? await standingOnce(work, handoverId, known, waitMs) : null }) };
+  }
+
   /** One connection of an app that can carry work. It takes no other device's or person's word. */
   openHandouts(session: RemotePrincipal, send: (frame: HandoutFrame) => void): { read(request: unknown): HostResult; close(): void } | undefined {
     const { handouts } = this.deps;
@@ -2297,7 +2349,7 @@ export class HostAdapter {
       if (destination?.kind !== "host" || destination.hostId !== session.hostId) return refuse("invalid-request");
       if (!accountId || (app && app.accountId !== accountId)) { close(); return refuse("capability-not-granted"); }
       if (operation === "handout.open") {
-        app ??= { accountId, send: frame => { if (this.automationOf(session)?.accountId === accountId) send(frame); } };
+        app ??= { accountId, follows: !!(params.data as { follows?: true }).follows, send: frame => { if (this.automationOf(session)?.accountId === accountId) send(frame); } };
         return { ok: true, result: HANDOUT_READS[operation].result.parse({ asks: handouts.open(app) }) };
       }
       if (!app) return refuse("not-available");
@@ -2578,7 +2630,7 @@ export class HostAdapter {
       arrived: handovers.arrived(handover, this.now()),
       // A new chat works from the moment it is decided, not only once it is made.
       chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handoverId && other === chain).length,
-      chat: own ? { mode: handoverLevel(saved?.modeId ?? null), working: works(chatId), stoppedByPerson: handovers.stopped(chatId),
+      chat: own ? { mode: handoverLevel(port.chatProvider?.(chatId) ?? null, saved?.modeId ?? null), working: works(chatId), stoppedByPerson: handovers.stopped(chatId),
         answers: first.at === "computer" && first.computerId === this.deps.hostId && first.chatId === chatId } : null,
     });
     if (answer.decision === "no") return { state: "refused", reason: answer.reason };

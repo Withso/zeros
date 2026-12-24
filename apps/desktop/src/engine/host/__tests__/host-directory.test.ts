@@ -953,7 +953,7 @@ describe("what a person lets agents from elsewhere start", () => {
 
   it("covers every repository of a chosen project and no other, for that person alone", async () => {
     const host = await chosenHost();
-    expect(await host.show()).toEqual({ setting: null, kind: "projects", administrator: "allowed", fromServer: false, fromComputers: false,
+    expect(await host.show()).toEqual({ setting: null, kind: "projects", administrator: "allowed", fromServer: false, fromComputers: true,
       projects: [{ projectId: WEB, revision: 1, name: "Web" }, { projectId: SHOP, revision: 1, name: "Shop" }] });
     await host.choose(always({ projectId: WEB, revision: 1 }));
     expect([await host.hand("web"), await host.hand("api"), await host.hand("shop"), await host.hand("web", "priya")]).toEqual(["yes", "yes", "ask", "ask"]);
