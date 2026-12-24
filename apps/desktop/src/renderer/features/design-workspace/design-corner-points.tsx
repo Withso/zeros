@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 
 import { cn } from "../../shared/ui/cn";
+import { Input } from "../../shared/ui/primitives";
 import { DESIGN_CANVAS_CHIP_CLS } from "./design-canvas-chip";
 import { designResizeCursor } from "./design-canvas-cursors";
 import { designOverlayCounterTransform, designSelectionLocalDelta, type DesignSelectionBox, type DesignSelectionOverlayFrame } from "./design-canvas-math";
 import { createDesignGestureLoop } from "./design-gesture-loop";
 import {
   DESIGN_RADIUS_CORNERS, designCornerPointsFit, designCornerPreviewStyles, designCornersHeld, designCornerStyles, designDrawnRadius,
-  designLayoutPixels,   designRadiusBase, designRadiusCornerDelta, designRadiusDragValue, designSpacingEntryValue, type DesignRadiusCorner,
+  designLayoutPixels, designRadiusBase, designRadiusCornerDelta, designRadiusDragValue, designSpacingEntryValue, type DesignRadiusCorner,
 } from "./design-layout-tools";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { releaseDesignNodeStateOn } from "./state/design-held-state";
@@ -236,10 +237,11 @@ export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, 
             onKeyDown={(event) => step(event, corner)}
           >
             {entry?.corner === corner ? (
-              <input
+              <Input
                 ref={inputRef}
+                size="inline"
                 data-design-corner-input=""
-                className="zd-design-inline-spacing-input zd-design-corner-value text-2xxs h-5 w-11 rounded-md px-1 tabular-nums"
+                className="zd-design-inline-spacing-input zd-design-corner-value text-2xxs w-11 px-1 tabular-nums"
                 style={chip}
                 inputMode="decimal"
                 aria-label={entry.corners.length === 4 ? "Corner radius" : `${CORNER_NAMES[corner]} corner radius`}
