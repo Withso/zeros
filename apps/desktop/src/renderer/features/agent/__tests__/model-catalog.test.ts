@@ -9,6 +9,7 @@ import { setClaudeAutoCompactWindow, setClaudeAutoMemoryEnabled, setClaudeIdleCo
 import {
   agentFamily,
   familyForModelValue,
+  modelBlockedReason,
   modelsForAgent,
   overlayLiveCapabilities,
   LIVE_OVERLAYABLE_FIELDS,
@@ -162,6 +163,15 @@ describe("modelsForAgent (curated catalog)", () => {
     // The same list before and after the session reports its own models.
     const live = { protocolVersion: 1, _meta: { models: [{ value: "claude-opus-5-5", label: "Opus" }] } } as never;
     expect(modelsForAgent("claude", live, { installedVersion }).map(model => model.value)).toEqual(before);
+  });
+
+  it("names the program that is too old for a model", () => {
+    const reason = (id: string, installedVersion: string, value: string, bedrockRegion?: string) =>
+      modelBlockedReason({ id, name: id, installedVersion, bedrockRegion }, modelsForAgent(id, null).find(model => model.value === value)!);
+    expect(reason("claude", "2.1.353", "claude-opus-5-6[1m]")).toBe("Needs a newer Claude Code.");
+    expect(reason("codex", "0.165.0", "gpt-6.2-sol")).toBe("Needs a newer Codex.");
+    expect(reason("codex", "0.166.0", "gpt-6.2-sol")).toBeNull();
+    expect(reason("claude", "2.1.356", "claude-opus-5-6[1m]", "eu-west-1")).toBe("Unavailable on Amazon Bedrock.");
   });
 
   it("starts the 5.6 models at Medium and keeps Opus 5.5 as the default", () => {

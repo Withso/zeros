@@ -68,10 +68,10 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
   });
 
   it("gates each Claude generation so none ever silently downgrades", () => {
-    // BUILD-TIME gate only (models:verify --strict + this vitest): on an older
-    // CLI it warns so we never ship a curated model the pinned CLI can't run.
-    // There is no RUNTIME gate — modelsForAgent does NOT hide it (a runtime gate
-    // made the model vanish the instant you selected it); see model-catalog.ts.
+    // The build's own gate (models:verify --strict + this vitest): it warns so
+    // we never ship a curated model the pinned CLI can't run. The picker hides
+    // such a model by the program's version (modelBlockedBy in model-catalog.ts),
+    // never by what the session reports: that made it vanish once selected.
     const onOld = checkCliVersionGate(catalog, "2.1.162");
     expect(onOld.some((w) => w.includes("claude-fable-5"))).toBe(true);
     // 2.1.170 knows Fable but NOT Sonnet 5 (it silently ran Sonnet 4.6 —
@@ -123,11 +123,10 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
   it("ships a catalog every model of which the PINNED SDK can actually run", () => {
     // THE load-bearing invariant, pinned against the REAL bundled CLI rather
     // than a hardcoded version so it keeps holding after any SDK bump.
-    // Because minCliVersion is not enforced at runtime, a curated id the pinned
-    // CLI doesn't know does NOT error — the CLI silently downgrades to an older
-    // model while the picker still shows the new name. Adding a model therefore
-    // REQUIRES bumping @anthropic-ai/claude-agent-sdk in the same change; this
-    // test turns an incompatible catalog addition into an immediate CI failure.
+    // A curated id the pinned CLI doesn't know is hidden from everyone who uses
+    // that CLI. Adding a model therefore REQUIRES bumping
+    // @anthropic-ai/claude-agent-sdk in the same change; this test turns an
+    // incompatible catalog addition into an immediate CI failure.
     const bundled = bundledClaudeCliVersion();
     // Throw rather than `?? ""`: checkCliVersionGate short-circuits to [] on a
     // falsy version, so a defaulted string would make this assertion pass

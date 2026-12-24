@@ -77,6 +77,7 @@ import {
   effortLabel,
   effortLevelsFor,
   modelBlockedBy,
+  modelBlockedReason,
   modelsForAgent,
   modelCatalogInitialize,
   resolveModelOption,
@@ -998,9 +999,8 @@ function favoriteMetadata(agentId: string, model: string): string[] {
 function unavailableReason(row: Row): string {
   if (row.reason) return row.reason;
   if (row.agent.cloud) return cloudFailureMessage(row.agent.cloud);
-  const blocked = modelBlockedBy(row.agent, row.model);
-  if (blocked) return blocked === "bedrock" ? "Unavailable on Amazon Bedrock." : "Needs a newer Claude Code.";
-  return isSelectableAgent(row.agent) ? "Unavailable for this account." : "Connect this agent to use this model.";
+  return modelBlockedReason(row.agent, row.model) ??
+    (isSelectableAgent(row.agent) ? "Unavailable for this account." : "Connect this agent to use this model.");
 }
 
 /** One picker row: logo, model, effort in grey, a check on the current one.

@@ -12,7 +12,7 @@ import type {
   InitializeResponse,
   SessionMode,
 } from "../../platform/bridge/agent-events";
-import { isAgentProviderId } from "@zeros/protocol/agent-providers";
+import { AGENT_PROVIDERS, isAgentProviderId } from "@zeros/protocol/agent-providers";
 import type { ExecutionBoundaryStatus } from "@zeros/protocol/containment";
 import { OPEN_CODE_SELECTED_MODELS_ENV } from "@zeros/protocol/opencode-providers";
 import type {
@@ -1082,6 +1082,16 @@ export function modelBlockedBy(
 ): "bedrock" | "version" | null {
   if (agent.bedrockRegion && !bedrockSupportsModel(model.value, agent.bedrockRegion)) return "bedrock";
   return modelNeedsNewerProgram(model, agent.installedVersion) ? "version" : null;
+}
+
+/** The same in the picker's words. Codex rows have a minimum version too. */
+export function modelBlockedReason(
+  agent: Pick<BridgeRegistryAgent, "id" | "name" | "bedrockRegion" | "installedVersion">,
+  model: Pick<ModelOption, "value" | "minCliVersion">,
+): string | null {
+  const blocked = modelBlockedBy(agent, model);
+  if (blocked !== "version") return blocked && "Unavailable on Amazon Bedrock.";
+  return `Needs a newer ${isAgentProviderId(agent.id) ? AGENT_PROVIDERS[agent.id].productName : agent.name}.`;
 }
 
 /** The model list the picker displays: curated rows with live capabilities and
