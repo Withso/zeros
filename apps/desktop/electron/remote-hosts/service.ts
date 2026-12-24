@@ -20,6 +20,7 @@ import type {
 } from "./controller";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
 import type { PairedHost } from "./paired-hosts";
+import { computerName, pairingName } from "../local-commands/device-identity";
 import { WorkspaceStorageError, type SavedNames, type SavedPage, type SavedWorkspace, type StoredPromptQueue } from "./workspace-storage";
 import type { SshHostPin } from "./ssh-carrier";
 import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
@@ -110,8 +111,8 @@ export interface RemotePairRequest {
 
 type PairRequest = RemotePairRequest | { carrier: "local"; profileId: string; controllerName: string } |
   { carrier: "local"; discover: true; controllerName: string } |
-  ({ carrier: "relay" } & Pick<RelayPairInput, "invitation" | "source" | "label" | "controllerName" | "pendingAlias">) |
-  { carrier: "relay"; resume: string; controllerName: string };
+  ({ carrier: "relay" } & Pick<RelayPairInput, "invitation" | "source" | "label" | "pendingAlias">) |
+  { carrier: "relay"; resume: string };
 
 /** Where a host event or snapshot stands in the host's own line: its boot and sequence. Never the cursor's controller ids. */
 export interface RemoteHostOrder {
@@ -275,6 +276,8 @@ export interface RemoteHostsServiceDeps {
   /** Main → the owner's window document only. */
   emit: (owner: RemoteHostsOwner, event: RemoteHostsEvent) => void;
   now?: () => number;
+  /** What this device calls itself to a computer it asks to be added to. */
+  deviceName?: () => Promise<string>;
   /**
    * Fetches a host's SSH keys for the owner to confirm. Never defaulted:
    * whoever builds the service passes it explicitly (the system scanner, or a
@@ -2133,8 +2136,7 @@ export class RemoteHostsService {
       stop: new AbortController(), progress: { step: "connecting" }, answer: null, unsent: false, ended: false,
     };
     this.pairings.set(pairingId, run);
-    const confirmation: RelayConfirmation = {
-      controllerName: request.controllerName,
+    const confirmation: Omit<RelayConfirmation, "controllerName"> = {
       signal: run.stop.signal,
       mayAct: this.mayActFor(caller, run.generation),
       confirmCode: view => new Promise<boolean>(resolve => {
@@ -2147,15 +2149,16 @@ export class RemoteHostsService {
       }),
       onWaiting: view => this.progress(pairingId, run, { step: "waiting", code: codeOf(view) }),
     };
+    const named = async () => ({ ...confirmation, controllerName: pairingName(await (this.deps.deviceName ?? computerName)()) });
     const outcome = "ssh" in request
-      ? controller.pair({ ...confirmation, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
-      : request.carrier === "local" ? controller.pair({ ...confirmation, carrier: "local", profileId: request.profileId })
-      : "resume" in request ? controller.resumeRelay(request.resume, confirmation)
-      : controller.pairRelay({ ...request, ...confirmation, replace: async hostId => {
+      ? controller.pair({ ...confirmation, controllerName: request.controllerName, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
+      : request.carrier === "local" ? controller.pair({ ...confirmation, controllerName: request.controllerName, carrier: "local", profileId: request.profileId })
+      : "resume" in request ? named().then(input => controller.resumeRelay(request.resume, input))
+      : named().then(input => controller.pairRelay({ ...request, ...input, replace: async hostId => {
         // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
         const { state, cause } = controller.status(hostId).reading ?? {};
         return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
-      } });
+      } }));
     void outcome.catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
     return { ok: true, pairingId };
   }

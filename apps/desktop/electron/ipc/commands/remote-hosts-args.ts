@@ -83,12 +83,11 @@ export const PairArgs = z.union([
   z.strictObject({ carrier: z.literal("local"), profileId: uuid, controllerName: SshPairArgs.shape.controllerName }),
   z.strictObject({ carrier: z.literal("local"), discover: z.literal(true), controllerName: SshPairArgs.shape.controllerName }),
   z.strictObject({
-    carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName,
-    invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),
+    carrier: z.literal("relay"), invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),
     label: z.string().trim().min(1).max(253).refine(value => !/\p{Cc}/u.test(value)),
     pendingAlias: pairingAlias.optional(),
   }),
-  z.strictObject({ carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName, resume: pairingAlias }),
+  z.strictObject({ carrier: z.literal("relay"), resume: pairingAlias }),
 ]);
 export const RecoverArgs = z.object({ alias: pairingAlias, controllerId: uuid }).strict();
 export const AbandonArgs = z.object({ alias: pairingAlias }).strict();

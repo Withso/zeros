@@ -243,6 +243,7 @@ it("admits from the owning window's invitation and restores the Relay connection
     controller: account => internalController(dir, account, sealing, { port }),
     identity: () => ({ account: "current", session: "1" }),
     authorizer: { entitled: () => true },
+    deviceName: async () => `  Alex\u2019s\u202e MacBook\n Pro ${"x".repeat(80)}`,
     emit(_, event) {
       expect(JSON.stringify(event)).not.toContain(invitation.secret);
       client.apply(event);
@@ -251,7 +252,7 @@ it("admits from the owning window's invitation and restores the Relay connection
   onTestFinished(() => { service.setEnabled(owner, false); });
   service.setEnabled(owner, true);
   const id = await client.pair({
-    carrier: "relay", invitation, controllerName: "Controller", label: "Linux", source: "copied-text",
+    carrier: "relay", invitation, label: "Linux", source: "copied-text",
   });
   const progress = () => client.snapshot().pairings.find(pairing => pairing.pairingId === id)?.progress;
   await expect.poll(progress).toMatchObject({ step: "confirm-code" });
@@ -261,7 +262,7 @@ it("admits from the owning window's invitation and restores the Relay connection
   expect(code).toHaveLength(6);
   expect(service.answerPairing({ ...owner, document: 4 }, id, true).ok).toBe(false);
   await client.answer(id, true);
-  await expect.poll(() => authority.review()).toMatchObject({ confirmed: true });
+  await expect.poll(() => authority.review()).toMatchObject({ confirmed: true, name: `Alex\u2019s MacBook Pro ${"x".repeat(45)}` });
   const offer = authority.review();
   if (offer?.state !== "connected") throw new Error("missing offer");
   authority.approve(offer.pairingId, code, { repositories: { web: FULL } });
@@ -270,7 +271,7 @@ it("admits from the owning window's invitation and restores the Relay connection
   expect(JSON.stringify(client.snapshot())).not.toContain(invitation.secret);
   service.setEnabled(owner, false);
   expect(client.snapshot().pairings).toEqual([]);
-  await expect(client.pair({ carrier: "relay", resume: "zeros-" + id, controllerName: "Controller" })).rejects.toThrow();
+  await expect(client.pair({ carrier: "relay", resume: "zeros-" + id })).rejects.toThrow();
   service.setEnabled(owner, true);
   expect(service.hosts(owner).hosts).toMatchObject([{ hostId: HOST, carrier: "relay", name: "Linux" }]);
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
@@ -297,7 +298,7 @@ it("adds a computer again only in place of an entry whose access that same compu
   const add = async ({ authority, cert }: typeof mine) => {
     said.length = 0;
     const invitation = await authority.invite(cert);
-    expect(service.startPairing(owner, { carrier: "relay", invitation, controllerName: "Controller", label: "Studio", source: "copied-text" })).toMatchObject({ ok: true });
+    expect(service.startPairing(owner, { carrier: "relay", invitation, label: "Studio", source: "copied-text" })).toMatchObject({ ok: true });
     await expect.poll(() => said.at(-1)?.step === "failed" || authority.review()).toSatisfy(row => row === true || row?.confirmed === true);
     const offer = authority.review(), code = said.flatMap(step => step.step === "confirm-code" ? [step.code.code] : [])[0];
     if (offer?.state === "connected") authority.approve(offer.pairingId, code!, { repositories: { web: FULL } });

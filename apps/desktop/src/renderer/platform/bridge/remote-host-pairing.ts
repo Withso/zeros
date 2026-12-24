@@ -59,9 +59,10 @@ export type RemotePairingProgress = z.infer<typeof ProgressSchema>;
 export type RemoteSshKey = z.infer<typeof SshKeySchema>;
 export type RemotePendingPairing = z.infer<typeof PendingPairingSchema>;
 
-export type RemotePairRequest = { controllerName: string } & (
-  | { carrier: "local"; profileId: string }
-  | { carrier: "local"; discover: true }
+/** Over the Relay the main process gives this device's own name. */
+export type RemotePairRequest =
+  | { carrier: "local"; controllerName: string; profileId: string }
+  | { carrier: "local"; controllerName: string; discover: true }
   | { carrier: "relay"; resume: string }
   | {
     carrier: "relay"; source: "qr" | "copied-text"; label: string;
@@ -70,8 +71,8 @@ export type RemotePairRequest = { controllerName: string } & (
   | {
     ssh: { user: string; host: string; port: number; identityFile: string };
     sshPin: { algorithm: string; key: string };
-  }
-);
+    controllerName: string;
+  };
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; pairingId?: string };
 
