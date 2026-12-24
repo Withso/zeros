@@ -131,9 +131,11 @@ function paintFrameChromeRoots(frame: HTMLElement, zoom: number | null, gesture 
   }
 }
 /** Whether nothing in a compact frame reads the camera variables: its name row
- * has fixed ones, and beside it is only a surface without a problem to show. */
+ * has fixed ones, and beside it is only a surface without a problem to show.
+ * A frame that moves or takes a drop draws its edge from them as well. */
 function drawsOnlyItsEdge(frame: HTMLElement): boolean {
-  return frame.childElementCount <= 2 && !frame.querySelector("[data-design-frame-problem-surface]");
+  return frame.childElementCount <= 2 && !frame.hasAttribute("data-design-nest-target") &&
+    !frame.hasAttribute("data-design-frame-gesture") && !frame.querySelector("[data-design-frame-problem-surface]");
 }
 
 function paintChromeScale(element: HTMLElement, zoom: number, gesture = false, compactHold?: number): void {
@@ -142,11 +144,11 @@ function paintChromeScale(element: HTMLElement, zoom: number, gesture = false, c
   const compact = compactHold !== undefined, hold = compactHold ?? CHROME_SCALE_GESTURE_HOLD;
   const held = (from: number) => Math.abs(zoom / from - 1) < hold;
   const last = gesture && written?.style === style ? written : null;
-  if (last && zoom !== 1 && last.edge !== 1 && held(last.edge) && (compact || (last.zoom !== 1 && held(last.zoom)))) return;
   // The camera variables are inherited, so writing them restyles everything in
   // the frame. The edge has its own value, which restyles the frame alone.
-  const scales: [string, number][] = [["--design-frame-edge-scale", 1 / zoom]];
   const edgeOnly = last && compact && drawsOnlyItsEdge(element);
+  if (last && zoom !== 1 && last.edge !== 1 && held(last.edge) && (edgeOnly || (last.zoom !== 1 && held(last.zoom)))) return;
+  const scales: [string, number][] = [["--design-frame-edge-scale", 1 / zoom]];
   if (!edgeOnly) scales.push(["--design-canvas-zoom", zoom], ["--design-canvas-inverse-zoom", 1 / zoom]);
   for (const [name, value] of scales) {
     const next = String(value);
@@ -289,7 +291,7 @@ export function paintDesignFrameVisibility(element: HTMLElement, context?: Chrom
   // Most frames keep the same output through a pan: distant frames remain
   // outside/compact and visible frames keep one constant scale while only the
   // world transform moves. Do not allocate or touch their DOM state again.
-  if (staticInputs && !structureDirty && painted && painted.outside === outside && painted.sourceOutside === sourceOutside &&
+  if (staticInputs && !structureDirty && painted && painted.nestTarget === nestTarget && painted.outside === outside && painted.sourceOutside === sourceOutside &&
     painted.compactControls === compactControlsOutput && painted.compactPlay === compactPlayOutput &&
     painted.scaleZoom === scaleZoom && painted.gesture === gestureInput &&
     painted.rootsZoom === rootsZoom && painted.rootsGesture === rootsGesture) {
@@ -299,7 +301,7 @@ export function paintDesignFrameVisibility(element: HTMLElement, context?: Chrom
     painted.style = style; painted.bounds = bounds; painted.controls = controls;
     painted.childCount = worldChildCount; painted.frameChildCount = frameChildCount;
     painted.pointer = pointer; painted.tiled = tiled; painted.chromeProtected = chromeProtected;
-    painted.nestTarget = nestTarget; painted.focused = focused; painted.hovered = hovered; painted.gesture = gestureInput;
+    painted.focused = focused; painted.hovered = hovered; painted.gesture = gestureInput;
     // Child replacement is not synchronously observable here either.
     paintFrameChromeRoots(element, painted.rootsZoom, painted.rootsGesture);
     return;
@@ -320,7 +322,8 @@ export function paintDesignFrameVisibility(element: HTMLElement, context?: Chrom
   // Ready source paint follows the camera in this write, including a return
   // before React runs. Cold documents still lay out and caches stay mounted.
   if (!painted || painted.sourceOutside !== sourceOutside) element.toggleAttribute("data-design-frame-source-outside", sourceOutside);
-  if (!painted || styleDirty || painted.scaleZoom !== scaleZoom || painted.gesture !== gestureInput)
+  if (!painted || styleDirty || structureDirty || painted.nestTarget !== nestTarget ||
+    painted.scaleZoom !== scaleZoom || painted.gesture !== gestureInput)
     paintChromeScale(element, scaleZoom, gestureInput, compactControls && !tiled && bounds ? CHROME_SCALE_GESTURE_HOLD +
       COMPACT_SCALE_GESTURE_SPREAD * (Math.abs(bounds.z) % COMPACT_SCALE_GESTURE_TURNS) / COMPACT_SCALE_GESTURE_TURNS : undefined);
   if (!painted || structureDirty || painted.rootsZoom !== rootsZoom || painted.rootsGesture !== rootsGesture)

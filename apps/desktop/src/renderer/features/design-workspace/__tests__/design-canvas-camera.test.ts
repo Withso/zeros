@@ -370,6 +370,25 @@ it("follows a zoom with the edges of compact frames alone and settles everything
   } finally { await page.close(); }
 });
 
+it.each([
+  ["something new inside", (frame: Element) => { frame.append(document.createElement("div")); }],
+  ["a drop to receive", (frame: Element) => { frame.setAttribute("data-design-nest-target", ""); }],
+])("gives a small frame its camera when it gets %s in the middle of a zoom", async (_, change) => {
+  const { page, move, camera } = await openOverview();
+  try {
+    await camera({ zoom: 0.03 });
+    for (const zoom of [0.04, 0.055, 0.075]) await move({ zoom });
+    const frame = page.locator('[data-design-frame="f21"]');
+    const inside = () => frame.evaluate(frame => Number(getComputedStyle(frame.lastElementChild!).getPropertyValue("--design-canvas-zoom")));
+    expect(await inside()).toBe(0.03);
+    await frame.evaluate(change);
+    await move({ zoom: 0.075, panX: 4 });
+    expect(await inside()).toBe(0.075);
+    await move({ zoom: 0.11, panX: 4 });
+    expect(await inside()).toBe(0.11);
+  } finally { await page.close(); }
+});
+
 it("gives a frame its camera again in the same step that brings its controls back", async () => {
   const { page, move, camera } = await openOverview();
   try {
