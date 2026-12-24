@@ -1298,17 +1298,21 @@ struct StoreTests {
     }
 
     /// The fixture's organization with nothing active: only the archived list holds a workspace.
-    private func archivedOnly() async throws -> (
-        OrganizationKey, @Sendable (OrganizationKey, CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse
-    ) {
+    private func archivedOnly() async throws -> (OrganizationKey, ArchivedOnly) {
         let fixture = FixtureTransport()
         let me = try await fixture.identity(for: FixtureTransport.account)
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
-        return (owner, { owner, query in
-            if query.archived == .exclude { return try Self.noWorkspaces() }
+        return (owner, ArchivedOnly(fixture: fixture))
+    }
+
+    private struct ArchivedOnly {
+        let fixture: FixtureTransport
+
+        func callAsFunction(_ owner: OrganizationKey, _ query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
+            if query.archived == .exclude { return try StoreTests.noWorkspaces() }
             return try await fixture.workspaces(owner, query: CloudWorkspaceListQuery(
                 organizationId: owner.organizationID, archived: .only, cursor: nil, mine: query.mine))
-        })
+        }
     }
 
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
