@@ -1,6 +1,6 @@
 import { generateKeyPairSync, hkdfSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { beforeAll, expect, it } from "vitest";
-import { relayIssuer } from "./relay-issuer.js";
+import { RELAY_ENVIRONMENTS, relayIssuer } from "./relay-issuer.js";
 
 type Reservation = { owner: string; roomId: string; roomKey: string; slot: string; issuedAt: number };
 let relay: {
@@ -22,6 +22,11 @@ function room() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   return { privateKey, roomKey: publicKey.export({ format: "jwk" }).x! };
 }
+
+it("names the environments that a computer and an app serve", async () => {
+  const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
+  expect(RELAY_ENVIRONMENTS).toEqual((await import(new URL("relay/environments.ts", root).href)).HOST_RELAY_ENVIRONMENTS);
+});
 
 it("derives stable, separate keys and opaque owners from one secret", () => {
   const secret = randomBytes(32);

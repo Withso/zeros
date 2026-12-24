@@ -4,7 +4,8 @@ import { z } from "zod";
 // The Relay Worker verifies everything signed here (apps/relay/src/ticket.ts
 // and issuer-route.ts). relay-issuer.test.ts checks this copy against that
 // source, since the control plane deploys without the Relay package.
-export type RelayEnvironment = "dev" | "staging" | "alpha";
+export const RELAY_ENVIRONMENTS = ["dev", "staging", "alpha"] as const;
+export type RelayEnvironment = (typeof RELAY_ENVIRONMENTS)[number];
 const encoded = (bytes: number) => z.string().length(Math.ceil(bytes * 4 / 3)).regex(/^[A-Za-z0-9_-]+$/)
   .refine(s => Buffer.from(s, "base64url").toString("base64url") === s);
 export const roomId = encoded(16);
