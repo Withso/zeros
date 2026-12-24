@@ -832,7 +832,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(resume.exists)
 
         // A read that shows the turn ended lets the chat take the next message without queueing it.
-        pullToRefresh(timeline)
+        pullToRefresh(app.scrollViews["transcript-timeline"])
         type("And lint", into: composer)
         app.buttons["send"].tap()
         let next = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@",
@@ -1055,7 +1055,8 @@ final class LaunchTests: XCTestCase {
         }
         // The Dynamic Type check resizes the text and reflows the screen while it runs, so everything else is judged
         // first, on the screen as the test left it.
-        let passes: [XCUIAccessibilityAuditType] = [.all.subtracting(.dynamicType), .dynamicType]
+        // Contrast has its own turn: among the others the audit at times doesn't say which element it means.
+        let passes: [XCUIAccessibilityAuditType] = [.all.subtracting([.dynamicType, .contrast]), .contrast, .dynamicType]
         // On a slow runner a push, a reflow or the Dynamic Type pass's own resizing can still be settling, which fails
         // whatever it touches: once "High" in white on the black Agent sheet failed Contrast. A real issue is still
         // there once the screen holds still again, so only a finding seen in both rounds fails the test.
