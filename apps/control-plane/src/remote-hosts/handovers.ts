@@ -12,7 +12,7 @@ import { heldOpen } from "../request-timing.js";
 import { CloudWorkerScheduler } from "../worker-scheduler.js";
 import {
   AGENT_HANDOVER_REFUSALS, AGENT_HANDOVER_SERVER_LIMITS, AgentHandoverReportSchema, AgentHandoverSchema,
-  type AgentHandover, type AgentHandoverRefusal, type AgentHandoverState,
+  type AgentHandover, type AgentHandoverAnswer, type AgentHandoverAnswerRefusal, type AgentHandoverRefusal, type AgentHandoverState,
 } from "./handover-contract.js";
 import { openHandover, sealHandover } from "./handover-envelope.js";
 import type { RemoteMachineSignals } from "./machine-signals.js";
@@ -21,7 +21,8 @@ import { PERSON_MAY_CONNECT, requireMayConnect } from "./staff.js";
 const L = AGENT_HANDOVER_SERVER_LIMITS;
 /** Only to protect the server. How many may work, and how many may come in an hour, the computer counts. */
 const OPEN_PER_PERSON = 32;
-const HERE = "interval '2 minutes'";
+/** A computer that asked no longer ago than this is there. */
+export const HERE = "interval '2 minutes'";
 
 const { chat: ChatGoal, newChat: NewChatGoal } = (() => {
   const [chat, newChat] = AgentHandoverSchema.shape.to.options;
@@ -61,15 +62,20 @@ export type AgentHandoverReceipt = {
   /** `asked`: the computer hasn't said yet what the stop did. */
   stop: "asked" | "ended" | "person-since" | null;
 };
+/** An answer that the computer didn't take, the last one of each app. */
+export type RefusedAnswer = Pick<AgentHandoverAnswer, "deviceKey" | "signature"> & { reason: AgentHandoverAnswerRefusal };
 export type HandoverRow = {
   id: string; user_id: string; workspace_id: string; chat_id: string; machine_id: string; input_sha256: Buffer; document: unknown; state: AgentHandoverState;
   reason: AgentHandoverRefusal | null; destination_workspace_id: string | null; destination_chat_id: string | null; result: unknown; revision: number;
+  counter: number; report_sha256: Buffer | null; challenge: string | null; answer: AgentHandoverAnswer | null; refused_answers: RefusedAnswer[]; created_at: Date; deadline: Date;
   stop_requested_at: Date | null; stop_result: "ended" | "person-since" | null; may_have_started: boolean; ended_at: Date | null;
   host_id: string; computer: string | null; maybe: boolean; left_ms: number; ends_as: AgentHandoverState | null;
 };
 
 /** The computer hasn't said that it began. */
 const BEFORE = "h.state IN ('waiting','asking')";
+/** It may have begun without its word having come. */
+const MAYBE = `(${BEFORE} AND h.delivered_at IS NOT NULL AND (h.state='waiting' OR coalesce(h.answer->>'decision'='yes',false)))`;
 /** Everything that a piece of work hangs on, while it runs too: the person, their role and their place in the sending
  * workspace, that chat, and the computer with the person among its people. A pause of all connections removes nothing:
  * what waits keeps its time, and what has begun goes on there and is heard of afterwards. */
@@ -78,22 +84,22 @@ const LIVE = `(m.released_at IS NULL AND EXISTS (SELECT 1 FROM remote_machine_pe
   AND ${PERSON_MAY_CONNECT("h.user_id")}
   AND w.archived_at IS NULL AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS} AND ${cloudV2ActorAccess("h.user_id")}
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_chats c WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND c.deleted_at IS NOT NULL))`;
-/** A row as it is now. `maybe`: the computer may have begun without its word having come. `ends_as`: what has become of it by
- * now. A computer that may have begun has a day to say so, as long as it remembers itself. One that hasn't asked for a week
- * says nothing more about what runs there. */
-const SNAPSHOT = `SELECT h.*, m.host_id, m.name AS computer, facts.maybe,
+/** A row as it is now. `ends_as`: what has become of it by now. A computer that may have begun has a day to say so, as long as
+ * it remembers itself. One that hasn't asked for a week says nothing more about what runs there. */
+export const SNAPSHOT = `SELECT h.*, m.host_id, m.name AS computer, facts.maybe,
     greatest(0, floor(extract(epoch FROM h.deadline-clock_timestamp())*1000))::int AS left_ms,
     CASE WHEN h.ended_at IS NOT NULL THEN NULL WHEN NOT ${LIVE} THEN 'dropped'
       WHEN NOT ${BEFORE} THEN CASE WHEN s.asked_at<=clock_timestamp()-interval '7 days' THEN 'dropped' END
       WHEN h.stop_requested_at IS NOT NULL AND NOT facts.maybe THEN 'stopped'
-      WHEN h.deadline+CASE WHEN facts.maybe THEN interval '24 hours' ELSE interval '0' END<=clock_timestamp() THEN 'no-answer' END AS ends_as
+      WHEN h.deadline+CASE WHEN facts.maybe THEN interval '24 hours' ELSE interval '0' END<=clock_timestamp() THEN
+        CASE WHEN h.answer->>'decision'='no' THEN 'denied' ELSE 'no-answer' END END AS ends_as
   FROM agent_handovers h JOIN remote_machines m ON m.id=h.machine_id JOIN cloud_v2_workspaces w ON w.id=h.workspace_id
   LEFT JOIN agent_handover_computers s ON s.machine_id=m.id
-  CROSS JOIN LATERAL (SELECT ${BEFORE} AND h.delivered_at IS NOT NULL AND (h.state='waiting' OR coalesce(h.answer->>'decision'='yes',false)) AS maybe) facts`;
-const NOTHING_LEFT = "document=NULL,result=NULL,challenge=NULL,answer=NULL,refused_answers='[]'";
+  CROSS JOIN LATERAL (SELECT ${MAYBE} AS maybe) facts`;
+export const NOTHING_LEFT = "document=NULL,result=NULL,challenge=NULL,answer=NULL,refused_answers='[]'";
 /** Writes down what has become of the open ones among `which`. One that changed meanwhile is looked at again next time. One
  * that had begun may still go on there. */
-const settle = (which: string) => `UPDATE agent_handovers h SET state=s.ends_as,ended_at=clock_timestamp(),may_have_started=s.maybe OR s.destination_chat_id IS NOT NULL,${NOTHING_LEFT}
+export const settle = (which: string) => `UPDATE agent_handovers h SET state=s.ends_as,ended_at=clock_timestamp(),may_have_started=s.maybe OR s.destination_chat_id IS NOT NULL,${NOTHING_LEFT}
   FROM (${SNAPSHOT} WHERE h.ended_at IS NULL AND ${which}) s WHERE h.id=s.id AND h.revision=s.revision AND s.ends_as IS NOT NULL`;
 
 /** What time alone takes away, whether or not this is switched on. */
@@ -104,13 +110,13 @@ export const HANDOVERS_FORGOTTEN = [
   "DELETE FROM agent_handovers WHERE ended_at<=clock_timestamp()-interval '30 days'",
 ];
 /** Switched off, nothing here answers any more, so what was under way ends. */
-export const HANDOVERS_ENDED = `UPDATE agent_handovers SET state='dropped',ended_at=clock_timestamp(),${NOTHING_LEFT} WHERE ended_at IS NULL`;
+export const HANDOVERS_ENDED = `UPDATE agent_handovers h SET state='dropped',ended_at=clock_timestamp(),may_have_started=${MAYBE} OR destination_chat_id IS NOT NULL,${NOTHING_LEFT} WHERE ended_at IS NULL`;
 
 const notFound = () => new HttpError(404, "not_found", "Not found");
 const conflict = () => new HttpError(409, "handover_conflict", "This number was already used for other work. Use a new one.");
 const refusal = (reason: AgentHandoverRefusal) => new HttpError(409, "handover_refused", AGENT_HANDOVER_REFUSALS[reason]);
 /** As a person's screen shows a name, or nothing. */
-const label = (value: string | null | undefined) => [...(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim()].slice(0, 200).join("").trim() || null;
+export const label = (value: string | null | undefined) => [...(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim()].slice(0, 200).join("").trim() || null;
 
 /** Work that an agent in a Cloud workspace hands to one of the person's computers: making it, what became of it, and its
  * stop. The computer decides whether it does it, and the server only carries it there. */

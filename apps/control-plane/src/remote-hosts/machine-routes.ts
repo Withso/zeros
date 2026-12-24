@@ -5,6 +5,8 @@ import { HttpError } from "../authz.js";
 import { countAgainstLimit, rateLimit } from "../ratelimit.js";
 import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { RemoteSignedTextSchema, type SignedText } from "./directory-contract.js";
+import { AGENT_HANDOVER_SERVER_CONTEXTS, AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverReportRequestSchema, AgentHandoverRequestSchema } from "./handover-contract.js";
+import type { AgentHandoverDelivery } from "./handover-delivery.js";
 import {
   RemoteMachineDeviceRemovalSchema, RemoteMachineDeviceSchema, RemoteMachineEnrollSchema, RemoteMachinePersonSchema, RemoteMachineProjectSchema, RemoteMachineReleaseSchema, RemoteMachineSettingsSchema,
 } from "./machine-contract.js";
@@ -37,7 +39,7 @@ export async function body<T>(c: Context, schema: z.ZodType<T>, max: number): Pr
 }
 
 /** A host asks with its own key and no person's sign-in, so this is mounted before authentication. */
-export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "directory" | "room">): Hono {
+export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "directory" | "room" | "said">, handovers?: Pick<AgentHandoverDelivery, "offer" | "report">): Hono {
   const app = new Hono();
   app.onError(refused);
   // Hosts of one office share an address, so it counts only what proved no host. A host that did has its own limit.
@@ -45,13 +47,13 @@ export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "direc
     const value = c.req.header("X-Real-IP")?.trim() ?? "";
     return isIP(value) ? value : "unknown";
   };
-  const signed = (path: string, limit: string, answer: (c: Context, text: SignedText, proven: (machineId: string) => void) => Promise<Response>) => {
+  const signed = (path: string, limit: string, answer: (c: Context, text: SignedText, proven: (machineId: string) => void) => Promise<Response>, max = 4096) => {
     app.use(path, rateLimit("remote-directory-unproven", 240, 60_000, address, { checkOnly: true }));
     app.post(path, async c => {
       c.header("Cache-Control", "no-store");
       let proven = false;
       try {
-        return await answer(c, await body(c, RemoteSignedTextSchema, 4096), machineId => {
+        return await answer(c, await body(c, RemoteSignedTextSchema, max), machineId => {
           proven = true;
           countAgainstLimit(limit, machineId, 120, 60_000);
         });
@@ -66,6 +68,16 @@ export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "direc
     await machines.room(statement, proven);
     return c.body(null, 204);
   });
+  if (!handovers) return app;
+  signed(AGENT_HANDOVER_SERVER_PATHS.request, "remote-handovers", async (c, question, proven) => {
+    const { machine, said } = await machines.said(AGENT_HANDOVER_SERVER_CONTEXTS.request, question, AgentHandoverRequestSchema, AGENT_HANDOVER_SERVER_LIMITS.skewMs, proven);
+    return c.json(await handovers.offer(machine, said, c.req.raw.signal));
+  });
+  signed(AGENT_HANDOVER_SERVER_PATHS.report, "remote-handover-reports", async (c, statement, proven) => {
+    const { machine, said } = await machines.said(AGENT_HANDOVER_SERVER_CONTEXTS.report, statement, AgentHandoverReportRequestSchema, AGENT_HANDOVER_SERVER_LIMITS.skewMs, proven);
+    await handovers.report(machine, said);
+    return c.body(null, 204);
+  }, AGENT_HANDOVER_SERVER_LIMITS.reportBodyBytes);
   return app;
 }
 

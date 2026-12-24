@@ -3,9 +3,11 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import type { ExecutionWorker } from "../cloud/execution/store.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
-import { AGENT_HANDOVER_SERVER_LIMITS } from "./handover-contract.js";
+import { AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverAnswerRequestSchema, AgentHandoverQuestionsRequestSchema } from "./handover-contract.js";
+import type { AgentHandoverDelivery } from "./handover-delivery.js";
 import { AgentHandoverLookupSchema, AgentHandoverTurnSchema, NewAgentHandoverSchema, type AgentHandovers } from "./handovers.js";
 import { body, id, refused } from "./machine-routes.js";
+import { staffOnly } from "./staff.js";
 
 const { chatId } = AgentHandoverTurnSchema.shape;
 const Read = z.strictObject({ chatId, after: z.int().nonnegative().optional(), waitMs: z.int().min(0).max(AGENT_HANDOVER_SERVER_LIMITS.holdMs).default(0) });
@@ -48,4 +50,21 @@ export function createHandoverWorkerRoutes(path: string, handovers: AgentHandove
     return c.json(await handovers.stop(worker, input.chatId, id(c, "handover")));
   });
   return app;
+}
+
+/** For a signed-in person: the questions that wait for them, and their app's signed answer to one. */
+export function createHandoverAppRoutes(handovers: AgentHandoverDelivery): Hono {
+  const app = new Hono(), { questions, answer } = AGENT_HANDOVER_SERVER_PATHS;
+  app.onError(refused);
+  for (const path of [questions, answer]) app.use(path, async (c, next) => {
+    c.header("Cache-Control", "no-store");
+    await next();
+  });
+  app.post(questions, rateLimit("agent-handover-questions", 120, 60_000), async c =>
+    c.json(await handovers.questions(c.get("user").id, await body(c, AgentHandoverQuestionsRequestSchema, 8192))));
+  app.post(answer, rateLimit("agent-handover-answer", 60, 60_000), async c => {
+    await handovers.answer(c.get("user").id, await body(c, AgentHandoverAnswerRequestSchema, 4096));
+    return c.body(null, 204);
+  });
+  return staffOnly(handovers.pool, app, []);
 }

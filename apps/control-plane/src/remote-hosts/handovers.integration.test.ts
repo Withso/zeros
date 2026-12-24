@@ -289,7 +289,7 @@ async function addComputer(pool: pg.Pool, person: string, takes: boolean | null 
     await purgeRemoved(pool, true);
     expect((await row(waits)).state).toBe("waiting");
     await purgeRemoved(pool, false);
-    expect([await row(waits), await row(runs)]).toMatchObject([{ state: "dropped", document: null }, { state: "dropped" }]);
+    expect([await row(waits), await row(runs)]).toMatchObject([{ state: "dropped", document: null, may_have_started: false }, { state: "dropped", may_have_started: true }]);
     expect(HANDOVERS_ENDED).toContain("dropped");
     await f.close();
     f = await executionFixture(pool);
