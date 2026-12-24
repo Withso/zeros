@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import build.zeros.cloud.KeystoreAuthVault
 import build.zeros.core.MeResponse
+import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountData
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.AuthConfig
@@ -20,8 +21,8 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,11 +46,8 @@ class KeystoreAuthVaultTest {
     @Test
     fun aLaterStartOfTheAppReadsWhatWasSaved() {
         assertNull(KeystoreAuthVault(context).read())
-        val first = startSigningIn()
-        assertEquals(first, KeystoreAuthVault(context).read())
-        val second = startSigningIn()
-        assertNotEquals(first, second)
-        assertEquals(second, KeystoreAuthVault(context).read())
+        assertSaved(startSigningIn())
+        assertSaved(startSigningIn())
 
         KeystoreAuthVault(context).write(null)
         assertNull(KeystoreAuthVault(context).read())
@@ -58,8 +56,9 @@ class KeystoreAuthVaultTest {
 
     @Test
     fun theFileShowsNothingOfIt() {
-        startSigningIn()
-        assertFalse(file.readBytes().toString(Charsets.ISO_8859_1).contains("attempt"))
+        val secret = startSigningIn()
+        val shown = file.readBytes().toString(Charsets.ISO_8859_1)
+        assertFalse(secret in shown || "attempt" in shown)
     }
 
     @Test
@@ -67,7 +66,7 @@ class KeystoreAuthVaultTest {
         startSigningIn()
         loseTheKey()
         assertNull(KeystoreAuthVault(context).read())
-        assertEquals(startSigningIn(), KeystoreAuthVault(context).read())
+        assertSaved(startSigningIn())
     }
 
     @Test
@@ -75,7 +74,7 @@ class KeystoreAuthVaultTest {
         startSigningIn()
         KeystoreAuthVault(context).reset()
         assertFalse(file.exists())
-        assertEquals(startSigningIn(), KeystoreAuthVault(context).read())
+        assertSaved(startSigningIn())
     }
 
     /** The whole way back from the browser, because a phone's Java library has less in it than a computer's. */
@@ -83,7 +82,7 @@ class KeystoreAuthVaultTest {
     fun theAnswerOfTheBrowserReachesTheProvider() {
         val failure =
             withSession { session ->
-                val state = session.begin().substringAfter("state=").substringBefore("&")
+                val state = stateIn(session.begin())
                 val answer = "https://app-alpha.zeros.build/auth/android/callback?code=a%20code&state=$state"
                 runCatching { session.complete(answer) }.exceptionOrNull()
             }
@@ -94,10 +93,14 @@ class KeystoreAuthVaultTest {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("build.zeros.auth")
     }
 
-    /** Leaves a record with a real secret in it, and returns that record. */
-    private fun startSigningIn(): AuthRecord {
-        withSession { it.begin() }
-        return checkNotNull(KeystoreAuthVault(context).read())
+    /** Leaves a record with a real secret in it, and returns that secret. */
+    private fun startSigningIn(): String = stateIn(withSession { it.begin() })
+
+    private fun stateIn(address: String) = address.substringAfter("state=").substringBefore("&")
+
+    private fun assertSaved(secret: String) {
+        val record = checkNotNull(KeystoreAuthVault(context).read())
+        assertTrue(secret in WireJson.encodeToString(AuthRecord.serializer(), record))
     }
 
     /** Without a connection. */
