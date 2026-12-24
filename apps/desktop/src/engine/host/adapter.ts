@@ -154,6 +154,7 @@ export interface HostEnginePort {
   readonly terminalsEnabled?: boolean;
   readonly fullTerminalsEnabled?: boolean;
   recheckTerminals?(): void;
+  recheckAgents?(): void;
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
@@ -1622,6 +1623,7 @@ export class HostAdapter {
     if (controllerId) this.deps.port.recheckTerminals?.();
     this.deps.scripts?.recheck();
     this.prompts?.recheck();
+    this.deps.port.recheckAgents?.();
     for (const turn of [...this.turns.values()]) {
       if (turn.local) continue;
       if (controllerId !== undefined && turn.sender.controllerId !== controllerId) continue;

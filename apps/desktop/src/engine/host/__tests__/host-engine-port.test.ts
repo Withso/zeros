@@ -2025,6 +2025,39 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     }
   });
 
+  it("ends what a finished turn left open once its device may no longer run it, and nobody else's", async () => {
+    const { running, fake } = await served(world());
+    const ended: string[] = [];
+    fake.gateway.endSession = async (_agentId, sessionId) => { ended.push(sessionId); };
+    try {
+      const chat = async () => {
+        const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+        const device = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+        await device.client.call("snapshot", {});
+        const { workspaceId } = await device.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+        const chatId = randomUUID(), destination = workspaceDestination(workspaceId), before = fake.state.opened.length;
+        await device.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+        await device.operate("AGENT_PROMPT", destination, { chatId, prompt: "Run the tests in the background" });
+        const sessionId = `session-${before + 1}`;
+        await vi.waitFor(() => expect(fake.state.finish.has(sessionId)).toBe(true));
+        fake.state.events!.onSessionUpdate("claude", { sessionId, update: { sessionUpdate: "background_tasks_update", waiting: true,
+          tasks: [{ taskId: "job", name: "tests", startedAt: 1, updatedAt: 1 }] } });
+        fake.state.finish.get(sessionId)!("end_turn");
+        await device.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
+        return { controllerId: issued.controllerId, sessionId, close: () => device.client.close() };
+      };
+      const stolen = await chat(), kept = await chat();
+      expect(ended).toEqual([]);
+      running.services.admin.revokeController(stolen.controllerId);
+      await vi.waitFor(() => expect(ended).toEqual([stolen.sessionId]));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(ended).toEqual([stolen.sessionId]);
+      await Promise.all([stolen.close(), kept.close()]);
+    } finally {
+      await running.stop();
+    }
+  });
+
   it.each(["continue", "create", "rename", "switch", "owner", "detach"])("keeps the turn and terminal through Git %s on the same worktree", async change => {
     const w = world();
     let end!: () => void;

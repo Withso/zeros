@@ -20,6 +20,9 @@ export class SessionCommands {
     this.compacted = false;
   }
 
+  /** Whether whoever sent its last turn may still run it: what that turn left running has no other right to go on. */
+  allowed(): boolean { return !this.last || this.last.authorize(); }
+
   // Provider updates replace the entire list, including tasks that outlive their turn.
   // A reused id cannot prove which incarnation the caller saw.
   observe(tasks: readonly BackgroundTask[], active?: string, reported?: string) {
