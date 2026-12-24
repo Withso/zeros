@@ -146,7 +146,7 @@ describe("a request leaves only in a shape the host admits", () => {
       [session.operate("AGENT_PROMPT", ws, { chatId, prompt: "x", extra: true }), "invalid-params", "extra key"],
       [session.operate("AGENT_PROMPT", ws, { chatId, prompt: "é".repeat(60_000) }), "invalid-params", "prompt over 100,000 UTF-8 bytes"],
       [session.operate("workspace.create", repo, { baseBranch: "../main" }), "invalid-params", "branch outside refs"],
-      [session.operate("workspace.create", repo, { agentId: "cursor" }), "invalid-params", "agent the host does not run"],
+      [session.operate("workspace.create", repo, { agentId: "another-agent" }), "invalid-params", "agent the host does not run"],
       [session.operate("chats.upsert", ws, { chat: { chatId: chatId.toUpperCase() } }), "invalid-params", "uppercase chat id"],
       [session.read("messages.window", ws, { chatId, limit: 500 }), "invalid-params", "window too large"],
       [session.read("git.diff", ws, { path: "../README.md" }), "invalid-params", "diff of a path outside the workspace"],

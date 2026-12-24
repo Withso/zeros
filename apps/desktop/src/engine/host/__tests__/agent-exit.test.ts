@@ -9,7 +9,7 @@ import type { HostAgentEvent } from "../adapter";
 import { hostSessionGateway } from "../agent-gateway";
 import { HostAgentSessions, type HostSessionProvider } from "../agent-sessions";
 
-const VERSIONS = { claude: "2.1.341", codex: "0.179.0", opencode: "2.4.4", antigravity: "1.5.23" };
+const VERSIONS: Record<string, string> = { claude: "2.1.341", codex: "0.179.0", opencode: "2.4.4", antigravity: "1.5.23" };
 
 /** On the real gateway and adapters, so that each provider's own words for an exit are the ones read. */
 it.skipIf(process.platform === "win32").each([["claude", "Claude"], ["codex", "Codex"], ["opencode", "OpenCode"], ["antigravity", "Antigravity"]] as const)("says how %s ended, and nothing it printed", async (provider: HostSessionProvider, name) => {

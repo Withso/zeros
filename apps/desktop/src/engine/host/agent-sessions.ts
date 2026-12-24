@@ -28,6 +28,8 @@ import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { bounded, hostPathProjector, permissionText } from "./permission-text";
 import { SessionCommands } from "./session-commands";
 import { type SessionCommand, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { savedCursorLogin } from "./host-cli-login";
+import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
 import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
 import { antigravityHostFolder } from "./agent-settings";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
@@ -77,6 +79,7 @@ const PROVIDER_SESSIONS: Record<HostSessionProvider, {
   codex: { model: { env: "OPENAI_MODEL" } },
   opencode: { model: "option", env: OPENCODE_HOST_ENV },
   antigravity: { model: "option" },
+  cursor: { model: { env: "CURSOR_MODEL" }, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
 };
 
 /** The model option a session reports, flattened by its adapter: its choices and the one it runs on. */
@@ -1038,6 +1041,8 @@ export class HostAgentSessions {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
+        // Empty when nobody is signed in, so that no key of the account's environment is used instead.
+        ...(turn.provider === "cursor" && { CURSOR_API_KEY: savedCursorLogin(this.home).apiKey ?? "" }),
         ...(turn.provider === "antigravity" && { [ANTIGRAVITY_HOST_DIR_ENV]: antigravityHostFolder(this.home) }),
         // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
         ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),

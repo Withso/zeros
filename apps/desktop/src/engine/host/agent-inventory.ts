@@ -18,7 +18,6 @@ import { cliVersionIn, compareVersions } from "../agents/probes";
 import { internalHostCursorFiles, internalHostRuntimeFile } from "../../../../../scripts/internal-host-runtimes.mjs";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { hostSessionPath } from "../agents/host-policy";
-import { hostCursorFiles } from "./host-cursor-files";
 import { sanitizeProbedPath } from "../env/launcher-env";
 import { managedAgent } from "./agent-install";
 import { isInstallableAgent, knowsOpenCode } from "./agent-releases";
@@ -56,7 +55,7 @@ export const AGENT_INVENTORY_REFRESH_MS = 30_000;
 const PROBE_TIMEOUT_MS = 8_000;
 const MAX_RUNTIME_BYTES = 1024n * 1024n * 1024n;
 
-export type HostAgentPolicy = { allowed?: Partial<Record<Provider, boolean>>; cursorActsWithoutAsking?: boolean };
+export type HostAgentPolicy = { allowed?: Partial<Record<Provider, boolean>> };
 
 /** What a session would start, for the host only: never sent to a controller. */
 export type HostAgentRuntime = {
@@ -78,8 +77,6 @@ export type HostAgentInventoryOptions = {
   now?: () => number;
   /** Runtimes this host package ships, as absolute paths. */
   packaged?: Partial<Record<Provider, string>>;
-  /** Cursor's sandbox helper in this host package, where it has one. Cursor sessions run only inside it. */
-  cursorSandbox?: string;
   /** The pinned download in the host profile, for providers the Local engine manages. */
   managed?: (provider: Provider) => string | undefined;
   policy?: () => HostAgentPolicy | Promise<HostAgentPolicy>;
@@ -421,9 +418,8 @@ export class HostAgentInventory {
     const supported = (value: string | null) => provider === "cursor" || (provider === "opencode" ? knowsOpenCode(value)
       : value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
     const installedVersion = usable(installed) ? installed.pin.version : null;
-    // A packaged Cursor without its sandbox helper can't run a session here.
-    const platformRefused = (provider === "antigravity" && platform === "win32") ||
-      (provider === "cursor" && runtime?.source === "packaged" && !options.cursorSandbox);
+    // Cursor runs only where this host package ships it: nothing a person installs would change that.
+    const platformRefused = ((provider === "antigravity" || provider === "cursor") && platform === "win32") || (provider === "cursor" && !runtime);
 
     // The packaged Cursor SDK entry runs under the host's own Node: it is pinned alone, with no version of its own.
     const cursorSha256 = provider === "cursor" && runtime ? await this.packagedDigest(runtime.path) : null;
@@ -444,6 +440,7 @@ export class HostAgentInventory {
 
     const unavailable: RemoteAgentRow["unavailable"] = [];
     if (settings === null) unavailable.push("unverified");
+    else if (platformRefused && provider === "cursor") unavailable.push("unsupported-platform");
     else if (!runtime) unavailable.push(found.untrusted ? "untrusted-location" : "not-installed");
     else if (changed) unavailable.push("changed");
     else if (refused) unavailable.push(refused);
@@ -454,8 +451,6 @@ export class HostAgentInventory {
     if (!allowed) unavailable.push("not-allowed");
     // The owner can permit a login even when this host has no coding session adapter.
     if (settings !== null && startable && !changed && !refused && ownerAllows) signable.add(provider);
-    const actsWithoutAsking = provider === "cursor" ? policy.cursorActsWithoutAsking === true : undefined;
-    if (actsWithoutAsking === false) unavailable.push("needs-opt-in");
     const repinnedAt = this.repinnedAt.get(provider);
     const lastSignIn = this.lastSignIn.get(provider);
 
@@ -464,7 +459,6 @@ export class HostAgentInventory {
       installed: installedPath ? { version: installedVersion, supported: usable(installed) && supported(installedVersion) } : null,
       runtime: runtime ? { source: runtime.source, version, supported: (provider === "cursor" || usable(observed)) && supported(version) } : null,
       signIn, allowed, unavailable,
-      ...(actsWithoutAsking !== undefined ? { actsWithoutAsking } : {}),
       ...(repinnedAt !== undefined ? { repinnedAt } : {}),
       ...(lastSignIn ? { lastSignIn } : {}),
     };
@@ -553,7 +547,6 @@ export function hostPrivateRoots(repositories: Pick<HostRepositories, "profileRo
 
 /** The inventory a running host serves: the host account's own logins and the runtimes its package ships. */
 export function hostAgentInventory(privateRoots: () => readonly string[] = () => [], packaged = packagedAgentRuntimes(), home = homedir()) {
-  const cursorSandbox = packaged?.cursor ? hostCursorFiles()?.sandbox : undefined;
   const policy = async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(provider => [provider, false])) });
-  return new HostAgentInventory({ home, packaged, privateRoots, policy, policyVersion: () => hostAgentRulesVersion(home), ...(cursorSandbox ? { cursorSandbox } : {}), log: line => console.error(line) });
+  return new HostAgentInventory({ home, packaged, privateRoots, policy, policyVersion: () => hostAgentRulesVersion(home), log: line => console.error(line) });
 }

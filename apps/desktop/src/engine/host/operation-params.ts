@@ -34,8 +34,8 @@ const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lo
 const text = (max: number) => z.string().max(max);
 const branchName = z.string().min(1).max(255).regex(/^(?!-)[A-Za-z0-9._/-]+$/).refine(value => !value.includes(".."));
 
-/** Providers whose own sessions a host runs. Cursor follows once its host posture lands. */
-export const HOST_SESSION_PROVIDERS = ["claude", "codex", "opencode", "antigravity"] as const satisfies readonly RemoteAgentProvider[];
+/** Providers whose own sessions a host runs. */
+export const HOST_SESSION_PROVIDERS = ["claude", "codex", "opencode", "antigravity", "cursor"] as const satisfies readonly RemoteAgentProvider[];
 export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SESSION_PROVIDERS)[number] =>
   (HOST_SESSION_PROVIDERS as readonly unknown[]).includes(value);
 
@@ -54,6 +54,7 @@ export const HOST_SESSION_MODES = {
   codex: [{ id: "ask", name: "Ask First" }],
   opencode: [],
   antigravity: [{ id: "default", name: "Ask First" }],
+  cursor: [{ id: "ask", name: "Ask First" }, { id: "plan", name: "Plan" }],
 } as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], readonly { id: string; name: string }[]>;
 /** What a chat may have saved or an app may ask for. Whether it can be chosen here is another question. */
 const HOST_MODE_IDS = ["default", "plan", "ask", "read-only"] as const;

@@ -296,7 +296,7 @@ export class AcpSession {
     const mcpServers = acpMcpServers(
       servers,
       env,
-      { ...record(this.capabilities.mcpCapabilities), ...this.guard?.mcpTransports },
+      record(this.capabilities.mcpCapabilities),
       this.descriptor.mcpSchemaDialect,
       this.descriptor.name,
     );

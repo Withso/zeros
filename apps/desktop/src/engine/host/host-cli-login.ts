@@ -159,12 +159,12 @@ const cursorBackend = (url: string) => {
  * Whether the Cursor SDK's own login store under `home` (`.cursor/sdk/auth.json`,
  * where `Cursor.auth.login` saves it) holds a login a session would use, as
  * the SDK 1.5.6 reads it: a regular file of its shape, unexpired, for this
- * backend. Read here without loading the SDK; nothing of it is returned.
- * "unverified" when the file is there but can't be read now. A saved key says
- * nothing about live quota or model access.
+ * backend. Read here without loading the SDK; the key goes to a session and
+ * nowhere else. "unverified" when the file is there but can't be read now. A
+ * saved key says nothing about live quota or model access.
  */
-export async function cursorSdkLoginStatus(home: string, now: number = Date.now(), backend: string = CURSOR_SDK_BACKEND):
-  Promise<"configured" | "not-configured" | "unverified"> {
+export function savedCursorLogin(home: string, now: number = Date.now(), backend: string = CURSOR_SDK_BACKEND):
+  { status: "configured"; apiKey: string } | { status: "not-configured" | "unverified"; apiKey?: undefined } {
   let text: string;
   try {
     // One descriptor, opened without following a link anywhere below `home`, is both checked and read.
@@ -173,16 +173,18 @@ export async function cursorSdkLoginStatus(home: string, now: number = Date.now(
       text = readBoundedUtf8DescriptorSync(fd, SAVED_LOGIN_MAX_BYTES);
     } finally { closeSync(fd); }
   } catch (error) {
-    return missingFile(error) ? "not-configured" : "unverified";
+    return { status: missingFile(error) ? "not-configured" : "unverified" };
   }
+  const none = { status: "not-configured" } as const;
   let saved: z.infer<typeof cursorLogin>;
   try {
     const parsed = cursorLogin.safeParse(JSON.parse(text));
-    if (!parsed.success) return "not-configured";
+    if (!parsed.success) return none;
     saved = parsed.data;
   } catch {
-    return "not-configured";
+    return none;
   }
-  if (saved.apiKeyExpiresAtMs !== undefined && saved.apiKeyExpiresAtMs <= now) return "not-configured";
-  return cursorBackend(saved.backendUrl) === cursorBackend(backend) ? "configured" : "not-configured";
+  if (saved.apiKeyExpiresAtMs !== undefined && saved.apiKeyExpiresAtMs <= now) return none;
+  return cursorBackend(saved.backendUrl) === cursorBackend(backend) ? { status: "configured", apiKey: saved.apiKey } : none;
 }
+export const cursorSdkLoginStatus = async (...login: Parameters<typeof savedCursorLogin>) => savedCursorLogin(...login).status;

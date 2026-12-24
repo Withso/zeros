@@ -4,6 +4,7 @@ import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { openBoundedFileSync } from "../../../files/bounded-read-sync";
 import { AgentFailureError } from "../../types";
 import type { AcpSessionGuard } from "../acp/descriptor";
 import { openCodeCheckoutInstructions } from "../opencode/checkout-instructions";
@@ -33,7 +34,7 @@ const unavailable = () => new AgentFailureError({
 /**
  * Runs before each tool. What it doesn't name is refused, so a tool a later
  * Antigravity adds is too: some never ask by themselves. It also answers the
- * session check, which ends before a model is asked.
+ * session check, which ends before the agent works: a model only gives it a title.
  */
 const HOOK = `const { writeFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -71,19 +72,20 @@ async function privateFolder(dir: string): Promise<string> {
   return dir;
 }
 
-async function plainFile(file: string): Promise<string | null> {
+/** Null where nothing or no ordinary file has that name. A file another chat's start replaces meanwhile is still read whole. */
+function plainFile(file: string): string | null {
   try {
-    if (!(await lstat(file)).isFile()) return null;
-    return await readFile(file, "utf8");
+    const fd = openBoundedFileSync(file, path.dirname(file));
+    try { return fs.readFileSync(fd, "utf8"); } finally { fs.closeSync(fd); }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (["ENOENT", "ELOOP", "EISDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
     throw error;
   }
 }
 
 /** Whole or not at all, since another chat's Antigravity may be reading it. */
 async function put(file: string, text: string): Promise<void> {
-  if (await plainFile(file) === text) return;
+  if (plainFile(file) === text) return;
   const stage = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(stage, text, { mode: 0o600, flag: "wx" });
@@ -114,7 +116,7 @@ async function accountDenies(home: string): Promise<string[]> {
 
 async function settings(file: string): Promise<Record<string, unknown>> {
   try {
-    return z.record(z.string(), z.unknown()).parse(JSON.parse(await plainFile(file) ?? "{}"));
+    return z.record(z.string(), z.unknown()).parse(JSON.parse(plainFile(file) ?? "{}"));
   } catch {
     return {};
   }
@@ -122,10 +124,10 @@ async function settings(file: string): Promise<Record<string, unknown>> {
 
 /** Kept, so a chat finds its agent again after a restart. */
 async function secret(file: string): Promise<string> {
-  const saved = await plainFile(file);
+  const saved = plainFile(file);
   if (saved && /^[0-9a-f]{64}$/.test(saved)) return saved;
   await put(file, randomBytes(32).toString("hex"));
-  return await plainFile(file) ?? "";
+  return plainFile(file) ?? "";
 }
 
 const agent = (name: string, description: string, tools: readonly string[], hooks: string, body: string, helpers: readonly string[] = []) => [
@@ -173,8 +175,7 @@ export async function prepareAntigravityHost(dir: string, cwd: string, home = ho
 
   return {
     args: ["--gemini-dir", dir, `--agent=${name}`],
-    // 1.5.23 connects to these, and doesn't say so.
-    guard: { mcpTransports: { http: true }, check: request => check(request, dir, checks, empty), decide: (tool, servers) => decide(tool, servers, checkout) },
+    guard: { check: request => check(request, dir, checks, empty), decide: (tool, servers) => decide(tool, servers, checkout) },
   };
 }
 
@@ -188,7 +189,7 @@ async function check(request: Parameters<AcpSessionGuard["check"]>[0], dir: stri
   const { sessionId } = z.object({ sessionId: z.uuid() }).parse(await request("session/new", { cwd: empty, mcpServers: [] }));
   try {
     await request("session/prompt", { sessionId, prompt: [{ type: "text", text: CHECK + id }] });
-    if (await plainFile(mark) === null) throw unavailable();
+    if (plainFile(mark) === null) throw unavailable();
   } finally {
     await request("session/close", { sessionId }).catch(() => undefined);
     const cli = path.join(dir, "antigravity-cli");

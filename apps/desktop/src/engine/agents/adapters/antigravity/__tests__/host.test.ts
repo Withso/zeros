@@ -38,6 +38,18 @@ describe.skipIf(process.platform === "win32")("Zeros' own folder for Antigravity
       expect([entry.name, (await lstat(path.join(entry.parentPath, entry.name))).mode & 0o777]).toEqual([entry.name, entry.isDirectory() ? 0o700 : 0o600]);
   });
 
+  it("replaces a link in its folder instead of reading or writing through it", async () => {
+    await prepare();
+    const settings = path.join(dir, "antigravity-cli", "settings.json"), other = path.join(root, "other.json");
+    await writeFile(other, JSON.stringify({ region: "elsewhere" }));
+    await rm(settings);
+    await symlink(other, settings);
+    await prepare();
+    expect((await lstat(settings)).isFile()).toBe(true);
+    expect(await json("antigravity-cli/settings.json")).toEqual({ toolPermission: "strict" });
+    expect(await readFile(other, "utf8")).toBe(JSON.stringify({ region: "elsewhere" }));
+  });
+
   it("starts nothing while it can't read what the account denies", async () => {
     for (const text of ["{", JSON.stringify({ userSettings: { globalPermissionGrants: { deny: "command(rm)" } } })]) {
       await account(text);

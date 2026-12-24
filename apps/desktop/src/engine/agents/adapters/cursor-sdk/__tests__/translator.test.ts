@@ -1205,6 +1205,24 @@ describe("CursorSdkTranslator", () => {
   });
 });
 
+describe("a host session's command tool", () => {
+  it("is shown as the command it runs, also when a later frame names no arguments", () => {
+    const { t, out } = capture();
+    const call = (call_id: string, status: string, extra: Record<string, unknown>) => t.feed({ type: "tool_call", call_id, name: "mcp", status, ...extra });
+    const args = { providerIdentifier: "custom-user-tools", toolName: "run_command", args: { command: "ls -a" } };
+    call("a", "running", { args });
+    call("a", "completed", { result: { status: "success", value: { isError: false, content: [{ text: { text: "done" } }] } } });
+    // A server's own tool of that name stays that server's.
+    call("b", "running", { args: { ...args, providerIdentifier: "linear" } });
+    const [started, ended, other] = updates(out) as { kind?: string; title?: string; rawInput?: unknown; status?: string }[];
+    expect(started).toMatchObject({ kind: "execute", rawInput: { command: "ls -a" } });
+    expect(started!.title).toContain("ls -a");
+    expect(ended).toMatchObject({ status: "completed" });
+    expect(JSON.stringify(ended)).toContain("done");
+    expect(other!.kind).not.toBe("execute");
+  });
+});
+
 describe("Cursor MCP connection evidence", () => {
   it("reports the server of each successful MCP tool call, and nothing else", () => {
     const used: string[] = [];
