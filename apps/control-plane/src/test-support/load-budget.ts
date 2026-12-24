@@ -207,16 +207,18 @@ export function workspaceUpdateLocks(sql: unknown): number {
   return locked.size;
 }
 type Port = (this: unknown, ...args: unknown[]) => unknown;
-type WriteTransaction = { writes: number; mutations: number; startedAt: number };
-type CensusRow = { mutations: string; deferred_triggers: boolean };
+type Census = { mutations: number; deferred: number };
+type WriteTransaction = { writes: number; before: Census; startedAt: number };
+type CensusRow = Record<keyof Census, string>;
+// A deferred trigger writes at the commit, after the last census. It can only follow a write to its own table, so those are
+// counted apart. Both counters can still hold an earlier transaction of this backend: only what comes on top counts.
 const censusSql = `SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::text AS mutations,
-  EXISTS (SELECT 1 FROM pg_trigger WHERE tgdeferrable AND NOT tgisinternal) AS deferred_triggers
+  coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del) FILTER (WHERE relid IN (SELECT tgrelid FROM pg_trigger WHERE tgdeferrable AND NOT tgisinternal)), 0)::text AS deferred
   FROM pg_stat_xact_user_tables`;
-function readCensus(result: pg.QueryResult<CensusRow>): number {
-  if (result.rows[0]?.deferred_triggers) throw new Error("Load write census cannot observe deferred trigger writes");
-  const mutations = Number(result.rows[0]?.mutations);
-  if (!Number.isSafeInteger(mutations) || mutations < 0) throw new Error("Load write census unavailable");
-  return mutations;
+function readCensus(result: pg.QueryResult<CensusRow>): Census {
+  const census = { mutations: Number(result.rows[0]?.mutations), deferred: Number(result.rows[0]?.deferred) };
+  if (Object.values(census).some(count => !Number.isSafeInteger(count) || count < 0)) throw new Error("Load write census unavailable");
+  return census;
 }
 
 const templates = [
@@ -403,10 +405,11 @@ export class LoadBudgetProbe {
       }
       cost.queries++; cost.inFlight++;
       const parts = writes && typeof args[0] === "string" ? args[0].split(";").map(part => part.trim()) : [];
-      const accountWrites = (commands: unknown[], mutations: number, current: WriteTransaction) => {
+      const accountWrites = (commands: unknown[], census: Census, current: WriteTransaction) => {
         if (commands.some(command => !["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "SET", "RESET", "LISTEN", "UNLISTEN"].includes(String(command))))
           throw new Error("Load write census found an unsupported command");
-        const changed = mutations - current.mutations;
+        const changed = census.mutations - current.before.mutations;
+        if (census.deferred !== current.before.deferred) throw new Error("Load write census cannot observe deferred trigger writes");
         if (changed < 0) throw new Error("Load write census unavailable");
         const direct = commands.filter(command => ["INSERT", "UPDATE", "DELETE", "MERGE"].includes(String(command))).length;
         const selected = commands.filter(command => command === "SELECT").length;
@@ -414,11 +417,11 @@ export class LoadBudgetProbe {
         const count = direct || (changed && selected === 1 ? 1 : 0);
         if (changed && !count) throw new Error("Load write census found an unsupported mutation");
         if (count && current.writes === 0) { cost.writeTransactions++; cost.writeTransactionTimes.push(current.startedAt); }
-        current.writes += count; current.mutations = mutations;
+        current.writes += count; current.before = census;
         cost.writeStatements += count; cost.rowMutations += changed;
         cost.maxWriteStatementsPerTransaction = Math.max(cost.maxWriteStatementsPerTransaction, current.writes);
       };
-      const settled = async (error: unknown, result?: unknown, batch?: { before: number; after: number; startedAt: number }) => {
+      const settled = async (error: unknown, result?: unknown, batch?: { before: Census; after: Census; startedAt: number }) => {
         try {
           if (error) { cost.failures++; censusFailed(error); return; }
           const commands = (Array.isArray(result) ? result : [result]).map(value =>
@@ -444,16 +447,16 @@ export class LoadBudgetProbe {
             if (ends && !batch && (parts.length !== 1 || !/^(COMMIT|ROLLBACK)$/i.test(parts[0] ?? "")))
               throw new Error("Load write census needs separate transaction boundaries");
             if (batch) {
-              accountWrites(commands.slice(3, 4), batch.after, { writes: 0, mutations: batch.before, startedAt: batch.startedAt });
-            } else if (starts) transaction = { writes: 0, mutations: 0, startedAt: performance.now() };
+              accountWrites(commands.slice(3, 4), batch.after, { writes: 0, before: batch.before, startedAt: batch.startedAt });
+            } else if (starts) transaction = { writes: 0, before: { mutations: 0, deferred: 0 }, startedAt: performance.now() };
             if (ends) transaction = undefined;
             else if (transaction) {
               // Read this backend's uncommitted tuple counters below both query
               // observers. These diagnostic reads are reported separately.
               cost.censusQueries++;
-              const mutations = readCensus(await Reflect.apply(original, client, [censusSql]) as pg.QueryResult<CensusRow>);
-              if (starts) transaction.mutations = mutations;
-              else accountWrites(commands, mutations, transaction);
+              const census = readCensus(await Reflect.apply(original, client, [censusSql]) as pg.QueryResult<CensusRow>);
+              if (starts) transaction.before = census;
+              else accountWrites(commands, census, transaction);
             } else if (!commands.every(command => ["LISTEN", "UNLISTEN", "SET", "RESET"].includes(String(command)))) {
               throw new Error("Load write census needs an explicit transaction");
             }
@@ -482,7 +485,7 @@ export class LoadBudgetProbe {
             if (batch) cost.censusQueries += 2;
             const sent = batch ? [[...parts.slice(0, 3), censusSql, parts[3], censusSql, parts[4]].join("\n; ")] : input;
             return Promise.resolve(Reflect.apply(original, this, sent)).then(async result => {
-              let observed: { before: number; after: number; startedAt: number } | undefined;
+              let observed: { before: Census; after: Census; startedAt: number } | undefined;
               if (batch) {
                 try {
                   if (!Array.isArray(result) || result.length !== 7) throw new Error("Load write census batch unavailable");
