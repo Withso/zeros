@@ -39,7 +39,8 @@ final class WorkspaceStore {
     private var valid = true
     private var backgroundSince: Date?
     var filter = ListFilter()
-    /// live-v1 turn states of followed workspaces' chats that are not idle, by workspace then chat.
+    /// live-v1 turn states of the chats that are not idle, by workspace then chat, as the account stream last knew them:
+    /// while it is away an agent at work stays at work. Empty for a workspace at rest, nil for one never heard of.
     private(set) var live: [String: [String: AccountStreamLiveState]] = [:]
     private var agentOptions: [ChatCacheKey.Workspace: Resource<AgentOptionsRead>] = [:]
     /// Workspaces whose access ended, by lowercase id, with the read order at removal. Only a list read sent after
@@ -49,6 +50,8 @@ final class WorkspaceStore {
     /// Saves that access to a removed workspace was confirmed again, before its row shows.
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
     private var unread = WorkspaceUnread()
+    /// The read of what an earlier launch kept as unread, until it ends.
+    @ObservationIgnored private var unreadRead: Task<Void, Never>?
     private var onScreen: String?
     /// Sessions started on this phone: their first message creates them. Kept after the server lists them, until the
     /// workspace is revoked or the account's stores are reset.
@@ -111,6 +114,7 @@ final class WorkspaceStore {
         self.uuid = uuid
         self.views = views
         savedReads = saved.map { SavedCopy(journal: $0, owner: owner) }
+        if let savedReads { readUnread(savedReads) }
         if let saved = views?.current {
             apply(saved)
         } else if let views {
@@ -321,13 +325,45 @@ final class WorkspaceStore {
     }
 
     func setLive(_ snapshot: [String: [String: AccountStreamLiveState]]) {
-        guard valid, live != snapshot else { return }
-        let ids = Set(live.keys).union(snapshot.keys)
-        live = snapshot
-        for id in ids {
-            unread.observe(workspace: id, working: snapshot[id]?.values.contains(.working) == true, onScreen: onScreen == id)
+        guard valid else { return }
+        let changed = snapshot.filter { live[$0.key] != $0.value }
+        guard !changed.isEmpty else { return }
+        live.merge(changed) { $1 }
+        note { unread in
+            for (id, chats) in changed { unread.observe(workspace: id, chats: chats, onScreen: onScreen == id) }
         }
     }
+
+    /// Changes what is unread and keeps it for the next launch, once what the last one kept is read.
+    private func note(_ change: (inout WorkspaceUnread) -> Void) {
+        var next = unread
+        change(&next)
+        guard next != unread else { return }
+        unread = next
+        guard unreadRead == nil else { return }
+        saveUnread()
+    }
+
+    private func saveUnread() {
+        guard let copy = savedReads else { return }
+        let at = now(), kept = unread
+        saves.enqueue { await copy.save(kept, at: at) }
+    }
+
+    private func readUnread(_ copy: SavedCopy) {
+        unreadRead = Task { [weak self] in
+            let saved = await copy.unread()
+            guard let self, self.valid else { return }
+            self.unreadRead = nil
+            if let saved { self.unread.restore(saved, heard: self.live, onScreen: self.onScreen) }
+            // Access that ended meanwhile takes the workspace out of the copy too.
+            for id in self.revoked.keys { self.unread.forget(id) }
+            if self.unread != saved ?? WorkspaceUnread() { self.saveUnread() }
+        }
+    }
+
+    /// Finishes once what an earlier launch kept as unread is read.
+    func unreadRestored() async { await unreadRead?.value }
 
     /// The Mac sidebar's status for a row: failures and questions, then work, then a finish nobody has seen.
     func status(of row: CloudWorkspaceDocument) -> WorkspaceAgentStatus {
@@ -340,7 +376,7 @@ final class WorkspaceStore {
     func showing(_ workspaceID: String?) {
         onScreen = workspaceID?.lowercased()
         guard let onScreen else { return }
-        unread.read(onScreen)
+        note { $0.read(onScreen) }
         if view.opened.first != onScreen { change { $0.open(onScreen) } }
     }
 
@@ -378,7 +414,7 @@ final class WorkspaceStore {
         for key in confirmed.keys where key.lowercased() == id { confirmed[key] = nil }
         for key in agentOptions.keys where key.workspaceID.lowercased() == id { agentOptions.removeValue(forKey: key)?.invalidate() }
         started = started.filter { $0.workspace.workspaceID.lowercased() != id }
-        unread.forget(id)
+        note { $0.forget(id) }
     }
 
     func document(_ key: ChatCacheKey.Workspace) -> CloudWorkspaceDocument? {

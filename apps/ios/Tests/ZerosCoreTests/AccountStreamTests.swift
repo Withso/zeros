@@ -82,6 +82,20 @@ struct AccountStreamTests {
         #expect(idle == [.live([one: ["b": .waiting]])])
     }
 
+    /// A workspace at rest and one the stream can't speak for are told apart: only the first ends work seen before.
+    @Test func liveStatesNameAWorkspaceAtRestAndLeaveOutOneNotAnswered() throws {
+        var follower = AccountStreamFollower()
+        _ = follower.follow([AccountStreamTarget(organizationId: org, workspaceId: one),
+                             AccountStreamTarget(organizationId: org, workspaceId: two)], now: start)
+        _ = follower.receive(try frame(#"{"type":"ready","state":"live","features":["live-v1"]}"#), now: start)
+        let effects = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":[{"chatId":"a","revision":0,"queueRevision":0}]},{"workspaceId":"\#(two)","history":true,
+             "receipts":true,"chats":null}]}
+            """#), now: start)
+        #expect(effects == [.live([one: [:]])])
+    }
+
     @Test func historyWithoutAGrantOrAnUnnamedChatListForwardsNoRevisions() throws {
         var (follower, _) = try readyFollower()
         let effects = follower.receive(try frame(#"""

@@ -139,7 +139,8 @@ public enum AccountStreamEffect: Sendable, Equatable {
     case removed(workspaceId: String)
     /// Notices may have been lost: read the chat on screen once.
     case resynced
-    /// Every followed, answered chat that is not idle, by workspace then chat. Empty while the stream proves nothing.
+    /// Every chat that is not idle, by workspace then chat, for each workspace the stream speaks for now. An empty one is
+    /// at rest. One that is missing isn't known: the stream is away or hasn't answered for it.
     case live([String: [String: AccountStreamLiveState]])
     /// Ask for a fresh token and pass it to `renew(token:)`.
     case renew
@@ -397,8 +398,7 @@ public struct AccountStreamFollower: Sendable {
         var snapshot: [String: [String: AccountStreamLiveState]] = [:]
         if live {
             for (workspace, chats) in liveChats where answered.contains(workspace) {
-                let active = chats.compactMapValues { $0.state == .idle ? nil : $0.state }
-                if !active.isEmpty { snapshot[workspace] = active }
+                snapshot[workspace] = chats.compactMapValues { $0.state == .idle ? nil : $0.state }
             }
         }
         guard snapshot != publishedLive else { return [] }

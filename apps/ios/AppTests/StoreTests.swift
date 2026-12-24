@@ -42,17 +42,51 @@ struct StoreTests {
         store.setLive([id: ["chat": .waiting]])
         #expect(store.status(of: row) == .needsYou)
         store.setLive([id: ["chat": .working]])
-        store.setLive([:])
+        store.setLive([id: [:]])
         #expect(store.status(of: row) == .needsYou)
         store.showing(row.id)
         #expect(store.status(of: row) == .idle)
         store.setLive([id: ["chat": .working]])
-        store.setLive([:])
+        store.setLive([id: [:]])
         #expect(store.status(of: row) == .idle)
         let groups = store.groups(now: .now)
         #expect(groups.flatMap(\.rows).count == store.documents(store.activeFilter).count)
         #expect(groups.contains { $0.key == .repository(row.repository) && $0.rows.contains { $0.id == row.id } })
         #expect(store.usedRepositories == groups.compactMap(\.key.repository))
+    }
+
+    /// The account stream closes on every trip to the background and when the connection is lost. An agent at work stays
+    /// at work until the stream says otherwise, and one that finished meanwhile is unread, also after a relaunch.
+    @Test func anAgentAtWorkStaysAtWorkWhileTheStreamIsAway() async throws {
+        let fixture = FixtureTransport(), journal = GRDBChatCache.inMemory()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let transport = ListTransport { try await fixture.workspaces($0, query: $1) }
+        func launch() async -> WorkspaceStore {
+            let store = WorkspaceStore(owner: owner, transport: transport, now: { .now }, saved: journal)
+            await store.unreadRestored()
+            await store.load()
+            return store
+        }
+        let first = await launch()
+        let row = try #require(first.documents.first { !$0.machineFailed && !$0.setupFailed })
+        let id = row.id.lowercased()
+        first.setLive([id: ["chat": .working]])
+        first.setLive([:])
+        #expect(first.status(of: row) == .working)
+        await first.savesSettled()
+
+        let second = await launch()
+        #expect(second.status(of: row) == .idle)
+        second.setLive([id: [:]])
+        #expect(second.status(of: row) == .needsYou)
+        await second.savesSettled()
+
+        let third = await launch()
+        #expect(third.status(of: row) == .needsYou)
+        third.showing(row.id)
+        await third.savesSettled()
+        #expect(await launch().status(of: row) == .idle)
     }
 
     @Test func switchingOrganizationsReplacesScopeEvenWhenReturningToFirst() async throws {
@@ -1367,6 +1401,25 @@ struct StoreTests {
             return try await fixture.workspaces(owner, query: CloudWorkspaceListQuery(
                 organizationId: owner.organizationID, archived: .only, cursor: nil, mine: query.mine))
         }
+    }
+
+    /// An open chat keeps showing its agent at work while the account stream is away. What you write doesn't wait for that:
+    /// only the stream itself can say the chat is busy.
+    @Test func anOpenChatStaysAtWorkWhileTheStreamIsAway() async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
+        let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),
+                                    metadata: { _ in nil })
+        let workspace = owner.workspace("workspace")
+        let open = try #require(registry.store(for: ChatCacheKey(workspace: workspace, chatID: "chat")))
+        registry.setLive(["workspace": ["chat": .working, "other": .waiting]]) { $0 }
+        #expect(open.sender.busy && open.sender.atWork)
+        registry.setLive([:]) { $0 }
+        #expect(!open.sender.busy && open.sender.atWork && open.sender.canStop)
+        // A chat opened meanwhile shows it too.
+        let later = try #require(registry.store(for: ChatCacheKey(workspace: workspace, chatID: "other")))
+        #expect(!later.sender.busy && later.sender.shownLive == .waiting)
+        registry.setLive(["workspace": [:]]) { $0 }
+        #expect(!open.sender.atWork && !open.sender.canStop && !later.sender.atWork)
     }
 
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {

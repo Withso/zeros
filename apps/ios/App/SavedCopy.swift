@@ -37,6 +37,7 @@ nonisolated struct SavedCopy: Sendable {
     /// What the workspace's own read answered.
     private static let detail = "detail"
     private static let sessions = "sessions"
+    private static let unread = "unread"
 
     private static func list(_ filter: ListFilter) -> String {
         "list." + filter.archived.rawValue + (filter.mine ? ".mine" : "")
@@ -91,6 +92,17 @@ nonisolated struct SavedCopy: Sendable {
     /// Erases a list's saved copy: the server answered it with a refusal, so no later launch opens on it.
     @concurrent func erase(_ filter: ListFilter, at date: Date) async {
         try? await journal.save([SavedReadChange(Self.list(filter), in: organization, value: nil)], of: owner.account, at: date)
+    }
+
+    /// The workspaces with a finish nobody has seen on this phone, and the chats at work when last heard of.
+    @concurrent func unread() async -> WorkspaceUnread? {
+        guard let read = try? await journal.savedRead(Self.unread, in: organization, of: owner.account) else { return nil }
+        return try? JSONDecoder().decode(WorkspaceUnread.self, from: read.value)
+    }
+
+    @concurrent func save(_ unread: WorkspaceUnread, at date: Date) async {
+        guard let value = try? JSONEncoder().encode(unread) else { return }
+        try? await journal.save([SavedReadChange(Self.unread, in: organization, value: value)], of: owner.account, at: date)
     }
 
     /// Erases a workspace's own saved read, which the server answered with a refusal, and with it the row and

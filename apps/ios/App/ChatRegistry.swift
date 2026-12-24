@@ -194,6 +194,8 @@ final class ChatRegistry {
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
+    /// `live` as last known, kept for a workspace the stream doesn't speak for now.
+    private var lastLive: [ChatCacheKey: AccountStreamLiveState] = [:]
     /// Where you left each chat in this launch, kept past its store: a chat opened again after many others still
     /// starts where you left it.
     private var places: [ChatCacheKey: String] = [:]
@@ -238,6 +240,7 @@ final class ChatRegistry {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               now: now)
         store.place = places[key]
+        store.sender.lastLive = lastLive[key]
         // A store whose access ended, or one this registry no longer holds, keeps nothing.
         store.keepsPlace = { [weak self, weak store] place in
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
@@ -256,15 +259,18 @@ final class ChatRegistry {
     /// The live turn state of every open chat, so a queue sends only when its chat is free.
     func setLive(_ snapshot: [String: [String: AccountStreamLiveState]], workspaceID: (String) -> String?) {
         guard valid else { return }
-        var states: [ChatCacheKey: AccountStreamLiveState] = [:]
+        var states: [ChatCacheKey: AccountStreamLiveState] = [:], known: Set<ChatCacheKey.Workspace> = []
         for (workspace, chats) in snapshot {
             guard let id = workspaceID(workspace) else { continue }
+            known.insert(owner.workspace(id))
             for (chat, state) in chats { states[ChatCacheKey(workspace: owner.workspace(id), chatID: chat)] = state }
         }
         live = states.filter { $0.value != .idle }
+        lastLive = lastLive.filter { !known.contains($0.key.workspace) }.merging(live) { $1 }
         for (key, entry) in entries {
-            guard let sender = entry.store?.sender, sender.live != live[key] else { continue }
-            sender.live = live[key]
+            guard let sender = entry.store?.sender else { continue }
+            if known.contains(key.workspace), sender.lastLive != live[key] { sender.lastLive = live[key] }
+            if sender.live != live[key] { sender.live = live[key] }
         }
     }
 
@@ -313,6 +319,7 @@ final class ChatRegistry {
         entries = entries.filter { !matches($0.key) }
         recent.removeAll { matches($0.key) }
         live = live.filter { !matches($0.key) }
+        lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
     }
 
