@@ -10,6 +10,7 @@ import type { GitAuthor } from "./git-author";
 import { createHash, randomUUID } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import { PUBLISH_SERVER, PUBLISH_TOOL, type PublishAsk, type PublishOutcome } from "./publish-tool";
+import { catalogModelName, catalogModels } from "./catalog-models";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -74,14 +75,18 @@ const OPENCODE_HOST_ENV = {
  * model. `env`, the variable its Local adapter reads it from when the session
  * opens, listed by the adapter's account-level metadata; `option`, the
  * session's own ACP model option, listed by the sessions it opens.
+ * `catalog`: a chat also chooses from the catalog's models, as in Local's
+ * picker: `until-listed`, where the provider's own list says what the account
+ * may use, or `always`, where it names only the newest of each kind.
  * `planExit`: its prompt to leave planning. `errorsEnd`: what it notes as an
  * error ends the turn, and nothing else says why.
  */
 const PROVIDER_SESSIONS: Record<HostSessionProvider, {
-  model: { env: string } | "option"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; env?: Readonly<Record<string, string>>;
+  model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true;
+  env?: Readonly<Record<string, string>>;
 }> = {
-  claude: { model: { env: "ANTHROPIC_MODEL" }, planExit: request => request.toolCall?.title === "ExitPlanMode" },
-  codex: { model: { env: "OPENAI_MODEL" } },
+  claude: { model: { env: "ANTHROPIC_MODEL" }, catalog: "always", planExit: request => request.toolCall?.title === "ExitPlanMode" },
+  codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed" },
   opencode: { model: "option", env: OPENCODE_HOST_ENV },
   antigravity: { model: "option", errorsEnd: true },
   cursor: { model: { env: "CURSOR_MODEL" }, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
@@ -376,8 +381,6 @@ export class HostAgentSessions {
   /** Each open session's chat, from before the provider can report anything, for the bindings it reports. */
   private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider }>();
   private readonly pending = new Map<string, Pending>();
-  /** Chats told this host run that their model isn't listed yet. */
-  private readonly unlisted = new Set<string>();
   /**
    * The list the last session of each provider whose sessions list their
    * own models reported, this host run: what a chat without an open session
@@ -476,12 +479,26 @@ export class HostAgentSessions {
   }
 
   /**
-   * The models a provider lists now, by the ids its own list names them, as
-   * its adapter or its last session opened learned them. Null until a session
-   * of it has listed them since the host started. Nothing is started to read
-   * them.
+   * The models a chat may choose from now: those the provider lists, and the
+   * catalog's its program here knows (`PROVIDER_SESSIONS`). Nothing is started
+   * to read them.
    */
   async models(provider: HostSessionProvider): Promise<RemoteAgentModel[] | null> {
+    const listed = await this.listed(provider), { catalog } = PROVIDER_SESSIONS[provider];
+    if (!catalog || (listed && catalog === "until-listed")) return listed;
+    const runtime = this.runtime(provider), known = runtime ? catalogModels(provider, runtime.version) : [];
+    // In the catalog's order, with what the provider says about each, then what only the provider has.
+    const models = [...known.map(model => listed?.find(({ id }) => id === model.id) ?? model), ...(listed ?? []).filter(({ id }) => !known.some(model => model.id === id))];
+    return models.length ? models.slice(0, HOST_MODELS_MAX) : null;
+  }
+
+  /**
+   * The models a provider lists now, by the ids its own list names them, as
+   * its adapter or its last session opened learned them, under the catalog's
+   * names where it knows them. Null until a session of it has listed them
+   * since the host started.
+   */
+  private async listed(provider: HostSessionProvider): Promise<RemoteAgentModel[] | null> {
     if (!this.gateway) return null;
     let advertised: unknown;
     if (PROVIDER_SESSIONS[provider].model === "option") advertised = this.sessionModels.get(provider);
@@ -495,7 +512,8 @@ export class HostAgentSessions {
     for (const entry of advertised as Array<{ value?: unknown; label?: unknown; selectable?: unknown; effortLevels?: unknown }>) {
       if (models.length >= HOST_MODELS_MAX) break;
       if (entry?.selectable === false || typeof entry?.value !== "string" || models.some(model => model.id === entry.value)) continue;
-      const name = typeof entry.label === "string" && entry.label.trim() ? entry.label.trim().slice(0, 256) : entry.value;
+      const name = catalogModelName(provider, entry.value)
+        ?? (typeof entry.label === "string" && entry.label.trim() ? entry.label.trim().slice(0, 256) : entry.value);
       const efforts = Array.isArray(entry.effortLevels) ? entry.effortLevels.slice(0, 16) : undefined;
       const parsed = RemoteAgentModelSchema.safeParse({ id: entry.value, name, ...(efforts?.length ? { efforts } : {}) });
       const plain = parsed.success ? parsed : RemoteAgentModelSchema.safeParse({ id: entry.value, name });
@@ -519,9 +537,8 @@ export class HostAgentSessions {
   }
 
   /**
-   * Saves the chat's model for its next turn: one the provider lists now, or
-   * null for its default. `not-available` until it has listed any since the
-   * host started.
+   * Saves the chat's model for its next turn: one of `models`, or null for
+   * the provider's default. `not-available` while it offers none.
    */
   async chooseModel(chatId: string, provider: HostSessionProvider, modelId: string | null, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available"> {
     if (!this.choices || (authorize && !authorized(authorize))) return "not-available";
@@ -1165,9 +1182,10 @@ export class HostAgentSessions {
 
   /**
    * The chat's mode and model for this turn, as saved, checked again now:
-   * a mode only from the provider's host table, a model only from the list
-   * the provider gives now. A choice it can't use is replaced by the ask
-   * mode or the provider's default model, and the turn says so once.
+   * a mode only from the provider's host table, a model only from what a
+   * chat may choose, once the provider has listed its own. A choice it can't
+   * use is replaced by the ask mode or the provider's default model, and the
+   * turn says so once.
    */
   private async chosen(turn: Turn): Promise<Choice> {
     const choice: Choice = { modeId: askMode(turn.provider), modelId: null, notices: [] };
@@ -1183,16 +1201,11 @@ export class HostAgentSessions {
       else this.resetChoice(turn, choice, "mode");
     }
     if (saved.modelId !== null) {
-      const listed = await this.models(turn.provider);
+      const offered = await this.listed(turn.provider) && await this.models(turn.provider);
       this.requireAccess(turn);
-      if (listed?.some(model => model.id === saved.modelId)) choice.modelId = saved.modelId;
-      else if (listed) this.resetChoice(turn, choice, "model");
-      else if (PROVIDER_SESSIONS[turn.provider].model === "option") choice.modelId = saved.modelId;
-      // Not listed yet since the host started: kept for when it is, and said once until then.
-      else if (!this.unlisted.has(turn.chatId)) {
-        this.unlisted.add(turn.chatId);
-        choice.notices.push(HOST_MODEL_RESET_TEXT);
-      }
+      // Offered when it was chosen. Until the provider lists its models again after a start of this host, that still counts.
+      if (!offered || offered.some(model => model.id === saved.modelId)) choice.modelId = saved.modelId;
+      else this.resetChoice(turn, choice, "model");
     }
     return choice;
   }
