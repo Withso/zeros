@@ -16,8 +16,8 @@ import { checkArguments } from "./main-arguments";
 const src = "/apps/desktop/src/renderer";
 
 /** The window of person `a`, whose device `main` is. `personal`: their Personal, which for a signed-in person is an organization with an id of its own. `api`: a real preview, which is asked about computers only. */
-export async function appWindow({ main, preview, lease, personal, api }: { main: ReturnType<typeof peer>; preview: Pick<Awaited<ReturnType<typeof livePreview>>, "url" | "organization" | "people">; lease: string; personal?: string; api?: string }) {
-  const { service, caller } = main, me = preview.people.a.id;
+export async function appWindow({ main, preview, lease, personal, api, as = "a" }: { main: ReturnType<typeof peer>; preview: Pick<Awaited<ReturnType<typeof livePreview>>, "url" | "organization" | "people">; lease: string; personal?: string; /** Whose window it is; `b` is an ordinary member. */ as?: "a" | "b"; api?: string }) {
+  const { service, caller } = main, me = preview.people[as].id, email = preview.people[as].email, called = `Person ${as.toUpperCase()}`, role = as === "a" ? "owner" : "member";
   /** What the window asked other computers to do, in order. */
   const operated: string[] = [];
   type Args = Record<string, never>;
@@ -50,7 +50,7 @@ export async function appWindow({ main, preview, lease, personal, api }: { main:
     remote_hosts_uncertain_status: args => service.checkStatus(caller, args.hostId!, args.operationId!),
     app_info: () => ({ runtimeMode: "dev", channel: "dev", version: "0.1.0", platform: "darwin", arch: "arm64" }),
     auth_get_access_token: async () => ({ access_token: await main.token() }),
-    auth_get_session_user: () => ({ sub: "fixture", accountId: me, sessionId: "s", email: preview.people.a.email, name: "Person A", provider: "workos" }),
+    auth_get_session_user: () => ({ sub: "fixture", accountId: me, sessionId: "s", email, name: called, provider: "workos" }),
   };
   // A fresh checkout has no cache folder yet.
   const caches = resolve("node_modules/.cache");
@@ -71,8 +71,8 @@ export async function appWindow({ main, preview, lease, personal, api }: { main:
   await page.route("https://api.example.test/**", async route => {
     const request = route.request(), url = new URL(request.url());
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-    if (url.pathname === "/v1/me") return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ user: { id: me, email: preview.people.a.email, displayName: "Person A", staffRole: "developer" },
-      organizations: [...(personal ? [{ id: personal, slug: "personal", name: "Personal", logo: null, role: "owner", isPersonal: true, isDefault: true, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }] : []), { id: preview.organization, slug: "live", name: "Live run", logo: null, role: "owner", isPersonal: false, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }], teams: [] }) });
+    if (url.pathname === "/v1/me") return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ user: { id: me, email, displayName: called, staffRole: "developer" },
+      organizations: [...(personal ? [{ id: personal, slug: "personal", name: "Personal", logo: null, role: "owner", isPersonal: true, isDefault: true, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }] : []), { id: preview.organization, slug: "live", name: "Live run", logo: null, role, isPersonal: false, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }], teams: [] }) });
     if (url.pathname.endsWith("/members")) return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ members: (["a", "b"] as const).map(name => ({ id: preview.people[name].id, email: preview.people[name].email, display_name: `Person ${name.toUpperCase()}`, role: name === "a" ? "owner" : "member", created_at: "" })) }) });
     if (api && !url.pathname.startsWith("/v1/remote-hosts/")) return route.fulfill({ status: 404, headers: cors, contentType: "application/json", body: "{}" });
     const reply = await fetch(`${api ?? `${preview.url}/preview/p/${lease}`}${url.pathname}${url.search}`, { method: request.method(), headers: { authorization: request.headers().authorization ?? "", "content-type": "application/json" }, ...(request.postData() && { body: request.postData()! }) });

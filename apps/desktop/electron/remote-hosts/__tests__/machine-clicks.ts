@@ -39,13 +39,13 @@ export function machineClicks(page: Page) {
       return (await dialog.locator(".font-mono").innerText()).replace(/\s/g, "");
     },
     added: (timeout: number) => page.getByRole("dialog").waitFor({ state: "hidden", timeout }),
-    async reads(machine: string, state: "Online" | "Offline", timeout: number) { await line(machine).getByText(state, { exact: true }).waitFor({ timeout }); },
+    async reads(machine: string, state: "Online" | "Offline" | "No access", timeout: number) { await line(machine).getByText(state, { exact: true }).waitFor({ timeout }); },
     async choose(machine: string, action: "Connect" | "Disconnect" | "Forget") {
       await page.getByRole("button", { name: `More actions for ${machine}`, exact: true }).click();
       await page.getByRole("menuitem", { name: action, exact: true }).click();
     },
     /** Opens Create on that machine, under whichever owner lists it. */
-    async createOn(machine: string) {
+    async createOn(machine: string, withAgent = true) {
       await leave();
       if (!await seen(page.getByRole("textbox", { name: "Prompt" })).isVisible()) await button(/^(Create|New workspace|Create workspace)/).click();
       for (let owner = 0; ; owner++) {
@@ -61,7 +61,7 @@ export function machineClicks(page: Page) {
         await owners.nth(owner).click();
       }
       await page.locator("[data-remote-create]").waitFor();
-      await button(/^Model: OpenCode/).waitFor({ timeout: 30_000 });
+      if (withAgent) await button(/^Model: OpenCode/).waitFor({ timeout: 30_000 });
     },
     async create(text: string) {
       await seen(page.getByRole("textbox", { name: "Prompt" })).fill(text);
