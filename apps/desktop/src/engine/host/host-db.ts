@@ -1272,6 +1272,14 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE INDEX host_server_handovers_open ON host_server_handovers (state, deadline);
     `,
   },
+  {
+    version: 29,
+    name: "work that its sender stopped",
+    sql: `
+      -- When the agent that handed it over stopped it. Nothing of it starts after that, however a yes comes.
+      ALTER TABLE host_handovers ADD COLUMN stopped_at INTEGER;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

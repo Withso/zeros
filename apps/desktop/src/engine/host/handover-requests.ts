@@ -99,7 +99,7 @@ export class HandoverRequests {
   private stuck = 0;
   private reported: HandoverProblem | null = null;
 
-  constructor(private readonly inbox: Pick<ServerHandovers, "take" | "expire" | "open" | "unsent" | "sent">, private readonly server: AskHandovers,
+  constructor(private readonly inbox: Pick<ServerHandovers, "take" | "expire" | "refresh" | "busy" | "open" | "unsent" | "sent">, private readonly server: AskHandovers,
     private readonly sign: (context: string, value: object) => RemoteSignedText, private readonly options: HandoverRequestsOptions) {
     this.retry = new RelayRetry(options.random);
     this.timing = { quiet: QUIET_MS, paused: PAUSED_MS, timeout: TIMEOUT_MS, stuck: STUCK_FIRST_MS, held: STUCK_FIRST_MS, ...options.timing };
@@ -130,6 +130,7 @@ export class HandoverRequests {
       let pause: number;
       try {
         this.inbox.expire();
+        this.inbox.refresh();
         await this.report();
         const takes = this.options.takes?.() ?? true, quiet = !takes && !this.inbox.open(), started = performance.now();
         const changed = await this.once(takes);
@@ -137,6 +138,8 @@ export class HandoverRequests {
         this.note(null);
         if (quiet) pause = this.timing.quiet;
         else if (changed || performance.now() - started >= this.timing.held) pause = (this.stuck = 0, SPACING_MS);
+        // Offered again while it is being taken: that takes no longer for being asked less often.
+        else if (this.inbox.busy()) pause = this.timing.stuck;
         else pause = Math.min(this.timing.stuck * 2 ** this.stuck++, STUCK_LONGEST_MS);
       } catch (error) {
         pause = this.hurry ? 0 : this.failed(error);

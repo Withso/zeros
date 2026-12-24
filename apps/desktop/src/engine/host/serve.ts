@@ -416,8 +416,9 @@ export function composeHostServices(
       },
     } : {}),
   });
-  if (directory) bindings.onChange = workspaceId => {
-    try {
+  bindings.onChange = workspaceId => {
+    adapter.workspaceChanged();
+    if (directory) try {
       const binding = bindings.get(workspaceId);
       transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
     } catch { /* A failed notification cannot undo a committed workspace change. */ }
@@ -465,7 +466,11 @@ export function composeHostServices(
     fromServer.options.ask ?? askHandoversAt(fromServer.directory.origin), (context, value) => hostSigned(fromServer.signer, context, value),
     { ...fromServer.options, identity: { hostId: options.hostId, profileId: options.profileId }, takes: () => adapter.takesHandovers(), clock: () => options.directory?.clock?.wall() ?? now() },
   );
-  if (inbox && handoverRequests) adapter.onHandoversEnd = (reason, accountId) => { if (inbox.end(reason, accountId)) handoverRequests.askNow(); };
+  if (inbox && handoverRequests) {
+    adapter.onHandoversEnd = (reason, accountId) => { if (inbox.end(reason, accountId)) handoverRequests.askNow(); };
+    adapter.watchHandovers(handoverId => { if (inbox.refresh(handoverId)) handoverRequests.askNow(); });
+    inbox.onChange = () => handoverRequests.askNow();
+  }
   if (directory && handoverRequests) {
     // What waited because this host couldn't tell who may do what.
     const renewed = directory.onRenewed;
