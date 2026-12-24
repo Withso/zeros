@@ -129,6 +129,12 @@ describe("updating with host services", () => {
     expect(m.calls.slice(m.calls.indexOf("reject 2"))).toEqual(["reject 2"]);
   });
 
+  it("says to a host that nobody asked for the update, and never when it ends one that keeps failing", () => {
+    const m = machine();
+    expect(serviceAwareUpdate(root, m.publish, { ...m.deps, byItself: true })).toBe(2);
+    expect(m.calls.filter(call => call.includes("service stop"))).toEqual(["host service stop --if-idle --by-itself --profile /srv/a"]);
+  });
+
   it("stops only the running services of this installation, updates, and starts them again on the new version", () => {
     const m = machine();
     expect(serviceAwareUpdate(root, m.publish, m.deps)).toBe(2);

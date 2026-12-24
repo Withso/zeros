@@ -649,6 +649,20 @@ it("starts unattended from the stored unlock key, and gives an ended or lapsed l
   expect(existsSync(join(w.root, HOST_UNLOCK_FILE))).toBe(false);
 }, 120_000);
 
+it("holds an update that nobody asked for back while an invitation is open, and no other", async () => {
+  const w = await setup(), run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo]);
+  onTestFinished(async () => { await run.stop(); });
+  // It prints one as it comes online.
+  await expect.poll(() => w.output.some(line => line.startsWith("{")), { timeout: 30_000 }).toBe(true);
+  const status = await callHostAdmin(w.root, { op: "status" });
+  if (!status.ok || !("status" in status)) throw new Error("no status");
+  const stop = (byItself?: true) => callHostAdmin(w.root, { op: "stop-if-idle", bootId: status.status.bootId, ...(byItself && { byItself }) });
+  expect(await stop(true)).toEqual({ ok: false, reason: "not-available" });
+  expect(await callHostAdmin(w.root, { op: "status" })).toMatchObject({ ok: true });
+  expect(await stop()).toEqual({ ok: true, stopping: true });
+  await run.done;
+}, 60_000);
+
 it("lets a paired device back in with a re-entry invitation once the room is registered again", async () => {
   const w = await setup();
   const invite = (args: string[]) => inviteRelayDevice(args, { out: line => w.output.push(line), err: line => w.errors.push(line) });

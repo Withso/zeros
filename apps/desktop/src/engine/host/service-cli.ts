@@ -80,7 +80,7 @@ export function hostServiceChildArgs(root: string, config: Config): string[] {
 
 function parse(args: readonly string[]) {
   const [verb, ...rest] = args;
-  let root: string | undefined, relay: string | undefined, terminal = false, detached = false, ifIdle = false, keepKey = false;
+  let root: string | undefined, relay: string | undefined, terminal = false, detached = false, ifIdle = false, byItself = false, keepKey = false;
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
     if (flag === "--profile" && root === undefined && rest[i + 1]) root = rest[++i];
@@ -89,12 +89,13 @@ function parse(args: readonly string[]) {
     // An uninstall: whoever installs again goes on with the same computer.
     else if (flag === "--keep-key" && verb === "disable" && !keepKey) keepKey = true;
     else if (flag === "--if-idle" && verb === "stop" && !ifIdle) ifIdle = true;
+    else if (flag === "--by-itself" && ifIdle && !byItself) byItself = true;
     else if (flag === "--detached" && verb === "run" && !detached) detached = true;
     else return null;
   }
   if (!root || !path.isAbsolute(root)) return null;
   if (!["enable", "disable", "start", "stop", "status", "run"].includes(verb ?? "")) return null;
-  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached, ifIdle, keepKey };
+  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached, ifIdle, byItself, keepKey };
 }
 
 /** A path that a cleaned temporary folder or a replaced version could make disappear. */
@@ -239,7 +240,7 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
           return 0;
         }
         if (owner && status?.ok && "status" in status && owner.token === serviceSupervisor(root)?.token) {
-          const stopped = await callHostAdmin(root, { op: "stop-if-idle", bootId: status.status.bootId });
+          const stopped = await callHostAdmin(root, { op: "stop-if-idle", bootId: status.status.bootId, ...(command.byItself && { byItself: true }) });
           if (stopped.ok && "stopping" in stopped) {
             await waitForSupervisorExit(root, SERVICE_LOCK_KIND, owner, { what: "host service", wait: deps.wait, alive: deps.alive });
             if (!serviceSupervisor(root)) {

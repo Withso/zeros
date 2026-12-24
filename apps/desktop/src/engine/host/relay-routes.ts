@@ -146,6 +146,11 @@ export class RelayRoutes {
       AND controller_id IS NULL AND revoked = 0 AND deadline > ?`).get(this.roomId, id, this.now());
   }
 
+  adding(): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM host_relay_routes WHERE room_id = ? AND scope = 'pairing'
+      AND controller_id IS NULL AND revoked = 0 AND deadline > ?`).get(this.roomId, this.now());
+  }
+
   pending(): Route | undefined {
     return this.db.prepare(`SELECT * FROM host_relay_routes WHERE room_id = ? AND scope = 'pairing'
       AND controller_id IS NULL AND claimed_key IS NOT NULL AND revoked = 0 AND deadline > ?`)

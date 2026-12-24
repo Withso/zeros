@@ -35,6 +35,8 @@ export interface PublishedVersion {
 export interface ServiceUpdateDeps {
   recoverOnly?: boolean;
   beforeStop?: () => void;
+  /** Nobody asked for it, so a host also waits for a device that is being added. */
+  byItself?: boolean;
   releases?: {
     current(previous?: UpdateBuild): UpdateBuild;
     candidate(): UpdateBuild;
@@ -202,7 +204,7 @@ function servicesOf(root: string, deps: ServiceUpdateDeps): Target[] {
     return [{
       label: service.label, folder: host ? selector[1]! : data, host, data, node: service.argv[0]!,
       name: `${kind.noun} for ${selector[1]}`,
-      command: (verb: string) => [...kind.scope, "service", verb, ...(verb === "stop" && host ? ["--if-idle"] : []), ...selector],
+      command: (verb: string) => [...kind.scope, "service", verb, ...(verb === "stop" && host ? ["--if-idle", ...(deps.byItself ? ["--by-itself"] : [])] : []), ...selector],
       serves: kind.serves(selector),
       ...(kind.says ? { says: kind.says } : {}),
     }];
@@ -250,7 +252,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   };
   const run = (target: Target, verb: string) => cli(target.command(verb));
   /** A host that keeps failing can't say that it is idle. One that never served has nobody's work to wait for. */
-  const end = (target: Target) => cli(target.command("stop").filter(arg => arg !== "--if-idle"));
+  const end = (target: Target) => cli(target.command("stop").filter(arg => arg !== "--if-idle" && arg !== "--by-itself"));
   const stateOf = (target: Target) => {
     const status = run(target, "status");
     if (status.status !== 0 && (target.host || status.status !== 3)) return "unknown";

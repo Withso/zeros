@@ -29,6 +29,14 @@ export function readUpdateFile<N extends keyof typeof files>(installation: strin
 export function writeUpdateFile<N extends keyof typeof files>(installation: string, name: N, value: z.infer<(typeof files)[N]>): void {
   writePrivateFile(installation, name, JSON.stringify(value), { exclusive: false });
 }
+/** After a run that came to an end, the next by itself is due this much later. */
+export const UPDATE_EVERY_MS = 20 * 60 * 60_000;
+const SET_UP_MS = 10 * 60_000;
+/** macOS and systemd start the updater as soon as it is registered, while somebody still sets this computer up. A press isn't held. */
+export function holdFirstUpdate(installation: string, now = Date.now()): void {
+  const last = readUpdateFile(installation, UPDATE_ENDED), at = now - UPDATE_EVERY_MS + SET_UP_MS;
+  if (!last || last.at < at || last.at > now) writeUpdateFile(installation, UPDATE_ENDED, { at });
+}
 /** In a profile: its organization turned updates by themselves off. A press still updates. */
 export const UPDATES_OFF = "updates-off";
 export function keepUpdatesOff(profileRoot: string, off: boolean): void {

@@ -432,10 +432,10 @@ posixOnly("workspace commands on the admin channel", () => {
     const layout = hostProfileLayout(profile);
     const bootId = randomUUID();
     const requestStop = vi.fn();
-    let idle = false;
+    let idle = false, adding = false;
     const channel = new HostAdminChannel({
       profileRoot: layout.root, runtimeDir: layout.runtimeDir, admin: {} as HostAdmin, requestStop,
-      status: () => ({ bootId, profileRoot: layout.root }) as HostStatus, prepareUpdate: () => idle,
+      status: () => ({ bootId, profileRoot: layout.root }) as HostStatus, prepareUpdate: byItself => idle && !(byItself && adding),
     });
     await channel.start();
     const stop = (id: string) => callHostAdmin(layout.root, { op: "stop-if-idle", bootId: id }, 5_000, { prove: true });
@@ -444,6 +444,9 @@ posixOnly("workspace commands on the admin channel", () => {
       idle = true;
       expect(await stop(randomUUID())).toMatchObject({ ok: false });
       expect(requestStop).not.toHaveBeenCalled();
+      // Only an update that nobody asked for waits for a device that is being added.
+      adding = true;
+      expect(await callHostAdmin(layout.root, { op: "stop-if-idle", bootId, byItself: true }, 5_000, { prove: true })).toMatchObject({ ok: false });
       expect(await stop(bootId)).toEqual({ ok: true, stopping: true });
       await vi.waitFor(() => expect(requestStop).toHaveBeenCalledTimes(1));
     } finally {
