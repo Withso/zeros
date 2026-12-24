@@ -99,21 +99,27 @@
     "ui-smoke",
     "web"
   ],
+  "own_input_lanes": ["android", "ios"],
   "path_rules": [
     {
       "id": "ios-boundary",
-      "include": ["apps/ios/**"],
+      "include": ["apps/ios/**", "apps/marketing/public/zeros-logo.svg", ".github/workflows/ios.yml", ".github/workflows/ci.yml"],
       "lanes": ["ios", "repository-contracts"]
     },
     {
       "id": "android-boundary",
-      "include": ["apps/android/**"],
+      "include": ["apps/android/**", ".github/workflows/android.yml", ".github/workflows/ci.yml"],
       "lanes": ["android", "repository-contracts"]
     },
     {
       "id": "inputs-of-the-android-tests",
       "include": ["apps/ios/Tests/ZerosCoreTests/Fixtures/**", "styles/tokens/**"],
       "lanes": ["android"]
+    },
+    {
+      "id": "ios-shared-answers",
+      "include": ["apps/control-plane/src/cloud/__fixtures__/agent-options-response.json"],
+      "lanes": ["repository-contracts"]
     },
     {
       "id": "web-boundary",
@@ -416,7 +422,7 @@
     },
     {
       "id": "packages-for-other-computers",
-      "include": ["install.sh", "scripts/packages/**"],
+      "include": ["install.sh", "scripts/packages/**", "scripts/internal-release/**"],
       "lanes": ["desktop-engine", "packaging", "repository-contracts"]
     },
     {
@@ -553,7 +559,7 @@
     "ios-simulator": {
       "when": {
         "always": false,
-        "full": true,
+        "full": false,
         "any_lanes": ["ios"]
       },
       "execution_group": "ios",
@@ -563,7 +569,7 @@
     "android-build-and-emulator": {
       "when": {
         "always": false,
-        "full": true,
+        "full": false,
         "any_lanes": ["android"]
       },
       "execution_group": "android",
