@@ -31,6 +31,8 @@ const unavailable = (message: string) => new WorkspaceToolError("UNAVAILABLE", m
 const notVisible = () => new WorkspaceToolError("NOT_FOUND", "That session isn't visible from this chat.");
 const unsure = () => new WorkspaceToolError("OUTCOME_UNKNOWN", "No answer came from the other computer, so this work may have started there. Tell the user; don't send it again.");
 const INSTEAD = "Do it here, or say what is open and end your turn.";
+/** It had begun, and then that computer was removed or fell silent for a week. */
+const OUT_OF_SIGHT = "Zeros doesn't hear from that computer about this work any more. It may still run there.";
 const nameOf = (receipt: Receipt) => receipt.computer.name ?? "The other computer";
 
 /** Null for a server that is only away for the moment. */
@@ -186,9 +188,9 @@ export class CloudElsewhere {
     const left = ended.slice(ended.findIndex(({ handoverId }) => handoverId === after) + 1), items: WorkspaceMessages["items"] = [];
     let seen = 0;
     for (let chars = 0; seen < Math.min(limit, left.length); seen++) {
-      const { handoverId: messageId, state, refusal: no, result, endedAt } = left[seen]!, row = { messageId, createdAt: endedAt!, senderSessionId: sessionId };
+      const { handoverId: messageId, state, refusal: no, result, endedAt, mayHaveStarted } = left[seen]!, row = { messageId, createdAt: endedAt!, senderSessionId: sessionId };
       if ((chars += result?.text.length ?? 0) > LISTED_CHARS) break;
-      const reason = no && Object.hasOwn(AGENT_HANDOVER_REFUSALS, no.reason) ? no.reason as AgentHandoverRefusal : null, why = agentHandoverEnded(state, reason) ?? no?.message;
+      const reason = no && Object.hasOwn(AGENT_HANDOVER_REFUSALS, no.reason) ? no.reason as AgentHandoverRefusal : null, why = state === "dropped" && mayHaveStarted ? OUT_OF_SIGHT : agentHandoverEnded(state, reason) ?? no?.message;
       if (result?.text) items.push({ ...row, role: "agent", text: result.text, truncated: result.cut });
       // What it had written until it was cut off is no answer. Both rows are one piece of work, so no page parts them.
       if (why || !result?.text) items.push({ ...row, role: "notice", text: why ?? "It ended without an answer.", truncated: false });
