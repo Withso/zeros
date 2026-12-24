@@ -1,0 +1,186 @@
+package build.zeros.home
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import build.zeros.core.home.HomeRow
+import build.zeros.core.home.HomeState
+import build.zeros.design.ZerosChip
+import build.zeros.design.ZerosColors
+import build.zeros.design.ZerosFieldBox
+import build.zeros.design.ZerosIconButton
+import build.zeros.design.ZerosTextField
+import build.zeros.design.ZerosType
+import java.time.ZonedDateTime
+import build.zeros.design.R as DesignR
+
+/**
+ * What was opened last until the person types, then every workspace that matches. It looks through what the phone has, so
+ * it works offline.
+ */
+@Composable
+internal fun SearchResults(
+    state: HomeState,
+    words: String,
+    repository: String?,
+    onRepository: (String?) -> Unit,
+    now: ZonedDateTime,
+    onOpen: (HomeRow) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val repositories = state.repositories
+    // Once its last workspace is gone, no chip is left to undo the choice with.
+    val chosen = repositories.find { it.equals(repository, ignoreCase = true) }
+    val rows =
+        remember(state, words, chosen) { if (words.isBlank()) state.recent(chosen) else state.search(words, chosen) }
+    Column(modifier) {
+        if (repositories.isNotEmpty()) RepositoryChips(repositories, chosen, onRepository)
+        Box(Modifier.weight(1f)) {
+            if (rows.isNotEmpty()) {
+                Results(rows, state, hasHeading = words.isBlank(), now, onOpen)
+            } else if (words.isNotBlank()) {
+                NothingFound(words.trim())
+            }
+        }
+    }
+}
+
+@Composable
+private fun Results(
+    rows: List<HomeRow>,
+    state: HomeState,
+    hasHeading: Boolean,
+    now: ZonedDateTime,
+    onOpen: (HomeRow) -> Unit,
+) {
+    val list = rememberLazyListState()
+    val focus = LocalFocusManager.current
+    LaunchedEffect(list) {
+        // Whoever scrolls wants to see more than what fits above the keyboard.
+        snapshotFlow { list.isScrollInProgress }.collect { if (it) focus.clearFocus() }
+    }
+    LaunchedEffect(hasHeading, rows.first().id) { list.scrollToItem(0) }
+    val look = state.view.rowLook
+    LazyColumn(Modifier.fillMaxSize().fadingEnd(), list, PaddingValues(bottom = 28.dp)) {
+        if (hasHeading) {
+            item {
+                Text(
+                    stringResource(R.string.home_recent),
+                    Modifier
+                        .heightIn(min = 40.dp)
+                        .wrapContentHeight()
+                        .padding(horizontal = 16.dp)
+                        .semantics { heading() },
+                    ZerosColors.fg2,
+                    style = ZerosType.smallLabel,
+                )
+            }
+        }
+        items(rows, { it.id }) { WorkspaceRow(it, look, now, showsRepository = true, { onOpen(it) }) }
+    }
+}
+
+@Composable
+private fun RepositoryChips(
+    repositories: List<String>,
+    chosen: String?,
+    onChoose: (String?) -> Unit,
+) {
+    Row(
+        // Each chip is as high as a finger needs, so 4 of the space below it is its own.
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
+            .selectableGroup(),
+        Arrangement.spacedBy(8.dp),
+    ) {
+        ZerosChip(stringResource(R.string.home_all), chosen == null, { onChoose(null) })
+        for (repository in repositories) {
+            ZerosChip(repository.repositoryName, repository == chosen, { onChoose(repository) })
+        }
+    }
+}
+
+@Composable
+private fun NothingFound(words: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = 40.dp, top = 56.dp, end = 40.dp),
+        Arrangement.spacedBy(16.dp),
+        Alignment.CenterHorizontally,
+    ) {
+        Icon(painterResource(DesignR.drawable.ic_search), null, Modifier.size(24.dp), ZerosColors.fg3)
+        Text(
+            stringResource(R.string.home_no_results, words),
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            ZerosColors.fg2,
+            textAlign = TextAlign.Center,
+            style = ZerosType.body,
+        )
+    }
+}
+
+@Composable
+internal fun SearchField(
+    query: TextFieldState,
+    focus: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    ZerosFieldBox(modifier.padding(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 8.dp)) {
+        Icon(
+            painterResource(DesignR.drawable.ic_search),
+            contentDescription = null,
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp).size(22.dp),
+            tint = ZerosColors.fg2,
+        )
+        ZerosTextField(
+            query,
+            stringResource(R.string.home_search_field),
+            Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus),
+        )
+        if (query.text.isNotEmpty()) {
+            ZerosIconButton(
+                DesignR.drawable.ic_clear,
+                stringResource(R.string.home_clear),
+                { query.clearText() },
+                size = 20.dp,
+                color = ZerosColors.fg2,
+            )
+        }
+    }
+}

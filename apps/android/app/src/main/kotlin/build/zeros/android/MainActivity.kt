@@ -18,6 +18,7 @@ import build.zeros.android.access.SignInBrowser
 import build.zeros.cloud.isOnline
 import build.zeros.core.auth.SignInFlow
 import build.zeros.design.ZerosTheme
+import build.zeros.home.AccountScreen
 
 class MainActivity : ComponentActivity() {
     private val model: AccessModel by viewModels { AccessModel.Factory }
@@ -42,6 +43,7 @@ class MainActivity : ComponentActivity() {
             val step by model.signIn.step.collectAsState()
             val isBusy by model.isBusy.collectAsState()
             val isOnline by remember { isOnline(app) }.collectAsState(true)
+            val home by app.home.collectAsState()
             LaunchedEffect(step) {
                 (step as? SignInFlow.Step.Open)?.let { model.signIn.opened(browser.open(it.address)) }
             }
@@ -55,10 +57,9 @@ class MainActivity : ComponentActivity() {
                     onContinue = model::startSignIn,
                     onRetry = model::check,
                     onStartOver = model::startOver,
-                    onSignOut = model::signOut,
                     onUpdate = update::start,
                     onLeave = { moveTaskToBack(true) },
-                )
+                ) { person -> home?.let { AccountScreen(it, person, isBusy, model::signOut) } }
             }
         }
     }

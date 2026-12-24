@@ -25,6 +25,7 @@ import build.zeros.core.auth.AuthFailure
 import build.zeros.core.auth.SignInFlow.Step
 import build.zeros.core.auth.SignInState
 import build.zeros.design.ZerosColors
+import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -55,10 +56,9 @@ class AccessTest {
                     onContinue = { done += "continue" },
                     onRetry = { done += "retry" },
                     onStartOver = { done += "start over" },
-                    onSignOut = { done += "sign out" },
                     onUpdate = { done += "update" },
                     onLeave = { done += "leave" },
-                )
+                ) { person -> ZerosQuiet(person.email, action = "Go on", onAction = { done += "go on" }) }
             }
         }
     }
@@ -148,9 +148,9 @@ class AccessTest {
         compose.mainClock.advanceTimeBy(120)
         save("start-3-fading")
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Sign out").performClick()
+        compose.onNodeWithText("Go on").performClick()
         assertNotEquals(still, tiles())
-        assertEquals(listOf("sign out"), done)
+        assertEquals(listOf("go on"), done)
     }
 
     @Test

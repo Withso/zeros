@@ -11,6 +11,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import build.zeros.android.access.UpdateDialog
 import build.zeros.android.access.WelcomeScreen
+import build.zeros.core.AccountUser
 import build.zeros.core.auth.AuthFailure.Reason
 import build.zeros.core.auth.SignInFlow.Step
 import build.zeros.core.auth.SignInState
@@ -29,9 +30,10 @@ fun ZerosRoot(
     onContinue: () -> Unit,
     onRetry: () -> Unit,
     onStartOver: () -> Unit,
-    onSignOut: () -> Unit,
     onUpdate: () -> Unit,
     onLeave: () -> Unit,
+    /** The screens of the person who is signed in. */
+    account: @Composable (AccountUser) -> Unit,
 ) {
     ZerosStart(
         plays = isFresh,
@@ -51,14 +53,8 @@ fun ZerosRoot(
                 )
             }
 
-            // Home takes this place.
             is SignInState.SignedIn -> {
-                ZerosQuiet(
-                    state.me.user.email,
-                    action = stringResource(R.string.access_sign_out),
-                    busy = isBusy,
-                    onAction = onSignOut,
-                )
+                account(state.me.user)
             }
 
             is SignInState.Closed -> {

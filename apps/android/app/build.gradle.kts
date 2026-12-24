@@ -78,6 +78,7 @@ dependencies {
     implementation(project(":cloud"))
     implementation(project(":core"))
     implementation(project(":design"))
+    implementation(project(":home"))
     implementation(libs.activity.compose)
     implementation(libs.browser)
     implementation(libs.play.update)
