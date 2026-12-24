@@ -1413,9 +1413,9 @@ export class RemoteHostsService {
   signHandover: ConstructorParameters<typeof CloudQuestions>[0]["sign"] = async (...input) => await this.current()?.handoverAnswer(...input) ?? null;
 
   /** What the person pressed on such a card. */
-  async pressHandout(caller: RemoteHostsCaller, askId: string, yes: boolean): Promise<RemoteCallResult> {
+  async pressHandout(caller: RemoteHostsCaller, askId: string, yes: boolean, always = false): Promise<RemoteCallResult> {
     const { handouts, cloudQuestions } = this.deps;
-    return this.refusal(caller) ?? { ok: true, result: await (cloudQuestions?.has(askId) ? cloudQuestions : handouts)?.press(askId, yes) ?? "over" };
+    return this.refusal(caller) ?? { ok: true, result: await (cloudQuestions?.has(askId) ? cloudQuestions.press(askId, yes, always) : handouts?.press(askId, yes)) ?? "over" };
   }
 
   /** What the window lets go of has nothing a replay could go on from: it would ask for a second connection. */

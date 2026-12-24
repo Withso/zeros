@@ -96,10 +96,10 @@ export const HANDOUT_READS = {
 export type HandoutRead = keyof typeof HANDOUT_READS;
 /** A question that the person answers in this app, with the names that this app has for the other computer and its repository.
  * `hostId`: the connected computer with the chat that asks, or null for a chat in Cloud. `refused`: why the other computer didn't
- * take their last answer to it. */
+ * take their last answer to it. `always`: the name of the project that they can allow there for good. */
 export interface HandoutCard {
   askId: string; hostId: string | null; draft: Pick<HandoutDraft, "from" | "to" | "text">; computer: string; repository: string | null; until: number;
-  refused?: AgentHandoverAnswerRefusal;
+  refused?: AgentHandoverAnswerRefusal; always?: string;
 }
 export type ComputerHandoutCard = HandoutCard & { hostId: string };
 /** A chat in Cloud whose question only an app that is paired with `computer` can answer. */
