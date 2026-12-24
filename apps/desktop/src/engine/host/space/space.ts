@@ -15,6 +15,8 @@ const PORT = 3128;
 const LONGEST = 256 * 1024;
 /** How long, of every so many milliseconds, the host listens to one space. What it says beyond waits, and with it whoever says it. */
 const LISTEN = 10, OF = 100;
+/** What somebody types waits in the host until the space takes it. More than this is lost. */
+const TYPED = 8 * 2 ** 20;
 const FROM_ETC = ["alternatives", "ssl", "ca-certificates", "ld.so.cache", "localtime"];
 
 /** Joins the space's own user namespace before anything runs in it, as only its maker may, and lowers what may be opened there. */
@@ -175,10 +177,25 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
     listened += performance.now() - now;
     if (listened >= LISTEN) { control.pause(); setTimeout(() => control.resume(), Math.max(1, from + OF - performance.now())); }
   });
-  const pid = await Promise.race([started.then(() => null), new Promise<number>(done => { let text = ""; info.on("data", data => { text += data; const found = /"child-pid": (\d+)/.exec(text); if (found) done(Number(found[1])); }); })]);
-  await run("/usr/bin/python3", ["-I", "-S", "-c", LOWER, String(pid)], { timeout: 10_000 });
-  block.end("1");
-  await started;
+  /** Every process of it at once, however it was started. The kernel can need seconds to take back what one of them held. */
+  const end = async () => {
+    kill(group.path);
+    child.kill("SIGKILL");
+    await ended;
+    for (let look = 0; alive(group.path) && look < 2_400; look++) await new Promise(wait => setTimeout(wait, 50));
+    return !alive(group.path);
+  };
+  let pid: number | null;
+  try {
+    pid = await Promise.race([started.then(() => null), new Promise<number>(done => { let text = ""; info.on("data", data => { text += data; const found = /"child-pid": (\d+)/.exec(text); if (found) done(Number(found[1])); }); })]);
+    await run("/usr/bin/python3", ["-I", "-S", "-c", LOWER, String(pid)], { timeout: 10_000 });
+    block.end("1");
+    await started;
+  } catch (error) {
+    // What waits there would keep the name that the next one needs.
+    if (child.pid) await end();
+    throw said.trim() ? Error("The space ended before it was ready: " + said.trim().slice(0, 300)) : error;
+  }
   const tell = (what: object) => { control.write(JSON.stringify(what) + "\n"); };
   const space = {
     folder, checkout, home, temp, group: group.path, pid, ended,
@@ -190,21 +207,15 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
       tell({ id, argv, ...options });
       return {
         over: finished, get out() { return waiting.get(id)?.out ?? ""; }, stop: () => tell({ stop: id }),
-        write: data => tell({ to: id, typed: Buffer.from(data).toString("base64") }), resize: (cols, rows) => tell({ to: id, size: [cols, rows] }),
+        write: data => { if (control.writableLength < TYPED) tell({ to: id, typed: Buffer.from(data).toString("base64") }); },
+        resize: (cols, rows) => { if (control.writableLength < TYPED) tell({ to: id, size: [cols, rows] }); },
       };
     },
     async run(script: string, { timeout = 60_000, ...options }: JobOptions & { timeout?: number } = {}) {
       const job = space.start(["/bin/bash", "-c", script], options), late = setTimeout(() => job.stop(), timeout);
       try { return await job.over; } finally { clearTimeout(late); }
     },
-    /** Every process of it at once, however it was started. The kernel can need seconds to take back what one of them held. */
-    async end(): Promise<boolean> {
-      kill(space.group);
-      child.kill("SIGKILL");
-      await ended;
-      for (let look = 0; alive(space.group) && look < 2_400; look++) await new Promise(wait => setTimeout(wait, 50));
-      return !alive(space.group);
-    },
+    end,
   };
   return space;
 }

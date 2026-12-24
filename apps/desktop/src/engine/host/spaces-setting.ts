@@ -1,10 +1,12 @@
 // `zeros host spaces`: whether this computer can keep a closed space for somebody isolated, which names on the internet its
 // spaces may reach, and which folders of tools are in them. Only the profile's owner changes that; no controller does.
+import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
 import { linuxBubblewrap } from "./bubblewrap-setting";
 import { readPrivateFile, writePrivateFile } from "./private-file";
@@ -37,6 +39,9 @@ export async function toolsProblem(folder: string, profile: string, home = homed
   if (holds(folder, home) || holds(folder, profile) || holds(profile, folder)) return `${folder} holds files of this account or of Zeros. Everybody in a space could read them.`;
   if (["/proc", "/sys", "/dev", "/run", "/etc", "/var"].some(at => holds(at, folder))) return `${folder} belongs to the system.`;
   if (!await trustedPath(folder)) return `${folder} can be changed by another account.`;
+  // A sign-in or a key is kept from other accounts, a tool isn't. Next to the tools in ~/.local, for example, lie sign-ins.
+  const kept = await promisify(execFile)("/usr/bin/find", [folder, "-xdev", "!", "-type", "l", "!", "-perm", "-o=r", "-print", "-quit"], { timeout: 60_000 }).then(({ stdout }) => stdout.trim().split("\n")[0], () => folder);
+  if (kept) return `${kept} is only for this account. Everybody in a space could read it.`;
   return null;
 }
 

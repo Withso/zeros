@@ -619,6 +619,44 @@ os.chdir("/tmp"); os.mkdir("closed"); open("closed/file", "w").close(); os.symli
       holds(delay.max < 500e6, `the host stood still for ${Math.round(delay.max / 1e6)} ms`);
     } finally { delay.disable(); await close(s); await close(other); }
   },
+  "nobody inside can keep a program from being ended, or fill the host by typing": async () => {
+    if (free(root) < 10 * GB) throw new NotAvailable("Less than 10 GB are free here.");
+    let group;
+    const host = new HostSpaces({ open: options => { group = options.group.path; return openSpace(options); }, root: join(root, "stopped"), runtimeDir: () => mkdtempSync(join(root, "sockets-")), bwrap: () => options.bwrap, setting: () => ({ names: [], tools }) }), path = checkout("work-stopped");
+    mkdirSync(join(root, "stopped"));
+    const open = async () => {
+      const terminal = host.shell("blue-fox", "one")(path, { cols: 80, rows: 24 }, () => true), seen = { text: "", ended: false };
+      terminal.onData(text => { seen.text += text; });
+      terminal.onExit(() => { seen.ended = true; });
+      await terminal.ready;
+      const says = async words => { for (let look = 0; look < 200 && !seen.text.includes(words); look++) await sleep(100); holds(seen.text.includes(words), `it never said ${words}: ${seen.text.slice(-200)}`); };
+      return { terminal, seen, says };
+    };
+    try {
+      const { terminal, seen, says } = await open();
+      // The second program of a space starts and ends everything for the host. It belongs to whoever is inside.
+      terminal.write("(setsid nohup sleep 1000 >/dev/null 2>&1 &); tr '\\0' ' ' < /proc/2/cmdline | grep -o 'space[.]py'; echo rea''dy\n");
+      await says("ready");
+      holds(seen.text.includes("space.py"), "another program than expected is the second one: " + seen.text.slice(-300));
+      holds(number(group, "pids.current") >= 3, "it started too little");
+      terminal.write("kill -STOP 2; echo stop''ped\n");
+      await sleep(2_000);
+      holds(!seen.text.includes("stopped"), "it still speaks for the space, so nothing was stopped");
+      const before = process.memoryUsage().rss, piece = "x".repeat(64 * 1024);
+      for (let at = 0; at < 200 * MB / piece.length; at++) { terminal.write(piece); if (at % 100 === 0) await sleep(1); }
+      const grown = Math.round((process.memoryUsage().rss - before) / MB), at = Date.now();
+      holds(grown < 100, `the host grew by ${grown} MB`);
+      terminal.kill();
+      const first = group;
+      while (Date.now() - at < 40_000 && (alive(first) || !seen.ended)) await sleep(50);
+      report.numbers.stoppedInside = { hostGrewMB: grown, endSeconds: Math.round((Date.now() - at) / 100) / 10 };
+      holds(!alive(first), "it still runs");
+      holds(seen.ended, "the terminal never ended");
+      const next = await open();
+      next.terminal.write("echo aga''in\n");
+      await next.says("again");
+    } finally { await host.stop(); }
+  },
   "a killed host leaves no process": async () => {
     const folder = join(root, "killed");
     mkdirSync(folder, { mode: 0o700 });

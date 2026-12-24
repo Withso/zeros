@@ -1,10 +1,10 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { discard } from "../space/space";
+import { discard, openSpace } from "../space/space";
 import { notedSpaces } from "./space-fixture";
 import { runInternalHost } from "../internal-launch";
 import { readSpacesSetting, toolsProblem } from "../spaces-setting";
@@ -80,6 +80,34 @@ it("says in the terminal why a space was ended, and opens it again only when som
   next.pty.kill("SIGKILL");
 });
 
+it("ends the whole space when somebody in it keeps a program from being stopped", async () => {
+  const { host, checkout, live, terminal } = made(), { pty, seen } = terminal();
+  await pty.ready;
+  // What ends a program inside is that person's own, and they made it stand still.
+  const start = live[0]!.start.bind(live[0]!);
+  live[0]!.start = (...asked) => ({ ...start(...asked), stop() {} });
+  const run = await host.command("blue-fox", "one", checkout, "npm start", () => {}, () => true);
+  vi.useFakeTimers();
+  run.stop();
+  await vi.advanceTimersByTimeAsync(29_000);
+  run.stop();
+  expect(host.active).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect([await run.over, host.active]).toEqual([null, false]);
+  expect(seen.text).toContain("This space was ended. A program in it couldn't be stopped.");
+  pty.kill("SIGKILL");
+});
+
+it.skipIf(process.platform !== "linux")("leaves nothing of a space that couldn't be prepared", async () => {
+  const at = folder(), checkout = folder(), bwrap = join(at, "bwrap"), path = join(at, "group"), door = join(at, "door");
+  mkdirSync(path);
+  writeFileSync(door, "");
+  // It names a process whose space can't be joined, and waits for a word that never comes.
+  writeFileSync(bwrap, `#!/bin/bash\n[ "$1" = --help ] && exit\necho $$ > '${at}/pid'\necho '{"child-pid": 1}' >&5\nexec sleep 60\n`, { mode: 0o755 });
+  await expect(openSpace({ bwrap, folder: join(at, "space"), checkout, group: { path, prefix: ["/usr/bin/env"] }, door })).rejects.toThrow();
+  expect(existsSync("/proc/" + readFileSync(join(at, "pid"), "utf8").trim())).toBe(false);
+});
+
 it("says which name was refused, once, to everybody in the space", async () => {
   const { host, checkout, doors, terminal } = made(), { pty, seen } = terminal();
   await pty.ready;
@@ -136,6 +164,7 @@ it.skipIf(process.platform !== "linux")("removes what was kept for a workspace t
 it.skipIf(process.platform !== "linux" || process.getuid!() === 0)("keeps names and folders of tools for the owner of the profile", async () => {
   const root = join(folder(), "host"), tools = folder(), phrase = randomUUID(), lines: string[] = [], io = { out: (line: string) => lines.push(line), err: (line: string) => lines.push(line) };
   expect(await runInternalHost(["init", "--profile", root], { io, secret: async () => phrase }), lines.join()).toBe(0);
+  chmodSync(tools, 0o755);
   const spaces = async (...args: string[]) => { lines.length = 0; return [await runInternalHost(["spaces", ...args, "--profile", root], { io }), lines.join("\n")] as const; };
   expect(await spaces("allow", "Packages.Example.com")).toEqual([0, "packages.example.com is in the spaces of this computer that open from now on."]);
   for (const name of ["localhost", "10.0.0.1", "https://example.com", "example.com:443", "*.example.com", "::1"]) expect(await spaces("allow", name)).toEqual([1, expect.stringContaining("Give one full name")]);
@@ -163,6 +192,9 @@ it.skipIf(process.platform !== "linux")("refuses a folder of tools that holds so
   for (const path of [at, "/", profile, join(profile, "inner")]) expect(await why(path)).toContain("Everybody in a space could read them.");
   expect(await why(tools, join(tools, "home"))).toContain("Everybody in a space could read them.");
   expect(await why(open)).toContain("can be changed by another account");
+  mkdirSync(join(tools, "share"));
+  writeFileSync(join(tools, "share", "auth.json"), "{}", { mode: 0o600 });
+  expect(await why(tools)).toBe(`${join(tools, "share", "auth.json")} is only for this account. Everybody in a space could read it.`);
   expect(await why(link)).toContain("reached through a link");
   expect(await why("/etc")).toContain("belongs to the system");
   expect(await why(join(at, "missing"))).toContain("There is no folder");

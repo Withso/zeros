@@ -193,7 +193,16 @@ export class HostSpaces {
       const job: Job = space.start(argv, { ...options, whole: true });
       let stopping = false;
       return {
-        job, stop() { stopping = true; job.stop(); },
+        job,
+        stop: () => {
+          if (stopping) return;
+          stopping = true;
+          job.stop();
+          // Whoever is inside can keep the program there from ending it. Then the whole space ends, but not while a look at
+          // the computer lets it stand still.
+          const late = setTimeout(() => { entry.why ??= "A program in it couldn't be stopped."; void this.end(native, entry); }, 30_000);
+          void job.over.then(() => clearTimeout(late));
+        },
         over: job.over.then(async ({ code }) => {
           // Said once nothing of it is left: whoever reads that opens the next one at once.
           if (code === null && !stopping) await space.end();
