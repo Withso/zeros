@@ -3,6 +3,10 @@ name: iOS Simulator
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      tests:
+        description: "Only these tests and no release builds, for example: ZerosUITests/LaunchTests ZerosTests"
+        type: string
   push:
     branches: [main]
     paths:
@@ -35,7 +39,11 @@ jobs:
       - run: swift test
       - run: xcodegen generate
       - name: Test Alpha and build both release channels
+        env:
+          TESTS: ${{ inputs.tests }}
         run: |
+          only=()
+          for test in $TESTS; do only+=("-only-testing:$test"); done
           device=$(xcrun simctl list devices available -j | jq -er '
             [.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][]? | select(.name == "iPhone 17")]
             | if length == 1 then .[0].udid else error("Expected one available iPhone 17 on iOS 26.5") end')
@@ -43,7 +51,8 @@ jobs:
           # Started before the build, which takes minutes: a simulator that had only just started lost every tap for five of them.
           xcrun simctl boot "$device"
           # A failed test runs once more, as the click tests do. Apple's audit now and then names text that is right, or gives up; a real fault fails twice.
-          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 -resultBundlePath TestResults.xcresult
+          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 -resultBundlePath TestResults.xcresult "${only[@]}"
+          if [ -n "$TESTS" ]; then exit 0; fi
           xcodebuild build "${settings[@]}" -scheme "Zeros Alpha" -configuration Release-Alpha
           ditto -c -k --keepParent DerivedData/Build/Products/Release-Alpha-iphonesimulator/Zeros.app ZerosAlpha-Simulator.zip
           xcodebuild build "${settings[@]}" -scheme Zeros -configuration Release-Production
@@ -61,6 +70,7 @@ jobs:
           path: apps/ios/Screenshots
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.tests }}
         with:
           name: ZerosAlpha-Simulator
           path: apps/ios/ZerosAlpha-Simulator.zip
