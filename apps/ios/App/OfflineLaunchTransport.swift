@@ -33,10 +33,7 @@ actor OfflineLaunchTransport: ShellTransport {
             let query = CloudWorkspaceListQuery(organizationId: owner.organizationID, archived: archived)
             guard let reply = try? await fixture.workspaces(owner, query: query) else { continue }
             let rows = query.workspaces(in: reply)
-            // As the list itself keeps it: only a team list pages on.
-            let next = organization.isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor
-            await copy.save(WorkspacePage(ids: rows.map(\.id), nextCursor: next, confirmedAt: savedAt),
-                            rows: rows, filter: ListFilter(archived: archived))
+            await copy.save(rows, at: savedAt, filter: ListFilter(archived: archived))
             if archived == .exclude { opened = rows }
         }
         // The workspaces on Home were opened then too, so each opens on its sessions.

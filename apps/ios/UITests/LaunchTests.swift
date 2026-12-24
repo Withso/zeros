@@ -158,16 +158,14 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
-    func testPersonalExplainsTheSnapshotLimitWithoutOfferingAnotherPage() {
+    func testPersonalExplainsTheSnapshotLimit() {
         let app = fixtureApp()
         app.launch()
         app.buttons["Organization"].tap()
         app.buttons["Personal"].tap()
         XCTAssertTrue(app.staticTexts["From the latest 200 workspaces, including archived."].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.descendants(matching: .any)["load-more"].exists)
         openAllAgents(app)
         XCTAssertTrue(app.buttons["workspace-50000000-0000-4000-8000-000000000001"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.descendants(matching: .any)["load-more"].exists)
     }
 
     /// The View menu regroups and reshapes the rows already loaded: no row is lost, and the order inside a group stays.
@@ -179,7 +177,6 @@ final class LaunchTests: XCTestCase {
         let revisited = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         openAllAgents(app)
         XCTAssertTrue(earlier.waitForExistence(timeout: 5))
-        // The next page loads on its own as the list's end comes into view.
         XCTAssertTrue(revisited.waitForExistence(timeout: 10))
         XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
         // Both fixture rows have a draft pull request: grouped by pull request they share one section, in the same order.

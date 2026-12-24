@@ -72,9 +72,8 @@ struct WorkspaceList: View {
         let finished = repository.map { picked in finishedAll.filter { $0.repository == picked } } ?? finishedAll
         let page = store.page(filter)
         let loading = page?.value == nil && page?.failed != true
-        // As on the board, an empty list keeps only its title and Back: there is nothing to group or add to here. Later
-        // pages load on their own, so a list is empty only once its last page is in.
-        let empty = all.isEmpty && finishedAll.isEmpty && page?.value != nil && page?.value?.nextCursor == nil
+        // As on the board, an empty list keeps only its title and Back: there is nothing to group or add to here.
+        let empty = all.isEmpty && finishedAll.isEmpty && page?.value != nil
         List {
             ListHeading(title: title, repository: isRepository ? repositoryID : nil)
             // The board's one notice sits under the title, where the rows start.
@@ -119,11 +118,6 @@ struct WorkspaceList: View {
                 } header: {
                     BoardSectionTitle(title: "Recently finished", bottom: 4)
                 }
-            }
-            // The next page loads as the list's end comes into view; the boards have no button for it. A read that
-            // failed says so once, in the notice under the title, whose Retry reads the list again.
-            if let read = page?.value, let cursor = read.nextCursor, page?.failed != true {
-                NextPageRow(cursor: cursor, read: read.confirmedAt) { await store.load(next: true, filter: filter) }
             }
         }
         .overlay {
@@ -227,33 +221,6 @@ private struct ListHeading: View {
         .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
         .listRowSeparator(.hidden)
         .listRowBackground(ZerosColor.canvas)
-    }
-}
-
-/// The list's end while more pages wait: it reads the next one as it comes into view.
-private struct NextPageRow: View {
-    let cursor: String
-    /// When the list was read. A read of the first page can land while this row's read waits for it, or replace that
-    /// read, and still name the same cursor: the row asks again for each read, so its spinner never waits on nothing.
-    let read: Date
-    let load: () async -> Void
-
-    private struct Ask: Equatable {
-        let cursor: String
-        let read: Date
-    }
-
-    var body: some View {
-        ProgressView()
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .accessibilityLabel("Loading more")
-            .accessibilityIdentifier("load-more")
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-            .listRowSeparator(.hidden)
-            .listRowBackground(ZerosColor.canvas)
-            // Each page's cursor reads once per read of the list as the row comes into view. The read isn't tied to
-            // the row, so scrolling away doesn't cancel it.
-            .task(id: Ask(cursor: cursor, read: read)) { await Task { await load() }.value }
     }
 }
 

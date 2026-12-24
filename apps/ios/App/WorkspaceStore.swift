@@ -12,9 +12,9 @@ struct RepositoryGroup {
     let rows: [CloudWorkspaceDocument]
 }
 
+/// A list as the server last gave it, every page of it.
 nonisolated struct WorkspacePage: Sendable {
     let ids: [String]
-    let nextCursor: String?
     let confirmedAt: Date
 }
 
@@ -37,7 +37,6 @@ final class WorkspaceStore {
     private var details: [ChatCacheKey.Workspace: Resource<WorkspaceDetail>] = [:]
     let repositories = Resource<RepositoryAvailability>()
     private var branchLists: [String: Resource<[CloudSourceBranches.Branch]>] = [:]
-    private var appending: Set<ListFilter> = []
     let isPersonal: Bool
     var sort = WorkspaceSort.activity
     private var valid = true
@@ -79,8 +78,6 @@ final class WorkspaceStore {
     @ObservationIgnored private var viewRead: Task<Void, Never>?
     /// Known once the archived list (or a personal organization's single list) has loaded.
     var archivedCount: Int? { page(archivedFilter)?.value == nil ? nil : documents(archivedFilter).count }
-    /// The archived list has more pages than were read, so its count is only where it starts.
-    var archivedCountIsPartial: Bool { page(archivedFilter)?.value?.nextCursor != nil }
     /// The archived list's read failed with nothing read before it: whether any are archived is unknown, so Home with
     /// nothing active can't say there are none.
     var archivedUnreadable: Bool { archivedCount == nil && page(archivedFilter)?.failed == true }
@@ -158,38 +155,36 @@ final class WorkspaceStore {
         }
     }
 
-    func load(next: Bool = false, filter requested: ListFilter? = nil) async {
+    /// How many pages of a list are read at most, as on the Mac.
+    private static let mostPages = 50
+
+    /// Reads a list to its end. The server pages by creation, so a workspace made long ago and busy now can be on any
+    /// page: the list changes once, when the last page is in.
+    func load(filter requested: ListFilter? = nil) async {
         guard valid, !Task.isCancelled else { return }
         let filter = readFilter(requested ?? self.filter)
-        var current = pages[filter] ?? Resource()
-        if !next && appending.contains(filter) {
-            let previous = current
-            current = Resource(retaining: previous.value)
-            previous.invalidate()
-            appending.remove(filter)
-        }
-        let resource = current
+        let resource = pages[filter] ?? Resource()
         pages[filter] = resource
-        let prior = next ? resource.value : nil
-        if next && prior?.nextCursor == nil { return }
-        let query = CloudWorkspaceListQuery(organizationId: owner.organizationID, archived: filter.archived,
-                                            cursor: prior?.nextCursor, mine: filter.mine)
-        if next && !resource.loading { appending.insert(filter) }
         await resource.load {
-            defer { if self.pages[filter] === resource { self.appending.remove(filter) } }
-            self.order += 1
-            let order = self.order
-            let reply: CloudWorkspaceListResponse
-            do { reply = try await self.transport.workspaces(self.owner, query: query) }
-            catch {
+            var ids: [String] = []
+            do {
+                var seen = Set<String>(), cursor: String?
+                for _ in 0..<Self.mostPages {
+                    let (rows, next) = try await self.read(filter, after: cursor)
+                    ids += rows.map(\.id).filter { seen.insert($0).inserted }
+                    // A page that names its own cursor again would be read over and over: it ends the list.
+                    guard let next, next != cursor else { break }
+                    cursor = next
+                }
+            } catch {
                 if self.valid, Self.refusesOrganization(error) { self.accessRefused?() }
                 // Nothing to show and no server: the list opens on what an earlier launch saved, and says how old.
-                if prior == nil, resource.value == nil, showsSavedCopy(error), let copy = await self.savedReads?.page(filter),
+                if resource.value == nil, showsSavedCopy(error), let copy = await self.savedReads?.page(filter),
                    self.valid, !Task.isCancelled, resource.value == nil {
                     self.seed(copy.rows)
                     resource.retain(copy.page)
                     self.savedPages.insert(filter)
-                } else if prior == nil, self.valid, self.savedPages.contains(filter), endsSavedCopy(error) {
+                } else if self.valid, self.savedPages.contains(filter), endsSavedCopy(error) {
                     // The server answered and gave no list: the copy an earlier launch saved no longer stands.
                     self.savedPages.remove(filter)
                     resource.forget()
@@ -200,44 +195,44 @@ final class WorkspaceStore {
                 }
                 throw error
             }
-            guard self.valid, !Task.isCancelled else { throw CancellationError() }
-            guard reply.workspaces.allSatisfy({ $0.organizationId == self.owner.organizationID }) else {
-                throw ShellError.mismatchedOwner
-            }
-            var ids = prior?.ids ?? []
-            var seen = Set(ids)
-            let rows = self.isPersonal ? Array(reply.workspaces.prefix(200)) : query.workspaces(in: reply)
-            for item in rows {
-                let id = item.id.lowercased()
-                guard let removed = self.revoked[id], order > removed.order else { continue }
-                await self.accessConfirmed(self.owner.workspace(item.id))
-                guard self.valid, !Task.isCancelled else { throw CancellationError() }
-                // Removed again while its data reopened: the later removal stands.
-                if self.revoked[id]?.removal == removed.removal { self.revoked[id] = nil }
-            }
-            for item in rows {
-                if seen.insert(item.id).inserted { ids.append(item.id) }
-                if self.confirmed[item.id].map({ $0.order <= order }) ?? true {
-                    let creation = CloudWorkspaceDocument.instant(item.createdAt) ?? .distantPast
-                    self.confirmed[item.id] = Record(order: order, document: item,
-                                                     activity: CloudWorkspaceDocument.instant(item.activeAt) ?? creation,
-                                                     creation: creation)
-                }
-            }
-            // A next page that names its own cursor again ends the list: the list's end asks for the next page each
-            // time a read lands, and would read that page over and over.
-            let repeated = prior != nil && reply.nextCursor == query.cursor
-            let page = WorkspacePage(ids: ids,
-                                     nextCursor: self.isPersonal || reply.teamSharing == nil || repeated ? nil : reply.nextCursor,
-                                     confirmedAt: self.now())
+            let page = WorkspacePage(ids: ids, confirmedAt: self.now())
             self.savedPages.remove(filter)
-            // Only a first page is kept: it is what the list opens on, each row as this launch last read it.
-            if prior == nil, let copy = self.savedReads {
-                let saved = rows.compactMap { self.confirmed[$0.id]?.document }
-                self.saves.enqueue { await copy.save(page, rows: saved, filter: filter) }
+            if let copy = self.savedReads {
+                // What the next launch opens on without a connection: the newest, each row as this launch last read it.
+                let saved = ids.prefix(CloudWorkspaceListQuery.pageLimit).compactMap { self.confirmed[$0]?.document }
+                self.saves.enqueue { await copy.save(saved, at: page.confirmedAt, filter: filter) }
             }
             return page
         }
+    }
+
+    /// One page of a list, its rows confirmed, and the cursor of the next.
+    private func read(_ filter: ListFilter, after cursor: String?) async throws -> (rows: [CloudWorkspaceDocument], next: String?) {
+        let query = CloudWorkspaceListQuery(organizationId: owner.organizationID, archived: filter.archived,
+                                            limit: CloudWorkspaceListQuery.pageLimit, cursor: cursor, mine: filter.mine)
+        order += 1
+        let order = order
+        let reply = try await transport.workspaces(owner, query: query)
+        guard valid, !Task.isCancelled else { throw CancellationError() }
+        guard reply.workspaces.allSatisfy({ $0.organizationId == owner.organizationID }) else {
+            throw ShellError.mismatchedOwner
+        }
+        let rows = isPersonal ? Array(reply.workspaces.prefix(200)) : query.workspaces(in: reply)
+        for item in rows {
+            let id = item.id.lowercased()
+            guard let removed = revoked[id], order > removed.order else { continue }
+            await accessConfirmed(owner.workspace(item.id))
+            guard valid, !Task.isCancelled else { throw CancellationError() }
+            // Removed again while its data reopened: the later removal stands.
+            if revoked[id]?.removal == removed.removal { revoked[id] = nil }
+        }
+        for item in rows where confirmed[item.id].map({ $0.order <= order }) ?? true {
+            let creation = CloudWorkspaceDocument.instant(item.createdAt) ?? .distantPast
+            confirmed[item.id] = Record(order: order, document: item,
+                                        activity: CloudWorkspaceDocument.instant(item.activeAt) ?? creation,
+                                        creation: creation)
+        }
+        return (rows, isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor)
     }
 
     /// Rows from the saved copy, under any row a read of this launch confirmed. A workspace whose access ended in
@@ -486,7 +481,6 @@ final class WorkspaceStore {
         func yours(_ row: CloudWorkspaceDocument) -> Bool {
             row.archivedAt == nil && row.creatorUserId == account && row.access(for: account).allowsExecution
         }
-        // Every list read so far counts, not only the page Home shows now: a refresh keeps only the first page.
         let listed = confirmed.values.filter { yours($0.document) }.max { $0.activity < $1.activity }?.document
         let opened = details.keys.sorted { $0.workspaceID < $1.workspaceID }.compactMap(document)
         return (listed ?? opened.first(where: yours)).map { owner.workspace($0.id) }

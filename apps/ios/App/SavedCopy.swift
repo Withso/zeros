@@ -20,7 +20,7 @@ nonisolated enum SavedIdentity {
     }
 }
 
-/// An organization's saved copy: the first page of each of Home's lists, each workspace as last opened, and its
+/// An organization's saved copy: the newest workspaces of each of Home's lists, each workspace as last opened, and its
 /// sessions, kept for the next launch. A list, workspace or session list with nothing to show yet opens on it while
 /// the server can't be reached (Home board, Offline; Access board, Opening the app). The account's store fences it
 /// like the chats: an organization or workspace whose access ended has none, and no late save can put it back.
@@ -30,7 +30,6 @@ nonisolated struct SavedCopy: Sendable {
 
     private struct List: Codable {
         let ids: [String]
-        let nextCursor: String?
     }
 
     /// A list row, saved with the list that read it.
@@ -53,7 +52,7 @@ nonisolated struct SavedCopy: Sendable {
         row.organizationId.lowercased() == owner.organizationID.lowercased()
     }
 
-    /// A list's first page as last read, with the rows still saved: a workspace whose access ended since has none.
+    /// A list as last saved, with the rows still saved: a workspace whose access ended since has none.
     @concurrent func page(_ filter: ListFilter) async -> (page: WorkspacePage, rows: [CloudWorkspaceDocument])? {
         guard let read = try? await journal.savedRead(Self.list(filter), in: organization, of: owner.account),
               let list = try? JSONDecoder().decode(List.self, from: read.value),
@@ -63,18 +62,18 @@ nonisolated struct SavedCopy: Sendable {
         let rows = list.ids.compactMap { id in
             saved[id.lowercased()].flatMap { try? decoder.decode(CloudWorkspaceDocument.self, from: $0.value) }
         }.filter(mine)
-        return (WorkspacePage(ids: rows.map(\.id), nextCursor: list.nextCursor, confirmedAt: read.savedAt), rows)
+        return (WorkspacePage(ids: rows.map(\.id), confirmedAt: read.savedAt), rows)
     }
 
-    @concurrent func save(_ page: WorkspacePage, rows: [CloudWorkspaceDocument], filter: ListFilter) async {
+    @concurrent func save(_ rows: [CloudWorkspaceDocument], at date: Date, filter: ListFilter) async {
         let encoder = JSONEncoder()
-        guard let list = try? encoder.encode(List(ids: page.ids, nextCursor: page.nextCursor)) else { return }
+        guard let list = try? encoder.encode(List(ids: rows.map(\.id))) else { return }
         var changes = [SavedReadChange(Self.list(filter), in: organization, value: list)]
         for row in rows where mine(row) {
             guard let value = try? encoder.encode(row) else { continue }
             changes.append(SavedReadChange(Self.row, in: workspace(row.id), value: value))
         }
-        try? await journal.save(changes, of: owner.account, at: page.confirmedAt)
+        try? await journal.save(changes, of: owner.account, at: date)
     }
 
     @concurrent func detail(_ id: String) async -> WorkspaceDetail? {
@@ -89,7 +88,7 @@ nonisolated struct SavedCopy: Sendable {
         try? await journal.save([SavedReadChange(Self.detail, in: workspace(id), value: value)], of: owner.account, at: date)
     }
 
-    /// Erases a list's saved first page: the server answered it with a refusal, so no later launch opens on it.
+    /// Erases a list's saved copy: the server answered it with a refusal, so no later launch opens on it.
     @concurrent func erase(_ filter: ListFilter, at date: Date) async {
         try? await journal.save([SavedReadChange(Self.list(filter), in: organization, value: nil)], of: owner.account, at: date)
     }

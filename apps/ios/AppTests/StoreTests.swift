@@ -88,64 +88,54 @@ struct StoreTests {
         #expect(!first.authorizes(route))
     }
 
-    @Test func displayOrderIsIndependentOfCursorAndRefreshReplacesOnlyOnArrival() async throws {
+    /// The server pages by creation: a workspace made long ago and busy today is on a later page, and Home shows it first.
+    @Test func aListIsReadToItsEndAndARefreshReplacesItOnlyOnceItsLastPageIsIn() async throws {
         let fixture = FixtureTransport()
         let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
         let gate = Gate()
         let transport = ListTransport { owner, query in
-            try await fixture.workspaces(owner, query: query)
+            if query.cursor != nil, await gate.hasStarted { _ = await gate.value() }
+            return try await fixture.workspaces(owner, query: query)
         }
         let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
         await store.load()
-        let first = try #require(store.page?.value)
-        let cursor = try #require(first.nextCursor)
-        await store.load(next: true)
-        #expect(await transport.queries.map(\.cursor) == [nil, cursor])
-        #expect(store.page?.value?.ids.first == first.ids.first)
-        #expect(store.documents.first?.name == "Recently revisited")
-        #expect(store.documents.suffix(2).map(\.id) == first.ids.sorted())
+        #expect(await transport.queries.map { $0.cursor == nil } == [true, false])
+        #expect(await transport.queries.allSatisfy { $0.limit == 200 })
         let full = store.documents.map(\.id)
-        let delayed = ListTransport { owner, query in
-            if await gate.hasStarted { _ = await gate.value() }
-            return try await fixture.workspaces(owner, query: query)
-        }
-        let refreshing = WorkspaceStore(owner: owner, transport: delayed, now: Date.init)
-        await refreshing.load()
-        await refreshing.load(next: true)
+        #expect(store.documents.first?.name == "Recently revisited")
+        #expect(store.page?.value?.ids.last == full.first && full.count == 3)
         gate.hasStarted = true
-        let refresh = Task { await refreshing.load() }
+        let refresh = Task { await store.load() }
         await gate.started()
-        #expect(refreshing.documents.map(\.id) == full)
+        #expect(store.documents.map(\.id) == full)
         gate.finish(0)
         await refresh.value
-        #expect(refreshing.page?.value?.ids == first.ids)
+        #expect(store.documents.map(\.id) == full && store.page?.failed == false)
     }
 
-    @Test func refreshSupersedesAnInFlightContinuationEvenIfItRepliesLate() async throws {
+    @Test func aPageThatFailsKeepsTheListAsLastRead() async throws {
         let fixture = FixtureTransport()
         let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
-        let gate = Gate()
+        let failing = ReadSwitch()
         let transport = ListTransport { owner, query in
-            if query.cursor != nil { _ = await gate.value() }
+            if query.cursor != nil, await failing.on { throw URLError(.timedOut) }
             return try await fixture.workspaces(owner, query: query)
         }
         let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
         await store.load()
-        let pageOne = try #require(store.page?.value)
-        let next = Task { await store.load(next: true) }
-        await gate.started()
+        #expect(store.documents.isEmpty && store.page?.failed == true)
+        failing.on = false
         await store.load()
-        gate.finish(1)
-        await next.value
-        #expect(store.page?.value?.ids == pageOne.ids)
-        #expect(await transport.queries.map(\.cursor) == [nil, pageOne.nextCursor, nil])
+        let full = store.documents.map(\.id)
+        #expect(full.count == 3 && store.page?.failed == false)
+        failing.on = true
+        await store.load()
+        #expect(store.documents.map(\.id) == full && store.page?.failed == true)
     }
 
-    /// The list's end asks for the next page each time a read of the list lands, so a page that names its own cursor
-    /// again would be read over and over: that page ends the list instead.
-    @Test func aNextPageThatNamesItsOwnCursorAgainEndsTheList() async throws {
+    @Test func aPageThatNamesItsOwnCursorAgainEndsTheList() async throws {
         let fixture = FixtureTransport()
         let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
@@ -161,35 +151,26 @@ struct StoreTests {
         }
         let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
         await store.load()
-        let first = try #require(store.page?.value)
-        let cursor = try #require(first.nextCursor)
-        await store.load(next: true)
-        #expect(store.page?.value?.nextCursor == nil)
-        #expect((store.page?.value?.ids.count ?? 0) > first.ids.count)
-        await store.load(next: true)
-        #expect(await transport.queries.map(\.cursor) == [nil, cursor])
+        #expect(store.documents.count == 3)
+        #expect(await transport.queries.count == 2)
     }
 
-    @Test func archiveAndMineKeepIndependentContinuations() async throws {
+    @Test func archiveAndMineEachReadTheirOwnPages() async throws {
         let fixture = FixtureTransport()
         let org = try await fixture.identity(for: FixtureTransport.account).organizations[0]
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: org.id)
         let transport = ListTransport { try await fixture.workspaces($0, query: $1) }
         let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
         await store.load()
-        let active = try #require(store.page?.value?.nextCursor)
+        #expect(store.documents.count == 3)
         store.filter.archived = .include
         await store.load()
-        let all = try #require(store.page?.value?.nextCursor)
-        #expect(active != all)
-        await store.load(next: true)
-        #expect(store.page?.value?.nextCursor == nil)
+        #expect(store.documents.count == 4)
         store.filter.mine = true
         await store.load()
         #expect(!store.documents.contains { $0.name == "Shared workspace" })
-        store.filter = ListFilter()
-        await store.load(next: true)
-        #expect(await transport.queries.map(\.cursor) == [nil, nil, all, nil, active])
+        #expect(await transport.queries.map(\.cursor)
+                == [nil, "exclude:false+next", nil, "include:false+next", nil, "include:true+next"])
     }
 
     @Test func personalFiltersOneMixedPageWithoutFetchingReplacements() async throws {
@@ -204,8 +185,7 @@ struct StoreTests {
         store.filter.archived = .only
         #expect(store.documents.count == 100 && store.documents.allSatisfy { $0.archivedAt != nil })
         store.filter.archived = .include
-        #expect(store.documents.count == 200 && store.page?.value?.nextCursor == nil)
-        await store.load(next: true)
+        #expect(store.documents.count == 200)
         #expect(await transport.queries.count == 1)
     }
 
@@ -303,7 +283,7 @@ struct StoreTests {
         await workspaces.load()
         #expect(asked.count == 0 && workspaces.page?.value != nil)
         await transport.refuseList(of: store.scope?.key.organizationID)
-        await workspaces.load(next: false, filter: workspaces.archivedFilter)
+        await workspaces.load(filter: workspaces.archivedFilter)
         #expect(asked.count == 1)
         #expect(WorkspaceStore.refusesOrganization(CloudRefusal(status: 404, code: "not_found")))
         #expect(!WorkspaceStore.refusesOrganization(CloudRefusal(status: 403, code: "workspace_read_only")))
@@ -480,15 +460,7 @@ struct StoreTests {
         let fixture = FixtureTransport()
         let me = try await fixture.identity(for: FixtureTransport.account)
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
-        let transport = ListTransport { owner, query in
-            let page = try await fixture.workspaces(owner, query: query)
-            // The archived list runs past its first page, so Home's count is only where it starts.
-            guard query.archived == .only, query.cursor == nil,
-                  var body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(page)) as? [String: Any]
-            else { return page }
-            body["nextCursor"] = "archived+more"
-            return try JSONDecoder().decode(CloudWorkspaceListResponse.self, from: JSONSerialization.data(withJSONObject: body))
-        }
+        let transport = ListTransport { try await fixture.workspaces($0, query: $1) }
         let cache = GRDBChatCache.inMemory()
         let views = ViewPreferences(journal: cache, account: owner.account)
         let store = WorkspaceStore(owner: owner, transport: transport, now: { .now }, views: views)
@@ -505,14 +477,12 @@ struct StoreTests {
                                         views: ViewPreferences(journal: cache, account: owner.account))
         await relaunched.openHome()
         #expect(relaunched.view.showArchived && relaunched.view.grouping == .status)
-        #expect(await transport.queries.map(\.archived) == [.include, .only])
-        // Archived workspaces join All agents while they are shown, never a status list. The fixture's pages hold two
-        // rows, and the archived one is on the second.
-        await relaunched.load(next: true)
+        #expect(await transport.queries.map(\.archived) == [.include, .include, .only])
+        // Archived workspaces join All agents while they are shown, never a status list.
         let all = relaunched.rows(in: .all)
         #expect(all.contains { $0.archivedAt != nil })
         #expect(!relaunched.rows(in: .idle).contains { $0.archivedAt != nil })
-        #expect(relaunched.archivedCount == 1 && relaunched.archivedCountIsPartial)
+        #expect(relaunched.archivedCount == 1)
 
         // Another organization of the account shares the copy at once. A change made before a slow read lands on
         // the saved copy, so the choices saved earlier stay, and the result is saved.
@@ -642,12 +612,9 @@ struct StoreTests {
         let now = Date(timeIntervalSince1970: 45)
         let store = WorkspaceStore(owner: owner, transport: transport, now: { now })
         await store.load()
-        #expect(store.documents.isEmpty && store.page?.value?.nextCursor == "next+1")
-        await store.load(next: true)
         let document = try #require(store.documents.first { $0.id != FixtureTransport.writableID })
         #expect(store.page?.value?.confirmedAt == now)
         #expect(document.access(for: owner.account.accountID).allowsExecution == false)
-        await store.load(next: true)
         store.filter.archived = .only
         #expect(store.page == nil)
         await store.load()
@@ -695,9 +662,8 @@ struct StoreTests {
         let app = AppDependencies.fixture()
         await app.session.open()
         let scope = try #require(app.session.scope)
-        await scope.workspaces.load()
         #expect(scope.workspaces.agentSource == nil)
-        await scope.workspaces.openWorkspace(scope.key.workspace(FixtureTransport.writableID))
+        await scope.workspaces.load()
         #expect(scope.workspaces.agentSource == scope.key.workspace(FixtureTransport.writableID))
         await scope.workspaces.loadRepositories()
         guard case .listing(let listing) = scope.workspaces.repositories.value,
@@ -1273,8 +1239,8 @@ struct StoreTests {
         let store = WorkspaceStore(owner: owner, transport: transport, now: { .now })
         await store.load()
         let active = try #require(store.page(store.activeFilter)?.value)
-        #expect(store.documents(store.activeFilter).isEmpty && active.nextCursor == nil)
-        // Read to its end and empty, but the archived list isn't read yet: Home is still loading.
+        #expect(store.documents(store.activeFilter).isEmpty && active.ids.isEmpty)
+        // Read and empty, but the archived list isn't read yet: Home is still loading.
         #expect(store.archivedCount == nil && !store.archivedUnreadable)
         await store.openHome()
         #expect(store.archivedCount == nil && store.archivedUnreadable)
