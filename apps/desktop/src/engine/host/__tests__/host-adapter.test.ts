@@ -292,7 +292,7 @@ describe("host adapter", () => {
       "git.discard", "git.discardHunk", "git.fetch", "git.hasChanges", "git.listAllBranches", "git.log", "git.merge", "git.push", "git.rebase",
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
-      "git.unstageHunk", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
+      "git.unstageHunk", "handout.answer", "handout.open", "handout.press", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
       "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostAutomation.set", "hostAutomation.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
       "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
       "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
@@ -2679,6 +2679,31 @@ describe("shared host turns", () => {
       expect(await host.adapter.operationCatalog().operations.find(row => row.operation === "hostAutomation.show")).toMatchObject({ state: "available" });
       host.directory.member = member;
       expect(await chosen(host)).toMatchObject({ setting: null });
+    });
+
+    it("asks for what an app only carried from another computer, unless it is the person's own and they let those in", async () => {
+      const host = await handing(), hand = async (carried?: { own: boolean }) => {
+        const result = await host.run(request("agent.handover", host.destination, { handover: host.handover(), agreed: false, ...(carried && { carried }) }));
+        return result.ok ? (result.result as { state: string }).state : result.reason;
+      };
+      await choose(host, always);
+      expect([await hand(), await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask", "ask"]);
+      await choose(host, { ...always, computers: true });
+      expect([await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask"]);
+      expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => row.revision)).toEqual([2, 2]);
+    });
+
+    it("lets another computer send more only to a chat in which its own work began", async () => {
+      const host = await handing(), hand = async (work: AgentHandover, principal = me) => {
+        const result = await host.run(request("agent.handover", host.destination, { handover: work, agreed: true, carried: { own: true } }, principal));
+        return result.ok ? (({ state, reason }: { state: string; reason?: string }) => reason ?? state)(result.result as { state: string }) : result.reason;
+      };
+      const first = host.handover(); await hand(first); expect(await hand(first)).toBe("started");
+      const more = (chatId: string, computerId = MAC) => { const work = host.handover({ to: host.toChat(chatId), handOns: 2 }); return hand({ ...work, from: { ...work.from, chat: { at: "computer", computerId, workspaceId: "ws", chatId: "lead" } } }); };
+      expect([await more(host.chatId), await more(first.handoverId, uuid(77)), await more(first.handoverId)]).toEqual(["no-chat", "no-chat", "ask"]);
+      // Nor for somebody else, for whom it never worked there.
+      const theirs = host.handover({ to: host.toChat(first.handoverId), handOns: 2 });
+      expect(await hand({ ...theirs, startedBy: { ...theirs.startedBy, accountId: uuid(9) } }, teammate)).toBe("no-chat");
     });
 
     it("offers no choice on a computer that nobody enrolled", async () => {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
-import type { AgentHandoverDraft } from "../../../shared/agent-handover";
+import { handoverFrom, type AgentHandoverDraft } from "../../../shared/agent-handover";
 import { AgentHandoverControl, type HandoverHosts } from "../agent-handover-control";
 
 const ACCOUNT = randomUUID(), THIS = randomUUID(), HOST = randomUUID(), AWAY = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID();
@@ -18,7 +18,7 @@ function setup() {
       { hostId: HOST, name: "Server", online: true, repositories: { web: ["read", "run-agent", "create-workspace"], docs: ["read"], app: ["read", "run-agent"] }, labels: { web: "website" } },
       { hostId: AWAY, name: "Mac mini", online: false, repositories: { web: ["read", "run-agent"] }, labels: {} },
     ],
-    takes: vi.fn(async () => true),
+    takes: vi.fn(async () => true), carries: vi.fn(async () => true),
     operate: vi.fn(async () => ({ ok: true, result: { state: "ask" } })),
     read: vi.fn(async (_host: string, operation: string) => operation === "agents.list" ? { ok: true, result: { checkedAt: 1, agents: [
       { provider: "claude", installed: null, runtime: null, signIn: "signed-in", allowed: true, unavailable: [] },
@@ -136,7 +136,7 @@ describe("the way from the engine to another computer", () => {
   });
 
   it("tells an agent what the person chose there, and still that a computer asks when it can't say", async () => {
-    const { ask, hosts } = setup(), WEB = { projectId: "web", revision: null }, APP = { projectId: "app", revision: null }, read = vi.mocked(hosts.read), before = read.getMockImplementation()!;
+    const { ask, control, hosts } = setup(), WEB = { projectId: "web", revision: null }, APP = { projectId: "app", revision: null }, read = vi.mocked(hosts.read), before = read.getMockImplementation()!;
     const says = async (setting: object | null, change: object = {}) => {
       read.mockImplementation(async (host, operation, ...rest) => operation !== "hostAutomation.show" ? before(host, operation, ...rest) : { ok: true, result: {
         setting, kind: "repositories", projects: [{ ...WEB, name: "website" }, { ...APP, name: "app" }], administrator: null, fromServer: false, fromComputers: false, ...change } });
@@ -146,6 +146,24 @@ describe("the way from the engine to another computer", () => {
     expect([await says(null), await says({ agents: "ask" }), await says({ agents: "disabled" }), await says(always(WEB)), await says(always(WEB, APP)), await says(always(WEB, { ...APP, revision: 3 }))])
       .toEqual(["asks", "asks", "no", "asks", "yes", "asks"]);
     expect([await says(always(WEB, APP), { administrator: "disabled" }), await says({ agents: "later" })]).toEqual(["no", "asks"]);
+    // Work that this app only carries: the person lets their own computers in by itself, and nobody can for an organization's.
+    const carried = async (own: boolean) => (await control.computers({ own, may: () => true }))[0]!.takesWork, both = [await carried(true), await carried(false)];
+    await says({ ...always(WEB, APP), computers: true });
+    expect([both, await carried(true), await carried(false)]).toEqual([["asks", "asks"], "yes", "asks"]);
+  });
+
+  it("hands work that it only carries to a computer that can tell it apart, and to no older one", async () => {
+    const { control, hosts } = setup(), work = handoverFrom(draft(), { accountId: ACCOUNT, name: null }, AWAY)!;
+    expect(await control.deliver(work, true, { own: false })).toMatchObject({ state: "ask" });
+    expect(vi.mocked(hosts.operate).mock.lastCall![3]).toEqual({ handover: work, agreed: true, carried: { own: false } });
+    vi.mocked(hosts.carries).mockResolvedValue(false); vi.mocked(hosts.operate).mockClear();
+    expect(await control.deliver(work, true, { own: true })).toEqual({ state: "failed", message: "Server needs a newer Zeros before it can take work from agents." });
+    expect((await control.computers({ own: true, may: () => true }))[0]).toMatchObject({ takesWork: "no" });
+    // One that it may not know of isn't even asked.
+    vi.mocked(hosts.read).mockClear();
+    expect(await control.computers({ own: false, may: hostId => hostId === AWAY })).toMatchObject([{ computer: AWAY }]);
+    expect(hosts.read).not.toHaveBeenCalled();
+    expect(hosts.operate).not.toHaveBeenCalled();
   });
 
   it("reads one chat's state and its text, not its tools", async () => {

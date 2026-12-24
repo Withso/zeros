@@ -100,6 +100,12 @@ export class DeviceRegistrations {
     }).catch(() => undefined);
   }
 
+  /** Whose each enrolled computer is, as Zeros lists it for this person: an organization's, or null for their own. Undefined: no answer. */
+  async owners(hosts: readonly RegisteredHost[], owner: RemoteHostsIdentity): Promise<ReadonlyMap<string, string | null> | undefined> {
+    const machines = await this.machines(owner);
+    return machines && new Map(hosts.flatMap(host => { const row = machines.find(row => same(row, host)); return row ? [[host.hostId, row.organizationId] as const] : []; }));
+  }
+
   /** The organization an enrolled computer belongs to, as Zeros lists it for this person. */
   async organizationOf(host: RegisteredHost, owner: RemoteHostsIdentity): Promise<string | undefined> {
     return (await this.machineOf(host, owner))?.organizationId ?? undefined;

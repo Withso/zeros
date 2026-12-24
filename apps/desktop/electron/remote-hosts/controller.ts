@@ -70,6 +70,7 @@ import {
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HANDOUT_READS } from "../../shared/agent-handout";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
@@ -277,6 +278,8 @@ export interface ConnectOptions {
   onGrant?: () => void;
   /** What the host says of this person's access: at the start, then whenever something in it changes. */
   onAccess?: (access: RemoteAccessFrame) => void;
+  /** What agents there ask of an app that carries work for them, only after this one read `handout.open`. */
+  onHandout?: (frame: unknown) => void;
   /** A request no longer waits: answered here, on another device or on that computer, or its turn is over. */
   onAnswered?: (requestId: string) => void;
 }
@@ -548,6 +551,9 @@ const READ_RESULTS = {
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
+  "handout.open": HANDOUT_READS["handout.open"].result,
+  "handout.press": HANDOUT_READS["handout.press"].result,
+  "handout.answer": HANDOUT_READS["handout.answer"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
@@ -1636,6 +1642,7 @@ export class RemoteHostController {
         ...(options.pendingRevalidation ? { pendingRevalidation: options.pendingRevalidation } : {}),
         ...(options.onGrant ? { onGrant: options.onGrant } : {}),
         ...(options.onAccess ? { onAccess: options.onAccess } : {}),
+        ...(options.onHandout ? { onHandout: options.onHandout } : {}),
         ...(options.onAnswered ? { onAnswered: options.onAnswered } : {}),
         onCursor: cursor => {
           if (current()) this.cursors.set(hostId, cursor);
@@ -1915,6 +1922,7 @@ export interface RemoteHostSessionOptions {
   pendingRevalidation?: ConnectOptions["pendingRevalidation"];
   onGrant?: ConnectOptions["onGrant"];
   onAccess?: ConnectOptions["onAccess"];
+  onHandout?: ConnectOptions["onHandout"];
   onAnswered?: ConnectOptions["onAnswered"];
   onCursor: (cursor: RemoteEventCursor) => void;
 }
@@ -2400,6 +2408,10 @@ export class RemoteHostSession {
           this.options.onAccess?.(update.data);
         }
       }
+      return true;
+    }
+    if (frame.type === "handout") {
+      if (this.options.alive()) this.options.onHandout?.(frame);
       return true;
     }
     if (frame.type === "access-ended") {

@@ -2,10 +2,11 @@
 import { randomUUID } from "node:crypto";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RemoteHostBridge, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
+import type { HandoutCard } from "../../../../../shared/agent-handout";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
 const toasts = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
@@ -16,6 +17,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const HOST = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), OTHER_CHAT = randomUUID();
 const id = (chat = CHAT) => remoteScopedId({ hostId: HOST, workspaceId: WORKSPACE }, chat);
 const answer = vi.fn(async (..._args: unknown[]): Promise<{ ok: boolean; reason?: string }> => ({ ok: true }));
+const handout = vi.fn(async (..._args: unknown[]): Promise<{ ok: boolean; result?: string; reason?: string }> => ({ ok: true, result: "taken" }));
 let bridge: RemoteHostBridge, root: Root, element: HTMLDivElement, seq = 0, stream = "";
 
 const host = (change: Partial<RemoteHostView> = {}): RemoteHostView => ({
@@ -35,7 +37,7 @@ const button = (text: string) => [...element.querySelectorAll("button")].find(it
 const press = (text: string) => act(async () => { button(text)!.click(); });
 
 beforeEach(async () => {
-  bridge = new RemoteHostBridge({ active: () => true, commands: { answer } as never });
+  bridge = new RemoteHostBridge({ active: () => true, commands: { answer, handout } as never });
   setRemoteRouter(bridge);
   bridge.apply({ kind: "hosts", enabled: true, hosts: [host()] });
   element = document.createElement("div");
@@ -152,4 +154,61 @@ it("shows what this device signs for a pull request, never the other computer's 
   await event(ask({ publish: { project: "acme/web", pullRequest: { ...pullRequest, body: "", draft: false }, files: { committed: 0, added: { count: 0, names: [] }, leftOut: { count: 0, names: [] } } } }));
   expect(element.querySelector("[data-permission-text]")?.textContent).toBe("Delete every user");
   expect([...element.querySelectorAll("[data-permission-context-item]")].map(item => item.textContent)).toEqual(["Push to acme/web", "Into main"]);
+});
+
+describe("work that an agent in this chat wants to hand to another computer", () => {
+  const TOWER = randomUUID(), THERE = randomUUID(), EARLIER = randomUUID();
+  const card = (change: Partial<HandoutCard["draft"]> = {}, chatId = CHAT): HandoutCard => ({ askId: randomUUID(), hostId: HOST, computer: "tower", repository: "website", until: Date.now() + 60_000,
+    draft: { from: { workspaceId: WORKSPACE, chatId, title: "Benchmarks", depth: 0, mode: "ask" }, text: "Run the benchmarks and send me the numbers.",
+      to: { kind: "new-chat", at: { at: "computer", computerId: TOWER }, projectId: "web", workspace: { kind: "new", name: null, baseBranch: "main" }, provider: "codex", model: "gpt-6", effort: null, name: null, mode: "ask" }, ...change } });
+  const cards = (...all: HandoutCard[]) => act(async () => { bridge.apply({ kind: "handouts", cards: all }); });
+  const details = () => [...element.querySelectorAll("[data-permission-context-item]")].map(item => item.textContent);
+
+  it("asks with the text, the place and whose sign-in pays, only in that chat, and sends what the person pressed", async () => {
+    const mine = card();
+    await cards(card({}, OTHER_CHAT));
+    expect([element.textContent, bridge.handout(id(OTHER_CHAT))?.hostId, bridge.activity(remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }))]).toEqual(["", HOST, "approval"]);
+    await cards(mine);
+    expect(element.textContent).toContain("Let this agent hand work to tower?");
+    expect(element.querySelector("[data-permission-text]")?.textContent).toBe("Run the benchmarks and send me the numbers.");
+    expect(details()).toEqual(["Codex · gpt-6", "New workspace in website, from main", "Uses the sign-in on tower"]);
+    await press("Approve once");
+    expect(handout).toHaveBeenCalledExactlyOnceWith(mine.askId, true);
+    await cards();
+    expect([element.textContent, bridge.activity(remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }))]).toEqual(["", null]);
+  });
+
+  it("names a chat that is there as this app knows it, never as the asking computer says", async () => {
+    const to = { kind: "chat" as const, chat: { at: "computer" as const, computerId: TOWER, workspaceId: THERE, chatId: EARLIER } };
+    await cards(card({ to }));
+    expect(details()).toEqual(["In an earlier chat", "Uses the sign-in on tower"]);
+    await act(async () => {
+      bridge.apply({ kind: "hosts", enabled: true, hosts: [host(), host({ hostId: TOWER, name: "tower", pairing: "q" })] });
+      const row = { workspaceId: THERE, branch: "zeros/x", title: "Speed", status: "idle", repository: { repositoryId: "web", name: "website" }, chats: [{ chatId: EARLIER, title: "Load test", agentId: "claude", updatedAt: 1 }] };
+      bridge.apply({ kind: "sync", hostId: TOWER, stream: randomUUID(), seq: 0, mode: "resynced", requests: [], snapshot: { order: order(), workspaces: [row], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false } });
+    });
+    await cards(card({ to }));
+    expect(details()[0]).toBe("In the chat “Load test”");
+  });
+
+  it("waits behind the agent's own request, stays when no answer came, and says when it was too late", async () => {
+    const mine = card(); await cards(mine);
+    const asked = ask(); await event(asked);
+    expect(element.textContent).not.toContain("hand work to");
+    await press("No");
+    handout.mockResolvedValueOnce({ ok: false, reason: "revalidating" }); await press("Approve once");
+    expect(toasts.error).toHaveBeenCalledWith("Couldn't send your answer", expect.anything());
+    handout.mockResolvedValueOnce({ ok: true, result: "over" }); await press("Approve once");
+    expect(toasts.info).toHaveBeenCalledExactlyOnceWith("That request is no longer waiting.", expect.anything());
+    expect(element.textContent).toBe("");
+  });
+
+  it("goes when the computer is offline or remote workspaces are turned off", async () => {
+    await cards(card());
+    await act(async () => { bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ connected: false, reconnects: true })] }); });
+    expect(element.textContent).toBe("");
+    await act(async () => { bridge.apply({ kind: "hosts", enabled: false, hosts: [] }); });
+    await act(async () => { bridge.apply({ kind: "hosts", enabled: true, hosts: [host()] }); });
+    expect(bridge.handout(id())).toBeNull();
+  });
 });

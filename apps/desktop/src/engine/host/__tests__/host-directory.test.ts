@@ -971,6 +971,15 @@ describe("what a person lets agents from elsewhere start", () => {
     expect([(await host.show()).setting, await host.hand("web"), await host.hand("shop")]).toEqual([{ agents: "ask" }, "ask", "ask"]);
   });
 
+  it("keeps the choice of somebody whose devices the list doesn't name for a time, and lets nothing in meanwhile", async () => {
+    const host = await chosenHost(), choice = always({ projectId: WEB, revision: 1 });
+    await host.choose(choice);
+    host.plane.publish({ members: host.members({ devices: [] }) }); await answered(host);
+    expect(await host.hand("web")).not.toBe("yes");
+    host.plane.publish({ members: host.members() }); await answered(host);
+    expect([(await host.show()).setting, await host.hand("web")]).toEqual([choice, "yes"]);
+  });
+
   it("forgets the choice of somebody who was taken off the computer", async () => {
     const host = await chosenHost();
     await host.choose({ agents: "disabled" });

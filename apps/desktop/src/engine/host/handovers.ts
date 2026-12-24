@@ -50,6 +50,11 @@ export class HostHandovers {
     return !!this.db.prepare("SELECT 1 FROM host_handovers WHERE handover_id = ? AND sent_from = ? AND account_id = ?").get(handoverId, computerId, accountId);
   }
 
+  /** Whether that computer's work for this person has begun in this chat. Only there may it send more. */
+  workedIn(chatId: string, computerId: string, accountId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM host_handovers WHERE chat_id = ? AND sent_from = ? AND account_id = ?").get(chatId, computerId, accountId);
+  }
+
   /** This host made a workspace for it. A yes after a failure goes on there. */
   made(handoverId: string, workspaceId: string): void {
     this.db.prepare("UPDATE host_handovers SET workspace_id = ? WHERE handover_id = ?").run(workspaceId, handoverId);

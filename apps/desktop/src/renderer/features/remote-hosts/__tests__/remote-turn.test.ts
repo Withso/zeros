@@ -42,7 +42,8 @@ function open() {
   const show = (chatId: string, ...messages: AgentMessage[]) => act(async () => root.render(createElement(Turn, { chatId, messages })));
   const showFrom = (leading: AgentMessage, ...messages: AgentMessage[]) =>
     act(async () => root.render(createElement(Turn, { chatId: remoteScopedId(target, CHAT), messages, leading })));
-  return { asks, sync, event, show, showFrom, connection, text: () => parent.textContent };
+  const cards = (...all: object[]) => act(async () => bridge.apply({ kind: "handouts", cards: all } as unknown as RemoteHostsMessage));
+  return { asks, cards, sync, event, show, showFrom, connection, text: () => parent.textContent };
 }
 
 it("runs from its prompt until the computer ends it, also while it waits for an approval", async () => {
@@ -63,6 +64,17 @@ it("runs from its prompt until the computer ends it, also while it waits for an 
   await t.connection({ reconnects: true });
   await t.event({ kind: "done", stopReason: "end_turn" });
   expect(t.text()).toBe("over");
+});
+
+it("waits for the person while its agent asks to hand work to another computer", async () => {
+  const t = open();
+  await t.sync();
+  await t.show(remoteScopedId(target, CHAT), said(TURN));
+  await t.event({ kind: "text", text: "On it" });
+  await t.cards({ askId: REQUEST, hostId: target.hostId, draft: { from: { workspaceId: target.workspaceId, chatId: CHAT } } });
+  expect(t.text()).toBe("running, asking");
+  await t.cards();
+  expect(t.text()).toBe("running");
 });
 
 it("doesn't say that something works on a computer that is offline, and goes on once it is back", async () => {

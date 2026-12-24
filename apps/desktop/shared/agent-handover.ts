@@ -66,3 +66,14 @@ export function handoverFrom({ lead, from, ...rest }: AgentHandoverDraft, person
     startedBy: { ...person, chat: { at, computerId, ...lead } }, from: { ...sender, chat: { at, computerId, workspaceId, chatId } } });
   return whole.success ? whole.data : null;
 }
+
+/** `repository`: where a new chat goes. `chat`: the name of one that is there, when it got one. */
+export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; draft: Pick<AgentHandoverDraft, "to" | "text"> }
+export interface HandoverQuestion { computer: string; title: string; text: string; details: string[] }
+/** What the person reads before they say yes: who asks is the chat itself; where, which agent, and whose sign-in pays. */
+export function handoverQuestion({ computer, repository, chat, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string): HandoverQuestion {
+  const at = repository ? ` in ${repository}` : "";
+  const details = to.kind === "chat" ? [chat ? `In the chat “${chat}”` : "In an earlier chat"]
+    : [`${agentName(to.provider)}${to.model ? ` · ${to.model}` : ""}`, to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`];
+  return { computer, title: `Let this agent hand work to ${computer}?`, text, details: [...details, `Uses the sign-in on ${computer}`] };
+}

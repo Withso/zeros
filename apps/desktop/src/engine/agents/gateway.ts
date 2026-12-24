@@ -3,7 +3,8 @@ import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, MCP_GATEWAY_CAPABILITY_ENV, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
 import type { McpGatewayCaller, McpGatewayCallers } from "./gateway/callers";
-import { McpToolApprovals, type HandoverQuestion } from "./gateway/tool-approvals";
+import { McpToolApprovals } from "./gateway/tool-approvals";
+import type { HandoverQuestion } from "../../../shared/agent-handover";
 import type { McpRouteSpec, McpRouteUpstream, McpServerRouter } from "./gateway/server-routes";
 import {
   deliveredMcpInventory,
