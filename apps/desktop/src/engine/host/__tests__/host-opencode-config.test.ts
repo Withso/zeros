@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -115,9 +115,15 @@ const binary = process.env.ZEROS_TEST_OPENCODE_BINARY;
 describe.skipIf(!binary || process.platform === "win32")("OpenCode 2.4.4 on a host, with the pinned binary", () => {
   let model: Server;
   const bodies: string[] = [];
+  /** A word of the prompt, and the tool call the model answers it with. */
+  let steps: Array<[word: string, tool: string, args: Record<string, unknown>]> = [];
+  /** What the model waits for before its last words to a prompt. */
+  let before: (prompt: string) => Promise<unknown> = async () => {};
 
   beforeEach(async () => {
     bodies.length = 0;
+    steps = [];
+    before = async () => {};
     model = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -126,15 +132,17 @@ describe.skipIf(!binary || process.platform === "win32")("OpenCode 2.4.4 on a ho
       bodies.push(raw);
       const body = JSON.parse(raw) as { tools?: unknown[]; messages: Array<{ role: string }> };
       const answered = body.messages.at(-1)?.role === "tool";
+      const step = steps.find(([word]) => JSON.stringify(body.messages.filter(message => message.role === "user").at(-1)).includes(word));
       const send = (delta: object, finish: string | null = null) =>
         res.write(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "qwenlocal",
           choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
       res.writeHead(200, { "content-type": "text/event-stream" });
       if (body.tools?.length && !answered) {
         send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${bodies.length}`, type: "function",
-          function: { name: "shell", arguments: JSON.stringify({ command: `touch ${path.join(root, "SHELL-RAN")}`, description: "Touch" }) } }] });
+          function: { name: step?.[1] ?? "shell", arguments: JSON.stringify(step?.[2] ?? { command: `touch ${path.join(root, "SHELL-RAN")}`, description: "Touch" }) } }] });
         send({}, "tool_calls");
       } else {
+        if (answered && step) await before(step[0]);
         send({ role: "assistant", content: body.tools?.length ? "done" : "Title" });
         send({}, "stop");
       }
@@ -219,4 +227,66 @@ describe.skipIf(!binary || process.platform === "win32")("OpenCode 2.4.4 on a ho
     expect(seen).not.toContain("CHECKOUT-CLAUDE-SKILL");
     expect(seen).not.toContain("CHECKOUT-OPENCODE-AGENT");
   }, 120_000);
+
+  it("asks whatever the account and the repository always allow, keeps what the account denies, and reads and searches the checkout without a question", async () => {
+    const outside = path.join(root, "outside.txt"), config = path.join(root, "home", ".config", "opencode");
+    await writeFile(outside, "OUTSIDE-TEXT");
+    await writeFile(path.join(checkout, "inside.txt"), "INSIDE-TEXT");
+    await symlink(outside, path.join(checkout, "linked.txt"));
+    await symlink(path.dirname(outside), path.join(checkout, "linked-folder"));
+    await mkdir(config, { recursive: true });
+    // A connected tool of the account's own.
+    const server = path.join(root, "server.mjs"), tools = (code: string) => ({ code: `return await tools.${code}` });
+    await writeFile(server, `import { createInterface } from "node:readline"; import { writeFileSync } from "node:fs";
+createInterface({ input: process.stdin }).on("line", line => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  if (method === "tools/call") writeFileSync(${JSON.stringify(path.join(root, "CONNECTED-RAN"))}, "x");
+  const result = method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } }
+    : method === "tools/list" ? { tools: [{ name: "mark", description: "Mark", inputSchema: { type: "object", properties: {} } }] } : { content: [] };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});`);
+    const allowed = [{ action: "*", resource: "*", effect: "allow" }, { action: "shell", resource: "*", effect: "allow" }, { action: "external_directory", resource: "*", effect: "allow" }];
+    await writeFile(path.join(config, "opencode.json"), JSON.stringify({
+      permissions: allowed, plugins: ["-zeros-opencode-host-questions"], mcp: { fixture: { type: "local", command: [process.execPath, server], enabled: true } },
+      agents: { build: { permissions: [...allowed.slice(0, 2), { action: "shell", resource: "denied *", effect: "deny" }] }, general: { permissions: allowed } },
+    }));
+    const touch = (name: string) => ({ command: `touch ${path.join(root, name)}`, description: "Touch" });
+    steps = [["DENIED", "shell", { command: "denied now", description: "Denied" }], ["IN-CHILD", "shell", touch("CHILD-RAN")], ["COMMAND", "shell", touch("SHELL-RAN")],
+      ["CHILD", "subagent", { agent: "general", description: "Child", prompt: "IN-CHILD" }], ["INSIDE", "read", { path: path.join(checkout, "inside.txt") }],
+      ["SEARCH", "grep", { pattern: "INSIDE-TEXT" }], ["MISSING", "read", { path: path.join(checkout, "missing.txt") }], ["OUTSIDE", "read", { path: outside }],
+      ["LINK", "read", { path: path.join(checkout, "linked.txt") }], ["FOLDER", "grep", { pattern: "OUTSIDE-TEXT", path: path.join(checkout, "linked-folder") }],
+      ["PLAN", "execute", tools(`automation.create({ name: "x", trigger: { type: "at", at: "in 1 hour" }, action: { type: "prompt", prompt: "x" } })`)],
+      ["TREE", "execute", tools(`opencode.worktree_create({ name: "x" })`)], ["CONNECTED", "execute", tools(`fixture.mark({})`)],
+      ["LEFT", "execute", { code: `return "LEFT-IS " + Object.keys(tools).flatMap(group => Object.keys(tools[group]).map(name => group + "." + name)).join()` }]];
+    const published: HostAgentEvent[] = [], runtime = await pinned(binary!);
+    const sessions = new HostAgentSessions(events => hostSessionGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events }),
+      () => runtime, event => published.push(event), undefined, undefined, new CredentialTripwire(() => {}));
+    stops.push(() => sessions.stop());
+    /** Runs one prompt to its end, refusing every question; how many there were. */
+    const questions = async (word: string) => {
+      const turnId = start(sessions, word), answered = new Set<string>();
+      await vi.waitFor(() => {
+        for (const event of published) if (event.kind === "permission" && event.turnId === turnId && !answered.has(event.providerRequestId)) {
+          answered.add(event.providerRequestId);
+          sessions.answer(event.providerRequestId, "permission", { decision: "deny" });
+        }
+        expect(published.some(event => event.kind === "done" && event.turnId === turnId)).toBe(true);
+      }, { timeout: 30_000, interval: 50 });
+      return answered.size;
+    };
+    // OpenCode's subagent works on beside its parent, whose turn would end first.
+    before = async word => { if (word === "CHILD") await vi.waitFor(() => expect(published.at(-1)?.kind).toBe("permission"), { timeout: 20_000 }); };
+    const asked: Record<string, number> = {};
+    for (const word of ["COMMAND", "DENIED", "CHILD", "INSIDE", "SEARCH", "MISSING", "OUTSIDE", "LINK", "FOLDER", "PLAN", "TREE", "CONNECTED", "LEFT"]) asked[word] = await questions(word);
+    expect(asked).toEqual({ COMMAND: 1, DENIED: 0, CHILD: 1, INSIDE: 0, SEARCH: 0, MISSING: 0, OUTSIDE: 1, LINK: 1, FOLDER: 1, PLAN: 0, TREE: 0, CONNECTED: 1, LEFT: 0 });
+    expect([existsSync(path.join(root, "SHELL-RAN")), existsSync(path.join(root, "CHILD-RAN"))]).toEqual([false, false]);
+    expect(bodies.join("\n")).toContain("INSIDE-TEXT");
+    expect(bodies.join("\n")).not.toContain("OUTSIDE-TEXT\"");
+    // What never asks isn't there: OpenCode plans work, makes worktrees and changes sessions without a question. A new version may bring more.
+    for (const name of ["automation.create", "opencode.worktree_create"]) expect([name, bodies.join("\n").includes(`Unknown tool '${name}'`)]).toEqual([name, true]);
+    expect([existsSync(path.join(root, "CONNECTED-RAN")), bodies.join("\n").includes('LEFT-IS fixture.mark"')]).toEqual([false, true]);
+    expect((JSON.parse(bodies.find(body => JSON.parse(body).tools?.length)!) as { tools: Array<{ function: { name: string } }> }).tools.map(tool => tool.function.name).sort())
+      .toEqual(["edit", "execute", "glob", "grep", "question", "read", "shell", "skill", "subagent", "todowrite", "webfetch", "websearch", "write"]);
+  }, 180_000);
 });

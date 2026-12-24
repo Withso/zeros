@@ -29,6 +29,7 @@ import { bounded, hostPathProjector, permissionText } from "./permission-text";
 import { SessionCommands } from "./session-commands";
 import { type SessionCommand, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
+import { OPENCODE_HOST_QUESTIONS_ENV } from "../agents/adapters/opencode/permission-defaults";
 
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
 
@@ -52,11 +53,12 @@ const modeChoosable = (provider: HostSessionProvider, modeId: string): boolean =
  * OPENCODE_CONFIG_PROJECT_DISABLE and OPENCODE_DISABLE_PROJECT_CONFIG, so both
  * are set, over any value in the account's environment. The checkout's
  * AGENTS.md, which then doesn't load, is read by the host and given to
- * OpenCode as instructions. Updates stay off: the host runs its pinned copy.
+ * OpenCode as instructions. Every tool asks but reading and searching inside
+ * the checkout. Updates stay off: the host runs its pinned copy.
  */
 const OPENCODE_HOST_ENV = {
   OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
-  [OPENCODE_CHECKOUT_INSTRUCTIONS_ENV]: "1",
+  [OPENCODE_CHECKOUT_INSTRUCTIONS_ENV]: "1", [OPENCODE_HOST_QUESTIONS_ENV]: "1",
 } as const;
 
 /**

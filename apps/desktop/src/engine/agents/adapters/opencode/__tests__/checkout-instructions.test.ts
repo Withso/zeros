@@ -62,10 +62,10 @@ describe("a host's copy of the checkout's AGENTS.md for OpenCode", () => {
 
   it("names the copy after the account's own instructions and leaves the host's marker out of OpenCode's environment", () => {
     const env = openCodeLaunchEnvironment({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ instructions: ["mine.md"] }), [OPENCODE_CHECKOUT_INSTRUCTIONS_ENV]: "1" },
-      "file:///plugin", "/data/copy.md");
+      ["file:///plugin"], "/data/copy.md");
     expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).instructions).toEqual(["mine.md", "/data/copy.md"]);
     expect(env).not.toHaveProperty(OPENCODE_CHECKOUT_INSTRUCTIONS_ENV);
-    expect(JSON.parse(openCodeLaunchEnvironment({}, "file:///plugin").OPENCODE_CONFIG_CONTENT!)).not.toHaveProperty("instructions");
-    expect(() => openCodeLaunchEnvironment({ OPENCODE_CONFIG_CONTENT: '{"instructions":"x"}' }, "file:///plugin", "/c.md")).toThrow("must be a list");
+    expect(JSON.parse(openCodeLaunchEnvironment({}, ["file:///plugin"]).OPENCODE_CONFIG_CONTENT!)).not.toHaveProperty("instructions");
+    expect(() => openCodeLaunchEnvironment({ OPENCODE_CONFIG_CONTENT: '{"instructions":"x"}' }, ["file:///plugin"], "/c.md")).toThrow("must be a list");
   });
 });
