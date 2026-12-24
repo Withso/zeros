@@ -59,7 +59,10 @@ struct WorkspaceHome: View {
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
         .tint(ZerosColor.ink)
-        .refreshable { await store.openHome(refresh: true) }
+        .streamRefreshable(online: scope.chats.online) {
+            await store.openHome(refresh: true)
+            return store.page(store.activeFilter)?.failed != true
+        }
         // The last active workspace can leave while Home shows: whether any are archived is read then.
         .task(id: content) { if content == .loading { await store.openHome() } }
         .headingTitle(String(localized: "Home"))
