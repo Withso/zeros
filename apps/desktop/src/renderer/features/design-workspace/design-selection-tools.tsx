@@ -342,6 +342,8 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       if (rest.pressed && !(event.buttons & 1)) { end(); return; }
       if (!press || rest.dragging || Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_THRESHOLD) return;
       rest.dragging = true;
+      // A value stepped by keys a moment ago is out of the hand now.
+      rest.value = false;
       // A drag that starts beside the selection moves none of it. Only its
       // paint tells a move from drawing a box around layers.
       if (press.what !== "place") takeInHand(press.what);
@@ -382,8 +384,9 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
         else if (before.place !== now.place) what ??= "place";
       }
       if (!what) return;
-      // Dragging puts the tools away by itself, but may turn out to resize.
-      if (what === "size" || !rest.dragging) markChanging(what);
+      // Dragging puts the tools away by itself. A layer moved right after a
+      // step still gets the size that step saved.
+      if (!rest.dragging || (what === "size" && press?.what !== "place")) markChanging(what);
       if (rest.dragging && press?.what === "place") takeInHand("place");
       if (!rest.dragging) stepAside(REST_AFTER_EDIT_MS);
     };
