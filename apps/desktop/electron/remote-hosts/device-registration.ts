@@ -36,7 +36,8 @@ export interface DeviceRegistrationDeps {
 type Outcome = "listed" | "held" | "refused" | "later";
 type Run = { stop: AbortController; first: Promise<Outcome>; last: Promise<Outcome> };
 
-const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+/** Ends early when `signal` aborts. */
+export const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
   const timer = setTimeout(done, ms);
   timer.unref?.();

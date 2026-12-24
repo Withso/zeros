@@ -15,9 +15,6 @@ const EDGE = 8;
 
 export interface DesignCardSurface {
   workspaceId: string;
-  /** The cards stand in the Design surface beside the canvas element, which
-   * so never takes their presses, keys or scrolling. */
-  surfaceRef: RefObject<HTMLElement>;
   active: boolean;
   zoomActionsRef: RefObject<DesignCanvasZoomActions | null>;
   /** Where a frame is, for one too far away to be drawn. */
@@ -27,6 +24,12 @@ export interface DesignCardSurface {
 /** No motion for a key, or for people who asked for less of it. */
 export const designCardMovesAtOnce = (): boolean => getLastInputModality() === "keyboard" ||
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** The cards stand in the Design surface beside the canvas element, which so
+ * never takes their presses, keys or scrolling. A card finds the surface from
+ * inside: a ref of it is set only after the first effects of the card. */
+export const designSurfaceAround = (element: Element | null): HTMLElement | null =>
+  element?.closest<HTMLElement>("[data-design-workspace-surface]") ?? null;
 
 export const designCanvasOf = (surface: Element | null | undefined): HTMLElement | null =>
   surface?.querySelector<HTMLElement>("[data-design-canvas-viewport]") ?? null;

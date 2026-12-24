@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
   commands: new Map<string, (args: Record<string, unknown>, event: unknown) => unknown>(),
   open: [] as Array<{ title: string; body?: string; id?: string; groupId?: string; click?: () => void; closed: boolean }>,
   window: null as null | { isDestroyed(): boolean; webContents: { mainFrame: object } },
-  localCommands: null as null | { notify(approval: LocalCommandApprovalView): void },
+  localCommands: null as null | { notify(approval: LocalCommandApprovalView): void; machineApprovals(opened: boolean): void },
 }));
 vi.mock("../local-commands/service", () => ({
   LocalCommandService: class {
@@ -168,6 +168,15 @@ it("silences native Run a command banners from both entry points while leaving t
     await commands.dispose();
     notify.dispose();
   }
+});
+
+it("passes on that Zeros has something for this person, and that its stream opened", async () => {
+  const heard = vi.fn(), commands = installLocalCommands({ approvals: heard });
+  try {
+    h.localCommands!.machineApprovals(true);
+    h.localCommands!.machineApprovals(false);
+    expect(heard.mock.calls).toEqual([[true], [false]]);
+  } finally { await commands.dispose(); }
 });
 
 it("shows only the approval already sent for that turn while a new turn can notify", async () => {

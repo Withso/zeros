@@ -36,7 +36,7 @@ export const AGENT_HANDOVER_SERVER_LIMITS = Object.freeze({
   offRepeatMs: 60 * 60_000,
   items: 32,
   repositories: 200,
-  /** What one app may name, and how many computers it hears of. */
+  /** What one app may name, and how many of the person's computers an agent hears of. */
   deviceKeys: 64,
   computers: 200,
   resultBytes: 64 * 1024,
@@ -126,8 +126,8 @@ export const AgentHandoverQuestionSchema = z.strictObject({
 export type AgentHandoverQuestion = z.infer<typeof AgentHandoverQuestionSchema>;
 export const AgentHandoverQuestionsReplySchema = z.strictObject({
   questions: z.array(AgentHandoverQuestionSchema).max(L.items),
-  /** Computers that this app isn't paired with: where something waits, and nothing of what it says. */
-  elsewhere: z.array(z.strictObject({ computer: label, waiting: z.int().positive().max(L.items) })).max(L.computers),
+  /** What waits for an app of a computer that this one isn't paired with: which chat asks which computer, and nothing of what it says. */
+  elsewhere: z.array(z.strictObject({ workspaceId: uuid, chatId, computer: label })).max(L.items),
 });
 export type AgentHandoverQuestionsReply = z.infer<typeof AgentHandoverQuestionsReplySchema>;
 /** The first valid answer that the server gets is the one it offers. */

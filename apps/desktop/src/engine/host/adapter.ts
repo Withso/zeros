@@ -1944,8 +1944,12 @@ export class HostAdapter {
       if (operation === "agent.handoverState" || operation === "agent.handoverStop") return this.readHandedWork(session, operation, params);
       if (operation === "hostAutomation.show") {
         if (!offersHandovers(this.deps) || !this.deps.automation) return refuse("not-available");
-        const shown = this.automationOf(session);
-        return shown ? { ok: true, result: HostAutomationSchema.parse(shown.automation) } : refuse("capability-not-granted");
+        const shown = this.automationOf(session), { repositoryId } = params as z.infer<(typeof HOST_READ_PARAMS)["hostAutomation.show"]>;
+        if (!shown) return refuse("capability-not-granted");
+        // Only a project that is theirs to choose. A repository they can't use there looks like one that isn't there.
+        const place = repositoryId === undefined ? undefined : this.automationPlace(session.controllerId, repositoryId);
+        const repository = shown.automation.projects.find(row => row.projectId === place?.projectId && row.revision === place.revision) ?? null;
+        return { ok: true, result: HostAutomationSchema.parse({ ...shown.automation, ...(repositoryId !== undefined && { repository }) }) };
       }
       if (operation === "hostUpdate.show") {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");

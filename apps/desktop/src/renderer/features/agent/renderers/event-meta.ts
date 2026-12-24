@@ -436,10 +436,10 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
   if (kind === "mcp") {
     const visualization = visualizationLabel(tool);
     if (visualization) return { Icon: PenTool, label: visualization, expandable: true };
-    const workspace = workspaceToolMeta(tool);
-    if (workspace) return workspace;
     const handover = handoverRow(tool);
     if (handover) return { Icon: handover.computer === CLOUD ? Cloud : Server, label: handover.label(computerName(handover.computer)), tone: "ok", expandable: true };
+    const workspace = workspaceToolMeta(tool);
+    if (workspace) return workspace;
     const designLabel = designToolLabel(tool);
     if (designLabel) return { Icon: PenTool, label: designLabel, expandable: true };
     const nativeTitle = nativeToolTitle(tool);

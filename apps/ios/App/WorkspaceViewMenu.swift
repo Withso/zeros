@@ -14,8 +14,9 @@ struct WorkspaceViewMenu: View {
     @State private var path: [MenuCard<Page>] = []
 
     var body: some View {
-        CardMenu(root: .all, path: $path, button: button, close: close) { page in
-            let view = store.homeView
+        let view = store.homeView
+        // Wider by the column for checks, so the words stay where they are as the first check comes.
+        CardMenu(root: .all, path: $path, button: button, width: hasChecks(.all, view) ? 294 : 276, close: close) { page in
             Group {
                 if page != .all { MenuHead(title: Text(page.title), icon: page.icon) { path.removeLast() } }
                 switch page {

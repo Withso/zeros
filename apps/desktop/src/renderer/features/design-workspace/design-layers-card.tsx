@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
 import { IconButton, PanelHeader, PanelHeaderActions, PanelHeaderTitle, Tooltip } from "../../shared/ui/primitives";
 import {
-  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, followDesignCardFrame, hideDesignCard, showDesignCard,
+  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, followDesignCardFrame, designSurfaceAround, hideDesignCard, showDesignCard,
   type DesignCardSurface,
 } from "./design-card-frame";
 import { designLayersTabIds } from "./design-floating-panel";
@@ -39,7 +39,7 @@ export function DesignLayersCard(props: DesignLayersCardProps) {
   return shown ? <ShownLayersCard key={shown.frame ?? ""} {...props} card={shown} /> : null;
 }
 
-function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, frameBounds, children, card }: DesignLayersCardProps & {
+function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, children, card }: DesignLayersCardProps & {
   card: DesignCardState;
 }) {
   const { frame } = card;
@@ -48,7 +48,7 @@ function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, fram
   frameBoundsRef.current = frameBounds;
 
   useLayoutEffect(() => {
-    const element = elementRef.current, surface = surfaceRef.current, canvas = designCanvasOf(surface);
+    const element = elementRef.current, surface = designSurfaceAround(element), canvas = designCanvasOf(surface);
     const panel = surface?.querySelector<HTMLElement>("[data-design-floating-panel]");
     const list = element?.querySelector<HTMLElement>('[role="tree"]')?.parentElement;
     if (!active || !element || !surface || !canvas || !list) return;
@@ -115,16 +115,15 @@ function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, fram
       stopRest();
       sizes.disconnect();
     };
-  }, [active, card, frame, surfaceRef, workspaceId, zoomActionsRef]);
+  }, [active, card, frame, workspaceId, zoomActionsRef]);
 
   // The canvas keeps the keys when the card that had the focus goes away.
   useLayoutEffect(() => {
-    const element = elementRef.current, surface = surfaceRef.current;
+    const element = elementRef.current;
     return () => {
-      if (element?.contains(document.activeElement))
-        designCanvasOf(surface)?.focus({ preventScroll: true });
+      if (element?.contains(document.activeElement)) designCanvasOf(designSurfaceAround(element))?.focus({ preventScroll: true });
     };
-  }, [surfaceRef]);
+  }, []);
 
   return (
     <div

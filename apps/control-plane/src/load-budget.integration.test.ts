@@ -7,7 +7,7 @@ import { createPool, withSystemTx } from "./db.js";
 import { configuredDatabaseContext, SYSTEM_DATABASE_CONTEXT } from "./db-context.js";
 import { requestTiming } from "./request-timing.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
-import { backgroundBudgetTable, budgetTable, deferred, holdLoadStream, LOAD_BUDGETS, LoadBudgetProbe, routeTable, scenarioTotals, selectLoadRequests, type LoadScenario } from "./test-support/load-budget.js";
+import { backgroundBudgetTable, budgetTable, deferred, holdLoadStream, LOAD_BUDGETS, LoadBudgetProbe, noticedWork, routeTable, scenarioTotals, selectLoadRequests, type LoadScenario } from "./test-support/load-budget.js";
 import { censusReplayCosts, loadBudgetFixture, loadBudgetReadFrame, OBSERVED_IDLE_REPLAY, R1_IDLE_REPLAY } from "./test-support/load-budget-fixture.js";
 import { CENSUS_CAPTURE, CENSUS_PROFILES, CENSUS_ROUTES, censusCaptureTable } from "./test-support/load-budget-census.js";
 
@@ -54,6 +54,23 @@ describe("load replay stream lifetime", () => {
     } });
     const stream = await holdLoadStream(body, abort);
     await expect(stream.stop()).resolves.toBeUndefined();
+  });
+});
+describe("load replay clean-up", () => {
+  it("ends only after work that a notice set off, and after what that work set off in turn", async () => {
+    const notices: Array<() => void> = [], work = noticedWork(), ended: string[] = [];
+    // A listener hears each notice a little later, in order.
+    const hear = (notice: () => void) => { notices.push(notice); setTimeout(() => notices.shift()!(), 2); };
+    const step = (name: string, wait: number, next?: string) => work.run(async () => {
+      await new Promise(resolve => setTimeout(resolve, wait));
+      if (next) hear(() => void step(next, wait));
+      ended.push(name);
+    });
+    await work.settled(() => new Promise(resolve => hear(resolve)));
+    expect(ended).toEqual([]);
+    hear(() => void step("turn", 15, "expired"));
+    await work.settled(() => new Promise(resolve => hear(resolve)));
+    expect(ended).toEqual(["turn", "expired"]);
   });
 });
 database("control-plane load budgets through the router and PostgreSQL", () => {

@@ -106,6 +106,26 @@ it.each([
   expect(harness.read({ workspace, chatIds: ["closed-side"] }).unread).toBe(true);
 });
 
+it("shows that a cloud chat waits when one of the person's computers asks them, also before its session is read", () => {
+  const chat = "cloud:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:chat";
+  const signal = () => agentSignalOfChats([chat], useSessionsStore.getState());
+  const { setAskingChats, setSession } = useSessionsStore.getState();
+  expect(signal()).toEqual({ awaiting: null, working: false, sending: false });
+  setAskingChats(new Set([chat]));
+  expect(signal()).toEqual({ awaiting: "approval", working: false, sending: false });
+  setSession(chat, { ...BLANK, status: "streaming", agentId: "claude" });
+  expect(signal()).toEqual({ awaiting: "approval", working: false, sending: false });
+  // A question of the agent's own is answered with words, so it comes first.
+  setSession(chat, { ...BLANK, status: "streaming", agentId: "claude", pendingQuestions: [{ request: { blocking: true } }] as never });
+  expect(signal().awaiting).toBe("input");
+  setSession(chat, { ...BLANK, status: "streaming", agentId: "claude" });
+  const before = useSessionsStore.getState();
+  setAskingChats(new Set([chat]));
+  expect(useSessionsStore.getState().askingChats).toBe(before.askingChats);
+  setAskingChats(new Set());
+  expect(signal()).toEqual({ awaiting: null, working: true, sending: false });
+});
+
 it("shows another Mac's cloud turn on the row when this Mac knows none of its chats", () => {
   const workspace = { id: "work", path: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" } as Workspace;
   let liveTurn: "working" | "waiting" | null = "working";

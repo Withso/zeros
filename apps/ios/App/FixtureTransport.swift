@@ -32,6 +32,19 @@ actor FixtureTransport: ShellTransport {
     /// one after that does.
     private var staleReads = ProcessInfo.processInfo.arguments.contains("-fixture-stale") ? 1 : 0
     private var firstList: Date?
+    /// `-fixture-slow-list`, `-fixture-slow-switch` and `-fixture-slow-refresh`: Home's first list, another
+    /// organization's list or every later list stays on its way until the app ends, as on the Home board's Loading for
+    /// the first time, Switching and Pull to refresh: loading.
+    private static let slow = Set(ProcessInfo.processInfo.arguments)
+
+    private func staysOnItsWay(_ owner: OrganizationKey) -> Bool {
+        if Self.slow.contains("-fixture-slow-list") { return true }
+        if Self.slow.contains("-fixture-slow-switch") { return owner.organizationID != organizationID }
+        return Self.slow.contains("-fixture-slow-refresh") && isLaterList
+    }
+
+    /// Home opens with more than one read: those of its first second belong to the first list.
+    private var isLaterList: Bool { firstList.map { Date().timeIntervalSince($0) > 1 } ?? false }
 
     /// `-fixture-access-removed`: the example organization's access ends as the app opens it. Its list answers 404
     /// as the server's does, and every read of the account after the first leaves it out.
@@ -203,12 +216,12 @@ actor FixtureTransport: ShellTransport {
         workspaceID == Self.writableID || created.contains { $0["id"] as? String == workspaceID }
     }
 
-    func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
+    func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
         guard owner.organizationID == query.organizationId else { throw ShellError.mismatchedOwner }
         if Self.accessRemoved && owner.organizationID == organizationID { throw CloudRefusal(status: 404, code: "not_found") }
         if Self.unreachable { throw URLError(.timedOut) }
-        // Home opens with more than one read: those of its first second still come.
-        if staleReads > 0, let firstList, Date().timeIntervalSince(firstList) > 1 {
+        if staysOnItsWay(owner) { while true { try await Task.sleep(for: .seconds(3_600)) } }
+        if staleReads > 0, isLaterList {
             staleReads -= 1
             throw URLError(.timedOut)
         }

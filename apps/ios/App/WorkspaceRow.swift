@@ -52,6 +52,8 @@ struct WorkspaceRowLink: View {
     let row: CloudWorkspaceDocument
     /// The repository's logo at the row's end, where no heading names the repository.
     var showsRepository = false
+    /// Home's first row, where no heading stands above it.
+    var first = false
     @Environment(\.accessibilityDifferentiateWithoutColor) private var withoutColour
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var leadWidth = 20.0
@@ -109,6 +111,7 @@ struct WorkspaceRowLink: View {
                             Text(verbatim: row.project?.name ?? row.repository.repositoryName)
                                 .font(.subheadline).foregroundStyle(ZerosColor.quiet)
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                                .boardLine()
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -118,6 +121,7 @@ struct WorkspaceRowLink: View {
         }
         .padding(.leading, 14).padding(.trailing, 20).padding(.vertical, view.compact ? 0 : 9)
         .frame(minHeight: 44)
+        .homeFirstRow(first)
         .contentShape(.rect)
     }
 
@@ -131,6 +135,7 @@ struct WorkspaceRowLink: View {
                     .accessibilityHidden(true)
             }
         }
+        .boardLine(.body)
     }
 
     private func details(_ state: RowState) -> some View {
@@ -151,6 +156,7 @@ struct WorkspaceRowLink: View {
         }
         .font(.subheadline).foregroundStyle(ZerosColor.quiet)
         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        .boardLine()
     }
 
     /// What VoiceOver adds to the words it sees: a compact row's state or age, the pull requests, and the repository.

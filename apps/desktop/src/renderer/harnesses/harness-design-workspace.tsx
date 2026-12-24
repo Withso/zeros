@@ -3278,11 +3278,9 @@ async function main() {
     );
   }
 
-  createRoot(document.getElementById("root")!).render(
-    <React.StrictMode>
-      <Harness />
-    </React.StrictMode>,
-  );
+  // Like the app, without StrictMode: its second run of every effect hides one
+  // that only fails on the first mount.
+  createRoot(document.getElementById("root")!).render(<Harness />);
 }
 
 void main();
