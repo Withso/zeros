@@ -4,6 +4,7 @@ import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.HttpTransport
 import build.zeros.core.MeResponse
+import build.zeros.core.WireJson
 import build.zeros.core.auth.AuthFailure.Reason
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -74,6 +75,12 @@ public interface AccountData {
     public suspend fun eraseAll(except: AccountKey? = null)
 }
 
+/** A token and the sign-in it was issued in, so an answer to an earlier one never touches a later one. */
+internal class Issued(
+    val generation: Int,
+    val token: Secret,
+)
+
 /**
  * The sign-in of this device. Every step runs one at a time and to its end even when its caller goes away, because a
  * renewed credential that isn't saved is lost: the provider accepts each one once.
@@ -92,13 +99,7 @@ public class AuthSession(
     private class Access(
         val token: Secret,
         val expiresAt: Instant,
-        val me: MeResponse,
-    )
-
-    /** A token and the sign-in it was issued in, so an answer to an earlier one never touches a later one. */
-    private class Issued(
-        val generation: Int,
-        val token: Secret,
+        var me: MeResponse,
     )
 
     private val wire = AuthWire(config, transport, clock)
@@ -543,16 +544,17 @@ public class AuthSession(
     ): HttpResponse {
         val first =
             step {
-                val me = current?.me ?: saved ?: throw upgrade ?: AuthFailure(Reason.SignedOut)
-                if (!request.url.startsWith(apiPrefix) || account != AccountKey(environment, me.user.id)) {
-                    throw AuthFailure(Reason.Binding)
-                }
-                access()
+                if (!request.url.startsWith(apiPrefix)) throw AuthFailure(Reason.Binding)
+                accessOf(account)
             }
         return try {
             sendOnce(request, first)
         } catch (error: HttpException) {
-            if (error.status != 401 || error.code in ENDED) throw error
+            if (error.status != 401) throw error
+            if (error.code in ENDED) {
+                orNull { confirm(first) }
+                throw error
+            }
             sendOnce(request, step { afterRefusal(first) })
         }
     }
@@ -567,11 +569,73 @@ public class AuthSession(
             if (transitioning || issued.generation != generation) throw AuthFailure(Reason.SignedOut)
             upgrade?.let { throw it }
             if (response.isSuccess) return@step response
-            val error = wire.exception(response)
-            val failure = error.failure() ?: throw error
-            if (failure.reason == Reason.UpgradeRequired) throw stopForUpgrade(failure)
-            read()?.active?.let { forget(it) }
-            throw failure
+            throw refusal(response)
+        }
+    }
+
+    private suspend fun accessOf(account: AccountKey): Issued {
+        val me = current?.me ?: saved ?: throw upgrade ?: AuthFailure(Reason.SignedOut)
+        if (account != AccountKey(environment, me.user.id)) throw AuthFailure(Reason.Binding)
+        return access()
+    }
+
+    /** What to throw for [response]. One that ends every request alike has closed or ended the sign-in by then. */
+    private suspend fun refusal(response: HttpResponse): Exception {
+        val error = wire.exception(response)
+        val failure = error.failure() ?: return error
+        if (failure.reason == Reason.UpgradeRequired) return stopForUpgrade(failure)
+        read()?.active?.let { forget(it) }
+        return failure
+    }
+
+    /** A token to open a connection with that then stays open. [refused] is one that the server no longer takes. */
+    internal suspend fun issue(
+        account: AccountKey,
+        refused: Issued? = null,
+    ): Issued = step { if (refused == null) accessOf(account) else afterRefusal(refused) }
+
+    internal fun authorized(
+        request: HttpRequest,
+        issued: Issued,
+    ): HttpRequest = wire.authorized(request, issued.token)
+
+    /** The server refused a connection opened with [issued]. */
+    internal suspend fun refused(
+        response: HttpResponse,
+        issued: Issued,
+    ) {
+        step { if (!transitioning && issued.generation == generation && upgrade == null) refusal(response) }
+        if (response.status == 401) confirm(issued)
+    }
+
+    /** The server said that the sign-in behind [issued] may be over. Only turning down a newer token proves it. */
+    internal suspend fun confirm(issued: Issued): Unit =
+        step {
+            val fresh = afterRefusal(issued)
+            val isOver =
+                try {
+                    isRevoked(fresh.token)
+                } catch (failure: AuthFailure) {
+                    if (failure.reason == Reason.UpgradeRequired) stopForUpgrade(failure)
+                    throw failure
+                }
+            if (isOver && !transitioning && fresh.generation == generation) {
+                read()?.active?.let { forget(it, elsewhere = true) }
+            }
+        }
+
+    /** Reads again who is signed in and which organizations they can open. Fails like [send]. */
+    public suspend fun refresh() {
+        val account =
+            step { AccountKey(environment, (current?.me ?: saved ?: throw AuthFailure(Reason.SignedOut)).user.id) }
+        val reply = send(HttpRequest("GET", "${apiPrefix}me", mapOf("Accept" to "application/json")), account)
+        val me = WireJson.decodeFromString<MeResponse>(reply.body.decodeToString())
+        step {
+            val known = current
+            if (transitioning || known == null || known.me.user.id != me.user.id) return@step
+            known.me = me
+            mutableState.value = SignInState.SignedIn(me, checked = true)
+            accounts.open(account, me)
         }
     }
 

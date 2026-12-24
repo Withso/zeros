@@ -270,7 +270,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       ...(stored && { busyExit: SERVICE_EXIT.retryLater }),
       launch: {
         expectRoot: identity,
-        directory: enrolled.directory,
+        directory: enrolled.directory, handovers: enrolled.handovers,
         deviceAdmission(_, db) {
           const id = readHostIdentity(db);
           if (!id) throw new Error();

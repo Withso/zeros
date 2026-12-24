@@ -28,6 +28,8 @@ describe("Cloud as a place for an agent's work", () => {
   it("names the project and whose it is before the person is asked", async () => {
     const { place, asked } = cloud(ok(asks)), sent = await place.deliver(work, false);
     expect([HANDOVER_RESULTS.send.parse(sent), asked()]).toEqual([{ state: "ask", computer: "Cloud", repository: "web", owner: "Acme" }, [false]]);
+    // The person's own needs no name on the card.
+    expect(await cloud(ok({ ...asks, organization: { ...asks.organization, name: "Priya", personal: true } })).place.deliver(work, false)).toEqual({ state: "ask", computer: "Cloud", repository: "web" });
     expect(HANDOVER_RESULTS.send.parse(await cloud(ok(begun)).place.deliver(work, true))).toEqual({ ...begun, computer: "Cloud" });
   });
 
@@ -56,7 +58,7 @@ describe("Cloud as a place for an agent's work", () => {
 
   it("is a place only where the person may start work, and tells two owners' projects apart", async () => {
     const { place, request } = cloud();
-    expect(HANDOVER_RESULTS.computers.parse([await place.row()])).toEqual([{ computer: "cloud", name: "Cloud", online: true, takesWork: "asks", agents: ["claude"], repositories: [{ repository: WEB, name: "web", newWorkspaces: true }] }]);
+    expect(HANDOVER_RESULTS.computers.parse([await place.row()])).toEqual([{ computer: "cloud", name: "Cloud", online: true, takesWork: "asks", agents: ["claude"], repositories: [{ repository: WEB, name: "web", newWorkspaces: true }], note: expect.stringContaining("what is on GitHub") }]);
     request.mockResolvedValueOnce(ok({ organizations: [...organizations, { id: OTHER, name: "Priya", personal: true, agents: ["codex"], projects: [{ projectId: `${OTHER}/p`, name: "web" }] }] }));
     expect(await place.row()).toMatchObject({ agents: ["claude", "codex"], repositories: [{ name: "web (Acme)" }, { name: "web (Priya)" }] });
     for (const none of [ok({ organizations: [] }), says(404, "Not found"), says(403, "Your account can't connect computers yet.")]) { request.mockResolvedValueOnce(none as never); expect(await place.row()).toBeNull(); }

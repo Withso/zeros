@@ -63,7 +63,6 @@ const PR_ONLY_JOBS = new Set([
   "full-assurance",
   // The VM worker uses its own Node 24 PR job.
   "cloud-v2-worker",
-  "ios",
   "android",
 ]);
 // The Alpha gate and composer browser shards run only in full Preflight.

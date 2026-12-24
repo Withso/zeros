@@ -288,7 +288,38 @@ export class HostTranscript {
       hasOlder,
     };
   }
+
+  /**
+   * How a turn ended, and its last answer: the agent's own text since the last tool it started. Null while it runs.
+   * `whole` is false when the answer was too long to read all of it; what is returned then is its newest part.
+   */
+  ended(input: { workspaceId: string; chatId: string; turnId: string }): { stopReason: string; answer: string; whole: boolean } | null {
+    const rows = this.db.prepare(`SELECT seq, turn_id, kind, body, recorded_at FROM host_transcript
+      WHERE workspace_id = ? AND chat_id = ? AND turn_id = ? ORDER BY seq DESC`).iterate(input.workspaceId, input.chatId, input.turnId) as IterableIterator<Row>;
+    let stopReason: string | null = null, bytes = 0, scanned = 0, whole = true;
+    const parts: string[] = [];
+    for (const row of rows) {
+      const entry = entryOf(row);
+      if (stopReason === null) {
+        if (entry.kind !== "done") return null;
+        stopReason = entry.stopReason;
+        continue;
+      }
+      if (++scanned > 10_000 || bytes > ANSWER_READ_BYTES) {
+        whole = false;
+        break;
+      }
+      const text = entry.kind === "text" ? entry.text : entry.kind === "update" ? remoteUpdateText(entry.update) : null;
+      if (text !== null) {
+        parts.push(text);
+        bytes += Buffer.byteLength(text);
+      } else if (entry.kind !== "update" || (entry.update.sessionUpdate === "tool_call" && !entry.update.parentToolId)) break;
+    }
+    return stopReason === null ? null : { stopReason, answer: parts.reverse().join(""), whole };
+  }
 }
+
+const ANSWER_READ_BYTES = 8 * 1024 * 1024;
 
 function entryOf(row: Row): HostTranscriptEntry {
   const base = { seq: row.seq, turnId: row.turn_id, recordedAt: row.recorded_at };

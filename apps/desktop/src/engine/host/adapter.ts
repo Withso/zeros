@@ -17,7 +17,7 @@ import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, typ
 import type { HostAutomationChoices } from "./automation";
 import type { HandoutApp, HostHandouts } from "./handouts";
 import { HANDOUT_READS, type HandoutFrame, type HandoutRead } from "../../../shared/agent-handout";
-import { handoverDigest, handoverLevel, handoverMode, type AgentHandoverResult, type HostHandovers } from "./handovers";
+import { handoverDigest, handoverEnd, handoverLevel, handoverMode, type AgentHandoverResult, type HandoverStanding, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
 import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } from "./host-agents";
@@ -62,7 +62,7 @@ import { REPOSITORY_PREPARE_FAILURES, RepositoryPrepareResultSchema, type Reposi
 import {
   REMOTE_AGENT_CAPABILITIES, REMOTE_HISTORY_CHAT_LIMIT, remoteHistoryResults,
   remoteRepositoriesWith, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema, RemoteAgentsListResultSchema,
-  type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
+  type RemoteAgentProvider, type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
 import {
   checkoutReads, checkoutWrites, checkoutSwitches, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
@@ -425,6 +425,8 @@ export interface HostAdapterDeps {
   automation?: HostAutomationChoices;
   /** Whether this host asks Zeros' server for work that agents hand to it. */
   fromServer?: boolean;
+  /** Whether Zeros' server last took such a question: only then may people let work from Cloud in. True without it. */
+  heardFromServer?: () => boolean;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
     creator?(binding: RemoteWorkspaceBinding): string | undefined;
@@ -447,7 +449,7 @@ export interface HostAdapterDeps {
   now?: () => number;
   newId?: () => string;
   recordPayer?(turnId: string, provider: string): void;
-  transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
+  transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded"> & Partial<Pick<HostTranscript, "ended">>;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
   /** The host's own log; see HostDiagnostic. */
@@ -714,6 +716,7 @@ export class HostAdapter {
       hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
     }, { kind: "message", workspaceId, chatId, turnId, operationId: sender.operationId, sender: this.prompts!.named(sender), text: message.prompt, state },
     { workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: message.grantEpoch });
+    this.messageChanged(sender.operationId);
   }
 
   /**
@@ -1152,6 +1155,7 @@ export class HostAdapter {
     if (pending.publish) return this.answerPublish(session, pending, pending.publish, response as Extract<HostAnswerResponse, { decision: unknown }>);
     if ("publish" in response) return refuse("invalid-request");
     this.pending.delete(answer.requestId);
+    this.turnChanged(this.turns.get(pending.turnId));
     let delivered: boolean;
     try {
       delivered = await this.deps.port.answer({ providerRequestId: pending.providerRequestId, kind: pending.kind, response });
@@ -1307,7 +1311,9 @@ export class HostAdapter {
   onAgentEvent(event: HostAgentEvent): void {
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
-    if (event.kind === "done" && !turn.local && (turn.interrupted || this.directoryPending(turn.sender.controllerId)))
+    // Nobody stopped a turn that ends because this host does.
+    if (event.kind === "done" && !turn.local && (turn.interrupted || this.directoryPending(turn.sender.controllerId) ||
+        (this.queueClosed && event.stopReason === "cancelled" && !this.prompts?.stopped(turn.turnId))))
       event = { ...event, stopReason: "interrupted" };
     // Completion can arrive during start. Drop any pending asks now, but
     // release the chat only after the buffered transcript has been flushed.
@@ -1327,7 +1333,10 @@ export class HostAdapter {
     const record = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
       if (payload.kind === "text") this.recordTranscript(turn, { kind: "text", text: payload.text });
       else if (payload.kind === "update") this.recordTranscript(turn, { kind: "update", update: payload.update });
-      else if (payload.kind === "done") this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason });
+      else if (payload.kind === "done") {
+        this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason });
+        this.turnChanged(turn);
+      }
       else if (payload.kind === "refused")
         this.recordTranscript(turn, { kind: "refused", capability: payload.capability, reason: payload.reason });
       this.deps.publish?.(eventScope, payload, routing);
@@ -1384,6 +1393,7 @@ export class HostAdapter {
           }
           this.pending.set(requestId, pending);
           this.deps.publish?.(scope(event.kind), shown, routing);
+          this.turnChanged(turn);
         };
         // Until the start succeeds the prompt does not exist for anyone: not in
         // pending snapshots, not answerable. A failed start discards it unseen.
@@ -1629,6 +1639,11 @@ export class HostAdapter {
     return expired.length;
   }
 
+  /** A workspace was made, archived or removed: what waits in its chats and may no longer start leaves its queue. */
+  workspaceChanged(): void {
+    if (this.prompts) queueMicrotask(() => this.prompts?.recheck());
+  }
+
   /**
    * Ends every turn whose owner may no longer run it, of one controller or of
    * all: nobody could approve, answer or stop it. Run when a grant changes,
@@ -1662,6 +1677,7 @@ export class HostAdapter {
   private async expire(pending: Pending): Promise<void> {
     if (this.pending.get(pending.requestId) !== pending) return;
     this.pending.delete(pending.requestId);
+    this.turnChanged(this.turns.get(pending.turnId));
     if (this.turns.get(pending.turnId)?.local) return;
     // Kept in the chat, for whoever asks for it later: a device that was away never saw the request.
     this.onAgentEvent({ kind: "update", turnId: pending.turnId, update: {
@@ -2228,7 +2244,8 @@ export class HostAdapter {
       const chosen = setting.projects.filter(row => !own || own.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
       setting = chosen.length ? { ...setting, cloud: setting.cloud && !!this.letsCloudIn(accountId), projects: chosen } : { agents: "ask" };
     }
-    return { accountId, automation: { setting, kind: own ? "projects" : "repositories", projects: [...projects.values()].slice(0, 200), administrator: access?.elsewhere ?? null, fromServer: this.takesHandovers(), fromComputers: false } };
+    return { accountId, automation: { setting, kind: own ? "projects" : "repositories", projects: [...projects.values()].slice(0, 200), administrator: access?.elsewhere ?? null,
+      fromServer: this.takesHandovers() && (this.deps.heardFromServer?.() ?? true), fromComputers: false } };
   }
 
   /**
@@ -2295,7 +2312,7 @@ export class HostAdapter {
     const { handovers } = this.deps;
     // Its questions through Zeros' server end first, found by the person's own record of them, which goes next.
     this.onHandoversEnd?.(reason, accountId);
-    handovers?.forgetOpen(accountId);
+    for (const handoverId of handovers?.forgetOpen(accountId) ?? []) this.handoverChanged(handoverId);
     if (handovers) this.prompts?.withdraw(operationId => handovers.carries(operationId, accountId));
   }
 
@@ -2346,6 +2363,12 @@ export class HostAdapter {
 
   /** Operations this host makes itself for work that Zeros' server passed on. */
   private readonly passing = new Set<string>();
+  /** Such work being decided, by its number, and what its sender stopped meanwhile, before this host had a record of it. */
+  private readonly sending = new Map<string, number>();
+  private readonly halted = new Set<string>();
+  private readonly watching = new Set<(handoverId: string) => void>();
+  /** Numbers whose standing may have changed, each told once after what changed it. */
+  private changedHandovers: Set<string> | null = null;
   /** Told before what waits here for a person's answer ends: for one person who turned it off, or for everybody. */
   onHandoversEnd?: (reason: "disabled" | "administrator", accountId?: string) => void;
 
@@ -2361,7 +2384,9 @@ export class HostAdapter {
     const unsigned = at.destination === null
       ? { operationId, principal: app, destination: { kind: "repository" as const, hostId, repositoryId: at.place.repositoryId }, operation: "agent.handoverApart" }
       : { operationId, principal: app, destination: { kind: "workspace" as const, hostId, workspaceId: at.destination }, operation: "agent.handover" };
+    const { handoverId } = handover;
     this.passing.add(operationId);
+    this.sending.set(handoverId, (this.sending.get(handoverId) ?? 0) + 1);
     try {
       const done = await this.operate(app, { ...unsigned, payloadDigest: this.digest(canonicalRemoteOperationInput(unsigned, params)) }, params);
       if (done.ok) return done.result as AgentHandoverResult;
@@ -2370,7 +2395,134 @@ export class HostAdapter {
       return { state: code === "invalid-params" || done.reason === "failed" ? "failed" : "not-allowed" };
     } finally {
       this.passing.delete(operationId);
+      const left = this.sending.get(handoverId)! - 1;
+      if (left) this.sending.set(handoverId, left);
+      else {
+        this.sending.delete(handoverId);
+        // A record of it may have come meanwhile: from now on that says so.
+        if (this.halted.delete(handoverId)) this.deps.handovers?.halt(handoverId, this.now());
+      }
     }
+  }
+
+  /**
+   * Where work that came here stands now, by the number it came with, for whoever may ask about it: that is checked before.
+   * Null: nothing came by that number, or a question for it ended before it began.
+   */
+  handoverStanding(handoverId: string): HandoverStanding | null {
+    const row = this.deps.handovers?.find(handoverId);
+    if (!row) return null;
+    const senderStopped = row.stopped_at !== null, of = { result: null, personSince: row.person_since > 0, senderStopped };
+    if (!row.chat_id || !row.workspace_id || !row.operation_id) return { state: senderStopped ? "stopped" : "asking", chat: null, ...of };
+    const chat = { workspaceId: row.workspace_id, chatId: row.chat_id }, status = this.deps.promptStore?.status(row.operation_id);
+    if (senderStopped) return { state: "stopped", chat, ...of };
+    if (status?.state !== "running" || !status.turnId) return { state: status?.state ?? "dropped", chat, ...of };
+    const { turnId } = status;
+    if (this.turns.has(turnId)) return { state: [...this.pending.values()].some(ask => ask.turnId === turnId) ? "needs_answer" : "running", chat, ...of };
+    // Without its end in the chat yet, that is on its way.
+    const ended = this.deps.transcript?.ended?.({ ...chat, turnId });
+    return ended ? { chat, ...of, ...handoverEnd(ended) } : { state: "running", chat, ...of };
+  }
+
+  /**
+   * The stop of the agent that handed this work over, for whoever may ask it: that is checked before. What didn't begin never
+   * does, also after a restart; what waits leaves its chat's queue, and a turn ends. Nothing ends once a person wrote in that
+   * chat since, and the chat is never held as stopped by a person. `stop` is null for work that had ended before. Null: it
+   * couldn't be ended now.
+   */
+  async stopHandover(handoverId: string): Promise<{ stop: "ended" | "person-since" | null; standing: HandoverStanding | null } | null> {
+    const { handovers } = this.deps, now = this.handoverStanding(handoverId);
+    const ended = () => {
+      handovers?.halt(handoverId, this.now());
+      this.handoverChanged(handoverId);
+      return { stop: "ended" as const, standing: this.handoverStanding(handoverId) };
+    };
+    if (!now || now.state === "asking") {
+      if (!now && this.sending.has(handoverId)) this.halted.add(handoverId);
+      return ended();
+    }
+    if (now.senderStopped || (now.state !== "queued" && now.state !== "running" && now.state !== "needs_answer")) return { stop: null, standing: now };
+    if (now.personSince) return { stop: "person-since", standing: now };
+    const operationId = handovers!.find(handoverId)!.operation_id!;
+    if (now.state === "queued") {
+      this.prompts?.withdraw(id => id === operationId);
+      return this.deps.promptStore?.status(operationId)?.state === "dropped" ? ended() : null;
+    }
+    const turnId = this.deps.promptStore!.status(operationId)!.turnId!, turn = this.turns.get(turnId);
+    // Without the turn here its end is on its way, and a person's Stop that is ending it stays theirs.
+    if (!turn || this.prompts?.stopped(turnId)) return null;
+    // Held as stopping first: a turn whose provider is still opening never begins.
+    this.prompts?.halt(turnId);
+    const starting = !!turn.queued && this.starting.has(turnId);
+    let done = false;
+    try {
+      const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: turn.nativeWorkspaceId, chatId: turn.chatId, turnId, ...(this.deps.port.macOwner && { owner: true as const }) });
+      done = starting || result.cancelled === true;
+    } finally {
+      if (!done) this.prompts?.halt(turnId, false);
+    }
+    return done ? ended() : null;
+  }
+
+  /** Told the number of work handed over here whenever where it stands may have changed, and nothing else of it. Returns its end. */
+  watchHandovers(listener: (handoverId: string) => void): () => void {
+    this.watching.add(listener);
+    return () => { this.watching.delete(listener); };
+  }
+
+  /**
+   * Where this person's agents may send work here, as their apps paired here may (their side's `computer.list` counts the same):
+   * each repository that one of them may run agents in and read now, whether one may make a workspace there, and the kinds of
+   * agent that can start. None while the person turned it off, and none, without saying so of the person, under an
+   * administrator's rule against it.
+   */
+  async handoverRepositories(accountId: string, apps: readonly RemotePrincipal[]): Promise<{ disabled: boolean; repositories: { repositoryId: string; name: string; newWorkspaces: boolean }[]; agents: RemoteAgentProvider[] }> {
+    if (this.deps.automation?.read(accountId)?.setting.agents === "disabled") return { disabled: true, repositories: [], agents: [] };
+    if (this.deps.access?.elsewhere === "disabled") return { disabled: false, repositories: [], agents: [] };
+    const named = new Map<string, { repositoryId: string; name: string; newWorkspaces: boolean }>(), theirs: RemotePrincipal[] = [];
+    for (const app of apps) {
+      if (!this.answers(app).ok) continue;
+      for (const repositoryId of remoteRepositoriesWith(this.deps.grant(app.controllerId), app, ["run-agent", "read"], this.now())) {
+        const place = { kind: "repository" as const, repositoryId }, may = (capability: RemoteCapability) => this.finalCheck(app, capability, place, null).ok;
+        if (this.deps.access?.member(app.controllerId, repositoryId)?.accountId !== accountId || !may("run-agent") || !may("read")) continue;
+        if (!theirs.includes(app)) theirs.push(app);
+        named.set(repositoryId, { repositoryId, name: this.deps.port.repositoryName?.(repositoryId) || repositoryId,
+          newWorkspaces: !!named.get(repositoryId)?.newWorkspaces || may("create-workspace") });
+      }
+    }
+    const app = theirs[0], listed = app && await this.read(app, { principal: app, operation: "agents.list", params: {} }).catch(() => null);
+    const agents = listed?.ok ? (listed.result as RemoteAgentsList).agents.filter(row => row.allowed && !row.unavailable.length).map(row => row.provider) : [];
+    return { disabled: false, repositories: [...named.values()], agents };
+  }
+
+  private handoverChanged(handoverId: string | undefined): void {
+    if (!handoverId || !this.watching.size) return;
+    if (this.changedHandovers) {
+      this.changedHandovers.add(handoverId);
+      return;
+    }
+    const changed = this.changedHandovers = new Set([handoverId]);
+    queueMicrotask(() => {
+      this.changedHandovers = null;
+      for (const id of changed) for (const listener of [...this.watching]) {
+        try { listener(id); } catch { /* Whoever listens asks again later. */ }
+      }
+    });
+  }
+
+  private messageChanged(operationId: string): void {
+    if (!this.watching.size) return;
+    try { this.handoverChanged(this.deps.handovers?.byOperation(operationId)); }
+    catch { /* Only a signal, which no chat waits for. Whoever listens looks at all of it again before asking Zeros. */ }
+  }
+
+  private turnChanged(turn: Turn | undefined): void {
+    if (turn) this.messageChanged(turn.queued?.sender.operationId ?? turn.operationId);
+  }
+
+  /** A person wrote in this chat: the work there is theirs from now on. */
+  private personWrote(chatId: string, accountId: string | null): void {
+    for (const handoverId of this.deps.handovers?.person(chatId, accountId, this.now()) ?? []) this.handoverChanged(handoverId);
   }
 
   /** New chats for handed over work that are being made: its number, and its chain. */
@@ -2404,6 +2556,9 @@ export class HostAdapter {
     };
     const before = begun();
     if (before) return before;
+    // Its sender stopped it: nothing starts, and nobody is asked again.
+    const halted = () => { if (this.halted.has(handoverId) || handovers.find(handoverId)?.stopped_at != null) throw new HostFailure("host-operation-failed"); };
+    halted();
     const chatId = to.kind === "chat" ? to.chat.chatId : handoverId;
     // What takes time comes first: between the decision and the start of work in a chat that is there, nothing can change.
     const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId &&
@@ -2438,6 +2593,7 @@ export class HostAdapter {
     if (!known) handovers.arrive(handover, this.now());
     if (answer.decision === "ask" && (!agreed || !known)) return { state: "ask" };
     const start = (workspaceId: string, target: WorkspaceTarget): AgentHandoverResult => {
+      halted();
       const message: HostPrompt = { workspaceId, chatId, target, sender, grantEpoch: session.grantEpoch, choice,
         prompt: agentHandoverPrompt(handover) };
       // Asked once more: while a chat or a workspace was made, access may have ended, or the person may have turned this off.
@@ -2458,12 +2614,14 @@ export class HostAdapter {
     try {
       let workspaceId = destination ?? known?.workspace_id ?? null;
       if (!workspaceId) {
+        halted();
         workspaceId = await this.create(operationId, repositoryId, from.data, this.seenIn(session, repositoryId));
         handovers.made(handoverId, workspaceId);
       }
       const binding = this.visibleBinding(session, workspaceId);
       if (!binding) throw new AccessChanged("unknown-workspace");
       const target = workspaceTarget(binding);
+      halted();
       const claim = await port.upsertChatIfOwnedOrAbsent(target.nativeWorkspaceId, { chatId, agentId: to.provider, choice, ...(to.name !== null && { title: to.name }) });
       if (claim.status !== "saved") throw new HostFailure("chat-unavailable");
       return start(workspaceId, target);
@@ -2900,7 +3058,7 @@ export class HostAdapter {
             if (outcome === "steered" || outcome === "interrupted") {
               this.recordTranscript(turn, { kind: "user", text: prompt, sender });
               this.publishMessage(message, "running", turnId);
-              this.deps.handovers?.person(chatId, sender.accountId, this.now());
+              this.personWrote(chatId, sender.accountId);
               return { state: outcome };
             }
             if (outcome === "turn-ended" || !current()) return { state: "turn-ended" };
@@ -2911,7 +3069,7 @@ export class HostAdapter {
           if (!await this.deps.port.agentAvailable(chatId)) throw new HostFailure("agent-unavailable");
           if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
         }
-        const accepted = this.prompts.send(message, () => this.deps.handovers?.person(chatId, sender.accountId, this.now()));
+        const accepted = this.prompts.send(message, () => this.personWrote(chatId, sender.accountId));
         if (!accepted) throw new HostFailure("queue-full");
         return accepted;
       }

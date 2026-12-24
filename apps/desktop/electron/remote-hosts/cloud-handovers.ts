@@ -6,12 +6,13 @@ import { CLOUD, HANDOVER_CHAT_STATES, HANDOVER_STOPS, type HandoverChat, type Ha
 import type { MachineRequest } from "./device-registration";
 
 const ROOT = "/v1/cloud-v2/agent-handovers", NAME = "Cloud";
+const NOTE = "Cloud starts from what is on GitHub. Work that is only on this computer isn't there: push it first, or put what is needed into the text.";
 /** Making a workspace reads the repository at GitHub first. */
 const SEND_MS = 60_000, HELD_MS = 40_000, FULL_MS = 3_000, AGAIN_MS = 2_000, SETTLED_MS = 60_000, PAGE = 100;
 const uuid = z.uuid(), id = z.string().min(1).max(256);
 const refusal = z.object({ error: z.object({ message: z.string().min(1) }) });
 const answer = z.union([
-  z.object({ state: z.literal("ask"), organization: z.object({ id: uuid, name: z.string() }) }),
+  z.object({ state: z.literal("ask"), organization: z.object({ id: uuid, name: z.string(), personal: z.boolean() }) }),
   z.object({ state: z.literal("refused"), reason: z.enum(Object.keys(AGENT_HANDOVER_REFUSALS) as [AgentHandoverRefusal]) }),
   z.object({ state: z.enum(["queued", "running", "started", "dropped"]), organizationId: uuid, workspaceId: uuid, chatId: uuid }),
 ]);
@@ -34,7 +35,7 @@ export class CloudHandovers {
     // Two organizations can have a project of one name, and an agent has to tell them apart.
     const repositories = found.flatMap(({ name: owner, projects }) => projects.map(({ projectId, name }) => ({ repository: projectId, name: found.length > 1 ? `${name} (${owner})` : name, newWorkspaces: true })));
     const agents = REMOTE_AGENT_PROVIDERS.filter(provider => found.some(({ agents }) => agents.includes(provider)));
-    return { computer: CLOUD, name: NAME, online: true, takesWork: repositories.length && agents.length ? "asks" : "no", repositories, agents };
+    return { computer: CLOUD, name: NAME, online: true, takesWork: repositories.length && agents.length ? "asks" : "no", repositories, agents, note: NOTE };
   }
 
   async deliver(handover: AgentHandover, agreed: boolean): Promise<HandoverSent> {
@@ -56,7 +57,7 @@ export class CloudHandovers {
       if (result.state === "refused") return result;
       if (result.state !== "ask") return { ...result, computer: NAME };
       const { to } = handover, project = to.kind === "chat" ? null : (await this.places().catch(() => [])).flatMap(({ projects }) => projects).find(({ projectId }) => projectId === to.projectId);
-      return { state: "ask", computer: NAME, repository: project?.name ?? null, owner: result.organization.name };
+      return { state: "ask", computer: NAME, repository: project?.name ?? null, ...(!result.organization.personal && { owner: result.organization.name }) };
     }
     if (status === 200) return agreed ? { state: "unknown" } : { state: "failed", message: "Cloud's answer can't be read. Nothing was started there." };
     return { state: "failed", message: this.said(status, data) ?? "Cloud didn't take this work." };

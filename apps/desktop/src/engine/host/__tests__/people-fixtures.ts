@@ -42,7 +42,11 @@ export async function connectDevice(socketPath: string, key: ReturnType<typeof g
  * its directory asked over loopback, and named people who each paired a device.
  */
 export async function peopleOnOneHost<N extends string>(names: readonly N[], after: (clean: () => unknown) => void, personal = false,
-  options: Pick<Parameters<typeof composeHostServices>[1], "createPort"> & { handovers?: (audience: RemoteDirectory["audience"]) => HostHandoverOptions } = {}) {
+  options: Pick<Parameters<typeof composeHostServices>[1], "createPort"> & {
+    handovers?: (audience: RemoteDirectory["audience"]) => HostHandoverOptions;
+    /** Where Zeros serves such work from the origin the computer was enrolled with. None: it answers 404 there. */
+    handoversAt?: string;
+  } = {}) {
   const parent = fs.realpathSync(tempDir("zhp-")), repo = path.join(parent, "web"), remote = path.join(parent, "origin.git"), root = path.join(parent, "host");
   after(() => fs.rmSync(parent, { recursive: true, force: true }));
   fs.mkdirSync(repo);
@@ -81,12 +85,15 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
       machine: { machineId, kind: "organization", ownerId: randomUUID(), trustedPeople: true, offlineHistory: "prohibited" },
     });
     after(() => plane.close());
+    if (options.handoversAt) plane.handovers(options.handoversAt);
     new HostDirectoryStore(setup.hostDb).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner }, Date.now());
   } finally { setup.release(); }
 
-  const boot = () => serveHost({ ...steps, composeServices: profile => composeHostServices(profile, {
-    ...profile.identity, createPort: options.createPort, ...(handovers ? { handovers } : {}), deviceAdmission: { store }, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
-  }) });
+  // The steps that a program which runs by itself serves with.
+  const boot = () => serveHost(hostServeSteps({
+    root, deviceAdmission: () => ({ store }), createPort: options.createPort, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
+    ...(handovers ? { handovers } : {}),
+  }));
   const running = await boot();
   after(() => running.stop());
   const { services } = running, db: Database.Database = running.profile.hostDb;
