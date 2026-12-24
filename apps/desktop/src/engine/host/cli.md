@@ -351,7 +351,7 @@ A profile that exists but fails its checks exits 8 and stays stopped.
 
 On Linux, enable lingering with `sudo loginctl enable-linger <user>` to start before you sign in. The user manager takes a few seconds to start after that, and `enable` waits up to 10 seconds for it. Without a user session (for example over SSH without `XDG_RUNTIME_DIR`), `enable` explains what is missing.
 
-On Windows, the logon task opens a console window for a moment while it hands over to a supervisor that runs without one. Task Scheduler sees only the task's own process. `status` therefore finds the supervisor through its lock in the profile, and `stop` reaches it through a request file in the profile. A supervisor that crashes on Windows stays down until the next sign-in or `start`.
+On Windows, the logon task starts the supervisor through `zeros-start.exe`, a small program beside the installation's Node, so no window opens. An installation without that program opens a console window for a moment at each start. To change that, uninstall Zeros, install it again and rerun `enable`. The profile stays. Task Scheduler sees only the task's own process. `status` therefore finds the supervisor through its lock in the profile, and `stop` reaches it through a request file in the profile. A supervisor that crashes on Windows stays down until the next sign-in or `start`.
 
 The supervisor logs to `logs/service.log` in the profile (1 MiB, three older files kept), and also to the journal on Linux and the unified log on macOS. It never logs the key or the phrase.
 

@@ -94,6 +94,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     "../../src/engine/host/update-record": { PENDING_UPDATE: "pending-update", UPDATE_ID: "pending-update-id" },
     "../../src/engine/host/update-files": { UPDATE_FILES: [] },
     "../../src/engine/host/profile": { hostProfileLayout: (root: string) => ({ root }) },
+    "../../src/engine/host/service-definition": { WINDOWS_START: "zeros-start.exe" },
     "../../src/engine/host/windows-profile": {},
     "../../src/engine/host/profile-lock": { acquireHostProfileLock: () => ({ release() { if (fault === "run-lock") fail(); } }) },
     "./internal-service-update": { UpdateRefused, clearPending() {}, serviceAwareUpdate: (_root: string, publish: () => PublishedVersion) => publish().version },

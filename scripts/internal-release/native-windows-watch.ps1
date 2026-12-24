@@ -1,9 +1,9 @@
-# Which windows of the installation's node.exe open, for how long, and which are still open at the end. It runs as a task in the test user's own desktop session: from
+# Which windows of the installation's programs open, for how long, and which are still open at the end. It runs as a task in the test user's own desktop session: from
 # anywhere else every window handle reads as 0, and nothing could ever be found.
 param([string]$Install, [string]$Report, [string]$Stop)
 $ErrorActionPreference = 'Stop'
 function Get-Window {
-  Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path -like "$Install\*" }
+  Get-Process -Name node,zeros-start -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Path -like "$Install\*" }
 }
 $seen = @{}
 function Watch-Window([int]$Ignore) {

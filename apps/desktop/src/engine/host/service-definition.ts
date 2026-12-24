@@ -157,6 +157,19 @@ export function windowsArg(value: string): string {
   return out + "\\".repeat(slashes * 2) + "\"";
 }
 
+/** Beside the Node of an installation on Windows: starts that Node without a window, and ends (windows-start.cs). */
+export const WINDOWS_START = "zeros-start.exe";
+
+/** A task shows the window of a program that has a console. Where the installation has the program for it, none opens; an older one keeps its start. */
+export function withoutWindow(spec: ServiceSpec, exists: (file: string) => boolean): ServiceSpec {
+  const start = path.win32.join(path.win32.dirname(spec.program), WINDOWS_START);
+  return path.win32.basename(spec.program).toLowerCase() === "node.exe" && exists(start) ? { ...spec, program: start, args: [...spec.args, "--detached"] } : spec;
+}
+
+/** What such a task runs in the end, as a task of an older installation names it. */
+export const withoutStart = (argv: string[]): string[] => path.win32.basename(argv[0] ?? "").toLowerCase() === WINDOWS_START && argv.at(-1) === "--detached"
+  ? [path.win32.join(path.win32.dirname(argv[0]!), "node.exe"), ...argv.slice(1, -1)] : argv;
+
 /**
  * A logon task for `user` (`DOMAIN\name`): limited rights and the logged-on
  * session's token, so no password is saved and DPAPI can open the user's

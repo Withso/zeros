@@ -139,9 +139,9 @@ export interface SupervisedProgram {
 }
 
 /**
- * The supervisor the service manager runs. Never prompts. On Windows the
- * task's process starts a detached copy without a window and exits: a
- * logon task always has a console, and closing it would end the child.
+ * The supervisor the service manager runs. Never prompts. On Windows a task
+ * that starts Node itself has a console, and closing it would end the child.
+ * That process starts a detached copy without a window and exits.
  */
 export async function runSupervisor(program: SupervisedProgram, deps: SupervisorRunDeps = {}): Promise<number> {
   const { dir, kind } = program;

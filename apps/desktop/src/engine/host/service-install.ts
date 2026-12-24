@@ -3,10 +3,10 @@
 // or Task Scheduler (`schtasks`). Each tool runs by absolute path with fixed
 // arguments; the definition itself comes from service-definition.ts.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
-import { launchdPlist, systemdTimer, systemdUnit, windowsTaskXml, type ServiceSpec } from "./service-definition";
+import { launchdPlist, systemdTimer, systemdUnit, windowsTaskXml, withoutWindow, type ServiceSpec } from "./service-definition";
 
 export type ServiceRunner = (file: string, args: readonly string[]) => { status: number | null; stdout: string; stderr?: string };
 
@@ -19,6 +19,7 @@ export interface ServiceInstallDeps {
   env?: NodeJS.ProcessEnv;
   writeFile?: (file: string, data: string | Buffer) => void;
   removeFile?: (file: string) => void;
+  exists?: (file: string) => boolean;
   sleep?: (ms: number) => void;
   now?: () => number;
   /** Each launchctl call a start makes, with its result; stderr by default, so a caller that captures it can report why. */
@@ -108,6 +109,10 @@ export function lingering(deps: ServiceInstallDeps = {}): boolean {
 
 const timerFile = (label: string, deps: ServiceInstallDeps) => serviceDefinitionFile(label, deps)!.replace(/\.service$/, ".timer");
 
+/** Whether a console window opens for a moment at each start of this service. */
+export const opensWindow = (spec: ServiceSpec, deps: ServiceInstallDeps = {}): boolean =>
+  (deps.platform ?? process.platform) === "win32" && withoutWindow(spec, deps.exists ?? existsSync) === spec;
+
 export function installService(spec: ServiceSpec, deps: ServiceInstallDeps = {}): void {
   const c = context(deps);
   const must = (file: string, args: readonly string[], what: string) => {
@@ -133,7 +138,7 @@ export function installService(spec: ServiceSpec, deps: ServiceInstallDeps = {})
   if (c.platform === "win32") {
     // schtasks reads the definition from a file, in UTF-16 as it declares.
     const file = path.win32.join(spec.logDirectory, spec.label + ".task.xml");
-    c.writeFile(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(windowsTaskXml(spec, windowsUser(c.env, c.user)), "utf16le")]));
+    c.writeFile(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(windowsTaskXml(withoutWindow(spec, deps.exists ?? existsSync), windowsUser(c.env, c.user)), "utf16le")]));
     try {
       must(c.schtasks, ["/Create", "/TN", spec.label, "/XML", file, "/F"], "Task Scheduler did not accept the service.");
     } finally { c.removeFile(file); }
