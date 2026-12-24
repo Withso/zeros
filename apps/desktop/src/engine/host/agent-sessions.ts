@@ -70,15 +70,16 @@ const OPENCODE_HOST_ENV = {
  * model. `env`, the variable its Local adapter reads it from when the session
  * opens, listed by the adapter's account-level metadata; `option`, the
  * session's own ACP model option, listed by the sessions it opens.
- * `planExit`: its prompt to leave planning.
+ * `planExit`: its prompt to leave planning. `errorsEnd`: what it notes as an
+ * error ends the turn, and nothing else says why.
  */
 const PROVIDER_SESSIONS: Record<HostSessionProvider, {
-  model: { env: string } | "option"; planExit?: (request: RequestPermissionRequest) => boolean; env?: Readonly<Record<string, string>>;
+  model: { env: string } | "option"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; env?: Readonly<Record<string, string>>;
 }> = {
   claude: { model: { env: "ANTHROPIC_MODEL" }, planExit: request => request.toolCall?.title === "ExitPlanMode" },
   codex: { model: { env: "OPENAI_MODEL" } },
   opencode: { model: "option", env: OPENCODE_HOST_ENV },
-  antigravity: { model: "option" },
+  antigravity: { model: "option", errorsEnd: true },
   cursor: { model: { env: "CURSOR_MODEL" }, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
 };
 
@@ -294,6 +295,8 @@ interface Turn {
   tripped: boolean;
   /** Set when more updates waited than the host may hold: the turn ends as failed, after what waited. */
   overflowed: boolean;
+  /** Why the provider ended the turn, in its adapter's words. */
+  notice?: string;
   /** Whether the agent has replied, and how its process ended when it did so during the turn. */
   replied?: boolean;
   exit?: { sessionId?: string; code: number | null };
@@ -662,9 +665,9 @@ export class HostAgentSessions {
         this.releaseHeld(turn);
         this.flushAll(turn);
         if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
-        else if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: reason });
+        else if (turn.notice || failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: turn.notice ?? reason });
       }
-      const stopReason = turn.tripped || failed || turn.overflowed ? "failed" : complete ? "end_turn" : "cancelled";
+      const stopReason = turn.tripped || failed || turn.overflowed || turn.notice ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
       const session = this.sessions.get(turn.chatId);
       if (turn.exit && session && this.gateway) void this.letGo(this.gateway, turn.chatId, session);
@@ -1360,6 +1363,12 @@ export class HostAgentSessions {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
       this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
         update.parentToolId ?? undefined);
+      return;
+    }
+    if (update.sessionUpdate === "error_notice" && update.severity === "error" && PROVIDER_SESSIONS[turn.provider].errorsEnd) {
+      const match = this.matches([update.message]);
+      if (match) this.trip(turn, match);
+      else turn.notice ??= update.message;
       return;
     }
     // A tool still running shows less of its output: its completion shows it all.

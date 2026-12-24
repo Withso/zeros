@@ -1,6 +1,7 @@
-# What a closed space holds: its folders, files that are open but have no name any more, and file locks. It prints one JSON line.
-# What it can't look into, or not in time, it calls unknown, never nothing.
-# usage: count.py <group> <seconds> <"frozen" while nothing in the space can move, else "-"> <folder>...
+// What a closed space holds: its folders, files that are open but have no name any more, and file locks. It prints one JSON line.
+// What it can't look into, or not in time, it calls unknown, never nothing.
+// Its arguments: <group> <seconds> <"frozen" while nothing in the space can move, else "-"> <folder>...
+export const COUNT = `
 import json, os, resource, stat, subprocess, sys, threading, time
 
 group, until, frozen, folders = sys.argv[1], time.monotonic() + float(sys.argv[2]), sys.argv[3] == "frozen", sys.argv[4:]
@@ -12,7 +13,8 @@ resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
 def ask(*command):
     """Its answer, or None when it didn't end in time. It also notes when a folder was closed to it."""
     global closed
-    child, out = subprocess.Popen(command, env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE), []
+    # It ends with this program, also when that one is killed.
+    child, out = subprocess.Popen(("/usr/bin/setpriv", "--pdeathsig", "KILL", *command), env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE), []
     def complaints():
         global closed
         for line in child.stderr:
@@ -30,7 +32,7 @@ def open_closed():
     while time.monotonic() < until:
         found = ask("/usr/bin/find", *folders, "-xdev", "-type", "d", "!", "-perm", "-u=rx", "-print0")
         if found is None: return False
-        names = [name for name in found.split(b"\0") if name]
+        names = [name for name in found.split(b"\\0") if name]
         if not names: return True
         for name in names:
             # By the folder itself, not by its name: Git, which the app runs outside, may put a link in its place meanwhile.
@@ -41,14 +43,14 @@ def open_closed():
     return False
 
 def holds():
-    """Bytes and files. A `du` says only one of them."""
+    """Bytes and files. A du says only one of them."""
     global unknown
     answers = {}
     asked = [threading.Thread(target=lambda what=what: answers.update({what: ask("/usr/bin/du", what, "-s", "-x", "--", *folders)})) for what in ("--block-size=1", "--inodes")]
     for one in asked: one.start()
     for one in asked: one.join()
     if None in answers.values(): unknown = True
-    return [sum(int(line.split(b"\t")[0]) for line in (answers[what] or b"").splitlines() if b"\t" in line) for what in ("--block-size=1", "--inodes")]
+    return [sum(int(line.split(b"\\t")[0]) for line in (answers[what] or b"").splitlines() if b"\\t" in line) for what in ("--block-size=1", "--inodes")]
 
 def nameless():
     """Files that programs hold open after their last name went, and how many locks they hold."""
@@ -76,7 +78,7 @@ def nameless():
                 with open("/proc/%s/fdinfo/%s" % (pid, name)) as f: locks += sum(line.startswith("lock:") for line in f)
             with open("/proc/%s/maps" % pid) as f:
                 for line in f:
-                    if not line.endswith("(deleted)\n"): continue
+                    if not line.endswith("(deleted)\\n"): continue
                     parts = line.split()
                     disk = os.makedev(*(int(part, 16) for part in parts[3].split(":")))
                     if disk in disks and (disk, int(parts[4])) not in seen: unknown = True
@@ -95,3 +97,4 @@ finally:
         except OSError: pass
 bare, locks = nameless()
 print(json.dumps({"bytes": size + bare, "files": files, "locks": locks, "unknown": unknown or closed, "closed": closed}))
+`;

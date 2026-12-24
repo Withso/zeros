@@ -612,6 +612,8 @@ const epochMs = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const contextApi = z.object({ url: z.url({ protocol: /^https$/ }).max(2048), token: z.string().regex(/^zw2x_[A-Za-z0-9_-]{43}$/) }).strict();
 export const SHARED_TURN_FOLLOW_UPS_FEATURE = "shared-turn-follow-ups-v1";
 export const SHARED_TURN_CONTEXT_HEADER = "x-zeros-turn-context";
+/** On a machine's Stop that a person asked for: it also stops chats by itself. A header, because an earlier control plane refuses an unknown field. */
+export const STOPPED_BY_PERSON_HEADER = "x-zeros-stopped-by-person";
 /** The dispatch's person, generation and user message (the parent message for a steer). */
 export const CloudV2ActorSchema = z.object({ userId: z.uuid(), generation: CloudV2GenerationSchema, userMessageId: CloudV2PromptIdSchema }).strict();
 export type CloudV2Actor = z.infer<typeof CloudV2ActorSchema>;

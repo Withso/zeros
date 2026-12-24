@@ -238,7 +238,7 @@ database("local command requests through real routers and PostgreSQL", () => {
   it("enforces device, notice and encrypted-output reservations from durable rows", async () => {
     const first = input(); await worker("","POST",first);
     for (const limits of [
-      { devicePending: 1 }, { deviceRate: 1 }, { notices: 1 }, { receipts: 1 },
+      { devicePending: 1 }, { deviceRate: 1 }, { notices: 1 },
       { deviceBytes: 2*1024*1024 }, { workspaceBytes: 2*1024*1024 },
     ]) {
       const limited = replica({ ...LOCAL_REQUEST_LIMITS,...limits });
@@ -251,6 +251,17 @@ database("local command requests through real routers and PostgreSQL", () => {
     expect((await replica({ ...LOCAL_REQUEST_LIMITS,deviceBytes: 2*1024*1024 }).create(input())).status).toBe(429);
     await worker(`/${first.requestId}/ack`,"POST"); await device(first.requestId,"ack");
     expect((await replica({ ...LOCAL_REQUEST_LIMITS,deviceBytes: 2*1024*1024,notices: 1 }).create(input())).status).toBe(201);
+  });
+
+  it("takes commands in a workspace however many it has finished", async () => {
+    const first = input(); await worker("","POST",first); await worker(`/${first.requestId}/cancel`,"POST");
+    // Without the triggers, which would take seconds for so many rows.
+    await pool.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      INSERT INTO local_command_requests SELECT made.* FROM local_command_requests r, generate_series(1,10000) i, LATERAL jsonb_populate_record(r,jsonb_build_object('request_id',md5('earlier-'||i)::uuid,'input_envelope',NULL,'result_envelope',NULL,
+        'input_bytes',0,'output_bytes',0,'created_at',now()-interval '1 day','terminal_at',now()-interval '1 day','device_ack_at',now())) made WHERE r.request_id='${first.requestId}'; COMMIT`);
+    expect((await worker("","POST",input())).status).toBe(201);
+    // Open ones still count.
+    expect((await replica({ ...LOCAL_REQUEST_LIMITS,chatPending: 1 }).create(input())).status).toBe(429);
   });
 
   it("grants a simultaneous claim on two replicas only once", async () => {

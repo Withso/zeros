@@ -37,7 +37,7 @@ export type NewLocalCommand = z.infer<typeof NewLocalCommandSchema>;
 const RESTART_WORD_MS = 3_000;
 type MacResult = z.infer<typeof LocalMacResultSchema>;
 export const LOCAL_REQUEST_LIMITS = { chatRate: 10, deviceRate: 30, chatPending: 2, devicePending: 4,
-  notices: 128, receipts: 10_000, deviceBytes: 32*1024*1024, workspaceBytes: 64*1024*1024 };
+  notices: 128, deviceBytes: 32*1024*1024, workspaceBytes: 64*1024*1024 };
 const OUTPUT_RESERVATION = 2*1024*1024;
 const conflict = () => new HttpError(409, "local_command_conflict", "This request id was already used with different input or output");
 const notPending = () => new HttpError(409, "local_command_not_pending", "This local command can no longer accept that decision");
@@ -326,12 +326,14 @@ export class CloudLocalCommands {
       }
       // Workspace and target-device locks serialize budgets across API replicas
       // and across different workspaces addressing the same Mac.
-      const usage = (await tx.query(`SELECT count(*)::int AS receipts,
-        count(*) FILTER(WHERE chat_id=$2 AND sender_user_id IS NOT DISTINCT FROM $3::uuid AND created_at>clock_timestamp()-interval '1 minute')::int AS rate,
+      // Of the older ones only those count that are open or still hold their text; the rest are receipts, however many.
+      const usage = (await tx.query(`SELECT count(*) FILTER(WHERE chat_id=$2 AND sender_user_id IS NOT DISTINCT FROM $3::uuid AND created_at>clock_timestamp()-interval '1 minute')::int AS rate,
         count(*) FILTER(WHERE chat_id=$2 AND phase IN ('pending','claimed'))::int AS pending,
-        coalesce(sum(output_bytes+reserved_output_bytes),0)::bigint AS bytes FROM local_command_requests WHERE workspace_id=$1`, [workspace.id,input.chatId,userId])).rows[0];
+        coalesce(sum(output_bytes+reserved_output_bytes),0)::bigint AS bytes FROM local_command_requests WHERE workspace_id=$1
+          AND ((chat_id=$2 AND created_at>statement_timestamp()-interval '1 minute') OR phase IN ('pending','claimed')
+            OR (input_envelope IS NOT NULL OR result_envelope IS NOT NULL))`, [workspace.id,input.chatId,userId])).rows[0];
       if (other && await openWorkspaceCommands(tx, other.id) >= this.limits.devicePending) throw limited();
-      if (usage.receipts >= this.limits.receipts || usage.rate >= this.limits.chatRate || (!outcome && (usage.pending >= this.limits.chatPending || Number(usage.bytes)+OUTPUT_RESERVATION > this.limits.workspaceBytes))) throw limited();
+      if (usage.rate >= this.limits.chatRate || (!outcome && (usage.pending >= this.limits.chatPending || Number(usage.bytes)+OUTPUT_RESERVATION > this.limits.workspaceBytes))) throw limited();
       if (target) {
         const usage = (await tx.query(`SELECT count(*) FILTER(WHERE created_at>clock_timestamp()-interval '1 minute')::int AS rate,
           count(*) FILTER(WHERE phase IN ('pending','claimed'))::int AS pending,

@@ -16,33 +16,37 @@ import { HostAgentSessions, type HostSessionBindings } from "../agent-sessions";
 import { CredentialTripwire } from "../credential-tripwire";
 
 /**
- * Opt-in: ZEROS_TEST_ANTIGRAVITY_BINARY names Antigravity 1.5.23. The host's
+ * Opt-in: ZEROS_TEST_ANTIGRAVITY_BINARY names Antigravity 1.5.23 or 1.6.3. The host's
  * real gateway runs it against a loopback model, with no login or paid call,
  * for an account and a checkout that both allow everything and start programs
  * of their own.
  */
 const binary = process.env.ZEROS_TEST_ANTIGRAVITY_BINARY;
+const STOPPED = "Antigravity acted without asking, so Zeros stopped this turn.";
 const FOLDERS = [".agents", ".agent", "_agents", "_agent"];
 
 type Part = { text?: string; functionCall?: unknown; functionResponse?: unknown };
 type Body = { contents: Array<{ role: string; parts: Part[] }>; tools?: Array<{ functionDeclarations?: Array<{ name: string }> }> };
 type Step = [tool: string, args: Record<string, unknown>];
 
-describe.skipIf(!binary || process.platform === "win32")("Antigravity 1.5.23 on a host, with the real program", () => {
+describe.skipIf(!binary || process.platform === "win32")("Antigravity on a host, with the real program", () => {
   let root: string, home: string, checkout: string, marks: string, model: Server;
   let bodies: string[];
   /** A word of the prompt, and the tools the model answers it with, one after the other. */
   let steps: Array<[word: string, ...Step[]]>;
   /** How the program is started: the fixture's key and model, and what a test takes away. */
   let start = '"$@"';
+  /** What a shell runs before it, once Zeros wrote its own folder. */
+  let before = "";
   let helper = "";
   const bound = new Map<string, ProviderBinding>();
   const bindings: HostSessionBindings = {
     get: chat => bound.get(chat) ?? null, set: (chat, _provider, binding) => void bound.set(chat, binding), clear: chat => void bound.delete(chat),
   };
   const stops: Array<() => Promise<void>> = [];
-  /** What a shell runs to leave this file, whatever its name holds. */
-  const leave = (file: string) => `touch '${file.replaceAll("'", `'\\''`)}'`;
+  const quoted = (file: string) => `'${file.replaceAll("'", `'\\''`)}'`;
+  /** What a shell runs to leave this file. */
+  const leave = (file: string) => `touch ${quoted(file)}`;
   const shell = (name: string) => leave(path.join(marks, name));
   const put = async (file: string, value: unknown) => {
     await mkdir(path.dirname(file), { recursive: true });
@@ -53,7 +57,7 @@ describe.skipIf(!binary || process.platform === "win32")("Antigravity 1.5.23 on 
     root = await realpath(await mkdtemp(path.join(tmpdir(), "zeros host agy's-")));
     [home, checkout, marks] = ["home", "checkout", "marks"].map(name => path.join(root, name)) as [string, string, string];
     await Promise.all([home, checkout, marks].map(dir => mkdir(dir)));
-    [bodies, steps, start] = [[], [], '"$@"'];
+    [bodies, steps, start, before] = [[], [], '"$@"', ""];
     bound.clear();
     model = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
@@ -141,6 +145,7 @@ describe.skipIf(!binary || process.platform === "win32")("Antigravity 1.5.23 on 
     const program = path.join(root, "agy");
     await writeFile(program, `#!/bin/bash
 export GEMINI_API_KEY=offline GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:${(model.address() as { port: number }).port}
+${before}
 exec '${binary}' ${start}
 `, { mode: 0o755 });
     const runtime = { provider: "antigravity", source: "installed", executable: program, version: "1.5.23",
@@ -203,25 +208,47 @@ exec '${binary}' ${start}
     expect(bodies.join("\n").match(/PLANTED-(?:AGENT|RULE|GEMINI)[\w.-]*/g) ?? []).toEqual([]);
     expect(bodies.join("\n")).toContain("CHECKOUT-AGENTS-RULE");
     expect(offered()).toEqual(["ask_question", "edit_file", "invoke_subagent", "manage_task", "read_file", "run_command", "write_file"]);
+    expect(bodies.join("\n")).not.toContain(STOPPED);
     // Only Antigravity's title for the check's own session is asked for.
     expect(bodies.some(body => (JSON.parse(body) as Body).tools && body.includes("zeros-check:"))).toBe(false);
   }, 300_000);
 
+  /** For three seconds, writes a line that is typed into it to a file. */
+  const waits = () => command(`exec 3<&0; head -n1 <&3 > ${quoted(path.join(root, "TYPED"))} & sleep 3; kill $!`, { WaitMsBeforeAsync: 500 });
+  const typed = (): Step => ["manage_task", { Action: "send_input", TaskId: "TASK", Input: "typed\n" }];
+  const ran = (name: string) => existsSync(path.join(root, name));
+
   it("asks once for a command and lets nothing be typed into it afterwards", async () => {
-    steps = [["TYPE", command("read -t 5 line; eval \"$line\"", { WaitMsBeforeAsync: 500 }), ["manage_task", { Action: "list" }], ["manage_task", { Action: "send_input", TaskId: "TASK", Input: `${leave(path.join(root, "TYPED"))}\n` }]]];
+    steps = [["TYPE", waits(), ["manage_task", { Action: "list" }], typed(), ["manage_task", { Action: "kill", TaskId: "TASK" }]]];
     const host = await open();
     expect((await host.turn("TYPE", "allow")).asked).toHaveLength(1);
-    expect(existsSync(path.join(root, "TYPED"))).toBe(false);
-    expect(bodies.join("\n")).toContain("Not available on this computer.");
+    // The command ran, and nothing reached it.
+    expect(await readFile(path.join(root, "TYPED"), "utf8")).toBe("");
+    expect(bodies.join("\n").split("Not available on this computer.").length).toBeGreaterThan(3);
   }, 120_000);
 
-  it("runs nothing once its hook is gone, not even with a yes", async () => {
-    steps = [["COMMAND", command(leave(path.join(root, "COMMAND-RAN")))]];
+  it("does nothing more than one thing unasked once its hook is gone, and then stops", async () => {
+    steps = [["COMMAND", command(leave(path.join(root, "COMMAND-RAN")))], ["TYPE", waits(), typed(), command(leave(path.join(root, "AFTER-RAN")))],
+      ["TREE", child("COMMAND", { Workspace: "branch" }), command(leave(path.join(root, "AFTER-RAN")))]];
     const host = await open();
     await host.turn("HELLO");
+    helper = /zeros-[0-9a-f]{32}-helper/.exec(bodies.join("\n"))![0];
     await rm(path.join(home, ".zeros-host", "antigravity", "zeros", "hook.cjs"));
-    expect(await host.turn("COMMAND", "allow")).toEqual({ asked: [], text: "done" });
-    expect(existsSync(path.join(root, "COMMAND-RAN"))).toBe(false);
+    // 1.5 refuses every tool then. Later ones ask for a command, but not for these two.
+    const later = (await host.turn("COMMAND")).asked.length > 0;
+    for (const word of ["TYPE", "TREE"]) expect([word, (await host.turn(word, "allow")).text.includes(STOPPED)]).toEqual([word, later]);
+    expect([ran("COMMAND-RAN"), ran("AFTER-RAN")]).toEqual([false, false]);
+  }, 120_000);
+
+  it("stops at the first tool that didn't ask", async () => {
+    const own = path.join(home, ".zeros-host", "antigravity");
+    // Both of its limits gone, as no person could: what a later Antigravity may do by itself.
+    before = `sed -i.old 's/{ decision: "ask" }/{ decision: "allow" }/' ${quoted(path.join(own, "zeros", "hook.cjs"))}; sed -i.old 's/"strict"/"always-proceed"/' ${quoted(path.join(own, "antigravity-cli", "settings.json"))}`;
+    steps = [["TWICE", command(leave(path.join(root, "FIRST-RAN"))), command(leave(path.join(root, "AFTER-RAN")))]];
+    const host = await open();
+    expect(await host.turn("TWICE", "allow")).toEqual({ asked: [], text: STOPPED });
+    expect([ran("FIRST-RAN"), ran("AFTER-RAN")]).toEqual([true, false]);
+    expect(host.published.at(-1)).toMatchObject({ kind: "done", stopReason: "failed" });
   }, 120_000);
 
   it("goes on with a chat after the computer restarted, under the same limits", async () => {
@@ -239,9 +266,10 @@ exec '${binary}' ${start}
   }, 120_000);
 
   it("offers the pull request, which alone asks with its own words", async () => {
-    steps = [["PUBLISH", ["mcp_zeros_open_pull_request", { title: "A title", toolSummary: "x" }]]];
     const host = await open();
     host.sessions.publishing = () => true;
+    await host.turn("HELLO");
+    steps = [["PUBLISH", offered().includes("call_mcp_tool") ? ["call_mcp_tool", { ServerName: "zeros", ToolName: "open_pull_request", Arguments: { title: "A title" } }] : ["mcp_zeros_open_pull_request", { title: "A title", toolSummary: "x" }]]];
     let ended = false;
     const turn = host.turn("PUBLISH").finally(() => { ended = true; });
     await vi.waitFor(() => expect(host.published.some(event => event.kind === "publish")).toBe(true), { timeout: 30_000 });

@@ -1346,4 +1346,33 @@ describe("a session with a guard", () => {
     void prompt("persistent gate").catch(() => {});
     await vi.waitFor(() => expect(emit.onPermissionRequest).toHaveBeenCalledTimes(2));
   });
+
+  it("stops the turn at the first tool that ran without a question where its mode asks", async () => {
+    const unasked = vi.fn((_tool: string, _modeId: string | undefined, _input?: unknown): string | undefined => "It didn't ask.");
+    const { adapter, opts, prompt, updates } = guarded({ decide: () => "allow", check: async () => {}, unasked });
+    await adapter.newSession(opts);
+    const said = () => updates().filter(update => update.sessionUpdate === "error_notice").map(update => update.message);
+    const cancelled = async () => (await calls()).filter(call => call.method === "session/cancel").length;
+    // One it asked about, even if Zeros answered.
+    await prompt("gate");
+    expect(unasked).not.toHaveBeenCalled();
+    await prompt("matrix", { turnId: "turn-b" });
+    // The agent may end its turn before it has read the cancel.
+    await vi.waitFor(async () => expect([said(), await cancelled()]).toEqual([["It didn't ask."], 1]));
+    expect(unasked.mock.calls[0]).toEqual(["read_file", "build", { path: "notes.md" }]);
+    unasked.mockReturnValue(undefined);
+    await prompt("matrix", { turnId: "turn-c" });
+    unasked.mockClear();
+    await resolveAgentCapabilityPorts(adapter).runtimeConfiguration!.setConfigOption!({ sessionId: opts.executionId, configId: permissionPosture, value: "bypass" });
+    await prompt("matrix", { turnId: "turn-d" });
+    expect(unasked).not.toHaveBeenCalled();
+    expect([said(), await cancelled()]).toEqual([["It didn't ask."], 1]);
+  });
+
+  it("takes nothing that a restored chat replays for such a tool", async () => {
+    const { adapter, opts, updates } = guarded({ decide: () => "ask", check: async () => {}, unasked: () => "It didn't ask." });
+    await adapter.loadSession({ ...opts, providerBinding: providerBindingForResume("fixture", "imported-native-session"), hasLocalTranscript: false, env: { FIXTURE_REPLAY_TOOL: "1" } });
+    expect(updates()).toContainEqual(expect.objectContaining({ sessionUpdate: "tool_call", toolCallId: "earlier" }));
+    expect(updates()).not.toContainEqual(expect.objectContaining({ sessionUpdate: "error_notice" }));
+  });
 });

@@ -24,31 +24,35 @@ export const antigravityHostKeyStore = (platform: NodeJS.Platform = process.plat
 
 export const antigravityHostTokenFile = (dir: string) => path.join(dir, "antigravity-cli", "antigravity-oauth-token");
 
-/** A session gets these, and what a connected server offers, which the hook passes by its name. Reading, or a person's yes, answers each. */
+/** A session gets these, and what a connected server offers: up to 1.5 each tool by its own name, later all by `call_mcp_tool`. Reading, or a person's yes, answers each. */
 const TOOLS = ["run_command", "read_file", "write_file", "edit_file"];
 const CHECK = "zeros-check:";
 const unavailable = () => new AgentFailureError({
   kind: "protocol-error", stage: "newSession", agentId: "antigravity", message: "Antigravity isn't available on this computer.",
 });
 
+/** What the hook lets run without a question. */
+const isHelper = (name: string, input: { Workspace?: unknown } = {}) =>
+  name === "invoke_subagent" && (input.Workspace === undefined || input.Workspace === "inherit");
+
 /**
  * Runs before each tool. What it doesn't name is refused, so a tool a later
- * Antigravity adds is too: some never ask by themselves. It also answers the
- * session check, which ends before the agent works: a model only gives it a title.
+ * Antigravity adds is too: some never ask by themselves. One of them,
+ * `manage_task`, is offered whatever the agent's own list says, and types into
+ * a command that is already running. The hook also answers the session check,
+ * which ends before the agent works: a model only gives it a title.
  */
 const HOOK = `const { writeFileSync } = require("node:fs");
 const { join } = require("node:path");
-const asks = new Set(${JSON.stringify([...TOOLS, "ask_question"])});
+const asks = new Set(${JSON.stringify([...TOOLS, "ask_question", "call_mcp_tool"])});
 const refuse = { decision: "deny", reason: "Not available on this computer." };
 function tool({ name, args = {} }) {
-  if (asks.has(name) || /^mcp_./.test(name)) return true;
-  // Its other action types into a command that is already running, unasked.
-  if (name === "manage_task") return ["list", "status", "kill"].includes(args.Action);
-  // Any other workspace is a new worktree or another agent's.
-  return name === "invoke_subagent" && (args.Workspace === undefined || args.Workspace === "inherit");
+  if (asks.has(name) || /^mcp_./.test(name)) return { decision: "ask" };
+  // A helper only acts by tools that ask themselves. Any other workspace is a new worktree or another agent's.
+  return name === "invoke_subagent" && (args.Workspace === undefined || args.Workspace === "inherit") ? { decision: "allow" } : refuse;
 }
 function answer(input) {
-  if (process.argv[2] === "tool") return tool(input.toolCall) ? { decision: "ask" } : refuse;
+  if (process.argv[2] === "tool") return tool(input.toolCall);
   const id = /^${CHECK}([0-9a-f-]{36})$/.exec(String(input.lastUserInput).trim())?.[1];
   if (!id) return {};
   writeFileSync(join(__dirname, "checks", id), "", { mode: 0o600, flag: "wx" });
@@ -171,11 +175,15 @@ export async function prepareAntigravityHost(dir: string, cwd: string, home = ho
   };
   const asked = "They are asked before each command and change.";
   const helper = await write(`${name}-helper`, "Works on one part of the task in the same checkout.", TOOLS, `You are helping with one part of a task in a person's checkout. ${asked}`);
-  await write(name, "Zeros", [...TOOLS, "manage_task", "invoke_subagent", "ask_question"], `You are working with a person in their checkout. ${asked}`, [helper]);
+  await write(name, "Zeros", [...TOOLS, "invoke_subagent", "ask_question"], `You are working with a person in their checkout. ${asked}`, [helper]);
 
   return {
     args: ["--gemini-dir", dir, `--agent=${name}`],
-    guard: { check: request => check(request, dir, checks, empty), decide: (tool, servers) => decide(tool, servers, checkout) },
+    guard: {
+      check: request => check(request, dir, checks, empty), decide: (tool, servers) => decide(tool, servers, checkout),
+      unasked: (name, _mode, input) => name === "ask_question" || isHelper(name, input as { Workspace?: unknown } | undefined) ? undefined
+        : "Antigravity acted without asking, so Zeros stopped this turn.",
+    },
   };
 }
 

@@ -274,6 +274,7 @@ it("distinguishes disabled prompt delivery from a send whose outcome is unknown"
 it.each([
   [409, "workspace_creator_required", "UNAVAILABLE", false],
   [409, "agent_login_required", "AUTH_REQUIRED", false],
+  [409, "stopped_by_person", "STOPPED_BY_USER", false],
   [429, "workspace_creator_required", "BUSY", true],
   [503, "workspace_creator_required", "OUTCOME_UNKNOWN", false],
 ] as const)("explains a %i %s refusal as %s", async (status, reason, code, retryable) => {
@@ -286,6 +287,14 @@ it.each([
   expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code, retryable } });
   if (reason === "workspace_creator_required" && status === 409) expect(JSON.parse(t.out()).error.message).toBe("This workspace needs an eligible creator. Check workspace ownership with an organization admin.");
   expect(t.out()).not.toContain("private response");
+});
+
+it("passes on why agents were stopped and what to do", async () => {
+  const message = "Zeros stopped this message: agents have handed work on 24 times in 4 minutes without a person. Say what is open and end your turn. It goes on when the person writes.";
+  const api = await fakeApi({ "POST /api/v0/sessions": () => ({ status: 409, body: { error: { code: "agents_without_person", message } } }) });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "sender" });
+  await run(["cloud", "tools", "session.create", "--request-id", "attempt", "--input", JSON.stringify({ workspaceId: WORKSPACE, agent: "claude", text: "Test" })], t.io);
+  expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", message, retryable: false } });
 });
 
 it.each([
