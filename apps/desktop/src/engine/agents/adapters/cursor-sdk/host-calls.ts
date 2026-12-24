@@ -179,7 +179,7 @@ export function cursorHostCalls({ cwd, ripgrep, env, executionBoundary, planning
       const readable = !before?.includes(0) && !after.includes(0);
       await agreed(context, {
         kind: "write", path: target, isNewFile: !before,
-        diff: readable ? createTwoFilesPatch(before ? file : "/dev/null", file, before?.toString("utf8") ?? "", after.toString("utf8")) : `${after.length} bytes, not text`,
+        diff: readable ? shownChange(file, before?.toString("utf8"), after.toString("utf8")) : `${after.length} bytes, not text`,
       });
       const now = bytesOf(await within(file));
       if (await within(file) !== target || (before ? !now?.equals(before) : now)) throw new Error(CHANGED);
@@ -245,6 +245,20 @@ export function cursorHostCalls({ cwd, ripgrep, env, executionBoundary, planning
     if (!parsed.success) throw new Error("These arguments aren't complete.");
     return (run[call as Call] as (args: unknown, context: CursorHostCallContext) => Promise<unknown>)(parsed.data, context);
   };
+}
+
+/**
+ * What a person is shown of a change. Comparing two long files that have
+ * little in common takes minutes, and meanwhile this computer would answer
+ * nobody, so those are shown as all of the old one out and all of the new in.
+ */
+function shownChange(file: string, before: string | undefined, after: string): string {
+  const from = before === undefined ? "/dev/null" : file, compared = createTwoFilesPatch(from, file, before ?? "", after, undefined, undefined, { timeout: 100 });
+  if (compared !== undefined) return compared;
+  const lines = (text: string, sign: string) => text ? text.replace(/\n$/, "").split("\n").map(line => sign + line) : [];
+  const range = ({ length }: string[]) => length ? `1,${length}` : "0,0";
+  const out = lines(before ?? "", "-"), into = lines(after, "+");
+  return [`--- ${from}`, `+++ ${file}`, `@@ -${range(out)} +${range(into)} @@`, ...out, ...into, ""].join("\n");
 }
 
 /** Keeps the start and the end of what a command prints. */

@@ -105,6 +105,23 @@ describe.skipIf(process.platform === "win32")("Cursor's file and command tools o
     expect([readFileSync(at("readme.md"), "utf8"), readFileSync(at("new.txt"), "utf8"), existsSync(path.join(root, "outside/new.txt"))]).toEqual(["theirs\n", "theirs\n", false]);
   });
 
+  it("shows a long file that is written anew without keeping everybody on this computer waiting", async () => {
+    const { ask, run, at } = setup(), text = (word: string) => Array.from({ length: 10_000 }, (_, line) => `${word} ${line}\n`).join("");
+    writeFileSync(at("long.txt"), text("before"));
+    let last = performance.now(), longest = 0;
+    const timer = setInterval(() => { longest = Math.max(longest, performance.now() - last); last = performance.now(); }, 5);
+    onTestFinished(() => clearInterval(timer));
+    await run("write", { path: at("long.txt"), text: text("after") });
+    await new Promise(done => setTimeout(done, 20));
+    expect(longest).toBeLessThan(2_000);
+    const diff = String(ask.mock.calls[0]![0].diff).split("\n");
+    expect([diff[2], diff[3], diff[10_002], diff[10_003], diff[20_002], diff.length]).toEqual(["@@ -1,10000 +1,10000 @@", "-before 0", "-before 9999", "+after 0", "+after 9999", 20_004]);
+    expect(readFileSync(at("long.txt"), "utf8")).toBe(text("after"));
+    // A long new file takes nothing out.
+    await run("write", { path: at("new.txt"), text: "x\n".repeat(400_000) });
+    expect(String(ask.mock.calls[1]![0].diff).slice(0, 1_000).split("\n").slice(2, 4)).toEqual(["@@ -0,0 +1,400000 @@", "+x"]);
+  }, 60_000);
+
   it("changes nothing while planning", async () => {
     const { ask, run, at } = setup({ planning: true });
     await expect(run("write", { path: at("readme.md"), text: "x" })).rejects.toThrow("Nothing is changed while planning.");
