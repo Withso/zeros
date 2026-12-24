@@ -164,10 +164,11 @@ const requests: { op: string; params?: Record<string, unknown> }[] = [];
 let deferChangeLines = false;
 const pendingChangeLines: (() => void)[] = [];
 let deferDashboardArchives = params.has("defer-dashboard-archives");
-// ?archive-flow: an archive holds until appSidebarFinishArchive, and, like the
+// ?archive-flow: an archive holds until appSidebarFinishArchive, which can also
+// refuse it as the engine does with the given context, and, like the
 // engine's lifecycle single-flight, a restore during it is refused.
 const archiveFlow = params.has("archive-flow");
-const pendingArchives = new Map<string, () => void>();
+const pendingArchives = new Map<string, (refusal?: Record<string, unknown>) => void>();
 let failDashboardArchives = false;
 const pendingDashboardArchives: { resolve: () => void; reject: (error: Error) => void }[] = [];
 const resourceTotals = params.has("resource-pressure")
@@ -429,8 +430,10 @@ const fixtureBridge = {
       const index = rows.findIndex(row => row.id === id);
       if (index < 0) throw new Error("Unknown fixture workspace");
       if (pendingArchives.has(id)) throw new Error(`Workspace ${id} is already being archived`);
-      if (message.op === "workspace.archive") await new Promise<void>(resolve => pendingArchives.set(id, resolve));
+      const refusal = message.op === "workspace.archive"
+        ? await new Promise<Record<string, unknown> | undefined>(resolve => pendingArchives.set(id, resolve)) : undefined;
       pendingArchives.delete(id);
+      if (refusal) return { type: "WORKSPACE_ERROR", op: message.op, code: "VALIDATION_FAILED", message: "Refused", context: refusal };
       rows[index] = { ...rows[index], ...(message.op === "workspace.archive"
         ? { archivedAt: Date.now(), present: false } : { archivedAt: null, present: true }) };
       return { type: "WORKSPACE_RESPONSE", result: message.op === "workspace.restore"
@@ -779,7 +782,7 @@ Object.assign(window, {
     finishPendingCreate(token);
   },
   appSidebarArchivePending: (id: string) => pendingArchives.has(id),
-  appSidebarFinishArchive: (id: string) => pendingArchives.get(id)?.(),
+  appSidebarFinishArchive: (id: string, refusal?: Record<string, unknown>) => pendingArchives.get(id)?.(refusal),
   appSidebarUpdateWorkspace: (id: string, patch: Partial<Workspace>) => {
     const index = rows.findIndex(row => row.id === id);
     if (index < 0) throw new Error("Unknown fixture workspace");

@@ -15,7 +15,7 @@
 
 import { projectGroupLookup } from "./project-identity";
 import { Button } from "../shared/ui/primitives/button";
-import { createElement, Fragment, useCallback } from "react";
+import { createElement, Fragment, useCallback, type ReactNode } from "react";
 import { unstable_batchedUpdates } from "react-dom";
 import { forgetAdoptedWorktree, recordAdoptedWorktree } from "./adopted-worktrees";
 
@@ -43,8 +43,9 @@ import { branchDisplayName } from "../shared/lib/branch-name";
 import { trackGitOp } from "../platform/observability/analytics/agent-events";
 import { plainGitFailure } from "../platform/plain-git-failure";
 import { copyToClipboard } from "../shared/lib/clipboard";
+import { getInAppInteractionVersion } from "../shared/ui/focus-navigation";
 import { toast } from "../shared/ui/primitives/elements";
-import { closeShellTabsForWorkspace, openShellWorkspace } from "../shell/shell-tabs-actions";
+import { closeShellTabsForWorkspace, openShellWorkspace, type ReopenTabs } from "../shell/shell-tabs-actions";
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
 import { forgetDesignLayerDisclosure } from "../features/design-workspace/state/design-layer-disclosure";
@@ -643,6 +644,9 @@ interface ArchiveFlight {
   restoreOpts?: RestoreFeedbackOptions;
   /** A cloud Unarchive sent while the archive was still stopping the machine. */
   cloudUndone?: boolean;
+  /** Puts back what the click closed, for an archive that ends with the
+   * workspace live. An Undo puts it back itself, and drops this. */
+  putBack?: (workspace: Workspace) => void;
 }
 const archiveFlights = new Map<string, ArchiveFlight>();
 
@@ -656,32 +660,59 @@ export async function archiveWorkspaceWithFeedback(
   opts?: ArchiveFeedbackOptions,
 ): Promise<void> {
   if (isLocalMainWorkspace(workspace)) return; // defensive — UI hides it anyway
-  const flight = archiveFlights.get(workspace.id);
-  if (flight) {
-    // Archive again after an Unarchive the operation has not caught up with.
-    if (flight.desired === "live") {
-      Object.assign(flight, { desired: "archived", dispatch, opts });
-      unstable_batchedUpdates(() => {
-        beginWorkspaceArchive(workspace.id, workspace);
-        repointViewIfActive(workspace, dispatch);
-      });
-    }
-    return;
+  const running = archiveFlights.get(workspace.id);
+  if (running ? running.desired === "archived" : isWorkspaceArchiving(workspace.id)) return;
+  const flight: ArchiveFlight = running ?? { desired: "archived", phase: "archive", dispatch };
+  Object.assign(flight, { desired: "archived", dispatch, opts });
+  archiveFlights.set(workspace.id, flight);
+  if (!opts?.mergedPullRequest) {
+    // Its tab closes first, so the view lands on the neighbouring tab rather
+    // than wherever repointViewIfActive would go. Undo brings both back.
+    const wasOpen = workspaceIsOpen(workspace);
+    const reopenTabs = closeShellTabsForWorkspace(workspace.path);
+    showArchivedToast(workspace, reopenTabs, wasOpen);
+    leaveArchiving(workspace, flight, reopenTabs, wasOpen);
   }
-  if (isWorkspaceArchiving(workspace.id)) return;
-  archiveFlights.set(workspace.id, { desired: "archived", phase: "archive", dispatch, opts });
-  // Its tab closes first, so the view lands on the neighbouring tab rather
-  // than wherever repointViewIfActive would go. Undo brings both back.
-  if (!opts?.mergedPullRequest) showArchivedToast(workspace);
-  // The click publishes its complete destination before yielding to I/O. Keep
-  // confirmed rows, runtime state, and drafts until the operation finishes.
+  // Archived again after an Unarchive the operation has not caught up with:
+  // that operation carries it on.
+  if (!running) await runArchive(workspace, dispatch);
+}
+
+/** The click publishes its complete destination before yielding to I/O. Keep
+ * confirmed rows, runtime state, and drafts until the operation finishes. */
+function leaveArchiving(workspace: Workspace, flight: ArchiveFlight, reopenTabs: ReopenTabs | null, wasOpen: boolean): void {
   unstable_batchedUpdates(() => {
-    if (!opts?.mergedPullRequest) {
-      beginWorkspaceArchive(workspace.id, workspace);
-      repointViewIfActive(workspace, dispatch);
-    }
+    beginWorkspaceArchive(workspace.id, workspace);
+    repointViewIfActive(workspace, flight.dispatch);
   });
-  await runArchive(workspace, dispatch);
+  const landed = viewOnScreen(), input = getInAppInteractionVersion();
+  // Opening a workspace hands its composer the keyboard, so never under somebody's hands: any click or key since
+  // means that they went on, also in the neighbour itself.
+  flight.putBack = (live) => putArchivedBack(live, reopenTabs,
+    wasOpen && input === getInAppInteractionVersion() && sameView(landed, viewOnScreen()));
+}
+
+/** Reopen the tabs an archive closed, and with `show` the workspace too. */
+function putArchivedBack(workspace: Workspace, reopenTabs: ReopenTabs | null, show: boolean): void {
+  if (reopenTabs) reopenTabs(show ? workspace : undefined);
+  else if (show) openShellWorkspace(workspace);
+}
+
+function viewOnScreen() {
+  const state = useWorkspaceStore.getState();
+  return {
+    place: JSON.stringify([
+      getActiveOrganizationIdSnapshot(), state.activePage, selectActiveFolder(state),
+      state.activeRepoId, state.createWorkspaceProjectId,
+    ]),
+    chatId: state.activeChatId,
+  };
+}
+
+/** Whether the user stayed where the archive left them. A workspace without a
+ * chat gets one by itself; any other chat is one the user opened. */
+function sameView(landed: ReturnType<typeof viewOnScreen>, now: ReturnType<typeof viewOnScreen>): boolean {
+  return landed.place === now.place && (landed.chatId === null || landed.chatId === now.chatId);
 }
 
 /** The newest confirmed archived row per workspace: the Archived toast's Undo
@@ -692,9 +723,7 @@ const archivedToastId = (workspaceId: string) => `archived-${workspaceId}`;
 
 /** Every manual archive says so, with Undo. Its tabs close at once; Undo puts
  * them back and, when it was the open workspace, opens it again. */
-function showArchivedToast(workspace: Workspace): void {
-  const wasOpen = workspaceIsOpen(workspace);
-  const reopenTabs = closeShellTabsForWorkspace(workspace.path);
+function showArchivedToast(workspace: Workspace, reopenTabs: ReopenTabs | null, wasOpen: boolean): void {
   const label = workspaceDisplayLabel(workspace);
   toast(`Archived "${label}"`, {
     id: archivedToastId(workspace.id),
@@ -703,13 +732,44 @@ function showArchivedToast(workspace: Workspace): void {
       onClick: () => {
         void restoreWorkspaceWithFeedback(archivedRowsForUndo.get(workspace.id) ?? workspace, {
           label,
-          onRestored: (result) => {
-            reopenTabs?.();
-            if (wasOpen) openShellWorkspace(result.workspace);
-          },
+          onRestored: (result) => putArchivedBack(result.workspace, reopenTabs, wasOpen),
         });
       },
     },
+  });
+}
+
+/** What an archive that ended live says takes the Archived toast's place, so
+ * the two never lie over each other. */
+function shownArchivedToastId(workspaceId: string): string | undefined {
+  const id = archivedToastId(workspaceId);
+  return toast.isShown(id) ? id : undefined;
+}
+
+/** Ask before archiving again, unless the user has undone the archive. */
+function askToArchive(
+  workspace: Workspace,
+  name: string,
+  title: string,
+  description: string,
+  actions: (again: (opts: ArchiveFeedbackOptions) => void) => ReactNode,
+): void {
+  const flight = archiveFlights.get(workspace.id);
+  const undone = flight?.desired === "live";
+  const shared = undone ? undefined : shownArchivedToastId(workspace.id);
+  settleArchiveLive(workspace, null, shared);
+  if (undone) return;
+  const id = shared ?? `archive-${name}-${workspace.id}`;
+  toast.info(title, {
+    id,
+    description,
+    duration: Infinity,
+    actions: actions((opts) => {
+      // The next Archived toast replaces a shared one; dismissing it first
+      // would take that toast along.
+      if (!shared) toast.dismiss(id);
+      void archiveWorkspaceWithFeedback(workspace, flight?.dispatch ?? useWorkspaceStore.getState().dispatch, { ...flight?.opts, ...opts });
+    }),
   });
 }
 
@@ -761,35 +821,30 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
     }
     const submodules = isGitErrorShape(err) ? err.context?.unsavedSubmodules : null;
     if (Array.isArray(submodules) && submodules.length) {
-      settleArchiveLive(workspace, null);
-      const id = `archive-submodules-${workspace.id}`, more = submodules.length - 1;
-      toast.info(`Archive workspace with unsaved work in ${submodules[0]}${more ? ` and ${more} more` : ""}?`, {
-        id,
-        description: "An archive can't keep files or commits that exist only in a submodule.",
-        duration: Infinity,
-        actions: createElement(Button, { variant: "primary", onClick: () => {
-          toast.dismiss(id);
-          void archiveWorkspaceWithFeedback(workspace, dispatch, { ...opts, confirmedSubmodules: submodules as string[] });
-        } }, "Archive anyway"),
-      });
+      const more = submodules.length - 1;
+      askToArchive(
+        workspace,
+        "submodules",
+        `Archive workspace with unsaved work in ${submodules[0]}${more ? ` and ${more} more` : ""}?`,
+        "An archive can't keep files or commits that exist only in a submodule.",
+        (again) => createElement(Button, {
+          variant: "primary",
+          onClick: () => again({ confirmedSubmodules: submodules as string[] }),
+        }, "Archive anyway"),
+      );
       return;
     }
     const head = isGitErrorShape(err) ? err.context?.unpushedHead : null;
     if (typeof head === "string") {
-      settleArchiveLive(workspace, null);
-      const id = `archive-branch-${workspace.id}`;
-      const archive = (keepBranch: boolean) => {
-        toast.dismiss(id);
-        void archiveWorkspaceWithFeedback(workspace, dispatch, { ...opts, keepBranch, confirmedUnpushedHead: head });
-      };
-      toast.info("Archive workspace with unpushed commits?", {
-        id,
-        description: "This branch has unpushed commits. The archive keeps a local recovery snapshot.",
-        duration: Infinity,
-        actions: createElement(Fragment, null,
-          createElement(Button, { variant: "secondary", onClick: () => archive(true) }, "Archive and keep branch"),
-          createElement(Button, { variant: "primary", onClick: () => archive(false) }, "Archive and delete branch")),
-      });
+      askToArchive(
+        workspace,
+        "branch",
+        "Archive workspace with unpushed commits?",
+        "This branch has unpushed commits. The archive keeps a local recovery snapshot.",
+        (again) => createElement(Fragment, null,
+          createElement(Button, { variant: "secondary", onClick: () => again({ keepBranch: true, confirmedUnpushedHead: head }) }, "Archive and keep branch"),
+          createElement(Button, { variant: "primary", onClick: () => again({ keepBranch: false, confirmedUnpushedHead: head }) }, "Archive and delete branch")),
+      );
       return;
     }
     // A concurrent device permanently deleted the row after this renderer
@@ -852,6 +907,8 @@ function settleArchived(original: Workspace, archived: Workspace): void {
 function settleArchiveLive(
   workspace: Workspace,
   failure: { title: string; description: string; detail?: string; error: unknown } | null,
+  /** The Archived toast's id, when a question is about to take its place. */
+  replacedToastId?: string,
 ): void {
   const flight = archiveFlights.get(workspace.id);
   archiveFlights.delete(workspace.id);
@@ -862,13 +919,17 @@ function settleArchiveLive(
     return;
   }
   clearWorkspaceArchiving(workspace.id);
+  const reported = failure && flight?.desired !== "live";
+  const toastId = reported ? shownArchivedToastId(workspace.id) : replacedToastId;
   // The workspace stayed live, so its Archived toast has nothing to undo.
-  toast.dismiss(archivedToastId(workspace.id));
+  if (!toastId) toast.dismiss(archivedToastId(workspace.id));
   notifyWorkspacesChanged(workspace.repoSlug);
+  flight?.putBack?.(peekLiveWorkspaceUnion().find((row) => row.id === workspace.id) ?? workspace);
   if (!failure) return;
   trackGitOp({ op: "workspace_archive", outcome: "error", error: failure.error });
-  if (flight?.desired !== "live") {
+  if (reported) {
     toast.error(failure.title, {
+      ...(toastId ? { id: toastId } : {}),
       description: failure.description,
       ...(failure.detail ? { details: failure.detail } : {}),
     });
@@ -989,6 +1050,7 @@ export function undoArchiveInFlight(
   if (flight.desired === "archived") {
     flight.desired = "live";
     flight.restoreOpts = opts;
+    delete flight.putBack;
     revertWorkspaceArchivePresentation(workspace.id);
     if (flight.phase === "archive") void undoCloudArchive(workspace, flight);
     const live = peekLiveWorkspaceUnion().find((row) => row.id === workspace.id);
