@@ -133,6 +133,8 @@ export interface LocalElsewherePort {
 export interface LocalOrchestrationPorts {
   /** Absent without an app that could reach another computer. */
   elsewhere?: LocalElsewherePort;
+  /** Asks the person in that chat whether agents may go on without them. Null: nothing runs there that could ask, or it went without an answer. */
+  askToGoOn?(chatId: string, title: string, signal: AbortSignal): Promise<"yes" | "no" | null>;
   /** Engine boot identity (changes on restart). */
   engineId(): string;
   linkScheme(): LocalLinkScheme;

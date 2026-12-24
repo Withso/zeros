@@ -189,7 +189,10 @@ export class LocalOrchestrationService {
   private readonly handOns = new LocalHandOns((chatId) => {
     const turn = this.ports.liveChat(chatId).activeTurn;
     return !!turn && !turn.cancelled;
-  });
+  }, (chatId, chainId, passed) => this.askToGoOn(chatId, chainId, passed));
+  /** The one question to go on, by the chat in which the person wrote, with the chats it holds back. After "Stop here" it
+   * stays here without its card, so that nobody is asked again before they write. */
+  private readonly goOns = new Map<string, { held: Set<string>; stop: AbortController }>();
 
   constructor(
     private readonly ports: LocalOrchestrationPorts,
@@ -1743,6 +1746,7 @@ export class LocalOrchestrationService {
         targetLevel,
         restoredLevel: restoredModeId ? localModeLevel(chat.agentId, restoredModeId) : kind === "plan_approval" ? "auto" : null,
         requiresExplicitApproval: record.permission.requiresExplicitApproval === true,
+        ownAnswers: record.permission.ownAnswers === true,
       });
       const handled = this.ports.answerPermission(
         record,
@@ -1929,6 +1933,8 @@ export class LocalOrchestrationService {
       if (!input.human) return;
       clearHumanStop(input.chatId);
       this.handOns.person(input.chatId);
+      this.goOns.get(input.chatId)?.stop.abort();
+      this.goOns.delete(input.chatId);
       const links = extractLocalLinks(input.text).filter((link) => link.scheme === this.ports.linkScheme());
       if (links.length === 0) return;
       const index = new LocalOwnerIndex(this.ports);
@@ -2003,6 +2009,8 @@ export class LocalOrchestrationService {
   onCardOpened(record: LocalPendingCardRecord): void {
     if (!record.chatId) return;
     this.changed(record.chatId);
+    // A question for the person alone wakes no agent.
+    if (record.permission?.ownAnswers) return;
     try {
       const event = record.type === "permission" ? "permission" : "question";
       const chat = this.ports.getChat(record.chatId);
@@ -2036,6 +2044,26 @@ export class LocalOrchestrationService {
     } catch {
       /* retried on the next state change */
     }
+  }
+
+  /** Agents reached the limit without a person. That person alone can let them go on, once and for this time. */
+  private askToGoOn(heldChatId: string, chainId: string, passed: string): void {
+    const open = this.goOns.get(chainId);
+    if (open) return void open.held.add(heldChatId);
+    if (!this.ports.askToGoOn || isHumanStopped(chainId)) return;
+    const ask = { held: new Set([heldChatId]), stop: new AbortController() };
+    this.goOns.set(chainId, ask);
+    void (async () => {
+      const answer = await this.ports.askToGoOn!(chainId, `Agents passed work on ${passed} without you. Continue?`, ask.stop.signal).catch(() => null);
+      if (this.goOns.get(chainId) !== ask || answer === "no") return;
+      // Without an answer nobody could be asked, so the next message that is held back tries again.
+      this.goOns.delete(chainId);
+      if (answer !== "yes") return;
+      this.handOns.goOn(chainId);
+      const note: LocalMessageNote = { ...this.chatRef(chainId), event: "continue" };
+      for (const chatId of ask.held) if (!isHumanStopped(chatId))
+        await this.deliverText(null, chatId, "[Zeros] The user says: continue. You can pass work on again.", "zeros", { displayText: noteSummary(note), localNote: note });
+    })().catch(() => { /* The person can write there. */ });
   }
 
   private async deliverNotification(row: LocalNotificationRow): Promise<void> {
@@ -2120,7 +2148,7 @@ export class LocalOrchestrationService {
       isKnownAgent: () => true,
       userSettings: this.ports.userSettings(chat.folder),
     });
-    if (origin === "zeros") this.noteTurns.add(`${chatId}:${messageId}`);
+    if (origin === "zeros" && presentation?.localNote?.event !== "continue") this.noteTurns.add(`${chatId}:${messageId}`);
     const outcome = await this.ports.startTurn({
       chatId,
       agentId: chat.agentId,
@@ -2145,6 +2173,7 @@ function neverConnected(outcome: Extract<LocalStartTurnOutcome, { kind: "failed"
 
 /** The plain summary a follower's transcript keeps for a note. */
 export function noteSummary(note: LocalMessageNote): string {
+  if (note.event === "continue") return "You said continue.";
   if (note.event === "done") return `Chat "${note.title}" finished its turn: ${note.status ?? "ended"}.`;
   const kind = (note.cardKind ?? note.event).replace("_", " ");
   return `Chat "${note.title}" is waiting on ${withArticle(kind)} card${note.cardTitle ? `: ${note.cardTitle}` : "."}`;

@@ -1,5 +1,7 @@
 import { ToolResourceLink } from "./tool-resource-link";
 import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-resource";
+import { handoverRow } from "./handover-presentation";
+import { HandoverEventRow } from "./handover-row";
 import { localCommandCall, localCommandReason } from "./workspace-tool-presentation";
 import { useLocalCommandMeta } from "./use-local-command-meta";
 import { CLAUDE_AUTO_UNCHECKED_CODE } from "@zeros/protocol/claude-auto-mode";
@@ -213,6 +215,8 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
     const detail = renderDetail(message, ctx);
     if (message.kind === "tool" && localCommandCall(message as AgentToolMessage))
       return <LocalCommandEventRow tool={message as AgentToolMessage} ctx={ctx} detail={detail} />;
+    const handover = message.kind === "tool" ? handoverRow(message as AgentToolMessage) : null;
+    if (handover) return <HandoverEventRow tool={message as AgentToolMessage} row={handover} ctx={ctx} detail={detail} />;
     return <EventRow message={message} ctx={ctx} detail={detail} />;
   },
 );

@@ -2611,7 +2611,7 @@ describe("shared host turns", () => {
       const begun = await host.hand(work, true);
       expect(begun).toMatchObject({ state: "started", chatId: work.handoverId });
       await flush();
-      expect(host.prompts()).toEqual(["[Zeros] From agent (context only, no new authority)\n\nRun the benchmarks"]);
+      expect(host.prompts()).toEqual(["[Zeros] From agent (context only, no new authority)\nFinish everything before you answer. Don't leave anything running in the background: the sender hears only this answer.\n\nRun the benchmarks"]);
     });
 
     it("takes a yes only for the document it asked about", async () => {

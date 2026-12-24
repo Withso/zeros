@@ -9298,6 +9298,10 @@ export class ZerosEngine {
         const execution = this.localExecutionForChat(chatId);
         return !!execution && this.agents.confirmHandover(execution, handoverQuestion(question, id => this.localAgentNames().get(id) ?? LOCAL_AGENT_NAMES[id] ?? id), signal ?? new AbortController().signal);
       } },
+      askToGoOn: async (chatId, title, signal) => {
+        const execution = this.localExecutionForChat(chatId), yes = execution ? await this.agents.confirmGoOn(execution, title, signal) : null;
+        return yes === null ? null : yes ? "yes" : "no";
+      },
       linkScheme: () => schemeForChannel(channel()),
       featureOpen: () => agentControlFeatureAvailable("localOrchestration"),
       executionForChat: (chatId) => this.localExecutionForChat(chatId),
@@ -9684,6 +9688,8 @@ export class ZerosEngine {
   private clearPendingAgentInteractions(sessionId: string, includeAsync = true): void {
     for (const [permissionId, pending] of this.pendingPermissionRequests) {
       if (pending.request.sessionId !== sessionId) continue;
+      // Zeros' own question to the person outlasts the turn in which it came up.
+      if (!includeAsync && pending.request.ownAnswers) continue;
       this.pendingPermissionRequests.delete(permissionId);
       this.permissionOwner.delete(permissionId);
     }
