@@ -262,33 +262,6 @@ extension PullRequestMark {
     }
 }
 
-/// Until the server sends the Mac's repository logo (Decision 17), a repository shows its initial on a grey tile, as the
-/// Mac does for one without a logo: 20pt beside its heading, 18pt at a row's end, 16pt in the New workspace chip, 36pt
-/// atop a new session. The letter and corners keep the board's proportions at every size.
-struct RepositoryLogo: View {
-    let repository: String
-    @ScaledMetric private var side: Double
-
-    init(repository: String, side: Double = 20) {
-        self.repository = repository
-        // From 20 points up with the names beside it, so a heading's name stays above its rows' names at every text size.
-        _side = ScaledMetric(wrappedValue: side, relativeTo: side > 28 ? .title3 : side < 20 ? .caption : .body)
-    }
-
-    var body: some View {
-        let letter = repository.repositoryName.first.map { String($0).lowercased() } ?? "·"
-        // Drawn, not set as text: a letter this small is a picture, which the accessibility audit would read as text.
-        Canvas { context, size in
-            context.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.width * 0.28),
-                         with: .color(Color("bg4")))
-            context.draw(Text(verbatim: letter).font(.system(size: size.width * 0.55, weight: .bold))
-                .foregroundStyle(ZerosColor.secondary), at: CGPoint(x: size.width / 2, y: size.height / 2))
-        }
-        .frame(width: side, height: side)
-        .accessibilityHidden(true)
-    }
-}
-
 /// One quiet line where the composer sits when this place can't be written to, as on the Send board: a 52pt glass
 /// bar with a small quiet icon and the word.
 struct QuietBar: View {

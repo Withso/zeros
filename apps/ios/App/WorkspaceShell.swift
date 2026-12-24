@@ -206,8 +206,12 @@ struct WorkspaceShell: View {
                 return
             }
             #endif
-            for await online in networkPathUpdates() { scope.chats.connectivity(online: online) }
+            for await online in networkPathUpdates() {
+                scope.chats.connectivity(online: online)
+                if online { Task { await scope.icons.reconnected() } }
+            }
         }
+        .task(id: scenePhase == .active) { if scenePhase == .active { await scope.icons.refresh() } }
         .onChange(of: streamTargets, initial: true) { _, targets in
             guard let native = session.native else { return }
             scope.chats.provesLive = { [weak native] in native?.stream?.provesLive(of: $0) ?? false }

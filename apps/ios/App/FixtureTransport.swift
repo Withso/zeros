@@ -137,6 +137,18 @@ actor FixtureTransport: ShellTransport {
     private var createKeys: [String: String] = [:]
     private var createTries = 0
 
+    /// With `-fixture-lists` the first repository has a picture and the second one of the Mac picker's icons.
+    func repositoryIcons(_ owner: OrganizationKey) throws -> RepositoryIconList {
+        let picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFUlEQVR42mP4XxW5YfJTBiB26fwPADcvB+9mZ8Q6AAAAAElFTkSuQmCC"
+        let icons: [[String: Any]] = [
+            ["repository": "Example/project", "icon": ["kind": "upload", "dataUrl": picture]],
+            ["repository": "example/notes", "icon": ["kind": "lucide", "value": "rocket"]],
+        ]
+        return try decode(["icons": Self.lists ? icons : [], "canEdit": false])
+    }
+
+    func accountPicture(_ account: String) -> RepositoryPicture? { nil }
+
     func branches(_ owner: OrganizationKey, repository: String) throws -> [CloudSourceBranches.Branch] {
         guard owner.account == Self.account, owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
         guard repository == "example/project" else { throw CloudRefusal(status: 404, code: "github_repository_unavailable") }

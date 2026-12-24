@@ -102,7 +102,8 @@ when a turn runs or the workspace isn't ready).
 - Questions show in the chat but can't be answered; approvals and plan reviews aren't built.
 - No pull request / changes card in the chat. No start-of-session marker; the jump-to-latest
   button doesn't count new activity.
-- Repository logos need a server field (Decision 17); a letter tile stands in.
+- A picture inside a repository, which the Mac shows, needs a server field (Decision 17). The phone shows the icon the
+  organization set for everyone, else the picture of the GitHub account, else a letter.
 
 ## Open questions for Arun
 
@@ -115,7 +116,7 @@ when a turn runs or the workspace isn't ready).
 
 Decision numbers are stable on the canvas: 1 Sign in with Apple, 6 AI consent and "AI and data",
 7 OpenAI titles, 12 delete account, 13 reports and email support, 14 Privacy and Terms pages.
-After v1: 15 alerts, 16 light mode, 18 order. Decision 17 (repo logos) needs a server field.
+After v1: 15 alerts, 16 light mode, 18 order. Decision 17 (the picture inside a repository) needs a server field.
 
 ## Known issues
 

@@ -19,7 +19,7 @@ nonisolated enum Route: Hashable, Codable {
     case chat(ChatCacheKey)
 }
 
-protocol ShellTransport: Actor {
+protocol ShellTransport: RepositoryIconReads {
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange>
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult>
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
@@ -41,8 +41,14 @@ protocol ShellTransport: Actor {
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket
 }
 
-/// Reading scripts in tests that never create a workspace.
+/// Reading scripts in tests that never create a workspace or show a repository's icon.
 extension ShellTransport {
+    nonisolated func repositoryIcons(_ owner: OrganizationKey) async throws -> RepositoryIconList {
+        throw ShellError.missingFixture
+    }
+
+    nonisolated func accountPicture(_ account: String) async throws -> RepositoryPicture? { throw ShellError.missingFixture }
+
     nonisolated func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
         throw ShellError.missingFixture
     }
@@ -282,6 +288,7 @@ final class SessionStore {
         // The saved copy can be of an organization you have left since: it goes as a refused read would take it.
         if let shown { await leaveIfGone(shown, name: name) }
         await scope?.workspaces.refreshSaved()
+        await scope?.icons.reconnected()
     }
 
     /// Finishes once who the account is has been saved for the next launch.
@@ -329,6 +336,7 @@ final class OrganizationStores {
     let generation: UUID
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
+    let icons: RepositoryIcons
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
     private let cache: any AppCache
@@ -342,7 +350,9 @@ final class OrganizationStores {
         self.generation = generation
         self.cache = cache
         newWorkspace = WorkspaceDraft(journal: cache, owner: key)
-        let drafts = UnsentDrafts(copy: SavedCopy(journal: cache, owner: key), now: now)
+        let copy = SavedCopy(journal: cache, owner: key)
+        icons = RepositoryIcons(owner: key, transport: transport, copy: copy, now: now)
+        let drafts = UnsentDrafts(copy: copy, now: now)
         let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now, views: views,
                                         saved: cache, drafts: drafts)
         self.workspaces = workspaces
@@ -383,6 +393,7 @@ final class OrganizationStores {
         valid = false
         workspaces.invalidate()
         chats.invalidate()
+        icons.invalidate()
         newWorkspace.invalidate()
     }
 

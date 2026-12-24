@@ -195,6 +195,9 @@ struct LiveTransportTests {
         _ = try await transport.identity(for: key.account)
         CloudProtocol.expect("/v1/cloud-v2/organizations/" + org + "/computer/repositories", try fixture("FixtureRepositories"))
         _ = try await transport.repositories(stores.key)
+        CloudProtocol.expect("/v1/cloud-v2/organizations/" + org + "/repository-icons",
+                             Data(#"{"icons":[{"repository":"example/notes","icon":{"kind":"emoji","value":"🚀"}}],"canEdit":false}"#.utf8))
+        #expect(try await transport.repositoryIcons(stores.key).icons == ["example/notes": .emoji("🚀")])
         CloudProtocol.expect(list + "/" + ws + "/prompts", try fixture("FixturePrompts")) { request in
             let url = try #require(request.url)
             let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)

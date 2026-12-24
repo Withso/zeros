@@ -39,6 +39,7 @@ nonisolated struct SavedCopy: Sendable {
     private static let sessions = "sessions"
     private static let unread = "unread"
     private static let drafts = "drafts"
+    private static let icons = "icons"
 
     private static func list(_ filter: ListFilter) -> String {
         "list." + filter.archived.rawValue + (filter.mine ? ".mine" : "")
@@ -104,6 +105,16 @@ nonisolated struct SavedCopy: Sendable {
     @concurrent func save(_ unread: WorkspaceUnread, at date: Date) async {
         guard let value = try? JSONEncoder().encode(unread) else { return }
         try? await journal.save([SavedReadChange(Self.unread, in: organization, value: value)], of: owner.account, at: date)
+    }
+
+    @concurrent func icons() async -> SavedRepositoryIcons? {
+        guard let read = try? await journal.savedRead(Self.icons, in: organization, of: owner.account) else { return nil }
+        return try? JSONDecoder().decode(SavedRepositoryIcons.self, from: read.value)
+    }
+
+    @concurrent func save(_ icons: SavedRepositoryIcons, at date: Date) async {
+        guard let value = try? JSONEncoder().encode(icons) else { return }
+        try? await journal.save([SavedReadChange(Self.icons, in: organization, value: value)], of: owner.account, at: date)
     }
 
     /// The words not sent yet, by lowercase workspace id and chat.

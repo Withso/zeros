@@ -5,6 +5,7 @@ public enum CloudReadRoute: String, Sendable {
     case list = "/v1/cloud-v2/workspaces"
     case detail = "/v1/cloud-v2/workspaces/:id"
     case repositories = "/v1/cloud-v2/organizations/:org/computer/repositories"
+    case repositoryIcons = "/v1/cloud-v2/organizations/:org/repository-icons"
     case branches = "/v1/cloud-v2/organizations/:org/github/repositories/:owner/:name/branches"
     case create = "/v1/cloud-v2/workspaces [create]"
     case sessions = "/v1/cloud-v2/workspaces/:id/history [chats.list]"
@@ -32,7 +33,7 @@ public final class RequestDiagnostics: @unchecked Sendable {
 
     func record(_ route: CloudReadRoute, status: Int, elapsed: TimeInterval, bytes: Int) {
         let screen = switch route {
-        case .me, .list: "Home"
+        case .me, .list, .repositoryIcons: "Home"
         case .detail, .sessions: "Workspace"
         case .since, .range, .prompts: "Chat"
         case .send, .stop, .agentOptions, .connect: "Send"

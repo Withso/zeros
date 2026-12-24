@@ -143,6 +143,7 @@ struct WorkspaceHome: View {
         .background(ZerosColor.canvas)
         .tint(ZerosColor.ink)
         .streamRefreshable(online: scope.chats.online) {
+            Task { await scope.icons.refresh(asked: true) }
             await store.openHome(refresh: true)
             return store.page(store.activeFilter)?.failed != true
         }

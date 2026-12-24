@@ -49,6 +49,7 @@ private struct SessionRoot: View {
                 SignInScreen(account: account)
             } else if let scope = session.scope {
                 WorkspaceShell(session: session, link: $link, scope: scope)
+                    .environment(scope.icons)
                     .id(scope.generation)
             } else if let name = session.removed {
                 AccessAccountFrame(session: session) { AccessRemovedScreen(session: session, name: name) }
