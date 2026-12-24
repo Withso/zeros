@@ -12,6 +12,8 @@ type Start = Extract<ElsewhereAction, { operation: "session.create" }>["input"];
 type Sender = { chatId: string; title: string; workspaceId: string; mode: LocalModeLevel; lead: { workspaceId: string; chatId: string } };
 type Begun = Extract<HandoverSent, { chatId: string }>;
 const POLL_MS = 3_000, AWAY_MS = 60_000, SETTLES_MS = 2_000, LISTED = 20, UNNAMED = "Untitled";
+/** When a no to work in Cloud asks again to stop it: longer than Zeros takes to begin one. */
+const NO_COUNTS_MS = [0, 5_000, 20_000, 60_000];
 /** A session's ID that names another place: a computer, or Cloud. */
 export const elsewhereId = (sessionId: string): boolean => sessionId.startsWith("remote:") || sessionId.startsWith("cloud:");
 const failed = ({ code, message, retryable }: HandedOverFailure) => new LocalOrchestrationError(code, message, { retryable });
@@ -61,7 +63,7 @@ export class LocalElsewhere {
       const { computer, repository, owner, always } = sent;
       const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, always, chat: chat === UNNAMED ? null : chat, draft }, signal);
       // "Always" can let it begin in Cloud while the answer to that first question is lost. Whoever says no then ends it too.
-      if (!yes && (to.kind === "chat" ? to.chat : to.at).at === "cloud") void this.port.stop(CLOUD, [draft.handoverId]).catch(() => {});
+      if (!yes && (to.kind === "chat" ? to.chat : to.at).at === "cloud") void this.neverBegins(draft.handoverId);
       // The card can stay open for long: the turn, a Stop and the bounds count as they are now.
       allowed();
       if (!yes) throw failed(notAgreed(computer));
@@ -72,6 +74,14 @@ export class LocalElsewhere {
     if (!("chatId" in sent) || sent.state === "dropped") throw failed(notBegun(sent, "")!);
     this.handOns.sendElsewhere();
     return sent;
+  }
+
+  /** Zeros can still be making the workspace for that first question, which takes a while. Then there is nothing to stop yet. */
+  private async neverBegins(handoverId: string): Promise<void> {
+    for (const wait of NO_COUNTS_MS) {
+      if (wait) await new Promise(resolve => { setTimeout(resolve, wait).unref?.(); });
+      if (await this.port.stop(CLOUD, [handoverId]).then(() => true, () => false)) return;
+    }
   }
 
   /** Only chats to which this chat's family has handed work. */

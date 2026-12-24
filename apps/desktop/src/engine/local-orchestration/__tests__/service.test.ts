@@ -2011,6 +2011,21 @@ describe("work for another computer", () => {
       expect(elsewhere.stop).toHaveBeenCalledTimes(1);
     });
 
+    it("asks for that stop until the work is there to stop, and gives up once it can't begin any more", async () => {
+      vi.useFakeTimers();
+      try {
+        elsewhere.confirm.mockResolvedValue(null); const gone = new Error("That work isn't here.");
+        // Zeros was still making its workspace when the person said no.
+        elsewhere.stop.mockRejectedValueOnce(gone).mockRejectedValueOnce(gone).mockResolvedValueOnce({ result: "ended" });
+        await tool("session.create", there, "late"); await vi.advanceTimersByTimeAsync(200_000);
+        const [first] = elsewhere.stop.mock.calls;
+        expect(elsewhere.stop.mock.calls).toEqual([first, first, first]);
+        elsewhere.stop.mockReset().mockRejectedValue(gone);
+        await tool("session.create", there, "never"); await vi.advanceTimersByTimeAsync(600_000);
+        expect(elsewhere.stop).toHaveBeenCalledTimes(4);
+      } finally { vi.useRealTimers(); }
+    });
+
     it("stops the last work it sent there, and says when that went on or was over", async () => {
       await tool("session.create", there, "one");
       const cancel = async (from = "p") => tool("session.cancel", { sessionId: cloud }, undefined, from), number = () => elsewhere.stop.mock.calls.at(-1)![1][0], drafts = () => elsewhere.send.mock.calls.map(([draft]) => draft.handoverId);
