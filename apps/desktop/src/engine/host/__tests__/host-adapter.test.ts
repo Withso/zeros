@@ -23,7 +23,8 @@ import {
   HostAdapter, HOST_IMPLEMENTED_OPERATIONS, hostDiagnosticCategory,
   type HostAnswerResponse, type HostDiagnostic, type HostDiffView, type HostEnginePort, type HostChatView, type RemoteHostEvent,
 } from "../adapter";
-import { CHECKOUT_REFUSALS, CheckoutRefused } from "../../../../shared/remote-checkout-contract";
+import { CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain } from "../../../../shared/remote-checkout-contract";
+import { TransferStopped } from "../publish-branch";
 import { HostWorkspaceBindings } from "../bindings";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixture-provider";
 import { HostFixtureEdits, HostTranscript } from "../transcript";
@@ -3283,12 +3284,13 @@ describe("shared host turns", () => {
     const signature = device.sign(remoteGithubSigned("intent", payload));
     const params = { project, intent: { signature, deviceKey: device.publicKey, payload } };
     const first = await host.adapter.operate(me, input, params);
-    expect(first).toMatchObject({ ok: false, error: { code: "github-unavailable" } });
+    // An error of the host's own that nothing names: not GitHub's fault.
+    expect(first).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
     expect(seen).toBe(true);
     const status = await host.adapter.status(me, input, { project });
     expect(status).toMatchObject({ ok: true, result: { state: "failed" } });
     const retry = await host.adapter.operate(me, input, params);
-    expect(retry).toMatchObject({ ok: false, error: { code: "github-unavailable" } });
+    expect(retry).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
     expect(ask).toHaveBeenCalledTimes(1);
     const saved = host.db.serialize();
     const shown = JSON.stringify([first, status, retry, host.events, host.diagnostics]);
@@ -3300,9 +3302,11 @@ describe("shared host turns", () => {
     const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 4, base: "main", added: [] as string[], leftOut: [] as string[] };
     async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean } = {}) {
       const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [];
-      const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null, refuses: false };
+      const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null, refuses: false,
+        throws: null as Error | null };
       const ask = vi.fn(async ({ payload }: { payload: string }) => {
         const { intent, pullRequest } = JSON.parse(payload), { use } = JSON.parse(intent.payload);
+        if (use !== "push" && state.github === "offline") throw new Error("offline");
         return Buffer.from(JSON.stringify(use === "push" ? { state: "token", token: randomUUID(), expiresInMs: 60_000 }
           : state.github === "pull-request" ? { state: "pull-request", number: 12, url: "https://github.com/test/web/pull/12", existing: !pullRequest } : { state: "refused", reason: state.github }));
       });
@@ -3317,6 +3321,7 @@ describe("shared host turns", () => {
         changeCheckout: async (_: string, __: string, { params }: { params: { expectedHead: string; expectedRemote: string | null } }, current: () => boolean) => {
           if (!current()) return null;
           pushes.push(params.expectedRemote);
+          if (state.throws) throw state.throws;
           const same = params.expectedRemote === state.remote && !state.refuses;
           return { project, branch: "zeros/" + host.workspaceId, sha: same ? params.expectedHead : state.remote, state: same ? "published" : "conflict" };
         } });
@@ -3378,6 +3383,13 @@ describe("shared host turns", () => {
       ["GitHub has other commits", { remote: "e".repeat(40), refuses: true }, { state: "stopped", reason: "conflict", done: "committed" }, 1],
       ["GitHub has nothing to open", { github: "pull-request-empty" }, { state: "stopped", reason: "pull-request-empty", done: "pushed" }, 2],
       ["the person isn't connected any more", { github: "github-app-required" }, { state: "stopped", reason: "github-app-required", done: "pushed" }, 2],
+      // As the host's port says it once the push began and its answer was lost: it may be on GitHub.
+      ["the push's answer never came back", { throws: new CheckoutUncertain() }, { state: "stopped", reason: "push-unfinished" }, 1],
+      ["this computer can't reach GitHub", { throws: new TransferStopped("github-unreachable", "connect", "no host") }, { state: "stopped", reason: "github-unreachable", done: "committed" }, 1],
+      ["GitHub refuses the push itself", { throws: new TransferStopped("publish-refused", "push", "http 403", true) }, { state: "stopped", reason: "publish-refused", done: "committed" }, 1],
+      ["something of this computer's own fails", { throws: new Error("x") }, { state: "stopped", reason: "host-failed", done: "committed" }, 1],
+      ["Zeros can't be asked for the pull request", { github: "offline" }, { state: "stopped", reason: "pull-request-unavailable", done: "pushed" }, 2],
+      ["the person may not open pull requests", { github: "not-allowed" }, { state: "stopped", reason: "capability-not-granted", done: "pushed" }, 2],
     ])("says why it stopped when %s", async (_, change, outcome, asks) => {
       const f = await asked();
       Object.assign(f.state, change);

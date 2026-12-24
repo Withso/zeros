@@ -54,7 +54,10 @@ it("ends a waiting call with its session", async () => {
 });
 
 it("never says that nothing happened once the work is on GitHub", () => {
-  expect(publishText({ state: "stopped", reason: "github-unavailable", done: "pushed" }).text).toBe("The work is pushed, but there is no pull request. GitHub couldn't be reached. Try again later.");
+  expect(publishText({ state: "stopped", reason: "pull-request-unavailable", done: "pushed" }).text).toBe("The work is pushed, but there is no pull request. Zeros couldn't open it just now. Ask once more.");
+  // Everything the control plane may answer for the pull request.
+  for (const reason of ["not-a-member", "capability-not-granted", "github-app-required", "repository-refused", "device-clock-wrong", "pull-request-empty", "pull-request-refused"])
+    expect(publishText({ state: "stopped", reason, done: "pushed" }).text, reason).not.toMatch(/Nothing was pushed|couldn't be reached/);
   expect(publishText({ state: "stopped", reason: "conflict", done: "committed" }).text).toMatch(/^The work is committed here, but not pushed\. GitHub has newer commits/);
   expect(publishText({ state: "stopped", reason: "commit-refused", why: "This commit includes Git LFS files." }).text).toBe("This commit includes Git LFS files.");
   for (const reason of ["host-operation-failed", "operation-in-progress", "private-files-staged", "untracked-files-not-granted"])
@@ -120,3 +123,25 @@ it("touches no conflict, and says what Git itself refuses", async () => {
   writeFileSync(join(c.path, ".gitattributes"), "*.bin filter=lfs\n"); writeFileSync(join(c.path, "big.bin"), "x");
   expect(await press(host, await ask(host))).toMatchObject({ state: "commit-refused", why: expect.stringContaining("big.bin") });
 }, windowsTimeout(60_000));
+
+it("says what is here already after a no, no answer or an ended turn", () => {
+  expect(publishText({ state: "declined" }).text).toBe("The person said no. Nothing more was committed or pushed. Ask them what to change.");
+  expect(publishText({ state: "no-answer" }).text).toBe("Nobody answered within 30 minutes. Nothing more was committed or pushed, and the work is still in the workspace. The person can publish it with the Git button.");
+  expect(publishText({ state: "cancelled" }).text).toBe("The turn ended before the person answered. Nothing more was committed or pushed.");
+});
+
+it("says why a push stopped in the words of the Git button, and that one which may have arrived may have", () => {
+  const stopped = (reason: string, done?: "committed") => publishText({ state: "stopped", reason, ...(done && { done }) }).text;
+  expect(stopped("github-unreachable", "committed")).toBe("The work is committed here, but not pushed. This computer couldn’t reach GitHub. Nothing was pushed or fetched. Check its internet connection, then try again.");
+  expect(stopped("git-stopped", "committed")).toBe("The work is committed here, but not pushed. Git stopped with an error on this computer. Nothing was pushed or fetched. Its log says where.");
+  expect(stopped("git-stopped")).not.toMatch(/internet|connection/);
+  expect(stopped("git-folder-refused")).toBe("This repository shares its Git data with another folder, so Zeros can’t push or fetch here. Nothing was pushed or fetched. Use a full clone instead.");
+  expect(stopped("github-denied")).toMatch(/^GitHub didn’t accept the access for this repository\. Nothing was pushed or fetched\./);
+  expect(stopped("publish-refused", "committed")).toBe("The work is committed here, but not pushed. GitHub did not allow this push with your account. Nothing was pushed.");
+  expect(stopped("access-changed")).toBe("Who can see this workspace changed. Check it, then try again.");
+  expect(stopped("github-unavailable")).toBe("Zeros could not check your GitHub access. Nothing was pushed or fetched. Try again.");
+  expect(stopped("push-unfinished")).toBe("The work is committed here. The push to GitHub didn't finish and may have arrived. Ask once more: Zeros checks that first.");
+  expect(stopped("host-failed", "committed")).toBe("The work is committed here, but not pushed. Something went wrong on this computer. Nothing more was done. Its log says where.");
+  expect(stopped("something-new")).toBe("Something went wrong on this computer. Nothing more was done. Its log says where.");
+  for (const reason of ["toString", "__proto__", "constructor"]) expect(stopped(reason), reason).toMatch(/^Something went wrong/);
+});

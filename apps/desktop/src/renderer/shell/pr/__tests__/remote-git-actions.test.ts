@@ -307,6 +307,16 @@ it("says nothing when the person themselves chose Cancel in the GitHub question"
   expect(panelFailure("github-declined").message).toBe("You chose not to use this GitHub repository. Nothing was pushed or fetched.");
 });
 
+it("says where a push or fetch stopped on the other computer, and an older app's words for what it doesn't know", () => {
+  expect(["git-folder-refused", "github-denied", "github-unreachable", "git-stopped"].map(reason => panelFailure(reason).message)).toEqual([
+    "This repository shares its Git data with another folder, so Zeros can’t push or fetch here. Nothing was pushed or fetched. Use a full clone instead.",
+    "GitHub didn’t accept the access for this repository. Nothing was pushed or fetched. Check that the Zeros GitHub App may use it, then try again.",
+    "This computer couldn’t reach GitHub. Nothing was pushed or fetched. Check its internet connection, then try again.",
+    "Git stopped with an error on this computer. Nothing was pushed or fetched. Its log says where.",
+  ]);
+  expect(panelFailure("outcome-unknown").message).toBe("No answer came back. This may have already happened. Check its status before trying again.");
+});
+
 it("shows a refusal as a toast", async () => {
   h.push.mockRejectedValueOnce(new Error("GitHub has newer commits. Pull them first."));
   const row = await show();

@@ -3,6 +3,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { RemotePullRequestSchema } from "@zeros/protocol/remote-github";
 import { DesignAgentMcpServer, type DesignMcpToolHandler } from "../design/design-agent-mcp";
 import type { AgentSessionToolFactory } from "../agents/session-tools";
@@ -42,18 +43,27 @@ const REASONS: Readonly<Record<string, string>> = {
   "rejected": "GitHub refused the push. The branch's rules on GitHub may be the reason.",
   "pull-request-empty": "The branch has no commits that its target doesn't have.",
   "pull-request-refused": "GitHub refused the pull request.",
+  // Without "done": it says itself what is here, because the push may have arrived.
+  "push-unfinished": "The work is committed here. The push to GitHub didn't finish and may have arrived. Ask once more: Zeros checks that first.",
+  "pull-request-unavailable": "Zeros couldn't open it just now. Ask once more.",
+  "host-failed": "Something went wrong on this computer. Nothing more was done. Its log says where.",
 };
+
+/** The chat's own sentence, else the one a person reads for the same refusal at the Git button. */
+const reasonText = (reason: string) => Object.hasOwn(REASONS, reason) ? REASONS[reason]!
+  : Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason) ? REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS] : REASONS["host-failed"]!;
 
 export function publishText(outcome: PublishOutcome): { text: string; failed: boolean } {
   switch (outcome.state) {
     case "opened": return { failed: false, text: (outcome.existing
       ? `Pushed. This branch already has pull request #${outcome.number}, which now has these commits: ${outcome.url}`
       : `Opened pull request #${outcome.number}: ${outcome.url}`) + (outcome.leftOut ? `\nLeft out: ${outcome.leftOut}. Zeros doesn't publish new files that Changes hides, such as secrets.` : "") };
-    case "declined": return { failed: true, text: "The person said no. Nothing was committed or pushed. Ask them what to change." };
-    case "no-answer": return { failed: true, text: "Nobody answered within 30 minutes. Nothing was committed or pushed, and the work is still in the workspace. The person can publish it with the Git button." };
-    case "cancelled": return { failed: true, text: "The turn ended before the person answered. Nothing was committed or pushed." };
+    // "More": an earlier request may have committed already.
+    case "declined": return { failed: true, text: "The person said no. Nothing more was committed or pushed. Ask them what to change." };
+    case "no-answer": return { failed: true, text: "Nobody answered within 30 minutes. Nothing more was committed or pushed, and the work is still in the workspace. The person can publish it with the Git button." };
+    case "cancelled": return { failed: true, text: "The turn ended before the person answered. Nothing more was committed or pushed." };
     case "stopped": return { failed: true, text: (outcome.done === "pushed" ? "The work is pushed, but there is no pull request. " : outcome.done ? "The work is committed here, but not pushed. " : "") +
-      (outcome.why ?? REASONS[outcome.reason] ?? "GitHub couldn't be reached. Try again later.") };
+      (outcome.why ?? reasonText(outcome.reason)) };
   }
 }
 

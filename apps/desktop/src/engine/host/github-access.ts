@@ -9,11 +9,12 @@ import { canonicalRemoteJson } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { nodeRemoteCrypto } from "./device-keys";
-import type { PublishBinding } from "./publish-branch";
+import { TransferStopped, type PublishBinding, type TransferStop } from "./publish-branch";
 
 type Transfer = Extract<CheckoutWrite, { operation: "git.push" | "git.fetch" }>;
 type Github = Extract<PublishBinding["target"], { kind: "github" }>;
 type Ask = (request: RemoteSignedText) => Promise<Buffer>;
+type Refusal = RemoteAuthorityRefusal | "capability-not-granted" | TransferStop;
 const MAX_REPLY = 4096;
 
 export function askGithubAt(origin: string, fetcher = fetch): Ask {
@@ -73,10 +74,34 @@ export class HostGithubAccess {
     deviceKey(controllerId: string): string | undefined;
     project(repositoryId: string): string | null;
     ask: Ask;
+    /** One line for each push, fetch or pull request that stops: where, why, and after how long. Never the access, a URL, a name or Git's text. */
+    log?: (line: string) => void;
   }) {}
 
+  private stopped(what: "push" | "fetch" | "pull request", started: number, code: string, step?: string, detail?: string) {
+    (this.deps.log ?? (line => console.error(line)))(`GitHub ${what} stopped${step ? " at " + step : ""}: ${code}${detail ? " (" + detail + ")" : ""} after ${Math.floor((Date.now() - started) / 1000)} s`);
+  }
+
   async transfer<T>(scope: PublishBinding["scope"], operationId: string, change: Transfer, allowed: () => boolean,
-    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: RemoteAuthorityRefusal | "capability-not-granted" } | { result: T }> {
+    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
+    const started = Date.now(), use = change.operation === "git.push" ? "push" : "fetch";
+    const refused = (refusal: Refusal, step = "access", detail?: string) => { this.stopped(use, started, refusal, step, detail); return { refusal }; };
+    try {
+      return await this.exchange(scope, operationId, change, allowed, run, refused);
+    } catch (error) {
+      if (error instanceof CheckoutUncertain) {
+        // The push or the record of it began: whatever happened stays to be checked.
+        const cause = (error as { cause?: unknown }).cause, why = cause instanceof TransferStopped ? cause : undefined;
+        this.stopped(use, started, "outcome-unknown", why?.step ?? use, why?.detail);
+        throw error;
+      }
+      if (error instanceof TransferStopped) return refused(error.reason, error.step, error.detail);
+      return refused("host-operation-failed", "");
+    }
+  }
+
+  private async exchange<T>(scope: PublishBinding["scope"], operationId: string, change: Transfer, allowed: () => boolean,
+    run: (target: Github, current: () => boolean) => Promise<T>, refused: (refusal: Refusal) => { refusal: Refusal }): Promise<{ refusal: Refusal } | { result: T }> {
     const { hostId, profileId, controllerId, repositoryId } = scope;
     const use = change.operation === "git.push" ? "push" : "fetch";
     const refusal = use === "push" ? "publish-refused" : "fetch-refused";
@@ -84,31 +109,29 @@ export class HostGithubAccess {
     const { signer } = this.deps;
     const deviceKey = this.deps.deviceKey(controllerId);
     if (!intent || !project || !deviceKey || !remoteGithubIntent(intent, { deviceKey, hostId, profileId, operationId, use, project }) ||
-        !nodeRemoteCrypto.verify(deviceKey, remoteGithubSigned("intent", intent.payload), intent.signature)) return { refusal };
+        !nodeRemoteCrypto.verify(deviceKey, remoteGithubSigned("intent", intent.payload), intent.signature)) return refused(refusal);
     const approved = this.deps.project(repositoryId);
-    if (!approved) return { refusal: "github-not-set" };
-    if (approved !== project || !allowed()) return { refusal };
+    if (!approved) return refused("github-not-set");
+    if (approved !== project || !allowed()) return refused(refusal);
     const payload = canonicalRemoteJson({ format: 1, hostId, profileId, intent } satisfies RemoteGithubRequest);
     const started = Date.now();
-    let token: Buffer | undefined;
+    let token: Buffer | undefined, reply;
     try {
-      const bytes = await this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16),
-        signature: signer.sign(remoteGithubSigned("request", payload)) });
-      let reply;
-      try { reply = decode(bytes); } finally { bytes.fill(0); }
-      if (!reply) return { refusal: "github-unavailable" };
-      if (reply.state === "pull-request" || (reply.state === "refused" && reply.reason.startsWith("pull-request"))) return { refusal: "github-unavailable" };
-      if (reply.state === "refused") return { refusal: reply.reason === "repository-refused" ? refusal :
-        reply.reason === "not-allowed" ? "capability-not-granted" : reply.reason as RemoteAuthorityRefusal };
+      try {
+        const bytes = await this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16),
+          signature: signer.sign(remoteGithubSigned("request", payload)) });
+        try { reply = decode(bytes); } finally { bytes.fill(0); }
+      } catch { return refused("github-unavailable"); }
+      if (!reply) return refused("github-unavailable");
+      if (reply.state === "pull-request" || (reply.state === "refused" && reply.reason.startsWith("pull-request"))) return refused("github-unavailable");
+      if (reply.state === "refused") return refused(reply.reason === "repository-refused" ? refusal :
+        reply.reason === "not-allowed" ? "capability-not-granted" : reply.reason as RemoteAuthorityRefusal);
       token = reply.token;
       const deadline = started + reply.expiresInMs;
       const current = () => Date.now() < deadline && this.deps.deviceKey(controllerId) === deviceKey && this.deps.project(repositoryId) === approved && allowed();
-      if (!current()) return { refusal: "access-changed" };
+      if (!current()) return refused("access-changed");
       const [owner, name] = project.split("/");
       return { result: await run({ kind: "github", owner: owner!, name: name!, token }, current) };
-    } catch (error) {
-      if (error instanceof CheckoutUncertain) throw error;
-      return { refusal: "github-unavailable" };
     } finally { token?.fill(0); }
   }
 
@@ -125,6 +148,12 @@ export class HostGithubAccess {
 
   /** The control plane opens it. This host only passes on what the device signed. */
   async openPullRequest(scope: PublishBinding["scope"], intent: RemoteSignedIntent, pull: RemotePullRequest, allowed: () => boolean): Promise<Exclude<RemoteGithubReply, { state: "token" }> | null> {
+    const started = Date.now(), reply = await this.askToOpen(scope, intent, pull, allowed);
+    if (reply?.state !== "pull-request") this.stopped("pull request", started, reply?.reason ?? "pull-request-unavailable", "open");
+    return reply;
+  }
+
+  private async askToOpen(scope: PublishBinding["scope"], intent: RemoteSignedIntent, pull: RemotePullRequest, allowed: () => boolean): Promise<Exclude<RemoteGithubReply, { state: "token" }> | null> {
     if (!this.signed(scope, intent, "pull-request", pull) || !allowed()) return null;
     const { signer } = this.deps;
     const payload = canonicalRemoteJson({ format: 1, hostId: scope.hostId, profileId: scope.profileId, intent, pullRequest: pull } satisfies RemoteGithubRequest);
