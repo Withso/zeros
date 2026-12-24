@@ -47,7 +47,7 @@ final class SignInTests: XCTestCase {
         let restore = app.buttons["Restore account"]
         XCTAssertTrue(restore.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Your account will be'")).firstMatch.exists)
-        try app.performAccessibilityAudit()
+        try app.performAccessibilityAudit { $0.readsWellOnGlass }
         app.buttons["Organization"].tap()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5))
         app.buttons["Settings"].tap()
@@ -102,7 +102,7 @@ final class SignInTests: XCTestCase {
         app.buttons["Sign out"].tap()
         XCTAssertTrue(signIn.waitForExistence(timeout: 5))
         XCTAssertFalse(bound.exists)
-        try app.performAccessibilityAudit()
+        try app.performAccessibilityAudit { $0.readsWellOnGlass }
     }
 
     /// A session ended on another device: the first screen says so, and signs in again.

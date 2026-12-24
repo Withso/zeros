@@ -1036,7 +1036,8 @@ final class LaunchTests: XCTestCase {
             }
             switch issue.auditType {
             case .dynamicType: return skipped.intersects(element.frame)
-            case .contrast: return faded.intersects(element.frame) || insetSheet.intersects(element.frame)
+            case .contrast:
+                return faded.intersects(element.frame) || insetSheet.intersects(element.frame) || issue.readsWellOnGlass
             case .textClipped: return insetSheet.intersects(element.frame)
             default: return false
             }

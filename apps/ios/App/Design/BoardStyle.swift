@@ -466,6 +466,7 @@ private struct BoardBottomBar<Bar: View>: ViewModifier {
     let bar: () -> Bar
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
     @State private var bottom: CGFloat = 0
+    @Environment(\.placeShown) private var shown
     /// How far above the bar the list starts to fade.
     private static var fade: CGFloat { 46 }
 
@@ -478,6 +479,8 @@ private struct BoardBottomBar<Bar: View>: ViewModifier {
             .contentMargins(.bottom, Self.fade, for: .scrollContent)
             .safeAreaBar(edge: .bottom) {
                 bar().padding(.bottom, BottomGap.of(bottom))
+                    // iOS 27 doesn't hide a bar along with the list it stands on.
+                    .accessibilityHidden(!shown)
                     .frame(maxWidth: .infinity)
                     .background {
                         VStack(spacing: 0) {
