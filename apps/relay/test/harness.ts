@@ -1,5 +1,5 @@
 import { issueHostTicket, type ReservationResult } from "../src/issuer";
-import { encode, registrationMessage } from "../src/ticket";
+import { encode, registrationMessage, type Environment } from "../src/ticket";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -154,12 +154,13 @@ export async function ticket(
   owner = key(),
   roomId = id(),
   pair = ed25519.keygen(),
+  environment: Environment = "dev",
 ) {
   const ledger = await ownerRooms(owner);
   const roomKey = encode(pair.publicKey);
   const result = await issueHostTicket(
     {
-      environment: "dev",
+      environment,
       currentHost: () => ({ owner, session: "session" }),
       reserve: (...args) => ledger.reserve(...args),
       sign: (message) => ed25519.sign(message, issuer.secretKey),
@@ -175,7 +176,7 @@ export async function ticket(
     Authorization: "Bearer " + result.ticket,
     "X-Zeros-Room-Proof": proof,
   };
-  return { headers, slot: result.slot, ledger, owner, roomId, roomKey, pair };
+  return { headers, slot: result.slot, ledger, owner, roomId, roomKey, pair, environment };
 }
 
 export async function register(

@@ -36,12 +36,14 @@ export type Policy = {
 export class Directory extends DurableObject<Bindings> {
   // Only private bindings can change policy or add a registered public key.
   policy(): Policy {
-    const rehearsal = this.env.ENVIRONMENT === "dev" || this.env.ENVIRONMENT === "staging";
+    const { ENVIRONMENT: environment, ENABLED: switched } = this.env;
+    // Alpha has no operator route: whoever deploys it switches it, and open rooms read that here within a minute.
+    const on = environment === "dev" || environment === "staging" || (environment === "alpha" && switched === "1");
     return (
       this.ctx.storage.kv.get<Policy>("policy") ?? {
-        enabled: rehearsal,
+        enabled: on,
         epoch: 1,
-        budgetAvailable: rehearsal,
+        budgetAvailable: on,
       }
     );
   }

@@ -509,10 +509,9 @@ it("frees the account's room only while the host is stopped", async () => {
   const other = join(w.dir, "other");
   await w.init(other);
   const otherBase = ["--relay", w.origin, "--profile", other, "--preview", LEASE];
-  await w.reserveElsewhere();
-  await w.reserveElsewhere();
+  for (let other = 1; other < 10; other++) await w.reserveElsewhere();
   expect(await w.run(otherBase).done).toBe(SERVICE_EXIT.needsAttention);
-  expect(w.errors.pop()).toBe("This account already has three Relay rooms.");
+  expect(w.errors.pop()).toBe("You can connect up to 10 computers. Remove one in Settings › Machines first.");
 
   expect(await w.remove(w.base)).toBe(2);
   expect(w.errors.pop()).toBe(RELAY_REMOVE_USAGE);

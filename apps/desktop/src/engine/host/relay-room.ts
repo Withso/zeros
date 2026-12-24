@@ -84,7 +84,7 @@ export async function provisionRoom(ask: RoomIssuer, target: TestRelayTarget, sa
     if (removed.status !== 204) throw new Refused("Relay could not release this reservation. Retry later.", SERVICE_EXIT.retryLater);
     reserved = await reserve();
   }
-  if (reserved.status === "room-limit") throw new Refused("This account already has three Relay rooms.", SERVICE_EXIT.needsAttention, "room-limit");
+  if (reserved.status === "room-limit") throw new Refused("You can connect up to 10 computers. Remove one in Settings › Machines first.", SERVICE_EXIT.needsAttention, "room-limit");
   if (reserved.status === "ticket-limit") throw new Refused("Too many Relay reservations this hour. Retry later.", SERVICE_EXIT.retryLater, "ticket-limit");
   const { reservation: r } = reservation.parse(reserved);
   if (r.roomId !== roomId || r.roomKey !== signer.publicKey) throw new Refused("Relay reserved a different room.");
