@@ -1163,6 +1163,12 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ALTER TABLE host_relay_generations_23 RENAME TO host_relay_generations;
     `,
   },
+  {
+    version: 24,
+    name: "connections paused by Zeros",
+    // Since when. NULL: they are not.
+    sql: `ALTER TABLE host_directory ADD COLUMN paused_at INTEGER;`,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

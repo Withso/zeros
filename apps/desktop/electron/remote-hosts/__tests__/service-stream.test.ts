@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { applyRemoteStream, type RemoteHostContent } from "../../../src/renderer/platform/bridge/remote-host-stream";
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { HostDirectory } from "../../../src/engine/host/host-directory";
 import { askDirectoryAt } from "../../../src/engine/host/directory-requests";
 import { HostRepositories } from "../../../src/engine/host/repositories";
@@ -416,6 +417,26 @@ describe("chats kept on this device", () => {
     expect(restarted.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
     restarted.disconnect(OWNER, HOST);
     expect(await restarted.savedHistory(OWNER, world.chat)).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ["remote-access-paused", true], ["not-connected", false],
+  ] as const)("ends the connection while Zeros has paused connections, keeps what is saved here, and connects again by itself: %s", async (reason, known) => {
+    const world = await kept(), { service, tell } = world, words = REMOTE_AUTHORITY_REFUSALS as Record<string, string>, text = words["remote-access-paused"]!;
+    // An app from before the word.
+    if (!known) delete words["remote-access-paused"];
+    onTestFinished(() => { words["remote-access-paused"] = text; });
+    await world.save();
+    const refusal = vi.spyOn(HostDirectory.prototype, "refusal").mockReturnValue("remote-access-paused");
+    onTestFinished(() => refusal.mockRestore());
+    tell();
+    await until(() => !service.hosts(OWNER).hosts[0]!.connected, "the end of the connection");
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: false, reason });
+    expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false, reconnects: true, savesHistory: true });
+    expect(await world.read()).toEqual({ ok: true, result: page });
+    refusal.mockRestore();
+    await until(() => service.hosts(OWNER).hosts[0]!.connected, "the next try");
+    expect(await world.read()).toEqual({ ok: true, result: page });
   });
 
   it("drops nothing of a workspace named again under the access it already had", async () => {

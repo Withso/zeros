@@ -179,7 +179,7 @@ async function serving(options: { platform?: "linux" | "win32"; useRunner?: bool
   const requests = new Map<string, { state: "pending" | "claimed" | "terminal"; notice: LocalCommandPendingNotice; challenge?: string; via?: unknown }>();
   const revoked = options.revoked ?? [];
   /** What this computer said of its Always allow, and whether the person asked it to end it. */
-  const told: boolean[] = [], zeros: { askEachTime: boolean; machines?: "removed" | "off" } = { askEachTime: false };
+  const told: boolean[] = [], zeros: { askEachTime: boolean; machines?: "removed" | "off" | "paused" } = { askEachTime: false };
   let push: ((frame: string) => void) | undefined;
   const frames: string[] = [];
   const emit = (event: string, data: unknown) => { const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; if (push) push(frame); else frames.push(frame); };
@@ -195,6 +195,7 @@ async function serving(options: { platform?: "linux" | "win32"; useRunner?: bool
         if (!input.on) zeros.askEachTime = false;
         return options.older ? { status: 404, data: null, code: "not_found" } : { status: 200, data: { askEachTime } };
       }
+      if (zeros.machines === "paused") return { status: 503, data: null, code: "remote-access-paused" };
       if (zeros.machines && path === "/v1/cloud-v2/machines") return zeros.machines === "removed" ? { status: 200, data: { machines: [] } } : { status: 404, data: null, code: "not_found" };
       if (zeros.machines) return { status: 404, data: null, code: "not_found" };
       if (path.endsWith("/challenge")) { challenge = randomUUID().replace(/-/g, "").padEnd(43, "c"); return { status: 200, data: { challenge, expiresAt: new Date(Date.now() + 120_000).toISOString() } }; }
@@ -818,6 +819,22 @@ it("goes on trying while Zeros has paired computers turned off", async () => {
   s.zeros.machines = "off";
   s.emit("revoked", { code: "device_registration_changed" });
   await settle(() => expect(s.lines).toContain("Zeros didn't accept this computer's registration (not_found). Retrying."));
+  s.zeros.machines = undefined;
+  const registered = () => s.calls.filter(call => call.endsWith("/registration")).length;
+  await settle(() => expect(registered()).toBe(2));
+  s.stop();
+  expect(await s.served).toBe(0);
+});
+
+it("says once that Zeros paused connections, and serves the same pairing again afterwards", async () => {
+  const s = await serving(), words = "Zeros has paused connections between computers. Nothing was removed.";
+  await serving$(s);
+  s.zeros.machines = "paused";
+  s.emit("revoked", { code: "device_registration_changed" });
+  const asks = () => s.calls.filter(call => call.endsWith("/challenge")).length, before = asks();
+  await settle(() => expect(asks()).toBeGreaterThan(before + 1));
+  expect(s.lines.filter(line => line === words)).toHaveLength(1);
+  expect(s.lines.join("\n")).not.toContain("Retrying");
   s.zeros.machines = undefined;
   const registered = () => s.calls.filter(call => call.endsWith("/registration")).length;
   await settle(() => expect(registered()).toBe(2));

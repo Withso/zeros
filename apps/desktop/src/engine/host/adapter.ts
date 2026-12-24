@@ -665,7 +665,7 @@ export class HostAdapter {
 
   private directoryPending(controllerId: string) {
     const reason = this.deps.access?.refusal(controllerId);
-    return reason === "directory-required" || reason === "directory-expired" || reason === "device-not-listed";
+    return reason === "remote-access-paused" || reason === "directory-required" || reason === "directory-expired" || reason === "device-not-listed";
   }
 
   private senderCanPrompt(session: RemotePrincipal, target: WorkspaceTarget, workspaceId: string): boolean {

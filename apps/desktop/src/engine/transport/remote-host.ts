@@ -1293,13 +1293,15 @@ export class RemoteHostTransport {
   /**
    * A grant changed: sessions admitted under an earlier epoch close at once,
    * and its buffered events go. One that keeps its epoch keeps its sessions,
-   * which are told what they may do now.
+   * which are told what they may do now, unless connections are paused for
+   * everyone: then each closes, and its device hears why when it comes back.
    */
   private grantChanged(controllerId: string): void {
     const grant = this.deps.authority.grant(controllerId);
-    const now = this.now();
+    const now = this.now(), paused = this.deps.directory?.refusal(controllerId) === "remote-access-paused";
     for (const session of [...(this.sessions.get(controllerId) ?? [])]) {
       if (!remoteGrantStanding(grant, session.principal, now).ok) this.endSession(session);
+      else if (paused) this.closeSession(session, []);
       else this.sendGrant(session);
     }
     const stream = this.streams.get(controllerId);
@@ -1317,15 +1319,18 @@ export class RemoteHostTransport {
     const grant = this.deps.authority.grant(session.principal.controllerId);
     const reason: RemoteAccessEndedReason = !grant ? "revoked" : grant.epoch !== session.principal.grantEpoch ? "grant-changed" : "expired";
     const last = session.accessEnded?.(reason);
+    // The signed access-ended is the session's last frame.
+    this.closeSession(session, last && [last]);
+  }
+
+  /** `frames`: its last ones. Without, its connection is cut. */
+  private closeSession(session: Session, frames?: readonly unknown[]): void {
+    if (session.ended) return;
     session.ended = true;
     session.live = false;
     this.unregister(session);
-    if (!last) {
-      session.socket.destroy();
-      return;
-    }
-    // The signed access-ended is the session's last frame.
-    this.closeAfter(session.socket, [last]);
+    if (frames) this.closeAfter(session.socket, frames);
+    else session.socket.destroy();
   }
 
   /**

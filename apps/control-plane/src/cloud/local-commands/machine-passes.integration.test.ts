@@ -109,6 +109,8 @@ database("a paired machine's pass", () => {
     await ranOut();
     const { pass } = await given(m), mine = bound(bearer(pass), device), beat = () => send(`/v1/cloud-v2/devices/${device.deviceId}/heartbeat`, "POST", {}, mine);
     const pause = (paused: boolean) => pool.query("INSERT INTO remote_access_pause(paused) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET paused=excluded.paused", [paused]);
+    const opened = await stream(bearer(pass), device);
+    await opened.event("ready");
     await beat();
     const running = command(), path = `/v1/cloud-v2/devices/${device.deviceId}/requests/${running.requestId}`;
     await worker("", running);
@@ -117,6 +119,8 @@ database("a paired machine's pass", () => {
 
     await pause(true);
     const refused = [503, "remote-access-paused"];
+    await expect(opened.event("never")).rejects.toThrow("channel ended");
+    expect(await said(send(`/v1/cloud-v2/devices/${device.deviceId}/events`, "GET", undefined, mine))).toEqual(refused);
     expect(await said(beat())).toEqual(refused);
     expect(await said(ask(m))).toEqual(refused);
     expect(await (await worker(`/${running.requestId}`)).json()).toMatchObject({ state: "terminal", result: { outcome: "cancelled" } });
