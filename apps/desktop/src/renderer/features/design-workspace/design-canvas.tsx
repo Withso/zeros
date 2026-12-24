@@ -340,6 +340,7 @@ import {
   bindDesignCanvasWheel, designCameraActions, designCameraShortcut,
   panDesignViewport, wheelDesignViewport, zoomVisibleCanvas, type DesignZoomRequest,
 } from "./design-canvas-navigation";
+import { createDesignGestureEnd } from "./design-gesture-end";
 import { createDesignGestureFrameClock } from "./design-gesture-frame-clock";
 import { useDesignSavedEditing } from "./design-saved-editing";
 import {
@@ -445,6 +446,8 @@ const MIN_FRAME_WIDTH = 1;
 const MIN_FRAME_HEIGHT = 1;
 /** How long a dragged frame rests over another before that one goes live. */
 const DESIGN_NEST_DWELL_MS = 300;
+/** A scroll or pinch has ended after this much time without input. */
+const WHEEL_PAUSE_MS = 80;
 /** Chromium stops re-rasterizing magnified iframe textures at device fidelity
  * around 600% on Retina displays; viewport tiles take over from there. */
 const HIGH_RESOLUTION_ZOOM_THRESHOLD = 6;
@@ -1195,7 +1198,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   >(null);
   const wheelViewportRef = useRef<DesignViewport | null>(null);
   const wheelPaintFrameRef = useRef<number | null>(null);
-  const wheelSettleTimerRef = useRef<number | null>(null);
   const wheelBoundsRef = useRef<DOMRect | null>(null);
   const armWheelStartRef = useRef<(() => void) | null>(null);
   // Main frames follow the display interval while a camera gesture is live.
@@ -1203,6 +1205,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     () => createDesignGestureFrameClock(() => wheelViewportRef.current !== null),
     [],
   );
+  const wheelEnd = useMemo(() => createDesignGestureEnd(WHEEL_PAUSE_MS), []);
   /** The transient camera zoom. Continued native input paints at the display
    * callback; direct actions flush it first. A wheel or pinch keeps the store
    * 80ms behind, so a gesture that
@@ -1217,16 +1220,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       window.cancelAnimationFrame(wheelPaintFrameRef.current);
       wheelPaintFrameRef.current = null;
     }
-    if (wheelSettleTimerRef.current !== null) {
-      window.clearTimeout(wheelSettleTimerRef.current);
-      wheelSettleTimerRef.current = null;
-    }
+    wheelEnd.cancel();
     wheelViewportRef.current = null;
     wheelBoundsRef.current = null;
     gestureFrameClock.stop();
     worldRef.current?.removeAttribute("data-design-camera-gesture");
     armWheelStartRef.current?.();
-  }, [gestureFrameClock]);
+  }, [gestureFrameClock, wheelEnd]);
   // A retained canvas may change workspace owner before an 80ms trackpad
   // settle fires. Never let that old gesture publish into a hidden owner.
   useEffect(
@@ -8655,20 +8655,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       else wheelPaintFrameRef.current ??= window.requestAnimationFrame(paintPendingWheelGesture);
       // Optional captures and pictures wait until the camera rests.
       designBackgroundWork.touch();
-      if (wheelSettleTimerRef.current !== null) {
-        window.clearTimeout(wheelSettleTimerRef.current);
-      }
-      wheelSettleTimerRef.current = window.setTimeout(() => {
-        wheelSettleTimerRef.current = null;
+      wheelEnd.touch(() => {
         const settled = wheelViewportRef.current;
         cancelPendingWheelGesture();
         if (settled) {
           paintDesignCanvasCamera(worldRef.current, settled, false);
           setViewport(workspaceId, settled, canvasPageOwner);
         }
-      }, 80);
+      });
     },
-    [active, setViewport, view, workspaceId, canvasPageOwner, paintPendingWheelGesture, cancelPendingWheelGesture, gestureFrameClock],
+    [active, setViewport, view, workspaceId, canvasPageOwner, paintPendingWheelGesture, cancelPendingWheelGesture, gestureFrameClock, wheelEnd],
   );
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
