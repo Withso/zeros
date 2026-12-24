@@ -11,7 +11,7 @@ const SavedChatsSchema = z.object({ chats: z.array(z.object({
 /** As main keeps them: `name` is what the sidebar showed. */
 const NamedWorkspaceSchema = z.object({
   workspaceId: z.string(), name: z.string(), repository: z.object({ repositoryId: z.string(), name: z.string() }).strict(), github: z.string().nullable(),
-  projectId: z.string().nullable().optional(), updatedAt: z.number(),
+  projectId: z.string().nullable().optional(), status: z.string().optional(), updatedAt: z.number(),
 }).strict();
 export type NamedWorkspace = z.infer<typeof NamedWorkspaceSchema>;
 const NamedHostsSchema = z.object({ hosts: z.array(z.object({
@@ -24,7 +24,7 @@ const NAME_LENGTH = 512;
 type SavedChat = z.infer<typeof SavedChatsSchema>["chats"][number];
 
 export interface RemoteWorkspaceListRow extends Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository" | "access"> {
-  /** Where the work there stands. Not known of a workspace this device has only the name of. */
+  /** Where the work there stands, as the computer last said. */
   status?: string;
   pairing: string;
   /** `owner/name`, where the computer's owner named it. */
@@ -46,8 +46,8 @@ interface Host { pairing: string; rows?: Listed[]; reading?: Promise<void>; agai
 
 const none: readonly RemoteWorkspaceListRow[] = [];
 
-const nameOf = ({ workspaceId, title, branch, repository, github, projectId, updatedAt }: Listed): NamedWorkspace =>
-  ({ workspaceId, name: (title || branch).slice(0, NAME_LENGTH), repository, github, ...(projectId !== undefined && { projectId }), updatedAt });
+const nameOf = ({ workspaceId, title, branch, repository, github, projectId, status, updatedAt }: Listed): NamedWorkspace =>
+  ({ workspaceId, name: (title || branch).slice(0, NAME_LENGTH), repository, github, ...(projectId !== undefined && { projectId }), ...(status && { status: status.slice(0, NAME_LENGTH) }), updatedAt });
 
 /**
  * The workspaces of every paired computer for the sidebar: as each computer
@@ -214,7 +214,7 @@ export class RemoteWorkspaceRows {
       }
       for (const row of named?.workspaces ?? []) {
         const chats = chatsOf(row.workspaceId), branch = saved.find(chat => chat.workspaceId === row.workspaceId)?.workspace.branch ?? "";
-        rows.push({ ...nameOnly(row, named!.savedAt), branch, saved: chats, updatedAt: Math.max(row.updatedAt, chats[0]?.updatedAt ?? 0) });
+        rows.push({ ...nameOnly(row, named!.savedAt), branch, ...(row.status && { status: row.status }), saved: chats, updatedAt: Math.max(row.updatedAt, chats[0]?.updatedAt ?? 0) });
       }
       const shown = new Set(named?.workspaces.map(row => row.workspaceId));
       for (const workspaceId of new Set(saved.map(chat => chat.workspaceId))) {
