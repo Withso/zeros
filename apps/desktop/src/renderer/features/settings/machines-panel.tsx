@@ -19,6 +19,7 @@ import { MachineAgents } from "./machine-agents";
 import { MachineUpdate } from "./machine-update";
 import { MachinePeoplePage } from "./machine-people-page";
 import { useAdministeredMachines, useOwnMachines } from "./machine-people-store";
+import { PAUSED_BY_ZEROS } from "../remote-hosts/remote-chat-words";
 import { OfflineChats } from "./offline-chats";
 import { PairedMachines } from "./paired-machines";
 import { askedForMachine, askForMachine, subscribeAskedMachine } from "./settings-navigation";
@@ -76,7 +77,7 @@ function MachineRow({ machine, onForget, onRemove, onOpen }: { machine: RemoteMa
   };
   const row = {
     leading: machineIcon,
-    label: <bdi>{name}</bdi>, hint: machine.noAccess ? "No access" : machine.connected ? "Online" : "Offline",
+    label: <bdi>{name}</bdi>, hint: machine.noAccess ? "No access" : machine.connected ? "Online" : machine.paused ? PAUSED_BY_ZEROS : "Offline",
   };
   const menu = (
     <DropdownMenu>

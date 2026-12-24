@@ -1,7 +1,7 @@
 import { emptyChangesText } from "./changes-empty-text";
 import { ChangesScopeMenu } from "./changes-scope-menu";
-import { CHANGES_OFFLINE } from "@/renderer/features/remote-hosts/remote-chat-words";
-import { useRemoteComputerOffline } from "@/renderer/features/remote-hosts/remote-computer-expired";
+import { CHANGES_OFFLINE, offlineLine } from "@/renderer/features/remote-hosts/remote-chat-words";
+import { useRemoteComputerOffline, useRemoteComputerPaused } from "@/renderer/features/remote-hosts/remote-computer-expired";
 import { setChangesScope } from "./changes-filter-store";
 import { useGitShortcutRequests, type SurfaceGitShortcut } from "../../pr/git-shortcuts";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -323,7 +323,7 @@ export function ChangesSurface({
   // Re-render the sidebar rows when any file's viewed-state changes so the
   // dimming stays in sync with the viewer's checkbox.
   const viewedVersion = useViewedVersion();
-  const offline = useRemoteComputerOffline(cwd);
+  const offline = useRemoteComputerOffline(cwd), paused = useRemoteComputerPaused(cwd);
   const model = useChangesModel({
     active,
     workspaceId,
@@ -1058,7 +1058,7 @@ export function ChangesSurface({
                     {selected && tab.changesRequestedFile === selected
                       ? `No current changes for ${selected}`
                       : model.error
-                        ? offline && fileCount === 0 ? CHANGES_OFFLINE : "Choose another comparison or retry."
+                        ? offline && fileCount === 0 ? offlineLine(CHANGES_OFFLINE, paused) : "Choose another comparison or retry."
                         : fileCount > 0
                           ? "Select a change to review its diff"
                           : emptyChangesText(model.scope.kind, model.trackedOnly)}

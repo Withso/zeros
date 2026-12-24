@@ -84,7 +84,7 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
   active: () => isInternalFeatureActive("remoteWorkspaces"),
 };
 
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "historyProhibited" | "organizationId" | "noAccess">;
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess">;
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
 /** Separate hosts on this Mac itself, which the app attaches without asking. */
@@ -133,8 +133,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
       retainCreates(new Set(hosts.map(host => host.hostId)));
       ownHosts = hosts.filter(host => host.carrier === "local").map(host => host.hostId);
       machines = hosts.filter(host => host.carrier !== "local")
-        .map(({ hostId, pairing, name, connected, reconnects, historyProhibited, organizationId, noAccess }) =>
-          ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }) }));
+        .map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess }) =>
+          ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }) }));
       for (const listener of machineListeners) listener();
     },
   });

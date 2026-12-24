@@ -6,14 +6,14 @@ import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { setRemoteChatsKnown } from "../../../state/remote-workspace-catalog";
-import { RemoteComputerExpired, useRemoteChatsOffline, useRemoteComputerExpired, useRemoteComputerOffline } from "../remote-computer-expired";
+import { RemoteComputerExpired, useRemoteChatsOffline, useRemoteComputerExpired, useRemoteComputerOffline, useRemoteComputerPaused } from "../remote-computer-expired";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const key = remoteWorkspaceKey({ hostId: HOST, workspaceId: "22222222-2222-4222-8222-222222222222" });
 
 function Workspace({ folder }: { folder: string }) {
   const name = useRemoteComputerExpired(folder), offline = useRemoteChatsOffline(folder);
-  const files = useRemoteComputerOffline(folder) ? " without files" : "";
+  const without = useRemoteComputerPaused(folder) ? " paused" : " without files", files = useRemoteComputerOffline(folder) ? without : "";
   if (offline) return createElement("p", null, `offline${files}`);
   return name ? createElement(RemoteComputerExpired, { name }) : createElement("p", null, `private work${files}`);
 }
@@ -41,6 +41,8 @@ it("takes the place of that computer's workspace until it answers, and of no oth
   expect(parent.textContent).toBe("private workprivate work without files");
   act(() => setRemoteChatsKnown(key, false));
   expect(parent.textContent).toBe("private workoffline without files");
+  report({ paused: true });
+  expect(parent.textContent).toBe("private workoffline paused");
   report({ connected: true });
   expect(parent.textContent).toBe("private workprivate work");
   act(() => setRemoteChatsKnown(key, true));

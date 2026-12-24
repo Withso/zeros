@@ -79,6 +79,8 @@ export interface RemoteHostView {
   noAccess?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
+  /** Zeros has paused everybody's connections. The app connects this one again by itself, so it ends with the pause. */
+  paused?: true;
 }
 
 /** What the owner is asked to compare: the code typed on the host and both Zeros device keys, as the host's review shows them. */
@@ -1334,7 +1336,8 @@ export class RemoteHostsService {
         ...(this.expired(host.hostId) && { expired: true as const }),
         ...(this.unconfirmed(host.hostId) && { unconfirmed: true as const }),
         ...(noAccess.includes(host.pairingAlias) && { noAccess: true as const }),
-        ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const }),
+        ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const,
+          ...(!connected && status.reading?.cause === "remote-access-paused" && { paused: true as const }) }),
       };
     });
   }

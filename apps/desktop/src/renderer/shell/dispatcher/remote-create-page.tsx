@@ -10,7 +10,7 @@ import { PermissionToggle, PlanModeFrame } from "../../features/agent/composer-p
 import { COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../../features/agent/composer-shell";
 import { permissionModeShowsFrame } from "../../features/agent/model-catalog";
 import { currentRemoteMode } from "../../features/remote-hosts/remote-chat-controls";
-import { refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
+import { offlineLine, refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
 import { remotePromptFits } from "../../features/remote-hosts/remote-create";
 import {
   createDrafts, createFor, createPicks, createsVersion, createTrouble, pickForCreate, retainCreateAccount, retryCreate, showCreate, startCreate, subscribeCreates, type CreatePicks,
@@ -110,7 +110,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   const held = flow && holding && !busy ? createTrouble(flow) : null;
   /** Why Create does nothing now: the line under the box, and its tooltip. */
   const off = held ? held.message
-    : !host?.connected ? `${name} is offline. Connect it in Settings, Machines.`
+    : !host?.connected ? offlineLine(`${name} is offline. Connect it in Settings, Machines.`, host?.paused)
       : !repositories.length ? `No repository on ${name} takes new workspaces from this device.`
         : !repository ? "Choose repository"
           : !empty && !agent && agents ? `No agent can start on ${name} now.` : undefined;

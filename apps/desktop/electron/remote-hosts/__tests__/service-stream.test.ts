@@ -433,10 +433,23 @@ describe("chats kept on this device", () => {
     await until(() => !service.hosts(OWNER).hosts[0]!.connected, "the end of the connection");
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: false, reason });
     expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false, reconnects: true, savesHistory: true });
+    expect(service.hosts(OWNER).hosts[0]!.paused).toBe(true);
     expect(await world.read()).toEqual({ ok: true, result: page });
     refusal.mockRestore();
     await until(() => service.hosts(OWNER).hosts[0]!.connected, "the next try");
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("paused");
     expect(await world.read()).toEqual({ ok: true, result: page });
+  });
+
+  it("says no longer that Zeros paused a computer once the person leaves it, since nothing would ask again", async () => {
+    const { service, tell } = await kept();
+    const refusal = vi.spyOn(HostDirectory.prototype, "refusal").mockReturnValue("remote-access-paused");
+    onTestFinished(() => refusal.mockRestore());
+    tell();
+    await until(() => service.hosts(OWNER).hosts[0]!.paused === true, "the pause");
+    service.disconnect(OWNER, HOST);
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("paused");
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("reconnects");
   });
 
   it("drops nothing of a workspace named again under the access it already had", async () => {

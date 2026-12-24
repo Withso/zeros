@@ -83,6 +83,8 @@ export interface RemoteHostView {
   noAccess?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
+  /** It isn't connected because Zeros has paused everybody's connections. */
+  paused?: true;
 }
 
 export type RemoteHostsMessage =
