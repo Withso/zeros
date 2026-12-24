@@ -5,7 +5,7 @@ import { isDesignComponentVariantName } from "@zeros/protocol/design-path";
 import { isDesignComponentPartNodeId, refuseDesignComponentPartWrite, refuseDesignInstanceHostStyleWrite } from "./design-component-parts";
 import { completeDesignRuntimeBindings, refuseDesignBoundStyleWrite } from "./design-component-bindings";
 import { forgetDesignLayerDisclosure } from "./design-layer-disclosure";
-import { closeDesignLayersCard } from "./design-layers-card";
+import { forgetDesignCards } from "./design-cards";
 import { rememberDesignDirectoryIdentity, setDesignKnownPagesReader, type DesignCanvasItemInput } from "../../../platform/bridge/design-bridge";
 // Canvas, inspector and the Layers panel consume one aggregate engine response.
 // A bounded keyed cache stops those siblings issuing independent bridge requests
@@ -1472,7 +1472,7 @@ export function observeDesignDirectory(workspaceId: string, snapshot: DesignWork
     // Folds and pending reveals name frames and nodes of the old directory;
     // a replacement with colliding file names must start folded.
     forgetDesignLayerDisclosure(workspaceId);
-    closeDesignLayersCard(workspaceId);
+    forgetDesignCards(workspaceId);
   }
   rememberDesignDirectoryIdentity(workspaceId, snapshot.directoryId);
   ui.bindDirectory(workspaceId, snapshot.directoryId);

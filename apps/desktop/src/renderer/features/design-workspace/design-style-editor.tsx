@@ -44,6 +44,7 @@ import { designLayoutChildrenSummary } from "./design-layout-children";
 import { designFillIsEmpty, DesignFillEditor } from "./design-fill-editor";
 import { parseDesignGradient } from "./design-fill-values";
 import {
+  DesignCardRow,
   InspectorGlyph,
   InspectorGroup,
   InspectorIconButton,
@@ -62,7 +63,7 @@ import {
   isDesignRuntimeStylePropertyDirectlyAuthored,
   readDesignComputedStyle,
 } from "./design-style-values";
-import { DesignTypographySection } from "./design-typography-editor";
+import { DesignTypographyRows, DesignTypographySection } from "./design-typography-editor";
 import { useDesignStyleToken } from "./design-style-provenance";
 import { useDesignLivePreviewValue } from "./state/design-live-preview";
 import {
@@ -81,6 +82,9 @@ interface DesignStyleEditorProps extends DesignStyleClient {
   details: DesignRuntimeNodeDetails;
   /** Only the Size fields: an instance is sized from outside, never styled. */
   only?: "size";
+  /** The rows of the small card: what this kind of layer has, and of the rest
+   * only what is in use. */
+  card?: boolean;
   /** An axis a control drives shows that control in Size. */
   boundSize?: { x?: React.ReactNode; y?: React.ReactNode };
   livePreviewOwner?: DesignLivePreviewOwner;
@@ -191,6 +195,7 @@ function LiveTransformSection(
 export function DesignStyleEditor({
   details,
   only,
+  card = false,
   boundSize,
   livePreviewOwner,
   renderField,
@@ -335,23 +340,62 @@ export function DesignStyleEditor({
       }),
     );
   };
+  const layoutProps = {
+    boundSize, details, livePreviewOwner, renderField, disabled, active, frameSelected, componentMainSelected, layoutParents, selectionCount,
+    onAction: layoutAction,
+  };
+  if (card) {
+    const row = (label: string, property: string, fallback: string, options?: DesignLayoutFieldOptions) =>
+      renderField(label, property, styleValue(details, property, fallback), { compact: true, row: true, ...options });
+    const shared = {
+      details, selection, selectionCount, disabled, renderField, card, onPreview: preview, onCancelPreview: cancelPreview, onCommit: commit,
+    };
+    return (
+      <div data-design-style-editor="" className="contents">
+        {textLayer && !only ? <DesignTypographyRows {...shared} /> : null}
+        <DesignAutoLayoutControls {...layoutProps} only={only === "size" ? "card-size" : "card"} onCommit={(styles) => commit(styles, "layout")} />
+        {only ? null : (
+          <>
+            {textLayer ? (
+              <DesignCardRow label="Color">
+                <DesignColorField value={fillColor} label="Fill" property="color" disabled={disabled} {...fillToken} mixed={fillMixed}
+                  onPreview={(color) => preview({ color })} onCancelPreview={cancelPreview} onCommit={(color) => commit({ color }, "text fill")} />
+              </DesignCardRow>
+            ) : fillEmpty ? null : (
+              <DesignCardRow label="Fill">
+                <DesignFillEditor color={fillColor} image={fillImage} editableImage={editableFillImage} {...fillToken}
+                  position={styleValue(details, "background-position", "0% 0%")} size={styleValue(details, "background-size", "auto")}
+                  repeat={styleValue(details, "background-repeat", "repeat")} disabled={disabled} mixed={fillMixed}
+                  onPreview={preview} onCancelPreview={cancelPreview} onCommit={(styles) => commit(styles, "fill")} />
+              </DesignCardRow>
+            )}
+            {textLayer || (radii.every((radius) => radius === "0px") && !isAuthored("border-top-left-radius") && !OBJECT_FIT_TAGS.has(details.tag)) ? null
+              : cornersDiffer ? (
+                <DesignCardRow label="Radius">
+                  {CORNERS.map(([label, property]) => (
+                    <React.Fragment key={property}>
+                      {row(`${label} radius`, property, "0px", { whole: true, row: false, shortLabel: "" })}
+                    </React.Fragment>
+                  ))}
+                </DesignCardRow>
+              ) : row("Radius", "border-radius", "0px", { whole: true })}
+            <DesignStrokeSection {...shared} />
+            <DesignEffectsSection {...shared} group="shadow" textLayer={textLayer} isAuthored={isAuthored} />
+            <DesignEffectsSection {...shared} group="blur" textLayer={textLayer} isAuthored={isAuthored} />
+            {styleValue(details, "opacity", "1") === "1" && !designStyleMixed(selection, selectionCount, "opacity") ? null
+              : row("Opacity", "opacity", "1", { percentage: true })}
+          </>
+        )}
+      </div>
+    );
+  }
   if (only === "size") {
     return (
       <InspectorSection title="Size" data-design-size-section="">
         <DesignAutoLayoutControls
           only="size"
-          boundSize={boundSize}
-          details={details}
-          livePreviewOwner={livePreviewOwner}
-          renderField={renderField}
-          disabled={disabled}
-          active={active}
-          frameSelected={frameSelected}
-          componentMainSelected={componentMainSelected}
-          layoutParents={layoutParents}
-          selectionCount={selectionCount}
+          {...layoutProps}
           onCommit={(styles) => commit(styles, "size")}
-          onAction={layoutAction}
         />
       </InspectorSection>
     );
@@ -390,18 +434,8 @@ export function DesignStyleEditor({
         }
       >
         <DesignAutoLayoutControls
-          boundSize={boundSize}
-          details={details}
-          livePreviewOwner={livePreviewOwner}
-          renderField={renderField}
-          disabled={disabled}
-          active={active}
-          frameSelected={frameSelected}
-          componentMainSelected={componentMainSelected}
-          layoutParents={layoutParents}
-          selectionCount={selectionCount}
+          {...layoutProps}
           onCommit={(styles) => commit(styles, "layout")}
-          onAction={layoutAction}
         />
         {OBJECT_FIT_TAGS.has(details.tag) ? (
           <div className="grid grid-cols-2 gap-2">

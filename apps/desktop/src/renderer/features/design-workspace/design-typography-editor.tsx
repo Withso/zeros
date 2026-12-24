@@ -39,6 +39,7 @@ import {
 } from "../../shared/ui/primitives";
 import { DesignColorField } from "./design-color-picker";
 import {
+  DesignCardRow,
   InspectorGroup,
   InspectorIconButton,
   InspectorSection,
@@ -46,6 +47,7 @@ import {
   InspectorSelect,
   keepDesignPopoverWhileEditing,
   focusDesignPopoverSurface,
+  useDesignPopoverSide,
 } from "./design-inspector-kit";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
 import { readDesignComputedStyle } from "./design-style-values";
@@ -333,6 +335,7 @@ export function DesignTypographySection({
   onCancelPreview,
   onCommit,
 }: DesignTypographySectionProps) {
+  const popoverSide = useDesignPopoverSide();
   const read = (property: string, fallback = "") =>
     readDesignComputedStyle(details.styles, property) || fallback;
   const mixed = (property: string) =>
@@ -518,7 +521,7 @@ export function DesignTypographySection({
         <PopoverContent
           data-design-popover=""
           onOpenAutoFocus={focusDesignPopoverSurface}
-          side="left"
+          side={popoverSide}
           align="start"
           sideOffset={8}
           padding="none"
@@ -542,6 +545,62 @@ export function DesignTypographySection({
         </PopoverContent>
       ) : null}
     </Popover>
+  );
+}
+
+const TEXT_ALIGNMENTS = [
+  { value: "start", label: "Left" },
+  { value: "center", label: "Center" },
+  { value: "end", label: "Right" },
+  { value: "justify", label: "Justify" },
+] as const;
+
+/** The type rows of the small card. */
+export function DesignTypographyRows({
+  details, selection, selectionCount = 1, disabled, renderField, onPreview, onCommit,
+}: Pick<DesignTypographySectionProps, "details" | "selection" | "selectionCount" | "disabled" | "renderField" | "onPreview" | "onCommit">) {
+  const read = (property: string, fallback = "") => readDesignComputedStyle(details.styles, property) || fallback;
+  const mixed = (property: string) => designStyleMixed(selection ?? [details], selectionCount, property);
+  const choose = (property: string, label: string) => (value: string) => {
+    if (value === DESIGN_MIXED_VALUE) return;
+    onPreview?.({ [property]: value });
+    onCommit({ [property]: value }, label);
+  };
+  const number = (label: string, property: string, icon?: DesignLayoutFieldOptions["icon"]) =>
+    renderField(label, property, mixed(property) ? "" : read(property), { compact: true, icon, mixed: mixed(property), ...(icon ? null : { shortLabel: "" }) });
+  return (
+    <>
+      <DesignCardRow label="Font">
+        <FontFamilyField
+          value={mixed("font-family") ? "" : read("font-family")}
+          placeholder={mixed("font-family") ? "Mixed" : undefined}
+          disabled={disabled}
+          onCommit={choose("font-family", "font")}
+        />
+      </DesignCardRow>
+      <DesignCardRow label="Size">
+        <InspectorSelect
+          label="Weight"
+          {...designMixedSelect(mixed("font-weight"), read("font-weight", "400"), DESIGN_FONT_WEIGHTS)}
+          disabled={disabled}
+          onChange={choose("font-weight", "font weight")}
+        />
+        {number("Size", "font-size")}
+      </DesignCardRow>
+      <DesignCardRow label="Spacing">
+        {number("Line height", "line-height", "line-height")}
+        {number("Letter spacing", "letter-spacing", "letter-spacing")}
+      </DesignCardRow>
+      <DesignCardRow label="Align">
+        <InspectorSelect
+          label="Align"
+          {...designMixedSelect(mixed("text-align"), normalizedAlign(read("text-align", "start")), TEXT_ALIGNMENTS)}
+          disabled={disabled}
+          onChange={choose("text-align", "text align")}
+        />
+      </DesignCardRow>
+      <div className="zd-card-gap" />
+    </>
   );
 }
 

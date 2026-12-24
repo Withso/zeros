@@ -9,11 +9,10 @@ import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import type { DesignCanvasRect, DesignViewport } from "./design-canvas-math";
 import { isDesignCanvasGliding } from "./design-canvas-room";
 import { Adjust, Agent, Layers } from "./design-icons";
-import { showDesignInspectorStyle } from "./design-inspector-style";
 import { designSelectionTargetKey, type DesignSelectionTarget } from "./design-selected-targets";
 import { DESIGN_FRAME_NAME_LINE, designBoundsOf, keepDesignSelectionTools, placeDesignSelectionTools } from "./design-selection-placement";
 import { publishDesignSelectionRest, type DesignSelectionRest } from "./design-selection-rest";
-import { toggleDesignLayersCard, useDesignLayersCard } from "./state/design-layers-card";
+import { toggleDesignLayersCard, toggleDesignStyleCard, useDesignCard } from "./state/design-cards";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
@@ -40,24 +39,19 @@ const CANVAS_TOOLS = '[data-design-canvas-tools-rail] [role="toolbar"]';
 /** On the canvas while a press holds something, anywhere in the window. */
 export const DESIGN_PRESSED = "data-design-pressed";
 
-export type DesignSelectionPanel = "layers" | "style";
+export type DesignSelectionPanel = "layers" | "style" | "properties";
 
-/** L opens Layers and S the style of the selection. ⇧S names the full panel,
- * which is where Style opens as well. */
+/** L opens Layers and S the style card of the selection, ⇧S the full panel. */
 export function designSelectionPanelShortcut(event: KeyboardEvent): DesignSelectionPanel | null {
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return null;
-  if (matchesShortcutLetter(event, "s")) return "style";
+  if (matchesShortcutLetter(event, "s")) return event.shiftKey ? "properties" : "style";
   return !event.shiftKey && matchesShortcutLetter(event, "l") ? "layers" : null;
 }
 
 export function toggleDesignSelectionPanel(workspaceId: string, panel: DesignSelectionPanel): void {
-  if (panel === "layers") {
-    toggleDesignLayersCard(workspaceId);
-    return;
-  }
-  // The panel remembers its last view, which may be the code.
-  const turned = showDesignInspectorStyle(workspaceId);
-  useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: turned || !designWorkspaceView(workspaceId).propertiesOpen });
+  if (panel === "layers") toggleDesignLayersCard(workspaceId);
+  else if (panel === "style") toggleDesignStyleCard(workspaceId);
+  else useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: !designWorkspaceView(workspaceId).propertiesOpen });
 }
 
 /** The part of an inline style that says where an outline or a frame is. */
@@ -105,8 +99,8 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
 }) {
   const elementRef = useRef<HTMLDivElement>(null);
   const cameraRef = useRef<DesignViewport | null>(null);
-  const styleShown = useDesignWorkspaceUiStore((state) => state.byWorkspace[workspaceId]?.propertiesOpen ?? false);
-  const layersShown = useDesignLayersCard(workspaceId) !== null;
+  const layersShown = useDesignCard(workspaceId, "layers") !== null;
+  const styleShown = useDesignCard(workspaceId, "style") !== null;
   const framesByFile = useMemo(() => new Map(frames.map((frame) => [frame.file, frame])), [frames]);
   // One rect per target; a layer without measured details has none yet.
   const layerRects = useDesignRuntimeStore(useShallow((state) => targets.map((target) => target.nodeId
@@ -232,10 +226,10 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   }, [hide, tell, viewport]);
   /** Puts the tools away now and back `delay` after the last call. The camera
    * calls this on every picture, so a running timer only gets a later time. */
-  const stepAside = useCallback((delay: number) => {
+  const stepAside = useCallback((delay: number, state: "moving" | "changing" = "changing") => {
     const rest = restRef.current, element = elementRef.current;
     if (!element?.hasAttribute("data-aside")) element?.setAttribute("data-aside", "");
-    tell("aside");
+    tell(state);
     rest.due = Math.max(rest.due, performance.now() + delay);
     if (rest.timer) return;
     const wait = (time: number) => {
@@ -269,7 +263,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       if (!moved) return;
       // While the canvas makes room for a card, all of it moves as one.
       if (isDesignCanvasGliding(layer)) settle();
-      else stepAside(REST_AFTER_CAMERA_MS);
+      else stepAside(REST_AFTER_CAMERA_MS, "moving");
     });
 
     const click = clickRef.current;
@@ -409,9 +403,9 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     if (before.selection !== selection && restRef.current.pressed && !restRef.current.dragging) {
       hide();
       // Another layer of the same frame leaves the frame's card standing.
-      if (before.selectedFrame !== selectedFrame) tell("aside");
+      if (before.selectedFrame !== selectedFrame) tell("moving");
     } else settle();
-  }, [agentWorking, askOpen, height, hide, layersShown, selectedFrame, selection, settle, tell, width, x, y]);
+  }, [agentWorking, askOpen, height, hide, layersShown, selectedFrame, selection, settle, styleShown, tell, width, x, y]);
   // React may have replaced an outline without moving it.
   useLayoutEffect(() => { watchRef.current?.(); });
 

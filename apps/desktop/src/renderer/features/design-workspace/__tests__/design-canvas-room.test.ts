@@ -37,7 +37,7 @@ describe("DesignCanvasRoom", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("glides sideways at the same zoom and rests exactly there", () => {
-    room().make(100, false);
+    room().make("layers", 100, false);
     for (const step of [50, 50, 50, 50]) run(step);
     expect(painted.map(({ panX }) => panX)).toEqual([...painted.map(({ panX }) => panX)].sort((a, b) => a - b));
     expect(painted.filter(({ last }) => last)).toEqual([{ panX: 110, last: true, gliding: true }]);
@@ -47,37 +47,59 @@ describe("DesignCanvasRoom", () => {
   });
 
   it("moves at once for a key", () => {
-    room().make(100, true);
+    room().make("layers", 100, true);
     expect(painted).toEqual([{ panX: 110, last: true, gliding: true }]);
   });
 
   it("gives the room back, unless a person moved the canvas since", () => {
     const lent = room();
-    lent.make(100, true);
-    lent.giveBack(true);
+    lent.make("layers", 100, true);
+    lent.giveBack("layers", true);
     expect(camera.panX).toBe(10);
-    lent.make(100, true);
+    lent.make("layers", 100, true);
     camera = { ...camera, panX: 300 };
-    lent.giveBack(true);
+    lent.giveBack("layers", true);
     expect(camera.panX).toBe(300);
-    lent.giveBack(true);
+    lent.giveBack("layers", true);
     expect(camera.panX).toBe(300);
   });
 
   it("stops where it is at any input, and when something else moves the camera", () => {
     const lent = room();
-    lent.make(100, false);
+    lent.make("layers", 100, false);
     run(50);
     const at = camera.panX;
     input.dispatchEvent(new Event("wheel"));
     run(50);
     expect(camera.panX).toBe(at);
     expect(isDesignCanvasGliding(world)).toBe(false);
-    lent.make(100, false);
+    lent.make("layers", 100, false);
     run(50);
     camera = { ...camera, panX: 500 };
     run(50);
     expect(camera.panX).toBe(500);
     expect(isDesignCanvasGliding(world)).toBe(false);
+  });
+
+  it("gives back what each card lent, in any order", () => {
+    const lent = room();
+    lent.make("layers", 100, true);
+    lent.make("style", -40, true);
+    expect(camera.panX).toBe(70);
+    lent.giveBack("layers", true);
+    expect(camera.panX).toBe(-30);
+    lent.giveBack("style", true);
+    expect(camera.panX).toBe(10);
+  });
+
+  it("owes nothing for a card from before a person moved the canvas", () => {
+    const lent = room();
+    lent.make("layers", 100, true);
+    camera = { ...camera, panX: 300 };
+    lent.make("style", -40, true);
+    lent.giveBack("layers", true);
+    expect(camera.panX).toBe(260);
+    lent.giveBack("style", true);
+    expect(camera.panX).toBe(300);
   });
 });

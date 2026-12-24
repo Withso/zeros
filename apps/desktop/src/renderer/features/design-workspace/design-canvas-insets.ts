@@ -26,7 +26,7 @@ export function measureDesignCanvasInsets(
     viewport.querySelector('[data-design-canvas-tools-rail] [role="toolbar"]'),
   );
   const panel = visibleChromeRect(
-    surface?.querySelector("[data-design-floating-panel]"),
+    surface?.querySelector("[data-design-floating-panel]:not([data-design-card])"),
   );
   const layers = visibleChromeRect(
     surface?.querySelector('[data-design-card="layers"][data-design-card-page]'),

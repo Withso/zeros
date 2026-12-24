@@ -14,6 +14,7 @@ import {
 import { cn } from "../../shared/ui/cn";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import {
+  DesignCardContext,
   InspectorIconButton,
   InspectorSegmented,
   keepDesignPopoverWhileEditing,
@@ -1131,6 +1132,8 @@ export function DesignColorValueInputs({
 >) {
   const [typingOverToken, setTypingOverToken] = useState(false);
   const [hexFocused, setHexFocused] = useState(false);
+  const [alphaFocused, setAlphaFocused] = useState(false);
+  const inCard = useContext(DesignCardContext);
   const overlays = useDesignFieldOverlays();
   const previewOwner = useDesignColorPreviewOwner();
   const [acceptedValue, setAcceptedValue] = useState(value);
@@ -1364,7 +1367,8 @@ export function DesignColorValueInputs({
         onKeyDown={keyDown(() => setHexDraft(displayHex))}
       />
       )}
-      {parsed && !showMixed ? (
+      {/* The small card names an opacity only where there is one. */}
+      {parsed && !showMixed && !(inCard && parsed.a === 1 && !alphaFocused) ? (
         <>
           <span className="bg-border2 h-4 w-px shrink-0" aria-hidden="true" />
           <input
@@ -1382,9 +1386,13 @@ export function DesignColorValueInputs({
             }}
             onFocus={(event) => {
               alphaDirtyRef.current = false;
+              setAlphaFocused(true);
               event.currentTarget.select();
             }}
-            onBlur={commitAlpha}
+            onBlur={() => {
+              setAlphaFocused(false);
+              commitAlpha();
+            }}
             onKeyDown={keyDown(() => setAlphaDraft(displayAlpha))}
           />
           <span className="zd-field-suffix pl-0.5">%</span>

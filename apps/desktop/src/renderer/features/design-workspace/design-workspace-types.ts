@@ -18,6 +18,7 @@ import {
   type Workspace,
 } from "../../platform/git";
 import type { DesignAgentBrief } from "./design-agent-brief";
+import type { DesignCardKind } from "./state/design-cards";
 
 
 // --- TYPES ---
@@ -88,6 +89,9 @@ export interface DesignInspectorProps {
   onAskAgent?: (brief: DesignAgentBrief) => void;
   /** The side panel is shown; a hidden one mounts no Options rows. */
   panelVisible?: boolean;
+  /** Shown as the small card beside the selected frame, with only what the
+   * selection uses. */
+  card?: boolean;
   /** The panel shows its Layers tab in place of the inspector's own. */
   layersShown?: boolean;
   onLayersShownChange?: (shown: boolean) => void;
@@ -107,8 +111,8 @@ export interface DesignCanvasZoomActions {
   zoomToSelection(): void;
   /** Bring frames into view, switching to their page first. */
   revealFrames?(target: { files: readonly string[]; pageId?: string }): void;
-  /** Moves the canvas right for a card that opens left of a frame, and back
+  /** Moves the canvas sideways for a card that opens beside a frame, and back
    * when it closes. */
-  makeRoom?(distance: number, instant: boolean): void;
-  giveRoomBack?(instant: boolean): void;
+  makeRoom?(card: DesignCardKind, distance: number, instant: boolean): void;
+  giveRoomBack?(card: DesignCardKind, instant: boolean): void;
 }

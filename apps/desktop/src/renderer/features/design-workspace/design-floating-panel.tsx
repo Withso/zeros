@@ -35,6 +35,10 @@ interface DesignFloatingPanelProps {
   /** Hidden stays mounted and inert: the inspector owns the document's save
    * and undo shortcuts, which must keep working with the panel put away. */
   visible: boolean;
+  /** Shown as the small style card at a frame, which design-style-card-place.tsx
+   * puts in its place. It is one element with the panel, so either one is
+   * there, and saving, undo and the field keys have one owner. */
+  card?: boolean;
   /** The Layers tab is shown in place of the inspector's panels. */
   layersExpanded: boolean;
   layers: React.ReactNode;
@@ -47,7 +51,7 @@ export const DesignFloatingPanel = React.forwardRef<
   HTMLElement,
   DesignFloatingPanelProps
 >(function DesignFloatingPanel(
-  { workspaceId, active, visible, layersExpanded, layers, inspector, info = null },
+  { workspaceId, active, visible, card = false, layersExpanded, layers, inspector, info = null },
   forwardedRef,
 ) {
   const panelRef = useRef<HTMLElement | null>(null);
@@ -140,16 +144,19 @@ export const DesignFloatingPanel = React.forwardRef<
       id={panelId}
       data-design-floating-panel=""
       data-design-controls=""
-      aria-label="Properties"
+      aria-label={card ? "Style" : "Properties"}
+      data-design-card={card ? "style" : undefined}
+      data-aside={card ? "" : undefined}
       data-design-panel-view={layersExpanded ? "layers" : "properties"}
       {...popoverBoundaryProps}
-      {...(!visible ? { inert: "", "aria-hidden": true } : {})}
+      {...(!visible && !card ? { inert: "", "aria-hidden": true } : {})}
       className={cn(
-        "zd-design-floating-panel bg-bg1 absolute flex min-h-0 flex-col overflow-hidden",
-        !visible && "hidden",
+        card ? "zd-design-card" : "zd-design-floating-panel",
+        "bg-bg1 absolute flex min-h-0 flex-col overflow-hidden",
+        !visible && !card && "hidden",
       )}
     >
-      <DesignPanelResizeHandle
+      {card ? null : <DesignPanelResizeHandle
         active={active && visible}
         panelRef={panelRef}
         edge="left"
@@ -162,7 +169,7 @@ export const DesignFloatingPanel = React.forwardRef<
         onLivePaint={paintLiveWidth}
         ariaLabel="Resize properties panel"
         controlsId={panelId}
-      />
+      />}
       {/* The inspector's tab strip names Layers too: under that tab the
           inspector folds to its tabs and selection header, and Layers
           takes the rest. */}

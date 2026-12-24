@@ -252,7 +252,7 @@ import { captureDeferredFocus } from "../../shared/ui/deferred-focus";
 import { designThemeView, effectiveDesignTheme } from "./design-themes";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 import { useDesignWorkspaceDisclosure } from "./state/design-layer-disclosure";
-import { useDesignLayersCard } from "./state/design-layers-card";
+import { useDesignCard } from "./state/design-cards";
 import {
   clearDesignLivePreview,
   designLivePreviewValue,
@@ -1349,7 +1349,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       clearDesignFrameIntent(workspaceId);
   }, [intentFile, view.selectedTargets, workspaceId]);
   const newDesignTab = useInternalFeatureActive("newDesignTab");
-  const layersCard = useDesignLayersCard(newDesignTab ? workspaceId : null);
+  const layersCard = useDesignCard(newDesignTab ? workspaceId : null, "layers");
   const layersShown = newDesignTab ? layersCard !== null : view.propertiesOpen && view.layersDrawerOpen;
   const layersFrame = layersCard?.frame ?? null;
   const layersOpenFiles = useMemo(
@@ -1971,8 +1971,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const actions = designCameraActions(zoomAt, {
       zoomToFit: () => fitFrames(frameViews),
       zoomToSelection: fitSelection,
-      makeRoom: (distance, instant) => canvasRoom.make(distance, instant),
-      giveRoomBack: (instant) => canvasRoom.giveBack(instant),
+      makeRoom: (card, distance, instant) => canvasRoom.make(card, distance, instant),
+      giveRoomBack: (card, instant) => canvasRoom.giveBack(card, instant),
       revealFrames: ({ files, pageId }) => revealAgentTarget({ files: [...files], rects: [], pageId: pageId ?? null }),
     });
     zoomActionsRef.current = actions;

@@ -1,17 +1,17 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { collapseDesignFrameLayers, designFrameDisclosure, resetDesignLayerDisclosureForTests, toggleDesignLayerExpanded } from "../state/design-layer-disclosure";
-import { closeDesignLayersCard, shownDesignLayersCard, toggleDesignLayersCard } from "../state/design-layers-card";
-import { useDesignWorkspaceUiStore } from "../state/design-workspace-ui";
+import { forgetDesignCards, shownDesignCard, toggleDesignLayersCard, toggleDesignStyleCard } from "../state/design-cards";
+import { designWorkspaceView, useDesignWorkspaceUiStore } from "../state/design-workspace-ui";
 
 const select = (frame: string, nodeId: string | null = null) =>
   useDesignWorkspaceUiStore.getState().setSelection("ws", frame, nodeId, undefined, { frameSelected: nodeId === null });
 const selectNothing = () => useDesignWorkspaceUiStore.getState().setSelectedTargets("ws", [], { activeFrame: "home.html" });
-const shown = () => shownDesignLayersCard("ws");
+const shown = () => shownDesignCard("ws", "layers");
 
 describe("the Layers card", () => {
   beforeEach(() => {
-    closeDesignLayersCard("ws");
+    forgetDesignCards("ws");
     resetDesignLayerDisclosureForTests();
     select("home.html");
   });
@@ -61,5 +61,54 @@ describe("the Layers card", () => {
     collapseDesignFrameLayers("ws", "home.html");
     expect(designFrameDisclosure("ws", "home.html")).toEqual({ treeExpanded: true, expandedNodeIds: [] });
     expect(designFrameDisclosure("ws", "pricing.html").expandedNodeIds).toEqual(["pricing-plans"]);
+  });
+});
+
+describe("the style card", () => {
+  const style = () => shownDesignCard("ws", "style");
+  const panel = () => designWorkspaceView("ws").propertiesOpen;
+  const setPanel = (propertiesOpen: boolean) => useDesignWorkspaceUiStore.getState().setPanels("ws", { propertiesOpen });
+  beforeEach(() => {
+    forgetDesignCards("ws");
+    setPanel(false);
+    select("home.html", "home-hero");
+  });
+
+  it("belongs to one frame, like Layers, and both stand together", () => {
+    toggleDesignLayersCard("ws");
+    toggleDesignStyleCard("ws");
+    const card = style();
+    expect(card).toEqual({ frame: "home.html" });
+    expect(shown()).toEqual({ frame: "home.html" });
+    select("home.html", "home-title");
+    expect(style()).toBe(card);
+    select("pricing.html");
+    expect(style()).toBeNull();
+    select("home.html");
+    expect(style()).toBe(card);
+    toggleDesignStyleCard("ws");
+    expect(style()).toBeNull();
+    expect(shown()).toEqual({ frame: "home.html" });
+  });
+
+  it("gives its place to the full panel and has it back after", () => {
+    toggleDesignStyleCard("ws");
+    setPanel(true);
+    expect(style()).toBeNull();
+    setPanel(false);
+    expect(style()).toEqual({ frame: "home.html" });
+    setPanel(true);
+    toggleDesignStyleCard("ws");
+    expect(panel()).toBe(false);
+    expect(style()).toEqual({ frame: "home.html" });
+  });
+
+  it("opens the full panel when nothing is selected", () => {
+    selectNothing();
+    toggleDesignStyleCard("ws");
+    expect(style()).toBeNull();
+    expect(panel()).toBe(true);
+    toggleDesignStyleCard("ws");
+    expect(panel()).toBe(false);
   });
 });
