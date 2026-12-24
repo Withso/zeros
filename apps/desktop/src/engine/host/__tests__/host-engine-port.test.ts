@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const probes = vi.hoisted(() => ({ fetchRemote: 0, detectRemote: [] as Array<{ offline?: boolean } | undefined>, readdirs: [] as string[], seeds: [] as string[] }));
 // seedWorktreeFiles resolves files-to-copy before anything else, so this counts every seeding attempt.
@@ -80,7 +80,7 @@ import type { HostGatewayFactory } from "../agent-gateway";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT, normalizedForMatch } from "../credential-tripwire";
 import type { HostAgentInventory } from "../agent-inventory";
 import type { AgentSessionConfigOption } from "@zeros/protocol/agent-events";
-import type { HostSessionEvents, HostSessionGateway } from "../agent-sessions";
+import { HostAgentSessions, type HostSessionEvents, type HostSessionGateway } from "../agent-sessions";
 import { describeDirectHost, itDirectHost, onWindows, profileRoot } from "./profile-fixtures";
 
 const ENV_NAMES = [
@@ -2292,6 +2292,30 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     expect(getChat(chatId)?.lastModeId).toBe("plan");
     expect(await start).toBe(false);
     expect(list).not.toHaveBeenCalled();
+  });
+
+  it("gives a turn the listed name only for a checkout where Git has none", async () => {
+    const w = world(), gitAuthor = { name: "Cleo", email: "cleo@example.invalid" };
+    w.repositories.approve("repo-1", w.repo);
+    for (const name of ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"]) vi.stubEnv(name, w.home);
+    const start = vi.spyOn(HostAgentSessions.prototype, "start").mockResolvedValue(true);
+    onTestFinished(() => { vi.unstubAllEnvs(); start.mockRestore(); });
+    const port = new RealHostEnginePort(w.repositories, () => {}, Date.now, null, undefined, undefined, undefined,
+      { list: async () => ({ agents: [], checkedAt: Date.now() }), runtime: () => ({}) } as unknown as HostAgentInventory,
+      { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
+    const { nativeWorkspaceId: native } = await createVia(port, "repo-1"), chatId = randomUUID();
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude" });
+    const given = async () => {
+      expect(await port.startTurn({ scope: { hostId: HOST, profileId: PROFILE, controllerId: randomUUID(), grantEpoch: 1, repositoryId: "repo-1" }, nativeWorkspaceId: native, chatId, turnId: randomUUID(), prompt: "hello", gitAuthor, authorize: () => true, mayRunCommand: () => true })).toBe(true);
+      return start.mock.lastCall![0];
+    };
+    const config = (...args: string[]) => execFileSync("git", ["-C", w.repo, "config", ...args]);
+    config("user.name", "Work"); config("user.email", "work@example.invalid");
+    expect((await given()).gitAuthor).toBeUndefined();
+    config("--unset", "user.name"); config("--unset", "user.email");
+    expect(await given()).toMatchObject({ gitAuthor, gitActor: undefined });
+    fs.writeFileSync(path.join(w.home, ".gitconfig"), "[user]\n\tname = Ann\n\temail = ann@example.invalid\n");
+    expect((await given()).gitAuthor).toBeUndefined();
   });
 
   it("makes a new chat with its mode and model, leaves those of one that is there, and knows an agent before its chat", async () => {

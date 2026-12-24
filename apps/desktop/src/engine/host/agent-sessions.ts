@@ -6,6 +6,7 @@ import { STDERR_TAIL } from "../agents/adapters/shared/constants";
 import { gitActorEnvironment } from "../git/host-git-environment";
 import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
+import type { GitAuthor } from "./git-author";
 import { createHash, randomUUID } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import { PUBLISH_SERVER, PUBLISH_TOOL, type PublishAsk, type PublishOutcome } from "./publish-tool";
@@ -314,6 +315,7 @@ function sameRuntime(pinned: HostAgentRuntime, current: HostAgentRuntime | undef
 type OpenSession = {
   commands: SessionCommands;
   gitActor?: HostGitActor | null;
+  gitAuthor?: GitAuthor;
   runtime: HostAgentRuntime;
   provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string;
   /** Ends the session once it has had no turn for `HOST_IDLE_SESSION_MS`. */
@@ -346,6 +348,8 @@ export type HostSteerOutcome = "steered" | "queued" | "interrupted" | "turn-ende
 
 export type HostSessionStart = {
   gitActor?: HostGitActor | null;
+  /** Whose name commits get where Git there has none. Unlike `gitActor`, it leaves the account's own Git login to the agent. */
+  gitAuthor?: GitAuthor;
   chatId: string; turnId: string; provider: HostSessionProvider; cwd: string; nativeWorkspaceId: string; prompt: string;
   sender?: HostSender;
   choice?: HostPromptChoice;
@@ -1025,7 +1029,8 @@ export class HostAgentSessions {
     if (existing) {
       this.sessions.delete(turn.chatId);
       // A provider process inherits Git identity on launch and can outlive the sender's turn.
-      if (sameGitActor(existing.gitActor, input.gitActor) && existing.provider === turn.provider &&
+      if (sameGitActor(existing.gitActor, input.gitActor) && existing.gitAuthor?.name === input.gitAuthor?.name &&
+          existing.gitAuthor?.email === input.gitAuthor?.email && existing.provider === turn.provider &&
           existing.nativeWorkspaceId === input.nativeWorkspaceId && sameRuntime(existing.runtime, runtime)) {
         if (existing.idle) clearTimeout(existing.idle);
         existing.idle = undefined;
@@ -1068,7 +1073,7 @@ export class HostAgentSessions {
         ...(turn.provider === "antigravity" && { [ANTIGRAVITY_HOST_DIR_ENV]: antigravityHostFolder(this.home) }),
         // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
         ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),
-        ...gitActorEnvironment(input.gitActor),
+        ...gitActorEnvironment(input.gitActor === undefined ? input.gitAuthor : input.gitActor),
         ...(input.gitActor !== undefined && withoutOwnGitLogin()),
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
         ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
@@ -1130,7 +1135,7 @@ export class HostAgentSessions {
     if (model === "option" && fresh && bound) this.keepSessionDefault(turn.chatId, bound.resumeId, reported?.current ?? null);
     const session: OpenSession = {
       commands: new SessionCommands(),
-      provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor,
+      provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor, gitAuthor: input.gitAuthor,
       // What the provider reports it runs on and in; else what it was opened with.
       modelId: reported?.current ?? choice.modelId,
       ...(model === "option" ? { models: reported?.listed.map(entry => entry.value) ?? null, resumeId: bound?.resumeId } : {}),
