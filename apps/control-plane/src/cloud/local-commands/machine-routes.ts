@@ -2,11 +2,12 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { rateLimit } from "../../ratelimit.js";
+import { staffOnly } from "../../remote-hosts/staff.js";
 import { DeviceMachineAlwaysAllowRequestSchema, DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema, MACHINE_ALWAYS_ALLOW_FEATURE, MACHINE_PRESENCE_FEATURE } from "./machine-contract.js";
 import type { CloudDeviceMachines } from "./machines.js";
 import { localBody, localRouteError, localUuid } from "./routes.js";
 
-/** Paired machines (CLOUD_V2_DEVICE_PAIRING, Dev previews only until the CLI has its own sign-in client). */
+/** Paired machines (CLOUD_V2_DEVICE_PAIRING). */
 export function createCloudDeviceMachineRoutes(machines: CloudDeviceMachines): Hono {
   const app = new Hono(), root = "/v1/cloud-v2/machines", path = `${root}/:machineId`;
   app.onError(localRouteError);
@@ -39,5 +40,5 @@ export function createCloudDeviceMachineRoutes(machines: CloudDeviceMachines): H
     await machines.revoke(c.get("user"), localUuid(c.req.param("machineId")));
     return c.body(null, 204);
   });
-  return app;
+  return staffOnly(machines.pool, app, [`DELETE ${path}`]);
 }

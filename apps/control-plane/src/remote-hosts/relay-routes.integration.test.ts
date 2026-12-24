@@ -148,11 +148,19 @@ suite("the Dev preview's Relay issuer", () => {
       { ...valid, roomKey: w.issuer.publicKeys.ticket }, { ...valid, roomKey: w.issuer.publicKeys.request }, "x".repeat(2000)])
       expect((await w.post("reserve", body)).status).toBe(400);
     expect((await w.post("remove", { roomId: valid.roomId, slot: "short" })).status).toBe(400);
-    for (const actor of [undefined, { ...w.user, staffRole: null }, { ...w.user, staffRole: "support_admin" },
-      { ...w.user, accountStatus: "suspended" }, { ...w.user, authentication: { ...w.user.authentication, sessionId: null } }]) {
+    for (const actor of [undefined, { ...w.user, accountStatus: "suspended" }, { ...w.user, authentication: { ...w.user.authentication, sessionId: null } }]) {
       w.act(actor as AuthedUser | undefined);
       expect((await w.post("reserve", valid)).status).toBe(403);
       expect((await w.app.request("/v1/remote-hosts/relay/issuer")).status).toBe(403);
+    }
+    // The role is the account's now, whatever a cached sign-in says. Without it a room can still be given back.
+    w.act(w.user);
+    for (const role of [null, "support_admin"]) {
+      await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [w.userId, role]);
+      const refused = await w.post("reserve", valid);
+      expect([refused.status, await refused.json()]).toEqual([403, { error: { code: "remote_machines_not_available", message: "Your account can't connect computers yet." } }]);
+      expect((await w.app.request("/v1/remote-hosts/relay/issuer")).status).toBe(403);
+      expect((await w.post("remove", { roomId: valid.roomId, slot: id(16) })).status).toBe(200);
     }
   });
 });

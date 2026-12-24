@@ -9,6 +9,7 @@ import { HttpError } from "../../authz.js";
 import { clientAddress } from "../../client-address.js";
 import { withSystemTx, type Tx } from "../../db.js";
 import { countAgainstLimit, rateLimit } from "../../ratelimit.js";
+import { requireMayConnect } from "../../remote-hosts/staff.js";
 import { DEVICE_MACHINE_PASS_PATH, DeviceMachinePassRequestSchema, type DeviceMachinePassReply, type DeviceMachinePassRequest } from "./machine-contract.js";
 import { livePass, MACHINE_SIGN_IN, type MachineSignIn } from "./machine-sign-in.js";
 import { machineDeviceId, proofInvalid, proven } from "./machines.js";
@@ -41,6 +42,7 @@ export class CloudMachinePasses {
       const signIn = (await tx.query<MachineSignIn>(`${MACHINE_SIGN_IN} AND m.id=$1 AND m.provider_session_id=$2`,
         [input.machineId, input.sessionId])).rows[0];
       if (!signIn) throw new HttpError(403, "sign_in_required", "Sign in on this machine again");
+      await requireMayConnect(tx, machine.user_id);
       const at = Date.parse(input.at);
       if (Math.abs(at - machine.now.getTime()) > SKEW_MS || machine.pass_signed_at && at <= machine.pass_signed_at.getTime())
         throw new HttpError(409, "machine_clock_wrong", "This machine's clock is wrong");

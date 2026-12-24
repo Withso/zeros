@@ -34,8 +34,10 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
     "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete", "zz_cloud_v2_authorization",
     "zz_cloud_v2_worker_session"],
   // sign_in_verdict_*: invoker functions that only pg_notify the person whose sign-in verdicts drop (0293).
+  // remote_machine_person_staff_role_changed: an invoker function that only pg_notifies the person's machines (0360).
   users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure",
-    "sign_in_verdict_account", "sign_in_verdict_account_delete", "zz_cloud_v2_authorization_account", "zz_cloud_v2_worker_session"],
+    "sign_in_verdict_account", "sign_in_verdict_account_delete", "zz_cloud_v2_authorization_account", "zz_cloud_v2_worker_session",
+    "remote_machine_person_staff_role_changed"],
   // zz_cloud_v2_app_access_session: an invoker function that only pg_notifies the security scope channel (0306).
   user_identities: ["sign_in_verdict_identity", "zz_cloud_v2_app_access_session"],
 };
@@ -244,6 +246,21 @@ d("triggers on user-writable tables with PostgreSQL", () => {
         await notifies("UPDATE user_identities SET status='revoked' WHERE user_id=$1", [member], ended);
         await notifies("DELETE FROM user_identities WHERE user_id=$1", [member], ended);
         await notifies("DELETE FROM users WHERE id=$1", [member], ended);
+      } finally { await listener.end(); }
+    });
+
+    it("users: a staff role that changes wakes the person's machines", async () => {
+      const machine = randomUUID(), heard: (string | undefined)[] = [], listener = new pg.Client({ connectionString: url });
+      await asSystem(`INSERT INTO remote_machines(id,owner_user_id,host_id,profile_id,host_key,name,offline_history) VALUES($1,$2,$3,$4,$5,'Studio','allowed')`,
+        [machine, member, randomUUID(), randomUUID(), "k".repeat(43)]);
+      await asSystem("INSERT INTO remote_machine_people(machine_id,user_id) VALUES($1,$2)", [machine, member]);
+      await listener.connect();
+      try {
+        listener.on("notification", notice => heard.push(notice.payload));
+        await listener.query("LISTEN zeros_remote_machine");
+        // Only an operator's role may change one.
+        await pool.query("UPDATE users SET staff_role='developer' WHERE id=$1", [member]);
+        await expect.poll(() => heard, { timeout: 5_000 }).toEqual([machine]);
       } finally { await listener.end(); }
     });
 

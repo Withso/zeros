@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemStatement, withSystemTx, type Tx } from "../../db.js";
+import { PERSON_MAY_CONNECT } from "../../remote-hosts/staff.js";
 import { sql, type SqlFragment } from "../../sql-fragment.js";
 import type { CloudAgentCredentialKeys } from "../../agent-credentials/agent-credential-envelope.js";
 import { hashCloudV2Token } from "../tokens.js";
@@ -135,7 +136,7 @@ const LOCAL_COMMAND_DUE_AT = [
 
 export class CloudLocalCommands {
   execution?: CloudExecutionContexts;
-  /** CLOUD_V2_DEVICE_COMMANDS (with CLOUD_V2_DEVICE_PAIRING, Dev previews only): a request may name a paired machine by
+  /** CLOUD_V2_DEVICE_COMMANDS (with CLOUD_V2_DEVICE_PAIRING): a request may name a paired machine by
    * `device`, and that machine's claims and results are accepted. Off, both are refused as they always were. */
   machineTargets = false;
   /** CLOUD_V2_WORKSPACE_COMMANDS, with machineTargets: a request may name another workspace by `workspace`. */
@@ -164,6 +165,13 @@ export class CloudLocalCommands {
       JOIN organizations o ON o.id=w.org_id WHERE w.id=$1 AND o.local_commands_allowed AND w.archived_at IS NULL
         AND w.state IN ('creating','starting','running') AND ${CLOUD_V2_LIVE_ACCESS}`,[workspaceId])).rowCount);
     return transaction ? read(transaction) : withSystemTx(this.pool, read, { consistentRead: true });
+  }
+
+  /** What else this workspace's agents may name as a target. A person who can't connect computers is never told to pair one. */
+  async offers(workspaceId: string): Promise<{ devices: boolean; workspaces: boolean }> {
+    const offered = this.machineTargets && await withSystemTx(this.pool, async tx => !!(await tx.query(
+      `SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=$1 AND ${PERSON_MAY_CONNECT("w.creator_user_id")}`, [workspaceId])).rowCount, { consistentRead: true });
+    return { devices: offered, workspaces: offered && this.workspaceTargets };
   }
 
   /** `commands`: this worker also runs commands approved for its workspace (workspace-commands-v1). */
