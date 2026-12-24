@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AgentHandover } from "@zeros/protocol/agent-handover";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
-import { HostAutomationSchema } from "@zeros/protocol/remote-host-automation";
+import { automationAllowing, HostAutomationSchema } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
   CLOUD, HANDOVER_START_MS, HandoverAnswerSchema, HandoverCancelSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent,
@@ -112,7 +112,7 @@ export class AgentHandoverControl {
         const [computers, cloud] = await Promise.all([this.computers(), this.deps.entitled() ? this.deps.cloud.row().catch(() => null) : null]);
         return cloud ? [...computers, cloud] : computers;
       }
-      case "send": return this.send(request.draft, request.agreed, person);
+      case "send": return this.send(request.draft, request.agreed, request.always === true, person);
       case "read": return request.hostId === CLOUD ? this.cloud.read(request, request.messages, { known: request.known, after: request.after, signal }) : this.read(request);
       case "stop": return this.cloud.stop(request.handoverId);
     }
@@ -140,9 +140,27 @@ export class AgentHandoverControl {
     }));
   }
 
-  private send(draft: AgentHandoverDraft, agreed: boolean, person: Person): Promise<HandoverSent> {
+  private async send(draft: AgentHandoverDraft, agreed: boolean, always: boolean, person: Person): Promise<HandoverSent> {
     const handover = handoverFrom(draft, person, this.deps.computerId(person.accountId));
-    return handover ? this.deliver(handover, agreed) : Promise.resolve({ state: "failed", message: "That work can't be handed over like this." });
+    if (!handover) return { state: "failed", message: "That work can't be handed over like this." };
+    // Before the work: the next piece may follow at once. If it can't be kept, that computer asks again.
+    if (agreed && always) {
+      const allowed = await this.allowing(handover);
+      if (allowed) await this.deps.hosts.operate(allowed.hostId, "hostAutomation.set", { kind: "host", hostId: allowed.hostId }, { setting: allowed.setting }).catch(() => undefined);
+    }
+    const sent = await this.deliver(handover, agreed);
+    const allowed = sent.state === "ask" ? await this.allowing(handover) : null;
+    return allowed ? { ...sent, always: allowed.name } as HandoverSent : sent;
+  }
+
+  /** What "Always allow" would keep on that computer for this project. Null where it wouldn't count: a chat with full access
+   * always asks, and a chat that is there already may be in any project. */
+  private async allowing({ to }: AgentHandover) {
+    if (to.kind !== "new-chat" || to.at.at !== "computer" || to.mode === "full") return null;
+    const { computerId: hostId } = to.at, reply = await this.deps.hosts.read(hostId, "hostAutomation.show", { kind: "host", hostId }, { repositoryId: to.projectId }).catch(() => null);
+    const shown = reply?.ok ? HostAutomationSchema.safeParse(reply.result).data : undefined, project = shown?.repository;
+    const setting = project && automationAllowing(shown!, project.projectId, "app");
+    return setting ? { hostId, setting, name: project.name } : null;
   }
 
   async deliver(handover: AgentHandover, agreed: boolean, carried?: { own: boolean }): Promise<HandoverSent> {
