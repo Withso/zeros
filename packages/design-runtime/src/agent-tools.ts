@@ -12,6 +12,7 @@ export const DESIGN_TOOL_LIMITS = {
   lookRows: 200,
   lookBytes: 8 * 1024,
   textChars: 60,
+  valueChars: 120,
   findings: 50,
   creates: 20,
   edits: 100,
@@ -19,6 +20,7 @@ export const DESIGN_TOOL_LIMITS = {
   htmlChars: 256 * 1024,
   pictureSize: 1280,
   maxPictureSize: 2048,
+  layoutSide: 16_384,
 } as const;
 
 /** Where something is in a design, as one string for the tools, the selection
@@ -37,8 +39,13 @@ export function formatDesignAddress({ path, id }: DesignAddress): string {
   return id === undefined ? path : `${path}#${id}`;
 }
 
-export function parseDesignAddress(value: string): DesignAddress | null {
+/** Reads what an agent wrote. Its file tools also take `./` and, below its
+ * working folder, an absolute path, so an address may start with either. */
+export function parseDesignAddress(value: string, workingFolder?: string): DesignAddress | null {
   if (/[\p{Cc}\\]/u.test(value)) return null;
+  const root = workingFolder && `${workingFolder.replace(/\/+$/, "")}/`;
+  if (root && value.startsWith(root)) value = value.slice(root.length);
+  else if (value.startsWith("./")) value = value.slice(2);
   const frame = /^(.*?\.html)(?:#(.+))?$/i.exec(value);
   const item = frame ? null : /^(.*\/)#(.+)$/.exec(value);
   const path = frame?.[1] ?? item?.[1] ?? (value.endsWith("/") ? value : `${value}/`);
@@ -54,11 +61,13 @@ export function parseDesignAddress(value: string): DesignAddress | null {
  * derived for a layer without one. The first layer with an id has it as its
  * key; a later one with the same id gets `id~2`, `id~3`, never a key another
  * layer already has. Derived ids and `~` keys last until the layer or its place
- * changes, so a change first saves its own id for every layer it touches. */
+ * changes, so a change first saves its own id for every layer it touches. A key
+ * stays one short word on one line, whatever a file has as an id. */
 export function designLayerKeys(ids: readonly string[]): string[] {
-  const taken = new Set(ids);
+  const words = ids.map(id => id.slice(0, DESIGN_TOOL_LIMITS.valueChars).replace(/[\s\p{C}\\]+/gu, "_") || "_");
+  const taken = new Set(words);
   const copies = new Map<string, number>();
-  return ids.map(id => {
+  return words.map(id => {
     let copy = (copies.get(id) ?? 0) + 1;
     if (copy > 1) while (taken.has(`${id}~${copy}`)) copy++;
     copies.set(id, copy);
@@ -71,7 +80,11 @@ const theme = z.string().regex(DESIGN_THEME_ID).describe("Default: the theme the
 const html = z.string().min(1).max(DESIGN_TOOL_LIMITS.htmlChars);
 const at = z.enum(["start", "end", "before", "after"]).default("end").describe("start and end are inside.");
 const pixels = z.number().finite();
-const box = z.object({ x: pixels, y: pixels, width: pixels.positive(), height: pixels.positive() }).partial().strict();
+const some = [(value: object) => Object.keys(value).length > 0, "Give at least one."] as const;
+const box = z.object({ x: pixels, y: pixels, width: pixels.positive(), height: pixels.positive() }).partial().strict().refine(...some);
+const attribute = z.string().regex(/^[A-Za-z_:][A-Za-z0-9_.:-]*$/).max(64)
+  .refine(name => !/^(?:style|data-oid|on.*)$/i.test(name), "Use styles for CSS. A layer's id and event handlers cannot be set.");
+const side = z.number().int().min(1).max(DESIGN_TOOL_LIMITS.layoutSide).optional();
 
 const look = z.object({
   target: address.optional().describe("Default: every Design folder with its pages and frames, and what the person has selected."),
@@ -84,6 +97,8 @@ const look = z.object({
 const picture = z.object({
   target: address.describe("A frame, or a layer to crop to."),
   theme: theme.optional(),
+  width: side.describe("Lay the frame out this wide, to see a narrow screen. Default: its own size."),
+  height: side,
   maxSize: z.number().int().min(64).max(DESIGN_TOOL_LIMITS.maxPictureSize).default(DESIGN_TOOL_LIMITS.pictureSize).describe("Longest side in pixels."),
 }).strict();
 
@@ -103,9 +118,9 @@ const create = z.object({
 
 const edit = z.object({
   target: address,
-  styles: z.record(z.string().regex(/^(?:--[A-Za-z0-9_-]+|-?[a-z][a-z0-9-]*)$/).max(128), z.string().max(4096).nullable()).optional().describe("CSS on this layer. null removes a property."),
+  styles: z.record(z.string().regex(/^(?:--[A-Za-z0-9_-]+|-?[a-z][a-z0-9-]*)$/).max(128), z.string().max(4096).nullable()).refine(...some).optional().describe("CSS on this layer. null removes a property."),
   text: z.string().max(DESIGN_TOOL_LIMITS.htmlChars).optional(),
-  attributes: z.record(z.string().min(1).max(128), z.string().max(4096).nullable()).optional().describe("Classes, or a component's controls. null removes one."),
+  attributes: z.record(attribute, z.string().max(4096).nullable()).refine(...some).optional().describe("Classes, or a component's controls. null removes one."),
   name: z.string().min(1).max(160).optional().describe("The name people see."),
   html: html.optional().describe("Replaces what is inside."),
   insert: z.object({ html, at }).strict().optional(),
@@ -119,9 +134,9 @@ const edit = z.object({
 
 const change = z.object({
   create: z.array(create).min(1).max(DESIGN_TOOL_LIMITS.creates).optional(),
-  edits: z.array(edit).min(1).max(DESIGN_TOOL_LIMITS.edits).optional().describe("Applied in order."),
+  edits: z.array(edit).min(1).max(DESIGN_TOOL_LIMITS.edits).optional().describe("Applied in order. An address means the design before this change, or what this change creates."),
   picture: z.boolean().default(true).describe("Answer with a picture of each changed frame, up to 3."),
-  undo: z.string().min(1).max(128).optional().describe("A change id from an earlier answer, on its own. Takes back only what that change did, or nothing if someone changed one of those things since."),
+  undo: z.string().min(1).max(128).optional().describe("A change id from an earlier answer, on its own. Takes back only what that change did, or nothing if someone changed one of those things since. An undo has an id too: undo it to redo."),
 }).strict().refine(value => value.undo === undefined
   ? Boolean(value.create || value.edits)
   : !value.create && !value.edits, "Give create or edits, or undo on its own.");
@@ -176,10 +191,12 @@ export interface DesignLookRow {
   styles?: Readonly<Record<string, string>>;
 }
 
-const quoted = (text: string) => {
-  const line = Array.from(text.replace(/\s+/g, " ").trim());
-  return JSON.stringify(line.length > DESIGN_TOOL_LIMITS.textChars ? `${line.slice(0, DESIGN_TOOL_LIMITS.textChars - 1).join("")}…` : line.join(""));
+/** On one line, and cut. A value can be a whole picture as a data address. */
+const short = (text: string, limit: number) => {
+  const line = Array.from(text.slice(0, limit * 8).replace(/[\s\p{Cc}]+/gu, " ").trim());
+  return line.length > limit || text.length > limit * 8 ? `${line.slice(0, limit - 1).join("")}…` : line.join("");
 };
+const quoted = (text: string) => JSON.stringify(short(text, DESIGN_TOOL_LIMITS.textChars));
 
 export function formatDesignLookRow(row: DesignLookRow): string {
   const { box: place } = row;
@@ -194,7 +211,7 @@ export function formatDesignLookRow(row: DesignLookRow): string {
     row.selected && "selected",
     row.folded && `+${row.folded}`,
     row.line && `L${row.line}`,
-    row.styles && `{${Object.entries(row.styles).map(([property, value]) => `${property}: ${value}`).join("; ")}}`,
+    row.styles && `{${Object.entries(row.styles).map(([property, value]) => `${property}: ${short(value, DESIGN_TOOL_LIMITS.valueChars)}`).join("; ")}}`,
   ].filter(Boolean).join(" ");
 }
 
@@ -202,6 +219,8 @@ export function formatDesignLookRow(row: DesignLookRow): string {
  * person selects reaches the agent as this same text with `styles`, and counts
  * as seen, so a small change needs no look first. */
 export function formatDesignLook(target: string, rows: readonly DesignLookRow[]): string {
+  const address = target && parseDesignAddress(target);
+  if (address) target = formatDesignAddress(address);
   const size = (text: string) => new TextEncoder().encode(text).byteLength + 1;
   const lines: string[] = [];
   let bytes = target ? size(target) : 0;
@@ -213,7 +232,7 @@ export function formatDesignLook(target: string, rows: readonly DesignLookRow[])
   }
   const last = rows[lines.length - 1]?.label ?? "";
   if (lines.length < rows.length) {
-    const after = last.startsWith("#") ? (parseDesignAddress(target)?.path ?? target) + last : target + last;
+    const after = (address && last.startsWith("#") ? address.path : target) + last;
     lines.push(`${rows.length - lines.length} more: pass after=${JSON.stringify(after)}`);
   }
   return [...(target ? [target] : []), ...lines].join("\n");
@@ -248,6 +267,8 @@ const conflicts = z.array(z.object({ target: address, property: z.string(), curr
 export const DESIGN_TOOL_ERRORS = {
   no_design_folder: "This workspace has no Design folder.",
   not_found: "Nothing is at that address now.",
+  exists: "A file with that name is there already. Edit it, or choose another name.",
+  needs_skipped: "It uses something from this change that was skipped.",
   look_first: "This conversation has not seen that frame yet. The answer includes it.",
   changed: "Someone changed the same thing since you last saw it.",
   git_conflict: "Git is in the middle of a merge.",
@@ -259,7 +280,10 @@ export const DESIGN_TOOL_ERRORS = {
 export type DesignToolErrorCode = keyof typeof DESIGN_TOOL_ERRORS;
 const code = z.enum(Object.keys(DESIGN_TOOL_ERRORS) as [DesignToolErrorCode, ...DesignToolErrorCode[]]);
 
-/** What a change did, for the agent, the chat's "show" and its "undo". */
+/** What a change did, for the agent, the chat's "show" and its "undo".
+ * The same input again, right after its change in the same conversation, is an
+ * agent that lost the answer: it gets that answer again with `repeated`, and
+ * nothing is written twice. */
 export const designChangeAnswerSchema = z.object({
   /** Undoes this change, in the conversation that got it and for the person. */
   change: z.string(),
@@ -273,10 +297,15 @@ export const designChangeAnswerSchema = z.object({
     name: z.string(),
     kind: z.enum(["created", "changed", "moved", "removed"]),
   })),
-  /** Items that did not land, by their place in the input: `edits[2]`. */
+  repeated: z.literal(true).optional(),
+  /** Items that did not land, by their place in the input: `edits[2]`. An item
+   * lands whole or not at all, and takes the items that use it along. */
   skipped: z.array(z.object({ item: z.string(), code, message: z.string(), conflicts: conflicts.optional() })),
   ...findings,
   pictures: z.array(designPictureAnswerSchema).max(DESIGN_TOOL_LIMITS.pictures),
+  /** The change landed, but this could not be pictured or checked: ask for it
+   * with `design_picture` or `design_check`, and never repeat the change. */
+  unfinished: z.array(z.object({ target: address, part: z.enum(["picture", "check"]), code, message: z.string() })).optional(),
 });
 
 /** A refusal, sent with `isError`: nothing at all was written. */

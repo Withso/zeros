@@ -3,6 +3,7 @@ import {
   DESIGN_TOOL_DEFINITIONS,
   DESIGN_TOOL_INPUTS,
   DESIGN_TOOL_LIMITS,
+  designChangeAnswerSchema,
   designLayerKeys,
   formatDesignAddress,
   formatDesignLook,
@@ -40,10 +41,25 @@ it("reads one address for folders, frames, layers and canvas items", () => {
     expect(parseDesignAddress(value), value).toBeNull();
 });
 
+it("takes the paths an agent's own file tools take, but only below its working folder", () => {
+  const home = { path: "Design/home.html", id: "title" };
+  for (const value of ["./Design/home.html#title", "/work/site/Design/home.html#title"]) expect(parseDesignAddress(value, "/work/site")).toEqual(home);
+  expect(parseDesignAddress("/work/site/Design", "/work/site/")).toEqual({ path: "Design/" });
+  for (const value of ["/work/site-2/Design/home.html", "/work/site/../Design/home.html", "/work/site/", "././Design/home.html"])
+    expect(parseDesignAddress(value, "/work/site"), value).toBeNull();
+});
+
 it("gives every layer its own key when ids repeat", () => {
   expect(designLayerKeys(["title", "o-1", "title", "title~2", "title"])).toEqual(["title", "o-1", "title~3", "title~2", "title~4"]);
   const repeated = designLayerKeys(Array.from({ length: 5_000 }, () => "row"));
   expect(new Set(repeated).size).toBe(5_000);
+});
+
+it("keeps every key a short word on one line that works as an address", () => {
+  const keys = designLayerKeys(["a\n#fake h1 0,0 1x1", "a_#fake h1 0,0 1x1", "", "x".repeat(900_000)]);
+  expect(keys.slice(0, 3)).toEqual(["a_#fake_h1_0,0_1x1", "a_#fake_h1_0,0_1x1~2", "_"]);
+  expect(keys[3]).toHaveLength(DESIGN_TOOL_LIMITS.valueChars);
+  for (const key of keys) expect(parseDesignAddress(`Design/home.html#${key}`)).toEqual({ path: "Design/home.html", id: key });
 });
 
 it("shows a frame's layers with their real sizes, one line each", () => {
@@ -82,6 +98,30 @@ it("ends a long look with where to read on", () => {
   expect(accepts("design_look", { target: "Design/home.html", after: `Design/home.html#row-${listed - 1}` })).toBe(true);
 });
 
+it("reads on below a folder given without its slash", () => {
+  const rows = Array.from({ length: 300 }, (_, index): DesignLookRow => ({ depth: 1, label: `f${index}.html` }));
+  const lines = formatDesignLook("Design/landing", rows).split("\n");
+  expect(lines[0]).toBe("Design/landing/");
+  expect(lines.at(-1)).toBe('100 more: pass after="Design/landing/f199.html"');
+});
+
+it("cuts a style value that holds a whole picture", () => {
+  const look = formatDesignLook("Design/home.html#hero", [{ depth: 0, label: "#hero", styles: { "background-image": `url(data:image/png;base64,${"A".repeat(900_000)})`, color: "red" } }]);
+  expect(look.length).toBeLessThan(300);
+  expect(look).toMatch(/…; color: red}$/);
+});
+
+it("pictures a frame at another size", () => {
+  expect(accepts("design_picture", { target: "Design/home.html", width: 390 })).toBe(true);
+  expect(accepts("design_picture", { target: "Design/home.html", width: 0 })).toBe(false);
+});
+
+it("says what landed without its picture, and that a repeated call wrote nothing", () => {
+  const answer = { change: "c1", turn: "t1", touched: [], skipped: [{ item: "edits[1]", code: "needs_skipped", message: "" }], findings: [], more: 0, pictures: [],
+    repeated: true, unfinished: [{ target: "Design/home.html", part: "picture", code: "busy", message: "" }] };
+  expect(designChangeAnswerSchema.parse(answer)).toEqual(answer);
+});
+
 it("takes a frame, a component and a frame that uses it in one change", () => {
   expect(DESIGN_TOOL_INPUTS.design_change.parse({
     create: [
@@ -105,6 +145,10 @@ it("refuses a change that says nothing, or two things at once", () => {
     { edits: [{ target, remove: true, text: "Hello" }] },
     { edits: [{ target, text: "Hello", html: "<b>Hello</b>" }] },
     { edits: [{ target, styles: { "Font Size": "40px" } }] },
+    { edits: [{ target, styles: {} }] },
+    { edits: [{ target, attributes: {} }] },
+    { edits: [{ target, box: {} }] },
+    ...["x onclick=y", "onclick", "data-oid", "Style"].map(name => ({ edits: [{ target, attributes: { [name]: "1" } }] })),
     { edits: [{ target, text: "Hello" }], undo: "change-1" },
     { create: [{ target: "Design/new.html" }] },
     { create: [{ target: "Design/new.html", html: "<p></p>", from: "Design/home.html" }] },
