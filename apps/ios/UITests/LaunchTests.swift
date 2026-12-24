@@ -146,6 +146,34 @@ final class LaunchTests: XCTestCase {
         XCTAssertLessThan(notes.frame.midY, project.frame.midY)
     }
 
+    /// A choice leaves the View menu's cards open, with the check on it; a card's name leads back, and a tap beside the
+    /// cards closes them, also on the bar, where it does nothing else.
+    @MainActor
+    func testTheViewMenuStaysOpenUntilYouTapBesideIt() throws {
+        let app = fixtureApp()
+        app.launch()
+        waitForHome(app)
+        app.buttons["View options"].tap()
+        let sort = app.buttons["Sort"], filter = app.buttons["Filter"], name = app.buttons["Name"]
+        XCTAssertTrue(sort.waitForExistence(timeout: 5) && filter.exists)
+        XCTAssertFalse(heading(app).exists, "VoiceOver reads the list behind the menu")
+        sort.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertFalse(filter.exists, "VoiceOver reads the card behind the submenu")
+        XCTAssertTrue(app.buttons["Last updated"].isSelected && !name.isSelected)
+        try auditNamingIssues(app)
+        name.tap()
+        XCTAssertTrue(eventually { name.isSelected && !app.buttons["Last updated"].isSelected })
+        XCTAssertTrue(app.buttons["A to Z"].isSelected)
+        sort.tap()
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        XCTAssertFalse(name.exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)).tap()
+        XCTAssertTrue(filter.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(heading(app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Settings"].exists)
+    }
+
     /// The bottom menu: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
     /// scrolled it. The menu leaves with the keyboard and inside a workspace.
     @MainActor

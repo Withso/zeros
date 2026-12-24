@@ -12,11 +12,13 @@ struct WorkspaceShell: View {
     let scope: OrganizationStores
     @State private var path: [Route] = []
     @State private var place = HomePlace.home
+    @State private var home = HomeState()
     @State private var sheet: Sheet?
     @State private var creating = false
     /// The sheet opens listening, from a composer's mic.
     @State private var dictating = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reads = WorkspaceReads()
 
     private func newWorkspace() {
@@ -29,9 +31,30 @@ struct WorkspaceShell: View {
         creating = true
     }
 
+    /// Home's menus, over the whole screen: a tap beside their cards, also on the bars, closes them.
+    private var menus: some View {
+        ZStack {
+            if let menu = home.menu {
+                Group {
+                    switch menu.kind {
+                    case .organizations:
+                        OrganizationMenu(session: session, current: scope.key.organizationID, button: menu.button, home: home)
+                    case .view:
+                        WorkspaceViewMenu(store: scope.workspaces, button: menu.button, close: { home.menu = nil }) {
+                            home.menu = nil
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { home.arranging = true }
+                        }
+                    }
+                }
+                .transition(MenuTransition(button: menu.button, still: reduceMotion))
+            }
+        }
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.12), value: home.menu)
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
-            WorkspaceHome(session: session, scope: scope, place: $place, newWorkspace: newWorkspace,
+            WorkspaceHome(session: session, scope: scope, state: home, place: $place, newWorkspace: newWorkspace,
                           dictate: dictateWorkspace)
             .navigationDestination(for: Route.self) { route in
                 if scope.authorizes(route) {
@@ -125,9 +148,12 @@ struct WorkspaceShell: View {
                 .presentationDragIndicator(.visible)
             }
         }
+        .accessibilityHidden(home.menu != nil)
+        .overlay { menus }
         .onChange(of: link, initial: true) { _, destination in
             guard let destination, destination.organizationID == scope.key.organizationID else { return }
             sheet = nil
+            home.menu = nil
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
         }

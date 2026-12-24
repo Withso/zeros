@@ -1,31 +1,45 @@
 import SwiftUI
 import ZerosCore
 
+/// What Home opens over itself. Its menus stand over the whole screen, so the shell draws them.
+@Observable final class HomeState {
+    struct Menu: Hashable {
+        enum Kind { case organizations, view }
+        let kind: Kind
+        /// Where the bar's button stands in the window.
+        let button: CGRect
+    }
+
+    var menu: Menu?
+    var settingsOpen = false
+    /// Home's sections stand in the list's place to be put in order, from the View menu.
+    var arranging = false
+    #if DEBUG
+    var requestCounts = false
+    #endif
+}
+
 /// The root screen: Home, the Mac sidebar as a page, with the organization's workspaces in groups that fold under the View
 /// menu's choices, and Search beside it. The bottom menu switches between the two.
 struct WorkspaceHome: View {
     let session: SessionStore
     let scope: OrganizationStores
+    @Bindable var state: HomeState
     @Binding var place: HomePlace
     /// Opens the new workspace composer, a sheet over Home as on the board.
     var newWorkspace: () -> Void = {}
     /// Opens the same sheet listening, from the composer's mic.
     var dictate: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var settingsOpen = false
     /// Search is made when you first go there, then kept with what you typed.
     @State private var searched = false
-    /// Home's sections stand in the list's place to be put in order, from the View menu.
-    @State private var arranging = false
     /// Names the Recency groups, so they move at midnight with the ages in the rows.
     @State private var today = Date()
-    #if DEBUG
-    @State private var diagnosticsSheet = false
-    #endif
+    @State private var buttons: [HomeState.Menu.Kind: CGRect] = [:]
 
     var body: some View {
         let store = scope.workspaces
-        let content = store.home
+        let content = store.home, arranging = state.arranging
         ZStack {
             ScrollViewReader { list in
                 home(store, content) {
@@ -50,19 +64,24 @@ struct WorkspaceHome: View {
         .toolbar(removing: .title)
         .toolbar {
             // The disc fills the button, so it brings its own shape in place of the bar's glass.
-            ToolbarItem(placement: .topBarLeading) { organizationMenu }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarLeading) { avatar }.sharedBackgroundVisibility(.hidden)
             // Where there is nothing to arrange the View menu goes. With only archived workspaces left it shows them, and
             // where they couldn't be read it hides them again.
             if arranging {
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { arrange(false) }.fontWeight(.semibold) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { state.arranging = false } }
+                        .fontWeight(.semibold)
+                }
             } else if place == .home, content != .empty, content != .unavailable || store.view.includesArchived {
-                ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) { arrange(true) } }
+                // Its glass goes while the menu stands on it: the card's rounder corner would leave some showing.
+                ToolbarItem(placement: .topBarTrailing) { viewButton }
+                    .sharedBackgroundVisibility(state.menu?.kind == .view ? .hidden : .automatic)
             }
         }
         // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
-        .navigationDestination(isPresented: $settingsOpen) { SettingsView(session: session) }
+        .navigationDestination(isPresented: $state.settingsOpen) { SettingsView(session: session) }
         #if DEBUG
-        .sheet(isPresented: $diagnosticsSheet) {
+        .sheet(isPresented: $state.requestCounts) {
             let counts = session.native?.auth?.diagnostics.screenCounts ?? [:]
             NavigationStack {
                 List(counts.keys.sorted(), id: \.self) { screen in
@@ -72,10 +91,6 @@ struct WorkspaceHome: View {
             }
         }
         #endif
-    }
-
-    private func arrange(_ on: Bool) {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { arranging = on }
     }
 
     private func home(_ store: WorkspaceStore, _ content: HomeContent, toTop: @escaping () -> Void) -> some View {
@@ -202,55 +217,42 @@ struct WorkspaceHome: View {
         }
     }
 
-    private var organizationMenu: some View {
-        let current = session.organizations.first(where: { $0.id == scope.key.organizationID })?.name ?? ""
-        return Menu {
-            // As on the board: "Organization", then each one with its letter disc and a tick on the current one.
-            // Ticks, as the View menu draws them: an inline picker in the section dropped the section's title.
-            Section("Organization") {
-                ForEach(session.organizations, id: \.id) { org in
-                    Toggle(isOn: Binding(get: { scope.key.organizationID == org.id },
-                                         set: { picked in if picked { session.select(org.id) } })) {
-                        Label { Text(verbatim: org.name) } icon: {
-                            Image(systemName: Self.discSymbol(org.name)).symbolRenderingMode(.palette)
-                                .foregroundStyle(ZerosColor.secondary, Color("bg4"))
-                        }
-                    }
-                }
-            }
-            Section {
-                Button { settingsOpen = true } label: { Label("Settings", image: "lucide-settings") }
-            }
-            #if DEBUG
-            if session.native != nil { Button("Request counts") { diagnosticsSheet = true } }
-            #endif
-        } label: {
+    private var avatar: some View {
+        Button { open(.organizations) } label: {
             AvatarDisc(name: accountName, side: 44, share: 0.34)
                 .overlay { Circle().strokeBorder(ZerosColor.ink.opacity(0.14), lineWidth: 0.5) }
+                .opacity(state.menu?.kind == .organizations ? 0 : 1)
+                .modifier(menuButton(.organizations))
                 // The bar sets an item 10 points in, where its glass would begin. The disc stands in the glass's place.
                 .padding(.horizontal, -10)
         }
+        .buttonStyle(.plain)
         // As on the Accessibility board: "Account and organization, Zeros".
         .accessibilityLabel("Account and organization")
-        .accessibilityValue(current)
+        .accessibilityValue(session.organizations.first { $0.id == scope.key.organizationID }?.name ?? "")
         .accessibilityIdentifier("Organization")
+    }
+
+    private var viewButton: some View {
+        Button { open(.view) } label: {
+            Label { Text("View options") } icon: { Image("lucide-list-filter") }
+                .opacity(state.menu?.kind == .view ? 0 : 1)
+                .modifier(menuButton(.view))
+        }
+    }
+
+    private func menuButton(_ kind: HomeState.Menu.Kind) -> some ViewModifier {
+        WindowFrame { buttons[kind] = $0 }
+    }
+
+    private func open(_ kind: HomeState.Menu.Kind) {
+        state.menu = HomeState.Menu(kind: kind, button: buttons[kind] ?? .zero)
     }
 
     /// Whose avatar it is: the account's name, or its email before the server knows a name.
     private var accountName: String {
         guard let user = session.identity.value?.user else { return "" }
         return user.displayName ?? user.email
-    }
-}
-
-extension WorkspaceHome {
-    /// "e.circle.fill" for "Example"; a person when the name doesn't start with a Latin letter.
-    static func discSymbol(_ name: String) -> String {
-        guard let first = name.first?.lowercased(), first.count == 1,
-              let scalar = first.unicodeScalars.first, ("a"..."z").contains(Character(scalar)) else {
-            return "person.crop.circle.fill"
-        }
-        return first + ".circle.fill"
     }
 }
 
