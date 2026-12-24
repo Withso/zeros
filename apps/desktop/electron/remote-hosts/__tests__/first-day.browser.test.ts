@@ -14,6 +14,7 @@ import { runCliAccount } from "../../../src/cli-account";
 import { updatesOff } from "../../../src/engine/host/update-files";
 import { githubQuestionText } from "../../../shared/remote-github-confirmation";
 import { appWindow } from "./fixtures/app-window";
+import { hostEnvironment } from "./fixtures/host-environment";
 import { livePreview } from "./fixtures/live-preview";
 import { installedDirectHost } from "./installed-direct-host";
 import { installOpenCode } from "./installed-opencode";
@@ -34,7 +35,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   await import(PRELOAD);
 
   // ── At the other computer ──
-  const host = await installedDirectHost({ localModel: true, env: { NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url } });
+  const host = await installedDirectHost({ localModel: true, env: { ...hostEnvironment(), NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url } });
   onTestFinished(() => host.cleanup());
   const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, message =>
     message.includes(AWAY) ? { command: "", lines: 1_200 }
