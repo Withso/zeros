@@ -88,6 +88,7 @@ final class ScreenTourTests: XCTestCase {
                              (["Filter", "PR state", "Open"], "home-11-no-matches"), (["Reset"], "home-01-filters-reset"),
                              (["Filter", "Repository", "example/project"], "home-32-one-repository"),
                              (["Reset"], "home-01-filter-reset"),
+                             (["Group", "Sub-group", "Status"], "home-43-sub-group"), (["Reset"], "home-01-group-reset"),
                              (["Show", "Project name"], "home-45-project-name"), (["Compact view"], "home-46-compact"),
                              (["Show archived"], "home-48-archived"), (["Reset"], "home-01-reset")] {
             app.buttons["View options"].tap()
@@ -104,6 +105,12 @@ final class ScreenTourTests: XCTestCase {
         }
         app.buttons["group-repository:example/project"].tap()
         shoot(app, "home-05-folded")
+        app.buttons["View options"].tap()
+        app.buttons["Group"].firstMatch.tap()
+        app.buttons["Reorder sections"].tap()
+        guard app.buttons["Done"].waitForExistence(timeout: 5) else { return }
+        shoot(app, "home-25-reorder-sections")
+        app.buttons["Done"].tap()
         let search = app.buttons["menu-search"]
         search.tap()
         shoot(app, "home-07-search")

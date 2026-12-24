@@ -15,7 +15,9 @@ struct WorkspaceHome: View {
     @State private var settingsOpen = false
     /// Search is made when you first go there, then kept with what you typed.
     @State private var searched = false
-    /// Names the Last updated groups, so they move at midnight with the ages in the rows.
+    /// Home's sections stand in the list's place to be put in order, from the View menu.
+    @State private var arranging = false
+    /// Names the Recency groups, so they move at midnight with the ages in the rows.
     @State private var today = Date()
     #if DEBUG
     @State private var diagnosticsSheet = false
@@ -36,10 +38,11 @@ struct WorkspaceHome: View {
                     }
                 }
             }
-            .homePlace(shown: place == .home)
+            .homePlace(shown: place == .home && !arranging)
             if searched {
                 WorkspaceSearch(scope: scope) { place = .home }.homePlace(shown: place == .search)
             }
+            if arranging { SectionOrder(store: store, today: today) }
         }
         // The bar shows no title, as on the board; the name is for VoiceOver and the back button's menu.
         .navigationTitle(place.title)
@@ -50,8 +53,10 @@ struct WorkspaceHome: View {
             ToolbarItem(placement: .topBarLeading) { organizationMenu }.sharedBackgroundVisibility(.hidden)
             // Where there is nothing to arrange the View menu goes. With only archived workspaces left it shows them, and
             // where they couldn't be read it hides them again.
-            if place == .home, content != .empty, content != .unavailable || store.view.includesArchived {
-                ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
+            if arranging {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { arrange(false) }.fontWeight(.semibold) }
+            } else if place == .home, content != .empty, content != .unavailable || store.view.includesArchived {
+                ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) { arrange(true) } }
             }
         }
         // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
@@ -67,6 +72,10 @@ struct WorkspaceHome: View {
             }
         }
         #endif
+    }
+
+    private func arrange(_ on: Bool) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { arranging = on }
     }
 
     private func home(_ store: WorkspaceStore, _ content: HomeContent, toTop: @escaping () -> Void) -> some View {
@@ -94,7 +103,9 @@ struct WorkspaceHome: View {
             case .rows:
                 if filteredOut {
                     QuietScreen(line: "No workspaces match these filters", button: "Reset filters") {
-                        store.change { $0.reset(.filter, in: scope.key.organizationID) }
+                        // Without a filter it is hidden sections that hold the workspaces back.
+                        let organization = scope.key.organizationID, filtered = store.view.changed(.filter, in: organization)
+                        store.change { if filtered { $0.reset(.filter, in: organization) } else { $0.showEveryGroup() } }
                     }
                 }
             case .unavailable:
@@ -143,19 +154,31 @@ struct WorkspaceHome: View {
 
     private func rows(of groups: [RowGroup<CloudWorkspaceDocument>], in store: WorkspaceStore) -> some View {
         ForEach(groups, id: \.key) { group in
-            let folded = store.view.folds(group.key)
-            if group.key != .all {
-                GroupHeading(group: group.key, count: group.rows.count, folded: folded, first: group.key == groups.first?.key) {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.change { $0.fold(group.key, !folded) } }
-                }
-                .id(group.key.id)
-            }
-            if !folded {
-                ForEach(group.rows, id: \.id) { row in
-                    WorkspaceRowLink(scope: scope, row: row, showsRepository: group.key.repository == nil)
-                        .swipeActions(edge: .trailing) { stopAction(row) }
+            if group.key != .all { heading(group, first: group.key == groups.first?.key, in: store) }
+            if !store.view.folds(group.key) {
+                // Only a heading names the repository: elsewhere its logo stands at the row's end.
+                let showsRepository = group.key.repository == nil
+                if group.parts.isEmpty { rows(group.rows, showsRepository: showsRepository) }
+                ForEach(group.parts, id: \.key) { part in
+                    heading(part, first: false, in: store)
+                    if !store.view.folds(part.key) { rows(part.rows, showsRepository: showsRepository) }
                 }
             }
+        }
+    }
+
+    private func heading(_ group: RowGroup<CloudWorkspaceDocument>, first: Bool, in store: WorkspaceStore) -> some View {
+        let folded = store.view.folds(group.key)
+        return GroupHeading(group: group.key, count: group.rows.count, folded: folded, first: first) {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.change { $0.fold(group.key, !folded) } }
+        }
+        .id(group.key.id)
+    }
+
+    private func rows(_ rows: [CloudWorkspaceDocument], showsRepository: Bool) -> some View {
+        ForEach(rows, id: \.id) { row in
+            WorkspaceRowLink(scope: scope, row: row, showsRepository: showsRepository)
+                .swipeActions(edge: .trailing) { stopAction(row) }
         }
     }
 
@@ -231,7 +254,8 @@ extension WorkspaceHome {
     }
 }
 
-/// A group of Home: its repository's logo, its name, how many it holds, and the chevron that folds it.
+/// A group of Home: its repository's logo, its name, how many it holds, and the chevron that folds it. A group inside
+/// another is smaller and stands in line with the names of the rows.
 private struct GroupHeading: View {
     let group: RowGroupKey
     let count: Int
@@ -240,6 +264,7 @@ private struct GroupHeading: View {
     let toggle: () -> Void
 
     var body: some View {
+        let part = if case .part = group { true } else { false }
         Button(action: toggle) {
             HStack(spacing: 10) {
                 if let repository = group.repository { RepositoryLogo(repository: repository) }
@@ -252,9 +277,9 @@ private struct GroupHeading: View {
                 }
                 Spacer(minLength: 0)
             }
-            .font(.subheadline)
-            .padding(.leading, group.repository == nil ? 20 : 14).padding(.trailing, 20)
-            .frame(minHeight: 44)
+            .boardFont(part ? 14 : 15)
+            .padding(.leading, part ? 44 : group.repository == nil ? 20 : 14).padding(.trailing, 20)
+            .frame(minHeight: part ? 34 : 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -264,7 +289,7 @@ private struct GroupHeading: View {
                                    : Text("^[\(count) workspace](inflect: true), expanded"))
         .accessibilityAddTraits([.isButton, .isHeader])
         .accessibilityIdentifier("group-" + group.id)
-        .listRowInsets(EdgeInsets(top: first ? 0 : 8, leading: 0, bottom: 0, trailing: 0))
+        .listRowInsets(EdgeInsets(top: first ? 0 : part ? 4 : 8, leading: 0, bottom: 0, trailing: 0))
         .listRowSeparator(.hidden)
         .listRowBackground(ZerosColor.canvas)
     }

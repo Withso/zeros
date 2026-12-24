@@ -32,8 +32,15 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     var pullRequests: Set<PullRequestState?> = []
     /// The repositories chosen in each organization, by its id.
     private(set) var repositories: [String: [String]] = [:]
-    var grouping = WorkspaceGrouping.repository
+    var grouping = WorkspaceGrouping.repository {
+        didSet { if subgrouping == grouping { subgrouping = .none } }
+    }
+    /// What each group is split by once more.
+    var subgrouping = WorkspaceGrouping.none
     var hideEmptyGroups = false
+    /// The groups in the order you gave them, and those you hid, by `RowGroupKey.id`.
+    private(set) var arranged: [String] = []
+    private(set) var hidden: [String] = []
     var showProjectName = false
     var compact = false
     var showArchived = false
@@ -43,8 +50,8 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     private(set) var opened: [String] = []
 
     static let preferenceName = "workspace-view"
-    /// How many folded groups are remembered, as on the Mac: groups that are gone leave no other trace.
-    static let mostFolded = 256
+    /// How many folded, arranged or hidden groups are remembered, as on the Mac: groups that are gone leave no other trace.
+    static let mostGroups = 256
     /// How many opened workspaces are remembered: enough for Search to show some of each repository.
     static let mostOpened = 50
 
@@ -63,7 +70,10 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         pullRequests = read(.pullRequests, start.pullRequests)
         repositories = read(.repositories, start.repositories)
         grouping = read(.grouping, start.grouping)
+        subgrouping = read(.subgrouping, start.subgrouping)
         hideEmptyGroups = read(.hideEmptyGroups, start.hideEmptyGroups)
+        arranged = read(.arranged, start.arranged)
+        hidden = read(.hidden, start.hidden)
         showProjectName = read(.showProjectName, start.showProjectName)
         compact = read(.compact, start.compact)
         showArchived = read(.showArchived, start.showArchived)
@@ -71,11 +81,11 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         opened = read(.opened, start.opened)
     }
 
-    /// Archived workspaces join the list: always as the last status, else when the menu shows them.
-    var includesArchived: Bool { grouping == .status || showArchived }
+    /// Archived workspaces join the list: as the last status unless you hid it, else when the menu shows them.
+    var includesArchived: Bool { grouping == .status ? !hides(.archived) : showArchived }
 
     /// The menu and its submenus, each with a Reset of its own.
-    enum Menu { case all, sort, filter, statuses, repositories, pullRequests, group, show }
+    enum Menu { case all, sort, filter, statuses, repositories, pullRequests, group, subgroup, show }
 
     /// Puts a menu's choices back to where they start, the repositories in this organization only. Folded groups are not
     /// one of them.
@@ -93,7 +103,10 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         if covers(.group) {
             grouping = start.grouping
             hideEmptyGroups = start.hideEmptyGroups
+            arranged = start.arranged
+            hidden = start.hidden
         }
+        if covers(.group, .subgroup) { subgrouping = start.subgrouping }
         if covers(.show) { showProjectName = start.showProjectName }
         if covers() {
             compact = start.compact
@@ -125,6 +138,33 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
             && (pullRequests.isEmpty || states.contains(where: pullRequests.contains))
     }
 
+    /// Archived can be hidden only as a status: under the other groupings the menu's own switch shows it.
+    func hides(_ group: RowGroupKey) -> Bool {
+        hidden.contains(group.id) && (group != .archived || grouping == .status)
+    }
+
+    /// Set, never flipped, like a fold.
+    mutating func hide(_ group: RowGroupKey, _ hides: Bool) {
+        hidden.removeAll { $0 == group.id }
+        if hides { hidden = Array((hidden + [group.id]).suffix(Self.mostGroups)) }
+    }
+
+    mutating func showEveryGroup() { hidden = [] }
+
+    /// The groups in the order you gave them, then the others as they come.
+    func inOrder(_ groups: [RowGroupKey]) -> [RowGroupKey] {
+        let rank = Dictionary(arranged.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        return groups.enumerated().sorted { left, right in
+            (rank[left.element.id] ?? arranged.count + left.offset) < (rank[right.element.id] ?? arranged.count + right.offset)
+        }.map(\.element)
+    }
+
+    /// Those of other groupings and organizations keep their places behind these.
+    mutating func arrange(_ groups: [RowGroupKey]) {
+        let ids = groups.map(\.id)
+        arranged = Array((ids + arranged.filter { !ids.contains($0) }).prefix(Self.mostGroups))
+    }
+
     static func decoded(_ data: Data?) -> Self? {
         data.flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
     }
@@ -134,7 +174,7 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     /// Set, never flipped: the change can be made again on the saved copy, which may hold the group the other way.
     mutating func fold(_ group: RowGroupKey, _ folds: Bool) {
         folded.removeAll { $0 == group.id }
-        if folds { folded = Array((folded + [group.id]).suffix(Self.mostFolded)) }
+        if folds { folded = Array((folded + [group.id]).suffix(Self.mostGroups)) }
     }
 
     mutating func open(_ workspaceID: String) {
@@ -197,7 +237,7 @@ nonisolated enum RecencyGroup: Int, CaseIterable, Sendable {
 }
 
 /// One group of Home under the chosen grouping.
-nonisolated enum RowGroupKey: Hashable, Sendable {
+nonisolated indirect enum RowGroupKey: Hashable, Sendable {
     /// Every row of an ungrouped list, which has no heading.
     case all
     case repository(String)
@@ -205,6 +245,8 @@ nonisolated enum RowGroupKey: Hashable, Sendable {
     case pullRequest(PullRequestState?)
     case recency(RecencyGroup)
     case archived
+    /// A group inside another, under the menu's Sub-group.
+    case part(RowGroupKey, of: RowGroupKey)
 
     var repository: String? {
         if case .repository(let name) = self { name } else { nil }
@@ -219,6 +261,7 @@ nonisolated enum RowGroupKey: Hashable, Sendable {
         case .pullRequest(let state): "pull-request:" + (state?.rawValue ?? "none")
         case .recency(let group): "last-updated:\(group)"
         case .archived: "archived"
+        case .part(let part, let whole): whole.id + "/" + part.id
         }
     }
 
@@ -240,6 +283,7 @@ nonisolated enum RowGroupKey: Hashable, Sendable {
         case .recency(.month): String(localized: "This month")
         case .recency(.older): String(localized: "Older")
         case .archived: String(localized: "Archived")
+        case .part(let part, _): part.title
         }
     }
 }
@@ -259,6 +303,8 @@ nonisolated struct RowFacts: Sendable {
 nonisolated struct RowGroup<Row> {
     let key: RowGroupKey
     let rows: [Row]
+    /// The same rows split once more, where the menu has a sub-group.
+    var parts: [RowGroup] = []
 }
 
 nonisolated enum RowGroups {
@@ -272,34 +318,71 @@ nonisolated enum RowGroups {
         let live = known.filter { row in
             !row.facts.archived && (everyRepository || view.filters(row.facts.repository, in: organization))
         }
-        // One read can spell a repository's owner differently from another: the first spelling names the group.
-        var spelled: [String: RowGroupKey] = [:]
-        var repositories: [RowGroupKey] = []
-        for repository in live.map(\.facts.repository) where spelled[repository.lowercased()] == nil {
-            repositories.append(.repository(repository))
-            spelled[repository.lowercased()] = .repository(repository)
+        let groups = Groups(by: view.grouping, of: live.map(\.facts), now: now, calendar: calendar)
+        let parts = view.grouping == .none || view.subgrouping == .none ? nil
+            : Groups(by: view.subgrouping, of: live.map(\.facts), now: now, calendar: calendar)
+        let fitting = live.filter { view.fits($0.facts) }.sorted(in: view, by: \.facts)
+        let grouped = Dictionary(grouping: fitting) { groups.key(of: $0.facts) }
+        let keepsEmpty = view.grouping == .repository && !view.hideEmptyGroups
+        let archived = known.filter(\.facts.archived).map(\.row)
+        return view.inOrder(groups.order).filter { !view.hides($0) }.compactMap { key in
+            guard let entries = grouped[key] ?? (keepsEmpty ? [] : nil) else { return nil }
+            guard let parts else { return RowGroup(key: key, rows: entries.map(\.row)) }
+            let split = Dictionary(grouping: entries) { parts.key(of: $0.facts) }
+            return RowGroup(key: key, rows: entries.map(\.row), parts: parts.order.compactMap { part in
+                split[part].map { RowGroup(key: .part(part, of: key), rows: $0.map(\.row)) }
+            })
+        } + (archived.isEmpty || view.hides(.archived) ? [] : [RowGroup(key: .archived, rows: archived)])
+    }
+
+    /// Every group of the grouping in your order, the hidden ones too, with how many rows it holds before the filters.
+    /// Archived, the last status, can be hidden but not moved, and is not counted.
+    static func arrangement(of rows: [RowFacts], in view: WorkspaceView, now: Date,
+                            calendar: Calendar = .current) -> [(key: RowGroupKey, count: Int?)] {
+        let live = rows.filter { !$0.archived }
+        let groups = Groups(by: view.grouping, of: live, now: now, calendar: calendar)
+        let counts = Dictionary(grouping: live, by: groups.key).mapValues(\.count)
+        return view.inOrder(groups.order).map { ($0, counts[$0] ?? 0) } + (view.grouping == .status ? [(.archived, nil)] : [])
+    }
+
+    /// The groups of one grouping, in the Mac's order, and which one a row belongs to. Repositories stand in the order of
+    /// their latest row.
+    private struct Groups {
+        let order: [RowGroupKey]
+        private let grouping: WorkspaceGrouping
+        private let now: Date
+        private let calendar: Calendar
+        /// One read can spell a repository's owner differently from another: the first spelling names the group.
+        private var spelled: [String: RowGroupKey] = [:]
+
+        init(by grouping: WorkspaceGrouping, of rows: [RowFacts], now: Date, calendar: Calendar) {
+            self.grouping = grouping
+            self.now = now
+            self.calendar = calendar
+            switch grouping {
+            case .repository:
+                var repositories: [RowGroupKey] = []
+                for name in rows.map(\.repository) where spelled[name.lowercased()] == nil {
+                    repositories.append(.repository(name))
+                    spelled[name.lowercased()] = .repository(name)
+                }
+                order = repositories
+            case .status: order = WorkspaceAgentStatus.allCases.map(RowGroupKey.status)
+            case .recency: order = RecencyGroup.allCases.map(RowGroupKey.recency)
+            case .pullRequest: order = PullRequestState.allCases.map(RowGroupKey.pullRequest) + [.pullRequest(nil)]
+            case .none: order = [.all]
+            }
         }
-        let groups = Dictionary(grouping: live.filter { view.fits($0.facts) }.sorted(in: view, by: \.facts)) { entry -> RowGroupKey in
-            let facts = entry.facts
-            return switch view.grouping {
-            case .repository: spelled[facts.repository.lowercased()] ?? .repository(facts.repository)
-            case .status: .status(facts.status)
-            case .recency: .recency(RecencyGroup.of(facts.updated, now: now, calendar: calendar))
-            case .pullRequest: .pullRequest(facts.pullRequests.first)
+
+        func key(of row: RowFacts) -> RowGroupKey {
+            switch grouping {
+            case .repository: spelled[row.repository.lowercased()] ?? .repository(row.repository)
+            case .status: .status(row.status)
+            case .recency: .recency(RecencyGroup.of(row.updated, now: now, calendar: calendar))
+            case .pullRequest: .pullRequest(row.pullRequests.first)
             case .none: .all
             }
         }
-        let order: [RowGroupKey] = switch view.grouping {
-        case .repository: repositories
-        case .status: WorkspaceAgentStatus.allCases.map(RowGroupKey.status)
-        case .recency: RecencyGroup.allCases.map(RowGroupKey.recency)
-        case .pullRequest: PullRequestState.allCases.map(RowGroupKey.pullRequest) + [.pullRequest(nil)]
-        case .none: [.all]
-        }
-        let archived = known.filter(\.facts.archived).map(\.row)
-        let keepsEmpty = view.grouping == .repository && !view.hideEmptyGroups
-        return order.compactMap { key in (groups[key] ?? (keepsEmpty ? [] : nil)).map { RowGroup(key: key, rows: $0.map(\.row)) } }
-            + (archived.isEmpty ? [] : [RowGroup(key: .archived, rows: archived)])
     }
 }
 

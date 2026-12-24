@@ -116,6 +116,89 @@ struct WorkspaceViewTests {
         #expect(groups([], by: .none).isEmpty)
     }
 
+    /// A second grouping splits every group but Archived, in its own order, whatever the order you gave the groups.
+    @Test func aSubgroupSplitsEveryGroupButArchived() {
+        let rows = [Row(id: "a"), Row(id: "b", status: .working), Row(id: "c", repository: "example/notes"),
+                    Row(id: "d", status: .needsYou), Row(id: "old", archived: true)]
+        var view = WorkspaceView()
+        view.subgrouping = .status
+        view.showArchived = true
+        view.arrange([.status(.idle), .status(.needsYou)])
+        let split = groups(rows, in: view)
+        #expect(split.map(\.key) == [.repository("example/project"), .repository("example/notes"), .archived])
+        #expect(split[0].parts.map(\.key.title) == ["Needs you", "Working", "Idle"])
+        #expect(split[0].parts.map { $0.rows.map(\.id) } == [["d"], ["b"], ["a"]])
+        #expect(split[0].rows.map(\.id) == ["d", "a", "b"])
+        #expect(split[1].parts.map(\.key.id) == ["repository:example/notes/status:idle"] && split[2].parts.isEmpty)
+        // Each part folds by itself.
+        view.fold(split[0].parts[2].key, true)
+        #expect(view.folds(split[0].parts[2].key) && !view.folds(split[1].parts[0].key) && !view.folds(split[0].key))
+        view.grouping = .none
+        #expect(groups(rows, in: view).allSatisfy { $0.parts.isEmpty })
+        // Never split by what it is already grouped by.
+        view.grouping = .status
+        #expect(view.subgrouping == .none)
+    }
+
+    @Test func groupsStandInYourOrderAndHiddenOnesLeave() {
+        let rows = [Row(id: "a"), Row(id: "b", repository: "example/notes", status: .working),
+                    Row(id: "c", repository: "example/tools"), Row(id: "old", archived: true)]
+        var view = WorkspaceView()
+        view.arrange([.repository("Example/Tools"), .repository("example/project")])
+        view.showArchived = true
+        #expect(groups(rows, in: view).map(\.key.title) == ["tools", "project", "notes", "Archived"])
+        view.hide(.repository("example/tools"), true)
+        #expect(groups(rows, in: view).map(\.key.title) == ["project", "notes", "Archived"])
+        view.grouping = .status
+        view.arrange([.status(.idle), .status(.working), .status(.needsYou)])
+        view.hide(.status(.working), true)
+        #expect(groups(rows, in: view).map(\.key.title) == ["Idle", "Archived"])
+        #expect(view.includesArchived)
+        view.hide(.archived, true)
+        #expect(groups(rows, in: view).map(\.key.title) == ["Idle"] && !view.includesArchived)
+        // Hidden as a status only: elsewhere the menu's switch decides, and the repositories kept their order.
+        view.grouping = .repository
+        #expect(groups(rows, in: view).map(\.key.title) == ["project", "notes", "Archived"])
+        view.hide(.repository("example/tools"), false)
+        #expect(groups(rows, in: view).map(\.key.title) == ["tools", "project", "notes", "Archived"])
+        view.reset(.group, in: "org")
+        #expect(groups(rows, in: view).map(\.key.title) == ["project", "notes", "tools", "Archived"])
+        #expect(!view.changed(.group, in: "org"))
+    }
+
+    /// Every section can be put in order, also a hidden or an empty one. What a filter hides still counts.
+    @Test func theArrangementListsEveryGroup() {
+        let rows = [RowFacts(name: "a", repository: "example/project", status: .idle, archived: false, pullRequests: []),
+                    RowFacts(name: "b", repository: "example/notes", status: .working, archived: false, pullRequests: []),
+                    RowFacts(name: "c", repository: "example/project", status: .idle, archived: true, pullRequests: [])]
+        func listed(_ view: WorkspaceView) -> [String] {
+            RowGroups.arrangement(of: rows, in: view, now: Self.now, calendar: Self.calendar)
+                .map { "\($0.key.title) \($0.count.map(String.init) ?? "-")" }
+        }
+        var view = WorkspaceView()
+        view.statuses = [.working]
+        view.hide(.repository("example/notes"), true)
+        view.arrange([.repository("example/notes")])
+        #expect(listed(view) == ["notes 1", "project 1"])
+        view.grouping = .status
+        view.hide(.archived, true)
+        #expect(listed(view) == ["Needs you 0", "Working 1", "Idle 1", "Archived -"])
+    }
+
+    @Test func theOrderOfOtherGroupsIsKept() throws {
+        var view = WorkspaceView()
+        view.arrange([.repository("other/one"), .repository("other/two")])
+        view.arrange([.repository("example/notes"), .repository("example/project")])
+        #expect(view.inOrder([.repository("other/three"), .repository("other/two"), .repository("other/one")])
+                == [.repository("other/one"), .repository("other/two"), .repository("other/three")])
+        #expect(view.arranged.count == 4)
+        view.hide(.archived, true)
+        view.subgrouping = .recency
+        #expect(WorkspaceView.decoded(try JSONEncoder().encode(view)) == view)
+        view.arrange((0..<WorkspaceView.mostGroups).map { .repository("example/r\($0)") })
+        #expect(view.arranged.count == WorkspaceView.mostGroups && view.arranged.first == "repository:example/r0")
+    }
+
     @Test func aRepositorySpelledInTwoWaysIsOneGroup() {
         let rows = [Row(id: "a", repository: "Example/project"), Row(id: "b"), Row(id: "c", repository: "Example/project")]
         #expect(groups(rows, by: .repository).map(\.key) == [.repository("Example/project")])
@@ -162,8 +245,8 @@ struct WorkspaceViewTests {
         #expect(WorkspaceView.decoded(try JSONEncoder().encode(view)) == view)
         view.fold(group, false)
         #expect(!view.folds(group) && view.folds(.archived))
-        for index in 0..<WorkspaceView.mostFolded { view.fold(.repository("example/r\(index)"), true) }
-        #expect(view.folded.count == WorkspaceView.mostFolded && !view.folds(.archived))
+        for index in 0..<WorkspaceView.mostGroups { view.fold(.repository("example/r\(index)"), true) }
+        #expect(view.folded.count == WorkspaceView.mostGroups && !view.folds(.archived))
         #expect(view.folds(.repository("example/r0")))
     }
 

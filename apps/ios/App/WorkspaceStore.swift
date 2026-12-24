@@ -153,12 +153,19 @@ final class WorkspaceStore {
 
     /// Home's groups under the View menu's choices.
     func groups(now: Date) -> [RowGroup<CloudWorkspaceDocument>] {
-        RowGroups.sections(documents(shownFilter), in: view, organization: owner.organizationID, facts: { row in
-            let record = confirmed[row.id]
-            return RowFacts(name: row.title ?? row.name, repository: row.repository, status: status(of: row),
-                            archived: row.archivedAt != nil, pullRequests: row.pullRequests.map(\.state),
-                            updated: record?.activity, created: record?.creation)
-        }, now: now)
+        RowGroups.sections(documents(shownFilter), in: view, organization: owner.organizationID, facts: facts, now: now)
+    }
+
+    /// The groups to put in order or hide.
+    func arrangement(now: Date) -> [(key: RowGroupKey, count: Int?)] {
+        RowGroups.arrangement(of: documents(shownFilter).map(facts), in: view, now: now)
+    }
+
+    private func facts(_ row: CloudWorkspaceDocument) -> RowFacts {
+        let record = confirmed[row.id]
+        return RowFacts(name: row.title ?? row.name, repository: row.repository, status: status(of: row),
+                        archived: row.archivedAt != nil, pullRequests: row.pullRequests.map(\.state),
+                        updated: record?.activity, created: record?.creation)
     }
 
     /// How many pages of a list are read at most, as on the Mac.

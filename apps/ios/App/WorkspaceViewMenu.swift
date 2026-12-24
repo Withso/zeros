@@ -6,6 +6,8 @@ import ZerosCore
 /// several. Saved for the account.
 struct WorkspaceViewMenu: View {
     let store: WorkspaceStore
+    /// Opens Home's sections to put them in order.
+    let arrange: () -> Void
 
     var body: some View {
         let view = store.view
@@ -78,8 +80,23 @@ struct WorkspaceViewMenu: View {
         Section {
             ForEach(WorkspaceGrouping.allCases, id: \.self) { choice($0.title, $0.icon, \.grouping, $0) }
         }
-        Section { toggle("Hide empty groups", "lucide-eye-off", \.hideEmptyGroups) }
+        Section {
+            if view.grouping != .none { submenu("Sub-group", "lucide-layers") { subgroup(view) } }
+            Button(action: arrange) { Label("Reorder sections", image: "lucide-grip-vertical") }
+                .menuActionDismissBehavior(.enabled)
+                .disabled(view.grouping == .none)
+            toggle("Hide empty groups", "lucide-eye-off", \.hideEmptyGroups)
+        }
         reset(.group)
+    }
+
+    @ViewBuilder private func subgroup(_ view: WorkspaceView) -> some View {
+        Section {
+            ForEach([.none] + WorkspaceGrouping.allCases.filter { $0 != .none && $0 != view.grouping }, id: \.self) {
+                choice($0.title, $0.icon, \.subgrouping, $0)
+            }
+        }
+        reset(.subgroup)
     }
 
     @ViewBuilder private func show(_ view: WorkspaceView) -> some View {

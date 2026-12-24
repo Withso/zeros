@@ -109,6 +109,43 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(nothing.exists)
     }
 
+    /// Sections are dragged by their grip and hidden with a tap, and Home shows them that way once you are done.
+    @MainActor
+    func testSectionsAreReorderedAndHidden() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-lists")
+        app.launch()
+        waitForHome(app)
+        let project = heading(app, "repository:example/project"), notes = heading(app, "repository:example/notes")
+        XCTAssertTrue(notes.waitForExistence(timeout: 10))
+        XCTAssertLessThan(project.frame.midY, notes.frame.midY)
+        func openSections() {
+            app.buttons["View options"].tap()
+            app.buttons["Group"].firstMatch.tap()
+            app.buttons["Reorder sections"].tap()
+        }
+        openSections()
+        let first = app.buttons["section-repository:example/project"], second = app.buttons["section-repository:example/notes"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["menu-home"].exists || app.buttons["New Workspace"].exists)
+        try auditNamingIssues(app)
+        let height = second.frame.midY - first.frame.midY
+        let grip = first.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: -20, dy: 0))
+        grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: height)))
+        XCTAssertTrue(eventually { second.frame.midY < first.frame.midY })
+        first.tap()
+        XCTAssertTrue(eventually { first.value as? String == "Hidden" })
+        app.buttons["Done"].tap()
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        XCTAssertFalse(project.exists)
+        openSections()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        first.tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        XCTAssertLessThan(notes.frame.midY, project.frame.midY)
+    }
+
     /// The bottom menu: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
     /// scrolled it. The menu leaves with the keyboard and inside a workspace.
     @MainActor
