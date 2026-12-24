@@ -13,9 +13,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
-import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.pressBack
 import build.zeros.core.home.AgentStatus
 import build.zeros.core.home.Connection
 import build.zeros.core.home.GroupKey
@@ -117,7 +117,7 @@ class HomeFramesTest {
         save("02")
         tap("Sort")
         save("17")
-        back()
+        compose.pressBack()
         tap("Filter")
         save("18")
         for ((name, number) in listOf("Status" to "19", "Repository" to "20", "PR state" to "21", "Owner" to "22")) {
@@ -125,20 +125,20 @@ class HomeFramesTest {
             if (name == "PR state") home.view = HomeView(pullRequests = setOf(PullRequestState.Open))
             save(number)
             home.view = HomeView()
-            back()
+            compose.pressBack()
         }
-        back()
+        compose.pressBack()
         tap("Group")
         save("23")
         tap("Sub-group")
         home.view = HomeView(subGrouping = HomeGrouping.Status)
         save("24")
         home.view = HomeView()
-        back()
-        back()
+        compose.pressBack()
+        compose.pressBack()
         tap("Show")
         save("26")
-        back()
+        compose.pressBack()
         home.view =
             HomeView(
                 statuses = setOf(AgentStatus.NeedsYou, AgentStatus.Working),
@@ -237,10 +237,5 @@ class HomeFramesTest {
         home.answer.complete(Unit)
         compose.mainClock.advanceTimeBy(1_000)
         save("56")
-    }
-
-    private fun back() {
-        compose.waitForIdle()
-        Espresso.pressBack()
     }
 }

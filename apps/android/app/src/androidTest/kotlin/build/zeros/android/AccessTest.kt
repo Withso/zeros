@@ -17,7 +17,6 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
-import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.core.AccountUser
 import build.zeros.core.MeResponse
@@ -112,7 +111,7 @@ class AccessTest {
         Screenshots.save(compose.onNode(isDialog()).captureToImage().asAndroidBitmap(), "access-07-update")
         compose.onNodeWithText("Update").performClick()
         compose.onNode(isDialog()).performTouchInput { click(topLeft) }
-        Espresso.pressBack()
+        compose.pressBack(dialog = compose.onNode(isDialog()))
         compose.onNodeWithText("Update Zeros").assertIsDisplayed()
         assertEquals(listOf("update", "leave"), done)
     }

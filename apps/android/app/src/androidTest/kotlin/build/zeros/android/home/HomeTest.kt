@@ -33,8 +33,8 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
-import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.pressBack
 import build.zeros.core.home.AgentStatus
 import build.zeros.core.home.Connection
 import build.zeros.core.home.GroupKey
@@ -107,18 +107,18 @@ class HomeTest {
         tap("Filter")
         tap("Repository")
         seen("withso/zeros")
-        back()
+        compose.pressBack()
         seen("Unread only")
-        back()
+        compose.pressBack()
         seen("Compact view")
-        back()
+        compose.pressBack()
         gone("Compact view")
         press("Search")
         seen("Agents and workspaces…")
-        back()
+        compose.pressBack()
         seen("Plan, ask, build…")
         press(ACCOUNT)
-        back()
+        compose.pressBack()
         gone("Settings")
         assertFalse(compose.runOnUiThread { compose.activity.onBackPressedDispatcher.hasEnabledCallbacks() })
     }
@@ -170,7 +170,7 @@ class HomeTest {
         tap("Idle")
         compose.onNodeWithText("Idle").assertIsOff()
         assertEquals(setOf(AgentStatus.Working), home.view.statuses)
-        repeat(3) { back() }
+        repeat(3) { compose.pressBack() }
         seen("Parity executor")
         gone(COORDINATOR)
     }
@@ -282,7 +282,7 @@ class HomeTest {
         compose.onNodeWithText("0colors").assertIsSelected()
         press(ACCOUNT)
         tap("Settings")
-        back()
+        compose.pressBack()
         seen("Palette export")
         press(ACCOUNT)
         tap("Withso")
@@ -337,7 +337,7 @@ class HomeTest {
         tap("Sort")
         screens.emulateSavedInstanceStateRestore()
         seen("Newest first")
-        repeat(2) { back() }
+        repeat(2) { compose.pressBack() }
         gone(COORDINATOR)
         seen(REMOTE)
     }
@@ -418,7 +418,7 @@ class HomeTest {
         press("Hide zeros")
         press("Show zeros")
         press("Hide zeros")
-        back()
+        compose.pressBack()
         compose.onNodeWithContentDescription("zeros, 4 workspaces").assertDoesNotExist()
         seen(COORDINATOR)
     }
@@ -548,11 +548,6 @@ class HomeTest {
     private fun seen(text: String) = compose.onNodeWithText(text).assertIsDisplayed()
 
     private fun gone(text: String) = compose.onNodeWithText(text).assertDoesNotExist()
-
-    private fun back() {
-        compose.waitForIdle()
-        Espresso.pressBack()
-    }
 
     private fun SemanticsNodeInteraction.assertSays(words: String) =
         assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, words))
