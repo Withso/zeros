@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const ORG = "11111111-1111-4111-8111-111111111111";
 const s = vi.hoisted(() => ({
   unified: true,
-  machines: [] as Array<{ name: string; hostId: string; pairing: string; connected: boolean }>,
+  machines: [] as Array<{ name: string; hostId: string; pairing: string; connected: boolean; local?: true; paused?: true }>,
   pick: vi.fn(),
   rows: [] as unknown[],
   owners: {} as Record<string, string | null | undefined>,
@@ -269,6 +269,18 @@ describe("Create placement control", () => {
     render();
     expect(control()).not.toBeNull();
     createDrafts.clear();
+  });
+
+  it("says This Mac beside a computer set up on this Mac, unless it says why that one can't be chosen", () => {
+    const here = { hostId: "host-a", pairing: "pair-a", name: "studio", connected: true, local: true as const };
+    s.machines = [here, { ...here, hostId: "host-b", pairing: "pair-b", connected: false }, { ...here, hostId: "host-c", pairing: "pair-c", name: "Mine" },
+      { ...here, hostId: "host-d", pairing: "pair-d", connected: false, paused: true }];
+    s.owners = { "host-a": ORG, "host-b": ORG, "host-c": null, "host-d": ORG };
+    render();
+    act(() => { container.querySelector('[aria-label="Run on"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(items.map(item => item.textContent)).toEqual(["This Mac", "Cloud", "studioThis Mac", "studioOffline", "MineIn Personal", "studioPaused by Zeros"]);
+    expect(items.map(item => item.getAttribute("aria-disabled"))).toEqual([null, null, null, "true", "true", "true"]);
   });
 
   it("comes back to the chosen computer after Settings, also when Create was opened from a repository", () => {

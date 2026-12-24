@@ -356,11 +356,11 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect((await world.run("", "")).said.join()).not.toMatch(/From now on|To use it/);
   });
 
-  it("says on a Mac with the Zeros app that it stands beside it", async () => {
+  it("says on a Mac with the Zeros app that it goes on, and where this computer stands in it", async () => {
     vi.resetModules();
     vi.stubGlobal("__ZEROS_CLI_PLACE__", { place: "alpha", title: "Zeros Alpha" });
     onTestFinished(() => { vi.unstubAllGlobals(); vi.resetModules(); });
-    const { runSetup: released } = await import("../setup"), beside = "The Zeros app on this Mac isn't touched. This sets up its own place beside it.";
+    const { runSetup: released } = await import("../setup"), beside = "The Zeros app on this Mac goes on as before. This computer then also stands there, under Settings › Machines.";
     for (const app of [true, false]) {
       const world = computer(), said: string[] = [];
       if (app) mkdirSync(join(world.home, ".zeros-alpha"));

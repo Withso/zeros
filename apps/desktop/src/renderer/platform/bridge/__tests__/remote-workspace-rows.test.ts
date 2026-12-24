@@ -157,3 +157,10 @@ it("moves a workspace up when someone works there, and reads the list again for 
   rows.worked(HOST, WS[2]!);
   await vi.waitFor(() => expect(titles()).toEqual(["Work 0", "Work 2", "Work 1"]));
 });
+
+it("lists the workspaces of a computer set up on this Mac where those of the others stand", async () => {
+  const { rows, titles, list } = setup({ hosts: [host({ carrier: "local" })] });
+  rows.subscribe(() => {});
+  await vi.waitFor(() => expect(titles()).toEqual(["Work 1", "Work 0"]));
+  expect(list).toHaveBeenCalledExactlyOnceWith(HOST);
+});
