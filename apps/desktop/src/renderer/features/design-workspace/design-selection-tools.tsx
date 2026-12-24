@@ -28,8 +28,6 @@ const PASSING_CHROME = "[data-design-canvas-ask], [data-design-agent-activity]";
 /** Lies over a frame that can't be shown, with a button to try again. */
 const FRAME_PROBLEM = "[data-design-frame-problem-surface]";
 const FRAME_RETRY = "[data-design-frame-retry]";
-/** Keys that act on the selection from the canvas, but on a tool from a tool. */
-const TOOL_KEYS = new Set(["Enter", " ", "Tab", "ArrowUp", "ArrowDown", "Backspace", "Delete"]);
 
 export type DesignSelectionPanel = "layers" | "style";
 
@@ -37,8 +35,6 @@ export type DesignSelectionPanel = "layers" | "style";
  * which is where Style opens as well. */
 export function designSelectionPanelShortcut(event: KeyboardEvent): DesignSelectionPanel | null {
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return null;
-  // A closed select keeps its letters: they jump to an entry.
-  if ((event.target as Element | null)?.closest('[role="combobox"]')) return null;
   if (matchesShortcutLetter(event, "s")) return "style";
   return !event.shiftKey && matchesShortcutLetter(event, "l") ? "layers" : null;
 }
@@ -344,7 +340,6 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       data-design-selection-tools=""
       // A click leaves the keyboard with the canvas.
       onMouseDown={(event) => event.preventDefault()}
-      onKeyDown={(event) => { if (TOOL_KEYS.has(event.key)) event.stopPropagation(); }}
       className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
     >
       <Tooltip label="Layers" shortcut="L" side="bottom">

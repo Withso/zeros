@@ -56,7 +56,7 @@ describe("designBoundsOf", () => {
 describe("designSelectionPanelShortcut", () => {
   const key = (name: string, extra: object = {}) =>
     designSelectionPanelShortcut({ key: name, code: `Key${name.toUpperCase()}`, metaKey: false, ctrlKey: false,
-      altKey: false, shiftKey: false, isComposing: false, target: null, ...extra } as KeyboardEvent);
+      altKey: false, shiftKey: false, isComposing: false, ...extra } as KeyboardEvent);
 
   it("answers L, S and ⇧S only without another modifier", () => {
     expect(key("l")).toBe("layers");
@@ -67,11 +67,5 @@ describe("designSelectionPanelShortcut", () => {
       expect(key("s", { [modifier]: true })).toBeNull();
       expect(key("l", { [modifier]: true })).toBeNull();
     }
-  });
-
-  it("leaves the letters of a closed select alone", () => {
-    const target = { closest: (selector: string) => selector === '[role="combobox"]' ? {} : null };
-    expect(key("s", { target })).toBeNull();
-    expect(key("l", { target })).toBeNull();
   });
 });
