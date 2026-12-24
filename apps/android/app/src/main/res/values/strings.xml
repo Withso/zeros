@@ -1,4 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Zeros Alpha</string>
+
+    <string name="access_continue">Continue</string>
+    <string name="access_ended_elsewhere">Signed out from another device</string>
+    <string name="access_failed">Sign-in didn’t finish</string>
+    <string name="access_not_checked">Couldn’t check your account</string>
+    <string name="access_offline">Offline</string>
+    <string name="access_privacy">Privacy</string>
+    <string name="access_sign_in_again">Sign in again</string>
+    <string name="access_sign_out">Sign out</string>
+    <string name="access_signing_in">Signing in…</string>
+    <string name="access_terms">Terms</string>
+    <string name="access_try_again">Try again</string>
+    <string name="access_update">Update</string>
+    <string name="access_update_text">This version no longer works.</string>
+    <string name="access_update_title">Update Zeros</string>
 </resources>

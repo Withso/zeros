@@ -102,9 +102,9 @@ export class AgentHandoverDelivery {
     await withSystemTx(this.pool, async tx => {
       await this.connected(tx, machine.id);
       if (report.kind === "repositories") {
-        const { requestId: id, accountId: userId, disabled, repositories } = report, lookup = "agent_handover_lookups WHERE id=$1 AND machine_id=$2 AND user_id=$3";
+        const { requestId: id, accountId: userId, disabled, repositories, agents } = report, lookup = "agent_handover_lookups WHERE id=$1 AND machine_id=$2 AND user_id=$3";
         if (!(await tx.query(`SELECT 1 FROM ${lookup} FOR UPDATE`, [id, machine.id, userId])).rowCount) throw gone();
-        await tx.query("UPDATE agent_handover_lookups SET reply=$2 WHERE id=$1 AND reply IS NULL", [id, sealHandover({ disabled, repositories }, { kind: "repositories", id, userId }, this.keys)]);
+        await tx.query("UPDATE agent_handover_lookups SET reply=$2 WHERE id=$1 AND reply IS NULL", [id, sealHandover({ disabled, repositories, agents }, { kind: "repositories", id, userId }, this.keys)]);
         return;
       }
       const row = await this.locked(tx, report.handoverId, "machine_id", machine.id);

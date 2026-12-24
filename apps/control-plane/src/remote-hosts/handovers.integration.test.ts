@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { executionFixture, type ExecutionFixture } from "../cloud/execution/test-fixture.js";
 import { AgentHandoverSchema } from "./handover-contract.js";
 import { openHandover, sealHandover } from "./handover-envelope.js";
-import { HANDOVERS_ENDED, handoverUpkeep, type AgentHandoverReceipt } from "./handovers.js";
+import { withSystemTx } from "../db.js";
+import { HANDOVERS_ENDED, handoverUpkeep, handsOver, type AgentHandoverReceipt } from "./handovers.js";
 import { purgeRemoved } from "./removed.js";
 
 const id = randomUUID, TEXT = "Run the benchmarks and say what got slower";
@@ -19,6 +20,17 @@ async function addComputer(pool: pg.Pool, person: string, takes: boolean | null 
   await pool.query("INSERT INTO remote_machine_people(machine_id,user_id) VALUES($1,$2)", [machine, person]);
   if (takes !== null) await pool.query("INSERT INTO agent_handover_computers(machine_id,takes) VALUES($1,$2)", [machine, takes]);
   return { machineId: machine, computerId: host };
+}
+
+/** A computer of an organization that this person is one of the people of: this one, or another of theirs. */
+async function addOrganizationComputer(pool: pg.Pool, person: string, name: string, organizationId = "") {
+  const org = organizationId || id(), { machineId, computerId } = await addComputer(pool, person, true, name);
+  if (!organizationId) await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal) VALUES($1,$2,$3,$4,false)", [org, `org-${org}`, name, person]);
+  await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT DO NOTHING", [org, person]);
+  await pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1", [machineId]);
+  await pool.query("UPDATE remote_machines SET owner_user_id=NULL,org_id=$2,max_age_ms=86400000 WHERE id=$1", [machineId, org]);
+  await pool.query("INSERT INTO remote_machine_people(machine_id,org_id,user_id) VALUES($1,$2,$3)", [machineId, org, person]);
+  return computerId;
 }
 
 (process.env.TEST_DATABASE_URL ? describe : describe.skip)("work that a Cloud agent hands to a computer", () => {
@@ -117,25 +129,73 @@ async function addComputer(pool: pg.Pool, person: string, takes: boolean | null 
     expect((await ask(`/${handoverId}/stop`, {})).body).toMatchObject({ state: "stopped", stop: null });
   });
 
+  it("finds what a chat sent another chat on a computer, the oldest first, and nothing of any other chat", async () => {
+    const waits = await made(), first = await made(), second = await made(), there = { computerId, chat: { workspaceId: "ws", chatId: "there" } };
+    await begins(second); await begins(first); await ends(first);
+    const found = await ask<{ handovers: AgentHandoverReceipt[] }>("/chat", there);
+    expect(found.body.handovers.map(({ handoverId, state, result }) => [handoverId, state, result?.text])).toEqual([[first, "done", "Nothing got slower"], [second, "running", undefined]]);
+    expect(Math.abs(found.body.handovers[0]!.endedAt! - Date.now())).toBeLessThan(60_000);
+    expect([found.body.handovers[1]!.endedAt, (await read(waits)).endedAt]).toEqual([null, null]);
+    for (const other of [{ chatId: "other" }, { computerId: id() }, { chat: { workspaceId: "ws", chatId: "elsewhere" } }, { chat: { workspaceId: "other", chatId: "there" } }])
+      expect(await ask("/chat", { ...there, ...other })).toMatchObject({ status: 404, code: "not_found" });
+    await pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1", [machineId]);
+    expect((await ask<{ handovers: AgentHandoverReceipt[] }>("/chat", there)).body.handovers).toMatchObject([{ state: "done" }, { state: "dropped" }]);
+  });
+
+  it("tells a worker with each turn whether its person has a computer, and an older worker nothing", async () => {
+    const HANDS = `${f.features},agent-handovers-v1`;
+    const offered = async (features = HANDS, lease = running.lease) => {
+      const response = await f.worker("turn-lease", lease, { features });
+      expect(response.status).toBe(200);
+      return (await response.json()).agentHandovers;
+    };
+    expect([await offered(), await offered(f.features)]).toEqual([1, undefined]);
+    // Never what the workspace's owner has, nor in the configuration of a workspace whose turns have a person each.
+    expect(await offered(HANDS, (await f.dispatch(f.prompt(id(), { chatId: "owner" }))).lease)).toBeUndefined();
+    expect((await (await f.worker("config", undefined, { method: "GET", features: HANDS })).json()).config).not.toHaveProperty("agentHandovers");
+    // One that takes no work is offered too: the agent hears why.
+    await pool.query("UPDATE agent_handover_computers SET takes=false WHERE machine_id=$1", [machineId]);
+    expect(await offered()).toBe(1);
+    await pool.query("UPDATE remote_machines SET released_at=clock_timestamp(),name=NULL WHERE id=$1", [machineId]);
+    expect(await offered()).toBeUndefined();
+  });
+
   it("tells at once which computers can take it", async () => {
     const off = await computer(false, "Off"), older = await computer(null, "Older"), others = await computer(true, "Not theirs", f.creator.id), away = await computer(true, "Away");
     await pool.query("UPDATE agent_handover_computers SET asked_at=clock_timestamp()-interval '3 minutes' WHERE machine_id=$1", [away.machineId]);
-    expect((await ask("/computers", { contextId })).body).toEqual({ computers: [["Away", away, "away"], ["Off", off, "off"], ["Older", older, "update-needed"], ["Studio", { computerId }, "ready"]]
-      .map(([name, { computerId }, state]: any) => ({ computerId, name, state })) });
+    // An older one, and one that takes nothing, say only by their other questions that they are there.
+    const answered = (minutes: number) => pool.query("UPDATE remote_machines SET last_answered_at=clock_timestamp()-make_interval(mins=>$2) WHERE id=ANY($1)", [[off, older, away].map(({ machineId }) => machineId), minutes]);
+    for (const [minutes, online] of [[4, true], [7, false]] as const) {
+      await answered(minutes);
+      expect((await ask("/computers", { contextId })).body).toEqual({ computers: [["Away", away, "away", false], ["Off", off, "off", online], ["Older", older, "update-needed", online], ["Studio", { computerId }, "ready", true]]
+        .map(([name, { computerId }, state, online]: any) => ({ computerId, name, state, online })) });
+    }
     expect(await make({ computerId: off.computerId })).toMatchObject({ status: 409, code: "handover_refused", body: { error: { message: "An administrator doesn't let agents from elsewhere work there." } } });
     expect(await make({ computerId: older.computerId })).toMatchObject({ status: 409, code: "computer_update_needed" });
     for (const unknown of [others.computerId, id()]) expect(await make({ computerId: unknown })).toMatchObject({ status: 404, code: "computer_not_found" });
     await made({ computerId: away.computerId });
   });
 
+  it("names no computer of another organization, and hands it nothing", async () => {
+    const { rows: [{ org_id: home }] } = await pool.query("SELECT org_id FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id]);
+    await addOrganizationComputer(pool, f.viewer.id, "Office", home);
+    const foreign = await addOrganizationComputer(pool, f.viewer.id, "Secret lab");
+    const { body } = await ask<{ computers: { name: string }[] }>("/computers", { contextId });
+    expect(body.computers.map(({ name }) => name)).toEqual(["Office", "Studio"]);
+    expect(await make({ computerId: foreign })).toMatchObject({ status: 404, code: "computer_not_found" });
+    expect(await ask("/repositories", { contextId, computerId: foreign })).toMatchObject({ status: 404, code: "computer_not_found" });
+    await pool.query("DELETE FROM remote_machine_people WHERE machine_id NOT IN (SELECT id FROM remote_machines WHERE host_id=$1)", [foreign]);
+    expect(await withSystemTx(pool, tx => handsOver(tx, f.workspace.id, f.viewer.id))).toBe(false);
+  });
+
   it("asks a computer where agents may work, and keeps nothing of the answer", async () => {
     const answers = async () => {
       const asked = await vi.waitFor(async () => { const { rows: [found] } = await pool.query("SELECT id FROM agent_handover_lookups WHERE machine_id=$1 AND reply IS NULL", [machineId]); expect(found).toBeDefined(); return found.id as string; });
-      await pool.query("UPDATE agent_handover_lookups SET reply=$2 WHERE id=$1", [asked, sealHandover({ disabled: false, repositories: [{ repositoryId: "r1", name: "secret-project" }] }, { kind: "repositories", id: asked, userId: f.viewer.id }, f.keys)]);
+      await pool.query("UPDATE agent_handover_lookups SET reply=$2 WHERE id=$1", [asked, sealHandover({ disabled: false, repositories: [{ repositoryId: "r1", name: "secret-project", newWorkspaces: true }], agents: ["codex"] }, { kind: "repositories", id: asked, userId: f.viewer.id }, f.keys)]);
       return JSON.stringify((await pool.query("SELECT * FROM agent_handover_lookups")).rows);
     };
     const [said, stored] = await Promise.all([ask("/repositories", { contextId, computerId }), answers()]);
-    expect(said).toMatchObject({ status: 200, body: { disabled: false, repositories: [{ repositoryId: "r1", name: "secret-project" }] } });
+    expect(said).toMatchObject({ status: 200, body: { disabled: false, repositories: [{ repositoryId: "r1", name: "secret-project", newWorkspaces: true }], agents: ["codex"] } });
     expect(stored).not.toContain("secret-project");
     expect((await pool.query("SELECT 1 FROM agent_handover_lookups")).rowCount).toBe(0);
 
@@ -353,11 +413,38 @@ async function addComputer(pool: pg.Pool, person: string, takes: boolean | null 
     expect((await ask(`/${handoverId}/stop`, {})).body).toMatchObject({ state: "stopped" });
   });
 
+  it("tells the worker in its configuration whether the owner has a computer, and an older worker nothing", async () => {
+    const configured = async (path = "config", features = `${f.features},agent-handovers-v1`) => {
+      const response = path === "hello" ? await f.hello(features) : await f.worker(path, undefined, { method: "GET", features });
+      expect(response.status).toBe(200);
+      return (await response.json()).config.agentHandovers;
+    };
+    expect([await configured(), await configured("hello"), await configured("config", f.features)]).toEqual([1, 1, undefined]);
+    const change = async (sql: string, value: unknown, offered: 1 | undefined) => {
+      await pool.query(sql, [value]);
+      expect(await configured()).toBe(offered);
+    };
+    await change("UPDATE users SET staff_role=NULL WHERE id=$1", f.creator.id, undefined);
+    await change("UPDATE users SET staff_role='developer' WHERE id=$1", f.creator.id, 1);
+    await change("UPDATE remote_machines SET released_at=clock_timestamp(),name=NULL WHERE host_id=$1", computerId, undefined);
+    await addComputer(pool, f.creator.id);
+    expect(await configured()).toBe(1);
+    await change("DELETE FROM remote_machine_people WHERE user_id=$1", f.creator.id, undefined);
+  });
+
+  it("has every computer of its owner, whichever organization's it is: nobody else reads there", async () => {
+    const office = await addOrganizationComputer(pool, f.creator.id, "Office");
+    expect((await ask("/computers", {})).body.computers.map(({ name }: { name: string }) => name)).toEqual(["Office", "Studio"]);
+    expect((await make({ computerId: office })).status).toBe(201);
+  });
+
   it("isn't for a Bot, whose turns look the same", async () => {
+    expect(await f.cp.workers.agentHandovers!.offered(f.workspace.id)).toBe(true);
     expect((await ask("/computers", {})).status).toBe(200);
     await pool.query("UPDATE cloud_v2_workspaces SET bot_parent=$2 WHERE id=$1", [f.workspace.id, { id: id(), chatId: id(), agent: "claude", fast: false }]);
     expect((await ask("/computers", {})).status).toBe(409);
     expect((await ask("/repositories", { computerId })).status).toBe(409);
+    expect(await f.cp.workers.agentHandovers!.offered(f.workspace.id)).toBe(false);
     expect((await make()).status).toBe(409);
     expect((await pool.query("SELECT 1 FROM agent_handovers UNION ALL SELECT 1 FROM agent_handover_lookups")).rowCount).toBe(0);
   });
