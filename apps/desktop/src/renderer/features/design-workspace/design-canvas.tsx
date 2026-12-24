@@ -33,6 +33,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useActiveChatId } from "../../state/workspace-store";
 import { useInternalFeatureActive } from "../settings/internal-features";
 import { DesignPageTools, useDesignCanvasAsk } from "./design-page-tools";
+import { DESIGN_CLICKED_CONTROL, designFocusedControlKeepsKey } from "./design-focused-control-keys";
 import { DESIGN_PRESSED, DesignSelectionTools, designSelectionPanelShortcut, toggleDesignSelectionPanel } from "./design-selection-tools";
 
 import {
@@ -6285,14 +6286,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const pointerDown = (event: PointerEvent) => {
       if (!(event.target instanceof Element)) return;
       const inSurface = Boolean(event.target.closest(DESIGN_FOCUS_OWNER_SELECTOR));
-      const segment = event.target.closest<HTMLElement>(".zd-segment");
-      if (segment) segment.dataset.designPointerFocus = "";
+      const control = event.target.closest<HTMLElement>(DESIGN_CLICKED_CONTROL);
+      if (control) control.dataset.designPointerFocus = "";
       designFocusOwnerRef.current = inSurface;
     };
     const focusIn = (event: FocusEvent) => {
       if (!(event.target instanceof Element) || event.target === document.body) return;
       const inSurface = Boolean(event.target.closest(DESIGN_FOCUS_OWNER_SELECTOR));
-      if (event.target instanceof HTMLElement && event.target.classList.contains("zd-segment") && getLastInputModality() === "keyboard")
+      if (event.target instanceof HTMLElement && event.target.matches(DESIGN_CLICKED_CONTROL) && getLastInputModality() === "keyboard")
         delete event.target.dataset.designPointerFocus;
       designFocusOwnerRef.current = inSurface;
     };
@@ -6522,6 +6523,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // The toggle owns native Space/Enter activation, even though it sits
       // inside the canvas that normally uses Space to pan.
       if (event.target instanceof Element && event.target.closest("[data-design-frame-play]")) return;
+      if (designFocusedControlKeepsKey(event)) return;
       const editableTarget = isEditableHotkeyTarget(event.target);
       // Option measures; it never types, moves, or deletes anything. Reading it
       // outside the canvas's own focus scope is what makes the overlay appear
