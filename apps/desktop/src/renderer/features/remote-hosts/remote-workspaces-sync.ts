@@ -6,6 +6,7 @@
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
 import { createElement, useEffect, useSyncExternalStore } from "react";
 import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
+import { toast } from "../../shared/ui/primitives/elements";
 import { isElectron, nativeInvoke, nativeListen } from "../../platform/runtime";
 import { onRemoteRouterChange, setRemoteRouter } from "../../platform/bridge/remote-router";
 import {
@@ -83,7 +84,7 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
   active: () => isInternalFeatureActive("remoteWorkspaces"),
 };
 
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "historyProhibited" | "organizationId">;
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "historyProhibited" | "organizationId" | "noAccess">;
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
 /** Separate hosts on this Mac itself, which the app attaches without asking. */
@@ -114,6 +115,8 @@ export async function disconnectMachine(machine: RemoteMachine): Promise<{ ok: b
   return activeRemoteHostBridge()?.disconnect(machine.hostId);
 }
 
+const endedToast = (hostId: string) => `remote-access:${hostId}`;
+
 /**
  * Starts routing for one gate-on period and returns its teardown. The router
  * is installed before main is told, and removed before main is told it is
@@ -130,8 +133,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
       retainCreates(new Set(hosts.map(host => host.hostId)));
       ownHosts = hosts.filter(host => host.carrier === "local").map(host => host.hostId);
       machines = hosts.filter(host => host.carrier !== "local")
-        .map(({ hostId, pairing, name, connected, reconnects, historyProhibited, organizationId }) =>
-          ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(historyProhibited && { historyProhibited }) }));
+        .map(({ hostId, pairing, name, connected, reconnects, historyProhibited, organizationId, noAccess }) =>
+          ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }) }));
       for (const listener of machineListeners) listener();
     },
   });
@@ -143,6 +146,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     if (type === "DB_CHANGED" && kinds.includes("workspaces")) for (const key of workspaceIds) void nameRemoteChats(bridge, key);
   });
   let unlisten: (() => void) | null = null;
+  const told = new Set<string>();
+  const untell = (hostId: string) => { told.delete(hostId); toast.dismiss(endedToast(hostId)); };
   void runtime.listen(message => {
     if (!live) return;
     bridge.apply(message);
@@ -153,6 +158,14 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
       hideExpiredRemoteWorkspaces(bridge);
       void confirmRemoteWorkspaces(bridge);
     }
+    // Its workspaces go from under the person's hands, so this waits for them to read it, or to add the computer again.
+    if (message.kind === "access-ended" || message.kind === "access-back") {
+      const name = bridge.host(message.hostId)?.name ?? "that computer";
+      told.add(message.hostId);
+      toast.info(message.kind === "access-ended" ? `Your account no longer has access to ${name}. Ask its administrator.`
+        : `You have access to ${name} again. Ask its administrator for a new invitation, then add it in Settings.`, { id: endedToast(message.hostId), duration: Infinity });
+    }
+    if (message.kind === "hosts") for (const hostId of told) if (!bridge.host(hostId)?.noAccess) untell(hostId);
     if (message.kind === "access") forgetRemoteWorkspaces(({ hostId, workspaceId }) => hostId !== message.hostId || !message.removed.includes(workspaceId));
     pairing.apply(message);
   }).then(stop => {
@@ -199,6 +212,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     setRemoteRouter(null);
     forgetRemoteWorkspaces();
     setActivePairing(null);
+    for (const hostId of told) untell(hostId);
     unlisten?.();
     void runtime.report(false).catch(() => {});
   };
