@@ -26,7 +26,7 @@ interface AccountService {
 export async function createAccountIssuer(service: AccountService) {
   const { environment } = service;
   if (
-    !["dev", "staging", "production"].includes(environment) ||
+    !["dev", "staging", "alpha", "production"].includes(environment) ||
     service.secret.length !== 32
   )
     throw new Error("Invalid Relay issuer");

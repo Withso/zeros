@@ -52,7 +52,7 @@ it("uses one opaque quota owner per account and environment across logins", asyn
   expect(owners[0]).not.toBe(owners[2]);
   expect(owners.join("")).not.toContain(session.account);
   expect(owners.join("")).not.toContain(session.session);
-  expect((await dev(id(), key())).status).toBe("issued");
+  for (let n = 3; n <= 10; n++) expect((await dev(id(), key())).status).toBe("issued");
   expect((await dev(id(), key())).status).toBe("room-limit");
   session.account = id();
   expect((await dev(id(), key())).status).toBe("issued");

@@ -1,0 +1,43 @@
+name: Alpha Relay
+# Puts up the Relay that Alpha's computers and apps meet at, or switches it off.
+# Only by hand, and only from main. "off" ends every connection and keeps each
+# room, so nobody has to connect again after "on".
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Put it up as main has it, or switch it off
+        required: true
+        type: choice
+        options: ["on", "off"]
+permissions:
+  contents: read
+concurrency:
+  group: relay-alpha
+  cancel-in-progress: false
+jobs:
+  relay:
+    name: Switch Alpha's Relay
+    if: github.event.repository.fork == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: alpha
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Wrangler, at the version the site uses.
+      - run: npm ci --prefix apps/web --ignore-scripts
+      - name: Deploy
+        env:
+          MODE: ${{ inputs.mode }}
+          # Reaches this one Worker, and nothing else in the account.
+          RELAY_ALPHA_API_TOKEN: ${{ secrets.RELAY_ALPHA_API_TOKEN }}
+        run: pnpm exec tsx apps/relay/deploy/alpha.ts "$MODE"

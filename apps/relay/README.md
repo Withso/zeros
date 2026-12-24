@@ -3,6 +3,7 @@
 The ordinary entry point runs locally in workerd. The separate staging entry
 point accepts disposable synthetic traffic only. A Dev preview control plane
 issues tickets to signed-in staff accounts; only a bounded staging run binds its keys.
+Alpha has a Worker of its own, which runs the ordinary entry point.
 Run `pnpm test:git apps/relay` from the repository root.
 
 ## Who owns the room
@@ -26,8 +27,8 @@ entitlement is a separate check.
    for that owner. The host posts it unchanged to `/issuer/reserve`, which
    reserves a slot in the owner's Durable Object. The host returns the
    reservation, and the issuer checks the session again before signing a
-   ticket for it. Three slots are allowed across all of an owner's profiles
-   and ten reservations per rolling hour.
+   ticket for it. Ten slots are allowed across all of an owner's profiles
+   and thirty reservations per rolling hour.
 2. The host posts to `/register` with a ten-minute ticket in the Authorization
    header and a room-key signature in `X-Zeros-Room-Proof`. The Worker requires
    explicit enablement and verifies both signatures before contacting storage.
@@ -152,6 +153,25 @@ a host that exceeds it is closed with `quota`. A host therefore paces its
 restores under that rate, restores only when `ready` carries an epoch other
 than the one it last restored under, and skips passes close to expiry.
 Never put tickets, proofs or account identifiers in URLs or logs.
+
+## Alpha
+
+`zeros-relay-alpha` runs the ordinary entry point with the public keys of
+Alpha's issuer (`deploy/alpha.json`). It has no operator route, keeps no logs
+and holds no secret. The workflow **Alpha Relay** deploys it from `main`, by
+hand: `on` puts it up as `main` has it, `off` turns everybody away and ends
+every connection. Rooms and passes stay, so after `on` nobody has to connect a
+computer again. Nothing else deploys it.
+
+The workflow's one secret, `RELAY_ALPHA_API_TOKEN` in the environment `alpha`,
+may change that one Worker and create none. `deploy/alpha.ts` first checks that
+the token belongs to one account and that the Worker is empty or Alpha's Relay,
+and then asks it until its answers agree.
+
+On Cloudflare's Free plan a day's limits hold for the whole account. Once one
+is used up, connections fail until 00:00 UTC; nothing is billed. The address is
+public, so anybody's requests count too. Production needs the paid plan and a
+domain of our own with Cloudflare's protection in front.
 
 ## Local recovery checks
 

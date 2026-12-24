@@ -32,6 +32,8 @@ type Slot = Reservation & {
   state: "reserved" | "binding" | "active" | "deleting";
 };
 const HOUR = 3_600_000;
+/** One account's computers, and how often they may ask for a ticket in an hour. */
+const ROOMS_PER_OWNER = 10, TICKETS_PER_HOUR = 30;
 
 export class OwnerRooms extends DurableObject<Bindings> {
   constructor(ctx: DurableObjectState, env: Bindings) {
@@ -89,7 +91,7 @@ export class OwnerRooms extends DurableObject<Bindings> {
       );
       if (
         sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM issues").one().n >=
-        10
+        TICKETS_PER_HOUR
       )
         return { status: "ticket-limit" };
       const existing = this.lookup(roomId);
@@ -100,7 +102,7 @@ export class OwnerRooms extends DurableObject<Bindings> {
         return { status: "conflict" };
       if (
         !existing &&
-        sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM slots").one().n >= 3
+        sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM slots").one().n >= ROOMS_PER_OWNER
       )
         return { status: "room-limit" };
       const slot = encode(crypto.getRandomValues(new Uint8Array(16)));

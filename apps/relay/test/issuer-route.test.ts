@@ -102,7 +102,7 @@ it("refuses unsigned, misdirected, stale and malformed requests before storage",
 it("keeps the owner's limits and removes only its current slot", async () => {
   const owner = key();
   const issued = [];
-  for (let n = 0; n < 3; n++) issued.push((await reserve(owner, id(), key())).reservation!);
+  for (let n = 0; n < 10; n++) issued.push((await reserve(owner, id(), key())).reservation!);
   expect((await reserve(owner, id(), key())).status).toBe("room-limit");
   const [first] = issued;
   const remove = (slot: string, who = owner) =>
