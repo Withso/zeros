@@ -2868,6 +2868,20 @@ describe("shared host turns", () => {
       expect((await host.hand(host.handover())).state).toBe("ask");
     });
 
+    it("keeps with each turn how often its work was handed on, over other work and a person's word", async () => {
+      const host = await handing(), record = new HostHandovers(host.db), of = (chat: string) => { const { turnId } = host.start.mock.calls.filter(([input]) => input.chatId === chat).at(-1)![0];
+        return record.handOns(chat, host.db.prepare("SELECT operation_id FROM host_prompt_states WHERE turn_id = ?").pluck().get(turnId) as string, senderId, clock.now); };
+      const { from } = host.handover(), first = (await host.begin(host.handover({ from: { ...from, depth: 1 }, handOns: 12, personAt: NOW - 60_000 }))).chatId!; await flush();
+      expect(of(first)).toEqual({ depth: 2, handOns: 12, personAt: NOW - 60_000, beganIn: { at: "computer", computerId: MAC, workspaceId: "ws", chatId: "lead" } });
+      // Its next work waits behind the first, so it joins that round.
+      expect((await host.begin(host.handover({ to: host.toChat(first), handOns: 3, personAt: NOW - 60_000 }))).state).toBe("queued");
+      host.port.provider.cancel(first, host.start.mock.calls.at(-1)![0].turnId); await flush();
+      expect([host.start.mock.calls.length, of(first).handOns]).toEqual([2, 12]);
+      clock.now += 5_000;
+      expect(await host.run(request("AGENT_STEER", host.destination, { chatId: first, turnId: host.start.mock.calls.at(-1)![0].turnId, prompt: "I take over" }))).toMatchObject({ ok: true, result: { state: "steered" } });
+      expect(of(first)).toEqual({ depth: 0, handOns: 0, personAt: NOW + 5_000, beganIn: null });
+    });
+
     it("lets no more than eight begin, also when twelve yeses arrive at the same moment", async () => {
       const host = await handing(), works = Array.from({ length: 12 }, () => host.handover());
       for (const work of works) expect((await host.hand(work)).state).toBe("ask");

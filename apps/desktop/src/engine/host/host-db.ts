@@ -1225,6 +1225,27 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         END;
     `,
   },
+  {
+    version: 27,
+    name: "how far agents have handed work on",
+    sql: `
+      -- Set when the work begins, and empty for what began before this version.
+      ALTER TABLE host_handovers ADD COLUMN depth INTEGER CHECK (depth BETWEEN 1 AND 3);
+      ALTER TABLE host_handovers ADD COLUMN hand_ons INTEGER CHECK (hand_ons > 0);
+      ALTER TABLE host_handovers ADD COLUMN person_at INTEGER;
+      -- The chat elsewhere in which the person wrote. Empty: they wrote in this one, later.
+      ALTER TABLE host_handovers ADD COLUMN began_in TEXT CHECK (json_valid(began_in));
+      -- The computer whose chat sent it, from its arrival on. Empty for Cloud.
+      ALTER TABLE host_handovers ADD COLUMN sent_from TEXT;
+      -- When each person last wrote in a chat here.
+      CREATE TABLE host_chat_people (
+        chat_id    TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        wrote_at   INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, account_id)
+      ) WITHOUT ROWID;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

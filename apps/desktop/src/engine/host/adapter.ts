@@ -2333,9 +2333,10 @@ export class HostAdapter {
       if (this.deps.access?.elsewhere === "disabled") return { state: "refused", reason: "administrator" };
       if (this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId)?.agents === "disabled") return { state: "refused", reason: "disabled" };
       if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
+      const busy = works(chatId);
       const accepted = prompts.send(message, () => {
         if (workspaceId === destination) handovers.made(handoverId, workspaceId);
-        handovers.begin(handoverId, chatId, operationId);
+        handovers.begin(handover, chatId, operationId, busy);
       }, true);
       if (!accepted) throw new HostFailure("queue-full");
       return { state: accepted.state, workspaceId, chatId };
@@ -2788,7 +2789,7 @@ export class HostAdapter {
             if (outcome === "steered" || outcome === "interrupted") {
               this.recordTranscript(turn, { kind: "user", text: prompt, sender });
               this.publishMessage(message, "running", turnId);
-              this.deps.handovers?.person(chatId);
+              this.deps.handovers?.person(chatId, sender.accountId, this.now());
               return { state: outcome };
             }
             if (outcome === "turn-ended" || !current()) return { state: "turn-ended" };
@@ -2799,7 +2800,7 @@ export class HostAdapter {
           if (!await this.deps.port.agentAvailable(chatId)) throw new HostFailure("agent-unavailable");
           if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
         }
-        const accepted = this.prompts.send(message, () => this.deps.handovers?.person(chatId));
+        const accepted = this.prompts.send(message, () => this.deps.handovers?.person(chatId, sender.accountId, this.now()));
         if (!accepted) throw new HostFailure("queue-full");
         return accepted;
       }
