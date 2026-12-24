@@ -1277,6 +1277,20 @@ struct StoreTests {
         #expect(store.groups(now: .now).map(\.key) == active + [.archived])
     }
 
+    /// A repository that is still chosen when its last workspace leaves can be taken off again.
+    @Test func aChosenRepositoryStaysInTheFilterWhenItsWorkspacesAreGone() async throws {
+        let (owner, _) = try await archivedOnly()
+        let store = WorkspaceStore(owner: owner, transport: FixtureTransport(), now: { .now })
+        await store.openHome()
+        let used = store.usedRepositories
+        #expect(!used.isEmpty && store.filterableRepositories == used)
+        store.change { $0.filter("example/gone", true, in: owner.organizationID) }
+        #expect(store.filterableRepositories == used + ["example/gone"])
+        #expect(store.home == .rows && store.groups(now: .now).isEmpty)
+        store.change { $0.reset(.filter, in: owner.organizationID) }
+        #expect(store.filterableRepositories == used && !store.groups(now: .now).isEmpty)
+    }
+
     /// Before you type Search shows what you opened last, in one repository when you chose it; then what matches.
     @Test func searchShowsWhatWasOpenedLastThenWhatMatches() async throws {
         let (owner, _) = try await archivedOnly()

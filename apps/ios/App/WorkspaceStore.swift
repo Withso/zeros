@@ -153,11 +153,11 @@ final class WorkspaceStore {
 
     /// Home's groups under the View menu's choices.
     func groups(now: Date) -> [RowGroup<CloudWorkspaceDocument>] {
-        RowGroups.sections(documents(shownFilter), in: view, facts: { row in
+        RowGroups.sections(documents(shownFilter), in: view, organization: owner.organizationID, facts: { row in
             let record = confirmed[row.id]
             return RowFacts(name: row.title ?? row.name, repository: row.repository, status: status(of: row),
-                            archived: row.archivedAt != nil, pullRequest: row.pullRequest, updated: record?.activity,
-                            created: record?.creation)
+                            archived: row.archivedAt != nil, pullRequests: row.pullRequests.map(\.state),
+                            updated: record?.activity, created: record?.creation)
         }, now: now)
     }
 
@@ -340,6 +340,13 @@ final class WorkspaceStore {
     var usedRepositories: [String] {
         var seen = Set<String>()
         return documents(shownFilter).map(\.repository).filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    /// The repositories the View menu can filter by: those of Home's workspaces, and any still chosen whose last workspace
+    /// left, so it can be taken off again.
+    var filterableRepositories: [String] {
+        let used = usedRepositories, names = Set(used.map { $0.lowercased() })
+        return used + (view.repositories[owner.organizationID] ?? []).filter { !names.contains($0.lowercased()) }
     }
 
     /// The stream names workspaces in lowercase; reads keep the server's spelling.

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The Mac sidebar's agent status (sidebar-view-model.ts agentStatusOf), from the same server data.
-public enum WorkspaceAgentStatus: String, CaseIterable, Sendable {
+public enum WorkspaceAgentStatus: String, Codable, CaseIterable, Sendable {
     case needsYou, working, idle
 
     public static func of(machineFailed: Bool, setupFailed: Bool, live: some Sequence<AccountStreamLiveState>, unread: Bool) -> Self {

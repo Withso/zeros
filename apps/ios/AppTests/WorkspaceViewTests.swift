@@ -17,7 +17,7 @@ struct WorkspaceViewTests {
         var repository = "example/project"
         var status = WorkspaceAgentStatus.idle
         var archived = false
-        var pullRequest: PullRequestState?
+        var pullRequests: [PullRequestState] = []
         var daysAgo: Double? = 0
         var madeDaysAgo: Double = 0
     }
@@ -34,9 +34,9 @@ struct WorkspaceViewTests {
 
     private func groups(_ rows: [Row], in view: WorkspaceView) -> [RowGroup<Row>] {
         func ago(_ days: Double) -> Date { Self.now.addingTimeInterval(-days * 86_400) }
-        return RowGroups.sections(rows, in: view, facts: { row in
+        return RowGroups.sections(rows, in: view, organization: "org", facts: { row in
             RowFacts(name: row.id, repository: row.repository, status: row.status, archived: row.archived,
-                     pullRequest: row.pullRequest, updated: row.daysAgo.map(ago), created: ago(row.madeDaysAgo))
+                     pullRequests: row.pullRequests, updated: row.daysAgo.map(ago), created: ago(row.madeDaysAgo))
         }, now: Self.now, calendar: Self.calendar)
     }
 
@@ -137,8 +137,8 @@ struct WorkspaceViewTests {
     }
 
     @Test func pullRequestGroupsEndWithNoPullRequest() {
-        let rows = [Row(id: "none"), Row(id: "merged", pullRequest: .merged), Row(id: "open", pullRequest: .open),
-                    Row(id: "draft", pullRequest: .draft)]
+        let rows = [Row(id: "none"), Row(id: "merged", pullRequests: [.merged]), Row(id: "open", pullRequests: [.open]),
+                    Row(id: "draft", pullRequests: [.draft])]
         #expect(groups(rows, by: .pullRequest).map(\.key.title) == ["Open", "Draft", "Merged", "No pull request"])
         #expect(sections(rows, by: .pullRequest) == [["open"], ["draft"], ["merged"], ["none"]])
     }
@@ -202,19 +202,65 @@ struct WorkspaceViewTests {
         var view = WorkspaceView()
         view.fold(.archived, true)
         let start = view
-        for menu in [WorkspaceView.Menu.all, .sort, .group, .show] { #expect(!view.changed(menu)) }
+        for menu in [WorkspaceView.Menu.all, .sort, .filter, .group, .show] { #expect(!view.changed(menu, in: "org")) }
         view.needsYouOnTop = false
-        #expect(view.changed(.sort) && view.changed(.all) && !view.changed(.group) && !view.changed(.show))
+        #expect(view.changed(.sort, in: "org") && view.changed(.all, in: "org") && !view.changed(.group, in: "org") && !view.changed(.show, in: "org"))
         view.grouping = .status
         view.showProjectName = true
         view.compact = true
-        view.reset(.sort)
+        view.reset(.sort, in: "org")
         #expect(view.needsYouOnTop && view.grouping == .status && view.showProjectName && view.compact)
-        view.reset(.group)
-        view.reset(.show)
-        #expect(!view.changed(.group) && !view.changed(.show) && view.changed(.all))
-        view.reset(.all)
+        view.reset(.group, in: "org")
+        view.reset(.show, in: "org")
+        #expect(!view.changed(.group, in: "org") && !view.changed(.show, in: "org") && view.changed(.all, in: "org"))
+        view.reset(.all, in: "org")
         #expect(view == start && view.folds(.archived))
+    }
+
+    /// Filters add up, and the values of one are alternatives. A repository without a match keeps its heading, one that
+    /// wasn't chosen loses it, and archived rows stay as they are.
+    @Test func rowsShowWhenTheyFitEveryFilter() {
+        let rows = [Row(id: "ask", status: .needsYou), Row(id: "busy", status: .working, pullRequests: [.open, .merged]),
+                    Row(id: "idle", pullRequests: [.draft]), Row(id: "note", repository: "example/notes"),
+                    Row(id: "old", archived: true)]
+        func shown(_ edit: (inout WorkspaceView) -> Void) -> [String: [String]] {
+            var view = WorkspaceView()
+            edit(&view)
+            return Dictionary(uniqueKeysWithValues: groups(rows, in: view).map { ($0.key.title, $0.rows.map(\.id)) })
+        }
+        let old = ["old"]
+        #expect(shown { $0.statuses = [.working] } == ["project": ["busy"], "notes": [], "Archived": old])
+        #expect(shown { $0.statuses = [.working, .needsYou] } == ["project": ["ask", "busy"], "notes": [], "Archived": old])
+        // One of its pull requests is enough.
+        #expect(shown { $0.pullRequests = [.merged] } == ["project": ["busy"], "notes": [], "Archived": old])
+        #expect(shown { $0.pullRequests = [nil, .draft] }
+                == ["project": ["ask", "idle"], "notes": ["note"], "Archived": old])
+        #expect(shown { $0.statuses = [.idle]; $0.pullRequests = [.open] } == ["project": [], "notes": [], "Archived": old])
+        #expect(shown { $0.statuses = [.working]; $0.hideEmptyGroups = true } == ["project": ["busy"], "Archived": old])
+        #expect(shown { $0.filter("Example/Notes", true, in: "org") } == ["notes": ["note"], "Archived": old])
+        #expect(shown { $0.filter("example/notes", true, in: "org"); $0.statuses = [.working] } == ["notes": [], "Archived": old])
+        #expect(shown { $0.filter("example/notes", true, in: "org"); $0.filter("example/project", true, in: "org") }.count == 3)
+        // Another organization's choice doesn't count here.
+        #expect(shown { $0.filter("example/notes", true, in: "other") }.count == 3)
+        #expect(shown { $0.grouping = .status; $0.statuses = [.working] } == ["Working": ["busy"], "Archived": old])
+    }
+
+    @Test func repositoriesAreChosenForOneOrganization() throws {
+        var view = WorkspaceView()
+        view.filter("example/project", true, in: "org")
+        view.filter("Example/Project", true, in: "org")
+        view.filter("example/notes", true, in: "other")
+        #expect(view.repositories == ["org": ["Example/Project"], "other": ["example/notes"]])
+        view.statuses = [.idle]
+        view.pullRequests = [nil, .closed]
+        #expect(WorkspaceView.decoded(try JSONEncoder().encode(view)) == view)
+        #expect(view.changed(.repositories, in: "org") && !view.changed(.repositories, in: "third"))
+        view.reset(.statuses, in: "org")
+        #expect(view.statuses.isEmpty && view.changed(.pullRequests, in: "org") && view.changed(.filter, in: "org"))
+        view.reset(.filter, in: "org")
+        #expect(!view.changed(.all, in: "org") && view.filters("example/notes", in: "other"))
+        view.filter("example/notes", false, in: "other")
+        #expect(view == WorkspaceView())
     }
 
     @Test func archivedRowsJoinTheListByStatusOrWhenShown() {
@@ -229,22 +275,22 @@ struct WorkspaceViewTests {
     }
 
     @Test func pullRequestsReadTheServerStates() throws {
-        #expect(try document(github("ready")).pullRequest == .open)
-        #expect(try document(github("draft")).pullRequest == .draft)
-        #expect(try document(github("merged")).pullRequest == .merged)
-        #expect(try document(github("closed")).pullRequest == .closed)
+        #expect(try document(github("ready")).pullRequests.first?.state == .open)
+        #expect(try document(github("draft")).pullRequests.first?.state == .draft)
+        #expect(try document(github("merged")).pullRequests.first?.state == .merged)
+        #expect(try document(github("closed")).pullRequests.first?.state == .closed)
         // No number means no pull request yet. With one, any other state reads as open, as on the Mac.
-        #expect(try document(github("ready", number: nil)).pullRequest == nil)
-        #expect(try document(github("queued")).pullRequest == .open)
-        #expect(try document(github(nil)).pullRequest == .open)
-        #expect(try document(nil).pullRequest == nil)
+        #expect(try document(github("ready", number: nil)).pullRequests.first?.state == nil)
+        #expect(try document(github("queued")).pullRequests.first?.state == .open)
+        #expect(try document(github(nil)).pullRequests.first?.state == .open)
+        #expect(try document(nil).pullRequests.first?.state == nil)
         // Several repositories: the first in the Mac's order speaks for the row, and the repositories replace the
         // workspace's own pull request.
-        #expect(try document(github("merged"), repositories: [github("ready")]).pullRequest == .open)
-        #expect(try document(github("ready"), repositories: [github("merged")]).pullRequest == .merged)
-        #expect(try document(github("ready"), repositories: [github("ready", number: nil)]).pullRequest == nil)
-        #expect(try document(github("draft"), repositories: []).pullRequest == .draft)
-        #expect(try document(nil, repositories: [github("closed"), github("draft")]).pullRequest == .draft)
+        #expect(try document(github("merged"), repositories: [github("ready")]).pullRequests.first?.state == .open)
+        #expect(try document(github("ready"), repositories: [github("merged")]).pullRequests.first?.state == .merged)
+        #expect(try document(github("ready"), repositories: [github("ready", number: nil)]).pullRequests.first?.state == nil)
+        #expect(try document(github("draft"), repositories: []).pullRequests.first?.state == .draft)
+        #expect(try document(nil, repositories: [github("closed"), github("draft")]).pullRequests.first?.state == .draft)
         #expect(try document(nil).asleep)
     }
 

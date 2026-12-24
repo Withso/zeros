@@ -386,6 +386,40 @@ extension BoardEmptyState where Actions == EmptyView {
     }
 }
 
+/// A place with nothing to show, as on the Home board: one quiet line at the same height on every screen, and at most one
+/// small button.
+struct QuietScreen: View {
+    let line: LocalizedStringKey
+    var button: LocalizedStringKey?
+    var action: () -> Void = {}
+
+    var body: some View {
+        GeometryReader { space in
+            let whole = space.size.height + space.safeAreaInsets.top + space.safeAreaInsets.bottom
+            VStack(spacing: 14) {
+                Text(line).font(.body).foregroundStyle(ZerosColor.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let button {
+                    Button(action: action) {
+                        Text(button).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                            .padding(.horizontal, 18)
+                            .frame(minWidth: 140, minHeight: 36)
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .padding(.vertical, 4)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 32)
+            .frame(maxWidth: .infinity)
+            // The board's 386 of 874 points, measured from the top of the screen.
+            .padding(.top, max(0, whole * 0.44 - space.safeAreaInsets.top))
+        }
+    }
+}
+
 /// The letter avatar, drawn as on the boards: the initial on a quiet grey disc. Drawn, not set as text, since a bar item
 /// caps text size and a capped letter fails the Dynamic Type audit.
 struct AvatarDisc: View {

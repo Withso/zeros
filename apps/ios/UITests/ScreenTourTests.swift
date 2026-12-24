@@ -70,7 +70,8 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "home-13-stop-from-list")
         working.swipeRight()
         app.buttons["View options"].tap()
-        for (menu, name) in [("Sort", "home-17-sort"), ("Group", "home-23-group"), ("Show", "home-26-show")] {
+        for (menu, name) in [("Sort", "home-17-sort"), ("Filter", "home-18-filter"), ("Group", "home-23-group"),
+                             ("Show", "home-26-show")] {
             app.buttons[menu].firstMatch.tap()
             shoot(app, name)
             // A submenu's own title closes it again.
@@ -82,6 +83,11 @@ final class ScreenTourTests: XCTestCase {
                              (["Group", "Status"], "home-38-by-status"), (["Group", "Recency"], "home-39-by-recency"),
                              (["Group", "PR state"], "home-40-by-pr-state"), (["Group", "None"], "home-42-no-groups"),
                              (["Group", "Repository"], "home-01-by-repository"),
+                             (["Filter", "Status", "Working"], "home-31-only-working"),
+                             (["Group", "Hide empty groups"], "home-44-empty-groups-hidden"),
+                             (["Filter", "PR state", "Open"], "home-11-no-matches"), (["Reset"], "home-01-filters-reset"),
+                             (["Filter", "Repository", "example/project"], "home-32-one-repository"),
+                             (["Reset"], "home-01-filter-reset"),
                              (["Show", "Project name"], "home-45-project-name"), (["Compact view"], "home-46-compact"),
                              (["Show archived"], "home-48-archived"), (["Reset"], "home-01-reset")] {
             app.buttons["View options"].tap()

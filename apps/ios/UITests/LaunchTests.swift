@@ -85,6 +85,30 @@ final class LaunchTests: XCTestCase {
         XCTAssertLessThan(row(3).frame.midY, heading(app, "status:working").frame.midY)
     }
 
+    /// The View menu's filters: they add up, a repository without a match keeps its heading, and with nothing left Home
+    /// says so and offers to take them off.
+    @MainActor
+    func testFiltersNarrowHomeUntilNothingMatches() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-lists")
+        app.launch()
+        waitForHome(app)
+        func row(_ index: Int) -> XCUIElement { app.buttons[String(format: "workspace-70000000-0000-4000-8000-%012d", index)] }
+        XCTAssertTrue(row(3).waitForExistence(timeout: 10))
+        choose(app, "Filter", "PR state", "Open")
+        XCTAssertTrue(row(3).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row(6).exists)
+        XCTAssertEqual(heading(app, "repository:example/notes").value as? String, "0 workspaces, expanded")
+        choose(app, "Filter", "Status", "Working")
+        let nothing = app.staticTexts["No workspaces match these filters"]
+        XCTAssertTrue(nothing.waitForExistence(timeout: 5))
+        XCTAssertFalse(heading(app).exists)
+        try auditNamingIssues(app)
+        app.buttons["Reset filters"].tap()
+        XCTAssertTrue(row(3).waitForExistence(timeout: 5))
+        XCTAssertFalse(nothing.exists)
+    }
+
     /// The bottom menu: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
     /// scrolled it. The menu leaves with the keyboard and inside a workspace.
     @MainActor

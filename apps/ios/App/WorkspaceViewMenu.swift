@@ -1,8 +1,9 @@
 import SwiftUI
+import ZerosCore
 
-/// The Mac's View menu: the order and the groups of Home, what its rows show, compact rows and archived workspaces, each
-/// with a Reset at its end. A choice leaves the menu open, so the list changes behind it while you try several. Saved for
-/// the account.
+/// The Mac's View menu: the order of Home's rows, which it shows, their groups and what they say, compact rows and archived
+/// workspaces, each with a Reset at its end. A choice leaves the menu open, so the list changes behind it while you try
+/// several. Saved for the account.
 struct WorkspaceViewMenu: View {
     let store: WorkspaceStore
 
@@ -11,6 +12,7 @@ struct WorkspaceViewMenu: View {
         Menu {
             Section {
                 submenu("Sort", "lucide-arrow-up-down") { sort(view) }
+                submenu("Filter", "lucide-list-filter") { filter() }
                 submenu("Group", "lucide-rows-3") { group(view) }
                 submenu("Show", "lucide-eye") { show(view) }
             }
@@ -41,10 +43,42 @@ struct WorkspaceViewMenu: View {
         reset(.sort)
     }
 
+    @ViewBuilder private func filter() -> some View {
+        Section {
+            submenu("Status", "lucide-circle-dot") {
+                Section {
+                    ForEach(WorkspaceAgentStatus.allCases, id: \.self) { value(RowGroupKey.status($0).title, \.statuses, $0) }
+                }
+                reset(.statuses)
+            }
+            submenu("Repository", "lucide-book-marked") {
+                Section {
+                    ForEach(store.filterableRepositories, id: \.self) { repository in
+                        Toggle(isOn: Binding(get: { store.view.filters(repository, in: organization) },
+                                             set: { on in store.change { $0.filter(repository, on, in: organization) } })) {
+                            Text(verbatim: repository)
+                        }
+                    }
+                }
+                reset(.repositories)
+            }
+            submenu("PR state", "lucide-git-pull-request") {
+                Section {
+                    ForEach([nil, .draft, .open, .merged, .closed] as [PullRequestState?], id: \.self) {
+                        value(RowGroupKey.pullRequest($0).title, \.pullRequests, $0)
+                    }
+                }
+                reset(.pullRequests)
+            }
+        }
+        reset(.filter)
+    }
+
     @ViewBuilder private func group(_ view: WorkspaceView) -> some View {
         Section {
             ForEach(WorkspaceGrouping.allCases, id: \.self) { choice($0.title, $0.icon, \.grouping, $0) }
         }
+        Section { toggle("Hide empty groups", "lucide-eye-off", \.hideEmptyGroups) }
         reset(.group)
     }
 
@@ -82,12 +116,23 @@ struct WorkspaceViewMenu: View {
         }
     }
 
+    /// One of a filter's values, of which several can be on.
+    private func value<Value: Hashable>(_ title: String, _ key: WritableKeyPath<WorkspaceView, Set<Value>> & Sendable,
+                                        _ value: Value) -> some View {
+        Toggle(isOn: Binding(get: { store.view[keyPath: key].contains(value) }, set: { on in
+            store.change { if on { $0[keyPath: key].insert(value) } else { $0[keyPath: key].remove(value) } }
+        })) { Text(verbatim: title) }
+    }
+
     private func reset(_ menu: WorkspaceView.Menu) -> some View {
-        Section {
-            Button { store.change { $0.reset(menu) } } label: { Label("Reset", image: "lucide-rotate-ccw") }
-                .disabled(!store.view.changed(menu))
+        let organization = organization
+        return Section {
+            Button { store.change { $0.reset(menu, in: organization) } } label: { Label("Reset", image: "lucide-rotate-ccw") }
+                .disabled(!store.view.changed(menu, in: organization))
         }
     }
+
+    private var organization: String { store.owner.organizationID }
 }
 
 extension WorkspaceGrouping {

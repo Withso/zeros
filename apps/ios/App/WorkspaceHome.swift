@@ -71,6 +71,8 @@ struct WorkspaceHome: View {
 
     private func home(_ store: WorkspaceStore, _ content: HomeContent, toTop: @escaping () -> Void) -> some View {
         let cloud = session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
+        let groups = content == .rows ? store.groups(now: today) : []
+        let filteredOut = content == .rows && groups.allSatisfy(\.rows.isEmpty)
         return List {
             if let notice = StaleNotice.of(store.page(store.shownFilter), failed: store.page(store.activeFilter)?.failed == true,
                                            online: scope.chats.online) {
@@ -82,13 +84,19 @@ struct WorkspaceHome: View {
             }
             switch content {
             case .loading: HomeLoading()
-            case .rows: groups(store)
+            case .rows: if !filteredOut { rows(of: groups, in: store) }
             case .unavailable, .empty, .onlyArchived: EmptyView()
             }
         }
         .overlay {
             switch content {
-            case .loading, .rows: EmptyView()
+            case .loading: EmptyView()
+            case .rows:
+                if filteredOut {
+                    QuietScreen(line: "No workspaces match these filters", button: "Reset filters") {
+                        store.change { $0.reset(.filter, in: scope.key.organizationID) }
+                    }
+                }
             case .unavailable:
                 WorkspacesUnavailable(online: scope.chats.online) { await store.openHome(refresh: true) }
             case .empty, .onlyArchived:
@@ -133,9 +141,8 @@ struct WorkspaceHome: View {
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
-    private func groups(_ store: WorkspaceStore) -> some View {
-        let groups = store.groups(now: today)
-        return ForEach(groups, id: \.key) { group in
+    private func rows(of groups: [RowGroup<CloudWorkspaceDocument>], in store: WorkspaceStore) -> some View {
+        ForEach(groups, id: \.key) { group in
             let folded = store.view.folds(group.key)
             if group.key != .all {
                 GroupHeading(group: group.key, count: group.rows.count, folded: folded, first: group.key == groups.first?.key) {
