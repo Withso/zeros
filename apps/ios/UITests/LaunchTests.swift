@@ -215,7 +215,7 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testATapUnderAMenuLongerThanTheScreenClosesIt() {
         let app = fixtureApp()
-        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launchArguments += ["-fixture-lists", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
         waitForHome(app)
         app.buttons["View options"].tap()
