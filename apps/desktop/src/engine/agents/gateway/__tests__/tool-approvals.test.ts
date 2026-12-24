@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { McpToolApprovals } from "../tool-approvals";
 import type { McpToolApprovalRequest } from "../callers";
-import { assertAnswerAllowed, cardKind } from "../../../local-orchestration/cards";
+import { assertAnswerAllowed, cardKind, projectCard } from "../../../local-orchestration/cards";
 
 function harness(timeoutMs = 60_000) {
   const requested: { agentId: string; permissionId: string; request: unknown }[] = [];
@@ -75,11 +75,19 @@ describe("McpToolApprovals", () => {
     expect(requested[0]!.request).toMatchObject({ sessionId: "exec-1", title: question.title, text: question.text, contextItems: question.details, requiresExplicitApproval: true, approveOnce: true, allowLocalPolicies: false,
       options: [{ kind: "allow_once" }, { kind: "reject_once" }] });
     approvals.respond(requested[0]!.permissionId, { outcome: { outcome: "selected", optionId: "allow_once" } });
-    expect(await yes).toBe(true);
+    expect(await yes).toBe("once");
+    // "Always" counts only on a card that offers it.
     for (const outcome of [{ outcome: "selected", optionId: "deny" }, { outcome: "selected", optionId: "allow_always" }, { outcome: "cancelled" }] as const) {
-      const no = approvals.confirm(caller, question, signal); approvals.respond(requested.at(-1)!.permissionId, { outcome }); expect(await no).toBe(false);
+      const no = approvals.confirm(caller, question, signal); approvals.respond(requested.at(-1)!.permissionId, { outcome }); expect(await no).toBeNull();
     }
-    const stopped = approvals.confirm(caller, question, signal); approvals.cancelExecution("exec-1"); expect(await stopped).toBe(false);
+    const stopped = approvals.confirm(caller, question, signal); approvals.cancelExecution("exec-1"); expect(await stopped).toBeNull();
+    const kept = approvals.confirm(caller, { ...question, always: "Always allow in web" }, signal), offered = requested.at(-1)!;
+    expect(offered.request).toMatchObject({ offersAlways: true, requiresExplicitApproval: true, options: [{ kind: "allow_once" }, { kind: "allow_always", name: "Always allow in web" }, { kind: "reject_once" }] });
+    approvals.respond(offered.permissionId, { outcome: { outcome: "selected", optionId: "allow_always" } });
+    expect(await kept).toBe("always");
+    // An agent with full access gets only the no of it.
+    const record = { type: "permission", id: "p2", agentId: "claude", executionId: "exec-1", chatId: "c", permission: offered.request } as never;
+    expect(projectCard(record, "").options.map(({ id }) => id)).toEqual(["deny"]);
     const card = { type: "permission", id: "p1", agentId: "claude", executionId: "exec-1", chatId: "c", permission: requested[0]!.request } as never;
     expect(() => assertAnswerAllowed({ kind: cardKind(card), approving: true, callerLevel: "full", targetLevel: "plan", requiresExplicitApproval: true })).toThrow("needs the user's own approval");
   });

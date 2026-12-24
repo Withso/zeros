@@ -270,7 +270,7 @@ describe("the SSH steps before pairing", () => {
     key.fingerprint = sshKeyFingerprint(key.key);
     const scanned: Array<{ host: string; port: number }> = [];
     const service = (controller: boolean) => new RemoteHostsService({
-      controller: () => (controller ? ({ paired: () => [], noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue() } as never) : null), authorizer: { entitled: () => true }, identity: () => A,
+      controller: () => (controller ? ({ paired: () => [], noAccess: fakeReconnects(), takenOff: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue() } as never) : null), authorizer: { entitled: () => true }, identity: () => A,
       emit: () => {}, scanSshHost: async target => {
         scanned.push(target);
         return { ok: true, keys: [key] };

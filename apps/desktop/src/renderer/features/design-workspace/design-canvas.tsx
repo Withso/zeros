@@ -9920,7 +9920,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ) : null}
 
         {newDesignTab && active && workspaceId ? (
-          <DesignSelectionTools workspaceId={workspaceId} viewport={viewportRef} world={worldRef} frames={frameViews}
+          <DesignSelectionTools workspaceId={workspaceId} world={worldRef} frames={frameViews}
             frameElement={frameElementOf}
             targets={selectionToolsQuiet ? NO_SELECTED_TARGETS : paintedSelectedTargets} quiet={selectionToolsQuiet}
             moving={selectionOverlaySuppressed} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}

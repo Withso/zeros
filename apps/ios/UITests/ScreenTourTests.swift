@@ -123,6 +123,74 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "home-49-search-nothing-found")
     }
 
+    /// The View menu's cards with something on, and what each choice leaves of the list.
+    @MainActor func testHomeMenusAndFilters() throws {
+        let app = launch(["-fixture-lists"])
+        // Words left in a chat, for the filter that shows only those.
+        try writable(app)
+        XCTAssertTrue(app.buttons["Planning session"].waitForExistence(timeout: 10))
+        app.buttons["Planning session"].tap()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        type("Run the parity tests", into: composer)
+        for _ in 0..<3 where !app.shownButton("menu-home").exists {
+            app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
+            _ = app.buttons["menu-home"].waitForExistence(timeout: 2)
+        }
+        for (path, menu, list) in [
+            (["Compact view"], "home-06-view-menu-with-changes", nil),
+            (["Filter", "Status", "Working"], "home-19-filter-status", nil),
+            (["Filter", "Repository", "example/project"], "home-20-filter-repository", nil),
+            (["Filter", "PR state", "Open"], "home-21-filter-pr-state", "home-33-only-open-pull-requests"),
+            (["Filter", "Owner", "Following"], "home-22-filter-owner", "home-34-only-following"),
+            (["Group", "Sub-group", "Status"], "home-24-sub-group", nil),
+            (["Sort", "Oldest first"], nil, "home-29-oldest-first"),
+            (["Sort", "Needs you on top"], nil, "home-30-needs-you-not-on-top"),
+            (["Filter", "Unread only"], nil, "home-35-only-unread"),
+            (["Filter", "Has unsent draft"], nil, "home-36-only-with-an-unsent-draft"),
+            (["Filter", "Status", "Needs you", "Working", "Status", "Repository", "example/project"], nil,
+             "home-37-two-filters"),
+            (["Group", "Owner"], nil, "home-41-by-owner"),
+        ] as [([String], String?, String?)] {
+            app.buttons["View options"].tap()
+            for title in path {
+                let option = app.buttons[title].firstMatch
+                guard option.waitForExistence(timeout: 5) else { return XCTFail("No \(title) in \(path)") }
+                option.tap()
+            }
+            if let menu { shoot(app, menu) }
+            dismissMenu(app)
+            if let list { shoot(app, list) }
+            app.buttons["View options"].tap()
+            app.buttons["Reset"].firstMatch.tap()
+            dismissMenu(app)
+        }
+    }
+
+    /// Home while its list is on its way: the first time, after changing the organization, and after pulling it down.
+    @MainActor func testHomeWhileItLoads() {
+        let first = launch(["-fixture-slow-list"])
+        XCTAssertTrue(first.buttons["Organization"].waitForExistence(timeout: 10))
+        shoot(first, "home-09-loading")
+        first.terminate()
+
+        let other = launch(["-fixture-lists", "-fixture-slow-switch"])
+        XCTAssertTrue(workspace(other, "70000000-0000-4000-8000-000000000003").waitForExistence(timeout: 10))
+        other.buttons["Organization"].tap()
+        XCTAssertTrue(other.buttons["Empty organization"].waitForExistence(timeout: 5))
+        other.buttons["Empty organization"].tap()
+        shoot(other, "home-04-switching")
+        other.terminate()
+
+        let pulled = launch(["-fixture-lists", "-fixture-slow-refresh"])
+        XCTAssertTrue(workspace(pulled, "70000000-0000-4000-8000-000000000003").waitForExistence(timeout: 10))
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        let list = pulled.collectionViews.firstMatch
+        list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        shoot(pulled, "home-55-pull-to-refresh-loading")
+    }
+
     /// Home at the accessibility text sizes: names wrap, and the mic folded into the + menu.
     @MainActor func testHomeAtLargeText() {
         let app = launch(["-fixture-lists", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
@@ -568,6 +636,16 @@ final class ScreenTourTests: XCTestCase {
             app.launchArguments = arguments
             app.launch()
             if app.buttons["continue"].waitForExistence(timeout: 5) { app.buttons["continue"].tap() }
+            shoot(app, name)
+            app.terminate()
+        }
+
+        for (argument, name) in [("-scripted-slow-sign-in", "access-04-signing-in"), ("-scripted-offline", "access-12-offline")] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-scripted-sign-in", argument]
+            app.launch()
+            XCTAssertTrue(app.buttons["continue"].waitForExistence(timeout: 10))
+            if name == "access-04-signing-in" { app.buttons["continue"].tap() }
             shoot(app, name)
             app.terminate()
         }

@@ -1,7 +1,7 @@
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { AgentNotificationKind } from "../../shared/notify-user";
 import { UNTITLED_WORKSPACE_TITLE } from "../../shared/workspace-title";
-import type { HandoutCard } from "../../shared/agent-handout";
+import type { ComputerHandoutCard } from "../../shared/agent-handout";
 import type { RemoteHostEventView, RemoteHostPrompt, RemoteHostSnapshot } from "./controller";
 
 /** All an alert may say. Nothing an agent or a person wrote in the chat has a place here. */
@@ -77,7 +77,7 @@ export class RemoteNotices {
   }
 
   /** An agent there wants to hand work on. That belongs to no turn that this Mac is told of. */
-  handout({ askId, hostId, draft: { from: { workspaceId, chatId } }, until }: HandoutCard): void {
+  handout({ askId, hostId, draft: { from: { workspaceId, chatId } }, until }: ComputerHandoutCard): void {
     const host = this.hosts.get(hostId);
     if (host) this.wait(hostId, host, { requestId: askId, turnId: askId, workspaceId, chatId, expiresAt: until }, "approval");
   }

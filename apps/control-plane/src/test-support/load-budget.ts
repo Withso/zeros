@@ -245,6 +245,28 @@ export function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+/** Work that a database notice sets off, and that may send the next notice itself. `mark` sends a notice through the same
+ * listener and ends once that one is heard: everything sent before it has begun by then. */
+export function noticedWork() {
+  const running = new Set<Promise<unknown>>();
+  let begun = 0;
+  return {
+    run<T>(work: () => Promise<T>): Promise<T> {
+      begun++;
+      const flight = work(); running.add(flight);
+      void flight.catch(() => {}).then(() => running.delete(flight));
+      return flight;
+    },
+    async settled(mark: () => Promise<void>): Promise<void> {
+      for (let quiet = false; !quiet;) {
+        const before = begun, busy = running.size;
+        await mark(); await Promise.allSettled(running);
+        quiet = !busy && begun === before;
+      }
+    },
+  };
+}
+
 export async function holdLoadStream(body: ReadableStream<Uint8Array>, abort: AbortController, serverClosed: Promise<void> = Promise.resolve()) {
   const reader = body.getReader(), ready = deferred<void>();
   const ownAbort = (error: unknown) => abort.signal.aborted && error instanceof Error && error.name === "AbortError";

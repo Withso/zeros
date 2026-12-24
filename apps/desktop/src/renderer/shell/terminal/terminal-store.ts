@@ -75,6 +75,8 @@ export interface TerminalSession {
    * lazily recreate a plain shell when it is shown; never rerun a Run action. */
   resumePending?: boolean;
   engineInstanceId?: string;
+  /** Made so that a shell is ready, and not shown to anybody yet. Persisted: it's still the first one after a restart. */
+  unopened?: boolean;
   /** True once the user renames this terminal (via terminal panel's terminal
    *  dropdown). A renamed terminal KEEPS its title — renumberFolder skips it
    *  (like run terminals) so a later create/delete doesn't overwrite the custom
@@ -128,6 +130,8 @@ interface TerminalStoreState {
   markExited(id: string): void;
   markAlive(id: string): void;
   closeSession(id: string): void;
+  /** Somebody looks at it now, so it's no longer the one that is only kept ready. */
+  markOpened(id: string): void;
   /** Set the active TERMINAL sub-tab for a folder ("setup" or a session id). */
   setActiveTerminalTab(folder: string, id: string): void;
   /** Remove a session even if it's the last one in its folder (the "at least
@@ -246,6 +250,7 @@ function loadPersistedSessions(): PersistedSessions {
           // is restored above; this keeps renumberFolder from overwriting it).
           renamed:
             (s as { renamed?: unknown }).renamed === true ? true : undefined,
+          unopened: (s as { unopened?: unknown }).unopened === true ? true : undefined,
         }))
         .filter((s) => s.id && s.folder)
         // Drop PRE-EXISTING persisted run sessions (written before run
@@ -412,7 +417,7 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
   retentionGeneration: 0,
 
   createSession(folder, agentId, initialCommand, id, activate = true, title) {
-    const cloud = parseCloudWorkspaceKey(folder);
+    const cloud = parseCloudWorkspaceKey(folder), ready = !activate && id === undefined;
     if (cloud) id = id && parseCloudScopedId(id) ? id : cloudScopedId(cloud, id ?? mintSessionId());
     if (isRemoteDestinationValue(folder) && !isRemoteDestinationValue(id)) id = remoteScopedId(remoteTargetForValue(folder)!, id ?? mintSessionId());
     // Reuse an existing session with the given explicit id (the per-folder
@@ -457,6 +462,7 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
       alive: true,
       agentId: agentId ?? null,
       initialCommand,
+      ...(ready && { unopened: true }),
     };
     set((s) => {
       const next = {
@@ -616,6 +622,15 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
         activeTerminalTabByFolder: s.activeTerminalTabByFolder,
       });
       return next;
+    });
+  },
+
+  markOpened(id) {
+    set((s) => {
+      if (!s.sessions.some((sess) => sess.id === id && sess.unopened)) return s;
+      const sessions = s.sessions.map((sess) => sess.id === id ? { ...sess, unopened: undefined } : sess);
+      persistSessions({ sessions, activeTerminalTabByFolder: s.activeTerminalTabByFolder });
+      return { sessions };
     });
   },
 

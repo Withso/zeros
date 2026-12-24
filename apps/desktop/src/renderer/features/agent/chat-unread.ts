@@ -16,6 +16,8 @@
 
 import { useSyncExternalStore } from "react";
 
+import { parseRemoteScopedId, parseRemoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+
 import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { chatAgentActivity } from "./agent-activity";
@@ -132,6 +134,14 @@ export function noteChatsFinished(chatIds: readonly string[]): void {
   if (fresh.size === 0) return;
   // Re-appended, so the most recent finishes survive the bound.
   write([...[...current()].filter((id) => !fresh.has(id)), ...fresh]);
+}
+
+/** Owner removal: the chats of workspaces on other computers that the window lets go of. */
+export function forgetRemoteUnread(keeps: (workspace: RemoteWorkspaceTarget) => boolean): void {
+  forgetChatUnread([...current()].filter((id) => {
+    const remote = parseRemoteScopedId(id);
+    return remote !== null && !keeps(remote);
+  }));
 }
 
 /** Owner removal: a closed chat tab forgets its unread. */
@@ -254,6 +264,21 @@ export function useAnyChatUnread(chatIds: readonly string[]): boolean {
   return useSyncExternalStore(
     subscribe,
     () => chatIds.some((id) => current().has(id)),
+    () => false,
+  );
+}
+
+/** Whether any chat of a workspace on another computer is unread, also of one never opened here. */
+export function useRemoteWorkspaceUnread(key: string): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      const at = parseRemoteWorkspaceKey(key);
+      return at !== null && [...current()].some((id) => {
+        const chat = parseRemoteScopedId(id);
+        return chat?.hostId === at.hostId && chat.workspaceId === at.workspaceId;
+      });
+    },
     () => false,
   );
 }
