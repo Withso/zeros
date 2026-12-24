@@ -59,6 +59,8 @@ type CreateWorkspace = {
   baseBranch: string; computerBuildId: string | null;
   sourceRepositoryId?: string;
   initialPrompt?: CloudApiPrompt;
+  /** Run in the creation's own transaction: before its first message is written, and last of all. */
+  within?: { before(tx: Tx): Promise<void>; after(): Promise<void> } | undefined;
   createdBySessionId?: string | null;
   env?: Record<string, string>;
   workspaceTokenCreate?: true;
@@ -1029,7 +1031,9 @@ export class CloudV2Store {
       await recordExecutionCreation(tx, row.id, executionRuntime);
       if (input.initialPrompt) promptAdmission = await this.prompts.execution.creationPrompt(tx, authority, input.initialPrompt);
     }
+    await input.within?.before(tx);
     if (input.initialPrompt) await this.prompts.enqueueApi(row.id, input.creatorUserId, input.initialPrompt, tx, undefined, promptAdmission);
+    await input.within?.after();
     return workspace(row);
   }
 

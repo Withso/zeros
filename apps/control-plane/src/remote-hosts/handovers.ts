@@ -305,10 +305,10 @@ export class AgentHandovers {
 
   private async document(tx: Tx, from: Sender & { chatId: string },
     { handoverId, computerId, to, text }: Pick<z.infer<typeof NewAgentHandoverSchema>, "handoverId" | "computerId" | "to" | "text">): Promise<AgentHandover> {
-    const { rows: [known] } = await tx.query<{ hand_ons: number; person_at: string; depth: number; chain_workspace: string; chain_chat: string;
+    const { rows: [known] } = await tx.query<{ hand_ons: number; person_at: string; depth: number; chain_workspace: string; chain_chat: string; began: string | null;
       title: string | null; name: string | null; plan: boolean }>(`SELECT c.agent_hand_ons AS hand_ons, c.agent_depth AS depth,
         floor(extract(epoch FROM coalesce(c.person_wrote_at,p.created_at))*1000)::bigint::text AS person_at,
-        coalesce(c.chain_workspace_id,c.workspace_id) AS chain_workspace, coalesce(c.chain_chat_id,c.chat_id) AS chain_chat,
+        coalesce(c.chain_workspace_id,c.workspace_id) AS chain_workspace, coalesce(c.chain_chat_id,c.chat_id) AS chain_chat, c.chain_computer AS began,
         t.row->>'title' AS title, u.display_name AS name, coalesce(p.payload->>'permissionMode'='plan',p.payload IS NULL) AS plan
       FROM cloud_v2_prompt_chats c JOIN cloud_v2_prompt_outbox p ON p.workspace_id=c.workspace_id AND p.chat_id=c.chat_id AND p.user_message_id=$3
       JOIN users u ON u.id=$4 LEFT JOIN cloud_v2_chats t ON t.workspace_id=c.workspace_id AND t.chat_id=c.chat_id
@@ -317,9 +317,12 @@ export class AgentHandovers {
     // A Cloud chat plans or may do everything, and one whose message is gone counts as planning. Elsewhere it only gets a chat
     // that asks: with full access nobody could ever let it work there without a question.
     const mode = known.plan ? "plan" as const : "full" as const, place = { at: "computer" as const, computerId };
+    // The person's chat may be on one of their computers (agentChainOf): then an agent there handed the work to Cloud.
+    const [, computer, workspaceId, chatId] = known.began?.split("/") ?? [];
     const work = AgentHandoverSchema.safeParse({
       version: 1, handoverId, sentBy: "agent",
-      startedBy: { accountId: from.userId, name: label(known.name), chat: { at: "cloud", workspaceId: known.chain_workspace, chatId: known.chain_chat } },
+      startedBy: { accountId: from.userId, name: label(known.name), chat: known.began ? { at: "computer", computerId: computer, workspaceId, chatId }
+        : { at: "cloud", workspaceId: known.chain_workspace, chatId: known.chain_chat } },
       from: { chat: { at: "cloud", workspaceId: from.workspaceId, chatId: from.chatId }, title: label(known.title), depth: known.depth, mode },
       handOns: known.hand_ons + 1, personAt: Number(known.person_at), text,
       to: to.kind === "chat" ? { kind: "chat", chat: { ...place, workspaceId: to.workspaceId, chatId: to.chatId } }

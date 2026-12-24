@@ -41,6 +41,8 @@ import { CloudRepositoryLevels } from "./repository-levels.js";
 import { revokeGithubInstallationToken } from "../github-installation-tokens.js";
 import { readBotSource } from "./bot-source.js";
 import { CloudBotEvents } from "./bot-events.js";
+import { CloudAgentHandoverReads } from "./agent-handover-reads.js";
+import { CloudAgentHandovers } from "./agent-handovers.js";
 import { CloudBotConversations } from "./bot-conversations.js";
 import { CloudBots } from "./bots.js";
 import { readBotAgents } from "./bot-options.js";
@@ -838,6 +840,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const relay = roles.relay ? connections : null;
   const handoverSignals = handovers ? new RemoteMachineSignals(listenerPool, ["zeros_agent_handover"], () => handoverChecks?.notify()) : undefined;
   const agentHandovers = handoverSignals && new AgentHandovers(pool, keys, handoverSignals, execution);
+  if (agentHandovers && v2.promptOutbox) {
+    routes.agentHandovers = new CloudAgentHandovers({ pool, routes, prompts: store.prompts, store });
+    routes.agentHandoverReads = new CloudAgentHandoverReads({ pool, api: store.api, observer, projects: !!routes.projects });
+  }
   const handoverDelivery = handoverSignals && new AgentHandoverDelivery(pool, keys, handoverSignals);
   if (handoverDelivery) localDevices.alsoWaiting = (tx, userId) => handoverDelivery.waiting(tx, userId);
   const handoverChecks = agentHandovers && roles.lifecycle ? handoverUpkeep(agentHandovers) : undefined;

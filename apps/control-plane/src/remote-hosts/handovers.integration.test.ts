@@ -95,6 +95,10 @@ async function addOrganizationComputer(pool: pg.Pool, person: string, name: stri
     const later = await document(await made({ to: { kind: "chat", workspaceId: "ws", chatId: "there" } }));
     expect(later).toMatchObject({ startedBy: { chat: { at: "cloud", workspaceId: lead, chatId: "lead" } }, from: { chat, depth: 2 }, handOns: 5, personAt: wrote.getTime(),
       to: { kind: "chat", chat: { at: "computer", computerId, workspaceId: "ws", chatId: "there" } } });
+    // Work that came to Cloud from the person's own computer keeps its beginning there.
+    const mac = id();
+    await pool.query("UPDATE cloud_v2_prompt_chats SET chain_workspace_id=NULL,chain_chat_id=NULL,chain_computer=$2 WHERE workspace_id=$1", [f.workspace.id, `computer/${mac}/ws_lead/lead.1/${f.viewer.id}`]);
+    expect(await document(await made())).toMatchObject({ startedBy: { chat: { at: "computer", computerId: mac, workspaceId: "ws_lead", chatId: "lead.1" } }, from: { chat, depth: 2 }, handOns: 5 });
     for (const claim of [{ personAt: Date.now() }, { handOns: 1 }, { startedBy: {} }, { userId: f.creator.id }, { to: { ...NEW_CHAT, mode: "full" } }]) expect((await make(claim)).status).toBe(400);
   });
 
