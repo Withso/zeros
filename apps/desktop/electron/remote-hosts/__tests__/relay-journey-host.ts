@@ -19,6 +19,8 @@
 // With --pull-request <owner/name> --repository <a clone of it> its agent asks
 // for pull requests in a copy of that clone, by clicks as well. Relay is asked
 // for only once go.json is in the folder (pull-request.browser.test.ts).
+// With --organization <id> as well it is that organization's computer, whose
+// administrator is the person who signs in.
 //
 // Progress goes to stderr, one JSON summary to stdout. Neither ever holds an
 // invitation, a code, a phrase or a sign-in address.
@@ -54,7 +56,7 @@ const AWAY = 15 * seconds, LAST = 25 * seconds;
 const { values: options } = parseArgs({ options: {
   name: { type: "string" }, relay: { type: "string" }, preview: { type: "string" }, handover: { type: "string" },
   "wait-minutes": { type: "string", default: "40" }, "window-seconds": { type: "string", default: "315" },
-  "pull-request": { type: "string" }, repository: { type: "string" },
+  "pull-request": { type: "string" }, repository: { type: "string" }, organization: { type: "string" },
   clicks: { type: "boolean", default: false }, agents: { type: "boolean", default: false }, windows: { type: "string", default: "1" },
 } });
 
@@ -62,8 +64,8 @@ const { values: options } = parseArgs({ options: {
 const project = options["pull-request"], personal = options.clicks || options.agents || !!project;
 /** What the person's clicks left. The prints are compared with the app's own. */
 interface Clicked { repositoryUntouched: boolean; workspaces: number; committed: boolean; clean: boolean; note: string | null; saved: string | null; setup: boolean; run: boolean }
-/** What the pull requests left: the commits of each workspace. */
-interface Published { repositoryUntouched: boolean; commits: number[]; clean: boolean }
+/** What the pull requests left: the commits of each workspace, and everyone they name. */
+interface Published { repositoryUntouched: boolean; commits: number[]; people: string[]; clean: boolean }
 interface Disk {
   repository: { untouched: boolean };
   workspaces: { files: Record<string, string>; edited: "original" | "written" | "denied" | "approved" | "other" }[];
@@ -205,7 +207,8 @@ async function main() {
     const own = (tree: string, ...args: string[]) => run("git", args, 30 * seconds, tree).trim();
     return {
       repositoryUntouched: git("rev-parse", "HEAD").trim() === head && !git("status", "--porcelain").trim(),
-      commits: trees().map(tree => Number(own(tree, "rev-list", "--count", `${head}..HEAD`))), clean: trees().every(tree => !own(tree, "status", "--porcelain")),
+      commits: trees().map(tree => Number(own(tree, "rev-list", "--count", `${head}..HEAD`))),
+      people: [...new Set(trees().flatMap(tree => own(tree, "log", "--format=%an <%ae>%n%cn <%ce>", `${head}..HEAD`).split("\n")).filter(Boolean))], clean: trees().every(tree => !own(tree, "status", "--porcelain")),
     };
   }
 
@@ -345,12 +348,28 @@ setInterval(() => {}, 1000);
     }
 
     if (personal) {
-      step("enroll the computer for the person who signed in");
-      const command = async (args: string[], answers: [string, string][]) => { if (await before(waiting, terminal(args, answers).exit) !== 0) throw new Failed(`A command failed while: ${report.step}.`); };
-      await command(["host", "enroll", "--personal", "--name", name!, "--preview", preview!, ...atProfile], [hostPrompt, loginPrompt]);
+      const { organization } = options;
+      step(`enroll the computer for ${organization ? "their organization" : "the person who signed in"}`);
+      const command = async (args: string[], answers: [string, string][]) => {
+        const asked = terminal(args, answers);
+        if (await before(waiting, asked.exit) !== 0) throw new Failed(`A command failed while: ${report.step}.`);
+        return asked.text();
+      };
+      await command(["host", "enroll", ...(organization ? ["--organization", organization] : ["--personal"]), "--name", name!, "--preview", preview!, ...atProfile], [hostPrompt, loginPrompt]);
       enrolled = true;
       cli(["host", "repositories", "approve", REPOSITORY, repo, ...atProfile]);
       cli(["host", "repositories", "github", REPOSITORY, project ?? "acme/web", ...atProfile]);
+      if (organization) {
+        step("add the project and its administrator");
+        const at = ["--preview", preview!, ...atProfile];
+        const made = await command(["host", "projects", "create", `Pull requests ${randomBytes(3).toString("hex")}`, ...at], [loginPrompt]);
+        const projectId = /Created project ([0-9a-f-]{36})/.exec(made)?.[1], account = /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/.exec(await command(["whoami", "--preview", preview!], [loginPrompt]))?.[0];
+        if (!projectId || !account) throw new Failed("No project was made.");
+        cli(["host", "repositories", "place", REPOSITORY, "--project", projectId, ...atProfile]);
+        // An agent runs there only for someone trusted.
+        await command(["host", "people", "trust", "on", ...at], [loginPrompt]);
+        await command(["host", "people", "set", account, "--project", `${projectId}=${[...GRANT, "commit-local", "push-publish"].join(",")}`, "--trusted", ...at], [loginPrompt]);
+      }
     }
 
     if (project) {
@@ -466,7 +485,8 @@ setInterval(() => {}, 1000);
     step("approve the device");
     await says("Type the code");
     asked.type(code);
-    await says(options.agents ? "Device approved" : "Allowed a full terminal.");
+    // An organization's computer asks nothing more: its list of people decides.
+    await says(options.agents || options.organization ? "Device approved" : "Allowed a full terminal.");
     if (options.agents) return emptyComputer(signal);
     if (project) {
       step("serve the device");
