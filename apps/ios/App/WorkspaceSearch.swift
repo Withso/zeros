@@ -89,7 +89,7 @@ private struct SearchField: View {
             .frame(minHeight: typing.wrappedValue ? 52 : 60)
             .contentShape(.capsule)
             .onTapGesture { typing.wrappedValue = true }
-            .glassEffect(.regular, in: .capsule)
+            .boardGlass(in: .capsule)
             if typing.wrappedValue {
                 Button {
                     query = ""
@@ -100,7 +100,7 @@ private struct SearchField: View {
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular, in: .circle)
+                .boardGlass(in: .circle)
                 .accessibilityLabel("Close search")
                 .accessibilityIdentifier("search-close")
             }

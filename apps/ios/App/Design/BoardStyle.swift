@@ -32,6 +32,11 @@ extension View {
     func boardLine(_ style: Font.TextStyle = .subheadline) -> some View {
         modifier(BoardLine(height: style == .body ? 22 : 20, style: style))
     }
+
+    /// Apple's glass with the boards' fill: by itself it is almost as dark as the canvas.
+    func boardGlass(_ glass: Glass = .regular, in shape: some Shape) -> some View {
+        background(.white.opacity(0.06), in: shape).glassEffect(glass, in: shape)
+    }
 }
 
 extension CGFloat {
@@ -395,7 +400,7 @@ struct QuietScreen: View {
                             .overlay { if let since { RunStream(phase: 0, since: since) } }
                             .padding(.horizontal, 18)
                             .frame(minWidth: 140, minHeight: 36)
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                            .boardGlass(.regular.interactive(), in: .capsule)
                             .padding(.vertical, 4)
                             .contentShape(.rect)
                     }
@@ -451,7 +456,7 @@ struct NoticePill: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .frame(minHeight: 36)
-            .glassEffect(glass, in: .capsule)
+            .boardGlass(glass, in: .capsule)
     }
 }
 

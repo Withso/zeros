@@ -375,7 +375,7 @@ struct HomeComposer: View {
             }
         }
         .padding(.leading, 8).padding(.trailing, 6).padding(.vertical, 8)
-        .glassEffect(.regular, in: .capsule)
+        .boardGlass(in: .capsule)
         .padding(.horizontal, 14)
     }
 }
