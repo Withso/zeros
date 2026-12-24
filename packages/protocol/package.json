@@ -115,6 +115,7 @@
     "./provider-notice-policy": "./src/provider-notice-policy.ts",
     "./codex-service-tiers": "./src/codex-service-tiers.ts",
     "./claude-bedrock": "./src/claude-bedrock.ts",
+    "./model-version": "./src/model-version.ts",
     "./crypto": "./src/crypto/index.ts",
     "./reliable": "./src/reliable.ts",
     "./cloud-v2-relay": "./src/cloud-v2-relay.ts",

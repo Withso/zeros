@@ -24,7 +24,7 @@ export function botAgentChoices({ agentLogins, agentModels }: Presentation) {
     if (id === "codex" || !family || !agentLogins[id]) return [];
     // The parent has no worker yet. Only offer catalog models authorized by this owner's connection.
     const allowed = new Set(agentModels[id]);
-    const models = family.models.filter(m => !m.liveRequired && allowed.has(m.id)).map(m => ({
+    const models = family.models.filter(m => !m.liveRequired && !m.newRuntime && allowed.has(m.id)).map(m => ({
       id: m.id, label: m.label, effortLevels: m.effortLevels ?? [], defaultEffort: m.defaultEffort ?? null,
       supportsFast: m.supportsFast === true,
     }));

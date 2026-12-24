@@ -221,7 +221,7 @@ export function checkCliVersionGate(catalog, bundledVersion) {
   for (const m of catalog.families?.claude ?? []) {
     if (m.minCliVersion && !versionGte(bundledVersion, m.minCliVersion)) {
       warnings.push(
-        `claude model "${m.value}" needs CLI >= ${m.minCliVersion} but the bundled SDK pins ${bundledVersion} — the picker WILL still offer it (minCliVersion is not enforced at runtime; see modelsForAgent in model-catalog.ts) and the CLI will SILENTLY DOWNGRADE to an older model. Bump @anthropic-ai/claude-agent-sdk to >= the SDK that ships CLI ${m.minCliVersion}.`,
+        `claude model "${m.value}" needs CLI >= ${m.minCliVersion} but the bundled SDK pins ${bundledVersion} — the picker hides it from everyone on the bundled CLI (see modelBlockedBy in model-catalog.ts), and an older CLI doesn't know its effort and context, or runs another model. Bump @anthropic-ai/claude-agent-sdk to >= the SDK that ships CLI ${m.minCliVersion}.`,
       );
     }
   }

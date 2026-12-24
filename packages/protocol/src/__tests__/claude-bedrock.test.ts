@@ -10,10 +10,21 @@ describe("Claude Bedrock model identifiers", () => {
     expect(claudeUsesBedrock(flag)).toBe(false);
   });
   it.each(catalog.families.claude)("maps curated $value to an inference profile and back", model => {
-    const mapped = claudeSdkModel(model.value, { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1" });
-    expect(bedrockSupportsModel(model.value)).toBe(true);
-    expect(mapped).toMatch(/^eu\.anthropic\.claude-/);
+    const mapped = claudeSdkModel(model.value, { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "us-east-1" });
+    expect(bedrockSupportsModel(model.value, "us-east-1")).toBe(true);
+    expect(mapped).toMatch(/^us\.anthropic\.claude-/);
     expect(bedrockCatalogModel(mapped)).toBe(model.value);
+  });
+
+  it.each(["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"])("keeps %s out of regions without a profile for it", model => {
+    for (const region of ["eu-west-1", "ap-northeast-1", "ap-southeast-2", "us-gov-west-1"]) {
+      expect(bedrockSupportsModel(model, region)).toBe(false);
+      expect(() => claudeSdkModel(model, { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: region })).toThrow(/unavailable/);
+      expect(bedrockSupportsModel("claude-opus-5-5[1m]", region)).toBe(true);
+    }
+    expect(bedrockSupportsModel(model, "sa-east-1")).toBe(true);
+    expect(claudeSdkModel(model, { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", ANTHROPIC_BEDROCK_REGION_PREFIX: "global" }))
+      .toBe(`global.anthropic.${model}`);
   });
 
   it.each([
@@ -33,7 +44,7 @@ describe("Claude Bedrock model identifiers", () => {
       CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", ANTHROPIC_BEDROCK_REGION_PREFIX: "global",
     })).toBe("global.anthropic.claude-opus-5-5[1m]");
     expect(claudeSdkModel("custom-first-party-model")).toBe("custom-first-party-model");
-    expect(bedrockSupportsModel("unknown-model")).toBe(false);
+    expect(bedrockSupportsModel("unknown-model", "us-east-1")).toBe(false);
     expect(() => claudeSdkModel("unknown-model", { CLAUDE_CODE_USE_BEDROCK: "1" })).toThrow(/unavailable/);
   });
 });

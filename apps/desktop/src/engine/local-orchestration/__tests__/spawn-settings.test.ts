@@ -32,7 +32,8 @@ function parent(extra: Partial<ChatRow> = {}): ChatRow {
 
 const known = (id: string) => ["claude", "codex", "cursor"].includes(id);
 
-function resolve(requested: Parameters<typeof resolveChildSettings>[0]["requested"], from = parent(), sameFolder = true) {
+function resolve(requested: Parameters<typeof resolveChildSettings>[0]["requested"], from = parent(), sameFolder = true,
+  extra: Partial<Parameters<typeof resolveChildSettings>[0]> = {}) {
   return resolveChildSettings({
     parent: from,
     parentLiveModeId: null,
@@ -41,10 +42,24 @@ function resolve(requested: Parameters<typeof resolveChildSettings>[0]["requeste
     initialize: () => null,
     isKnownAgent: known,
     userSettings: { models: { claude_code: { idle_timeout_minutes: 60 } } },
+    ...extra,
   });
 }
 
 describe("new chat settings", () => {
+  it("offers a model only where the installed program knows it", () => {
+    const model = "claude-opus-5-6[1m]";
+    const offered = (version: string | null) => modelChoicesFor("claude", null, version).map(row => row.model).includes(model);
+    expect([offered("2.1.356"), offered(null), offered("2.1.353")]).toEqual([true, true, false]);
+    expect(resolve({ model }, parent(), true, { programVersion: () => "2.1.356" })).toMatchObject({ model, fast: false });
+    expect(() => resolve({ model }, parent(), true, { programVersion: () => "2.1.353" })).toThrow(/needs a newer/);
+    // The user's default can't run there either: another agent's chat starts on one that can.
+    const saved = { models: { default_agent: "claude", default: model } };
+    const codex = parent({ agentId: "codex", model: "gpt-6.1-sol", lastModeId: null });
+    expect(resolve({ agent: "claude" }, codex, true, { userSettings: saved, programVersion: () => "2.1.356" }).model).toBe(model);
+    expect(resolve({ agent: "claude" }, codex, true, { userSettings: saved, programVersion: () => "2.1.353" }).model).toBe("claude-opus-5-5[1m]");
+  });
+
   it("copies the creator exactly when nothing is asked for", () => {
     const child = resolve({});
     expect(child).toMatchObject({

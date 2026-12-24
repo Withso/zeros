@@ -76,6 +76,8 @@ import {
   effectiveModelSpeed,
   effortLabel,
   effortLevelsFor,
+  modelBlockedBy,
+  modelBlockedReason,
   modelsForAgent,
   modelCatalogInitialize,
   resolveModelOption,
@@ -100,7 +102,6 @@ import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { AgentIcon } from "./agent-icon";
 import { useAgentsSnapshot } from "./agents-cache";
 import { isSelectableAgent } from "./agent-runnable";
-import { bedrockSupportsModel } from "@zeros/protocol/claude-bedrock";
 import { cloudFailureMessage } from "@zeros/protocol/cloud-v2-relay";
 import { modelContextOptions, type ContextSizeOption } from "@zeros/protocol/model-context";
 import { useEnabledAgents } from "./enabled-agents";
@@ -318,8 +319,7 @@ export function AgentModelMenu({
     : null, [defaultAgent, defaultValue, value?.agentId, initialize]);
 
   const rowUnavailable = useCallback((agent: BridgeRegistryAgent, model: ModelOption) =>
-    !isEnabled(agent.id, agent.beta) || !isSelectableAgent(agent) || model.selectable === false ||
-      (!!agent.bedrockRegion && !bedrockSupportsModel(model.value)), [isEnabled]);
+    !isEnabled(agent.id, agent.beta) || !isSelectableAgent(agent) || model.selectable === false || modelBlockedBy(agent, model) !== null, [isEnabled]);
 
   // Only confirmed connections supply selectable models. The chat's persisted
   // identity stays on the trigger while its provider needs configuration.
@@ -999,8 +999,8 @@ function favoriteMetadata(agentId: string, model: string): string[] {
 function unavailableReason(row: Row): string {
   if (row.reason) return row.reason;
   if (row.agent.cloud) return cloudFailureMessage(row.agent.cloud);
-  if (row.agent.bedrockRegion && !bedrockSupportsModel(row.model.value)) return "Unavailable on Amazon Bedrock.";
-  return isSelectableAgent(row.agent) ? "Unavailable for this account." : "Connect this agent to use this model.";
+  return modelBlockedReason(row.agent, row.model) ??
+    (isSelectableAgent(row.agent) ? "Unavailable for this account." : "Connect this agent to use this model.");
 }
 
 /** One picker row: logo, model, effort in grey, a check on the current one.

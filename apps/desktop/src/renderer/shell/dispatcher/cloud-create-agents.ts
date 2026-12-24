@@ -17,7 +17,7 @@ export function cloudCreateAgents(local: readonly BridgeRegistryAgent[] | null, 
   if (!connections) return null;
   return CLOUD_AGENTS.map(([id, name]) => {
     const entry = local?.find(agent => agent.id === id) ?? { id, name, version: "", description: "" };
-    return { ...entry, authenticated: connections.some(connection => connection.provider === id && connection.connected) };
+    return { ...entry, installedVersion: undefined, bedrockRegion: undefined, authenticated: connections.some(connection => connection.provider === id && connection.connected) };
   });
 }
 

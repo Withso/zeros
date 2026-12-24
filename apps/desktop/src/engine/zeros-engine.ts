@@ -9334,6 +9334,7 @@ export class ZerosEngine {
       },
       initializeSnapshot: (agentId) => this.agents.agentInitializeSnapshot(agentId),
       currentInitialize: (agentId) => this.agents.currentAgentInitialize(agentId),
+      programVersion: (agentId) => this.agents.agentProgramVersion(agentId),
       warmInitialize: (agentId) => {
         void this.agents.initializeAgent(agentId).catch(() => {});
       },

@@ -141,6 +141,8 @@ export interface LocalOrchestrationPorts {
   /** The agent's current catalog (an adapter republishes models after an
    * account refuses one); falls back to the snapshot when it cannot answer. */
   currentInitialize(agentId: string): Promise<InitializeResponse | null>;
+  /** The version of the agent's program on this Mac, or null while unknown. */
+  programVersion(agentId: string): string | null;
   /** User settings for a folder (Claude idle/memory/compaction knobs). */
   userSettings(cwd: string): Record<string, unknown>;
 

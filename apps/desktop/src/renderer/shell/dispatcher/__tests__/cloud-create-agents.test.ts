@@ -34,6 +34,14 @@ describe("the agents a cloud create offers", () => {
     expect(missingCloudAgent(agents, "opencode")).toBeNull();
   });
 
+  it("says nothing about this Mac's program or its Bedrock region", () => {
+    const [claude] = cloudCreateAgents([{ ...local("claude", true), installedVersion: "2.1.300", bedrockRegion: "eu-west-1" }],
+      [{ provider: "claude", connected: true }])!.filter(agent => agent.id === "claude");
+    expect(claude).toMatchObject({ name: "claude (this Mac)", authenticated: true });
+    expect(claude!.installedVersion).toBeUndefined();
+    expect(claude!.bedrockRegion).toBeUndefined();
+  });
+
   it("follows the organization's cloud logins, not this Mac's", () => {
     const agents = cloudCreateAgents(
       [local("claude", false), local("codex", true), local("antigravity", true), local("opencode", true), local("unknown-agent", true)],
