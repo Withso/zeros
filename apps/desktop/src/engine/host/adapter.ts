@@ -69,6 +69,7 @@ import { hostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
 import {
   HOST_OPERATION_PARAMS, HOST_READ_PARAMS, sessionResponses, type SessionCommand, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName, isHostSessionProvider,
+  HOST_WIDE_READS,
 } from "./operation-params";
 import { hostOperationCatalog, type HostFeature } from "./operation-catalog";
 import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
@@ -1839,7 +1840,7 @@ export class HostAdapter {
       return { ok: true, result: this.administersSignIns(session) ? list : { ...list, agents: list.agents.map(({ lastSignIn: _, ...agent }) => agent) } };
     }
 
-    if (Object.hasOwn(HOST_AGENT_READS, operation) || operation === "hostUpdate.show" || operation === "hostSpaces.show") {
+    if (HOST_WIDE_READS.has(operation)) {
       if (destination?.kind !== "host") return refuse("invalid-request");
       if (destination.hostId !== session.hostId) return refuse("wrong-host");
       if (operation === "hostSpaces.show") {

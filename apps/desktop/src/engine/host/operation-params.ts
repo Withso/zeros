@@ -182,3 +182,6 @@ export const HOST_READ_PARAMS = {
 
 export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
 export type HostReadName = keyof typeof HOST_READ_PARAMS;
+
+/** Reads about the whole computer. They name it, and no workspace. */
+export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS].flatMap(reads => Object.keys(reads)));
