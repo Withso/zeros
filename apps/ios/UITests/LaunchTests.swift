@@ -1026,10 +1026,9 @@ final class LaunchTests: XCTestCase {
         // The bar's scroll edge effect fades a little further down than the bar itself.
         let faded = barBottom.map { CGRect(x: 0, y: above, width: width, height: $0 + 32 - above) } ?? .null
         let skipped = other.union(underBar)
-        // iOS 27 also audits what the app hides from VoiceOver: the words of a Home row that an open menu covers.
+        // The audit also reads what the app hides from VoiceOver: the words of a Home row that an open menu covers.
         func behindMenu(_ element: XCUIElement) -> Bool {
-            guard #available(iOS 27, *) else { return false }
-            return app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'workspace-' OR identifier BEGINSWITH 'group-'"))
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'workspace-' OR identifier BEGINSWITH 'group-'"))
                 .allElementsBoundByIndex.contains { $0.frame.contains(element.frame) && !$0.isHittable }
         }
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
