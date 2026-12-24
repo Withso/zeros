@@ -1357,7 +1357,8 @@ describe("a session with a guard", () => {
     await prompt("gate");
     expect(unasked).not.toHaveBeenCalled();
     await prompt("matrix", { turnId: "turn-b" });
-    expect([said(), await cancelled()]).toEqual([["It didn't ask."], 1]);
+    // The agent may end its turn before it has read the cancel.
+    await vi.waitFor(async () => expect([said(), await cancelled()]).toEqual([["It didn't ask."], 1]));
     unasked.mockReturnValue(undefined);
     await prompt("matrix", { turnId: "turn-c" });
     unasked.mockClear();
