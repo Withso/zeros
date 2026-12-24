@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -95,6 +95,8 @@ export interface Turn {
   say(text: string): void;
   /** Has the client save that the model called this tool, as a server that runs one itself does. */
   save(toolName: string, call?: string): void;
+  /** Has the client save what was said so far, of which it also keeps a record by itself. */
+  keep(messages: readonly { role: string; content: unknown }[]): void;
   /** Sends an `InteractionUpdate`. */
   update(message: Message): void;
 }
@@ -125,6 +127,11 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
     const answers = new Map<number, (bytes: Buffer | null) => void>();
     let next = 1;
     const save = (toolName: string, call = `call-${randomUUID()}`, args?: Message) => send({ 3: { 4: JSON.stringify({ role: "assistant", content: [{ type: "tool-call", toolCallId: call, toolName, args }] }) } });
+    const keep: Turn["keep"] = messages => {
+      const blobs = messages.map(message => Buffer.from(JSON.stringify(message))), ids = blobs.map(blob => createHash("sha256").update(blob).digest());
+      blobs.forEach((blob, index) => send({ 4: { 1: 1_000 + index, 3: { 1: ids[index], 2: blob } } }));
+      send({ 3: { 1: ids } });
+    };
     const exec = async (tool: keyof typeof EXEC, args: Message) => {
       const id = next++, call = `call-${randomUUID()}`, [field, callId] = EXEC[tool];
       // The client starts nothing that changes something before it has stored that the call is pending.
@@ -140,7 +147,7 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
     const start = async (request: Buffer) => {
       const update = (message: Message) => send({ 1: message });
       await play({
-        text: pick(request, 2, 1, 1, 1)?.toString("utf8") ?? "", allowedTools, excludedTools, request, update, save, exec,
+        text: pick(request, 2, 1, 1, 1)?.toString("utf8") ?? "", allowedTools, excludedTools, request, update, save, exec, keep,
         mcp: (server, tool, args) => exec("mcp", { 1: `${server}-${tool}`, 2: Object.entries(args).map(([key, value]) => ({ 1: key, 2: json(value) })), 4: server, 5: tool, 9: server }),
         say: text => update({ 1: { 1: text } }),
       });

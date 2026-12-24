@@ -1484,12 +1484,12 @@ export class CursorSdkAdapter implements AgentAdapter {
     };
   }
 
-  private sessionHostCalls(executionId: string, { cwd, env, executionBoundary }: {
-    cwd: string; env?: Record<string, string>; executionBoundary?: PreparedBoundary;
+  private sessionHostCalls(executionId: string, { cwd, cliBinary, env, executionBoundary }: {
+    cwd: string; cliBinary?: string; env?: Record<string, string>; executionBoundary?: PreparedBoundary;
   }): Pick<Session, "hostCalls"> {
     if (!env || !onCursorHost(env)) return {};
     return { hostCalls: cursorHostCalls({
-      cwd, env, executionBoundary, ripgrep: this.ctx.cursorHost?.ripgrep ?? process.env.CURSOR_RIPGREP_PATH ?? "rg",
+      cwd, env, executionBoundary, ripgrep: this.ctx.cursorHost?.(cliBinary)?.ripgrep ?? process.env.CURSOR_RIPGREP_PATH ?? "rg",
       planning: () => this.sessions.get(executionId)?.modeId === "plan",
     }) };
   }
@@ -1888,6 +1888,7 @@ export class CursorSdkAdapter implements AgentAdapter {
    * adapter unit tests and non-session provider probes. */
   private async createSessionRuntime(opts: {
     cwd: string;
+    cliBinary?: string;
     env?: Record<string, string>;
     executionBoundary?: PreparedBoundary;
   }): Promise<CursorSessionRuntime> {
@@ -1899,7 +1900,8 @@ export class CursorSdkAdapter implements AgentAdapter {
       );
     }
     const env = { ...opts.env };
-    const files = this.ctx.cursorHost;
+    const files = this.ctx.cursorHost?.(opts.cliBinary);
+    if (this.ctx.cursorHost && !files) throw new Error("This host has no Cursor");
     if (files) env.CURSOR_RIPGREP_PATH = files.ripgrep;
     else if (process.env.CURSOR_RIPGREP_PATH && !env.CURSOR_RIPGREP_PATH) {
       env.CURSOR_RIPGREP_PATH = process.env.CURSOR_RIPGREP_PATH;
@@ -3750,7 +3752,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     // Said outright: a sandbox setting of the account's own would turn Cursor's questions off.
     if (onCursorHost(env)) local.sandboxOptions = { enabled: false };
     else if (env?.CURSOR_SANDBOX === "1") {
-      const helper = this.ctx.cursorHost?.sandbox;
+      const helper = this.ctx.cursorHost?.()?.sandbox;
       local.sandboxOptions = helper ? { enabled: true, binaryPath: helper } : { enabled: true };
     }
     return local;

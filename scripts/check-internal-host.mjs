@@ -158,15 +158,13 @@ try {
   const missing = spawnSync(process.execPath, [join(stripped, "zeros.cjs"), "--help"], { env, cwd: temp, encoding: "utf8" });
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, managed ? /Internal host unavailable/ : /Missing host file host-process-supervisor\.mjs/);
-  // And Cursor's host script: a package built with Cursor that lacks it doesn't load.
-  if (cursor) {
-    rmSync(stripped, { recursive: true, force: true });
-    cpSync(pkg, stripped, { recursive: true });
-    rmSync(join(stripped, managed ? "build-2" : ".", cursorFiles.script));
-    const noCursor = spawnSync(process.execPath, [join(stripped, "zeros.cjs"), "--help"], { env, cwd: temp, encoding: "utf8" });
-    assert.equal(noCursor.status, 1);
-    assert.match(noCursor.stderr, managed ? /Internal host unavailable/ : /Missing host file cursor-host\.cjs/);
-  }
+  // And Cursor's host script, which every package has.
+  rmSync(stripped, { recursive: true, force: true });
+  cpSync(pkg, stripped, { recursive: true });
+  rmSync(join(stripped, managed ? "build-2" : ".", cursorFiles.script));
+  const noCursor = spawnSync(process.execPath, [join(stripped, "zeros.cjs"), "--help"], { env, cwd: temp, encoding: "utf8" });
+  assert.equal(noCursor.status, 1);
+  assert.match(noCursor.stderr, managed ? /Internal host unavailable/ : /Missing host file cursor-host\.cjs/);
   console.log("Portable CLI checks passed on", process.platform, process.platform === "win32" ? "(provisioning and integrity only)" : "(including restart)");
 } finally {
   rmSync(temp, { recursive: true, force: true });

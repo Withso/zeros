@@ -5,22 +5,26 @@ import { createRequire } from "node:module";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ProviderBinding } from "@zeros/protocol/identities";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { zerosDataDir } from "../../db/paths";
 import { resetLoginShellPathForTests } from "../../agents/adapters/shared/login-shell-path";
 import { closeState, insertWorkspace, setStateRootForTesting } from "../../git/state";
 import type { HostAgentEvent } from "../adapter";
 import { hostSessionGateway } from "../agent-gateway";
 import { HostAgentSessions, type HostSessionBindings } from "../agent-sessions";
 import { CredentialTripwire } from "../credential-tripwire";
-import { hostCursorFiles } from "../host-cursor-files";
+import { managedAgent } from "../agent-install";
+import type { HostAgentRuntime } from "../agent-inventory";
+import { cursorPackages, installCursor } from "./cursor-packages";
 import { cursorStandIn, type Turn } from "./cursor-stand-in";
 
 const KEY = "key_synthetic-test-only";
 type Answer = { outcome: number; text: string };
 
-/** The host's real gateway and the unmodified Cursor SDK, against a server on this computer that plays the model. */
-describe.skipIf(process.platform === "win32" || !hostCursorFiles())("Cursor on a host, with its real SDK", () => {
+/** The host's real gateway and the unmodified Cursor SDK as "Install" leaves it, against a server on this computer that plays the model. */
+describe.skipIf(!cursorPackages())("Cursor on a host, with its real SDK", () => {
   let root: string, home: string, checkout: string, marks: string;
+  let owner: string, runtime: HostAgentRuntime;
   let server: Awaited<ReturnType<typeof cursorStandIn>>;
   /** A word of the prompt, and what the model does then. */
   let steps: Record<string, (turn: Turn) => Promise<Answer | void>>;
@@ -39,6 +43,17 @@ describe.skipIf(process.platform === "win32" || !hostCursorFiles())("Cursor on a
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, typeof value === "string" ? value : JSON.stringify(value));
   };
+
+  beforeAll(async () => {
+    owner = await realpath(await mkdtemp("/var/tmp/zeros-host-cursor-"));
+    await installCursor(owner);
+    const { executable, sha256, files, release } = (await managedAgent(owner, "cursor"))!;
+    runtime = { provider: "cursor", source: "managed", executable, sha256, files, version: release.version };
+  });
+  afterAll(async () => {
+    execFileSync("chmod", ["-R", "u+w", owner]);
+    await rm(owner, { recursive: true, force: true });
+  });
 
   beforeEach(async () => {
     // Not under /tmp, which Cursor keeps for itself.
@@ -102,18 +117,15 @@ describe.skipIf(process.platform === "win32" || !hostCursorFiles())("Cursor on a
   }
 
   function open() {
-    const files = hostCursorFiles()!;
     const published: HostAgentEvent[] = [];
     const sessions = new HostAgentSessions(events => hostSessionGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events }),
       () => runtime, event => published.push(event), undefined, home, new CredentialTripwire(() => {}), bindings, () => {});
-    let runtime: { provider: "cursor"; source: "packaged"; executable: string; version: null; sha256: string };
     stops.push(() => sessions.stop());
     const start = (word: string, turnId: string, modeId?: string) => expect(sessions.start({ chatId: "chat-1", turnId, provider: "cursor", cwd: checkout, nativeWorkspaceId: "ws-1", prompt: word,
       authorize: () => true, ...(modeId ? { choice: { modeId, modelId: null } } : {}) } as Parameters<HostAgentSessions["start"]>[0])).toBe(true);
     return {
       sessions, published, start,
       async turn(word: string, decision: "allow" | "deny" = "deny", modeId?: string) {
-        runtime ??= { provider: "cursor", source: "packaged", executable: files.sdkEntry, version: null, sha256: createHash("sha256").update(await readFile(files.sdkEntry)).digest("hex") };
         const turnId = randomUUID(), asked = new Map<string, string>();
         start(word, turnId, modeId);
         await vi.waitFor(() => {
@@ -188,9 +200,45 @@ describe.skipIf(process.platform === "win32" || !hostCursorFiles())("Cursor on a
     for (const word of Object.keys(steps)) expect((await host.turn(word, "allow")).asked, word).toHaveLength(1);
     expect(answers.COMMAND!.text).toMatch(new RegExp(`42\n${checkout}\n`));
     // The session's own sign-in stays with Cursor; the environment's own key is neither used nor passed on.
-    expect(answers.COMMAND!.text).not.toMatch(new RegExp(`${KEY}|key_of-the-environment`));
+    expect(answers.COMMAND!.text).not.toMatch(new RegExp(`${KEY}|key_of-the-environment|CURSOR_DATA_DIR`));
     expect([await readFile(at("deep/new.txt"), "utf8"), existsSync(at("inside.txt"))]).toEqual(["NEW", false]);
   }, 60_000);
+
+  it("keeps Cursor's own record of a chat in Zeros' data, not beside the account's own chats", async () => {
+    const said = [{ role: "user", content: "A question" }, { role: "assistant", content: "An answer" }];
+    // It looks for what it was told to save only once that is saved.
+    steps = { KEEP: async turn => { turn.keep(said); await turn.exec("ls", { 1: checkout }); turn.keep(said); } };
+    const host = open(), records = path.join(zerosDataDir(), "provider-state", "cursor-data", "projects");
+    await host.turn("KEEP");
+    await host.sessions.stop();
+    const [record] = (await readdir(records, { recursive: true })).filter(name => name.endsWith(".jsonl"));
+    expect(await readFile(path.join(records, record!), "utf8")).toContain("An answer");
+    expect(await readdir(path.join(home, ".cursor"))).toEqual(["sdk"]);
+    // A chat goes on without it, as one does that began before the record was kept here.
+    await rm(records, { recursive: true });
+    const session = bound.get("chat-1");
+    expect((await open().turn("HELLO")).text).toBe("done");
+    expect(bound.get("chat-1")).toEqual(session);
+  }, 60_000);
+
+  // ZEROS_TEST_CURSOR_NEXT names the `dist/cjs/index.js` of another version, installed with its packages as Zeros lays them out.
+  it.runIf(process.env.ZEROS_TEST_CURSOR_NEXT)("goes on with a chat under another version, and under the first one again", async () => {
+    const next = process.env.ZEROS_TEST_CURSOR_NEXT!, own = runtime, session: unknown[] = [];
+    const answer = (text: string) => ({ role: "assistant", content: text }), id = (message: object) => createHash("sha256").update(JSON.stringify(message)).digest();
+    const told = [1, 2, 3].map(turn => answer(`Answer ${turn}`));
+    steps = Object.fromEntries(told.map((_, index) => [`TURN-${index + 1}`, async turn => { turn.keep(told.slice(0, index + 1)); }]));
+    try {
+      for (const [index, used] of [own, { ...own, executable: next, files: undefined, version: null, sha256: createHash("sha256").update(await readFile(next)).digest("hex") }, own].entries()) {
+        runtime = used;
+        const host = open();
+        expect((await host.turn(`TURN-${index + 1}`)).text).toBe("done");
+        expect(told.map(message => turns.at(-1)!.request.includes(id(message)))).toEqual(told.map((_, at) => at < index));
+        session.push(bound.get("chat-1"));
+        await host.sessions.stop();
+      }
+      expect(session).toEqual([session[0], session[0], session[0]]);
+    } finally { runtime = own; }
+  }, 120_000);
 
   it("plans without changing anything, and goes on asking after a restart", async () => {
     await put(at("inside.txt"), "INSIDE-TEXT");
@@ -264,7 +312,7 @@ describe.skipIf(process.platform === "win32" || !hostCursorFiles())("Cursor on a
   }, 60_000);
 
   it("knows every tool of this SDK: a new one is looked at before a host offers it or leaves it out", async () => {
-    const { Agent } = createRequire(import.meta.url)("@cursor/sdk") as typeof import("@cursor/sdk");
+    const { Agent } = createRequire(import.meta.url)(runtime.executable) as typeof import("@cursor/sdk");
     const error = await Agent.create({ apiKey: KEY, model: { id: "auto" }, local: { cwd: checkout, settingSources: [] }, tools: ["none-of-them"] as never }).catch((error: Error) => error.message);
     expect(error).toMatchInlineSnapshot(`"Unknown tool name(s) in \`tools\`: none-of-them. Valid tool names: aiAttribution, applyAgentDiff, askQuestion, await, blameByFilePath, communicateUpdate, computerUse, connectScm, createAgent, createGoal, createPlan, createProject, createTrackedTasks, delete, deleteTrackedTasks, draftExternalMessage, edit, editPrLabels, execute, fetch, fetchCloudAgentData, generateImage, generateVideo, getAgentStatus, getMcpTools, getOriginPrCodeTour, getSetting, glob, grep, listMcpResources, listSettings, listTrackedTasks, ls, manageAccess, mcp, mcpAuth, prManagement, proposeSettingChange, read, readAgentTranscript, readCanvas, readLints, readMcpResource, readTodos, recordCiInvestigationFindings, recordScreen, reflect, replaceEnv, reportBug, reportBugfixResults, searchConversations, semSearch, sendFeedback, sendFinalSummary, sendMessage, sendToAgent, sendToUser, setActiveBranch, setupVmEnvironment, shell, startGrindExecution, startGrindPlanning, startProjectUpdates, stopAgent, stopProjectUpdates, switchMode, task, truncated, updateGoal, updateOriginPrCodeTour, updateTodos, updateTrackedTaskStatuses, updateTrackedTaskTags, updateTrackedTasks, webFetch, webSearch, writeCanvas, writeShellStdin, xSearch."`);
   });

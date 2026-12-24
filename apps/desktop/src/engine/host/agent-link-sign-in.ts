@@ -2,6 +2,7 @@ import { RemoteAgentSignInLinkSchema, type RemoteAgentSignInLink, type RemoteAge
 import { JsonRpcStdioClient } from "../agents/adapters/shared/jsonrpc";
 import { spawnStdioAgent } from "../agents/adapters/shared/stdio-process";
 import type { HostSignInTarget } from "./agent-inventory";
+import type { HostAgentFiles } from "./installed-files";
 import type { HostLinkSignInProvider } from "./operation-params";
 
 /**
@@ -24,7 +25,7 @@ export type LinkStart = {
   /** The sign-in environment (`hostSignInEnvironment`), and nothing else of the host's. */
   env: Record<string, string>;
   /** Checks a pinned file again just before it starts. */
-  verify: (file: { executable: string; sha256: string }) => void;
+  verify: (file: { executable: string; sha256: string; files?: HostAgentFiles }) => void;
 };
 
 /** Starts a login; throws when its runtime fails the check or can't start. */

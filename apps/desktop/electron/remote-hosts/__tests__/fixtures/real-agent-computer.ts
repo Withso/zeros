@@ -123,8 +123,9 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
 
   function signIn() {
     if (agent === "opencode") return;
-    // Its SDK is part of the host's own package. The login is the one `Cursor.auth.login` would have saved.
+    // From npm, as "Install" gets it. The login is the one `Cursor.auth.login` would have saved.
     if (agent === "cursor") {
+      execFileSync(process.execPath, [join(pkg, "zeros.cjs"), "agents", "install", "cursor"], { cwd: dir, env, timeout: 120_000, stdio: "ignore" });
       if (!keys?.cursor) return;
       mkdirSync(at(".cursor", "sdk"), { recursive: true, mode: 0o700 });
       writeFileSync(cursorLogin, JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: keys.cursor, createdAtMs: Date.now() }), { mode: 0o600, flag: "wx" });
@@ -156,7 +157,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   }
 
   const { origin } = await runtime.ready;
-  execFileSync(process.execPath, ["scripts/build-internal-host.mjs", pkg], { timeout: 60_000, stdio: "ignore", env: { ...process.env, ZEROS_INTERNAL_CURSOR: agent === "cursor" ? "1" : "0" } });
+  execFileSync(process.execPath, ["scripts/build-internal-host.mjs", pkg], { timeout: 60_000, stdio: "ignore", env: { ...process.env, ZEROS_INTERNAL_CURSOR: "0" } });
   signIn();
   if (agent === "opencode") provider = await installOpenCode({ folder: dir, profile: root, repo }, { archive: openCodeArchive }, message => ({ ...scripted(message), onTool: answer => { toolAnswers.push(JSON.stringify(answer).slice(0, 500)); } }));
   // Never found, whatever this computer has: each stands before the usual folders.

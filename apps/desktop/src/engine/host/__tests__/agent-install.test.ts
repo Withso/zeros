@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentExecutable, agentFolder, installAgent, installedReleases, runningPrograms, type InstallOptions } from "../agent-install";
-import { agentReleases, INSTALLABLE_AGENTS, type AgentRelease } from "../agent-releases";
+import { agentReleases, INSTALLABLE_AGENTS, installedCursorRipgrep, type AgentRelease } from "../agent-releases";
+import { filesDigest } from "../installed-files";
+import { archiveOf, cursorPackages, installCursor, served } from "./cursor-packages";
 
 const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 const program = (version: string, extra = "") => `#!/bin/sh\n[ "$1" = --version ] && { echo "${version} (Claude Code)"; exit 0; }\n${extra}`;
@@ -161,6 +163,49 @@ describe.skipIf(process.platform === "win32")("installing an agent on a host", (
     expect(execFileSync("find", [".", "-type", "f"], { cwd: agentFolder(at, "codex", release), encoding: "utf8" }).trim().split("\n").sort()).toEqual(["./bin/codex", "./bin/helper"]);
   });
 
+  /** Cursor's real release, with one small package in place of its three. */
+  function npmRelease(entries: Parameters<typeof archiveOf>[0]) {
+    const [real] = agentReleases("cursor", "linux-x64", "24.0.0"), archive = archiveOf(entries), body = (name: string) => entries.find(entry => entry.name === `package/${name}`)?.body ?? "";
+    const into = "node_modules/@cursor/sdk", taken = ["dist/cjs/index.js", "package.json"].map(name => `${sha(body(name))}  ${into}/${name}\n`).join("");
+    maker({ [real!.url]: () => new Response(new Uint8Array(archive)) });
+    return { ...real!, ...served(real!, archive), also: [], executableSha256: sha(body("dist/cjs/index.js")), filesSha256: sha(taken) };
+  }
+  const sdk = [{ name: "package/package.json", body: '{"version":"1.6.1"}' }, { name: "package/dist/cjs/index.js", body: "exports.Agent = { create() {} };" }];
+  const installNpm = (at: string, release: AgentRelease) => failure(installAgent("cursor", { home: at, releases: [release] }));
+
+  it("takes only the files it names out of an npm package, whatever else is in it", async () => {
+    const at = home(), release = npmRelease([...sdk, { name: "package/dist/cjs/index.d.ts", body: "x" }, { name: "package/../../../../../escaped", body: "x" }, { name: "/escaped", body: "x" },
+      { name: "package/dist/cjs/../../../../../../escaped/1.js", body: "x" }, { name: "package/dist/link", link: "/etc" }, { name: "other/dist/cjs/2.js", body: "x" }]);
+    expect(await installNpm(at, release)).toBe("installed");
+    const files = execFileSync("find", [".", "!", "-type", "d"], { cwd: agentFolder(at, "cursor", release), encoding: "utf8" }).trim().split("\n").sort();
+    expect(files).toEqual(["./node_modules/@cursor/sdk/dist/cjs/index.js", "./node_modules/@cursor/sdk/package.json"]);
+    expect(execFileSync("find", [at, "-name", "escaped"], { encoding: "utf8" })).toBe("");
+  });
+
+  it.each([["a link", { link: "../../../../../../outside" }], ["a second name of another file", { link: "package/package.json", hard: true }]])("refuses an npm package in which a file it names is %s", async (_, linked) => {
+    const at = home();
+    writeFileSync(join(at, "outside"), "x");
+    expect(await installNpm(at, npmRelease([...sdk, { name: "package/dist/cjs/1.js", ...linked }]))).toBe("download-failed");
+    expect(existsSync(join(at, ".zeros-host/agent-runtimes/cursor/1.6.1/linux-x64"))).toBe(false);
+  });
+
+  it("refuses an npm package with one file more, less or other than the release has", async () => {
+    const at = home(), release = npmRelease(sdk), two = npmRelease([...sdk, { name: "package/dist/cjs/1.js", body: "more" }]);
+    expect(await installNpm(at, two)).toBe("download-failed");
+    expect(await installNpm(at, npmRelease(sdk.slice(1)))).toBe("download-failed");
+    npmRelease(sdk);
+    expect(await installNpm(at, release)).toBe("installed");
+  });
+
+  it.runIf(cursorPackages())("installs Cursor from its packages: what the release has, of which only its search can be started", async () => {
+    const at = home(), { release } = cursorPackages()!, folder = agentFolder(at, "cursor", release);
+    await installCursor(at);
+    expect(filesDigest(folder)).toBe(agentReleases("cursor")[0]!.filesSha256);
+    const find = (...args: string[]) => execFileSync("find", [".", ...args], { cwd: folder, encoding: "utf8" }).trim().split("\n");
+    expect(find("-type", "f", "-perm", "-100")).toEqual([`.${installedCursorRipgrep(agentExecutable(at, "cursor", release)).slice(folder.length)}`]);
+    expect(find("-perm", "-200")).toEqual([""]);
+  });
+
   it("refuses a folder that others may write to", async () => {
     const at = home(), asked = serves("2.0.0");
     mkdirSync(join(at, ".zeros-host"));
@@ -202,16 +247,22 @@ await installAgent("claude", { home: ${JSON.stringify(at)}, releases: ${JSON.str
 
 it("names one exact version of every agent for every system a host runs on", () => {
   for (const system of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "linux-x64-musl", "win32-x64"]) for (const provider of INSTALLABLE_AGENTS) {
-    const releases = agentReleases(provider, system);
+    const releases = agentReleases(provider, system, "24.0.0");
+    if (provider === "cursor" && system.startsWith("win32")) { expect(releases).toEqual([]); continue; }
     expect(releases.length, `${provider} ${system}`).toBeGreaterThan(0);
     for (const release of releases) {
-      const { protocol, hostname } = new URL(release.url);
-      expect([protocol, release.hosts.includes(hostname), release.url.includes(release.version)]).toEqual(["https:", true, true]);
-      expect(release.digest[1]).toMatch(release.digest[0] === "sha256" ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{128}$/);
+      expect(release.url).toContain(release.version);
+      for (const { url, digest } of [release, ...release.also ?? []]) {
+        const { protocol, hostname } = new URL(url);
+        expect([protocol, release.hosts.includes(hostname)]).toEqual(["https:", true]);
+        expect(digest[1]).toMatch(digest[0] === "sha256" ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{128}$/);
+      }
       expect(release.executableSha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(release.bytes).toBeGreaterThan(100_000_000);
+      expect(release.bytes).toBeGreaterThan(provider === "cursor" ? 5_000_000 : 100_000_000);
       if (release.members) expect(release.members[0]).toBe(release.executable);
     }
   }
   expect(agentReleases("opencode", "win32-arm64")).toEqual([]);
+  // Cursor's package asks for Node 22.13, and the host's own runs it.
+  expect(["22.12.0", "22.13.0"].map(node => agentReleases("cursor", "linux-x64", node).length)).toEqual([0, 1]);
 });

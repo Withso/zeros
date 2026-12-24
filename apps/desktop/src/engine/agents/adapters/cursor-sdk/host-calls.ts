@@ -295,7 +295,7 @@ function output() {
 async function runCommand({ command, cwd, env, executionBoundary, timeoutMs, signal }: {
   command: string; cwd: string; env: Record<string, string>; executionBoundary?: PreparedBoundary; timeoutMs: number; signal: AbortSignal;
 }): Promise<{ text: string; failed: boolean }> {
-  const { CURSOR_API_KEY: _key, CURSOR_RIPGREP_PATH: _search, [CURSOR_HOST_QUESTIONS_ENV]: _questions, ...rest } = stripEngineAuthorityEnv(env);
+  const { CURSOR_API_KEY: _key, CURSOR_RIPGREP_PATH: _search, CURSOR_DATA_DIR: _data, [CURSOR_HOST_QUESTIONS_ENV]: _questions, ...rest } = stripEngineAuthorityEnv(env);
   const shell = fs.existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh";
   const program = spawnStdioAgent({ command: shell, args: ["-c", command], cwd, env: rest, ...(executionBoundary ? { executionBoundary } : {}) });
   const said = output();

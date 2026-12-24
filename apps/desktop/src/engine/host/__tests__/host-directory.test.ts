@@ -1200,7 +1200,7 @@ describe("agents on the computer itself", () => {
     const { as } = withAgents(host, undefined, install as never), arun = as(host.people.arun), priya = as(host.people.priya);
     const row = async (who: typeof arun, provider = "claude") => (await who.read("hostAgents.list", { installs: true })).result.agents.find((agent: { provider: string }) => agent.provider === provider);
     expect(await row(arun)).toMatchObject({ installable: "2.1.353" });
-    expect(await row(arun, "cursor")).toMatchObject({ installable: null });
+    expect(await row(arun, "antigravity")).toMatchObject({ installable: null });
     expect(await arun.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true, result: { provider: "claude" } });
     expect(await priya.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true });
     expect(install).toHaveBeenCalledTimes(1);
@@ -1213,7 +1213,7 @@ describe("agents on the computer itself", () => {
     finish("no-space");
     await vi.waitFor(async () => expect((await row(priya)).lastInstall).toEqual({ outcome: "no-space", at: 7 }));
     expect(await arun.change("hostAgents.cancel", { provider: "claude" })).toMatchObject({ result: { cancelled: false } });
-    expect(await arun.change("hostAgents.install", { provider: "cursor" })).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
+    expect(await arun.change("hostAgents.install", { provider: "antigravity" })).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
     // It ends with the access of whoever started it.
     await arun.change("hostAgents.install", { provider: "claude" });
     host.plane.publish({ members: [host.arun, { ...host.priya, role: "admin" }] });

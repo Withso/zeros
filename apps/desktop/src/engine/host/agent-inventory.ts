@@ -19,12 +19,13 @@ import { internalHostCursorFiles, internalHostRuntimeFile } from "../../../../..
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { hostSessionPath } from "../agents/host-policy";
 import { sanitizeProbedPath } from "../env/launcher-env";
-import { managedAgent } from "./agent-install";
-import { isInstallableAgent, knowsOpenCode } from "./agent-releases";
+import { managedAgent, trustedAgentFile } from "./agent-install";
+import { agentReleases, isInstallableAgent, knowsOpenCode } from "./agent-releases";
 import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
 import { hostAgentRulesVersion, hostAgentSettingsFile, readForbiddenAgents, readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
 import { antigravityLoginStatus, cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
+import { filesDigest, type HostAgentFiles } from "./installed-files";
 import { hostProviderHomes } from "./provider-homes";
 import type { HostRepositories } from "./repositories";
 import { isHostSessionProvider } from "./operation-params";
@@ -62,6 +63,8 @@ export type HostAgentRuntime = {
   provider: Provider; source: Source; executable: string; sha256: string; version: string | null;
   /** The interpreter a script runs under, pinned with it. */
   interpreter?: { executable: string; sha256: string };
+  /** For one that is many files, all of them. */
+  files?: HostAgentFiles;
   /** For a managed Windows runtime, the host folder whose private storage must still hold it when it starts. */
   windowsStore?: string;
 };
@@ -100,11 +103,11 @@ export type HostAgentInventoryOptions = {
 type Pin = { identity: string; sha256: string; interpreterSha256?: string; version: string | null };
 /** One file as last seen: pinned, changed since its pin and not trusted, refused before any pin, or absent (null). */
 type Observed =
-  | { pin: Pin; launch: AgentLaunch; changed: false; repinned: boolean }
+  | { pin: Omit<Pin, "identity">; launch: AgentLaunch; changed: false; repinned: boolean }
   | { changed: true }
   | { refused: "untrusted-location" | "not-installed" }
   | null;
-const usable = (observed: Observed): observed is Extract<Observed, { pin: Pin }> => !!observed && "pin" in observed;
+const usable = (observed: Observed): observed is Extract<Observed, { pin: unknown }> => !!observed && "pin" in observed;
 
 function defaultManaged(provider: Provider) {
   if (provider !== "opencode" && provider !== "antigravity") return undefined;
@@ -170,6 +173,12 @@ function signInStatus(provider: Provider, home: string, searchPath: string, home
     // An older OpenCode has no status command the host may run.
     return status === "unavailable" ? "unverified" : status;
   };
+}
+
+/** Zeros' own copy of Cursor: every file of it as released, and only for this account or root to change. */
+async function installedCursor({ executable, sha256, files, release }: NonNullable<Awaited<ReturnType<typeof managedAgent>>>): Promise<Observed> {
+  const whole = await trustedAgentFile(executable, "cursor") && !!files && filesDigest(files.folder) === files.sha256;
+  return whole ? { pin: { sha256, version: release.version }, launch: { executable }, changed: false, repinned: false } : { changed: true };
 }
 
 const bareName = (filename: string) => basename(filename).replace(/\.exe$/i, "");
@@ -381,9 +390,10 @@ export class HostAgentInventory {
     const chosen = settings?.executables[provider];
     const managed = isInstallableAgent(provider) && !chosen ? await managedAgent(options.home, provider) : undefined;
     if (provider === "cursor") {
-      // The Cursor SDK runs inside the host process: a packaged copy is part of the host package itself.
+      // Its SDK is no program of its own: one that a host package was built with is part of that package.
       const packaged = options.packaged?.cursor;
-      if (packaged && await identityOf(packaged).catch(() => null)) runtime = { source: "packaged", path: packaged, observed: null };
+      if (managed) runtime = { source: "managed", path: managed.executable, observed: await installedCursor(managed) };
+      else if (packaged && await identityOf(packaged).catch(() => null)) runtime = { source: "packaged", path: packaged, observed: null };
     } else if (chosen) {
       runtime = { source: "override", path: chosen, observed: await observe(chosen) ?? { refused: "not-installed" } };
     } else if (managed) {
@@ -418,21 +428,23 @@ export class HostAgentInventory {
     const supported = (value: string | null) => provider === "cursor" || (provider === "opencode" ? knowsOpenCode(value)
       : value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
     const installedVersion = usable(installed) ? installed.pin.version : null;
-    // Cursor runs only where this host package ships it: nothing a person installs would change that.
-    const platformRefused = ((provider === "antigravity" || provider === "cursor") && platform === "win32") || (provider === "cursor" && !runtime);
+    // Where Zeros has no Cursor for this system or this Node, nothing a person installs would change that.
+    const platformRefused = ((provider === "antigravity" || provider === "cursor") && platform === "win32") ||
+      (provider === "cursor" && !runtime && !agentReleases(provider).length);
 
     // The packaged Cursor SDK entry runs under the host's own Node: it is pinned alone, with no version of its own.
-    const cursorSha256 = provider === "cursor" && runtime ? await this.packagedDigest(runtime.path) : null;
+    const cursorSha256 = provider === "cursor" && runtime && !observed ? await this.packagedDigest(runtime.path) : null;
     if (usable(observed)) runtimes.set(provider, {
       provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
       ...(observed.launch.interpreter && observed.pin.interpreterSha256
         ? { interpreter: { executable: observed.launch.interpreter, sha256: observed.pin.interpreterSha256 } } : {}),
+      ...(provider === "cursor" && managed?.files ? { files: managed.files } : {}),
       ...(this.windowsStore && isInstallableAgent(provider) && observed.launch.executable === (await managedAgent(options.home, provider))?.executable
         ? { windowsStore: this.windowsStore } : {}),
     });
     else if (cursorSha256) runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
 
-    const present = provider === "cursor" ? !!cursorSha256 : usable(observed);
+    const present = usable(observed) || !!cursorSha256;
     const startable = present && !platformRefused && supported(version);
     const signIn: RemoteAgentSignIn = !present ? "unavailable" : !startable ? "unverified"
       : await (options.signIn ?? signInStatus(provider, options.home, searchPath, homes))(provider, usable(observed) ? observed.launch.executable : runtime!.path, version)
@@ -441,7 +453,7 @@ export class HostAgentInventory {
     const unavailable: RemoteAgentRow["unavailable"] = [];
     if (settings === null) unavailable.push("unverified");
     else if (platformRefused && provider === "cursor") unavailable.push("unsupported-platform");
-    else if (!runtime) unavailable.push(found.untrusted ? "untrusted-location" : "not-installed");
+    else if (!runtime) unavailable.push(found.untrusted && provider !== "cursor" ? "untrusted-location" : "not-installed");
     else if (changed) unavailable.push("changed");
     else if (refused) unavailable.push(refused);
     else if (platformRefused) unavailable.push("unsupported-platform");
@@ -457,7 +469,7 @@ export class HostAgentInventory {
     return {
       provider,
       installed: installedPath ? { version: installedVersion, supported: usable(installed) && supported(installedVersion) } : null,
-      runtime: runtime ? { source: runtime.source, version, supported: (provider === "cursor" || usable(observed)) && supported(version) } : null,
+      runtime: runtime ? { source: runtime.source, version, supported: ((provider === "cursor" && !changed) || usable(observed)) && supported(version) } : null,
       signIn, allowed, unavailable,
       ...(repinnedAt !== undefined ? { repinnedAt } : {}),
       ...(lastSignIn ? { lastSignIn } : {}),
