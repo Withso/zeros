@@ -63,10 +63,8 @@ struct SectionOrder: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: key.title))
             .accessibilityValue(hidden ? Text("Hidden") : Text("Shown"))
-            .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("section-" + key.id)
             .accessibilityActions {
                 if moves, index > 0 { Button("Move up") { move(keys, from: index, to: index - 1) } }

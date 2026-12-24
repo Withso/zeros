@@ -39,7 +39,7 @@ struct CardMenu<Page: Hashable, Rows: View>: View {
                         card(page, depth: depth)
                             .layoutValue(key: OpenedFrom.self, value: depth == 0 ? 0 : path[depth - 1].row)
                             .zIndex(Double(depth))
-                            .transition(reduceMotion ? .opacity : .scale(scale: 0.9, anchor: .top).combined(with: .opacity))
+                            .transition(CardTransition(still: reduceMotion))
                     }
                 }
             }
@@ -189,9 +189,8 @@ struct MenuRow: View {
         }
         .buttonStyle(MenuRowStyle())
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.card)).minY } action: { row = $0 }
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityAddTraits(checked ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(checked ? .isSelected : [])
     }
 }
 
@@ -225,10 +224,9 @@ struct MenuHead: View {
             .contentShape(.rect)
         }
         .buttonStyle(MenuRowStyle())
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityHint("Goes back")
-        .accessibilityAddTraits([.isButton, .isHeader])
+        .accessibilityAddTraits(.isHeader)
         MenuDivider()
     }
 }
@@ -260,7 +258,19 @@ struct WindowFrame: ViewModifier {
     }
 }
 
-/// A menu grows out of its button. With Reduce Motion it fades in place.
+/// A card on its way out no longer takes a tap: the next one is for what stands behind it.
+private struct CardTransition: Transition {
+    let still: Bool
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content
+            .scaleEffect(phase.isIdentity || still ? 1 : 0.9, anchor: .top)
+            .opacity(phase.isIdentity ? 1 : 0)
+            .allowsHitTesting(phase.isIdentity)
+    }
+}
+
+/// A menu grows out of its button. With Reduce Motion it fades in place. Closing, it lets a tap through to Home.
 struct MenuTransition: Transition {
     let button: CGRect
     let still: Bool
@@ -274,5 +284,6 @@ struct MenuTransition: Transition {
                                                                  y: (button.midY - area.minY) / max(1, area.height)))
             }
             .opacity(phase.isIdentity ? 1 : 0)
+            .allowsHitTesting(phase.isIdentity)
     }
 }

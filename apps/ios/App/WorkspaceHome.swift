@@ -342,11 +342,10 @@ private struct GroupHeading: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: group.title))
         .accessibilityValue(folded ? Text("^[\(count) workspace](inflect: true), collapsed")
                                    : Text("^[\(count) workspace](inflect: true), expanded"))
-        .accessibilityAddTraits([.isButton, .isHeader])
+        .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("group-" + group.id)
         .listRowInsets(EdgeInsets(top: first ? 0 : part ? 4 : 8, leading: 0, bottom: 0, trailing: 0))
         .listRowSeparator(.hidden)
