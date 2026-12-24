@@ -37,6 +37,17 @@ warning, add `-PshowWarnings` to print it.
 (the oldest version the app supports) and Android 17 (the version it is built for). It keeps the pictures the tests take
 for 14 days.
 
+## The file for Google Play
+
+**Android Alpha for Google Play** (`.github/workflows/android-play.yml`) is started by hand on `main`. It repeats the
+checks, builds the bundle and, once the `android-play` environment is approved, signs it. The signed file stays with the
+run for 7 days; the upload to Google Play is a separate step, done by hand. Each run gets its own build number, 1000 plus
+the number of the run.
+
+The signature only tells Google Play who uploaded the file. Google holds the key that signs the app people install, so a
+lost upload key can be replaced there. `ANDROID_UPLOAD_KEY`, a secret of that environment, holds the private key and its
+certificate, both as PEM. Only the last job sees it, on a machine where neither Gradle nor any library runs.
+
 ## Rules
 
 - A value from a list the server can extend is a `ServerValue`: an unknown one is kept as sent and never guessed.
