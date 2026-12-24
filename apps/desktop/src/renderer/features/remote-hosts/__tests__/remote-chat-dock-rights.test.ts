@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, cloneElement, createElement, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
@@ -8,6 +8,9 @@ const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => 
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
 vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null }));
+vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
+  Tooltip: ({ label, children }: { label?: string; children: ReactElement }) => label ? cloneElement(children, { "data-reason": label } as object) : children }));
+import { newRemoteChat } from "../../../state/remote-new-chats";
 import { RemoteChatDock } from "../remote-chat-dock";
 
 const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-4444-8444-444444444444", CHAT = "55555555-5555-4555-8555-555555555555";
@@ -38,4 +41,22 @@ it("puts one line in place of the message box for somebody who may run no agent 
   expect(buttons()).not.toMatch(/edit/i);
   await change(["read", "edit", "terminal", "run-agent"]);
   expect([!!box(), line()]).toEqual([true, undefined]);
+});
+
+it.each<[string | null, string]>([
+  [null, "Sign in an agent on studio first."], ["org", "No agent is ready on studio. Ask its administrator."],
+])("says at Send what lets a new chat start where no agent is ready: organization %s", async (organizationId, reason) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const target = { hostId: HOST, workspaceId: WORKSPACE }, chat = newRemoteChat(remoteWorkspaceKey(target));
+  const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-out", unavailable: [] }], checkedAt: 1 };
+  h.bridge = {
+    host: () => ({ name: "studio", organizationId, grant: { repositories: {} } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
+    queues: { drafts: new Map<string, string>(), subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => list, refresh: async () => {} },
+  };
+  const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
+  await act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat })));
+  const send = parent.querySelector("[aria-label='Send message']")!;
+  expect([send.getAttribute("data-reason"), send.getAttribute("aria-disabled")]).toEqual([reason, "true"]);
 });

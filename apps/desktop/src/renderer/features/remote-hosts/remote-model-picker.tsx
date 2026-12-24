@@ -10,13 +10,22 @@ import { DEFAULT_MODEL } from "./remote-chat-words";
 
 const NOTHING = () => {};
 
+const NOT_INSTALLED = "Not installed there", NOT_SIGNED_IN = "Not signed in there";
+
 /** Why an agent can't start there now. Undefined: it can. */
 export function agentReason({ allowed, runtime, signIn, unavailable }: RemoteAgentRow): string | undefined {
   if (!allowed || unavailable.includes("not-allowed")) return "Not allowed there";
   if (unavailable.includes("unsupported-platform")) return "Not available there";
-  if (unavailable.includes("not-installed") || !runtime) return "Not installed there";
-  if (signIn !== "signed-in" && signIn !== "configured") return "Not signed in there";
+  if (unavailable.includes("not-installed") || !runtime) return NOT_INSTALLED;
+  if (signIn !== "signed-in" && signIn !== "configured") return NOT_SIGNED_IN;
   return runtime.supported && !unavailable.length ? undefined : "Not available there";
+}
+
+/** None of them can start there: what would change it, and who can do that. `manages`: this person may install one there and sign it in. */
+export function noAgentReady(agents: readonly RemoteAgentRow[], name: string, manages: boolean): string {
+  const reasons = agents.map(agentReason), signIn = reasons.includes(NOT_SIGNED_IN);
+  if (!signIn && !reasons.includes(NOT_INSTALLED)) return `No agent can start on ${name} now.`;
+  return manages ? `${signIn ? "Sign in" : "Install"} an agent on ${name} first.` : `No agent is ready on ${name}. Ask its administrator.`;
 }
 
 /** Create's one agent and model button, with what another computer offers. */
