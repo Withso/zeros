@@ -20,7 +20,8 @@ export const AgentChatPlaceSchema = z.discriminatedUnion("at", [
 ]);
 export type AgentChatPlace = z.infer<typeof AgentChatPlaceSchema>;
 const name = z.string().trim().min(1).max(120).regex(/^[^\0]+$/).nullable();
-const agent = { provider: z.enum(["claude", "codex", "cursor", "opencode", "antigravity"]), model: z.string().min(1).max(256).nullable(), effort: z.string().min(1).max(32).nullable(), name };
+const provider = z.enum(["claude", "codex", "cursor", "opencode", "antigravity"]);
+const agent = { provider, model: z.string().min(1).max(256).nullable(), effort: z.string().min(1).max(32).nullable(), name };
 const workspace = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("existing"), workspaceId: id }),
   z.strictObject({ kind: z.literal("new"), name, baseBranch: z.string().min(1).max(256).nullable() }),
@@ -185,9 +186,10 @@ export const AgentHandoverReportSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("unknown"), handoverId: uuid }),
   z.strictObject({
     kind: z.literal("repositories"), requestId: uuid, accountId: uuid, disabled: z.boolean(),
-    repositories: z.array(z.strictObject({ repositoryId: key, name: label })).max(L.repositories)
+    repositories: z.array(z.strictObject({ repositoryId: key, name: label, newWorkspaces: z.boolean() })).max(L.repositories)
       .refine(rows => new Set(rows.map(row => row.repositoryId)).size === rows.length, "A repository is named twice"),
-  }).refine(({ disabled, repositories }) => !disabled || repositories.length === 0, "None while it is disabled"),
+    agents: z.array(provider).refine(rows => new Set(rows).size === rows.length, "An agent is named twice"),
+  }).refine(({ disabled, repositories, agents }) => !disabled || repositories.length + agents.length === 0, "None while it is disabled"),
 ]);
 export type AgentHandoverReport = z.infer<typeof AgentHandoverReportSchema>;
 export const AgentHandoverReportRequestSchema = z.strictObject({ version: z.literal(1), hostId: uuid, profileId: uuid, at, report: AgentHandoverReportSchema });

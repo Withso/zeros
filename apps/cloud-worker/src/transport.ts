@@ -4,6 +4,7 @@ import type { NotifyUserDelivery } from "./notify-user/service";
 import type { CloudV2CheckoutFailure, CloudEnvironmentReport, CloudRecoveryReply, CloudRecoveryRequest, CloudRuntimeUpdateReply, CloudRuntimeUpdateRequest, CloudV2SetupStatus, CloudV2WorkerFrame, CloudV2WorkerTiming, CloudV2TurnFailure } from "@zeros/protocol/cloud-v2-relay";
 import type { CommandTarget, LocalCommandInput, LocalCommandResult } from "@zeros/protocol/local-commands";
 import type { LocalCommandCall } from "./local-commands/client";
+import type { AgentHandoverCall } from "./handovers";
 import type { McpAuthorizationRequest } from "./mcp/gateway";
 import type { ReportGithubCheckout } from "./workspace/github-checkout";
 import type { EnvironmentReloadReply } from "@zeros/protocol/cloud-v2-relay";
@@ -53,6 +54,8 @@ export interface Transport {
   localCommandTargets?(request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly CommandTarget[]>;
   /** workspace-commands-v1: one call of the worker that runs a command approved for this workspace. */
   workspaceCommand?: LocalCommandCall;
+  /** agent-handovers-v1: one call for work that a chat's agent hands to the person's computer. */
+  agentHandover?: AgentHandoverCall;
   /** Before dispatching a legacy relay prompt or steer: a narrow secondary fence; never restores authority. */
   retireLocalCommandSender?(request: { chatId: string; executionId: string }): Promise<void>;
   /** Pending local commands fence runtime replacement until they settle. */
