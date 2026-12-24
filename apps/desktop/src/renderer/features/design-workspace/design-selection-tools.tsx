@@ -1,4 +1,3 @@
-import { Layers, SlidersHorizontal, Sparkles } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -8,6 +7,7 @@ import { IconButton, Toolbar, Tooltip } from "../../shared/ui/primitives";
 import { observeDesignCanvasPaint, readDesignCanvasFrameBounds } from "./design-canvas-camera";
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import type { DesignCanvasRect, DesignViewport } from "./design-canvas-math";
+import { Adjust, Agent, ListTree } from "./design-icons";
 import { designSelectionTargetKey, type DesignSelectionTarget } from "./design-selected-targets";
 import { designBoundsOf, placeDesignSelectionTools } from "./design-selection-placement";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
@@ -350,19 +350,19 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       <Tooltip label="Layers" shortcut="L" side="bottom">
         <IconButton size="dense" label="Layers" aria-pressed={shownPanel === "layers"} aria-keyshortcuts="L"
           onClick={() => toggleDesignSelectionPanel(workspaceId, "layers")}>
-          <Layers />
+          <ListTree />
         </IconButton>
       </Tooltip>
       <Tooltip label="Style" shortcut="S" side="bottom">
         <IconButton size="dense" label="Style" aria-pressed={shownPanel === "style"} aria-keyshortcuts="S"
           onClick={() => toggleDesignSelectionPanel(workspaceId, "style")}>
-          <SlidersHorizontal />
+          <Adjust />
         </IconButton>
       </Tooltip>
       <Tooltip label={askUnavailable ?? "Ask agent"} shortcut={askUnavailable ? undefined : "⌘L"} side="bottom">
         <IconButton size="dense" label="Ask agent" aria-pressed={askOpen} aria-keyshortcuts="Meta+L"
           aria-disabled={askUnavailable ? true : undefined} onClick={() => { if (!askUnavailable) onAsk(); }}>
-          <Sparkles />
+          <Agent />
         </IconButton>
       </Tooltip>
     </Toolbar>
