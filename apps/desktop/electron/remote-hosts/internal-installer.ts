@@ -12,6 +12,7 @@ import { z } from "zod";
 import { diskRefused, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
 import { commandHere, nameCommands, removeStartFile } from "../../src/cli-name";
 import { hostApprovalCode } from "../../src/engine/host/approval-args";
+import { lingering, withoutSystemd } from "../../src/engine/host/service-install";
 import { SERVICE_EXIT } from "../../src/engine/host/service-exit";
 import { SERVICE_CONFIG_FILE, SERVICE_MARKER_FILE } from "../../src/engine/host/service-marker";
 import { acquireHostProfileLock, HostProfileBusyError, HostProfileHeldError } from "../../src/engine/host/profile-lock";
@@ -814,6 +815,8 @@ function main(args: string[]) {
   const leaving = action === "uninstall" && args.length === 1, added = leaving && stillAdded(root);
   if (leaving && builtPlace) endServices(root);
   runInstalled(root, args);
+  if (leaving && builtPlace && process.platform === "linux" && !withoutSystemd() && lingering())
+    console.log("This account's programs still keep running after you sign out. If nothing else here needs that: loginctl disable-linger");
   if (added) console.log("This computer may still be in your Zeros account. Remove it there, under Settings › Machines.");
 }
 

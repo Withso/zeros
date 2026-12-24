@@ -126,7 +126,7 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a mirror 
 
   expect(await m.run("enable", "--preview", LEASE)).toBe(0);
   expect(m.lines.slice(-2)).toEqual(["Mirror service enabled. It keeps this Cloud mirror running now and whenever you sign in.",
-    "It starts when you sign in. To start it at boot, run: sudo loginctl enable-linger <your user>"]);
+    "It ends when you sign out. To keep it running, also after a restart: loginctl enable-linger"]);
   expect(m.label).toMatch(/^build\.zeros\.mirror\.[0-9a-f]{32}$/);
   const [[unitFile, unit]] = [...m.s.files];
   expect(unitFile).toBe(`/home/u/.config/systemd/user/${m.label}.service`);

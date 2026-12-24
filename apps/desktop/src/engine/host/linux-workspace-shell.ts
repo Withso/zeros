@@ -1,6 +1,7 @@
+import { withoutInheritedRights } from "./inherited-rights";
 import { createPrivateDirectory } from "../env/private-directory";
 import { execFileSync, spawn as spawnCommand } from "node:child_process";
-import { lstatSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, rmSync, writeFileSync } from "node:fs";
 import type { WorkspaceCommand } from "./text-turns";
 import { boundedCommand, checkout, readyShell } from "./workspace-shell";
 import { isAbsolute, join } from "node:path";
@@ -140,11 +141,12 @@ function said(output: string) {
   return line ? ` (${line})` : "";
 }
 
-function run(bwrap: string, cwd: string) {
+function run(bwrap: string, cwd: string, asService: boolean) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; missing: boolean }>(resolve => {
     const [program, args, filtered] = sandboxed(bwrap);
     const command = ["/usr/bin/python3", "-I", "-S", "-c", probe, ...(filtered ? ["userns"] : [])];
-    const child = spawnCommand(program, [...args, ...command], { cwd, env: { PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+    const plain = [program, ...args, ...command], [file, ...rest] = asService && existsSync(bwrap) ? withoutInheritedRights(plain) : plain;
+    const child = spawnCommand(file!, rest, { cwd, env: { PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
     const output = { stdout: "", stderr: "" };
     for (const name of ["stdout", "stderr"] as const)
       child[name].on("data", (chunk: Buffer) => { output[name] = (output[name] + chunk.toString("utf8")).slice(0, 4096); });
@@ -154,8 +156,8 @@ function run(bwrap: string, cwd: string) {
 }
 
 /** One launch with the shell isolation in an empty private folder: null when it starts and can't create a user namespace,
- * else an owner-only reason. Never rejects. */
-export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<string | null> {
+ * else an owner-only reason. Never rejects. `asService`: as the service here would find it, which gets no rights of this shell's. */
+export async function linuxTerminalReadiness(bubblewrap: () => string, asService = false): Promise<string | null> {
   const unavailable = (reason: string) => `Isolated terminals are unavailable on this host: ${reason} Files, Git and chats keep working.`;
   if (process.getuid?.() === 0) return unavailable("the host runs as root. Run it as an unprivileged account.");
   let bwrap: string;
@@ -167,7 +169,7 @@ export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<
   try {
     try { writeFileSync(join(folder, ".git"), ""); }
     catch { return unavailable("the host couldn't prepare a private folder to check Bubblewrap. Check free space in this profile, then restart the host."); }
-    const launched = await run(bwrap, folder);
+    const launched = await run(bwrap, folder, asService);
     if (launched.code === 0 && launched.stdout === "ZEROS_READY") return null;
     if (launched.missing) return unavailable(`Bubblewrap isn't installed at ${bwrap}. Install Bubblewrap there, such as your distribution's bubblewrap package, then restart the host.`);
     const detail = said(launched.stderr);
