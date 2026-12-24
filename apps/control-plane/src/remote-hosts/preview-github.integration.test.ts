@@ -17,7 +17,7 @@ const test = it.runIf(!!process.env.TEST_DATABASE_URL);
 beforeAll(async () => {
   if (!process.env.TEST_DATABASE_URL) return;
   await resetMigratedTestDatabase(pool);
-  await pool.query("INSERT INTO users(id,email) VALUES ($1,$2)", [user, user + "@example.test"]);
+  await pool.query("INSERT INTO users(id,email,staff_role) VALUES ($1,$2,'developer')", [user, user + "@example.test"]);
   await pool.query(`INSERT INTO remote_machines(id,owner_user_id,host_id,profile_id,host_key,name,offline_history,max_age_ms)
     VALUES ($1,$2,$3,$4,$5,'Test','allowed',NULL)`, [machine, user, hostId, profileId, host.key]);
   await pool.query("INSERT INTO remote_machine_people(machine_id,user_id) VALUES ($1,$2)", [machine, user]);

@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
+import { staffOnly } from "../../remote-hosts/staff.js";
 import { APPROVALS_ELSEWHERE_FEATURE, DeviceApprovalStatementSchema, DeviceApproverKeyIdSchema } from "./machine-contract.js";
 import type { CloudDeviceMachines } from "./machines.js";
 import type { CloudLocalCommands } from "./requests.js";
@@ -11,7 +12,7 @@ import type { CloudWorkspaceCommands } from "./workspace-commands.js";
 import { localBody, localDeviceHeaders, localRouteError, localUuid } from "./routes.js";
 
 /**
- * Approving a paired machine's commands (CLOUD_V2_DEVICE_COMMANDS with CLOUD_V2_DEVICE_PAIRING, Dev previews only).
+ * Approving a paired machine's commands (CLOUD_V2_DEVICE_COMMANDS with CLOUD_V2_DEVICE_PAIRING).
  * An approver (the Zeros app, from its own command registration) lists the person's waiting requests and sends a statement
  * signed by its approver key; the machine reads it on its request notice and verifies it itself. The person may revoke an
  * approver key, and a machine reads the revoked keys to remove their pins.
@@ -49,5 +50,5 @@ export function createCloudDeviceApprovalRoutes(requests: CloudLocalCommands, ma
   });
   app.get(revocations, rateLimit("device-approver-revocations", 60, 60_000), async c =>
     c.json(await machines.revocations(c.get("user"), localUuid(c.req.param("machineId")))));
-  return app;
+  return staffOnly(machines.pool, app, [`DELETE ${approvers}`]);
 }

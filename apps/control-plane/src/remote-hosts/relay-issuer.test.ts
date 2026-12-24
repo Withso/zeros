@@ -35,6 +35,7 @@ it("derives stable, separate keys and opaque owners from one secret", () => {
   expect(staging.owner(account)).toMatch(/^[\w-]{43}$/);
   expect(staging.owner(account)).not.toContain(account);
   expect(new Set([staging.owner(account), staging.owner(randomUUID()), dev.owner(account), other.owner(account)]).size).toBe(4);
+  expect(relayIssuer(secret, "alpha").owner(account)).not.toBe(staging.owner(account));
   expect(() => relayIssuer(randomBytes(31), "dev")).toThrow();
 });
 

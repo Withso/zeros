@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import type { Tx } from "../../db.js";
+import { PERSON_MAY_CONNECT } from "../../remote-hosts/staff.js";
 import { deviceSignInLive } from "./machine-sign-in.js";
 import { CLOUD_V2_LIVE_ACCESS } from "../workspace-access.js";
 import { CLOUD_V2_HOME_PATH, workspaceRootPath } from "../workspace-layout.js";
@@ -8,7 +9,8 @@ import type { LocalCommandOutcome, WorkspaceCommandFailure, WorkspaceCommandTarg
 const name = (table: string) => `coalesce('w-'||${table}.number,${table}.name)`;
 /** `table` is a workspace that person `person` may run a command in: their own, in use, and no bot's. The subquery names it `w` for the access term. */
 const theirs = (table: string, person: string) => `EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=${table}.id AND w.creator_user_id=${person}
-  AND w.bot_parent IS NULL AND w.archived_at IS NULL AND w.state NOT IN ('failed','deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS})`;
+  AND w.bot_parent IS NULL AND w.archived_at IS NULL AND w.state NOT IN ('failed','deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS}
+  AND ${PERSON_MAY_CONNECT(person)})`;
 const CAPABLE = "coalesce(tw.worker_boot_id=ANY(tw.workspace_command_boot_ids),false)";
 /** Awake on a worker from before these commands. */
 const OUTDATED = `(tw.state='running' AND NOT ${CAPABLE})`;

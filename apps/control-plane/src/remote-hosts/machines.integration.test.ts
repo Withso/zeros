@@ -45,7 +45,7 @@ suite("computers people control from another device", () => {
     const org = randomUUID(), web = randomUUID(), api = randomUUID();
     const person = async (name: string | null, role: "owner" | "admin" | "member" | null) => {
       const id = randomUUID();
-      await pool.query("INSERT INTO users(id, email, display_name) VALUES ($1, $2, $3)", [id, `${id}@example.test`, name]);
+      await pool.query("INSERT INTO users(id, email, display_name, staff_role) VALUES ($1, $2, $3, 'developer')", [id, `${id}@example.test`, name]);
       if (role === "owner") await pool.query("INSERT INTO organizations(id, slug, name, created_by) VALUES ($1, $2, 'Acme', $3)", [org, `acme-${org}`, id]);
       if (role) await pool.query("INSERT INTO organization_members(org_id, user_id, role) VALUES ($1, $2, $3)", [org, id, role]);
       return id;
@@ -341,6 +341,28 @@ suite("computers people control from another device", () => {
     expect(await next(() => w.as(w.admin, "DELETE", `/${machineId}/people/${w.priya}`))).toEqual([]);
   });
 
+  it("takes a person's devices off every list at once when their staff role ends, and shows them again with it", async () => {
+    const w = await setup({ holdMs: 20_000 }), machineId = await w.enrolled();
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.owner}`, plain());
+    const { key } = await w.device(w.priya, machineId), { key: other } = await w.device(w.owner, machineId);
+    let held = await directory(w);
+    const role = async (next: string | null) => {
+      const waiting = directory(w, held.revision);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const at = performance.now();
+      await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [w.priya, next]);
+      held = await waiting;
+      expect(performance.now() - at).toBeLessThan(2_000);
+      return Object.fromEntries(held.members.map(row => [row.accountId, row.devices]));
+    };
+    expect(await role(null)).toEqual({ [w.owner]: [other], [w.priya]: [] });
+    expect((await w.as(w.priya, "GET")).body).toMatchObject({ error: { code: "remote_machines_not_available" } });
+    expect(await role("developer")).toEqual({ [w.owner]: [other], [w.priya]: [key] });
+    await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [w.priya]);
+    expect((await w.as(w.priya, "POST", `/${machineId}/devices/remove`, { deviceKey: key })).status).toBe(204);
+  });
+
   it("holds one question from each host, and lets go when the host does", async () => {
     const w = await setup({ holdMs: 20_000 });
     await w.enrolled();
@@ -400,9 +422,8 @@ suite("computers people control from another device", () => {
     expect(await text(null, reads)).toBe(before);
 
     const rule = (body: unknown, who = w.admin) => w.as(who, "PATCH", `/${machineId}`, body);
-    const waiting = w.ask(revision, reads);
     expect((await rule({ automaticUpdates: false, expected: { automaticUpdates: true } })).status).toBe(204);
-    const off = await waiting as RemoteDirectory;
+    const off = await w.ask(revision, reads) as RemoteDirectory;
     expect(off).toMatchObject({ format: 2, machine: { automaticUpdates: false } });
     expect(off.revision).toBeGreaterThan(revision);
     expect(await rule({ automaticUpdates: false, expected: { automaticUpdates: true } }, w.owner)).toMatchObject({ status: 409, body: { error: { code: "machine_changed" } } });

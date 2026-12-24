@@ -315,10 +315,11 @@ export type Config = {
   development?: DevelopmentIdentity;
   /** A Zeros Dev preview's secret router proof; never published. */
   previewRouterProof?: string;
-  /** REMOTE_MACHINES_ENABLED: enrolled hosts and their signed directories (remote-hosts/machines.ts). Dev only: people's
-   * devices and machine access are recorded, and the periods they are kept are not approved for anywhere else yet.
-   * The secrets sign directories, newest last; an earlier one stays to vouch for the next (REMOTE_DIRECTORY_SECRETS). */
-  remoteMachines?: { secrets: DirectorySecret[] };
+  /** REMOTE_MACHINES_ENABLED: enrolled hosts and their signed directories (remote-hosts/machines.ts). Never
+   * Production: people's devices and machine access are recorded, which isn't approved there yet.
+   * The secrets sign directories, newest last; an earlier one stays to vouch for the next (REMOTE_DIRECTORY_SECRETS).
+   * `relaySecret` (REMOTE_RELAY_SECRET): Alpha's Relay issuer; a preview derives its own. */
+  remoteMachines?: { secrets: DirectorySecret[]; relaySecret?: Buffer };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
   isProduction: boolean;
@@ -513,15 +514,15 @@ export type CloudV2Config = {
   /** CLOUD_V2_DEVICE_HELD_HEARTBEAT: with devicePresenceLease, an opted-in desktop whose stream the lease holds is told to
    * heartbeat every 30 minutes instead of 5. Default off. */
   deviceHeldHeartbeat?: boolean;
-  /** CLOUD_V2_DEVICE_PAIRING: paired machines (cloud/local-commands/machines.ts), in Dev previews only. Default off. */
+  /** CLOUD_V2_DEVICE_PAIRING: paired machines (cloud/local-commands/machines.ts). Default off. */
   devicePairing?: boolean;
   /** CLOUD_V2_DEVICE_COMMANDS: with devicePairing, a local command may name a paired machine (`device`), whose own key
-   * claims it (cloud/local-commands/requests.ts). Dev previews only. Default off. */
+   * claims it (cloud/local-commands/requests.ts). Default off. */
   deviceCommands?: boolean;
   /** Commands an agent runs in another Cloud workspace of the same person; only with deviceCommands. */
   workspaceCommands?: boolean;
-  /** CLOUD_V2_FILE_LINKS: server-side file links between a person's personal workspaces (cloud/file-links), in Dev
-   * previews only. Default off: no routes, no runner and no query. */
+  /** CLOUD_V2_FILE_LINKS: server-side file links between a person's personal workspaces (cloud/file-links).
+   * Default off: no routes, no runner and no query. */
   fileLinks?: boolean;
   /** CLOUD_V2_RELAY_CLIENT_LEASE: a relay app client's runtime admission is held by this process's lease
    * (cloud/runtime-handoff-store.ts), so the relay's 30 s renewal writes nothing. Default off. */
@@ -1412,13 +1413,16 @@ function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentC
   const enabled = env.REMOTE_MACHINES_ENABLED?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(enabled)) throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED must be off or on");
   if (enabled === "off") return undefined;
-  if (channel !== "development") throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED is for Dev only");
+  if (channel === "production") throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED is for Dev and Alpha only");
+  const relay = env.REMOTE_RELAY_SECRET?.trim();
+  if (channel === "alpha" ? !/^[0-9a-f]{64}$/.test(relay ?? "") : relay !== undefined)
+    throw new Error("Invalid environment: REMOTE_RELAY_SECRET must be 64 hex characters in Alpha, and is for Alpha only");
   const configured = env.REMOTE_DIRECTORY_SECRETS?.trim();
   // A preview has one secret; the signer derives this key from it under its own label.
   if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }] };
   const secrets = (configured ?? "").split(",").map(part => /^([1-9][0-9]{0,5}):([0-9a-f]{64})$/.exec(part.trim()));
   if (secrets.some(match => !match)) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
-  return { secrets: secrets.map(match => ({ sequence: Number(match![1]), secret: Buffer.from(match![2]!, "hex") })) };
+  return { secrets: secrets.map(match => ({ sequence: Number(match![1]), secret: Buffer.from(match![2]!, "hex") })), ...(relay && { relaySecret: Buffer.from(relay, "hex") }) };
 }
 
 function loadPreviewGithub(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], development: DevelopmentIdentity | undefined,
