@@ -13,6 +13,7 @@ import { EnrolledHost } from "./enrollment";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxBubblewrap, manageBubblewrap } from "./bubblewrap-setting";
+import { manageSpaces } from "./spaces-setting";
 import { MachineRemovedError } from "./named-room";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceShell } from "./mac-workspace-shell";
@@ -189,6 +190,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
   if (action === "workspaces") return manageWorkspaces(args.slice(1), deps);
   if (action === "unlock-key") return manageUnlockKey(args.slice(1), { ...deps, store: deps.unlockStore });
   if (action === "service") return manageHostService(args.slice(1), { io: deps.io, store: deps.unlockStore });
+  if (action === "spaces") return manageSpaces(args.slice(1), deps.io ?? { out: console.log, err: console.error });
   if (action === "bubblewrap") return manageBubblewrap(args.slice(1), { io: deps.io });
   if (action !== "init" && action !== "start") return runHostCli(args, deps);
   const err = deps.io?.err ?? console.error;

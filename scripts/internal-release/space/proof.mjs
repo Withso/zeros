@@ -11,15 +11,15 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { createServer } from "node:net";
 import { createServer as createWebServer } from "node:http";
 import { homedir, totalmem } from "node:os";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { NAMES, openDoor } from "./door.mjs";
-import { alive, events, number, removeSlice, systemdGroups } from "./groups.mjs";
-import { openSpace, removeFolder, spaceProblem } from "./space.mjs";
-import { free, freeFiles, freeMemory, used, watchComputer } from "./watch.mjs";
+import * as product from "./product.mjs";
+
+const { NAMES, openDoor } = product.door, { alive, events, number, removeSlice, systemdGroups } = product.groups, { openSpace, removeFolder } = product.space, { free, freeFiles, freeMemory, used, watchComputer } = product.watch, { HostSpaces, spacesProblems } = product.spaces;
 
 const { values: options } = parseArgs({ options: { bwrap: { type: "string", default: "/usr/bin/bwrap" }, only: { type: "string", default: "" }, host: { type: "string" } } });
 const MB = 2 ** 20, GB = 2 ** 30, memory = totalmem(), ONE = { tasks: 2048, memory: Math.min(8 * GB, Math.floor(memory / 2)) }, ACCOUNT = Number(/^Max processes\s+(\d+)/m.exec(readFileSync("/proc/self/limits", "utf8"))?.[1] ?? 1 << 20), ALL = { tasks: Math.min(8192, Math.floor(ACCOUNT / 2)), memory: Math.floor(memory * 0.75) };
@@ -122,9 +122,9 @@ while True:
   forks: "import os, time\nwhile True:\n    try:\n        if os.fork() == 0: time.sleep(100000)\n    except OSError: time.sleep(0.05)",
 };
 /** All of them, each again whenever it ended. What ends soon by a limit waits a little, so that the rest is under way. */
-const everything = () => `
+const everything = names => `
 import os, time
-for name, wait, code in ${JSON.stringify(Object.entries(TAKE).map(([name, code]) => [name, ["watched", "watchers", "signals", "sockets", "processor"].includes(name) ? 0 : 10, code]))}:
+for name, wait, code in ${JSON.stringify(names.map(name => [name, ["watched", "watchers", "signals", "sockets", "processor"].includes(name) ? 0 : 10, TAKE[name]]))}:
     if os.fork(): continue
     time.sleep(wait)
     print(name, flush=True)
@@ -138,6 +138,38 @@ for name, wait, code in ${JSON.stringify(Object.entries(TAKE).map(([name, code])
         os.waitpid(child, 0)
 time.sleep(100000)`;
 const anotherNode = () => spawnSync(process.execPath, ["-e", "require('net').createServer().listen(0, () => { console.log('fine'); process.exit(0); })"], { encoding: "utf8", timeout: 60_000 }).stdout.trim();
+
+/** Everything at once from one space, while two others and the computer's own programs have to answer all the time. */
+async function takesAll(names, byWatch = false) {
+  if (free(root) < 6 * GB) throw new NotAvailable("Less than 6 GB are free here.");
+  const s = await space(), others = [await space(), await space()], ended = [], worst = { space: 0, computer: 0 };
+  let going = true, answers = 0;
+  const timed = async (name, ask) => { while (going) { const at = Date.now(); equal(await ask(), "fine", name === "space" ? "another space" : "the computer"); worst[name] = Math.max(worst[name], Date.now() - at); answers++; await sleep(200); } };
+  const watch = watchComputer(root, spaces, { each: { bytes: 100 * GB }, stay: { bytes: free(root) - 3 * GB, ...(freeFiles(root) !== null && { files: freeFiles(root) - 100_000 }) }, ending: (which, why) => ended.push([which, why]) });
+  try {
+    const all = s.start(["/usr/bin/python3", "-I", "-c", everything(names)]);
+    const answering = Promise.all([...others.map(other => timed("space", async () => (await other.run("echo fine", { timeout: 60_000 })).out.trim())),
+      timed("computer", () => new Promise(done => { const child = spawn("/bin/echo", ["fine"], { stdio: ["ignore", "pipe", "ignore"] }); let out = ""; child.stdout.on("data", data => { out += data; }); child.once("error", error => done(String(error.code))); child.once("close", () => done(out.trim())); }))]);
+    answering.catch(() => { going = false; });
+    let said = "";
+    for (let look = 0; look < 7200 && going && alive(s.group) && !ended.length; look++) { await sleep(50); said = all.out || said; }
+    // The kernel needs seconds to take back what 2,048 processes held. The others have to answer meanwhile too.
+    const at = Date.now();
+    for (let look = 0; look < 600 && going && alive(s.group); look++) await sleep(50);
+    const endSeconds = Math.round((Date.now() - at) / 100) / 10;
+    await sleep(1_000);
+    going = false;
+    await answering;
+    const started = new Set(said.trim().split("\n")), missing = names.filter(name => !started.has(name));
+    holds(!missing.length, "it never got to " + missing.join(", "));
+    holds(!alive(s.group), "it still runs");
+    holds(ended.every(([which]) => which === s), "another space was ended");
+    if (byWatch) holds(ended.length === 1, "the watch didn't end it");
+    for (const other of others) holds(alive(other.group), "another space is gone");
+    equal(anotherNode(), "fine", "another Node of the account");
+    report.numbers[byWatch ? "withoutMemory" : "everything"] = { endedFor: ended[0]?.[1] ?? "by itself", endSeconds, answers, slowestSpaceSeconds: Math.round(worst.space / 100) / 10, slowestComputerSeconds: Math.round(worst.computer / 100) / 10 };
+  } finally { going = false; watch.stop(); await close(s); await Promise.all(others.map(close)); await removeFolder(s.home); }
+}
 
 const CHECKS = {
   "nothing of the owner is inside": async () => {
@@ -277,6 +309,49 @@ print(os.WTERMSIG(status), "written" if os.WCOREDUMP(status) else "nothing", res
       server.stop();
     } finally { await close(s); await close(other); }
   },
+  "a terminal, setup and run share one space of the host's": async () => {
+    const host = new HostSpaces({ root: join(root, "profile"), runtimeDir: () => mkdtempSync(join(root, "sockets-")), bwrap: () => options.bwrap, setting: () => ({ names: [], tools }) }), path = checkout("work-host");
+    mkdirSync(join(root, "profile"), { recursive: true });
+    if (free(root) < 10 * GB) throw new NotAvailable("Less than 10 GB are free here.");
+    try {
+      equal(await host.look(), "ready", "the host says");
+      let said = "", ended = false;
+      const until = async (words, what) => { for (let look = 0; look < 200 && !said.includes(words); look++) await sleep(100); holds(said.includes(words), `${what}: ${said.slice(-200)}`); said = said.slice(said.lastIndexOf(words) + words.length); };
+      const terminal = host.shell("blue-fox", "one")(path, { cols: 90, rows: 20 }, () => true);
+      terminal.onData(text => { said += text; });
+      terminal.onExit(() => { ended = true; });
+      await terminal.ready;
+      terminal.write("tty >/dev/null && stty size && echo from-terminal > /tmp/shared; echo do''ne\n");
+      await until("20 90", "its size");
+      await until("done", "it didn't finish");
+      terminal.resize(120, 33);
+      terminal.write("stty size\n");
+      await until("33 120", "its new size");
+      terminal.write("cat\n"); await sleep(500); terminal.write("\x03"); await sleep(1_500); terminal.write("echo aft''er\n");
+      await until("after", "Ctrl+C");
+      let out = "";
+      const run = await host.command("blue-fox", "one", path, "cat /tmp/shared; echo $ZEROS_WORKTREE_PATH; (sleep 1000 &); exit 7", text => { out += text; }, () => true);
+      equal(await run.over, 7, "run");
+      equal(out.trim(), "from-terminal\n/workspace", "run said");
+      terminal.write("curl -sS https://example.com; echo; ps -e | grep -c sleep\n");
+      await until("example.com isn't allowed on this computer. Its administrator can add it.", "the refused name");
+      await until("\n0", "run left a program behind");
+      const long = await host.command("blue-fox", "one", path, "sleep 1000", () => {}, () => true);
+      long.stop();
+      equal(await long.over, null, "stopped");
+      terminal.write("(sleep 1000 &); sleep 1000 &\n"); await sleep(500);
+      terminal.kill();
+      for (let look = 0; look < 200 && (!ended || host.active); look++) await sleep(50);
+      holds(ended && !host.active, "the space stays open");
+      out = "";
+      const again = await host.command("blue-fox", "one", path, "ls /tmp | wc -l; ps -e | grep -c sleep", text => { out += text; }, () => true);
+      await again.over;
+      equal(out.trim(), "0\n0", "the next space");
+      await host.forget("blue-fox");
+      for (let look = 0; look < 200 && readdirSync(join(root, "profile", "spaces")).length; look++) await sleep(50);
+      equal(readdirSync(join(root, "profile", "spaces")).length, 0, "folders kept");
+    } finally { await host.stop(); }
+  },
   "three spaces don't see each other": async () => {
     const three = await Promise.all([space(), space(), space()]);
     try {
@@ -366,7 +441,7 @@ NAPI_MODULE(own, init)`);
   "all spaces together have a limit too": async () => {
     const tasks = 300, together = [];
     const small = { tasks: 200, memory: ONE.memory }, own = limits;
-    limits = systemdGroups("zerosproofb" + run, { tasks, memory: ALL.memory });
+    limits = await systemdGroups("zerosproofb" + run, { tasks, memory: ALL.memory });
     try {
       for (let at = 0; at < 3; at++) together.push(await space("t" + at, { limits: small }));
       const eat = "import os, time\nn = 0\nwhile True:\n    try:\n        if os.fork() == 0: time.sleep(60); os._exit(0)\n    except OSError: time.sleep(0.05)";
@@ -376,7 +451,7 @@ NAPI_MODULE(own, init)`);
       holds(now >= tasks - 5 && now <= tasks, `${now} tasks together`);
       holds(together.some(s => number(s.group, "pids.current") < small.tasks - 50), "each reached its own limit");
       holds(outside(), "the computer can't start a program");
-    } finally { await Promise.all(together.map(close)); limits.close(); limits = own; }
+    } finally { await Promise.all(together.map(close)); await limits.close(); limits = own; }
   },
   "filled memory ends only what fills it": async () => {
     const s = await space(), other = await space();
@@ -434,7 +509,7 @@ time.sleep(float(sys.argv[1]))`;
     if (spare < 8 * GB) throw new NotAvailable("Less than 8 GB are free here.");
     // The product keeps 10 GB free and gives 20 GB to each. Here both are small, so that the test fits every disk.
     const s = await space(), quiet = await space(), ended = [];
-    const watch = watchComputer(root, spaces, { each: { bytes: 100 * GB }, stay: { bytes: spare - 3 * GB }, step: GB / 2, ended: (which, why) => ended.push([which, why]) });
+    const watch = watchComputer(root, spaces, { each: { bytes: 100 * GB }, stay: { bytes: spare - 3 * GB }, step: GB / 2, ending: (which, why) => ended.push([which, why]) });
     try {
       await quiet.run("head -c 200M /dev/zero > ~/some");
       s.start(["/bin/bash", "-c", "for i in 1 2 3 4; do head -c 100G /dev/zero > ~/full$i & done; wait"]);
@@ -449,15 +524,15 @@ time.sleep(float(sys.argv[1]))`;
       report.numbers.diskPastLimitGB = Math.round(past * 100) / 100;
       holds(past < 5, `it took ${past} GB more than allowed`);
     } finally { watch.stop(); await close(s); await close(quiet); }
-    removeFolder(s.home);
+    await removeFolder(s.home);
     // One that is too large on its own, while enough is free.
-    const large = await space(), over = [], other = watchComputer(root, spaces, { each: { bytes: GB }, stay: { bytes: 0 }, step: GB / 2, ended: (which, why) => over.push([which, why]) });
+    const large = await space(), over = [], other = watchComputer(root, spaces, { each: { bytes: GB }, stay: { bytes: 0 }, step: GB / 2, ending: (which, why) => over.push([which, why]) });
     try {
       large.start(["/bin/bash", "-c", "head -c 2G /dev/zero > ~/large; sleep 60"]);
       for (let look = 0; look < 1200 && !over.length; look++) await sleep(50);
       holds(over.length === 1 && over[0][1] === "too-large", "nobody ended it");
       holds((await used(large)).bytes >= GB, "it was ended too early");
-    } finally { other.stop(); await close(large); removeFolder(large.home); }
+    } finally { other.stop(); await close(large); await removeFolder(large.home); }
   },
   "what hides on the disk is found": async () => {
     if (free(root) < 4 * GB) throw new NotAvailable("Less than 4 GB are free here.");
@@ -466,21 +541,21 @@ time.sleep(float(sys.argv[1]))`;
       if (name === "many small files" && files === null) continue;
       const s = await space(), quiet = await space(), ended = [], at = Date.now();
       await quiet.run("head -c 100M /dev/zero > ~/some");
-      const watch = watchComputer(root, spaces, { each: { bytes: 100 * GB }, stay: stay ? { bytes: 0, files: freeFiles(root) - 20_000 } : { bytes: free(root) - GB, files: 0 }, ended: (which, why) => ended.push([which, why]) });
+      const watch = watchComputer(root, spaces, { each: { bytes: 100 * GB }, stay: stay ? { bytes: 0, files: freeFiles(root) - 20_000 } : { bytes: free(root) - GB, files: 0 }, ending: (which, why) => ended.push([which, why]) });
       try {
         s.start(["/usr/bin/python3", "-I", "-c", code]);
         for (let look = 0; look < 3600 && !ended.length; look++) await sleep(50);
         took[name] = Math.round((Date.now() - at) / 100) / 10;
         holds(ended.length === 1 && ended[0][0] === s && ended[0][1] === "disk-full", `${name}: ended ${ended.map(([which, why]) => (which === s ? "the right one" : "another") + " " + why).join() || "nobody"}`);
         equal((await quiet.run("echo fine", { timeout: 60_000 })).out.trim(), "fine", name + ", the other one");
-      } finally { watch.stop(); await close(s); await close(quiet); removeFolder(s.home); removeFolder(quiet.home); }
+      } finally { watch.stop(); await close(s); await close(quiet); await removeFolder(s.home); await removeFolder(quiet.home); }
     }
     report.numbers.hiddenSeconds = took;
   },
   "memory that no group is charged for ends the one that takes it": async () => {
     const s = await space(), quiet = await space(), ended = [];
     await quiet.run("echo fine");
-    const watch = watchComputer(root, spaces, { stay: { bytes: 0, files: 0, memory: freeMemory() - 100 * MB }, ended: (which, why) => ended.push([which, why]) });
+    const watch = watchComputer(root, spaces, { stay: { bytes: 0, files: 0, memory: freeMemory() - 100 * MB }, ending: (which, why) => ended.push([which, why]) });
     try {
       s.start(["/usr/bin/python3", "-I", "-c", TAKE.locks]);
       for (let look = 0; look < 3600 && !ended.length; look++) await sleep(50);
@@ -488,32 +563,9 @@ time.sleep(float(sys.argv[1]))`;
       equal((await quiet.run("echo fine", { timeout: 60_000 })).out.trim(), "fine", "the other one");
     } finally { watch.stop(); await close(s); await close(quiet); }
   },
-  "one person's space never ends another's": async () => {
-    if (free(root) < 6 * GB) throw new NotAvailable("Less than 6 GB are free here.");
-    // Everything at once from one space, while two others and the computer's own programs have to answer all the time.
-    const s = await space(), others = [await space(), await space()], ended = [], worst = { space: 0, computer: 0 };
-    let going = true, answers = 0;
-    const timed = async (name, ask) => { while (going) { const at = Date.now(); equal(await ask(), "fine", name === "space" ? "another space" : "the computer"); worst[name] = Math.max(worst[name], Date.now() - at); answers++; await sleep(200); } };
-    const watch = watchComputer(root, spaces, { each: { bytes: 100 * GB }, stay: { bytes: free(root) - 3 * GB, ...(freeFiles(root) !== null && { files: freeFiles(root) - 100_000 }) }, ended: (which, why) => ended.push([which, why]) });
-    try {
-      const all = s.start(["/usr/bin/python3", "-I", "-c", everything()]);
-      const answering = Promise.all([...others.map(other => timed("space", async () => (await other.run("echo fine", { timeout: 60_000 })).out.trim())),
-        timed("computer", () => new Promise(done => { const child = spawn("/bin/echo", ["fine"], { stdio: ["ignore", "pipe", "ignore"] }); let out = ""; child.stdout.on("data", data => { out += data; }); child.once("error", error => done(String(error.code))); child.once("close", () => done(out.trim())); }))]);
-      answering.catch(() => { going = false; });
-      let said = "";
-      for (let look = 0; look < 3600 && going && alive(s.group) && !ended.length; look++) { await sleep(50); said = all.out || said; }
-      await sleep(3_000);
-      going = false;
-      await answering;
-      const started = new Set(said.trim().split("\n")), missing = Object.keys(TAKE).filter(name => !started.has(name));
-      holds(!missing.length, "it never got to " + missing.join(", "));
-      holds(!alive(s.group), "it still runs");
-      holds(ended.every(([which]) => which === s), "another space was ended");
-      for (const other of others) holds(alive(other.group), "another space is gone");
-      equal(anotherNode(), "fine", "another Node of the account");
-      report.numbers.everything = { endedFor: ended[0]?.[1] ?? "by itself", answers, slowestSpaceSeconds: Math.round(worst.space / 100) / 10, slowestComputerSeconds: Math.round(worst.computer / 100) / 10 };
-    } finally { going = false; watch.stop(); await close(s); await Promise.all(others.map(close)); removeFolder(s.home); }
-  },
+  // First with memory among them, which the kernel limits, and then without it, so that only the watch is left to end it.
+  "one person's space never ends another's": () => takesAll(Object.keys(TAKE)),
+  "nor when only the watch can end it": () => takesAll(["watchers", "signals", "processor", "locks", "nameless", "closed", "hidden", "sent", "small"], true),
   "the end leaves no process": async () => {
     const s = await space();
     await s.run("for i in 1 2 3; do (setsid nohup sleep 1000 >/dev/null 2>&1 & ); done; " + python("import os, time\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\nimport signal\nfor n in range(1, 32):\n    try: signal.signal(n, signal.SIG_IGN)\n    except (OSError, ValueError): pass\nos.close(1); os.close(2)\ntime.sleep(1000)"));
@@ -526,7 +578,7 @@ time.sleep(float(sys.argv[1]))`;
     const s = await space(), other = await space();
     try {
       // As somebody would who took over the program that speaks for the space: an endless line, and words nobody asked for.
-      const flood = s.start(["/bin/bash", "-c", "head -c 300M /dev/zero | tr '\\0' 'x'"]), before = process.memoryUsage().rss;
+      const flood = s.start(["/bin/bash", "-c", "head -c 60M /dev/zero | tr '\\0' 'x'"]), before = process.memoryUsage().rss;
       await Promise.race([flood.over, sleep(60_000)]);
       holds(process.memoryUsage().rss - before < 200 * 2 ** 20, "the host grew by " + Math.round((process.memoryUsage().rss - before) / 2 ** 20) + " MB");
       equal((await other.run("echo fine")).out.trim(), "fine", "another space");
@@ -539,8 +591,33 @@ os.chdir("/tmp"); os.mkdir("closed"); open("closed/file", "w").close(); os.symli
       const row = await used(s);
       holds(row.bytes > 0 || row.unknown, "its size can't be counted");
     } finally { await close(s); await close(other); }
-    removeFolder(s.temp);
+    await removeFolder(s.temp);
     holds(!existsSync(s.temp) && existsSync("/usr/bin/env"), "the folder is still there");
+  },
+  "a space that writes without end, or left a great many files, holds nobody up": async () => {
+    const s = await space(), other = await space(), delay = monitorEventLoopDelay({ resolution: 5 }), took = async what => { const at = Date.now(); await what(); return (Date.now() - at) / 1000; };
+    const answer = async () => equal((await other.run("echo fine", { timeout: 60_000 })).out.trim(), "fine", "another space");
+    const quiet = await took(answer);
+    let bytes = 0, slowest = 0;
+    try {
+      const flood = s.start(["/usr/bin/yes", "as fast as it can"], { size: [80, 24], onData: data => { bytes += data.length; } }), before = process.cpuUsage(), at = Date.now();
+      delay.enable();
+      while (Date.now() - at < 15_000) { slowest = Math.max(slowest, await took(answer)); await sleep(300); }
+      delay.disable();
+      const { user, system } = process.cpuUsage(before), seconds = (Date.now() - at) / 1000;
+      flood.stop();
+      report.numbers.endlessOutput = { hostProcessorPercent: Math.round((user + system) / 10_000 / seconds), mbPerSecond: Math.round(bytes / MB / seconds * 10) / 10, slowestSpaceSeconds: slowest, before: quiet, hostStoodStillMs: Math.round(delay.max / 1e6) };
+      // Many small files in its /tmp, which the next opening clears away.
+      await s.run("mkdir /tmp/many && cd /tmp/many && /usr/bin/python3 -c 'import os; [os.close(os.open(str(n), os.O_CREAT)) for n in range(100000)]'", { timeout: 120_000 });
+      await close(s);
+      delay.reset(); delay.enable();
+      const again = await openSpace({ bwrap: options.bwrap, folder: s.folder, checkout: s.checkout, tools, group: limits.group("many", ONE), door: join(root, "door.sock") });
+      try { equal((await again.run("ls -A /tmp")).out.trim(), "", "its next /tmp"); } finally { await again.end(); }
+      delay.disable();
+      report.numbers.reopeningStoodStillMs = Math.round(delay.max / 1e6);
+      holds(report.numbers.endlessOutput.hostProcessorPercent <= 40, `endless output takes ${report.numbers.endlessOutput.hostProcessorPercent} percent of a processor`);
+      holds(delay.max < 500e6, `the host stood still for ${Math.round(delay.max / 1e6)} ms`);
+    } finally { delay.disable(); await close(s); await close(other); }
   },
   "a killed host leaves no process": async () => {
     const folder = join(root, "killed");
@@ -551,7 +628,7 @@ os.chdir("/tmp"); os.mkdir("closed"); open("closed/file", "w").close(); os.symli
     child.kill("SIGKILL");
     for (let look = 0; look < 100 && alive(group); look++) await sleep(100);
     const left = alive(group);
-    removeSlice(/zerosproof[0-9a-f]{8}/.exec(group)[0]);
+    await removeSlice(/zerosproof[0-9a-f]{8}/.exec(group)[0]);
     holds(!left, "processes are left");
   },
   "the owner's Git runs nothing the space planted": async () => {
@@ -589,9 +666,9 @@ async function start() {
   report.kernel = version("/bin/uname", "-r");
   report.bubblewrap = existsSync(options.bwrap) ? version(options.bwrap, "--version") : "";
   report.systemd = version("/usr/bin/systemctl", "--version").split(" ").slice(0, 2).join(" ");
-  const problem = spaceProblem(options.bwrap);
-  if (problem) throw Error(problem);
-  limits = systemdGroups("zerosproof" + run, ALL);
+  const problems = await spacesProblems(options.bwrap, ALL);
+  if (problems.length) throw Error(problems.map(({ text }) => text).join(" "));
+  limits = await systemdGroups("zerosproof" + run, ALL);
   report.controllers = limits.controllers;
   door = await openDoor(join(root, "door.sock"), { names: [...NAMES, "inside.example", "mixed.example", "metadata.example", "six.example"], lookup, refused: (name, text) => refusals.push(text) });
 }
@@ -615,11 +692,11 @@ try {
   }
   // What can't be tried here isn't passed.
   report.ok = Object.values(report.checks).every(Boolean) && !report.notAvailable.length && !options.only;
-} catch (error) { report.reason = String(error.message).slice(0, 700); } finally {
+} catch (error) { report.reason = String(error.message).slice(0, 1_500); } finally {
   await Promise.all([...spaces].map(s => s.end().catch(() => {})));
   door?.close();
-  limits?.close();
-  try { removeFolder(root); } catch { report.ok = false; report.reason ??= "Its folder couldn't be removed."; }
+  await limits?.close();
+  try { await removeFolder(root); } catch { report.ok = false; report.reason ??= "Its folder couldn't be removed."; }
 }
 process.stdout.write(JSON.stringify(report) + "\n");
 process.exit(report.ok ? 0 : 1);

@@ -4,14 +4,11 @@ import { connect, createServer, type AddressInfo, type NetConnectOpts } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-// @ts-expect-error -- a plain script
-import { openDoor, reachable } from "../internal-release/space/door.mjs";
-// @ts-expect-error -- a plain script
-import { spaceFilter } from "../internal-release/space/filter.mjs";
-// @ts-expect-error -- a plain script
-import { groupsProblem, watchesProblem } from "../internal-release/space/groups.mjs";
-// @ts-expect-error -- a plain script
-import { whom } from "../internal-release/space/watch.mjs";
+import { openDoor, reachable } from "../space/door";
+import { COUNT } from "../space/count";
+import { spaceFilter } from "../space/filter";
+import { groupsProblem, watchesProblem } from "../space/groups";
+import { whom } from "../space/watch";
 
 it.each([
   ["8.8.8.8", true], ["2606:4700::1111", true], ["127.0.0.1", false], ["0.0.0.0", false], ["10.1.2.3", false], ["172.31.0.1", false], ["192.168.1.1", false], ["100.64.0.1", false],
@@ -25,7 +22,7 @@ it.skipIf(process.platform === "win32")("lets a space out only by HTTPS, to allo
   await new Promise<void>(done => far.listen(0, "127.0.0.1", done));
   const answers: Record<string, string[][]> = { "good.example": [["2606:4700::1", "93.184.215.14"]], "inside.example": [["10.0.0.1"]], "mixed.example": [["93.184.215.14", "::1"]], "none.example": [[]] };
   let looks = 0;
-  const door = await openDoor(path, { names: Object.keys(answers), refused: (_: string, text: string) => refused.push(text),
+  const door = await openDoor(path, { names: Object.keys(answers), refused: (_, text) => { refused.push(text); },
     lookup: async (name: string) => { looks++; return answers[name]![0]!.map(address => ({ address })); },
     dial: (options: NetConnectOpts) => { dialed.push(options); return connect((far.address() as AddressInfo).port, "127.0.0.1"); } });
   onTestFinished(() => { door.close(); far.close(); rmSync(folder, { recursive: true, force: true }); });
@@ -77,17 +74,22 @@ it.each([["x64", 0xc000003e, { read: 0, fallocate: 285, keyctl: 250, unshare: 27
     if (name === "x64") expect(ask(0x40000000 + n.fallocate)).toBe(1);
   });
 
+it("is code that the proof can run in Node as it is, without a build", () => {
+  const proof = new URL("../../../../../../scripts/internal-release/space/product.mjs", import.meta.url).href;
+  expect(execFileSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", `const all = await import(${JSON.stringify(proof)}); console.log(Object.keys(all).join())`], { encoding: "utf8" }).trim()).toBe("door,groups,space,spaces,watch");
+});
+
 it("has no filter for a processor whose numbers it doesn't know", () => { expect(spaceFilter("riscv64")).toBeNull(); });
 
 it("asks for a number of watched files that no space can use up", () => {
-  expect(watchesProblem(3_792_339, 8 * 2 ** 30)).toMatch(/^One person could use up the account's watched files\. An administrator runs: echo fs\.epoll\.max_user_watches=100000000000 \| sudo tee \S+ && sudo sysctl -p \S+$/);
+  expect(watchesProblem(3_792_339, 8 * 2 ** 30)?.text).toMatch(/^One person could use up the account's watched files\. An administrator runs: echo fs\.epoll\.max_user_watches=100000000000 \| sudo tee \S+ && sudo sysctl -p \S+$/);
   expect(watchesProblem(100_000_000_000, 2 ** 43)).toBeNull();
   expect(groupsProblem(["memory", "pids"])).toBeNull();
 });
 
 describe("whom to end when the disk runs low", () => {
-  const row = (name: string, before: number | null, now: number, unknown = false) => ({ name, before: before === null ? undefined : { bytes: before }, now: { bytes: now, unknown } });
-  const chosen = (rows: ReturnType<typeof row>[], facts = {}) => whom("bytes", rows, { fell: 1000, rate: 100, alone: 0, again: false, most: 20_000, ...facts })?.map((one: { name: string }) => one.name);
+  const row = (name: string, before: number | null, now: number, unknown = false) => ({ name, before: before === null ? undefined : { bytes: before, files: 0, memory: 0 }, now: { bytes: now, files: 0, memory: 0, unknown } });
+  const chosen = (rows: ReturnType<typeof row>[], facts = {}) => whom("bytes", rows, { fell: 1000, rate: 100, alone: 0, again: false, most: 20_000, ...facts })?.map(one => one.name);
   it("is whoever grew most, not whoever holds most", () => { expect(chosen([row("large", 9000, 9010), row("taker", 0, 900)])).toEqual(["taker"]); });
   it("is everybody over their own limit", () => { expect(chosen([row("a", 0, 20_001), row("b", 0, 900)])).toEqual(["a"]); });
   it("is nobody while somebody outside the spaces takes it", () => { expect(chosen([row("a", 10, 20), row("b", 0, 0, true)], { alone: 90, again: true })).toBeUndefined(); });
@@ -101,8 +103,7 @@ describe("whom to end when the disk runs low", () => {
 });
 
 describe.skipIf(process.platform !== "linux" || process.getuid!() === 0)("the count of what a space holds", () => {
-  const COUNT = new URL("../internal-release/space/count.py", import.meta.url).pathname;
-  const count = (group: string, still: boolean, ...folders: string[]) => JSON.parse(execFileSync("/usr/bin/python3", ["-I", "-S", COUNT, group, "10", still ? "frozen" : "-", ...folders], { encoding: "utf8" }));
+  const count = (group: string, still: boolean, ...folders: string[]) => JSON.parse(execFileSync("/usr/bin/python3", ["-I", "-S", "-c", COUNT, group, "10", still ? "frozen" : "-", ...folders], { encoding: "utf8" }));
   const folder = () => { const path = mkdtempSync(join(tmpdir(), "count-")); onTestFinished(() => { execFileSync("/bin/chmod", ["-R", "u+rwX", path]); rmSync(path, { recursive: true, force: true }); }); return path; };
   it("opens closed folders only while the space stands still, and closes them again", () => {
     const path = folder(), closed = join(path, "closed");
@@ -120,7 +121,7 @@ describe.skipIf(process.platform !== "linux" || process.getuid!() === 0)("the co
     const path = folder(), own = folder(), closed = join(path, "closed"), many = join(path, "many");
     mkdirSync(many); mkdirSync(closed); chmodSync(closed, 0);
     for (let at = 0; at < 20_000; at++) writeFileSync(join(many, String(at)), "");
-    const child = spawn("/usr/bin/python3", ["-I", "-S", COUNT, path, "10", "frozen", path], { stdio: "ignore" }), ended = new Promise(done => child.once("close", done));
+    const child = spawn("/usr/bin/python3", ["-I", "-S", "-c", COUNT, path, "10", "frozen", path], { stdio: "ignore" }), ended = new Promise(done => child.once("close", done));
     while ((statSync(closed).mode & 0o777) === 0) if (child.exitCode !== null) throw new Error("It never opened the folder.");
     rmdirSync(closed); symlinkSync(own, closed);
     await ended;

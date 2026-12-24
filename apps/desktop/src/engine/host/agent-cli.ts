@@ -1,3 +1,5 @@
+import { DEFAULT_BUBBLEWRAP } from "./bubblewrap-setting";
+import { spacesProblems } from "./spaces";
 import { createPrivateDirectory } from "../env/private-directory";
 import { execFile, spawn } from "node:child_process";
 import { realpath, rm, stat } from "node:fs/promises";
@@ -187,11 +189,13 @@ export async function hostDoctor(args: readonly string[], io = stdio()) {
     return 2;
   }
   const report = { platform: process.platform, arch: process.arch, node: process.versions.node,
-    git: !!await locate(io.home,"git"), agents: await inventory(io.home), productionAdmission: false };
+    git: !!await locate(io.home,"git"), agents: await inventory(io.home), productionAdmission: false,
+    ...(process.platform === "linux" && { spaces: await spacesProblems(DEFAULT_BUBBLEWRAP) }) };
   io.out(args.length ? JSON.stringify(report) : [
     `${report.platform} ${report.arch} · Node ${report.node}`,
     report.git ? "Git found" : "Git unavailable in standard locations",
     ...report.agents.map(a => a.provider + (a.installed ? " CLI found" : " CLI unavailable")),
+    ...(report.spaces?.length === 0 ? ["This computer can keep a space for people you set to Isolated."] : report.spaces?.map(({ text }) => text) ?? []),
     "Production admission disabled",
   ].join("\n"));
   return 0;
