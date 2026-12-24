@@ -123,6 +123,11 @@ export class HostPromptQueue {
     return this.chats.has(promptQueueKey(input));
   }
 
+  /** Whether something runs or waits to in this chat. What a person stopped doesn't. */
+  works(chatId: string): boolean {
+    return [...this.chats.values()].some(chat => chat.chatId === chatId && (chat.active ? !this.finishing.has(chat.active.turnId) : chat.waiting.length > 0 && !chat.pause));
+  }
+
   private ready(message: HostPrompt) {
     const active = [...this.preparing.values()];
     for (const chat of this.chats.values()) if (chat.active && !this.finishing.has(chat.active.turnId)) active.push(chat.active);
@@ -153,19 +158,20 @@ export class HostPromptQueue {
     if (!by) for (const [operationId, message] of this.overtaken) if (message.chatId === chatId) this.overtaken.delete(operationId);
   }
 
-  send(message: HostPrompt) {
+  /** `record` is saved together with the message, or not at all. `agent`: from an agent elsewhere, so what a pause holds back stays held. */
+  send(message: HostPrompt, record?: () => void, agent = false) {
     if (this.closed) throw new Error("Host stopped");
     this.observe();
     const { workspaceId, chatId, target, sender } = message;
     const chat = this.chats.get(promptQueueKey(message)) ?? { workspaceId, chatId, target, waiting: [] };
     const stopped = this.arriving.get(sender.operationId)?.stopped;
-    const first = !stopped && chat.pause?.reason === "stopped" && sameSender(chat.pause.by, sender);
+    const first = !agent && !stopped && chat.pause?.reason === "stopped" && sameSender(chat.pause.by, sender);
     const key = promptQueueKey(chat);
     const head = first ? message : chat.waiting[0] ?? message;
     if (chat.waiting.length >= 32 && (chat.active || this.preparing.has(key) || !this.ready(head) || this.hooks.allowed(head) !== true)) return null;
     const waiting = first ? [message, ...chat.waiting] : [...chat.waiting, message];
-    if (!stopped) this.hold(chatId);
-    const result = this.advance({ ...chat, waiting, pause: stopped && { reason: "stopped", by: stopped } }, [], message);
+    if (!stopped && !agent) this.hold(chatId);
+    const result = this.advance({ ...chat, waiting, pause: agent ? chat.pause : stopped && { reason: "stopped", by: stopped } }, [], message, record);
     this.overtaken.delete(sender.operationId);
     const active = this.active(message);
     if (active?.sender.operationId === sender.operationId)
@@ -273,9 +279,9 @@ export class HostPromptQueue {
     this.recheck();
   }
 
-  private advance(chat: QueueState, changes: Change[] = [], incoming?: HostPrompt) {
+  private advance(chat: QueueState, changes: Change[] = [], incoming?: HostPrompt, record?: () => void) {
     if (incoming) changes.push({ message: incoming, state: "queued", turnId: null });
-    this.save(chat, changes, undefined, incoming);
+    this.save(chat, changes, record, incoming);
     this.launch(chat, incoming);
     const result = this.chats.get(promptQueueKey(chat)) ?? chat;
     if (incoming && result.waiting.includes(incoming) && this.active(chat)?.sender.operationId !== incoming.sender.operationId)

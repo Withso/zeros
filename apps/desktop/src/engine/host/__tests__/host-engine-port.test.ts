@@ -2294,6 +2294,20 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
+  it("makes a new chat with its mode and model, leaves those of one that is there, and knows an agent before its chat", async () => {
+    const w = world();
+    w.repositories.approve("repo-1", w.repo);
+    const port = new RealHostEnginePort(w.repositories, () => {}, Date.now, null, undefined, undefined, undefined,
+      { list: async () => ({ agents: [], checkedAt: Date.now() }), runtime: (provider: string) => provider === "claude" ? {} : undefined } as unknown as HostAgentInventory,
+      { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
+    const { nativeWorkspaceId: native } = await createVia(port, "repo-1"), chatId = randomUUID(), choice = { modeId: "plan", modelId: "claude-opus" } as const;
+    expect([await port.agentAvailable(chatId, "claude"), await port.agentAvailable(chatId, "codex"), await port.agentAvailable(chatId)]).toEqual([true, false, false]);
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude", choice });
+    expect(port.chatChoice(chatId)).toEqual(choice);
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude", choice: { modeId: "default", modelId: null } });
+    expect(port.chatChoice(chatId)).toEqual(choice);
+  });
+
   it("saves a chat's mode and model for its next turn, keeps them through a rename, and lists what may be chosen", async () => {
     const w = world();
     const fake = fakeGateway();

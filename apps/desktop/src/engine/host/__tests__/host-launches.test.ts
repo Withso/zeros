@@ -32,7 +32,7 @@ afterEach(async () => { decision.refuse = false; for (const clean of cleanups.sp
  * `decideLaunch` for it.
  */
 const STARTS: Record<HostOperationName, HostLaunch | null> = {
-  AGENT_PROMPT: "agent", AGENT_STEER: "agent", AGENT_RESUME_QUEUE: "agent", AGENT_UNQUEUE: "agent", AGENT_CANCEL: "agent", AGENT_SET_MODE: "agent", AGENT_SET_MODEL: "agent",
+  AGENT_PROMPT: "agent", "agent.handover": "agent", AGENT_STEER: "agent", AGENT_RESUME_QUEUE: "agent", AGENT_UNQUEUE: "agent", AGENT_CANCEL: "agent", AGENT_SET_MODE: "agent", AGENT_SET_MODEL: "agent",
   AGENT_COMPACT: "agent", AGENT_STOP_BACKGROUND_TASK: "agent", "chats.createChild": "agent",
   AGENT_SIGN_IN: "agent", AGENT_SIGN_IN_LINK: "agent", AGENT_SIGN_IN_CANCEL: "agent", "chats.upsert": "agent",
   PTY_CREATE: "terminal", PTY_WRITE: "terminal", PTY_RESIZE: "terminal", PTY_KILL: "terminal",
