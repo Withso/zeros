@@ -1,0 +1,181 @@
+name: Alpha packages
+
+# `zeros` for other computers (install.sh), from the commit whose Alpha app was just published. On and off
+# in scripts/packages/alpha.json. Nobody who builds has the key, whoever signs installs nothing and can't publish,
+# and whoever publishes doesn't have the key.
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: The Alpha version people read
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      show_key:
+        description: Print the public half of the signing key, for install.sh
+        type: boolean
+        required: true
+        default: true
+permissions:
+  contents: read
+
+jobs:
+  key:
+    name: Show the public key
+    if: github.event_name == 'workflow_dispatch' && inputs.show_key && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: alpha
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Print the public half
+        env:
+          KEY: ${{ secrets.ZEROS_PACKAGES_SIGNING_KEY }}
+        run: printf '%s' "$KEY" | env -u KEY node scripts/packages/sign.mjs --show
+
+  gate:
+    name: Look whether packages are on
+    if: github.event_name != 'workflow_dispatch' && github.event.repository.fork == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: alpha
+    outputs:
+      enabled: ${{ steps.look.outputs.enabled }}
+      api: ${{ vars.VITE_CONTROL_PLANE_URL }}
+      client: ${{ vars.AUTH_DESKTOP_CLIENT_ID }}
+      issuer: ${{ vars.AUTH_ISSUER }}
+      jwks: ${{ vars.AUTH_JWKS_URL }}
+      audience: ${{ vars.AUTH_AUDIENCE }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: look
+        run: jq -r '"enabled=\(.enabled == true)"' scripts/packages/alpha.json | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.system }}
+    needs: gate
+    if: needs.gate.outputs.enabled == 'true'
+    strategy:
+      matrix:
+        # The oldest systems GitHub has, so that the packages also run on older ones.
+        include:
+          - { system: linux-x64, runner: ubuntu-22.04 }
+          - { system: linux-arm64, runner: ubuntu-22.04-arm }
+          - { system: darwin-arm64, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build without the key
+        env:
+          ZEROS_PACKAGE_CHANNEL: alpha
+          ZEROS_BUILD_NAME: ${{ inputs.name }}
+          VITE_CONTROL_PLANE_URL: ${{ needs.gate.outputs.api }}
+          AUTH_DESKTOP_CLIENT_ID: ${{ needs.gate.outputs.client }}
+          AUTH_ISSUER: ${{ needs.gate.outputs.issuer }}
+          AUTH_JWKS_URL: ${{ needs.gate.outputs.jwks }}
+          AUTH_AUDIENCE: ${{ needs.gate.outputs.audience }}
+          VERSION: ${{ github.run_number }}
+          SYSTEM: ${{ matrix.system }}
+        run: node scripts/packages/build.mjs "$VERSION" "$RUNNER_TEMP/$SYSTEM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.system }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.system }}/facts.json
+            ${{ runner.temp }}/${{ matrix.system }}/files
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: alpha
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: ${{ runner.temp }}/artifacts
+      - name: Sign what this run built from this commit
+        env:
+          KEY: ${{ secrets.ZEROS_PACKAGES_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/builds"
+          for system in linux-x64 linux-arm64 darwin-arm64; do mv "$RUNNER_TEMP/artifacts/package-$system" "$RUNNER_TEMP/builds/$system"; done
+          printf '%s' "$KEY" | env -u KEY node scripts/packages/sign.mjs "$RUNNER_TEMP/builds" "$RUNNER_TEMP/signed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-packages
+          path: ${{ runner.temp }}/signed
+          if-no-files-found: error
+          retention-days: 1
+
+  try:
+    name: Install on ${{ matrix.system }}
+    needs: sign
+    strategy:
+      matrix:
+        include:
+          - { system: linux-x64, runner: ubuntu-22.04 }
+          - { system: linux-arm64, runner: ubuntu-22.04-arm }
+          - { system: darwin-arm64, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-packages
+          path: ${{ runner.temp }}/signed
+      - name: Install, start and remove it as a person would
+        run: sh scripts/packages/try.sh "$RUNNER_TEMP/signed"
+
+  publish:
+    name: Publish
+    needs: try
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-packages
+          path: ${{ runner.temp }}/signed
+      - name: Upload what is new, then the lists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/packages/publish.mjs "$RUNNER_TEMP/signed"

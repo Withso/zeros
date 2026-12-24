@@ -8,7 +8,6 @@ import { builtPlace } from "../../../../../../scripts/internal-release/place.mjs
 const API = "https://api-alpha.zeros.build", preview = "zd-1234abcd/12345678abcd";
 const RELAY = "https://zeros-relay-alpha.example.workers.dev";
 const env = {
-  ZEROS_RELAY_ORIGIN: RELAY,
   ZEROS_PACKAGE_CHANNEL: "alpha", VITE_CONTROL_PLANE_URL: API, AUTH_AUDIENCE: API, AUTH_DESKTOP_CLIENT_ID: "client_desktop",
   AUTH_ISSUER: "https://api.workos.com/user_management/client_web", AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web",
 };
@@ -17,16 +16,17 @@ afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 /** The modules of a package for Alpha, or of a Dev one. */
 function packaged(channel: "alpha" | null) {
   vi.resetModules();
-  vi.stubGlobal("__ZEROS_CLI_PLACE__", channel && builtPlace(env));
+  vi.stubGlobal("__ZEROS_CLI_PLACE__", channel && builtPlace(env, RELAY));
 }
 
 it("builds a place in only for Alpha, with Alpha's own server and one sign-in application", () => {
   expect(builtPlace({})).toBeNull();
-  expect(builtPlace(env)).toEqual({ place: "alpha", title: "Zeros Alpha", api: API, auth: { clientId: "client_desktop", issuer: env.AUTH_ISSUER, jwksUrl: env.AUTH_JWKS_URL, audience: API }, relay: RELAY });
+  expect(builtPlace(env, RELAY)).toEqual({ place: "alpha", title: "Zeros Alpha", api: API, auth: { clientId: "client_desktop", issuer: env.AUTH_ISSUER, jwksUrl: env.AUTH_JWKS_URL, audience: API }, relay: RELAY,
+    packages: "https://github.com/Withso/zeros/releases/download/zeros-alpha/" });
   for (const change of [{ ZEROS_PACKAGE_CHANNEL: "production" }, { ZEROS_PACKAGE_CHANNEL: "constructor" }, { VITE_CONTROL_PLANE_URL: "https://api.zeros.build" }, { AUTH_AUDIENCE: "https://dev-api.zeros.build" },
     { AUTH_DESKTOP_CLIENT_ID: "" }, { AUTH_ISSUER: "https://elsewhere.example/user_management/client_web" }, { AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_other" },
-    { ZEROS_RELAY_ORIGIN: "" }, { ZEROS_RELAY_ORIGIN: "https://zeros-relay-staging.example.workers.dev" }, { ZEROS_RELAY_ORIGIN: RELAY + "/" }])
-    expect(() => builtPlace({ ...env, ...change })).toThrow();
+  ]) expect(() => builtPlace({ ...env, ...change }, RELAY)).toThrow();
+  for (const relay of ["", "https://zeros-relay-staging.example.workers.dev", RELAY + "/", RELAY.replace("https", "http")]) expect(() => builtPlace(env, relay)).toThrow("no address");
 });
 
 async function signsIn(machines: () => Response) {

@@ -12,6 +12,8 @@ export interface BuiltPlace {
   auth: { clientId: string; issuer: string; jwksUrl: string; audience: string };
   /** The origin of its Relay, the only one a host or an app of this build ever dials. */
   relay: string;
+  /** Where its packages lie: a GitHub release of our own repository. */
+  packages: string;
 }
 declare const __ZEROS_CLI_PLACE__: BuiltPlace | null | undefined;
 export const builtPlace: BuiltPlace | null = typeof __ZEROS_CLI_PLACE__ === "undefined" ? null : __ZEROS_CLI_PLACE__;
