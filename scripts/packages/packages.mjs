@@ -8,7 +8,7 @@ export const listName = (system, version) => `zeros-${system}${version === undef
 
 /** The public half of the key that signs the packages. install.sh and every installed program have the same one. */
 export function publicKey(text = readFileSync(new URL("../../install.sh", import.meta.url), "utf8")) {
-  const found = /^ {2}key=([A-Za-z0-9+/]{68})$/m.exec(text)?.[1];
+  const found = /^ {2}key=([A-Za-z0-9+/]{68})(?: # gitleaks:allow)?$/m.exec(text)?.[1];
   const bytes = found && Buffer.from(found, "base64");
   if (!bytes || bytes.length !== 51 || bytes.subarray(0, 19).toString("latin1") !== "\0\0\0\x0bssh-ed25519\0\0\0 ") throw Error("install.sh has no public key for the packages yet.");
   return { kty: "OKP", crv: "Ed25519", x: bytes.subarray(19).toString("base64url") };
