@@ -16,6 +16,7 @@ import { livePreview } from "./fixtures/live-preview";
 import { createPersonalChat, showMachines } from "./installed-own-mac";
 import { archiveWithSubmodule, lastClicks } from "./last-clicks";
 import { peer } from "./live-shared-peer";
+import { picturesOf } from "./live-shared-window";
 import { chooseModel, localModel } from "./own-mac-proof";
 import { localRelay } from "./recovery-fixture";
 import { handover } from "./relay-journey-handover";
@@ -46,11 +47,11 @@ async function rehearsal(name: string) {
   const steps: string[] = [];
   const stage = (step: string) => { expect(step).toMatch(/^[a-z-]+$/); steps.push(step); console.log(`[last-clicks] ${step}`); };
   const pictured = async (error: unknown) => { await window.page.screenshot({ path: resolve(`.context/tmp/last-clicks-${name}.png`) }).catch(() => {}); throw error; };
-  return { ...window, relay, preview, root, folder, steps, stage, pictured, opened: async () => opened };
+  return { ...window, picture: picturesOf(window.page, resolve(".context/tmp/last-clicks")), relay, preview, root, folder, steps, stage, pictured, opened: async () => opened };
 }
 
 it.runIf(walk && !!OPENCODE)("asks before it archives work that exists only in a submodule", async () => {
-  const { page, commands, root, folder, steps, stage, pictured } = await rehearsal("archive"), model = await localModel();
+  const { page, commands, root, folder, steps, stage, picture, pictured } = await rehearsal("archive"), model = await localModel();
   onTestFinished(() => model.close());
   copyFileSync(OPENCODE!, join(folder("bin"), "opencode"));
   const data = folder("data"), home = folder("person");
@@ -72,13 +73,13 @@ it.runIf(walk && !!OPENCODE)("asks before it archives work that exists only in a
     await showMachines(page);
     await chooseModel(page, model.openCode);
     const chatId = await createPersonalChat(page, root, stage, model.openCode);
-    await archiveWithSubmodule({ page, data, root, chatId, stage });
+    await archiveWithSubmodule({ page, data, root, chatId, stage, picture });
   })().catch(pictured);
   expect(steps).toEqual(["chat-opened", "repository-made", "workspace-made", "submodule-made", "archive-asked", "archive-refused-keeps-all", "archived"]);
 }, 6 * 60_000);
 
 it.runIf(walk)("installs Cursor on another computer and follows a workspace's Git row there", async () => {
-  const { page, preview, relay, folder, steps, stage, pictured, opened } = await rehearsal("computer"), shared = folder("shared");
+  const { page, preview, relay, folder, steps, stage, picture, pictured, opened } = await rehearsal("computer"), shared = folder("shared");
   let output = "", summary = "", ended = false;
   const child = spawn(process.execPath, ["--import", "tsx", resolve(__dirname, "relay-journey-host.ts"), "--cursor", "--name", "last", "--relay", relay.origin, "--preview", LEASE,
     "--handover", shared, "--wait-minutes", "8", "--window-seconds", "600"],
@@ -93,7 +94,7 @@ it.runIf(walk)("installs Cursor on another computer and follows a workspace's Gi
     if (!ended) preview.approve((JSON.parse(readFileSync(file, "utf8")) as { code: string }).code, "a");
   })();
   const gaveUp = closed.then(() => { if (!steps.includes("row-push")) throw new Error("The computer stopped first"); return new Promise<never>(() => {}); });
-  await Promise.race([gaveUp, lastClicks({ page, files: handover(shared), stage, name: "last", opened, waitMs: 6 * 60_000 })]).catch(pictured);
+  await Promise.race([gaveUp, lastClicks({ page, files: handover(shared), stage, picture, name: "last", opened, waitMs: 6 * 60_000 })]).catch(pictured);
   await closed;
   expect(JSON.parse(summary)).toMatchObject({ ok: true, step: "done", room: "removed", released: true, signedOut: true, cleaned: true });
   expect(steps).toEqual(["computer-added", "cursor-installing", "cursor-cancelled", "cursor-installed", "cursor-link-opened", "cursor-still-signed-out",

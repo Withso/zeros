@@ -591,10 +591,10 @@ it.runIf(twoMacs === "last")("asks before it archives a submodule's work, instal
   await installedApp(async ({ app, root, data, open }) => {
     stage("sign-in");
     await open();
-    const page = app.window;
+    const page = app.window, picture = picturesOf(page, `${process.env.ZEROS_TEST_HANDOVER!}-pictures`);
     await chooseModel(page, model.openCode);
-    await archiveWithSubmodule({ page, data, root, chatId: await createPersonalChat(page, root, stage, model.openCode), stage });
-    await lastClicks({ page, files: handover(process.env.ZEROS_TEST_HANDOVER!), stage, name: process.env.ZEROS_TEST_AGENTS_HOST ?? "last", waitMs: 40 * 60_000,
+    await archiveWithSubmodule({ page, data, root, chatId: await createPersonalChat(page, root, stage, model.openCode), stage, picture });
+    await lastClicks({ page, picture, files: handover(process.env.ZEROS_TEST_HANDOVER!), stage, name: process.env.ZEROS_TEST_AGENTS_HOST ?? "last", waitMs: 40 * 60_000,
       opened: () => app.application!.evaluate(() => (globalThis as { openedUrl?: string }).openedUrl) });
   }, model).finally(() => model.close());
   stage("complete");

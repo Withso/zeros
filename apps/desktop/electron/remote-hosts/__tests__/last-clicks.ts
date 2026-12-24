@@ -17,6 +17,7 @@ const timeout = 20_000, minutes = 60_000;
 export const CURSOR = agentReleases("cursor", "linux-x64")[0]!.version;
 /** What a computer without GitHub can't show. */
 export const NOT_AVAILABLE = ["the pull request's badge", "Create PR turned on", "a finished Push"] as const;
+type Picture = (name: string) => Promise<unknown>;
 const CURSOR_LINK = /^https:\/\/cursor\.com\/loginDeepControl\?/;
 
 function stored(data: string, by: "chat" | "workspace", id: string) {
@@ -28,7 +29,7 @@ function stored(data: string, by: "chat" | "workspace", id: string) {
 }
 
 /** `root`: a private folder for the repository that becomes the submodule. */
-export async function archiveWithSubmodule({ page, data, root, chatId, stage }: { page: Page; data: string; root: string; chatId: string; stage(step: string): void }) {
+export async function archiveWithSubmodule({ page, data, root, chatId, stage, picture }: { page: Page; data: string; root: string; chatId: string; stage(step: string): void; picture: Picture }) {
   await until(() => !!stored(data, "chat", chatId));
   const { id, path: tree } = stored(data, "chat", chatId)!, source = join(root, "lib-source"), only = join(tree, "lib", "only-here.txt");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "protocol.file.allow=always", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -53,6 +54,7 @@ export async function archiveWithSubmodule({ page, data, root, chatId, stage }: 
     await question.getByText("An archive can't keep files or commits that exist only in a submodule.").waitFor({ timeout });
   };
   await ask();
+  await picture("archive question");
   stage("archive-asked");
   await question.getByRole("button", exact("Dismiss")).click({ timeout });
   await question.waitFor({ state: "hidden", timeout });
@@ -68,7 +70,7 @@ export async function archiveWithSubmodule({ page, data, root, chatId, stage }: 
 }
 
 /** Opens the page of the only machine in the list. */
-async function installCursor(page: Page, files: Handover, opened: () => Promise<string | undefined>, stage: (step: string) => void) {
+async function installCursor(page: Page, files: Handover, opened: () => Promise<string | undefined>, stage: (step: string) => void, picture: Picture) {
   const group = page.locator("section").filter({ has: page.getByRole("heading", exact("Agents")) }), dialog = page.getByRole("dialog");
   const button = (name: string) => group.getByRole("button", exact(name)), done = page.getByText(/^Installed Cursor on /);
   const installing = group.getByText(/^Installing… \d+%$/), signedOut = group.getByText(`Not signed in · ${CURSOR}`, { exact: true });
@@ -99,7 +101,10 @@ async function installCursor(page: Page, files: Handover, opened: () => Promise<
   await dialog.getByText(/^Sign in to Cursor on /).waitFor({ timeout });
   await dialog.getByText("Continue with your Cursor account in your browser.", { exact: true }).waitFor({ timeout });
   if (await dialog.getByText(/ChatGPT/).count()) throw new Error("It asks for ChatGPT");
-  await dialog.getByRole("button", exact("Open Cursor")).click({ timeout: 60_000 });
+  const open = dialog.getByRole("button", exact("Open Cursor"));
+  await until(() => open.isEnabled(), minutes);
+  await picture("cursor sign in");
+  await open.click({ timeout });
   await until(async () => CURSOR_LINK.test(await opened() ?? ""));
   stage("cursor-link-opened");
   await dialog.getByRole("button", exact("Cancel")).click({ timeout });
@@ -109,7 +114,7 @@ async function installCursor(page: Page, files: Handover, opened: () => Promise<
 }
 
 /** The one Git action of a workspace there, and why it can't be pressed. */
-async function followRow(page: Page, machine: string, stage: (step: string) => void) {
+async function followRow(page: Page, machine: string, stage: (step: string) => void, picture: Picture) {
   const clicks = machineClicks(page), actions = ["Resolve", "Commit", "Pull", "Push", "Create PR"];
   const only = async (name: string, off?: string) => {
     const action = clicks.button(name);
@@ -120,6 +125,7 @@ async function followRow(page: Page, machine: string, stage: (step: string) => v
     if (!off) return;
     await action.hover({ timeout });
     await page.getByRole("tooltip").getByText(off, { exact: true }).first().waitFor({ timeout });
+    await picture(`row ${name} off`);
     await page.mouse.move(0, 0);
   };
   await clicks.createOn(machine);
@@ -140,8 +146,8 @@ async function followRow(page: Page, machine: string, stage: (step: string) => v
 }
 
 /** The app's side. `opened`: the last address the app gave to the browser. */
-export async function lastClicks({ page, files, stage, name, opened, waitMs }: {
-  page: Page; files: Handover; stage(step: string): void; name: string; opened(): Promise<string | undefined>; waitMs: number;
+export async function lastClicks({ page, files, stage, name, opened, waitMs, picture }: {
+  page: Page; files: Handover; stage(step: string): void; name: string; opened(): Promise<string | undefined>; waitMs: number; picture: Picture;
 }) {
   let done = false;
   const end = () => { if (!done) files.write("done.json", {}); done = true; };
@@ -152,8 +158,8 @@ export async function lastClicks({ page, files, stage, name, opened, waitMs }: {
     files.write(`code-${name}.json`, { code } satisfies Confirmed);
     await approved(4 * minutes);
     stage("computer-added");
-    await installCursor(page, files, opened, stage);
-    const offline = await followRow(page, (JSON.parse(text) as { name: string }).name, stage);
+    await installCursor(page, files, opened, stage, picture);
+    const offline = await followRow(page, (JSON.parse(text) as { name: string }).name, stage, picture);
     end();
     await offline();
     stage("row-offline");
