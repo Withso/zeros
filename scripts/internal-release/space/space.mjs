@@ -30,7 +30,7 @@ export function spaceProblem(bwrap) {
   if (process.platform !== "linux" || !spaceFilter()) return "Closed spaces need Linux on x64 or arm64.";
   if (process.getuid() === 0) return "The host runs as root. Run it as an ordinary account.";
   if (!existsSync(bwrap)) return "Bubblewrap isn't installed. Run: sudo apt install bubblewrap";
-  for (const file of ["/usr/bin/python3", "/bin/bash"]) if (!existsSync(file)) return `${file} is missing. Install it, then restart the host.`;
+  for (const file of ["/usr/bin/python3", "/bin/bash"]) if (!existsSync(file)) return `${file} is missing. An administrator runs: sudo apt install ${file.split("/").at(-1)}`;
   try {
     execFileSync(bwrap, ["--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"], { timeout: 10_000, stdio: ["ignore", "ignore", "pipe"], env: { PATH: "/usr/bin:/bin" } });
     return null;
@@ -38,7 +38,7 @@ export function spaceProblem(bwrap) {
     const said = String(error.stderr ?? "").split("\n")[0].slice(0, 200);
     let restricted = false;
     try { restricted = readFileSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim() === "1"; } catch { /* no such switch */ }
-    if (restricted) return `AppArmor doesn't let Bubblewrap make a space here. An administrator runs these two, then restarts the host: ` +
+    if (restricted) return `AppArmor doesn't let Bubblewrap make a space here. An administrator runs: ` +
       `"sudo apt install apparmor-profiles" and "sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict".`;
     return `Bubblewrap couldn't make a space (${said || "without a word"}). This account must be allowed to create user namespaces.`;
   }
@@ -70,7 +70,9 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
     "--cap-drop", "ALL", "--seccomp", "3", ...(offered(bwrap, "--disable-userns") ? ["--disable-userns"] : []), "--block-fd", "4", "--info-fd", "5",
     "--die-with-parent", "--new-session", "--clearenv", ...Object.entries(env).flatMap(([name, value]) => ["--setenv", name, value]),
     "--ro-bind", "/usr", "/usr", ...["bin", "sbin", "lib", "lib64"].flatMap(name => existsSync("/usr/" + name) ? ["--symlink", "usr/" + name, "/" + name] : []),
-    "--proc", "/proc", "--dev", "/dev", "--dir", "/etc", ...FROM_ETC.flatMap(name => ["--ro-bind-try", "/etc/" + name, "/etc/" + name]),
+    "--proc", "/proc",
+    // They name the keys of the account.
+    ...["/proc/keys", "/proc/key-users"].flatMap(path => existsSync(path) ? ["--ro-bind", "/dev/null", path] : []), "--dev", "/dev", "--dir", "/etc", ...FROM_ETC.flatMap(name => ["--ro-bind-try", "/etc/" + name, "/etc/" + name]),
     ...file("passwd", `root:x:0:0:root:/root:/usr/sbin/nologin\nuser:x:${uid}:${gid}:user:/home/user:/bin/bash\n`), ...file("group", `root:x:0:\nuser:x:${gid}:\n`),
     ...file("hosts", "127.0.0.1 localhost space\n::1 localhost\n"), ...file("nsswitch.conf", "passwd: files\ngroup: files\nhosts: files\n"),
     "--bind", home, "/home/user", "--bind", temp, "/tmp", "--bind", checkout, "/workspace",
@@ -79,8 +81,9 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
     ...tools.flatMap(path => ["--ro-bind", path, path]), "--ro-bind", door, "/run/door.sock", "--ro-bind", join(HERE, "inside.py"), "/run/inside.py", "--chdir", "/workspace"];
   const [program, ...prefix] = group.prefix;
   // What waits to be told to the account's programs is counted for all of them together, so a space gets a small part.
+  // With 1, and only then, the kernel starts no program for a crash, which would run outside.
   // Its settings travel in a pipe: the process list would show this computer's folders to whoever is inside.
-  const child = spawn(program, [...prefix, "/usr/bin/prlimit", "--sigpending=2048:2048", "--", bwrap, "--args", "7", "/usr/bin/python3", "-I", "-S", "/run/inside.py", "6", String(PORT)], {
+  const child = spawn(program, [...prefix, "/usr/bin/prlimit", "--sigpending=2048:2048", "--core=1:1", "--", bwrap, "--args", "7", "/usr/bin/python3", "-I", "-S", "/run/inside.py", "6", String(PORT)], {
     cwd: folder, env: { PATH: "/usr/bin:/bin", ...(process.env.XDG_RUNTIME_DIR && { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS ?? "" }) },
     stdio: ["ignore", "ignore", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe"] });
   let said = "", next = 0, ready;
