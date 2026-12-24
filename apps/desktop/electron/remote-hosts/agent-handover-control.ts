@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentHandover } from "@zeros/protocol/agent-handover";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { HostAutomationSchema } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
@@ -12,6 +13,8 @@ export interface HandoverHosts {
   list(): { hostId: string; name: string; online: boolean; repositories: Record<string, readonly string[]>; labels: Record<string, string> }[];
   /** Whether it has the operations: an older one has none, and gets no work. */
   takes(hostId: string): Promise<boolean>;
+  /** The same for work that this app only carries for another computer, which an older one can't tell from its own. */
+  carries(hostId: string): Promise<boolean>;
   operate(hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<Reply>;
   read(hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>): Promise<Reply>;
   pending(hostId: string): Promise<Reply>;
@@ -76,17 +79,18 @@ export class AgentHandoverControl {
     }
   }
 
-  private async computers(): Promise<HandoverComputer[]> {
-    return Promise.all(this.deps.hosts.list().map(async ({ hostId, name, online, repositories, labels }) => {
+  /** `carried`: as an agent on another computer finds them, whose work this app only carries, and only those that it may know of. */
+  async computers(carried?: { own: boolean; may(hostId: string): boolean }): Promise<HandoverComputer[]> {
+    return Promise.all(this.deps.hosts.list().filter(({ hostId }) => !carried || carried.may(hostId)).map(async ({ hostId, name, online, repositories, labels }) => {
       const usable = Object.entries(repositories).filter(([, may]) => may.includes("run-agent") && may.includes("read"));
       const [takes, agents, automation] = online ? await Promise.all([
-        this.deps.hosts.takes(hostId).catch(() => false),
+        this.deps.hosts[carried ? "carries" : "takes"](hostId).catch(() => false),
         this.deps.hosts.read(hostId, "agents.list", undefined, {}).catch(() => null),
         this.deps.hosts.read(hostId, "hostAutomation.show", { kind: "host", hostId }, {}).catch(() => null),
       ]) : [false, null, null];
       const chosen = automation?.ok ? HostAutomationSchema.safeParse(automation.result).data : undefined, setting = chosen?.setting;
       const off = chosen?.administrator === "disabled" || setting?.agents === "disabled";
-      const always = setting?.agents === "always" && chosen!.projects.every(row => setting.projects.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
+      const always = setting?.agents === "always" && (!carried || (carried.own && setting.computers)) && chosen!.projects.every(row => setting.projects.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
       return {
         computer: hostId, name, online,
         // "yes" only where nothing would ask. What this says is a hint: the computer decides about each piece of work.
@@ -97,20 +101,23 @@ export class AgentHandoverControl {
     }));
   }
 
-  private async send(draft: AgentHandoverDraft, agreed: boolean, person: Person): Promise<HandoverSent> {
-    const { to } = draft, goal = to.kind === "chat" ? to.chat : to.at, failed = (message: string) => ({ state: "failed" as const, message });
+  private send(draft: AgentHandoverDraft, agreed: boolean, person: Person): Promise<HandoverSent> {
+    const handover = handoverFrom(draft, person, this.deps.computerId(person.accountId));
+    return handover ? this.deliver(handover, agreed) : Promise.resolve({ state: "failed", message: "That work can't be handed over like this." });
+  }
+
+  async deliver(handover: AgentHandover, agreed: boolean, carried?: { own: boolean }): Promise<HandoverSent> {
+    const { to } = handover, goal = to.kind === "chat" ? to.chat : to.at, failed = (message: string) => ({ state: "failed" as const, message });
     const host = goal.at === "computer" ? this.deps.hosts.list().find(row => row.hostId === goal.computerId) : undefined;
     if (!host) return failed("That computer isn't in the list. Read computer.list again.");
     const { hostId, name } = host, offline = failed(`${name} isn't connected right now.`);
     if (!host.online) return offline;
-    const handover = handoverFrom(draft, person, this.deps.computerId(person.accountId));
-    if (!handover) return failed("That work can't be handed over like this.");
-    if (!await this.deps.hosts.takes(hostId)) return failed(`${name} needs a newer Zeros before it can take work from agents.`);
+    if (!await this.deps.hosts[carried ? "carries" : "takes"](hostId)) return failed(`${name} needs a newer Zeros before it can take work from agents.`);
     const workspaceId = to.kind === "chat" ? to.chat.workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
     const [operation, destination] = workspaceId !== null ? ["agent.handover", { kind: "workspace" as const, hostId, workspaceId }]
       : ["agent.handoverApart", { kind: "repository" as const, hostId, repositoryId: (to as { projectId: string }).projectId }];
     const ask = async (yes: boolean): Promise<Answered> => {
-      const reply = await this.deps.hosts.operate(hostId, operation, destination, { handover, agreed: yes });
+      const reply = await this.deps.hosts.operate(hostId, operation, destination, { handover, agreed: yes, ...(carried && { carried }) });
       if (!reply.ok) return reply;
       const result = HandoverAnswerSchema.safeParse(reply.result);
       return result.success ? { ok: true as const, result: result.data } : { ok: false as const, reason: "invalid-response" };

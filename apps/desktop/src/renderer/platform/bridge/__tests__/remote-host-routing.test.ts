@@ -70,6 +70,7 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
       ({ ok: true, result: hostRead(op, (reads += 1), params) })),
     operate: vi.fn(async () => ({ ok: true })),
     answer: vi.fn(async () => ({ ok: true })),
+    handout: vi.fn(async () => ({ ok: true, result: "taken" })),
     pending: vi.fn(async () => ({ ok: true, result: { requests: [] } })),
     resync: vi.fn(async () => ({ ok: true })),
     uncertain: vi.fn(async () => ({ ok: true, result: { sends: [], unreadable: 0, pairing: PAIRING } })),

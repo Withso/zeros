@@ -258,7 +258,7 @@ export interface RemoteHostTransportDeps {
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -350,6 +350,8 @@ export interface ControllerListener {
 
 type Session = {
   history?: StoredChatHistory;
+  /** Set while this app carries work for agents here. */
+  handouts?: ReturnType<NonNullable<HostAdapter["openHandouts"]>>;
   socket: Endpoint;
   principal: RemotePrincipal;
   /** The version this connection negotiated: the fixture hello's, or the signed device-key challenge's. */
@@ -851,6 +853,8 @@ export class RemoteHostTransport {
   private unregister(session: Session): void {
     session.history?.close();
     session.history = undefined;
+    session.handouts?.close();
+    session.handouts = undefined;
     if (session.expiryTimer) clearTimeout(session.expiryTimer);
     session.expiryTimer = null;
     const set = this.sessions.get(session.principal.controllerId);
@@ -973,6 +977,13 @@ export class RemoteHostTransport {
             const stream = this.stream(principal.controllerId, principal.grantEpoch);
             this.send(session, { type: "event", cursor: this.cursor(principal, stream.next++), event });
           });
+        }
+        if (!refused && session.live && typeof name === "string" && name.startsWith("handout.")) {
+          // Only a connection that asks hears of handouts: an app from before would drop its line at such a frame.
+          session.handouts ??= this.deps.adapter.openHandouts?.(session.principal, frame => {
+            if (!session.ended && session.live && this.standing(session)) this.send(session, frame);
+          });
+          return Promise.resolve(session.handouts?.read(request.request) ?? { ok: false, reason: "not-available" });
         }
         return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding, session.history)
           .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority));

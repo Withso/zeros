@@ -5,23 +5,14 @@ import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host
 import type { ElsewhereAction, WorkspaceMessages, WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import type { AgentHandoverDraft, HandoverSent } from "../../../shared/agent-handover";
 import { localNameElsewhere, localRequestedElsewhere, updateLocalRequest } from "../db/local-orchestration";
-import type { HandoverQuestion } from "../agents/gateway/tool-approvals";
 import type { LocalHandOns } from "./hand-ons";
-import type { HandoverAsk, LocalElsewherePort } from "./types";
+import type { LocalElsewherePort } from "./types";
 
 type Start = Extract<ElsewhereAction, { operation: "session.create" }>["input"];
 type Sender = { chatId: string; title: string; workspaceId: string; mode: LocalModeLevel; lead: { workspaceId: string; chatId: string } };
 type Begun = Extract<HandoverSent, { chatId: string }>;
 const POLL_MS = 3_000, LISTED = 20, UNNAMED = "Untitled";
 const notFound = () => new LocalOrchestrationError("NOT_FOUND", "That session isn't visible from this chat.");
-
-/** What the person reads before they say yes: who asks is the chat itself; where, which agent, and whose sign-in pays. */
-export function handoverQuestion({ computer, repository, chat, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string): HandoverQuestion {
-  const at = repository ? ` in ${repository}` : "";
-  const details = to.kind === "chat" ? [chat ? `In the chat “${chat}”` : "In an earlier chat"]
-    : [`${agentName(to.provider)}${to.model ? ` · ${to.model}` : ""}`, to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`];
-  return { computer, title: `Let this agent hand work to ${computer}?`, text, details: [...details, `Uses the sign-in on ${computer}`] };
-}
 
 /** One number for one request of one chat, so that asking again never begins it twice. */
 function handoverId(chatId: string, requestId: string): string {

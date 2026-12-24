@@ -15,7 +15,7 @@ import type { EngineProject } from "../../db/projects";
 import { insertLocalLink, localFollowersOf, localRootOf } from "../../db/local-orchestration";
 import { upsertChatMessagesBulk } from "../../db/messages";
 import type { Workspace } from "../../git/types";
-import { handoverQuestion } from "../elsewhere";
+import { handoverQuestion } from "../../../../shared/agent-handover";
 import { LocalOrchestrationService } from "../service";
 import type { TaskDispatch } from "@zeros/protocol/workspace-tools";
 import type {

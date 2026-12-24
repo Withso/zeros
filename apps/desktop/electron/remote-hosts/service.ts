@@ -21,6 +21,8 @@ import type {
 } from "./controller";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import type { HandoverHosts } from "./agent-handover-control";
+import type { HandoutCard } from "../../shared/agent-handout";
+import type { HandoutCarrier, HandoutCarrierDeps } from "./handout-carrier";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
 import type { PairedHost } from "./paired-hosts";
 import { computerName, pairingName } from "../local-commands/device-identity";
@@ -162,6 +164,8 @@ export type RemoteHostsEvent =
   | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
+  /** Everything that agents on connected computers now ask this person to let them hand on. */
+  | { kind: "handouts"; cards: readonly HandoutCard[] }
   | {
     kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
     /** Present only for a resync: a replay continues what the window was last given on an earlier stream. */
@@ -298,10 +302,12 @@ export interface RemoteHostsServiceDeps {
   /** Reads the public half of the owner's SSH identity. Never defaulted either: without one the step is refused. */
   readSshIdentity?: (file: string) => SshIdentityResult;
   /** Absent where there is no Zeros account to register a device with. */
-  registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf"> & Partial<Pick<DeviceRegistrations, "standing" | "again">>;
+  registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf"> & Partial<Pick<DeviceRegistrations, "standing" | "again" | "owners">>;
   notices?: RemoteNotices;
   /** Whether this person has a computer paired. False again once nobody is admitted. */
   hostsChanged?: (any: boolean) => void;
+  /** Carries work between the person's computers for agents on them. */
+  handouts?: Pick<HandoutCarrier, "connected" | "again" | "gone" | "frame" | "press">;
   consent?: {
     devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
@@ -442,6 +448,7 @@ export class RemoteHostsService {
    * notice that what came earlier is no longer valid.
    */
   private readonly shown = new Map<string, string>();
+  private readonly handouts = new Map<string, HandoutCard>();
   /** The pairing of each computer whose connection dropped, while the window keeps what it shows of it. */
   private readonly kept = new Map<string, string>();
   private readonly history = new SavedHistory({
@@ -1168,7 +1175,12 @@ export class RemoteHostsService {
       // Released even when the host list can't be published: each waiter checks the generation and owner itself.
       suspension.release();
     }
-    for (const hostId of this.sessions.keys()) void this.prompts.connected(hostId);
+    if (this.deps.handouts) this.tellHandouts();
+    for (const hostId of this.sessions.keys()) {
+      void this.prompts.connected(hostId);
+      // Nothing could be shown meanwhile.
+      void this.deps.handouts?.again(hostId).catch(() => {});
+    }
   }
 
   /** Whether the revalidation started with `token` is still the one main is waiting on. */
@@ -1323,23 +1335,55 @@ export class RemoteHostsService {
   }
 
   /** The person's computers for work that an agent hands over. Empty while nobody is admitted, or their role is read again. */
-  handoverHosts(): HandoverHosts {
+  handoverHosts(): HandoverHosts & Pick<HandoutCarrierDeps, "owners"> & { asks(hostId: string): Promise<boolean> } {
     const as = <T>(run: (caller: RemoteHostsCaller) => Promise<T>) => { const caller = this.ownerCaller(); return caller ? run(caller) : Promise.resolve(refuse("feature-off")); };
+    const offers = async (hostId: string, names: readonly string[], revision: number) => {
+      const reply = await as(caller => this.read(caller, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}));
+      const catalog = reply.ok ? OperationCatalogSchema.safeParse(reply.result) : null;
+      return !!catalog?.success && names.every(name => catalog.data.operations.some(row => row.operation === name && row.state === "available" && row.revision >= revision));
+    };
     return {
       list: () => {
         const caller = this.ownerCaller();
         return caller ? this.hosts(caller).hosts.map(({ hostId, name, connected, grant, repositoryLabels }) => ({ hostId, name, online: connected, repositories: grant.repositories, labels: repositoryLabels })) : [];
       },
-      takes: async hostId => {
-        const reply = await as(caller => this.read(caller, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}));
-        const catalog = reply.ok ? OperationCatalogSchema.safeParse(reply.result) : null;
-        return !!catalog?.success && ["agent.handover", "agent.handoverApart"].every(name => catalog.data.operations.some(row => row.operation === name && row.state === "available"));
+      takes: hostId => offers(hostId, ["agent.handover", "agent.handoverApart"], 1),
+      carries: hostId => offers(hostId, ["agent.handover", "agent.handoverApart"], 2),
+      asks: hostId => offers(hostId, ["handout.open", "handout.press", "handout.answer"], 1),
+      owners: async () => {
+        const { owner } = this;
+        return owner ? this.deps.registrations?.owners?.(this.current()?.paired() ?? [], { account: owner.account, session: owner.session }) : undefined;
       },
       operate: (hostId, operation, destination, params) => as(caller => this.operate(caller, hostId, operation, destination, params)),
       read: (hostId, operation, destination, params) => as(caller => this.read(caller, hostId, operation, destination, params)),
       pending: hostId => as(caller => this.pending(caller, hostId)),
       status: (hostId, operationId) => as(caller => this.checkStatus(caller, hostId, operationId)),
     };
+  }
+
+  /** Where {@link HandoutCarrier} shows its questions: in the chat that asks. */
+  readonly handoutCards = {
+    show: (card: HandoutCard) => {
+      this.handouts.set(card.askId, card);
+      this.tellHandouts();
+      this.deps.notices?.handout(card);
+    },
+    over: (askId: string) => {
+      const card = this.handouts.get(askId);
+      if (!card) return;
+      this.handouts.delete(askId);
+      this.tellHandouts();
+      this.deps.notices?.answered(card.hostId, askId);
+    },
+  };
+
+  private tellHandouts(): void {
+    this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values()] });
+  }
+
+  /** What the person pressed on such a card. */
+  async pressHandout(caller: RemoteHostsCaller, askId: string, yes: boolean): Promise<RemoteCallResult> {
+    return this.refusal(caller) ?? { ok: true, result: await this.deps.handouts?.press(askId, yes) ?? "over" };
   }
 
   /** What the window lets go of has nothing a replay could go on from: it would ask for a second connection. */
@@ -1604,6 +1648,7 @@ export class RemoteHostsService {
           })) this.deps.notices?.sync(hostId, this.reader(hostId), sync.snapshot, sync.requests);
         },
         onAccess: access => { if (this.generation === generation) void this.accessMoved(hostId, access); },
+        onHandout: frame => { if (this.generation === generation && this.sessions.has(hostId)) this.deps.handouts?.frame(hostId, frame); },
         onAnswered: requestId => {
           if (this.generation !== generation) return;
           this.deps.notices?.answered(hostId, requestId);
@@ -1659,6 +1704,7 @@ export class RemoteHostsService {
       this.draftStreams.set(hostId, stream);
       const since = this.now();
       void session.ended.then(reading => {
+        if ((this.sessions.get(hostId) ?? session) === session) this.deps.handouts?.gone(hostId);
         if (this.draftStreams.get(hostId) === stream && remoteHostStateBlocksExecution(reading.state))
           this.draftStreams.delete(hostId);
         // Only this generation's current session for the host is removed, and the window hears the state it ended in.
@@ -1676,6 +1722,7 @@ export class RemoteHostsService {
     const unconfirmed = [...this.opened].some(([key, known]) => known.saved && key.startsWith(`${hostId}/`));
     void (unconfirmed ? this.promptChats(hostId).catch(() => {}).then(() => this.prompts.connected(hostId)) : this.prompts.connected(hostId));
     void this.checkHistory(hostId);
+    void this.deps.handouts?.connected(hostId).catch(() => {});
     return { ok: true };
   }
 

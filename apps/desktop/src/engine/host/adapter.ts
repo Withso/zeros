@@ -15,6 +15,8 @@ import type { GitAuthor } from "./git-author";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import type { HostAutomationChoices } from "./automation";
+import type { HandoutApp, HostHandouts } from "./handouts";
+import { HANDOUT_READS, type HandoutFrame, type HandoutRead } from "../../../shared/agent-handout";
 import { handoverDigest, handoverLevel, handoverMode, type AgentHandoverResult, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
@@ -417,6 +419,8 @@ export interface HostAdapterDeps {
   github?: HostGithubAccess;
   promptStore?: HostPromptStore;
   handovers?: HostHandovers;
+  /** What agents here ask of their person's open apps, to hand work to another computer. */
+  handouts?: HostHandouts;
   /** What each person lets agents from elsewhere start here. */
   automation?: HostAutomationChoices;
   /** Whether this host asks Zeros' server for work that agents hand to it. */
@@ -2190,7 +2194,7 @@ export class HostAdapter {
     const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
+      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, handouts: offersHandovers(this.deps) && !!this.deps.handouts, scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
@@ -2259,6 +2263,31 @@ export class HostAdapter {
     automation.save(accountId, session.controllerId, setting, this.now());
     if (setting.agents === "disabled") this.endHandovers("disabled", accountId);
     return { saved: true };
+  }
+
+  /** One connection of an app that can carry work. It takes no other device's or person's word. */
+  openHandouts(session: RemotePrincipal, send: (frame: HandoutFrame) => void): { read(request: unknown): HostResult; close(): void } | undefined {
+    const { handouts } = this.deps;
+    if (!handouts || !offersHandovers(this.deps)) return undefined;
+    let app: HandoutApp | undefined;
+    const close = () => { if (app) handouts.gone(app); app = undefined; };
+    return { close, read: request => {
+      const parsed = ReadEnvelopeSchema.safeParse(request), operation = parsed.data?.operation as HandoutRead, spec = HANDOUT_READS[operation];
+      const params = parsed.success ? spec.params.safeParse(parsed.data.params ?? {}) : undefined;
+      if (!parsed.success || !params?.success) return refuse("invalid-params");
+      if (!samePrincipal(parsed.data.principal, session)) return refuse("identity-changed");
+      const { destination } = parsed.data, accountId = this.automationOf(session)?.accountId;
+      if (destination?.kind !== "host" || destination.hostId !== session.hostId) return refuse("invalid-request");
+      if (!accountId || (app && app.accountId !== accountId)) { close(); return refuse("capability-not-granted"); }
+      if (operation === "handout.open") {
+        app ??= { accountId, send: frame => { if (this.automationOf(session)?.accountId === accountId) send(frame); } };
+        return { ok: true, result: HANDOUT_READS[operation].result.parse({ asks: handouts.open(app) }) };
+      }
+      if (!app) return refuse("not-available");
+      if (operation === "handout.press") { const { askId, yes } = params.data as { askId: string; yes: boolean }; return { ok: true, result: { go: handouts.press(app, askId, yes) } }; }
+      const { askId, answer } = params.data as Extract<typeof params.data, { answer: unknown }>;
+      return { ok: true, result: { taken: handouts.answer(app, askId, answer) } };
+    } };
   }
 
   /** What waits here from agents elsewhere won't start: for one person, or for everybody. What runs goes on. */
@@ -2362,7 +2391,7 @@ export class HostAdapter {
    * Work from an agent elsewhere. This host decides, with the shared rule and what it knows itself; the line only vouches for
    * the person. When the answer is `ask`, their app shows the question and sends the same document again with their yes.
    */
-  private async handOver(operationId: string, { handover, agreed }: HandoverParams, place: RemoteResolvedTarget, session: RemotePrincipal, destination: string | null,
+  private async handOver(operationId: string, { handover, agreed, carried }: HandoverParams, place: RemoteResolvedTarget, session: RemotePrincipal, destination: string | null,
     passedOn = false): Promise<AgentHandoverResult> {
     const { handovers, port } = this.deps, prompts = this.prompts, { handoverId, to, startedBy: { chat: first } } = handover;
     if (!handovers || !prompts || this.queueClosed || place.kind === "host") throw new HostFailure("host-operation-failed");
@@ -2377,7 +2406,8 @@ export class HostAdapter {
     if (before) return before;
     const chatId = to.kind === "chat" ? to.chat.chatId : handoverId;
     // What takes time comes first: between the decision and the start of work in a chat that is there, nothing can change.
-    const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId;
+    const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId &&
+      (!carried || (handover.from.chat.at === "computer" && handovers.workedIn(chatId, handover.from.chat.computerId, sender.accountId ?? "")));
     const available = !port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider);
     this.assertAccess(session, "run-agent", place, destination);
     this.assertAccess(session, "read", place, destination);
@@ -2389,7 +2419,7 @@ export class HostAdapter {
       place: { at: "computer", computerId: this.deps.hostId }, accountId: sender.accountId ?? "", now: this.now(),
       // A project is named by this host's own id for the repository, which the person's app has from it.
       project: { projectId: repositoryId, revision: this.automationPlace(session.controllerId, repositoryId)?.revision ?? null, runAgents: true, createWorkspace: this.finalCheck(session, "create-workspace", place, destination).ok },
-      administrator: this.deps.access?.elsewhere ?? null, setting: this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId), ownCloud: false, passedOn,
+      administrator: this.deps.access?.elsewhere ?? null, setting: this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId), ownCloud: false, passedOn, carried: carried ?? null,
       arrived: handovers.arrived(handover, this.now()),
       // A new chat works from the moment it is decided, not only once it is made.
       chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handoverId && other === chain).length,

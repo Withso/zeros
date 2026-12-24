@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import { mcpServerOrigin, mcpToolAskTitle } from "@zeros/protocol/mcp-tool-ask";
+import type { HandoverQuestion } from "../../../../shared/agent-handover";
 import type { AgentGatewayEvents } from "../types";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../adapters/shared/constants";
 import type { McpToolApprovalRequest, McpToolDecision } from "./callers";
@@ -42,7 +43,6 @@ export function mcpToolApprovalRequest(request: McpToolApprovalRequest, permissi
 }
 
 /** Work for another computer, in full, for the person alone: once, never by a saved rule, and never by an agent. */
-export interface HandoverQuestion { computer: string; title: string; text: string; details: string[] }
 export function handoverAskRequest(executionId: string, { title, text, details }: HandoverQuestion, permissionId: string): RequestPermissionRequest {
   return {
     sessionId: executionId, executionId,

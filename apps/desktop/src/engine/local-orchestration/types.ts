@@ -10,7 +10,7 @@
 // lifecycle operation.
 // ──────────────────────────────────────────────────────────
 
-import type { AgentHandoverDraft, HandoverChat, HandoverComputer, HandoverSent } from "../../../shared/agent-handover";
+import type { AgentHandoverDraft, HandoverAsk, HandoverChat, HandoverComputer, HandoverSent } from "../../../shared/agent-handover";
 import type { InitializeResponse, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import type { LocalMessageChatRef, LocalMessageNote } from "@zeros/protocol/agent-messages";
@@ -129,8 +129,6 @@ export interface LocalElsewherePort {
   /** The question in the sending chat. Only the person can say yes, never an agent. */
   confirm(chatId: string, ask: HandoverAsk, signal?: AbortSignal): Promise<boolean>;
 }
-/** `repository`: where a new chat goes. `chat`: the name of one that is there, when it got one. */
-export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; draft: AgentHandoverDraft }
 
 export interface LocalOrchestrationPorts {
   /** Absent without an app that could reach another computer. */
