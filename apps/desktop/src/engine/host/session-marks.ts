@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { endProcesses, readProcesses, type Processes } from "../agents/adapters/shared/processes";
@@ -149,7 +149,7 @@ export class SessionMarks {
     if (!shells || !this.system.shells) return variables;
     try {
       const files = this.startFiles(session), file = this.file(mark);
-      if (!existsSync(file)) writeFileSync(file, "", { mode: 0o400 });
+      try { writeFileSync(file, "", { flag: "wx", mode: 0o400 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
       return { ...variables, ...files, [SHELL_FILE]: file };
     }
     catch { console.error("Commands that agents leave running on this Mac may not all be found: their shell could not be prepared."); return variables; }
