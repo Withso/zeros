@@ -154,6 +154,11 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'publish-refused': 'GitHub did not allow this push with your account. Nothing was pushed.',
   'fetch-refused': 'GitHub did not let your account read this repository. Nothing was fetched.',
   'github-unavailable': 'Zeros could not check your GitHub access. Nothing was pushed or fetched. Try again.',
+  // Why a push or fetch stopped on that computer, before anything left it. An app from before them says only that it was refused.
+  'git-folder-refused': 'This repository shares its Git data with another folder, so Zeros can’t push or fetch here. Nothing was pushed or fetched. Use a full clone instead.',
+  'github-denied': 'GitHub didn’t accept the access for this repository. Nothing was pushed or fetched. Check that the Zeros GitHub App may use it, then try again.',
+  'github-unreachable': 'This computer couldn’t reach GitHub. Nothing was pushed or fetched. Check its internet connection, then try again.',
+  'git-stopped': 'Git stopped with an error on this computer. Nothing was pushed or fetched. Its log says where.',
   'device-clock-wrong': 'This took too long, or the clock on this device is wrong. Try again.',
   'github-not-set': 'The owner of this computer has not said which GitHub repository this is.',
 } as const;

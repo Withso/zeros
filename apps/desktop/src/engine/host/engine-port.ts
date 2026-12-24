@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSync, openSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
-import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
+import { approvedScope, exchangeBranch, TransferStopped, type PublishBinding, type PublishScope } from "./publish-branch";
 import { createHostWorkspaceFromBranch } from "../git/cross-tool";
 import { createHostChild } from "./child-chat";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
@@ -1259,8 +1259,8 @@ export class RealHostEnginePort implements HostEnginePort {
         });
         return { paths };
       } catch (error) {
-        // Even a failed reply after update-ref may represent a published commit.
-        if (dispatched) throw new CheckoutUncertain();
+        // Even a failed reply after update-ref may represent a published commit. GitHub refusing the push itself is certain.
+        if (dispatched && !(error instanceof TransferStopped && error.nothingSent)) throw Object.assign(new CheckoutUncertain(), { cause: error });
         throw error;
       }
     }));

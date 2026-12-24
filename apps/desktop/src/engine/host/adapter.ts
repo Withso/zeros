@@ -1208,7 +1208,7 @@ export class HostAdapter {
     if (!port.publishWaits?.(id)) return refuse("wrong-request");
     if (decision === "deny") port.endPublish?.(id, { state: "declined" });
     else {
-      const work = this.publishNow(session, scope, target, request, facts, consent!, id).catch(() => { this.endPublish(id, "github-unavailable"); })
+      const work = this.publishNow(session, scope, target, request, facts, consent!, id).catch(() => { this.endPublish(id, "host-failed"); })
         .finally(() => this.editing.delete(work));
       this.editing.add(work);
     }
@@ -1235,11 +1235,17 @@ export class HostAdapter {
       const first = await send(null);
       // It was published before. The host itself proves that this branch contains the commit it names.
       return first?.state === "conflict" && first.sha ? send(first.sha) : first;
+    }).catch((error: unknown) => {
+      // The push began and its end never came back. Asked again, the host first looks at what GitHub has.
+      if (error instanceof CheckoutUncertain) return null;
+      throw error;
     });
-    if ("refusal" in sent) return this.endPublish(id, sent.refusal, here);
-    if (sent.result?.state !== "published") return this.endPublish(id, sent.result?.state ?? "github-unavailable", here);
+    if (!sent) return this.endPublish(id, "push-unfinished");
+    if ("refusal" in sent) return this.endPublish(id, sent.refusal === "host-operation-failed" ? "host-failed" : sent.refusal, here);
+    if (sent.result?.state !== "published") return this.endPublish(id, sent.result?.state ?? "changed", here);
     const opened = await github!.openPullRequest(scope, consent.pullRequest, pullRequest, allowed);
-    if (opened?.state !== "pull-request") return this.endPublish(id, opened?.reason ?? "github-unavailable", { done: "pushed" });
+    if (opened?.state !== "pull-request")
+      return this.endPublish(id, !opened ? "pull-request-unavailable" : opened.reason === "not-allowed" ? "capability-not-granted" : opened.reason, { done: "pushed" });
     port.endPublish?.(id, { state: "opened", number: opened.number, url: opened.url, existing: opened.existing, ...(facts.leftOut.length && { leftOut: remoteSomeFilesText(someFiles(facts.leftOut)) }) });
   }
 
