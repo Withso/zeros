@@ -135,6 +135,14 @@ describe("describePermission", () => {
     const no = html.match(/<button\b[^>]*>.*?>No<.*?<\/button>/)?.[0];
     expect(no).toContain("↵");
   });
+  it("shows Zeros' own Always between the two, and No stays the one that Enter takes", () => {
+    const options = [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }, { optionId: "allow_always", name: "Always allow in web", kind: "allow_always" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+    const show = (change: object) => renderToStaticMarkup(createElement(PermissionCard, { request: { ...req("other", "x", {}), title: "Let this agent hand work to Server?", options, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true, ...change } as RequestPermissionRequest, onRespond: () => {} }));
+    const buttons = (html: string) => (html.match(/<button\b.*?<\/button>/gs) ?? []).map(button => button.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
+    expect(buttons(show({ offersAlways: true }))).toEqual(["Approve once", "Always allow in web", "No ↵"]);
+    // Another agent's card that must be answered once never gets it by naming the option alone.
+    expect(buttons(show({}))).toEqual(["Approve once", "No ↵"]);
+  });
   it("shows a Read's file (relative) + file icon — the Task 3 fix", () => {
     // Claude Read: kind arrives as "other", file_path is ABSOLUTE.
     const d = describePermission(

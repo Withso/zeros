@@ -20,7 +20,7 @@ export class HandoverLine {
 
   readonly available = (): boolean => this.others;
   readonly computers = (signal?: AbortSignal) => this.ask("computers", {}, signal);
-  readonly send = (draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal) => this.ask("send", { draft, agreed }, signal);
+  readonly send = (draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal, always = false) => this.ask("send", { draft, agreed, ...(always && { always }) }, signal);
   readonly read = (at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen: { after?: string | undefined; known?: HandoverChat["state"] | undefined } = {}) =>
     this.ask("read", { ...at, messages, ...seen }, signal);
   readonly stop = (handoverId: string, signal?: AbortSignal) => this.ask("stop", { handoverId }, signal);
