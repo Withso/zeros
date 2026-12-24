@@ -213,6 +213,13 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha
 ```
 
+It runs on `main` after each change to the app and before a TestFlight upload, not on pull requests: it takes about an
+hour there. Before merging, run the same steps on a Mac, or this workflow on the branch, whole or for some tests only:
+
+```sh
+gh workflow run ios.yml --ref <branch> -f tests="ZerosUITests/LaunchTests ZerosTests"
+```
+
 ## Distribute Alpha through TestFlight
 
 After merge, Arun selects **Run workflow** on [iOS Alpha TestFlight](https://github.com/Withso/zeros/actions/workflows/ios-testflight.yml)
@@ -237,8 +244,8 @@ Run `xcodegen generate` afterward to restore the simulator project.
 The build number is 1000 plus the workflow run number. Dispatch a **new run**
 to retry; re-running an existing run cannot upload the same number again.
 After Apple processes the build, select it for the intended tester group in
-App Store Connect. Testers install **Zeros Alpha** in TestFlight. Pushes and
-pull requests still use the unsigned simulator workflow only.
+App Store Connect. Testers install **Zeros Alpha** in TestFlight. Pushes to
+`main` use the unsigned simulator workflow only.
 
 Automatic signing on a fresh runner may create a new **Apple Development**
 certificate for each archive. Apple limits the number of active certificates.
