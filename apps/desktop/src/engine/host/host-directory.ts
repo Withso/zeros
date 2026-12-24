@@ -78,13 +78,13 @@ export class HostDirectory implements HostAccessDirectory {
     const store = new HostDirectoryStore(deps.db);
     const saved = store.read();
     if (!saved) return null;
-    const { machineId, origin, trust, directory, age } = saved;
-    return new HostDirectory(deps, store, machineId, origin, trust, directory, new DirectoryAge(deps.clock ?? ownClock, age));
+    const { machineId, origin, trust, directory, age, paused } = saved;
+    return new HostDirectory(deps, store, machineId, origin, trust, directory, new DirectoryAge(deps.clock ?? ownClock, age), paused);
   }
 
   private constructor(
     private readonly deps: HostDirectoryDeps, private readonly store: HostDirectoryStore, private readonly machineId: string,
-    readonly origin: string, private trust: DirectoryTrust, private held: RemoteDirectory | null, private age: DirectoryAge,
+    readonly origin: string, private trust: DirectoryTrust, private held: RemoteDirectory | null, private age: DirectoryAge, private paused: boolean,
   ) {
     this.listed = new Set(store.listedDevices());
     this.index();
@@ -105,8 +105,9 @@ export class HostDirectory implements HostAccessDirectory {
   /** No device is let in here by Zeros. */
   get unlisted(): boolean { return this.held !== null && this.people.size === 0; }
 
-  /** `directory-required` and `directory-expired` are everyone's: nobody lost access, the host just can't tell who has it. */
+  /** The first three are everyone's: nobody lost access. Zeros paused it, or the host can't tell who has it. */
   refusal(controllerId: string): RemoteAuthorityRefusal | null {
+    if (this.paused) return "remote-access-paused";
     if (!this.held) return "directory-required";
     if (this.expired) return "directory-expired";
     if (this.person(controllerId)) return null;
@@ -351,7 +352,7 @@ export class HostDirectory implements HostAccessDirectory {
    */
   question(atOnce = false): DirectoryQuestion {
     const clock = this.clock;
-    const wait = this.held !== null && (this.behind || !atOnce && this.age.within(Math.min(FRESH_MS, (this.held.maxAgeMs ?? Infinity) / 4)));
+    const wait = this.held !== null && (this.behind || !atOnce && !this.paused && this.age.within(Math.min(FRESH_MS, (this.held.maxAgeMs ?? Infinity) / 4)));
     const nonce = randomBytes(32).toString("base64url");
     const signed = hostSigned(this.deps.signer, REMOTE_DIRECTORY_CONTEXTS.request, {
       ...this.deps.identity, nonce, at: clock.wall(), formats: { ...REMOTE_DIRECTORY_FORMATS },
@@ -380,6 +381,7 @@ export class HostDirectory implements HostAccessDirectory {
     if (answer.directory.machine.machineId !== this.machineId) return { ok: false, reason: "wrong-host" };
     this.trust = trust;
     this.held = answer.directory;
+    this.paused = false;
     this.age = age;
     this.index();
     try {
@@ -391,6 +393,15 @@ export class HostDirectory implements HostAccessDirectory {
       this.onRenewed();
     }
     return { ok: true, changed: answer.changed, fresh: true };
+  }
+
+  /**
+   * Zeros paused connections between computers: from here on nobody is let in, whatever the directory held says, and
+   * across a restart. Only a directory signed after that ends it. Throws, once everyone was told, when it can't be saved.
+   */
+  pause(): void {
+    this.paused = true;
+    try { this.store.pause(this.clock.wall()); } finally { this.tell(); }
   }
 
   /** Looks at the clocks. When the limit has just passed, everyone is refused already, and is told here. */

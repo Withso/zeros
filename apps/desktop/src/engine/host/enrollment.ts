@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { z } from "zod";
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import {
   RemoteMachineDetailSchema, RemoteMachineEnrolledSchema, remoteMachineHostProof, type RemoteMachineDetail, type RemoteMachinePersonSchema,
 } from "@zeros/protocol/remote-machines";
@@ -146,6 +147,7 @@ const REFUSED: Record<string, string> = {
   machine_trust_off: "This computer does not allow trusted people yet. Turn that on first: zeros host people trust on.",
   machine_directory_full: "This computer has too many people and projects for one list. Remove some first.",
   machine_personal: "This is a personal computer: only its owner uses it.",
+  "remote-access-paused": REMOTE_AUTHORITY_REFUSALS["remote-access-paused"],
   project_name_taken: "This organization already has a project with that name.",
 };
 

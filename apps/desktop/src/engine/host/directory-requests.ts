@@ -1,3 +1,4 @@
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { REMOTE_DIRECTORY_MAX_BYTES, type RemoteSignedText } from "@zeros/protocol/remote-directory";
 import type { DirectoryRefusal } from "./directory-trust";
 import type { HostDirectory } from "./host-directory";
@@ -6,11 +7,12 @@ import { RelayRetry } from "./relay-retry";
 /** Sends one signed question. It rejects with {@link DirectoryNotAnswered} when the control plane says no. */
 export type AskDirectory = (question: RemoteSignedText, signal: AbortSignal) => Promise<unknown>;
 
+/** `paused`: it said that connections between computers are paused for everyone. */
 export class DirectoryNotAnswered extends Error {
-  constructor(readonly status: number) { super(`The control plane answered ${status}`); }
+  constructor(readonly status: number, readonly paused = false) { super(`The control plane answered ${status}`); }
 }
 
-export type DirectoryProblem = DirectoryRefusal | "not-answered" | "refused" | "not-saved";
+export type DirectoryProblem = DirectoryRefusal | "not-answered" | "refused" | "paused" | "not-saved";
 
 const KEPT = "This host keeps the last list it had until that is too old.";
 const NOT_OURS = `This host did not accept the list of people Zeros sent. ${KEPT} If this stays, release this host and enroll it again.`;
@@ -18,6 +20,7 @@ const NOT_OURS = `This host did not accept the list of people Zeros sent. ${KEPT
 export const DIRECTORY_PROBLEM_TEXT: Readonly<Record<DirectoryProblem, string>> = {
   "not-answered": `This host can't reach Zeros to ask who may use it. ${KEPT}`,
   refused: `Zeros did not answer who may use this host. ${KEPT} Check that the clock is right and that nobody released this host.`,
+  paused: REMOTE_AUTHORITY_REFUSALS["remote-access-paused"],
   "not-saved": "This host could not save its list of people. Free some disk space.",
   "unreadable-format": `Update Zeros on this computer: its list of people is newer than this version reads. ${KEPT}`,
   invalid: NOT_OURS, "too-large": NOT_OURS, unsigned: NOT_OURS, "wrong-host": NOT_OURS, "not-fresh": NOT_OURS, conflict: NOT_OURS,
@@ -37,6 +40,9 @@ const HELD_MS = 5_000;
 const SPACING_MS = 250;
 /** The longest wait after refusals: how late a removal can be once the control plane answers again. */
 const LONGEST_WAIT_MS = 5 * 60_000;
+/** While connections are paused: how late their end can be. */
+const PAUSED_WAIT_MS = 30_000;
+const REFUSAL_LIMIT = 4 * 1024;
 
 /**
  * Asks over HTTPS, or loopback HTTP for a test. The answer is read to a limit
@@ -50,18 +56,28 @@ export function askDirectoryAt(origin: string, options: { headers?: Record<strin
     const response = await (options.fetcher ?? fetch)(url, {
       method: "POST", redirect: "error", signal, headers: { ...options.headers, "content-type": "application/json" }, body: JSON.stringify(question),
     });
+    if (response.status === 503) throw new DirectoryNotAnswered(503, await saysPaused(response));
     if (response.status !== 200 || !response.body) {
       await response.body?.cancel().catch(() => undefined);
       throw new DirectoryNotAnswered(response.status);
     }
-    const parts: Uint8Array[] = [];
-    let size = 0;
-    for await (const part of response.body as unknown as AsyncIterable<Uint8Array>) {
-      if ((size += part.byteLength) > REPLY_LIMIT) throw new Error("The directory is too large");
-      parts.push(part);
-    }
-    return JSON.parse(Buffer.concat(parts).toString("utf8")) as unknown;
+    return bodyOf(response, REPLY_LIMIT);
   };
+}
+
+async function bodyOf(response: Response, limit: number): Promise<unknown> {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of (response.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
+    if ((size += part.byteLength) > limit) throw new Error("The answer is too large");
+    parts.push(part);
+  }
+  return JSON.parse(Buffer.concat(parts).toString("utf8")) as unknown;
+}
+
+async function saysPaused(response: Response): Promise<boolean> {
+  const body = await bodyOf(response, REFUSAL_LIMIT).catch(() => null) as { error?: { code?: unknown } } | null;
+  return body?.error?.code === "remote-access-paused";
 }
 
 export interface DirectoryRequestOptions {
@@ -93,7 +109,7 @@ export class DirectoryRequests {
   /** Until this run was answered once, nobody knows whether what was saved still holds. */
   private first = true;
 
-  constructor(private readonly directory: Pick<HostDirectory, "question" | "take" | "look" | "save">, private readonly send: AskDirectory,
+  constructor(private readonly directory: Pick<HostDirectory, "question" | "take" | "pause" | "look" | "save">, private readonly send: AskDirectory,
     private readonly options: DirectoryRequestOptions = {}) {
     this.retry = new RelayRetry(options.random);
     this.timing = { look: LOOK_MS, held: HELD_MS, timeout: DIRECTORY_REQUEST_TIMEOUT_MS, ...options.timing };
@@ -185,6 +201,12 @@ export class DirectoryRequests {
     if (!(error instanceof DirectoryNotAnswered)) {
       this.report("not-answered");
       return this.retry.next({ kind: "failed" });
+    }
+    if (error.paused) {
+      let saved = true;
+      try { this.directory.pause(); } catch { saved = false; }
+      this.report(saved ? "paused" : "not-saved");
+      return PAUSED_WAIT_MS;
     }
     this.report("refused");
     return this.retry.next({ kind: "refused", status: error.status });
