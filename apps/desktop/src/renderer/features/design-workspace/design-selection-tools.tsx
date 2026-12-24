@@ -36,8 +36,6 @@ const HANDLES = "[data-design-inline-spacing]";
 const CANVAS_TOOLS = '[data-design-canvas-tools-rail] [role="toolbar"]';
 /** On the canvas while a press holds something, anywhere in the window. */
 export const DESIGN_PRESSED = "data-design-pressed";
-/** Keys that act on the selection from the canvas, but on a tool from a tool. */
-const TOOL_KEYS = new Set(["Enter", " ", "Tab", "ArrowUp", "ArrowDown", "Backspace", "Delete"]);
 
 export type DesignSelectionPanel = "layers" | "style";
 
@@ -45,8 +43,6 @@ export type DesignSelectionPanel = "layers" | "style";
  * which is where Style opens as well. */
 export function designSelectionPanelShortcut(event: KeyboardEvent): DesignSelectionPanel | null {
   if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return null;
-  // A closed select keeps its letters: they jump to an entry.
-  if ((event.target as Element | null)?.closest('[role="combobox"]')) return null;
   if (matchesShortcutLetter(event, "s")) return "style";
   return !event.shiftKey && matchesShortcutLetter(event, "l") ? "layers" : null;
 }
@@ -409,7 +405,6 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       data-measuring={measuring ? "" : undefined}
       // A click leaves the keyboard with the canvas.
       onMouseDown={(event) => event.preventDefault()}
-      onKeyDown={(event) => { if (TOOL_KEYS.has(event.key)) event.stopPropagation(); }}
       className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none data-measuring:pointer-events-none data-measuring:opacity-0 data-measuring:transition-none data-yielding:pointer-events-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
     >
       <Tooltip label="Layers" shortcut="L" side="bottom">
