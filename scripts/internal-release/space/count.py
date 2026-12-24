@@ -1,11 +1,13 @@
 # What a closed space holds: its folders, files that are open but have no name any more, and file locks. It prints one JSON line.
 # What it can't look into, or not in time, it calls unknown, never nothing.
 # usage: count.py <group> <seconds> <"frozen" while nothing in the space can move, else "-"> <folder>...
-import json, os, stat, subprocess, sys, threading, time
+import json, os, resource, stat, subprocess, sys, threading, time
 
 group, until, frozen, folders = sys.argv[1], time.monotonic() + float(sys.argv[2]), sys.argv[3] == "frozen", sys.argv[4:]
 unknown, closed, opened = False, False, []
 left = lambda: max(0.1, until - time.monotonic())
+_, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
 
 def ask(*command):
     """Its answer, or None when it didn't end in time. It also notes when a folder was closed to it."""
@@ -31,10 +33,11 @@ def open_closed():
         names = [name for name in found.split(b"\0") if name]
         if not names: return True
         for name in names:
-            before = os.lstat(name)
-            if not stat.S_ISDIR(before.st_mode): return False
-            opened.append((name, stat.S_IMODE(before.st_mode)))
-            os.chmod(name, stat.S_IMODE(before.st_mode) | 0o500)
+            # By the folder itself, not by its name: Git, which the app runs outside, may put a link in its place meanwhile.
+            folder = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
+            mode = stat.S_IMODE(os.fstat(folder).st_mode)
+            opened.append((folder, mode))
+            os.chmod("/proc/self/fd/%d" % folder, mode | 0o500)
     return False
 
 def holds():
@@ -87,8 +90,8 @@ try:
     closed = False
     size, files = holds()
 finally:
-    for name, mode in reversed(opened):
-        try: os.chmod(name, mode)
+    for folder, mode in reversed(opened):
+        try: os.chmod("/proc/self/fd/%d" % folder, mode)
         except OSError: pass
 bare, locks = nameless()
 print(json.dumps({"bytes": size + bare, "files": files, "locks": locks, "unknown": unknown or closed, "closed": closed}))

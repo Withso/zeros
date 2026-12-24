@@ -81,9 +81,9 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
     ...tools.flatMap(path => ["--ro-bind", path, path]), "--ro-bind", door, "/run/door.sock", "--ro-bind", join(HERE, "inside.py"), "/run/inside.py", "--chdir", "/workspace"];
   const [program, ...prefix] = group.prefix;
   // What waits to be told to the account's programs is counted for all of them together, so a space gets a small part.
-  // A crash would be written outside of it.
+  // With 1, and only then, the kernel starts no program for a crash, which would run outside.
   // Its settings travel in a pipe: the process list would show this computer's folders to whoever is inside.
-  const child = spawn(program, [...prefix, "/usr/bin/prlimit", "--sigpending=2048:2048", "--core=0:0", "--", bwrap, "--args", "7", "/usr/bin/python3", "-I", "-S", "/run/inside.py", "6", String(PORT)], {
+  const child = spawn(program, [...prefix, "/usr/bin/prlimit", "--sigpending=2048:2048", "--core=1:1", "--", bwrap, "--args", "7", "/usr/bin/python3", "-I", "-S", "/run/inside.py", "6", String(PORT)], {
     cwd: folder, env: { PATH: "/usr/bin:/bin", ...(process.env.XDG_RUNTIME_DIR && { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS ?? "" }) },
     stdio: ["ignore", "ignore", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe"] });
   let said = "", next = 0, ready;

@@ -7,7 +7,7 @@
 // Progress goes to stderr, one JSON line to stdout. If one check fails, this system stays refused.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { createServer as createWebServer } from "node:http";
 import { homedir, totalmem } from "node:os";
@@ -223,6 +223,28 @@ for name, family, kind, protocol in (("vsock", 40, 1, 0), ("crypto", 38, 5, 0), 
       equal(out.trim().split("\n").join(", "), "fallocate 95, io_uring 38, bpf 1, perf 1, userfaultfd 38, unshare 1, clone3 38, io_setup 38, type 1, vsock 97, crypto 97, packet 97, events 93, audit 93, routes OPEN, ip4 OPEN, ip6 OPEN, unix OPEN", "calls");
       holds(statOf(join(s.temp, "big")) === 0, "a file grew all the same");
     } finally { await close(s); }
+  },
+  "a crash inside starts nothing outside": async () => {
+    const crash = (more = "") => `
+import ctypes, os, resource
+child = os.fork()
+if child == 0:
+    ${more}
+    ctypes.string_at(0)
+_, status = os.waitpid(child, 0)
+print(os.WTERMSIG(status), "written" if os.WCOREDUMP(status) else "nothing", resource.getrlimit(resource.RLIMIT_CORE))`;
+    const records = () => existsSync("/var/crash") ? readdirSync("/var/crash").map(name => name + statSync(join("/var/crash", name)).mtimeMs).sort().join() : "", before = records();
+    const s = await space();
+    try {
+      equal((await s.run(python(crash("for most in ((0, 1), (0, 0), (1, 1)): resource.setrlimit(resource.RLIMIT_CORE, most)")))).out.trim(), "11 nothing (1, 1)", "inside");
+      equal(records(), before, "the computer's records changed");
+    } finally { await close(s); }
+    // Where a program of the computer's writes crashes down, the usual limit of 0 doesn't stop it. With another copy of Python, for which Ubuntu keeps no record.
+    if (!read("/proc/sys/kernel/core_pattern").startsWith("|")) return;
+    const copy = join(root, "python3");
+    copyFileSync(realpathSync("/usr/bin/python3"), copy);
+    const outer = spawnSync("/usr/bin/prlimit", ["--core=0:0", "--", copy, "-I", "-c", crash()], { encoding: "utf8" }).stdout.trim();
+    equal(outer, "11 written (0, 0)", "the control");
   },
   "tools find an ordinary computer": async () => {
     const s = await space();
