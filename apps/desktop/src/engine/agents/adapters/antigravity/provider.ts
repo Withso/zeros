@@ -2,6 +2,7 @@ import type { AcpProviderDescriptor } from "../acp/descriptor";
 import { resolveAcpRuntime } from "../acp/runtime";
 import {
   antigravityAcpArgs,
+  antigravityApiKeyDir,
   antigravityAuthenticateMethod,
   antigravityCredentialReady,
   antigravityEnvironment,
@@ -10,6 +11,7 @@ import { antigravityPackage } from "./runtime";
 import { acpCredentialSnapshot } from "../../provider-credentials";
 import { antigravityFailureNotice, enrichAntigravityUpdate, markAntigravityMcpCall } from "./updates";
 import { readAntigravityUsage } from "./usage";
+import { askFirst } from "./ask-first";
 import { ANTIGRAVITY_HOST_DIR_ENV, prepareAntigravityHost } from "./host";
 import { openCodeOutsideInstructionLink, shownPath } from "../opencode/instruction-links";
 
@@ -47,11 +49,9 @@ export const antigravityProvider: AcpProviderDescriptor = {
       const { args, guard } = await prepareAntigravityHost(host, context.cwd, context.env?.HOME);
       return { cwd: context.cwd, env: context.env ?? {}, args: [...await antigravityAcpArgs(false), ...args], guard };
     }
-    return {
-      cwd: context.cwd,
-      env: context.env ?? {},
-      args: await antigravityAcpArgs(credential?.method === "api-key"),
-    };
+    const keyed = credential?.method === "api-key";
+    const args = await antigravityAcpArgs(keyed), asks = askFirst(keyed ? antigravityApiKeyDir() : undefined, context.env?.HOME);
+    return { cwd: context.cwd, env: context.env ?? {}, args: [...args, ...(asks?.args ?? [])], guard: asks?.guard };
   },
   account: {
     async readQuota(opts) {

@@ -39,12 +39,14 @@ export interface AcpLaunch {
   guard?: AcpSessionGuard;
 }
 
-/** Set by a provider for a session a person on another device answers for. */
+/** Set by a provider for a session whose limits Zeros has to hold itself, such as one a person on another device answers for. */
 export interface AcpSessionGuard {
   /** Proves on this connection that the provider's own limits hold, before the chat's session opens. */
   check(request: (method: string, params: Record<string, unknown>) => Promise<unknown>): Promise<void>;
   /** What needs no person. May name the tool as the host knows it. */
   decide(toolCall: Record<string, unknown>, mcpServers: readonly string[]): "allow" | "ask";
+  /** What to say when this tool ran in a mode that asks, without a question before it. Then the turn is stopped. */
+  unasked?(tool: string, modeId: string | undefined): string | undefined;
 }
 
 export interface AcpExtensionContext {
