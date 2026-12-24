@@ -1,0 +1,66 @@
+name: Alpha test accounts' staff role
+# For one trial of connected computers. Both accounts are fixed in apps/control-plane/src/alpha-test-staff.ts.
+# Remove this file, its script and that module when the trial is over.
+on:
+  workflow_dispatch:
+    inputs:
+      change:
+        description: Give both test accounts the developer role, or take it away
+        required: true
+        type: choice
+        options: [take, give]
+        default: take
+      mode:
+        description: Only look, or apply
+        required: true
+        type: choice
+        options: [look, apply]
+        default: look
+permissions:
+  contents: read
+jobs:
+  role:
+    name: ${{ inputs.mode }} ${{ inputs.change }}
+    if: github.event_name == 'workflow_dispatch' && github.event.repository.fork == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: alpha
+    # A lock of its own: in the releases' one, starting this would cancel a release that waits there.
+    concurrency:
+      group: alpha-test-staff
+      cancel-in-progress: false
+    env:
+      RELEASE_CHANNEL: alpha
+      RELEASE_SHA: ${{ github.sha }}
+      RELEASE_BRANCH: ${{ github.ref_name }}
+      PLANETSCALE_ORG: ${{ vars.PLANETSCALE_ORG }}
+      PLANETSCALE_DATABASE: ${{ vars.PLANETSCALE_DATABASE }}
+      PLANETSCALE_BRANCH: ${{ vars.PLANETSCALE_BRANCH }}
+      TEST_STAFF_CHANGE: ${{ inputs.change }}
+      TEST_STAFF_MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --dir apps/control-plane install --frozen-lockfile --ignore-scripts
+      - name: Look at or change the role, and read it back
+        env:
+          PLANETSCALE_SERVICE_TOKEN_ID: ${{ secrets.PLANETSCALE_SERVICE_TOKEN_ID }}
+          PLANETSCALE_SERVICE_TOKEN: ${{ secrets.PLANETSCALE_SERVICE_TOKEN }}
+        run: pnpm exec tsx scripts/release/alpha-test-staff.ts
+      - name: Keep the record of the short database login
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: alpha-test-staff-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .context/release/alpha-test-staff.json
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 90
