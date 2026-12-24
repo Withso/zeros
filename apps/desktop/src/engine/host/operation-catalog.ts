@@ -16,7 +16,7 @@ import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "./operation-params";
 export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object.freeze({
   "repository.prepare": 2,
   "git.merge": 2, "git.abort": 2, "git.continue": 2, "git.fetch": 2, "git.push": 2,
-  "git.branches": 2, "git.tagList": 2, "hostAgents.list": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "chats.queue": 2, "workspace.access": 2, AGENT_PROMPT: 2, AGENT_CANCEL: 2,
+  "git.branches": 2, "git.tagList": 2, "hostAgents.list": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "chats.queue": 2, "workspace.access": 2, "agent.handover": 2, "agent.handoverApart": 2, AGENT_PROMPT: 2, AGENT_CANCEL: 2,
 });
 
 type Missing = Pick<UnsupportedOperation, "reason" | "detail">;
@@ -26,6 +26,7 @@ const notSetUp = (detail: string): Missing => ({ reason: "not-set-up", detail })
 /** What a host may lack, the operations that need it, and how a client is told. */
 export const HOST_FEATURE_OPERATIONS = {
   handovers: { missing: absent, operations: ["agent.handover", "agent.handoverApart"] },
+  handouts: { missing: absent, operations: ["handout.open", "handout.press", "handout.answer"] },
   automation: { missing: absent, operations: ["hostAutomation.show", "hostAutomation.set"] },
   scripts: { missing: absent, operations: [...Object.keys(REMOTE_SCRIPT_CHANGES), ...Object.keys(REMOTE_SCRIPT_READS)] },
   publishing: { missing: notSetUp("github"), operations: ["git.fetch", "git.push", "git.merge"] },

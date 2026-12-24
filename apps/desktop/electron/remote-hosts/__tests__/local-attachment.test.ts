@@ -55,7 +55,8 @@ async function setup() {
       api: () => "https://example.invalid",
       lookup: async () => { if (options.offline) throw new Error("offline"); return { accountId: account, staffRole: "developer" }; },
     });
-    const service = new RemoteHostsService({ consent: options.consent, controller: () => controller, authorizer, identity: () => identity, emit: () => {}, scanSshHost: scan as never });
+    const service = new RemoteHostsService({ consent: options.consent, controller: () => controller, authorizer, identity: () => identity, emit: () => {}, scanSshHost: scan as never,
+      setupName: () => "studio" });
     const close = () => service.contentsEnded(caller.contents);
     cleanups.push(close);
     const shown = () => service.hosts(caller).hosts;
@@ -343,6 +344,29 @@ describe.skipIf(onWindows)("this computer's app and its host", () => {
       next.close();
     }
     expect(await h.live()).toEqual([]);
+  });
+
+  it("shows it under the name zeros setup offers here, and stays out after Forget, also at every next start", async () => {
+    const h = await setup();
+    const app = h.open("app");
+    await app.enable();
+    await app.connected();
+    expect(app.shown()).toMatchObject([{ hostId: h.identity.hostId, name: "studio", carrier: "local" }]);
+    // The app connects it again by itself without the mark others have for that, so a pause is said here too.
+    const status = vi.spyOn(app.controller, "status").mockReturnValue({ connected: false, reading: { state: "host-not-running", cause: "remote-access-paused" } } as never);
+    expect(app.shown()).toMatchObject([{ connected: false, paused: true }]);
+    status.mockRestore();
+    expect(app.service.forget(caller, h.identity.hostId)).toEqual({ ok: true });
+    await app.settled();
+    expect(app.shown()).toEqual([]);
+    app.close();
+    for (let start = 0; start < 2; start++) {
+      const next = h.open("app");
+      await next.enable();
+      await next.settled();
+      expect(next.shown()).toEqual([]);
+      next.close();
+    }
   });
 
   it("reaches nothing but this computer's host while the role is unread", async () => {

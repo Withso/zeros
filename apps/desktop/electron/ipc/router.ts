@@ -219,6 +219,7 @@ const commandTable: Record<string, CommandHandler> = {
   remote_hosts_prompts: notImpl("remote_hosts_prompts", 1),
   remote_hosts_history: notImpl("remote_hosts_history", 1),
   remote_hosts_answer: notImpl("remote_hosts_answer", 1),
+  remote_hosts_handout: notImpl("remote_hosts_handout", 1),
   remote_hosts_pending: notImpl("remote_hosts_pending", 1),
   remote_hosts_ssh_identity: notImpl("remote_hosts_ssh_identity", 1),
   remote_hosts_ssh_scan: notImpl("remote_hosts_ssh_scan", 1),

@@ -1,3 +1,5 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -535,6 +537,25 @@ it("gives an activated turn its person's own MCP servers through a gateway that 
   await until(() => f.relay.calls.some(call => call.op === `execution-leases/${contextId}/retired`)).toBe(true);
   // The context's gateway is gone: its port refuses, or answers without serving.
   await expect(initialize().then(status => status === 200, () => false)).resolves.toBe(false);
+});
+
+it.each([1, undefined] as const)("hands work to the computers of an activated turn's person, under that turn, where its lease says that they have one: %s", async agentHandovers => {
+  const f = await setup({}), asked: unknown[] = [];
+  Object.assign(f.relay, { agentHandover: async (...call: unknown[]) => { asked.push(call.slice(0, 2)); return { computers: [] }; } });
+  f.relay.leaseReply = body => ({ contextId: body.contextId, userId: ALEX, generation: body.generation, expiresAt: Date.now() + 30_000, agents: { claude: { apiKey: "alex-personal-key-0000" } }, gitIdentity: null,
+    api: { url: "https://api.example.test", token: `zw2x_${"a".repeat(43)}` }, ...(agentHandovers ? { agentHandovers } : {}) });
+  f.relay.deliver(delivery(ALEX));
+  await until(() => f.drivers[0]?.prompts.length ?? 0).toBe(1);
+  const contextId = f.relay.calls.find(call => call.op === "turn-lease")!.body.contextId, { url, headers } = f.drivers[0]!.opened!.mcpServers!.zeros_workspace;
+  const client = new Client({ name: "fixture-agent", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }));
+  try {
+    expect(JSON.stringify((await client.listTools()).tools).includes("computer.list")).toBe(!!agentHandovers);
+    const listed = await client.callTool({ name: "CallWorkspaceTool", arguments: { operation: "computer.list" } });
+    expect(listed.structuredContent).toMatchObject(agentHandovers ? { ok: true, data: { items: [] } } : { ok: false, error: { code: "USAGE" } });
+    expect(asked).toEqual(agentHandovers ? [["/computers", { chatId: "chat", contextId }]] : []);
+  } finally { await client.close(); }
+  f.drivers[0]!.complete();
 });
 
 it("offers Always allow on an activated turn's Ask card for the servers its lease names, saves it as that turn, and asks again after a failed save", async () => {

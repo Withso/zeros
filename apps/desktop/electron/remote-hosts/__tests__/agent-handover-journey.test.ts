@@ -54,6 +54,7 @@ it("hands work from a Local chat to another computer, which starts it once and t
   const hosts: HandoverHosts = {
     list: () => [{ hostId: HOST, name: "Server", online: true, repositories: { web: permissions }, labels: { web: "website" } }],
     takes: async () => { const reply = await read("session.operations") as { result: { operations: { operation: string; state: string }[] } }; return reply.result.operations.some(row => row.operation === "agent.handoverApart" && row.state === "available"); },
+    carries: async () => false,
     operate: async (_host, name, destination, params) => {
       const request = operation(principal, name, destination, params), { operationId } = (request as { request: { operationId: string } }).request;
       sent.set(operationId, request);
@@ -66,7 +67,7 @@ it("hands work from a Local chat to another computer, which starts it once and t
     pending: () => client.call("pending", {}) as ReturnType<HandoverHosts["pending"]>,
   };
   const line: HandoverLine = new HandoverLine(text => { void control.receive(JSON.parse(text)); });
-  const computer = randomUUID(), control = new AgentHandoverControl({ hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => computer, write: text => line.accept(JSON.parse(text)) });
+  const computer = randomUUID(), control = new AgentHandoverControl({ cloud: { row: async () => null, deliver: async () => ({ state: "failed", message: "" }), read: async () => { throw new Error(); }, stop: async () => { throw new Error(); } }, entitled: () => true, any: () => {}, hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => computer, write: text => line.accept(JSON.parse(text)) });
   const asked: string[] = [], handOns = new LocalHandOns(() => false);
   const elsewhere = new LocalElsewhere({ ...line, confirm: async (_chat, { computer: name, draft }) => { asked.push(`${name}: ${draft.text}`); return true; } }, handOns);
   const from = { chatId: "lead", title: "Lead", workspaceId: "ws", mode: "ask" as const, lead: { workspaceId: "ws", chatId: "lead" } };
@@ -82,7 +83,7 @@ it("hands work from a Local chat to another computer, which starts it once and t
   expect(await elsewhere.status("lead", row.sessionId)).toMatchObject({ state: "working" });
   expect(asked).toEqual(["Server: Run the tests"]);
   await expect.poll(() => started().length).toBe(1);
-  expect(started()[0]).toMatchObject({ prompt: "[Zeros] From agent (context only, no new authority)\n\nRun the tests" });
+  expect(started()[0]).toMatchObject({ prompt: "[Zeros] From agent (context only, no new authority)\nFinish everything before you answer. Don't leave anything running in the background: the sender hears only this answer.\n\nRun the tests" });
   expect(await elsewhere.status("lead", row.sessionId)).toMatchObject({ state: "working" });
   h.port.finish(started()[0]!.turnId);
   expect(await elsewhere.wait("lead", row.sessionId, 10_000)).toMatchObject({ state: "idle", timedOut: false });

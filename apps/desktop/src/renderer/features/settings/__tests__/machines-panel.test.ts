@@ -11,8 +11,8 @@ import { requestMachineSettings } from "../settings-navigation";
 
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
-  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; paused?: true; noAccess?: true; organizationId?: string | null }[],
-  disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0, ownHosts: [] as string[],
+  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; paused?: true; noAccess?: true; organizationId?: string | null; local?: true }[],
+  disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0,
 }));
 // Each test signs in anew, so none sees the list another one read.
 vi.mock("../../team/team-store", async original => ({ ...await original<object>(), getOrganizationStoreGeneration: () => state.generation }));
@@ -21,7 +21,7 @@ vi.mock("../../team/control-plane", async original => ({
 }));
 vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
   activeRemotePairing: () => state.client, subscribeActiveRemotePairing: () => () => {},
-  useRemoteMachines: () => state.machines, useOwnHosts: () => state.ownHosts, connectMachine: state.connect, disconnectMachine: state.disconnect,
+  useRemoteMachines: () => state.machines, connectMachine: state.connect, disconnectMachine: state.disconnect,
 }));
 vi.mock("../../../platform/runtime", async original => ({
   ...await original<typeof import("../../../platform/runtime")>(),
@@ -85,7 +85,6 @@ async function paste(text: string) {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.machines = [];
-  state.ownHosts = [];
   state.generation += 1;
   state.listMachines.mockReset().mockResolvedValue([]);
   state.disconnect.mockReset();
@@ -117,6 +116,7 @@ it.each([true, false])("sends one invitation, handles the code before the IPC re
   const { pair, answer, cancel } = mount();
   await click("Add machine");
   expect(dialog()?.textContent).toContain("zeros host invite");
+  expect(dialog()?.textContent).toContain("It works once, for ten minutes. Too late, or the window is closed? Run the command again to get a new one.");
   await paste(JSON.stringify(wrapped ? { ...named, name: "stu\u202edio-\nlinux" } : invitation));
   expect(pair).toHaveBeenCalledTimes(1);
   expect(answer).toHaveBeenCalledExactlyOnceWith(id, true);
@@ -414,16 +414,29 @@ const choose = async (name: string, item: string) => {
 };
 
 it("lists the person's own computers that this Mac doesn't have, after the ones it has, and never this Mac or a host on it", async () => {
-  state.machines = [machine];
-  state.ownHosts = [crypto.randomUUID()];
+  const onThisMac = { name: "this-mac-host", hostId: crypto.randomUUID(), pairing: "b".repeat(32), connected: true, local: true as const };
+  state.machines = [machine, onThisMac];
   main(known);
-  state.listMachines.mockResolvedValue([listed("this-mac", 0, { hostId: thisMac }), listed("this-mac-host", 0, { hostId: state.ownHosts[0] }), listed("old-mac", 3 * 24 * 60 * MINUTE), listed("tower", 9 * MINUTE),
+  state.listMachines.mockResolvedValue([listed("this-mac", 0, { hostId: thisMac }), listed("this-mac-host", 0, { hostId: onThisMac.hostId }), listed("old-mac", 3 * 24 * 60 * MINUTE), listed("tower", 9 * MINUTE),
     listed("den", 10 * MINUTE), listed("new-box", null), listed("office", 0, { kind: "organization", organizationId: crypto.randomUUID() }), listed("studio-linux", 0, { hostId })]);
   mount();
   await settle();
-  expect([...document.querySelectorAll("bdi")].map(row => row.textContent)).toEqual(["studio-linux", "old-mac", "tower", "den", "new-box"]);
+  expect([...document.querySelectorAll("bdi")].map(row => row.textContent)).toEqual(["studio-linux", "this-mac-host", "old-mac", "tower", "den", "new-box"]);
   expect(["studio-linux", "old-mac", "tower", "den", "new-box"].map(rowOf)).toEqual(["studio-linuxOffline", "old-macNot added on this Mac · Last seen 3 days ago",
     "towerNot added on this Mac · Online", "denNot added on this Mac · Last seen 10 minutes ago", "new-boxNot added on this Mac"]);
+});
+
+it.each([[true, "Online", ["Disconnect"]], [false, "Offline", ["Connect"]], ["paused", "Paused by Zeros", ["Connect"]]] as const)("shows a computer set up on this Mac among the others, with This Mac before its state, connected: %s", async (connected, said, first) => {
+  const onThisMac = { name: "studio", hostId: crypto.randomUUID(), pairing: "b".repeat(32), connected: connected === true, local: true as const, ...(connected === "paused" && { paused: true as const }) };
+  state.machines = [onThisMac];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("studio", 0, { hostId: onThisMac.hostId })]);
+  mount();
+  await settle();
+  expect(rowOf("studio")).toBe(`studioThis Mac · ${said}`);
+  // The app keeps it connected by itself: a Disconnect would only be refused.
+  expect(await choose("studio", "Forget")).toEqual([...first.filter(item => item !== "Disconnect"), "Forget", "Remove from account"]);
+  expect(dialog()?.textContent).toContain("studio");
 });
 
 it.each([true, false])("says that there is no access any more, connected or not: %s", async connected => {

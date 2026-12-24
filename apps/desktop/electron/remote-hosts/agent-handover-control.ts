@@ -1,10 +1,13 @@
 import { z } from "zod";
+import type { AgentHandover } from "@zeros/protocol/agent-handover";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { HostAutomationSchema } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
-  HANDOVER_START_MS, HandoverAnswerSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent,
+  CLOUD, HANDOVER_START_MS, HandoverAnswerSchema, HandoverCancelSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent,
 } from "../../shared/agent-handover";
+
+import { HandoverRefused, type CloudHandovers } from "./cloud-handovers";
 
 type Reply = { ok: true; result?: unknown; operationId?: string } | { ok: false; reason?: string; error?: { code: string; message: string }; operationId?: string };
 /** The connected computers, as far as an agent's work needs them. Every call goes as the person who is signed in. */
@@ -12,6 +15,8 @@ export interface HandoverHosts {
   list(): { hostId: string; name: string; online: boolean; repositories: Record<string, readonly string[]>; labels: Record<string, string> }[];
   /** Whether it has the operations: an older one has none, and gets no work. */
   takes(hostId: string): Promise<boolean>;
+  /** The same for work that this app only carries for another computer, which an older one can't tell from its own. */
+  carries(hostId: string): Promise<boolean>;
   operate(hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<Reply>;
   read(hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>): Promise<Reply>;
   pending(hostId: string): Promise<Reply>;
@@ -26,7 +31,7 @@ const MAX_PENDING = 16;
 const UNCERTAIN: ReadonlySet<string | undefined> = new Set(["uncertain", "outcome-unknown", "invalid-response", undefined]);
 /** It can be asked again in a moment. */
 const AWAY: ReadonlySet<string | undefined> = new Set(["not-connected", "revalidating", "uncertain", "superseded"]);
-const AGAIN_MS = 1_000, QUIET_MS = 60_000;
+const AGAIN_MS = 1_000, QUIET_MS = 60_000, CLOUD_AGAIN_MS = 10 * 60_000, CLOUD_LOST_MS = 60_000;
 const recorded = z.discriminatedUnion("state", [
   z.object({ state: z.enum(["unconfirmed", "accepted", "unknown"]) }), z.object({ state: z.literal("succeeded"), result: HandoverAnswerSchema }),
   z.object({ state: z.literal("failed"), error: z.object({ code: z.string(), message: z.string() }) }),
@@ -35,12 +40,37 @@ const entries = z.object({ entries: z.array(z.object({ seq: z.number(), turnId: 
 
 export class AgentHandoverControl {
   private pending = 0;
+  private readonly open = new Map<string, AbortController>();
+  private reach: { account: string | undefined; computers: boolean; askedAt: number; cloud: boolean } = { account: undefined, computers: false, askedAt: -Infinity, cloud: false };
 
   constructor(private readonly deps: {
-    hosts: HandoverHosts; person(): Person | null; computerId(accountId: string): string; write(line: string): boolean;
+    hosts: HandoverHosts; cloud: Pick<CloudHandovers, "row" | "deliver" | "read" | "stop">;
+    /** Whether main has read that this person may use other places. Zeros' server hears nothing from anybody else's app. */
+    entitled(): boolean; person(): Person | null; computerId(accountId: string): string; write(line: string): boolean;
+    /** Tells the engine whether there is any other place. */
+    any(any: boolean): void;
   }) {}
 
+  /** An agent hears of other places only where there is one: a computer, or Cloud. `computers`: whether there is one. Null: nobody is admitted. */
+  async reaches(computers: boolean | null): Promise<void> {
+    const account = computers === null ? undefined : this.deps.person()?.accountId;
+    if (this.reach.account !== account) this.reach = { account, computers: false, askedAt: -Infinity, cloud: false };
+    const { reach } = this;
+    reach.computers = computers === true;
+    this.deps.any(!!account && (reach.computers || reach.cloud));
+    if (!account || !this.deps.entitled() || reach.cloud || Date.now() - reach.askedAt < CLOUD_AGAIN_MS) return;
+    reach.askedAt = Date.now();
+    const row = await this.deps.cloud.row().catch(() => undefined);
+    if (this.reach !== reach) return;
+    // No answer is no no: somebody without a computer has no other event after which the app would ask again.
+    if (row === undefined) return void setTimeout(() => { reach.askedAt = -Infinity; if (this.reach === reach) void this.reaches(reach.computers); }, CLOUD_LOST_MS).unref?.();
+    reach.cloud = !!row && row.takesWork !== "no";
+    if (reach.cloud) this.deps.any(true);
+  }
+
   async receive(raw: unknown): Promise<void> {
+    const cancelled = HandoverCancelSchema.safeParse(raw).data;
+    if (cancelled) return this.open.get(cancelled.requestId)?.abort();
     const parsed = HandoverRequestSchema.safeParse(raw);
     if (!parsed.success) {
       const requestId = z.object({ requestId: z.uuid() }).safeParse(raw);
@@ -49,16 +79,24 @@ export class AgentHandoverControl {
     }
     const request = parsed.data, person = this.deps.person();
     if (!person) return this.reply(request.requestId, { refused: "Sign in to Zeros to hand work to another computer." });
-    if (this.pending >= MAX_PENDING) return this.reply(request.requestId, { refused: "Too many requests to other computers at once. Try again in a moment." });
-    this.pending += 1;
+    // One that Zeros' server holds costs nothing meanwhile, and would only keep the others from asking.
+    const held = request.action === "read" && request.hostId === CLOUD && request.known !== undefined, stop = new AbortController();
+    if (!held && this.pending >= MAX_PENDING) return this.reply(request.requestId, { refused: "Too many requests to other computers at once. Try again in a moment." });
+    if (!held) this.pending += 1;
+    this.open.set(request.requestId, stop);
     try {
-      const data = await this.run(request, person);
+      const data = await this.run(request, person, stop.signal);
       // What was asked under one account is never told to another.
       const same = this.deps.person()?.accountId === person.accountId;
       this.reply(request.requestId, same ? { data } : { refused: "The signed-in account changed meanwhile." });
-    } catch {
-      this.reply(request.requestId, { refused: "The other computer couldn't be asked." });
-    } finally { this.pending -= 1; }
+    } catch (error) {
+      this.reply(request.requestId, { refused: error instanceof HandoverRefused ? error.message : "The other computer couldn't be asked." });
+    } finally { this.open.delete(request.requestId); if (!held) this.pending -= 1; }
+  }
+
+  private get cloud() {
+    if (!this.deps.entitled()) throw new HandoverRefused("This account can't hand work to Cloud yet.");
+    return this.deps.cloud;
   }
 
   private reply(requestId: string, answer: { data?: unknown; refused?: string }): void {
@@ -68,25 +106,30 @@ export class AgentHandoverControl {
     catch { /* The engine is gone, and its question with it. */ }
   }
 
-  private run(request: HandoverRequest, person: Person): Promise<HandoverResults[keyof HandoverResults]> {
+  private async run(request: HandoverRequest, person: Person, signal: AbortSignal): Promise<HandoverResults[keyof HandoverResults]> {
     switch (request.action) {
-      case "computers": return this.computers();
+      case "computers": {
+        const [computers, cloud] = await Promise.all([this.computers(), this.deps.entitled() ? this.deps.cloud.row().catch(() => null) : null]);
+        return cloud ? [...computers, cloud] : computers;
+      }
       case "send": return this.send(request.draft, request.agreed, person);
-      case "read": return this.read(request);
+      case "read": return request.hostId === CLOUD ? this.cloud.read(request, request.messages, { known: request.known, after: request.after, signal }) : this.read(request);
+      case "stop": return this.cloud.stop(request.handoverId);
     }
   }
 
-  private async computers(): Promise<HandoverComputer[]> {
-    return Promise.all(this.deps.hosts.list().map(async ({ hostId, name, online, repositories, labels }) => {
+  /** `carried`: as an agent on another computer finds them, whose work this app only carries, and only those that it may know of. */
+  async computers(carried?: { own: boolean; may(hostId: string): boolean }): Promise<HandoverComputer[]> {
+    return Promise.all(this.deps.hosts.list().filter(({ hostId }) => !carried || carried.may(hostId)).map(async ({ hostId, name, online, repositories, labels }) => {
       const usable = Object.entries(repositories).filter(([, may]) => may.includes("run-agent") && may.includes("read"));
       const [takes, agents, automation] = online ? await Promise.all([
-        this.deps.hosts.takes(hostId).catch(() => false),
+        this.deps.hosts[carried ? "carries" : "takes"](hostId).catch(() => false),
         this.deps.hosts.read(hostId, "agents.list", undefined, {}).catch(() => null),
         this.deps.hosts.read(hostId, "hostAutomation.show", { kind: "host", hostId }, {}).catch(() => null),
       ]) : [false, null, null];
       const chosen = automation?.ok ? HostAutomationSchema.safeParse(automation.result).data : undefined, setting = chosen?.setting;
       const off = chosen?.administrator === "disabled" || setting?.agents === "disabled";
-      const always = setting?.agents === "always" && chosen!.projects.every(row => setting.projects.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
+      const always = setting?.agents === "always" && (!carried || (carried.own && setting.computers)) && chosen!.projects.every(row => setting.projects.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
       return {
         computer: hostId, name, online,
         // "yes" only where nothing would ask. What this says is a hint: the computer decides about each piece of work.
@@ -97,20 +140,25 @@ export class AgentHandoverControl {
     }));
   }
 
-  private async send(draft: AgentHandoverDraft, agreed: boolean, person: Person): Promise<HandoverSent> {
-    const { to } = draft, goal = to.kind === "chat" ? to.chat : to.at, failed = (message: string) => ({ state: "failed" as const, message });
+  private send(draft: AgentHandoverDraft, agreed: boolean, person: Person): Promise<HandoverSent> {
+    const handover = handoverFrom(draft, person, this.deps.computerId(person.accountId));
+    return handover ? this.deliver(handover, agreed) : Promise.resolve({ state: "failed", message: "That work can't be handed over like this." });
+  }
+
+  async deliver(handover: AgentHandover, agreed: boolean, carried?: { own: boolean }): Promise<HandoverSent> {
+    const { to } = handover, goal = to.kind === "chat" ? to.chat : to.at, failed = (message: string) => ({ state: "failed" as const, message });
+    // Not yet for work that this app only carries: whoever asks from an organization's computer may reach that one's places alone.
+    if (goal.at === "cloud") return carried ? failed("Work from another computer can't go to Cloud yet.") : this.cloud.deliver(handover, agreed);
     const host = goal.at === "computer" ? this.deps.hosts.list().find(row => row.hostId === goal.computerId) : undefined;
     if (!host) return failed("That computer isn't in the list. Read computer.list again.");
     const { hostId, name } = host, offline = failed(`${name} isn't connected right now.`);
     if (!host.online) return offline;
-    const handover = handoverFrom(draft, person, this.deps.computerId(person.accountId));
-    if (!handover) return failed("That work can't be handed over like this.");
-    if (!await this.deps.hosts.takes(hostId)) return failed(`${name} needs a newer Zeros before it can take work from agents.`);
+    if (!await this.deps.hosts[carried ? "carries" : "takes"](hostId)) return failed(`${name} needs a newer Zeros before it can take work from agents.`);
     const workspaceId = to.kind === "chat" ? to.chat.workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
     const [operation, destination] = workspaceId !== null ? ["agent.handover", { kind: "workspace" as const, hostId, workspaceId }]
       : ["agent.handoverApart", { kind: "repository" as const, hostId, repositoryId: (to as { projectId: string }).projectId }];
     const ask = async (yes: boolean): Promise<Answered> => {
-      const reply = await this.deps.hosts.operate(hostId, operation, destination, { handover, agreed: yes });
+      const reply = await this.deps.hosts.operate(hostId, operation, destination, { handover, agreed: yes, ...(carried && { carried }) });
       if (!reply.ok) return reply;
       const result = HandoverAnswerSchema.safeParse(reply.result);
       return result.success ? { ok: true as const, result: result.data } : { ok: false as const, reason: "invalid-response" };
@@ -146,7 +194,7 @@ export class AgentHandoverControl {
     return missing ? "nothing" : null;
   }
 
-  private async read({ hostId, workspaceId, chatId, messages: whole }: Extract<HandoverRequest, { action: "read" }>): Promise<HandoverChat> {
+  private async read({ hostId, workspaceId, chatId, messages: whole, after }: Extract<HandoverRequest, { action: "read" }>): Promise<HandoverChat> {
     const at = { kind: "workspace" as const, hostId, workspaceId }, { hosts } = this.deps;
     const [window, queue, asks] = await Promise.all([hosts.read(hostId, "messages.window", at, { chatId, ...(!whole && { limit: 1 }) }), hosts.read(hostId, "chats.queue", at, { chatId }), hosts.pending(hostId)]);
     if (!window.ok || !queue.ok || !asks.ok) throw new Error("Unavailable");
@@ -164,6 +212,6 @@ export class AgentHandoverControl {
     const broken = last?.kind === "gap" || last?.stopReason === "failed" || last?.stopReason === "interrupted";
     const needs = (asks.result as { requests: { chatId: string; workspaceId: string }[] }).requests.some(ask => ask.chatId === chatId && ask.workspaceId === workspaceId);
     const state = needs ? "needs_answer" as const : running || (waiting.waiting.length > 0 && !waiting.paused) ? "working" as const : broken ? "error" as const : "idle" as const;
-    return { state, revision: `${last?.seq ?? 0}:${waiting.waiting.length}:${state}`, messages };
+    return { state, revision: `${last?.seq ?? 0}:${waiting.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
   }
 }

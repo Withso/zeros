@@ -13,6 +13,7 @@ import {
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
+import type { HandoutCard, HandoutPressed } from "../../../../shared/agent-handout";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
@@ -95,6 +96,8 @@ export type RemoteHostsMessage =
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
+  /** Everything that agents there now ask this person to let them hand on. */
+  | { kind: "handouts"; cards: readonly HandoutCard[] }
   /** What is held of these workspaces is no longer valid. The removed ones can't be seen any more. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   /** An administrator took this person's access there, or added them again: each said once. */
@@ -162,6 +165,7 @@ export interface RemoteHostCommands {
   prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction): Promise<CallResult>;
   history(action: RemoteHistoryAction): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
+  handout(askId: string, yes: boolean): Promise<CallResult>;
   pending(hostId: string): Promise<CallResult>;
   /** Makes the host's connection again from a fresh snapshot: only for a host the owner connected. */
   resync(hostId: string): Promise<CallResult>;
@@ -412,6 +416,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly looks = new Map<string, { at: number; waiting?: ReturnType<typeof setTimeout> }>();
+  private handouts: readonly HandoutCard[] = [];
 
   readonly hostAgents = new RemoteHostAgents({
     connected: hostId => this.connectedHost(hostId),
@@ -532,7 +537,21 @@ export class RemoteHostBridge implements RemoteRouter {
     let target: RemoteWorkspaceTarget;
     try { target = workspaceTarget(key); } catch { return null; }
     const content = this.content(target.hostId);
-    return content && this.connectedHost(target.hostId) ? workspaceActivity(content, target.workspaceId) : null;
+    if (!content || !this.connectedHost(target.hostId)) return null;
+    const activity = workspaceActivity(content, target.workspaceId);
+    return activity !== "input" && this.handouts.some(card => card.hostId === target.hostId && card.draft.from.workspaceId === target.workspaceId) ? "approval" : activity;
+  }
+
+  /** What an agent in that chat asks to hand to another computer. */
+  handout(chatKey: string): HandoutCard | null {
+    const at = parseRemoteScopedId(chatKey);
+    return at && this.connectedHost(at.hostId) && this.handouts.find(({ hostId, draft: { from } }) => hostId === at.hostId && from.workspaceId === at.workspaceId && from.chatId === at.id) || null;
+  }
+
+  /** With what the person pressed on that card. */
+  async pressHandout(askId: string, yes: boolean): Promise<HandoutPressed> {
+    const answer = await this.deps.commands.handout(askId, yes).catch(() => null);
+    return answer?.ok ? answer.result as HandoutPressed : "again";
   }
 
   /** The computers where an agent works or waits for this person, or did when the connection ended. */
@@ -773,10 +792,17 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     if (message.kind === "access") return this.accessMoved(message);
     if (message.kind === "answered") return this.answered(message);
+    if (message.kind === "handouts") {
+      this.handouts = message.cards;
+      return promptsMoved();
+    }
     if (message.kind === "access-ended" || message.kind === "access-back") return;
     if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
-    if (!message.enabled) this.epoch += 1;
+    if (!message.enabled) {
+      this.epoch += 1;
+      this.handouts = [];
+    }
     const changed: string[] = [], back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
     for (const hostId of new Set([...this.hosts.keys(), ...next.keys()])) {

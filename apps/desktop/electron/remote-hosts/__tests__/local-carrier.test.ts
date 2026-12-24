@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { claimProfile } from "../../../src/engine/profile-owner";
-import { registerDirectHost } from "../../../src/engine/host/direct-registration";
+import { registerDirectHost, registerMacHost, runningMacHosts } from "../../../src/engine/host/direct-registration";
+import { hostProfileLayout } from "../../../src/engine/host/profile";
 import { hostServiceLabel, hostServiceSpec, launchdPlist, systemdUnit } from "../../../src/engine/host/service-definition";
 import { discoverLocalProfile, openLocalHost } from "../local-carrier";
 
@@ -142,6 +143,29 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(discoverLocalProfile()).toBeNull();
     } finally {
       writer.release();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+it.runIf(process.platform === "darwin" || process.platform === "linux")(
+  "never finds the app's own engine while it serves this Mac to other devices, only a separate host beside it", () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "host-app-")));
+    vi.stubEnv("HOME", home);
+    const app = join(home, "app-data"), appLock = claimProfile(app, "service");
+    const separate = join(home, "profile"), profileId = randomUUID();
+    const hostLock = claimProfile(join(separate, "data"), "host");
+    try {
+      const unregister = registerMacHost(app, { hostId: randomUUID(), profileId: randomUUID() }, hostProfileLayout(join(app, "remote")).root);
+      expect(runningMacHosts()).toHaveLength(1);
+      expect(discoverLocalProfile()).toBeNull();
+      const retire = registerDirectHost(separate, profileId);
+      expect(discoverLocalProfile()).toBe(profileId);
+      retire();
+      unregister();
+    } finally {
+      hostLock.release();
+      appLock.release();
       vi.unstubAllEnvs();
       rmSync(home, { recursive: true, force: true });
     }
