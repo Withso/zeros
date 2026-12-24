@@ -27,7 +27,7 @@ import { atPlace, builtPlace, isPlace, wordsHere } from "../../cli-place";
 export { mirrorServiceFolder, mirrorServicesRoot };
 import { assertServiceSpec, type ServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
-import { installService, lingering, opensWindow, serviceState, startService, uninstallService, type ServiceInstallDeps } from "./service-install";
+import { installService, linuxWords, opensWindow, serviceState, startService, uninstallService, withoutSystemd, type ServiceInstallDeps } from "./service-install";
 import { clearServiceMarker, readServiceMarker } from "./service-marker";
 import { runningSupervisor, runSupervisor, stopRunningSupervisor, type SupervisorRunDeps } from "./service-runner";
 import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
@@ -514,12 +514,10 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
         err(`Store the CLI login key first: zeros login unlock-key store${atPlace(preview)}`);
         return 1;
       }
-      out("Mirror service enabled. It keeps this Cloud mirror running now and whenever you sign in.");
+      out(`Mirror service enabled. It keeps this Cloud mirror running now${withoutSystemd(deps.install) ? "" : " and whenever you sign in"}.`);
       if (opensWindow(mirrorServiceSpec(dir, label, config), deps.install)) out("At each sign-in a console window opens for a moment while the service starts in the background.");
       if (platform === "linux") {
-        out(lingering(deps.install)
-          ? "Lingering is on, so it also starts at boot before you sign in."
-          : "It starts when you sign in. To start it at boot, run: sudo loginctl enable-linger <your user>");
+        out(linuxWords(deps.install));
       }
       return 0;
     }
@@ -554,7 +552,7 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
       return 0;
     }
     if (command.verb === "stop") {
-      out(await stop() ? "Mirror service stopped. The mirror stays registered; it starts again when you next sign in, or with mirror service start."
+      out(await stop() ? `Mirror service stopped. The mirror stays registered; it starts again ${withoutSystemd(deps.install) ? "" : "when you next sign in, or "}with mirror service start.`
         : "The mirror service is not running.");
       return 0;
     }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ServiceSpec } from "../service-definition";
 import { installedServices } from "../service-inventory";
-import { installService, lingering, serviceState, startService, systemdUserProblem, uninstallService, type ServiceInstallDeps } from "../service-install";
+import { installService, keepRunning, lingering, serviceState, startService, systemdUserProblem, uninstallService, type ServiceInstallDeps } from "../service-install";
 
 const label = "build.zeros.host.2b7e1f0c-6a4d-4c51-9a0e-3f8d2b6c1e7a";
 const spec: ServiceSpec = {
@@ -89,6 +89,25 @@ describe("installing a per-user service", () => {
     ]);
     expect(lingering(fake("linux", { loginctl: { status: 0, stdout: "yes\n" } }).deps)).toBe(true);
     expect(lingering(fake("linux", { loginctl: { status: 0, stdout: "no\n" } }).deps)).toBe(false);
+  });
+
+  it("lets an account's services go on after it signs out, asks nobody, and believes only what the system says afterwards", () => {
+    const account = (allowed: boolean, on = false) => {
+      const calls: string[] = [], deps: ServiceInstallDeps = { platform: "linux", user: "u", env: { XDG_RUNTIME_DIR: "/run/user/1000" }, run: (file, args) => {
+        calls.push([file, ...args].join(" "));
+        if (args.includes("show-user")) return { status: 0, stdout: on ? "yes\n" : "no\n" };
+        on ||= allowed;
+        return { status: 0, stdout: "" };
+      } };
+      return { calls, keep: () => keepRunning(deps) };
+    };
+    const own = account(true);
+    expect([own.keep(), own.keep()]).toEqual([true, true]);
+    expect(own.calls.filter(call => call.includes("enable-linger"))).toEqual(["/usr/bin/loginctl --no-ask-password enable-linger u"]);
+    expect(account(false).keep()).toBe(false);
+    const before = account(true, true);
+    expect(before.keep()).toBe(true);
+    expect(before.calls).toHaveLength(1);
   });
 
   it("waits for a user manager that is still starting, as just after enable-linger", () => {

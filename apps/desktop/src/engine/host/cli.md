@@ -10,6 +10,10 @@ On a Mac, macOS then says that software from “Node.js Foundation” can run in
 
 On a Mac with the Zeros app it makes a place of its own beside the app and leaves the app’s folder and keys alone.
 
+On Linux it also lets this account’s programs run on after you sign out (`loginctl enable-linger`), so that the computer stays connected. Where the system wants an administrator for that, the last list names the command. `zeros uninstall` leaves it on, because something else may rely on it by then, and says how to turn it off.
+
+A Linux without systemd, such as a container or a cloud workspace, starts nothing by itself. Zeros runs there as a process of its own, without the variables of your shell. After a restart or a sleep run `zeros setup` again. Updates come with the install command, not at night.
+
 It only runs the commands below, with random phrases that nobody sees: the keys lie in the platform's secret store, and later commands use them without asking. A connected device may use every repository on this computer, also those added later.
 
 Run it again to go on where it stopped, to add a repository or to connect another device. It never makes a second computer, except when the stored key is lost: then it says so, and after a yes it adds this computer as a new one. The old profile stays beside it, with the files of its workspaces. An address is copied with this computer's own Git sign-in, whole or not at all, and never into a folder that is already there. Its last list names what is missing, such as Git or Bubblewrap. At the end `zeros` also works by its name, if `~/.local/bin` is there, in the `PATH`, and nothing else has that name: setup puts a small start file there and changes no shell file. Otherwise it says the full command. An installed `zeros` always names the form that works on this computer in its own sentences. `zeros uninstall` ends the service, removes the program and this start file, and keeps the computer’s key and everything else: installing again goes on with the same computer. To take it out of the account, remove it in the app. Where Claude is installed and the package came without its library, it loads that from npm, by Anthropic.
@@ -366,7 +370,7 @@ A Relay start reserves a room only in a terminal: reserving signs in with the CL
 
 ### Start a host at sign-in or boot
 
-With the unlock key stored, a host profile can start on its own: at sign-in on macOS and Windows, and at boot on Linux when lingering is on.
+With the unlock key stored, a host profile can start on its own: at sign-in on macOS and Windows, and at boot on Linux when lingering is on. Without lingering, Linux ends it when you sign out.
 
 ```sh
 zeros host service enable --profile <absolute-folder> [--relay <origin>] [--terminal]
@@ -388,7 +392,7 @@ A profile on another disk is waited for:
 
 A profile that exists but fails its checks exits 8 and stays stopped.
 
-On Linux, enable lingering with `sudo loginctl enable-linger <user>` to start before you sign in. The user manager takes a few seconds to start after that, and `enable` waits up to 10 seconds for it. Without a user session (for example over SSH without `XDG_RUNTIME_DIR`), `enable` explains what is missing.
+On Linux, enable lingering with `loginctl enable-linger` to start before you sign in and to go on after you sign out. A Linux without systemd starts nothing by itself: there `enable` and `start` run the service as a process of its own, and `status`, `stop` and `disable` work as elsewhere. The user manager takes a few seconds to start after that, and `enable` waits up to 10 seconds for it. Without a user session (for example over SSH without `XDG_RUNTIME_DIR`), `enable` explains what is missing.
 
 On Windows, the logon task starts the supervisor through `zeros-start.exe`, a small program beside the installation's Node, so no window opens. An installation without that program opens a console window for a moment at each start. To change that, uninstall Zeros, install it again and rerun `enable`. The profile stays. Task Scheduler sees only the task's own process. `status` therefore finds the supervisor through its lock in the profile, and `stop` reaches it through a request file in the profile. A supervisor that crashes on Windows stays down until the next sign-in or `start`.
 
@@ -464,7 +468,7 @@ Without `--service` every failure exits with 1, as before.
 
 ### Start a mirror at sign-in or boot
 
-With the CLI login key stored, a mirror can run as a service: at sign-in on macOS and Windows, and at boot on Linux when lingering is on.
+With the CLI login key stored, a mirror can run as a service: at sign-in on macOS and Windows, and at boot on Linux when lingering is on. Without lingering, Linux ends it when you sign out.
 
 ```sh
 zeros mirror service enable --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder>
