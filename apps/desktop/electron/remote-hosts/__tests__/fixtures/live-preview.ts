@@ -20,6 +20,8 @@ type Routes = ReturnType<typeof createRemoteDirectoryRoute>;
 const { Pool } = controlPlane("pg") as { Pool: new (options: { connectionString: string; max: number }) => Database };
 const { Hono } = controlPlane("hono") as { Hono: new () => Routes };
 type Name = "a" | "b" | "c";
+/** The server lets only staff connect computers for now. */
+const STAFF_ROLE = "developer";
 
 export async function livePreview(issuer: RelayIssuer, lease: string, database: string, github?: { access(signed: string): object; look(asked: string): object }) {
   const pool = new Pool({ connectionString: database, max: 8 }), listening = new Pool({ connectionString: database, max: 2 });
@@ -30,7 +32,7 @@ export async function livePreview(issuer: RelayIssuer, lease: string, database: 
   const organization = randomUUID();
   const people = Object.fromEntries((["a", "b", "c"] as const).map(name => [name, { id: randomUUID(), subject: "user_" + randomUUID(), email: `${name}@example.invalid` }])) as
     Record<Name, { id: string; subject: string; email: string }>;
-  for (const [name, { id, email }] of Object.entries(people)) await pool.query("INSERT INTO users(id, email, display_name) VALUES ($1, $2, $3)", [id, email, `Person ${name.toUpperCase()}`]);
+  for (const [name, { id, email }] of Object.entries(people)) await pool.query("INSERT INTO users(id, email, display_name, staff_role) VALUES ($1, $2, $3, $4)", [id, email, `Person ${name.toUpperCase()}`, STAFF_ROLE]);
   await pool.query("INSERT INTO organizations(id, slug, name, created_by) VALUES ($1, $2, 'Live run', $3)", [organization, `live-${organization}`, people.a.id]);
   for (const [name, role] of [["a", "owner"], ["b", "member"]] as const) {
     await pool.query("INSERT INTO organization_members(org_id, user_id, role) VALUES ($1, $2, $3)", [organization, people[name].id, role]);
@@ -66,7 +68,7 @@ export async function livePreview(issuer: RelayIssuer, lease: string, database: 
       return app.request(route, { method, signal, headers: { "content-type": "application/json", ...(bearer && { authorization: "Bearer " + bearer }) }, ...(body && { body }) });
     const who = tokens.get(bearer ?? "");
     if (!who) return json(401, { error: { code: "unauthorized" } });
-    if (route === "/v1/me") return json(200, { user: { id: people[who].id, staffRole: who === "a" ? "developer" : null } });
+    if (route === "/v1/me") return json(200, { user: { id: people[who].id, staffRole: STAFF_ROLE } });
     if (route === "/v1/auth/sessions/end-current") { tokens.delete(bearer!); ended++; return json(204); }
     if (who !== "a") return json(403, { error: { code: "forbidden" } });
     const input = JSON.parse(body || "{}") as { roomId: string; roomKey: string; slot: string; issuedAt: number };
