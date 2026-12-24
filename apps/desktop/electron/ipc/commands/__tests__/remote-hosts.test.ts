@@ -166,6 +166,15 @@ beforeEach(() => {
   productionService();
 });
 
+it("forgets what a signed-out account saved here although no window has asked for any computer, as when a lost Mac is opened again", async () => {
+  vi.resetModules();
+  const heard = native.retired.length, fresh = await import("../remote-hosts"), forgotten: string[] = [];
+  fresh.setRemoteHostsServiceForTests(new RemoteHostsService({ controller: () => null, authorizer: { entitled: () => false }, identity: () => null, emit: () => {},
+    signedIn: account => account === "stays", forgetSaved: account => forgotten.push(account) }) as never);
+  for (const account of ["gone", "stays"]) for (const listener of native.retired.slice(heard)) listener({ accountId: account, sessionId: "session" });
+  expect(forgotten).toEqual(["gone"]);
+});
+
 describe("remote_hosts_* arguments", () => {
   it("refuses malformed requests before admission: nothing is defaulted, and params use the host's schemas", async () => {
     const state = entitledService();

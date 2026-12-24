@@ -4,12 +4,14 @@ import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
 import { localDevicesAt } from "../../remote-hosts/local-attachment";
 import { localProfileRoot } from "../../remote-hosts/local-carrier";
+import { accountControllerRoot } from "../../remote-hosts/controller-identity";
+import { forgetSaved as forgetSavedIn } from "../../remote-hosts/workspace-storage";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
 import { app, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
 import { emitEvent, getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
-  getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired, onMainSignOutFailed,
+  getSessionUserForMain, getValidAccessTokenForMain, listSignedInAccountsForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired, onMainSignOutFailed,
 } from "./auth-session";
 import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
@@ -120,7 +122,13 @@ service = new RemoteHostsService({
   } : undefined,
   deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
   controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, hostsChanged: any => handoverPipe.any(any), ...systemSsh,
+  signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),
+  // Every build: a sign-out also clears what an earlier build with other computers left there.
+  forgetSaved: account => { if (app.isReady()) forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); },
 });
+
+// Not in wireAuth: a Mac that was signed out from elsewhere hears it at its next start, before a window asks for any computer.
+onMainAuthSessionRetired(({ accountId }) => service.forgetSavedOf(accountId));
 
 let authWired = false;
 /**

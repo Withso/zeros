@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readdirSync, realpathSync, renameSync, unlinkSync, utimesSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, unlinkSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -233,7 +233,8 @@ export interface StoredWorkspaceNames {
   list(accountId: string): Promise<SavedWorkspaces[]>;
   /** Writes only what differs. `change` gets null where nothing readable is kept, and keeps what is there by returning undefined. A `clear` meanwhile wins. */
   update(owner: HostOwner, change: (before: SavedWorkspaces | null) => WorkspaceNames | undefined): Promise<void>;
-  clear(owner: HostOwner): void;
+  /** Of one computer, or without `hostId` of every computer. Needs no keychain. */
+  clear(owner: Pick<HostOwner, "accountId"> & Partial<HostOwner>): void;
 }
 
 type StoredPrompt = DevicePrompt & { receiptHeld?: true };
@@ -253,6 +254,24 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
   failedDrafts(scope: RemoteScope): Promise<readonly Draft[]>;
   dismissFailedDraft(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
+}
+
+/** Clearing reads and writes nothing sealed. */
+const UNSEALED: DeviceKeySealing = {
+  available: async () => false,
+  seal: () => Promise.reject(unavailable()),
+  unseal: () => Promise.reject(unavailable()),
+};
+
+/**
+ * What an account saved in its folder `dir` of other computers' chats and workspace names, without the keychain. Its unsent
+ * messages stay: they have no other copy. A folder that isn't there stays so.
+ */
+export function forgetSaved(dir: string, accountId: string): void {
+  if (!existsSync(dir)) return;
+  const { cache, names } = createWorkspaceStorage(dir, UNSEALED);
+  cache.clear({ accountId });
+  names.clear({ accountId });
 }
 
 export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, now: () => number = Date.now): {

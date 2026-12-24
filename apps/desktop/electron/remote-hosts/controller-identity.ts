@@ -71,10 +71,16 @@ export function controllerProfile(userData: string): ControllerProfile {
  * The folder is named by a digest, so the account id is not written in a path.
  */
 export function accountControllerProfile(userData: string, account: string): ControllerProfile {
+  const root = accountControllerRoot(userData, account);
+  ensurePrivateDirectory(path.join(ensurePrivateDirectory(path.join(userData, "remote-hosts")), "accounts"));
+  return profileAt(ensurePrivateDirectory(root));
+}
+
+/** Where an account's controller folder is, made or not. */
+export function accountControllerRoot(userData: string, account: string): string {
   if (account.length === 0) throw new ControllerIdentityError("unsafe-profile", "A controller profile needs an account.");
-  const accounts = ensurePrivateDirectory(path.join(ensurePrivateDirectory(path.join(userData, "remote-hosts")), "accounts"));
   const name = createHash("sha256").update(`zeros-remote-hosts-account:${account}`).digest("hex").slice(0, 32);
-  return profileAt(ensurePrivateDirectory(path.join(accounts, name)));
+  return path.join(userData, "remote-hosts", "accounts", name);
 }
 
 function profileAt(root: string): ControllerProfile {
