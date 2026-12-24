@@ -16,7 +16,8 @@ done
 cp "$SIGNED/${url##*/}" "$out" && printf https://release-assets.githubusercontent.com/try
 CURL
 chmod 700 "$home/bin/curl"
-in_home() { env -i HOME="$home" SIGNED="$signed" PATH="$home/bin:/usr/bin:/bin:/usr/sbin" "$@"; }
+# The language as a Terminal has it: a Mac's shell reads letters by it.
+in_home() { env -i LANG=en_US.UTF-8 HOME="$home" SIGNED="$signed" PATH="$home/bin:/usr/bin:/bin:/usr/sbin" "$@"; }
 install() { in_home sh < install.sh; }
 install
 zeros=$home/.local-zeros-alpha/install/zeros
@@ -24,7 +25,9 @@ in_home "$zeros" build-version
 in_home "$zeros" host doctor --json | grep -q '"git":true'
 # Alpha's own server and Relay, and no way to name another.
 if said=$(in_home "$zeros" whoami </dev/null 2>&1); then echo "Expected nobody to be signed in"; exit 1; fi
-[ "$said" = 'Signed out. Run zeros login first.' ] || { echo "$said"; exit 1; }
+[ "$said" = 'Signed out. Run ~/.local-zeros-alpha/install/zeros login first.' ] || { echo "$said"; exit 1; }
+if said=$(in_home "$zeros" setup </dev/null 2>&1); then echo "Expected setup to need a terminal"; exit 1; fi
+[ "$said" = '~/.local-zeros-alpha/install/zeros setup asks a few questions, so it needs a terminal.' ] || { echo "$said"; exit 1; }
 for option in '--preview zd-1/000000000000' '--relay https://example.com'; do
   # shellcheck disable=SC2086
   if in_home "$zeros" host start --profile "$home/p" $option 2>/dev/null; then echo "Took $option"; exit 1; fi

@@ -40,7 +40,7 @@ zeros_install() {
     case ${at%%/*} in github.com|*.githubusercontent.com) ;; *) return 1 ;; esac
     [ "$(wc -c < "$tmp/$2")" -le "$3" ]
   }
-  printf '%s\n' "Loading Zeros Alpha for $os $arch…" >&2
+  printf '%s\n' "Loading Zeros Alpha for $os ${arch}…" >&2
   load "zeros-$os-$arch" list 32768 || fail 'Its packages could not be loaded. Check the connection and try again.'
   sed '/^-----BEGIN SSH SIGNATURE-----$/,$d' "$tmp/list" > "$tmp/index"
   sed -n '/^-----BEGIN SSH SIGNATURE-----$/,$p' "$tmp/list" > "$tmp/index.sig"

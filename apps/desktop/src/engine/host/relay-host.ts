@@ -41,8 +41,8 @@ import { fileProblem } from "./file-problem";
 import { HostUpdatingError } from "./update-gate";
 import { waitForUpdate } from "./update-wait";
 import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
-import type { HostUnlockStoreDeps } from "./unlock-store";
-import { isPlace, wordsHere } from "../../cli-place";
+import { storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
+import { builtPlace, isPlace, wordsHere } from "../../cli-place";
 
 declare const __ZEROS_HOST_PACKAGE__: boolean;
 
@@ -75,6 +75,10 @@ export type RelayHostDeps = {
   /** What runs `host relay`: this program again, with its flags, by default. */
   launch?: { file: string; execArgv: string[] };
   signal?: AbortSignal;
+  /** Uses the stored keys of the profile and the CLI login where there are any, and asks for a phrase only without one. */
+  storedKeys?: boolean;
+  /** The host is reached for the first time. */
+  online?: () => void;
   /** Where `--stored-unlock` reads the profile's unlock key. */
   unlockStore?: HostUnlockStoreDeps;
 };
@@ -170,9 +174,10 @@ async function unlockProfile(root: string, source: { phrase: string } | { stored
   }
 }
 
-export async function unlocked(options: Pick<Options, "root" | "storedUnlock">, deps: Pick<RelayHostDeps, "secret" | "unlockStore">) {
+export async function unlocked(options: Pick<Options, "root" | "storedUnlock">, deps: Pick<RelayHostDeps, "secret" | "unlockStore" | "storedKeys">) {
   let source: { phrase: string } | { stored: HostUnlockStoreDeps } = { stored: deps.unlockStore ?? {} };
-  if (!options.storedUnlock) {
+  // Whoever used zeros setup never chose a phrase.
+  if (!options.storedUnlock && !((deps.storedKeys || builtPlace) && storedHostUnlock(options.root, deps.unlockStore))) {
     const phrase = await (deps.secret ?? hiddenLine)("Host unlock phrase: ");
     if (phrase.length < 12 || phrase.length > 1024) throw new Refused("Host unavailable. Check the profile and unlock phrase.");
     source = { phrase };
@@ -189,6 +194,7 @@ export async function unlocked(options: Pick<Options, "root" | "storedUnlock">, 
   }
 }
 
+export const MAY_BE = "This network may block it, or Zeros can't take the connection right now.";
 /**
  * Tells the owner why a run ended with `error`, and returns the service exit
  * code for it, so a service manager restarts only what can recover.
@@ -209,6 +215,11 @@ export function failed(error: unknown, err: (line: string) => void, otherwise: s
   }
   if (error instanceof HostUpdatingError) {
     err(error.message);
+    return SERVICE_EXIT.retryLater;
+  }
+  // What a request throws when nobody answers it, or something on the way does.
+  if ((error instanceof TypeError && error.message === "fetch failed") || (error as Error | null)?.name === "TimeoutError") {
+    err(`It didn't connect. ${MAY_BE}`);
     return SERVICE_EXIT.retryLater;
   }
   err(fileProblem(error) ?? otherwise);
@@ -334,7 +345,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
             recordEnrolledAccount(options.root, account.accountId);
           }, stop.signal);
           return 0;
-        });
+        }, { storedKeys: deps.storedKeys });
         if (code !== 0 || !provisioned) return 1;
         if (provisioned.registered) save(provisioned);
         saved = provisioned;
@@ -391,6 +402,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
           if (!announced) out(`Host ${hostId} is online through Relay.` +
             (pairs ? "" : " To pair a device, restart with --repository <id>=<folder>, or let one bring its own with --prepare <address>."));
           else if (lost) out("Reconnected to Relay.");
+          if (!announced) deps.online?.();
           announced = true;
           lost = false;
           await connector.ended;

@@ -200,6 +200,9 @@ async function inventory(home: string) {
   })));
 }
 
+/** The agents whose program is here, wherever it came from. */
+export const agentsFound = async (home: string): Promise<string[]> => (await inventory(home)).filter(row => row.installed).map(row => row.provider);
+
 export async function hostDoctor(args: readonly string[], io = stdio()) {
   if (args.length && (args.length !== 1 || args[0] !== "--json")) {
     io.out("Usage: zeros host doctor [--json]");

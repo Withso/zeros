@@ -10,8 +10,11 @@ import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { diskRefused, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
+import { commandHere, nameCommands, removeStartFile } from "../../src/cli-name";
 import { hostApprovalCode } from "../../src/engine/host/approval-args";
-import { acquireHostProfileLock, HostProfileBusyError } from "../../src/engine/host/profile-lock";
+import { SERVICE_EXIT } from "../../src/engine/host/service-exit";
+import { SERVICE_CONFIG_FILE, SERVICE_MARKER_FILE } from "../../src/engine/host/service-marker";
+import { acquireHostProfileLock, HostProfileBusyError, HostProfileHeldError } from "../../src/engine/host/profile-lock";
 import { readPrivateFile } from "../../src/engine/host/private-file";
 import { hostProfileLayout } from "../../src/engine/host/profile";
 import { WINDOWS_START } from "../../src/engine/host/service-definition";
@@ -91,6 +94,17 @@ function parseUpdate(record: Buffer, release: Buffer) {
   return { record, compatibility: info };
 }
 
+/**
+ * What people call that release, in a signed file of its own: every installed updater reads a release's own record strictly
+ * and would refuse one that says more.
+ */
+function titled(title: Buffer, release: string): string | undefined {
+  try {
+    const [, hash, name] = z.tuple([z.literal("zeros.internal.version.v1"), asset.shape.digest, HostVersionSchema]).parse(signed(title).contents);
+    return hash === release ? name : undefined;
+  } catch { return undefined; }
+}
+
 function parseRelease(record: Buffer) {
   const { contents } = signed(record);
   const [, , , version, files] = manifest.parse(contents);
@@ -113,14 +127,16 @@ function inspect(dir: string, installed: boolean) {
   const { version, files, inventory } = parseRelease(record);
   const info = join(dir, "update.json");
   const update = lstatSync(info, { throwIfNoEntry: false }) ? parseUpdate(read(info), record) : null;
+  const label = join(dir, "version.json"), title = lstatSync(label, { throwIfNoEntry: false }) ? read(label, 4096) : null;
   if (installed) {
     if (update) inventory.add("update.json");
+    if (title) inventory.add("version.json");
     inventory.add("release.json");
     if (readdirSync(dir).some(name => !inventory.has(name) && !finderFile(dir, name))) throw unavailable();
     if (windows) assertWindowsStorage(dir, [...inventory].map(name => join(dir, name)));
   }
   for (const item of files) checked(dir, item);
-  return { record, version, files, update };
+  return { record, version, files, update, title, name: title ? titled(title, digest(record)) : undefined };
 }
 
 function checked(dir: string, item: { name: string; bytes: number; digest: string }) {
@@ -161,6 +177,7 @@ function publish(root: string, from: string, release: ReturnType<typeof inspect>
       save(join(staging, item.name), checked(from, item), executableAsset(item.name), created);
     }
     if (release.update) save(join(staging, "update.json"), release.update.record, false, created);
+    if (release.name) save(join(staging, "version.json"), release.title!, false, created);
     save(join(staging, "release.json"), record, false, created);
     if (!windows) syncDirectory(staging);
     inspect(staging, true);
@@ -189,7 +206,7 @@ function privateStage(root: string, name: string) {
   if (windows) assertWindowsStorage(dir, []);
   else if (stat.uid !== lstatSync(root).uid || (stat.mode & 0o077)) throw unavailable();
   return readdirSync(dir, { withFileTypes: true }).every(entry =>
-    entry.isFile() && (entry.name === "release.json" || entry.name === "update.json" || names.safeParse(entry.name).success));
+    entry.isFile() && (entry.name === "release.json" || entry.name === "update.json" || entry.name === "version.json" || names.safeParse(entry.name).success));
 }
 
 /** A lock's unfinished file or recovery fence that an ended run left, or what Finder adds to a folder someone opens. None matters here. */
@@ -223,13 +240,25 @@ function installedVersions(root: string, removing = false) {
   return { versions, latest, dir, digest: digest(manifest.record), update: manifest.update };
 }
 
-/** Runs `step` holding the installation lock and the run lock, which a running host holds. */
+/** A version as people know it: the app's own number for a released one. */
+const called = (root: string, version: number) =>
+  builtPlace ? `${builtPlace.title} ${inspect(join(root, "build-" + version), true).name ?? version}` : `internal host version ${version}`;
+
+/** The run lock, which a running host holds. */
+function nothingRuns(root: string) {
+  try { return acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, "run.lock") }); } catch (error) {
+    if (!(error instanceof HostProfileHeldError)) throw error;
+    throw new UpdateRefused("A host or a connection is running from this installation. Stop it first: with Ctrl-C in its terminal, or a service with zeros host service stop. Then run this again.");
+  }
+}
+
+/** Runs `step` holding the installation lock and the run lock. */
 function locked<T>(root: string, step: (owned: () => void, latest: number) => T): T {
   const { lock, owned } = lockHostInstallation(root, false);
   try {
     const { latest } = installedVersions(root);
     owned();
-    const run = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, "run.lock") });
+    const run = nothingRuns(root);
     try { return step(owned, latest); } finally { run.release(); }
   } finally { lock.release(); }
 }
@@ -241,6 +270,7 @@ function removeVersion(path: string, n: number, owned: () => void) {
   owned();
   for (const file of release.files) unlinkSync(join(path, file.name));
   if (release.update) unlinkSync(join(path, "update.json"));
+  if (release.title) unlinkSync(join(path, "version.json"));
   unlinkSync(join(path, "release.json"));
   if (readdirSync(path).some(name => finderFile(path, name))) unlinkSync(join(path, ".DS_Store"));
   rmdirSync(path);
@@ -485,18 +515,9 @@ async function newest(root: string, fetch: Fetch) {
   if (version === current.latest) return null;
   const metadata = await fetch("update.json", 16384);
   if (!compatible(active, parseUpdate(metadata, release).compatibility)) throw new UpdateRefused("The update is incompatible with installed clients or storage.");
-  return { version, files, release, metadata, name: await versionName(fetch, digest(release)) };
-}
-
-/**
- * What people call that release, in a signed file of its own: every installed updater reads a release's own record strictly
- * and would refuse one that says more. Without it the release has only its number.
- */
-async function versionName(fetch: Fetch, release: string): Promise<string | undefined> {
-  try {
-    const [, hash, name] = z.tuple([z.literal("zeros.internal.version.v1"), asset.shape.digest, HostVersionSchema]).parse(signed(await fetch("version.json", 4096)).contents);
-    return hash === release ? name : undefined;
-  } catch { return undefined; }
+  // Without it the release has only its number.
+  const title = await fetch("version.json", 4096).catch(() => null), name = title ? titled(title, digest(release)) : undefined;
+  return { version, files, release, metadata, name, title: name ? title : null };
 }
 
 async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: boolean) {
@@ -504,7 +525,7 @@ async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: b
   const fetch = await fetching(feed, signal), next = await newest(root, fetch);
   writeUpdateFile(root, UPDATE_FEED, { version: next?.version ?? null, at: Date.now(), ...(next?.name && { name: next.name }) });
   if (!next) return null;
-  const { version, files, release, metadata, name } = next;
+  const { version, files, release, metadata, name, title } = next;
   if (!retry && readRejected(root)?.version === version) throw new UpdateRefused(`Version ${version} was rejected. Use a manual update to retry.`);
   const ready = join(root, READY);
   owned();
@@ -535,6 +556,7 @@ async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: b
     }
     save(join(staging, "release.json"), release, false, created);
     save(join(staging, "update.json"), metadata, false, created);
+    if (title) save(join(staging, "version.json"), title, false, created);
     inspect(staging, true);
     if (!windows) syncDirectory(staging);
     check();
@@ -559,7 +581,7 @@ async function automaticUpdate(root: string) {
     if (lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) {
       const version = serviceAwareUpdate(root, () => { throw unavailable(); },
         { releases: releases(root, join(root, READY)), recoverOnly: true });
-      return console.log("Recovered internal host version", version);
+      return console.log(`Recovered ${called(root, version)}`);
     }
     const pressed = !!readUpdateFile(root, UPDATE_REQUEST);
     try { await installNewest(root, pressed); } catch (error) {
@@ -627,7 +649,7 @@ async function installNewest(root: string, pressed: boolean) {
     throw error;
   }
   ended(root, pressed, "updated", staged);
-  console.log("Installed internal host version", version);
+  console.log(`Installed ${called(root, version)}`);
   removeOlder(root);
 }
 
@@ -747,8 +769,10 @@ function installUser() {
     if (!windows) syncDirectory(base);
   }
   const quote = (path: string) => "'" + path.replaceAll("'", windows ? "''" : "'\\''") + "'";
+  const did = updated ? "Updated" : reuse ? "Reused" : "Installed", { latest } = installedVersions(root);
+  if (builtPlace) return console.log(`${did} ${called(root, latest)}. Next run: ${commandHere(join(root, launcher))} setup`);
   const verb = lstatSync(profile, { throwIfNoEntry: false }) ? "status" : "init";
-  console.log(`${updated ? "Updated" : reuse ? "Reused" : "Installed"} Zeros. Next run ${windows ? "& " : ""}${quote(join(root, launcher))} host ${verb} --profile ${quote(profile)}`);
+  console.log(`${did} Zeros. Next run ${windows ? "& " : ""}${quote(join(root, launcher))} host ${verb} --profile ${quote(profile)}`);
 }
 
 function main(args: string[]) {
@@ -776,18 +800,48 @@ function main(args: string[]) {
     }
     const retry = args.length === 3 && source === "--retry";
     if (dest && (args.length === 2 || retry))
-      return console.log("Installed internal host version", serviceAwareUpdate(root, expected => publishNext(root, dest, retry, expected),
-        { lock: () => updateLock(root), releases: releases(root, dest) }));
+      return console.log(`Installed ${called(root, serviceAwareUpdate(root, expected => publishNext(root, dest, retry, expected),
+        { lock: () => updateLock(root), releases: releases(root, dest) }))}`);
   }
   if (action === "install-user" && args.length === 1 && standalone && basename(__filename) === "manager.cjs")
     return installUser();
   if (action === "install" && args.length === 3)
-    return console.log("Installed internal host version", installFiles(dest!, source!));
+    return console.log(`Installed ${called(dest!, installFiles(dest!, source!))}`);
   const root = dirname(__filename);
   if (__filename !== join(root, "zeros.cjs")) throw unavailable();
   const stopping = (action === "host" || action === "mirror") && dest === "service" && (source === "stop" || source === "disable");
   if (stopping || (action === "host" && dest === "stop")) return stopAfterUpdate(root, args);
-  return runInstalled(root, args);
+  const leaving = action === "uninstall" && args.length === 1, added = leaving && stillAdded(root);
+  if (leaving && builtPlace) endServices(root);
+  runInstalled(root, args);
+  if (added) console.log("This computer may still be in your Zeros account. Remove it there, under Settings › Machines.");
+}
+
+const PROFILE = /^profile(?:-\d+)?$/;
+const program = (root: string, args: string[], timeout: number) => {
+  const run = spawnSync(process.execPath, ["--no-global-search-paths", join(root, "zeros.cjs"), ...args], { encoding: "utf8", timeout, windowsHide: true });
+  return { status: run.status, output: (run.stdout ?? "") + (run.stderr ?? "") };
+};
+
+/** What setup lets the system start would fail at each start without the program. The computer's key stays. */
+function endServices(root: string) {
+  const base = dirname(root);
+  for (const name of readdirSync(base).filter(name => PROFILE.test(name) && lstatSync(join(base, name, SERVICE_CONFIG_FILE), { throwIfNoEntry: false }))) {
+    const { status, output } = program(root, ["host", "service", "disable", "--keep-key", "--profile", join(base, name)], 180_000);
+    if (status !== 0) throw new UpdateRefused(`${output.trim() || "Its service could not be ended."}\nNothing was removed.`);
+  }
+}
+
+/** Whether a computer set up beside this program was added to an account, and nobody has told it that it was removed there. */
+function stillAdded(root: string) {
+  const base = dirname(root), stopped = z.object({ code: z.literal(SERVICE_EXIT.ended) });
+  try {
+    return readdirSync(base).filter(name => PROFILE.test(name)).some(name => {
+      const profile = join(base, name), marker = join(profile, SERVICE_MARKER_FILE);
+      if (lstatSync(marker, { throwIfNoEntry: false }) && stopped.safeParse(JSON.parse(read(marker, 1024).toString("utf8"))).success) return false;
+      return /"machineId"/.test(program(root, ["host", "enrollment", "--profile", profile, "--json"], 20_000).output);
+    });
+  } catch { return false; }
 }
 
 // Publication needs install.lock. Wait outside it, then exclude another update through the asynchronous CLI's exit.
@@ -827,7 +881,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
     if (action === "uninstall") unlock = updateLock(root);
     const { versions, latest, dir } = installedVersions(root, action === "uninstall");
     owned();
-    if (action === "build-version" && args.length === 1) return console.log("Internal host version", latest);
+    if (action === "build-version" && args.length === 1) return console.log(called(root, latest).replace(/^i/, "I"));
     if (manualStop) {
       try { recordServiceStop(root, args); } catch {
         console.error("Could not record the manual stop. Continuing with the owner command. Check the interrupted update before restarting.");
@@ -837,7 +891,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
     const holding = (action === "host" && (dest === "relay" || dest === "start")) ||
       (action === "connect" && !hostApprovalCode(args));
     const run = holding || action === "uninstall"
-      ? acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, "run.lock") }) : undefined;
+      ? nothingRuns(root) : undefined;
     try {
       if (action === "uninstall" && args.length === 1) {
         const support = standalone ? bootstrap(root, read(join(root, "build-" + versions[0], "release.json")), read(__filename, 8 * 1024 * 1024)) : [];
@@ -857,7 +911,8 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
         unlinkSync(__filename);
         for (const name of readdirSync(root))
           if (incidental(root, name) || UPDATE_FILES.includes(name) || unfinished(root, name)) rmSync(join(root, name), { force: true });
-        return console.log("Uninstalled internal host. Profiles retained.");
+        removeStartFile(join(root, launcher));
+        return console.log(builtPlace ? `Uninstalled ${builtPlace.title}. Your repositories, workspaces and chats stay on this computer.` : "Uninstalled internal host. Profiles retained.");
       }
       if (holding && run) process.once("exit", () => run.release());
       createRequire(__filename)(join(dir, "zeros.cjs"));
@@ -873,4 +928,5 @@ function failed(error: unknown) {
   process.exitCode = error instanceof UpdateRefused ? error.exit : 1;
   if (process.connected) process.disconnect();
 }
+nameCommands();
 try { main(process.argv.slice(2))?.catch(failed); } catch (error) { failed(error); }

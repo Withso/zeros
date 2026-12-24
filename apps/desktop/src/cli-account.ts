@@ -284,6 +284,8 @@ export function deviceCalls({ base, request }: PreviewCalls, authorized: (send: 
 export async function runCliAccount(args: readonly string[], deps: CliAccountDependencies = {},
   onVerified?: (account: VerifiedCliAccount) => Promise<number>,
   options: { service?: boolean; storedUnlock?: boolean; waitForZeros?: boolean;
+    /** Uses the stored CLI login key where there is one, and asks for the phrase only without it. */
+    storedKeys?: boolean;
     /** A caller that can go on without a CLI login. Null: it can't, so this says what is missing. */
     signedOut?: () => Promise<number | null> } = {}) {
   // `login unlock-key <verb> --preview <lease>` manages the stored key; `whoami` may add `--stored-unlock`.
@@ -476,7 +478,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       out(`Signed out of ${SERVER_TITLE}.`);
       return 0;
     }
-    if (storedUnlock) {
+    // Whoever used zeros setup never chose a phrase.
+    if (storedUnlock || (options.storedKeys || builtPlace) && storedVaultKey(home, name, deps.store)) {
       // It takes the login lock briefly itself, so it runs before `locked`.
       const loaded = await loadStoredVaultKey(home, name, deps.store);
       if (!loaded.ok) throw new Refused(loaded.message, unlockExitCode(loaded));

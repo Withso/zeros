@@ -1,0 +1,390 @@
+// `zeros setup`: everything one's own computer needs to work with the Zeros app, one question at a time. It only runs
+// what the other commands do, and finds out each time what is there, so running it again goes on where it stopped.
+import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { homedir, hostname, userInfo } from "node:os";
+import { dirname, isAbsolute, join, sep } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
+import { runCliAccount } from "../../cli-account";
+import { addStartFile, commandHere, installedLauncher } from "../../cli-name";
+import { builtPlace, isPlace, wordsHere } from "../../cli-place";
+import { accountVault, openAccountVault, storedVaultKey } from "../../cli-vault";
+import { callHostAdmin, HostNotRunningError } from "./admin-channel";
+import { agentsFound } from "./agent-cli";
+import { linuxBubblewrap } from "./bubblewrap-setting";
+import { ClaudeLibraryError, claudeFromNpm, fetchClaudeLibrary } from "./claude-library";
+import { runHostCli } from "./cli";
+import { enrollmentOf, runEnrollment } from "./enrollment-cli";
+import { MachineAdministration } from "./enrollment";
+import { fileProblem } from "./file-problem";
+import { readHostIdentity } from "./host-db";
+import { runInternalHost } from "./internal-launch";
+import { linuxTerminalReadiness } from "./linux-workspace-shell";
+import { inviteMachine } from "./machine-invite";
+import { canonicalHostPath } from "./profile";
+import { MAY_BE, runRelayHost, type RelayHostDeps } from "./relay-host";
+import { HostRepositories } from "./repositories";
+import { manageHostService, SERVICE_CONFIG_FILE } from "./service-cli";
+import { SERVICE_EXIT } from "./service-exit";
+import { lingering } from "./service-install";
+import { clearServiceMarker, readServiceMarker } from "./service-marker";
+import { checkoutAt, chosenRepository, copyRepository, freeId, gitHere } from "./setup-repository";
+import { openHostProfile } from "./start";
+import { storedUnlockFor } from "./unlock-cli";
+import { HOST_UNLOCK_PROTECTION, storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
+import { HostUpdatingError } from "./update-gate";
+
+export const SETUP_USAGE = wordsHere("Usage: zeros setup --relay <origin> --preview <slot>/<lease> [--profile <folder>]");
+const AGAIN = "Run zeros setup again to go on.";
+const LOST = "The key of this computer's connection is gone, so nothing can open it any more. Remove this computer in Zeros under Settings › Machines, " +
+  "then go on here: it is added again as a new one. Your repositories stay, and so do the files of its workspaces.";
+/** The service has just started: its host answers a few seconds later. */
+const SERVING_MS = 60_000;
+/** macOS names whoever signed the program that it starts, and shows that right when the service is registered. */
+const BACKGROUND = 'macOS may say that software from "Node.js Foundation" can run in the background. That is Zeros. Leave it on, or this Mac can\'t be reached after a restart.';
+/** A host goes on trying for ever. Somebody who waits here wants to hear that it doesn't work. */
+const CONNECTING_MS = 60_000;
+
+const steps = { account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
+  init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, agents: agentsFound, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
+  terminals: async (root: string) => linuxTerminalReadiness((await linuxBubblewrap(root, () => {})).executable), lingering };
+export type SetupSteps = typeof steps;
+export type SetupDeps = Partial<SetupSteps> & {
+  launcher?: string | null; out?: (line: string) => void; home?: string; cwd?: string; platform?: NodeJS.Platform;
+  /** The person's typed line. Throws once they end it with Ctrl-C or Ctrl-D. */
+  ask?: (question: string) => Promise<string>;
+  store?: HostUnlockStoreDeps; connectingMs?: number;
+};
+/** Ended with its reason. */
+class Ended extends Error {}
+/** A step already said why. */
+class Said extends Error {}
+
+async function typedLine(question: string): Promise<string> {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout, historySize: 0 });
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const stop = () => reject(new Ended(`Stopped. ${AGAIN}`));
+      terminal.once("SIGINT", stop);
+      terminal.once("close", stop);
+      terminal.question(question).then(resolve, stop);
+    });
+  } finally { terminal.close(); }
+}
+
+function parse(args: readonly string[], home: string) {
+  const given = new Map<string, string>();
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i]!, value = args[i + 1];
+    if (!["--relay", "--preview", "--profile"].includes(flag) || !value || given.has(flag)) return null;
+    given.set(flag, value);
+  }
+  const relay = given.get("--relay"), lease = given.get("--preview"), root = given.get("--profile") ?? (builtPlace && join(home, `.local-zeros-${builtPlace.place}`, "profile"));
+  return relay && lease && isPlace(lease) && root && isAbsolute(root) ? { relay, lease, root } : null;
+}
+
+const there = (at: string) => !!lstatSync(at, { throwIfNoEntry: false });
+/** A computer that can't be opened any more stays where it is, as its workspaces do. The next one lies beside it. */
+function latest(first: string): { root: string; next: string } {
+  let root = first, n = 2;
+  for (; there(`${first}-${n}`); n++) root = `${first}-${n}`;
+  return { root, next: `${first}-${n}` };
+}
+
+export async function runSetup(args: readonly string[], deps: SetupDeps = {}): Promise<number> {
+  const say = deps.out ?? (line => console.log(line)), home = deps.home ?? homedir(), platform = deps.platform ?? process.platform;
+  const place = parse(args, home);
+  if (!place) { say(SETUP_USAGE); return args[0] === "--help" ? 0 : 2; }
+  if (!deps.ask && (!process.stdin.isTTY || !process.stdout.isTTY)) { say("zeros setup asks a few questions, so it needs a terminal."); return 2; }
+  try {
+    return await new Setup({ ...place, launcher: deps.launcher === undefined ? installedLauncher() : deps.launcher, say, home, platform, cwd: deps.cwd ?? process.cwd(), ask: deps.ask ?? typedLine, store: deps.store ?? {}, connectingMs: deps.connectingMs ?? CONNECTING_MS }, { ...steps, ...deps }).run() ? 0 : 1;
+  } catch (error) {
+    if (error instanceof Said) say(`Not finished. ${AGAIN}`);
+    else say(error instanceof Ended || error instanceof HostUpdatingError ? error.message : `${fileProblem(error) ?? "Something went wrong here."} ${AGAIN}`);
+    return 1;
+  }
+}
+
+type Place = { launcher: string | null; relay: string; lease: string; root: string; say: (line: string) => void; home: string; cwd: string; platform: NodeJS.Platform;
+  ask: (question: string) => Promise<string>; store: HostUnlockStoreDeps; connectingMs: number };
+
+class Setup {
+  private root: string;
+  /** Nobody types or sees these: the keys made from them are what the commands use later. */
+  private readonly phrase = randomBytes(32).toString("base64url");
+
+  constructor(private readonly at: Place, private readonly does: SetupSteps) { this.root = at.root; }
+
+  /** Whether it is all done. */
+  async run(): Promise<boolean> {
+    const running = await this.computer();
+    await this.signIn();
+    if (this.marker() === SERVICE_EXIT.ended) {
+      if (await enrollmentOf(this.root)) await this.release();
+      clearServiceMarker(this.root);
+    }
+    await this.enroll();
+    const git = this.does.git();
+    if (git) await this.repositories();
+    // One that somebody runs in a terminal ends with it. The next step says so.
+    const served = running && there(join(this.root, SERVICE_CONFIG_FILE)) || await this.serve();
+    if (served && git && (!(await this.hosts())?.controllers.active || await this.yes("Connect another device?"))) await this.connect();
+    await this.claude();
+    await this.missing(git);
+    this.name();
+    this.at.say(git ? "Done." : `Not finished. ${AGAIN}`);
+    return git;
+  }
+
+  private async yes(question: string, otherwise = false) {
+    const typed = (await this.at.ask(`${question} [${otherwise ? "Y/n" : "y/N"}] `)).trim().toLowerCase();
+    return typed ? typed === "y" || typed === "yes" : otherwise;
+  }
+  private profile() { return ["--profile", this.root]; }
+  private place() { return ["--preview", this.at.lease]; }
+  /** Runs one of the other commands. What it reports on the way is only said when it fails. */
+  private async quietly(run: (io: { out(line: string): void; err(line: string): void }) => Promise<number>): Promise<number> {
+    const said: string[] = [], note = (line: string) => { said.push(line); };
+    const code = await run({ out: note, err: note });
+    if (code !== 0) for (const line of said) this.at.say(line);
+    return code;
+  }
+  private async must(run: Parameters<Setup["quietly"]>[0]) { if (await this.quietly(run) !== 0) throw new Said(); }
+
+  /** Whether this computer's host runs. Its folder and its key exist afterwards. */
+  private async computer(): Promise<boolean> {
+    const { say, store } = this.at, { root, next } = latest(this.root);
+    this.root = root;
+    if (!there(root)) { await this.create(); return false; }
+    this.root = canonicalHostPath(root);
+    if (await this.hosts()) { await this.ownOnly(); return true; }
+    if (await this.opens()) { await this.ownOnly(); return false; }
+    // One that was never added has nothing to keep.
+    const added = await enrollmentOf(this.root).catch(() => null), kept = added ? this.kept() : [];
+    if (added) {
+      say(LOST);
+      if (!await this.yes("Add it again?")) throw new Ended("Nothing was changed.");
+      if (there(join(this.root, SERVICE_CONFIG_FILE))) await this.quietly(io => this.does.service(["disable", ...this.profile()], { io, store }));
+    }
+    this.root = next;
+    await this.create();
+    for (const { repositoryId, root: folder, github } of kept)
+      await this.quietly(io => this.does.repositories(["repositories", "approve", repositoryId, folder, ...(github ? [github] : []), ...this.profile()], { io }));
+    return false;
+  }
+  private async ownOnly() {
+    if ((await enrollmentOf(this.root))?.kind === "organization") throw new Ended("This computer belongs to an organization. Its administrators choose who uses it, with zeros host people.");
+  }
+  private kept() {
+    const profile = openHostProfile({ root: this.root });
+    try {
+      return new HostRepositories(profile.hostDb, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots }).list().filter(row => row.state === "approved");
+    } catch { return []; } finally { profile.release(); }
+  }
+  private async opens(): Promise<boolean> {
+    const profile = openHostProfile({ root: this.root });
+    try {
+      if (!readHostIdentity(profile.hostDb)) return false;
+      const loaded = await storedUnlockFor(profile, this.at.store);
+      if (loaded.ok) { loaded.key.fill(0); return true; }
+      // A key store that doesn't answer yet still has it.
+      if (loaded.kind !== "permanent") throw new Ended(`${loaded.message} ${AGAIN}`);
+      return false;
+    } finally { profile.release(); }
+  }
+  private async create() {
+    const { say, store, home, platform } = this.at;
+    if (platform === "darwin" && builtPlace && there(join(home, `.zeros-${builtPlace.place}`))) say("The Zeros app on this Mac isn't touched. This sets up its own place beside it.");
+    if (!there(dirname(this.root))) mkdirSync(dirname(this.root), { recursive: true, mode: 0o700 });
+    this.root = canonicalHostPath(this.root);
+    await this.must(io => this.does.init(["init", ...this.profile()], { io, secret: async () => this.phrase, prompt: async () => "y", unlockStore: store }));
+    const storage = storedHostUnlock(this.root, store);
+    if (!storage) throw new Ended("This computer couldn't keep the key of its connection.");
+    if (storage === "user-file") say(HOST_UNLOCK_PROTECTION[storage]);
+  }
+
+  private async signIn() {
+    const { say, home, lease, store } = this.at, name = lease.replace("/", "-");
+    const account = (words: string[]) => this.does.account([...words, ...this.place()], { home, out: say, secret: async () => this.phrase, store }, undefined, { storedKeys: true });
+    const login = async () => {
+      if (await account(["login"]) !== 0) throw new Said();
+      await this.must(io => this.does.account(["login", "unlock-key", "store", ...this.place()], { home, out: io.out, secret: async () => this.phrase, store }));
+    };
+    const vault = await openAccountVault(home, name);
+    let has: boolean;
+    try { has = vault.exists(); } finally { vault.release(); }
+    if (!has) return login();
+    if (!storedVaultKey(home, name, store)) {
+      say("Zeros is signed in here, but only with a phrase. Signing in again replaces that: copies of Cloud workspaces on this computer stop until they are connected again.");
+      if (!await this.yes("Sign in again?")) throw new Ended("Nothing was changed.");
+      const held = accountVault(home, name);
+      try { held.remove(); } finally { held.release(); }
+      return login();
+    }
+    if (await this.quietly(io => this.does.account(["whoami", ...this.place()], { home, out: io.out, store }, undefined, { storedKeys: true })) === 0) return;
+    // It removes a sign-in that has ended.
+    const after = await openAccountVault(home, name);
+    try { has = after.exists(); } finally { after.release(); }
+    if (has) throw new Said();
+    await login();
+  }
+
+  private async release() {
+    this.at.say("This computer was removed in Zeros. It is added again.");
+    await this.must(io => this.does.enroll(["release", "--this-computer-only", ...this.profile()], io));
+  }
+  private async enroll() {
+    const { say, ask, home, store } = this.at, added = await enrollmentOf(this.root);
+    if (added) {
+      // Only devices of that account are let in, so a line to paste would lead nowhere.
+      if (added.owner && await this.other(added.owner))
+        throw new Ended("This computer was added with another Zeros account. Sign in with that one: run zeros logout, then zeros setup.");
+      return;
+    }
+    say(`This adds it as your own computer. For an organization's: zeros host enroll --organization <id> ${this.profile().join(" ")}`);
+    const own = RemoteDeviceNameSchema.safeParse(hostname().replace(/\.local$/, "").slice(0, 64)).data ?? "Computer";
+    for (;;) {
+      const typed = (await ask(`What should this computer be called? [${own}] `)).trim() || own, name = RemoteDeviceNameSchema.safeParse(typed);
+      if (!name.success || typed.startsWith("--")) { say("Use up to 64 letters, digits and spaces."); continue; }
+      return this.must(io => this.does.enroll(["enroll", "--personal", "--name", name.data, ...this.place(), ...this.profile()],
+        { ...io, unlockStore: store, storedKeys: true, account: { home, store } }));
+    }
+  }
+
+  /** Whether somebody else is signed in here. Unsaid when Zeros doesn't answer. */
+  private async other(owner: string): Promise<boolean> {
+    const { home, store } = this.at;
+    let mine: string | undefined;
+    await this.does.account(["whoami", ...this.place()], { home, out: () => {}, store }, async account => { mine = account.accountId; return 0; }, { storedKeys: true }).catch(() => {});
+    return !!mine && mine !== owner;
+  }
+
+  private async list() {
+    const online = await this.does.admin(this.root, { op: "repositories.list" }).catch(error => { if (error instanceof HostNotRunningError) return null; throw error; });
+    if (online) return online.ok && "repositories" in online ? online.repositories : [];
+    const profile = openHostProfile({ root: this.root });
+    try { return new HostRepositories(profile.hostDb, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots }).list(); } finally { profile.release(); }
+  }
+  private async repositories() {
+    const { say, ask, home, cwd } = this.at;
+    for (;;) {
+      const known = await this.list(), usable = known.filter(row => row.state === "approved"), here = checkoutAt(cwd);
+      // A home folder under Git holds this computer's own folder too, and is refused.
+      const suggested = here && !this.root.startsWith(here + sep) && !usable.some(row => row.root === here) ? here : null;
+      if (usable.length) say(`Zeros uses ${usable.map(row => row.repositoryId).join(", ")} here.`);
+      const typed = (await ask(usable.length ? "Another repository? A folder, an address to copy it from, or Enter for none: "
+        : `Which repository should Zeros use here? A folder on this computer, or an address to copy it from:${suggested ? ` [${suggested}]` : ""} `)).trim();
+      if (!typed && usable.length) return;
+      const chosen = chosenRepository(typed || suggested || "", home, cwd);
+      if (chosen.kind === "neither") { say(typed ? "There is no such folder, and that isn't the address of a repository." : "It needs one repository to go on."); continue; }
+      const folder = chosen.kind === "folder" ? chosen.folder : await this.copy(chosen.source);
+      if (!folder) continue;
+      const repositoryId = freeId(folder, new Set(known.map(row => row.repositoryId))), notes: string[] = [];
+      const code = await this.does.repositories(["repositories", "approve", repositoryId, folder, ...this.profile()], { io: { out: line => notes.push(line), err: say } });
+      if (code !== 0) continue;
+      const github = notes.map(line => / repositories github \S+ (\S+) --profile /.exec(line)?.[1]).find(Boolean);
+      if (github && await this.yes(`Pushes and pull requests go to ${github} on GitHub?`, true))
+        await this.quietly(io => this.does.repositories(["repositories", "github", repositoryId, github, ...this.profile()], { io }));
+    }
+  }
+  private async copy(source: Parameters<typeof copyRepository>[0]): Promise<string | null> {
+    const { say, home } = this.at, parent = join(home, "zeros");
+    say(`Copying ${source.url} into ${parent}…`);
+    const copied = await this.does.copy(source, parent);
+    if (copied && "folder" in copied) return copied.folder;
+    say(copied ? `There is already a folder ${copied.taken}, and nothing was written into it. Give that folder, or move it first.`
+      : "It couldn't be copied, and nothing of it was left. If it is private, sign Git in on this computer first, or give its SSH address.");
+    return null;
+  }
+
+  private async hosts() {
+    const state = await this.does.admin(this.root, { op: "status" }).catch(error => { if (error instanceof HostNotRunningError) return null; throw error; });
+    if (state?.ok && "status" in state && state.status.updating) throw new HostUpdatingError();
+    return state?.ok && "status" in state && state.status.services.relay ? state.status : null;
+  }
+  private marker(): number | null {
+    const profile = openHostProfileIfFree(this.root);
+    if (!profile) return null;
+    try { return readServiceMarker(this.root, readHostIdentity(profile.hostDb)!.profileId)?.code ?? null; } finally { profile.release(); }
+  }
+
+  /** Reserves the computer's place at the Relay and lets the system keep the host running. */
+  private async serve(again = false): Promise<boolean> {
+    const { say, relay, home, store, platform } = this.at;
+    say("Connecting this computer to Zeros…");
+    const online = new AbortController(), never: RelayHostDeps["lines"] = { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) };
+    let reached = false, stopped = false;
+    const stop = () => { stopped = true; online.abort(); }, late = setTimeout(() => online.abort(), this.at.connectingMs);
+    process.once("SIGINT", stop);
+    const code = await this.quietly(async ({ err }) => {
+      const ended = await this.does.relay(["--relay", relay, ...this.profile(), ...this.place()], {
+        out: err, err, lines: never, signal: online.signal, storedKeys: true, unlockStore: store, account: { home, store },
+        online: () => { reached = true; online.abort(); },
+      });
+      return ended || (reached || stopped ? 0 : SERVICE_EXIT.retryLater);
+    }).finally(() => { clearTimeout(late); process.off("SIGINT", stop); });
+    if (stopped && !reached) throw new Ended(`Stopped. ${AGAIN}`);
+    if (code === SERVICE_EXIT.ended && !again) {
+      await this.release();
+      await this.enroll();
+      return this.serve(true);
+    }
+    if (!reached && online.signal.aborted) say(`It didn't connect within a minute. ${MAY_BE}`);
+    if (code !== 0 || !reached) throw new Said();
+    if (there(join(this.root, SERVICE_CONFIG_FILE))) await this.must(io => this.does.service(["start", ...this.profile()], { io, store }));
+    else {
+      await this.must(io => this.does.service(["enable", ...this.profile(), "--relay", relay, "--terminal"], { io, store }));
+      if (platform === "darwin") say(BACKGROUND);
+    }
+    for (const from = performance.now(); performance.now() - from < SERVING_MS; await sleep(500)) if (await this.hosts()) return true;
+    await this.does.service(["status", ...this.profile()], { io: { out: say, err: say }, store });
+    throw new Said();
+  }
+
+  /** The name it has in Zeros, where it may have been changed since. */
+  private async called(): Promise<string | undefined> {
+    const { home, store } = this.at, machineId = (await enrollmentOf(this.root))?.machineId;
+    let name: string | undefined;
+    await this.does.account(["whoami", ...this.place()], { home, out: () => {}, store }, async account => {
+      name = RemoteDeviceNameSchema.safeParse((await new MachineAdministration(account, machineId!).detail()).machine.name).data;
+      return 0;
+    }, { storedKeys: true }).catch(() => {});
+    return name;
+  }
+  private async connect() {
+    const { say, ask } = this.at;
+    say("On your Mac, open Zeros › Settings › Machines › Add machine and paste this line. It is good for ten minutes, once:");
+    const code = await this.does.invite(this.profile(), { out: say, err: say, prompt: ask, everything: true, name: await this.called() });
+    if (code !== 0) throw new Said();
+  }
+
+  private name() {
+    const { say, home, launcher } = this.at;
+    if (!launcher) return;
+    if (addStartFile(launcher, { home })) say("From now on you can type zeros.");
+    else if (commandHere(launcher, { home }) !== "zeros") say(`To use it again: ${commandHere(launcher, { home })}`);
+  }
+  private async claude() {
+    const { say, home } = this.at;
+    if (!this.does.fromNpm() || !(await this.does.agents(home)).includes("claude")) return;
+    say("Loading Claude's library from npm, by Anthropic…");
+    try { await this.does.library({ home }); } catch (error) { say(new ClaudeLibraryError(error).message); }
+  }
+  private async missing(git: boolean) {
+    const { say, platform } = this.at, lines: string[] = [];
+    if (!git) lines.push(platform === "darwin" ? "Git. Run: xcode-select --install" : "Git, from your system's packages.");
+    if (platform === "linux") {
+      const terminals = await this.does.terminals(this.root);
+      if (terminals) lines.push(terminals);
+      if (!this.does.lingering()) lines.push(`To start after a restart, before anybody signs in: sudo loginctl enable-linger ${userInfo().username}`);
+    }
+    if (lines.length) say(["Still missing here:", ...lines.map(line => `  ${line}`)].join("\n"));
+  }
+}
+
+function openHostProfileIfFree(root: string) {
+  if (!existsSync(root)) return null;
+  try { return openHostProfile({ root }); } catch (error) { if (error instanceof HostUpdatingError) throw error; return null; }
+}

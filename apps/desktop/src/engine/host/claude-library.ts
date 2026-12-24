@@ -6,7 +6,7 @@ import { verifiedRuntime } from "./installed-files";
 
 declare const __ZEROS_CLAUDE_FROM_NPM__: boolean;
 /** Whether this package holds nothing of Claude's maker. */
-const fromNpm = () => typeof __ZEROS_CLAUDE_FROM_NPM__ !== "undefined" && __ZEROS_CLAUDE_FROM_NPM__;
+export const claudeFromNpm = () => typeof __ZEROS_CLAUDE_FROM_NPM__ !== "undefined" && __ZEROS_CLAUDE_FROM_NPM__;
 
 const WORDS: Record<string, [string, string]> = {
   "no-space": ["There is no space left on this computer.", "Make some room"],
@@ -26,7 +26,7 @@ export class ClaudeLibraryError extends Error {
 
 type Options = Pick<InstallOptions, "home" | "signal">;
 /** Fetches it where it isn't there yet, as part of installing Claude. */
-export async function fetchClaudeLibrary({ home, signal }: Options, needed = fromNpm()): Promise<void> {
+export async function fetchClaudeLibrary({ home, signal }: Options, needed = claudeFromNpm()): Promise<void> {
   if (needed) await installAgent("claude-library", { home, signal });
 }
 
@@ -35,7 +35,7 @@ let loaded = false, loading: { done: Promise<void>; waiting: number; end: AbortC
  * Loads Claude's library once, and fetches it first where it isn't there. A package that holds it needs nothing. Chats
  * that wait at the same time share one loading: a Stop ends only its own chat's wait, and the loading with the last one.
  */
-export async function claudeLibrary({ home, signal }: Options, needed = fromNpm()): Promise<void> {
+export async function claudeLibrary({ home, signal }: Options, needed = claudeFromNpm()): Promise<void> {
   if (!needed || loaded) return;
   signal?.throwIfAborted();
   const end = new AbortController(), shared = loading ??= { done: load({ home, signal: end.signal }), waiting: 0, end };

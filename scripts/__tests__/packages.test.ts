@@ -199,3 +199,11 @@ it("is only on once install.sh has the key and the Relay has its address", () =>
   expect(origin).toMatch(enabled ? /^https:\/\/zeros-relay-alpha\.[a-z0-9-]+\.workers\.dev$/ : /^(?:https:\/\/zeros-relay-alpha\.[a-z0-9-]+\.workers\.dev)?$/);
   expect(readFileSync("install.sh", "utf8")).toMatch(enabled ? /^ {2}key=AAAAC3NzaC1lZDI1NTE5\S+$/m : /^ {2}key=/m);
 });
+
+it("puts no other letter right behind a variable: a Mac's own shell would take its first byte as part of the name", () => {
+  const trap = /\$[A-Za-z_][A-Za-z0-9_]*[^\t -~]/;
+  expect(['for $os $arch…', 'for $os ${arch}…'].map(line => trap.test(line))).toEqual([true, false]);
+  const files = execFileSync("git", ["ls-files", "*.sh", ".github/workflows/*.yml", ".github/actions/**/*.yml"], { encoding: "utf8" }).split("\n").filter(file => file && existsSync(file));
+  expect(files).toEqual(expect.arrayContaining(["install.sh", "scripts/packages/try.sh", ".github/workflows/alpha-packages.yml"]));
+  expect(files.flatMap(file => readFileSync(file, "utf8").split("\n").flatMap((line, at) => trap.test(line) && !/^\s*#/.test(line) ? [`${file}:${at + 1}`] : []))).toEqual([]);
+});

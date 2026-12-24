@@ -9,6 +9,7 @@ import { isPermanentServiceExit, SERVICE_EXIT } from "./service-exit";
 import { wordsHere } from "../../cli-place";
 
 export const SERVICE_MARKER_FILE = "service-stopped";
+export const SERVICE_CONFIG_FILE = "service.json";
 
 const Marker = z.strictObject({
   version: z.literal(1),
