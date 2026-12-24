@@ -412,7 +412,10 @@ struct QuietScreen: View {
                         Text(button).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
                             .opacity(since == nil ? 1 : 0)
                             .overlay { if let since { RunStream(phase: 0, since: since) } }
-                            .padding(.horizontal, 18)
+                            .multilineTextAlignment(.center)
+                            // Large text can need two lines, whose corners would touch the round ends.
+                            .padding(.horizontal, typeSize.isAccessibilitySize ? 22 : 18)
+                            .padding(.vertical, typeSize.isAccessibilitySize ? 10 : 0)
                             .frame(minWidth: 140, minHeight: 36)
                             .boardGlass(.regular.interactive(), in: .capsule)
                             .padding(.vertical, 4)
