@@ -155,7 +155,7 @@ final class LaunchTests: XCTestCase {
         openSections()
         let first = app.buttons["section-repository:example/project"], second = app.buttons["section-repository:example/notes"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["menu-home"].exists || app.buttons["New Workspace"].exists)
+        XCTAssertFalse(app.buttons["menu-home"].isShown || app.buttons["New Workspace"].isShown)
         try auditNamingIssues(app)
         let height = second.frame.midY - first.frame.midY
         let grip = first.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: -20, dy: 0))
@@ -184,7 +184,7 @@ final class LaunchTests: XCTestCase {
         app.buttons["View options"].tap()
         let sort = app.buttons["Sort"], filter = app.buttons["Filter"], name = app.buttons["Name"]
         XCTAssertTrue(sort.waitForExistence(timeout: 5) && filter.exists)
-        XCTAssertFalse(heading(app).exists, "VoiceOver reads the list behind the menu")
+        XCTAssertFalse(heading(app).isShown, "VoiceOver reads the list behind the menu")
         sort.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         XCTAssertFalse(filter.exists, "VoiceOver reads the card behind the submenu")
@@ -210,8 +210,11 @@ final class LaunchTests: XCTestCase {
         app.launchArguments.append("-fixture-lists")
         app.launch()
         waitForHome(app)
-        let home = app.buttons["menu-home"], search = app.buttons["menu-search"]
-        func row(_ index: Int) -> XCUIElement { app.buttons[String(format: "workspace-70000000-0000-4000-8000-%012d", index)] }
+        var home: XCUIElement { app.shownButton("menu-home") }
+        var search: XCUIElement { app.shownButton("menu-search") }
+        func row(_ index: Int) -> XCUIElement {
+            app.shownButton(String(format: "workspace-70000000-0000-4000-8000-%012d", index))
+        }
         let project = heading(app, "repository:example/project")
         XCTAssertTrue(row(3).waitForExistence(timeout: 10))
         XCTAssertTrue(home.isSelected && !search.isSelected)
@@ -224,28 +227,29 @@ final class LaunchTests: XCTestCase {
         search.tap()
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
         XCTAssertTrue(search.isSelected && !home.isSelected)
-        XCTAssertFalse(app.buttons["New Workspace"].exists || app.buttons["View options"].exists)
+        XCTAssertFalse(app.buttons["New Workspace"].isShown || app.buttons["View options"].isShown)
         try auditNamingIssues(app)
         // Search once more opens the keyboard, and the menu makes room for it.
         search.tap()
         let field = app.textFields["search-field"], close = app.buttons["search-close"]
         XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertTrue(home.waitForNonExistence(timeout: 5) && !search.exists)
+        XCTAssertTrue(eventually { !home.isShown && !search.isShown })
         type("parity", into: field)
-        XCTAssertTrue(row(2).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(eventually { !row(2).isShown })
         row(1).tap()
         XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
-        XCTAssertTrue(home.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(eventually { !home.isShown })
         backButton(app).tap()
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        // The field and the menu stand free: the keyboard stays away.
+        XCTAssertTrue(eventually { search.isHittable })
         XCTAssertEqual(field.value as? String, "parity")
-        XCTAssertTrue(row(1).exists && !row(2).exists)
+        XCTAssertTrue(row(1).isShown && !row(2).isShown)
         type("zz", into: field)
         XCTAssertTrue(app.staticTexts["No results for “parityzz”"].waitForExistence(timeout: 5))
         // The × clears the field and closes the keyboard; only the workspace just opened is recent.
         close.tap()
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
-        XCTAssertTrue(row(1).exists && !row(3).exists)
+        XCTAssertTrue(eventually { row(1).isShown && !row(3).isShown })
 
         home.tap()
         XCTAssertTrue(row(5).waitForExistence(timeout: 5))
@@ -461,7 +465,9 @@ final class LaunchTests: XCTestCase {
         expect(app.buttons["agent-chip"], label: "Claude, Opus 5.5")
         // The agent chip arriving reflows the chips; an audit taken mid-animation fails their contrast.
         waitUntilStill(app.buttons["repository-chip"])
-        let sheet = app.buttons["repository-chip"].frame.union(app.buttons["create-workspace"].frame)
+        var sheet = app.buttons["repository-chip"].frame.union(app.buttons["create-workspace"].frame)
+        // iOS 27's keyboard can come during the audit and lift the sheet. Beside it there is only Home, dimmed.
+        if #available(iOS 27, *) { sheet = app.frame }
         try auditNamingIssues(app, insetSheet: sheet)
         type("Plan the next change", into: entry)
         let create = app.buttons["create-workspace"]
@@ -803,9 +809,7 @@ final class LaunchTests: XCTestCase {
         app.buttons["send"].tap()
         expect(card, label: "1 queued")
         // Scrolling the chat puts the keyboard away.
-        let timeline = app.scrollViews["transcript-timeline"]
-        timeline.swipeUp()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        putKeyboardAway(app)
         // The transcript's Dynamic Type is audited in testExpandToolsAndSwitchReadOnlyTranscripts. Once the timeline has
         // scrolled, the audit flags varying transcript rows, so here only the composer area is judged for Dynamic Type.
         let composerTop = card.frame.minY
@@ -852,8 +856,7 @@ final class LaunchTests: XCTestCase {
         type("Also check the iOS build", into: composer)
         app.buttons["send"].tap()
         expect(card, label: "1 queued")
-        app.scrollViews["transcript-timeline"].swipeUp()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        putKeyboardAway(app)
 
         card.tap()
         let sendNow = app.buttons["Send now"]
@@ -1023,10 +1026,18 @@ final class LaunchTests: XCTestCase {
         // The bar's scroll edge effect fades a little further down than the bar itself.
         let faded = barBottom.map { CGRect(x: 0, y: above, width: width, height: $0 + 32 - above) } ?? .null
         let skipped = other.union(underBar)
+        // iOS 27 also audits what the app hides from VoiceOver: the words of a Home row that an open menu covers.
+        func behindMenu(_ element: XCUIElement) -> Bool {
+            guard #available(iOS 27, *) else { return false }
+            return app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'workspace-' OR identifier BEGINSWITH 'group-'"))
+                .allElementsBoundByIndex.contains { $0.frame.contains(element.frame) && !$0.isHittable }
+        }
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
-            // The keyboard's word suggestions are its own cells; an empty one has no description (run 50380507047).
+            // The keyboard's word suggestions are its own cells; an empty one has no description (run 50380507047). iOS 27
+            // finds two of its buttons without one.
             if issue.auditType == .sufficientElementDescription,
-               issue.detailedDescription.contains("TUIPredictionViewCell") { return true }
+               ["TUIPredictionViewCell", "UIAlternativeCandidatesButton", "UIScriptSwitcherButton"]
+                .contains(where: { issue.detailedDescription.contains($0) }) { return true }
             guard let element = issue.element else {
                 switch issue.auditType {
                 case .elementDetection: return !insetSheet.isNull || textUnderBar
@@ -1037,7 +1048,8 @@ final class LaunchTests: XCTestCase {
             switch issue.auditType {
             case .dynamicType: return skipped.intersects(element.frame)
             case .contrast:
-                return faded.intersects(element.frame) || insetSheet.intersects(element.frame) || issue.readsWellOnGlass
+                return faded.intersects(element.frame) || insetSheet.intersects(element.frame)
+                    || issue.readsWellOnGlass || behindMenu(element)
             case .textClipped: return insetSheet.intersects(element.frame)
             default: return false
             }
@@ -1130,6 +1142,15 @@ final class LaunchTests: XCTestCase {
             last = now
         }
         XCTFail("“\(element.identifier)” kept moving", file: file, line: line)
+    }
+
+    /// Scrolls the chat, which puts the keyboard away. A scroll while it is still coming doesn't, and on iOS 27 text that
+    /// the test types moves it below the screen, still listed, until the next tap.
+    @MainActor private func putKeyboardAway(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let keyboard = app.keyboards.firstMatch
+        _ = eventually { keyboard.exists && keyboard.frame.maxY <= app.frame.maxY }
+        app.scrollViews["transcript-timeline"].swipeUp()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), file: file, line: line)
     }
 
     @MainActor private func expect(_ element: XCUIElement, label: String, timeout: TimeInterval = 5,

@@ -1,11 +1,14 @@
 import XCTest
 
 extension XCUIAccessibilityAuditIssue {
-    /// iOS 27's audit fails the words on glass buttons for their contrast, also light grey (235) on dark grey (51),
-    /// which is 10:1. There the button's own picture decides: its most common grey is the glass, its lightest the words.
+    /// iOS 27's audit fails words on glass for their contrast, also light grey (235) on dark grey (51), which is 10:1.
+    /// There the element's own picture decides: its most common grey is the glass, its lightest the words.
     @MainActor var readsWellOnGlass: Bool {
-        guard #available(iOS 27, *), auditType == .contrast, let element, element.elementType == .button,
-              let picture = element.screenshot().image.cgImage else { return false }
+        guard #available(iOS 27, *), auditType == .contrast, let element,
+              [.button, .staticText].contains(element.elementType) else { return false }
+        // Switched off, such as Reset, it has no contrast to keep.
+        guard element.isEnabled else { return true }
+        guard let picture = element.screenshot().image.cgImage else { return false }
         let width = picture.width, height = picture.height
         var greys = [UInt8](repeating: 0, count: width * height)
         greys.withUnsafeMutableBytes { bytes in
@@ -16,10 +19,10 @@ extension XCUIAccessibilityAuditIssue {
         }
         var counts = [Int](repeating: 0, count: 256)
         for grey in greys { counts[Int(grey)] += 1 }
-        // The words' strokes are a few percent of the picture; a stray light pixel is not.
+        // On a wide bar a short word is less than a hundredth of the picture; a stray light pixel is much less.
         var above = 0
         guard let glass = counts.indices.max(by: { counts[$0] < counts[$1] }),
-              let words = counts.indices.reversed().first(where: { above += counts[$0]; return above * 100 > greys.count })
+              let words = counts.indices.reversed().first(where: { above += counts[$0]; return above * 1000 > greys.count })
         else { return false }
         func light(_ grey: Int) -> Double { pow(Double(grey) / 255, 2.2) }
         return (light(words) + 0.05) / (light(glass) + 0.05) >= 4.5

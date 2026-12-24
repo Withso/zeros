@@ -6,6 +6,7 @@ struct SectionOrder: View {
     /// Names the Recency sections, as in the list.
     let today: Date
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.25))) private var drag: Drag?
     @ScaledMetric(relativeTo: .body) private var height = 56.0
 
@@ -49,7 +50,8 @@ struct SectionOrder: View {
             Button { store.change { $0.hide(key, !hidden) } } label: {
                 HStack(spacing: 12) {
                     if let repository = key.repository { RepositoryLogo(repository: repository) }
-                    Text(verbatim: key.title).font(.body).foregroundStyle(ZerosColor.ink).lineLimit(1)
+                    Text(verbatim: key.title).font(.body).foregroundStyle(ZerosColor.ink)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 0)
                     if let count {
                         Text(count.formatted()).font(.subheadline).monospacedDigit().foregroundStyle(ZerosColor.quiet)

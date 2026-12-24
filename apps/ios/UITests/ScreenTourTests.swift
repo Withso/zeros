@@ -111,7 +111,7 @@ final class ScreenTourTests: XCTestCase {
         guard app.buttons["Done"].waitForExistence(timeout: 5) else { return }
         shoot(app, "home-25-reorder-sections")
         app.buttons["Done"].tap()
-        let search = app.buttons["menu-search"]
+        var search: XCUIElement { app.shownButton("menu-search") }
         search.tap()
         shoot(app, "home-07-search")
         search.tap()

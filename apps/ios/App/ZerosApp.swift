@@ -112,7 +112,11 @@ private struct SessionRoot: View {
             } message: {
                 Text("This version no longer works.")
             }
+            // The tint makes the button's words dark, UIKit's makes the button light. Each alone can't be read.
             .tint(ZerosColor.ink)
+            .onAppear {
+                UIView.appearance(whenContainedInInstancesOf: [UIAlertController.self]).tintColor = UIColor(ZerosColor.ink)
+            }
     }
 
     @ViewBuilder private func screen(_ place: SessionStore.Place) -> some View {

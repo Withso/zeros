@@ -154,14 +154,7 @@ struct WorkspaceShell: View {
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
         }
-        // The waiting session's screen is shown while its route is in the path: a camera or picker over it is not
-        // leaving it. Gone, what never reached a session goes back to the New workspace composer.
-        .onChange(of: path) { old, new in
-            let waiting = Route.creating(scope.key)
-            guard old.contains(waiting), !new.contains(waiting) else { return }
-            scope.newWorkspace.pendingShown = false
-            scope.newWorkspace.leftPending()
-        }
+        .onChange(of: path) { routed(from: $0, to: $1) }
         // A shell made again starts with an empty path, which no change reports.
         .onAppear {
             guard !path.contains(.creating(scope.key)) else { return }
@@ -242,6 +235,20 @@ struct WorkspaceShell: View {
 }
 
 extension WorkspaceShell {
+    private func routed(from old: [Route], to new: [Route]) {
+        // Search's keyboard goes as a result opens: while it stands, iOS 27 brings it back with the screen, over the
+        // search field.
+        if old.isEmpty, !new.isEmpty {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        // The waiting session's screen is shown while its route is in the path: a camera or picker over it is not
+        // leaving it. Gone, what never reached a session goes back to the New workspace composer.
+        let waiting = Route.creating(scope.key)
+        guard old.contains(waiting), !new.contains(waiting) else { return }
+        scope.newWorkspace.pendingShown = false
+        scope.newWorkspace.leftPending()
+    }
+
     private var streamTargets: [AccountStreamTarget] {
         let open: ChatCacheKey.Workspace?
         switch path.last {

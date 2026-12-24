@@ -48,18 +48,6 @@ extension View {
     func homePlace(shown: Bool) -> some View { modifier(ShownPlace(shown: shown)) }
 }
 
-/// Whether the place a view belongs to is the one on screen.
-nonisolated private struct PlaceShown: EnvironmentKey {
-    static let defaultValue = true
-}
-
-extension EnvironmentValues {
-    nonisolated var placeShown: Bool {
-        get { self[PlaceShown.self] }
-        set { self[PlaceShown.self] = newValue }
-    }
-}
-
 private struct ShownPlace: ViewModifier {
     let shown: Bool
     @Environment(\.scenePhase) private var phase
@@ -71,6 +59,5 @@ private struct ShownPlace: ViewModifier {
             .accessibilityHidden(!shown)
             // The moving marks stop for an app that isn't in front: for the place behind too, or they'd run unseen.
             .environment(\.scenePhase, shown ? phase : .inactive)
-            .environment(\.placeShown, shown)
     }
 }

@@ -181,7 +181,7 @@ struct WorkspaceHome: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             today = Date()
         }
-        .boardBottomBar(solid: composes ? 19 : 8) {
+        .boardBottomBar(solid: composes ? 19 : 0) {
             VStack(spacing: 10) {
                 if composes { HomeComposer(action: newWorkspace, dictate: dictate) }
                 HomeMenu(place: .home) { next in

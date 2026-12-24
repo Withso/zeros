@@ -18,6 +18,8 @@ struct RepositoryChips: View {
             }
         }
         .scrollClipDisabled()
+        // The margins of the list it stands over reach it too.
+        .contentMargins(.vertical, 0, for: .scrollContent)
     }
 
     private func chip(_ title: String, repository: String?, id: String) -> some View {
