@@ -55,7 +55,7 @@ beforeAll(async () => {
     bundle: true, platform: "node", format: "cjs", outfile: worker, logLevel: "error", conditions: ["development"],
     plugins: [{ name: "loopback", setup(plugin) {
       plugin.onLoad({ filter: /mac-relay-worker\.ts$/ }, ({ path }) => {
-        const text = readFileSync(path, "utf8"), check = '!stagingTarget(origin).startsWith("https://")';
+        const text = readFileSync(path, "utf8"), check = '!relayEndpoint({ account: { origin } }).origin.startsWith("https://")';
         if (!text.includes(check)) throw new Error("The check moved");
         return { contents: text.replace(check, "false"), loader: "ts" };
       });
@@ -296,7 +296,7 @@ async function pair(m: ReturnType<typeof mac>, device: ReturnType<ReturnType<typ
 
 it("comes online by itself once a room is free, with one word about it, also to zeros host invite", { timeout: 60_000 }, async () => {
   const relay = await localRelay(), owner = person(relay), spent = person(relay), m = mac(relay, owner);
-  for (let n = 0; n < 10; n += 1) await spent.remove(await spent.reserve());
+  for (let n = 0; n < 30; n += 1) await spent.remove(await spent.reserve());
   let turn = 0;
   const { answer } = m.state;
   // The first reservation meets an account that has used its hour, the next one this account's own.
@@ -309,10 +309,9 @@ it("comes online by itself once a room is free, with one word about it, also to 
   expect([m.asked, m.outcomes]).toEqual([["machines", "reserve", "reserve", "ticket"], ["ticket-limit"]]);
 });
 
-it("lets a third computer in once another was switched off", { timeout: 60_000 }, async () => {
+it("lets the eleventh computer in once another was switched off", { timeout: 60_000 }, async () => {
   const relay = await localRelay(), owner = person(relay), first = mac(relay, owner), next = mac(relay, owner);
-  await owner.reserve();
-  await owner.reserve();
+  for (let n = 1; n < 10; n += 1) await owner.reserve();
   expect(await first.on()).toBeNull();
   expect(await next.on()).toBe("room-limit");
   await first.off();

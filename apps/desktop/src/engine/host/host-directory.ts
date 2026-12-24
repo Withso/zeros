@@ -118,6 +118,12 @@ export class HostDirectory implements HostAccessDirectory {
     return this.held?.machine.kind === "organization" && this.machineId === machineId && !this.expired;
   }
 
+  /** Whether its person's level includes a full terminal, in the list held now. The computer's owner still has to allow it. */
+  offersFullTerminal(controllerId: string): boolean | undefined {
+    const person = this.refusal(controllerId) === null && this.held?.machine.kind === "organization" ? this.person(controllerId) : undefined;
+    return person && person.trusted && person.fullTerminal;
+  }
+
   organizationProjects(controllerId: string) {
     if (this.held?.machine.kind !== "organization" || this.refusal(controllerId)) return {};
     const allowed = new Map(this.person(controllerId)!.projects.map(row => [row.projectId, row.capabilities]));

@@ -1,7 +1,7 @@
 // The Local CLI and in-process zeros_local tool share the engine's call contract.
 
 import { z } from "zod";
-import { workspaceToolRequest } from "./workspace-tools";
+import { workspaceToolRequest, type WorkspaceStartedBy } from "./workspace-tools";
 import { isRemoteDestinationValue } from "./remote-host";
 
 /** Bumped when a request, result or error shape changes incompatibly. */
@@ -748,6 +748,10 @@ export interface LocalWhoami {
   workspace: LocalWorkspaceSummary | null;
   parentChatId: string | null;
   rootChatId: string;
+  /** The chat in which a person began this work; null when it's this one. */
+  startedBy: WorkspaceStartedBy | null;
+  /** How far below a chat of the person's agents made this one. */
+  depth: number;
   protocol: typeof LOCAL_ORCHESTRATION_PROTOCOL;
   skill: string | null;
   canMutate: boolean;

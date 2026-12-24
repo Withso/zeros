@@ -5,6 +5,7 @@ import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto
 import { join, resolve } from "node:path";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { build } from "esbuild";
+import { builtPlace } from "./internal-release/place.mjs";
 import { standaloneFiles } from "./internal-release/standalone.mjs";
 import { signIndex } from "./internal-release/standalone-index.mjs";
 
@@ -42,7 +43,7 @@ if (name) signed("version.json", ["zeros.internal.version.v1", releaseHash, name
 const result = await build({
   entryPoints: ["apps/desktop/electron/remote-hosts/internal-installer.ts"], bundle: true, write: false,
   platform: "node", target: "node24", format: "cjs", minify: true,
-  define: { __ZEROS_INTERNAL_ISSUER__: JSON.stringify(issuer), __ZEROS_INTERNAL_STANDALONE__: String(standalone), "import.meta.url": "entryUrl" },
+  define: { __ZEROS_INTERNAL_ISSUER__: JSON.stringify(issuer), __ZEROS_INTERNAL_STANDALONE__: String(standalone), __ZEROS_CLI_PLACE__: JSON.stringify(builtPlace()), "import.meta.url": "entryUrl" },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
 });
 const manager = result.outputFiles[0].contents;

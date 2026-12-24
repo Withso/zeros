@@ -8,9 +8,11 @@ export function ToolResourceLink({
   uri,
   label,
   ctx,
+  className,
 }: {
   uri: string;
   label: string;
+  className?: string;
   ctx: RendererContext;
 }) {
   const path = fileRefPath(uri, true);
@@ -38,6 +40,7 @@ export function ToolResourceLink({
     <a
       href={uri}
       title={uri}
+      className={className}
       target="_blank"
       rel="noopener noreferrer"
       data-local-preview={isLoopbackUrl(uri) ? "" : undefined}

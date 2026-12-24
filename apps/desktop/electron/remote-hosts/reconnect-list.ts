@@ -30,15 +30,12 @@ const changed = (current: readonly string[], alias: string, on: boolean, paired:
   return on ? [...others, alias] : others;
 };
 
-/**
- * The pairings one account connects by itself at the next start: the person
- * pressed Connect and has not pressed Disconnect since.
- */
-export class ReconnectList {
+/** Some of an account's pairings. */
+export class PairingList {
   private readonly file: PairingFile;
-  constructor(root: string) { this.file = new PairingFile(root, "reconnect.json"); }
+  constructor(root: string, name: "reconnect.json" | "no-access.json" | "added-again.json") { this.file = new PairingFile(root, name); }
 
-  /** Nothing is connected on a list that can't be read. */
+  /** None on a list that can't be read. */
   aliases(): readonly string[] {
     return this.file.read() ?? [];
   }
@@ -47,6 +44,14 @@ export class ReconnectList {
     const current = this.file.read();
     if (current?.includes(alias) !== on) this.file.write(changed(current ?? [], alias, on, paired));
   }
+}
+
+/**
+ * The pairings one account connects by itself at the next start: the person
+ * pressed Connect and has not pressed Disconnect since.
+ */
+export class ReconnectList extends PairingList {
+  constructor(root: string) { super(root, "reconnect.json"); }
 }
 
 const Registered = z.strictObject({ session: z.string().min(1).max(512), aliases: Aliases });

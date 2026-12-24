@@ -107,7 +107,7 @@ describe("several computers", () => {
     const hosts = Array.from({ length: count }, (_, n) => ({ ...fakePairedHost(id(n + 1), { web: ["read"] }), pairingAlias: alias(n + 1) }));
     const controller = {
       paired: () => hosts, repositoryLabels: () => ({}), status: (hostId: string) => ({ paired: true, connected: false, reading: readings.get(hostId) ?? null }),
-      reconnects: fakeReconnects(...hosts.map(host => host.pairingAlias)), overdue: fakeOverdue(),
+      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(...hosts.map(host => host.pairingAlias)), overdue: fakeOverdue(),
       connect: (hostId: string) => new Promise(resolve => {
         const end = (reading: object) => { readings.set(hostId, reading); return reading; };
         tries.push({

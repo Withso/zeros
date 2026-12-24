@@ -123,8 +123,9 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
 
   function signIn() {
     if (agent === "opencode") return;
-    // Its SDK is part of the host's own package. The login is the one `Cursor.auth.login` would have saved.
+    // From npm, as "Install" gets it. The login is the one `Cursor.auth.login` would have saved.
     if (agent === "cursor") {
+      execFileSync(process.execPath, [join(pkg, "zeros.cjs"), "agents", "install", "cursor"], { cwd: dir, env, timeout: 120_000, stdio: "ignore" });
       if (!keys?.cursor) return;
       mkdirSync(at(".cursor", "sdk"), { recursive: true, mode: 0o700 });
       writeFileSync(cursorLogin, JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: keys.cursor, createdAtMs: Date.now() }), { mode: 0o600, flag: "wx" });
@@ -156,7 +157,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   }
 
   const { origin } = await runtime.ready;
-  execFileSync(process.execPath, ["scripts/build-internal-host.mjs", pkg], { timeout: 60_000, stdio: "ignore", env: { ...process.env, ZEROS_INTERNAL_CURSOR: agent === "cursor" ? "1" : "0" } });
+  execFileSync(process.execPath, ["scripts/build-internal-host.mjs", pkg], { timeout: 60_000, stdio: "ignore", env: { ...process.env, ZEROS_INTERNAL_CURSOR: "0" } });
   signIn();
   if (agent === "opencode") provider = await installOpenCode({ folder: dir, profile: root, repo }, { archive: openCodeArchive }, message => ({ ...scripted(message), onTool: answer => { toolAnswers.push(JSON.stringify(answer).slice(0, 500)); } }));
   // Never found, whatever this computer has: each stands before the usual folders.
@@ -271,29 +272,28 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
       return data.includes('"role":"assistant"') && data.includes('"type":"tool-call"') ? [...data.matchAll(/"toolName":"([^"]+)"/g)].map(([, name]) => name!) : [];
     }),
     /**
-     * Asks Cursor for one web search by its SDK alone, in an empty folder and with no other tool than the web's, and
-     * saves that conversation as the host saves its own. Only if `cursorCalls` finds the search there can it tell
-     * that a host's model made none.
+     * Asks Cursor by its SDK alone, in an empty folder and with these tools only, and saves that conversation as the
+     * host saves its own. It shows how a call that no chat here makes is saved.
      */
-    async cursorSearch(): Promise<string> {
-      const cwd = at("control"), folder = at("private", "control");
+    async cursorAlone(name: string, question: string, options: { tools: string[]; mcpServers?: Record<string, { command: string; args: string[] }> }): Promise<string> {
+      const cwd = at("alone", name), folder = at("private", "alone", name);
       for (const path of [cwd, folder]) mkdirSync(path, { recursive: true, mode: 0o700 });
       const ask = `const { Agent, JsonlLocalAgentStore } = require("@cursor/sdk"); let key = ""; process.stdin.on("data", part => key += part).on("end", async () => {
-        const agent = await Agent.create({ apiKey: key, model: { id: "auto" }, cwd: ${JSON.stringify(cwd)}, tools: ["webSearch", "webFetch"],
+        const agent = await Agent.create({ apiKey: key, model: { id: "auto" }, cwd: ${JSON.stringify(cwd)}, ...${JSON.stringify(options)},
           local: { cwd: ${JSON.stringify(cwd)}, settingSources: [], store: new JsonlLocalAgentStore(${JSON.stringify(folder)}) } });
-        const run = await agent.send("Search the web for the weather in Oslo today. Use your web search tool.");
+        const run = await agent.send(${JSON.stringify(question)});
         await run.wait(); process.exit(); }); setTimeout(() => process.exit(3), 150_000);`;
       const child = spawn(process.execPath, ["-e", ask], { cwd: resolve("."), env: cursorEnv, stdio: ["pipe", "ignore", "pipe"] });
       let said = "";
       child.stderr.on("data", (chunk: Buffer) => { said = (said + chunk.toString()).slice(-600); });
       child.stdin.on("error", () => {}).end(keys!.cursor);
       const code = await new Promise<number | null>((done, failed) => { child.once("error", failed).once("close", done); });
-      if (code) throw new Error(`The search by Cursor's SDK ended with ${code}: ${said.replaceAll(keys!.cursor!, "[key]")}`);
+      if (code) throw new Error(`Cursor's SDK alone ended with ${code}: ${said.replaceAll(keys!.cursor!, "[key]")}`);
       return folder;
     },
     /** What Cursor says its sessions here cost before any discount, in USD; null while it can't say. Its state folder names them. */
     cursorCost(): number | null {
-      const agents = new Set([cursorSaves, at("private", "control")].flatMap(folder => [...filesIn(folder)]).flatMap(file => readFileSync(file, "utf8").match(/agent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? []));
+      const agents = new Set([cursorSaves, at("private", "alone")].flatMap(folder => [...filesIn(folder)]).flatMap(file => readFileSync(file, "utf8").match(/agent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? []));
       if (!agents.size) return 0;
       const ask = `const { Agent } = require("@cursor/sdk"); let key = ""; process.stdin.on("data", part => key += part).on("end", async () => {
         let cents = 0;

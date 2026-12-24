@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceScope, WorkspaceSession } from "../workspace-client";
-import { createWorkspaceDelegation, type TaskDestination, type TaskDispatch } from "../workspace-delegation";
+import { createWorkspaceDelegation, WORKSPACE_CHAIN_LIMITS, WorkspaceStartedBySchema, type TaskDestination, type TaskDispatch } from "../workspace-delegation";
 
+const startedBy = { accountId: "initiator", name: "Priya", chainId: "root" };
 const scope = (placement: WorkspaceScope["placement"]): WorkspaceScope => {
   const base = { accountId: "initiator", deviceId: randomUUID(), owner: "organization" as const, ownerId: randomUUID(),
     projectId: "web", repositoryId: "app", workspaceId: randomUUID(), chatId: "chat", accessRevision: "r1" };
@@ -28,7 +29,7 @@ function fixture(from: WorkspaceScope["placement"] = "local", to: WorkspaceScope
   }));
   const lookup = vi.fn((_scope: WorkspaceScope) => destination);
   const dispatch = createWorkspaceDelegation({
-    source, sessionKey: "root", parentTaskId: randomUUID(), deadline: Date.now() + 30_000,
+    source, sessionKey: "root", startedBy, parentTaskId: randomUUID(), deadline: Date.now() + 30_000,
     maxTasks: 3, maxConcurrent: capacity, maxDepth: capacity, budgetMicros: 20,
   }, { signal: cancellation.signal, active: () => active, destination: lookup, approve, send });
   const task = () => ({ destination: target, operationId: randomUUID(), text: "review this", budgetMicros: 10 });
@@ -42,7 +43,7 @@ describe.each(["local", "remote", "cloud"] as const)("delegation from %s", from 
     expect(await h.dispatch(task)).toMatchObject({ state: "succeeded", operationId: task.operationId });
     expect(h.approve).toHaveBeenCalledOnce();
     expect(h.send).toHaveBeenCalledWith(expect.objectContaining({
-      actor: expect.objectContaining({ accountId: "initiator", deviceId: h.source.deviceId, gitActor: "initiator",
+      actor: expect.objectContaining({ accountId: "initiator", deviceId: h.source.deviceId, gitActor: "initiator", startedBy, depth: 1,
         providerOwner: "owner", budgetMicros: 10 }),
       request: expect.objectContaining({ method: "prompt", text: task.text, scope: h.target, operationId: task.operationId }),
     }));
@@ -51,7 +52,7 @@ describe.each(["local", "remote", "cloud"] as const)("delegation from %s", from 
   });
 });
 
-it("refuses changed authority, stale approvals, cycles and indirect attempts to choose the Git actor", async () => {
+it("refuses changed authority, stale approvals, a task for itself and indirect attempts to choose the Git actor", async () => {
   const h = fixture();
   h.approve.mockImplementationOnce(async () => { h.destination.policyRevision = "p2"; return true; });
   expect((await h.dispatch(h.task())).state).toBe("denied");
@@ -111,7 +112,7 @@ it("rechecks the original caller along a two-hop chain and cancels descendants o
   h.lookup.mockImplementation(scope => scope.placement === "cloud" ? cloud.destination : h.destination);
   const first = h.task();
   const second = cloud.task();
-  const cycle = h.task();
+  const back = { ...h.task(), budgetMicros: 0 };
   h.send.mockImplementationOnce(async job => {
     const receipt = await job.delegate(second);
     expect(receipt.state).toBe("succeeded");
@@ -119,18 +120,53 @@ it("rechecks the original caller along a two-hop chain and cancels descendants o
   }).mockImplementationOnce(async job => {
     expect(job.actor).toMatchObject({ parentTaskId: first.operationId, gitActor: "initiator", deviceId: h.source.deviceId });
     expect(job.source).toEqual(h.target);
-    expect((await job.delegate({ ...cycle, budgetMicros: 0 })).state).toBe("denied");
+    expect((await job.delegate(back)).state).toBe("succeeded");
     return { requestId: job.request.requestId, scope: job.request.scope, connectionId: job.request.connectionId,
       result: { method: "prompt", operationId: second.operationId, state: "succeeded" } };
   });
+  // The question that goes back up is asked for like any other task.
   expect((await h.dispatch(first)).state).toBe("unknown");
-  expect(h.approve).toHaveBeenCalledTimes(2);
-  expect(h.send).toHaveBeenCalledTimes(2);
+  expect(h.approve).toHaveBeenCalledTimes(3);
+  expect(h.send).toHaveBeenCalledTimes(3);
   const parent = h.send.mock.calls[0]![0];
   expect(parent.authorized()).toBe(false);
   expect((await parent.delegate({ ...cloud.task(), budgetMicros: 0 })).state).toBe("denied");
-  expect(h.send.mock.results).toHaveLength(2);
+  expect(h.send.mock.results).toHaveLength(3);
   for (const result of h.send.mock.results) await expect(result.value).resolves.toBeDefined();
+});
+
+it("gives the same worker task after task, and lets answers go up, but makes no session deeper than allowed", async () => {
+  const h = fixture("local", "remote", 2);
+  const deep = (depth?: number) => { delete h.destination.depth; Object.assign(h.destination, { sessionKey: `at-${depth}` }, depth !== undefined && { depth }); };
+  // One that was made two below is given its next task from the top; one made three below isn't reached from there.
+  for (const [depth, state] of [[undefined, "succeeded"], [2, "succeeded"], [3, "denied"]] as const) {
+    deep(depth);
+    expect((await h.dispatch({ ...h.task(), budgetMicros: 0 })).state, String(depth)).toBe(state);
+  }
+  expect(h.send.mock.calls.map(([job]) => job.actor.depth)).toEqual([1, 2]);
+  // From two below, a new one would be three below. The one at the top still hears the answer.
+  const low = fixture("local", "remote", 2), other = fixture("remote", "cloud");
+  low.destination.depth = 2;
+  low.lookup.mockImplementation(scope => scope.placement === "cloud" ? other.destination : low.destination);
+  const heard: string[] = [];
+  low.send.mockImplementationOnce(async job => {
+    for (const target of [{ sessionKey: "new" }, { sessionKey: "root", depth: 0 }]) {
+      Object.assign(other.destination, target);
+      heard.push((await job.delegate({ ...other.task(), budgetMicros: 0 })).state);
+    }
+    return response(job, "succeeded");
+  });
+  await low.dispatch({ ...low.task(), budgetMicros: 0 });
+  expect(heard).toEqual(["denied", "succeeded"]);
+  expect(low.send.mock.calls[1]![0].actor).toMatchObject({ startedBy, depth: 0 });
+});
+
+it("names who started a chain, and takes nothing else for it", () => {
+  expect(WorkspaceStartedBySchema.parse(startedBy)).toEqual(startedBy);
+  // Local Personal has no account.
+  expect(WorkspaceStartedBySchema.safeParse({ accountId: null, name: null, chainId: "chat" }).success).toBe(true);
+  for (const wrong of [{ ...startedBy, chainId: "" }, { ...startedBy, role: "owner" }, { accountId: "initiator", name: "Priya" }]) expect(WorkspaceStartedBySchema.safeParse(wrong).success).toBe(false);
+  expect(WORKSPACE_CHAIN_LIMITS).toEqual({ depth: 3, running: 8 });
 });
 
 it("rejects a stale session, missing status capability, wrong account or Cloud payer before approval", async () => {

@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { PUBLISH_SERVER, PUBLISH_TOOL, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import type {
   AgentSessionConfigOption, ContentBlock, InitializeResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
   RequestPermissionResponse, SessionModeState, SessionNotification, StopReason,
@@ -23,7 +24,8 @@ import type { HostAgentEvent, HostAnswerResponse } from "./adapter";
 import type { HostAgentRuntime } from "./agent-inventory";
 import { remoteToolUpdate } from "./agent-updates";
 import { HOST_TRIPWIRE_TEXT, type TripwireStream } from "./credential-tripwire";
-import { verifiedExecutable } from "./pinned-executable";
+import { zerosDataDir } from "../db/paths";
+import { verifiedRuntime, type HostAgentFiles } from "./installed-files";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { bounded, hostPathProjector, permissionText } from "./permission-text";
 import { SessionCommands } from "./session-commands";
@@ -304,7 +306,8 @@ interface Turn {
 
 function sameRuntime(pinned: HostAgentRuntime, current: HostAgentRuntime | undefined): boolean {
   return !!current && pinned.executable === current.executable && pinned.sha256 === current.sha256 &&
-    pinned.interpreter?.executable === current.interpreter?.executable && pinned.interpreter?.sha256 === current.interpreter?.sha256;
+    pinned.interpreter?.executable === current.interpreter?.executable && pinned.interpreter?.sha256 === current.interpreter?.sha256 &&
+    pinned.files?.sha256 === current.files?.sha256;
 }
 
 type OpenSession = {
@@ -401,7 +404,7 @@ export class HostAgentSessions {
     private readonly createGateway: (events: HostSessionEvents) => HostSessionGateway,
     private readonly runtime: (provider: HostSessionProvider) => HostAgentRuntime | undefined,
     private readonly emit: (event: HostAgentEvent) => void,
-    private readonly verify: (file: { executable: string; sha256: string }) => void = file => { verifiedExecutable(file); },
+    private readonly verify: (file: { executable: string; sha256: string; files?: HostAgentFiles }) => void = verifiedRuntime,
     private readonly home: string = homedir(),
     private readonly tripwire?: HostSessionTripwire,
     private readonly bindings?: HostSessionBindings,
@@ -1053,7 +1056,8 @@ export class HostAgentSessions {
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
         // Empty when nobody is signed in, so that no key of the account's environment is used instead.
-        ...(turn.provider === "cursor" && { CURSOR_API_KEY: savedCursorLogin(this.home).apiKey ?? "" }),
+        // Its transcripts of the chat stay in Zeros' own data; its sign-in is found without this.
+        ...(turn.provider === "cursor" && { CURSOR_API_KEY: savedCursorLogin(this.home).apiKey ?? "", CURSOR_DATA_DIR: join(zerosDataDir(), "provider-state", "cursor-data") }),
         ...(turn.provider === "antigravity" && { [ANTIGRAVITY_HOST_DIR_ENV]: antigravityHostFolder(this.home) }),
         // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
         ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),

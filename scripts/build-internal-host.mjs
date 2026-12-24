@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { internalHostCursorFiles, internalHostRuntimeFile } from "./internal-host-runtimes.mjs";
+import { builtPlace } from "./internal-release/place.mjs";
 import { windowsProgram } from "./internal-release/windows-program.mjs";
 
 const require = createRequire(import.meta.url);
@@ -45,6 +46,8 @@ if (claude) {
 }
 const cursor = process.env.ZEROS_INTERNAL_CURSOR === "1";
 const cursorFiles = internalHostCursorFiles();
+// Each Cursor session runs an SDK in this script, which imports only Node built-ins and that SDK. In every package: a host can also install the SDK.
+assets[cursorFiles.script] = readFileSync("apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs");
 if (cursor) {
   // The SDK uses relative requires for numbered chunks. Stage only its
   // runtime files so esbuild's require glob cannot include declarations.
@@ -61,8 +64,6 @@ if (cursor) {
     });
     assets["cursor.cjs"] = result.outputFiles[0].contents;
   } finally { rmSync(runtime, { recursive: true, force: true }); }
-  // Each Cursor session runs the SDK in this host script, which imports only Node built-ins and the SDK.
-  assets[cursorFiles.script] = readFileSync("apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs");
   // The SDK's own platform helpers: its ripgrep and, where Cursor ships one, its sandbox.
   const bin = join(dirname(createRequire(source).resolve(`@cursor/sdk-${process.platform}-${process.arch}/package.json`)), "bin");
   const exe = name => process.platform === "win32" ? `${name}.exe` : name;
@@ -75,7 +76,7 @@ const built = await build({
   // jsonc-parser's main entry is a UMD build whose internal requires the bundler can't follow, so use its ESM entry.
   alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   external: ["bun:sqlite", "@cursor/sdk"],
-  define: { "import.meta.url": "entryUrl", __ZEROS_HOST_PACKAGE__: "true", __ZEROS_BUILD_NAME__: JSON.stringify(process.env.ZEROS_BUILD_NAME ?? ""), __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CURSOR_SANDBOX__: String(cursorFiles.sandbox in assets), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
+  define: { "import.meta.url": "entryUrl", __ZEROS_HOST_PACKAGE__: "true", __ZEROS_BUILD_NAME__: JSON.stringify(process.env.ZEROS_BUILD_NAME ?? ""), __ZEROS_CLI_PLACE__: JSON.stringify(builtPlace()), __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CURSOR_SANDBOX__: String(cursorFiles.sandbox in assets), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
   plugins: [{
     name: "packaged-sqlite",

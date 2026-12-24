@@ -42,21 +42,21 @@ import { HostUpdatingError } from "./update-gate";
 import { waitForUpdate } from "./update-wait";
 import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
 import type { HostUnlockStoreDeps } from "./unlock-store";
+import { isPlace, wordsHere } from "../../cli-place";
 
 declare const __ZEROS_HOST_PACKAGE__: boolean;
 
-export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
+export const RELAY_HOST_USAGE = wordsHere("Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
   "[--repository <id>=<folder>]... [--prepare <address>]... [--prepare-folder <folder>] [--grant <capability,...>] " +
-  "[--own-workspaces] [--terminal] [--stored-unlock]";
-export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]";
+  "[--own-workspaces] [--terminal] [--stored-unlock]");
+export const RELAY_REMOVE_USAGE = wordsHere("Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]");
 export { RELAY_INVITE_USAGE };
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
 export const RELAY_ROOM_GONE_EXIT = SERVICE_EXIT.relayRoomGone;
 const repositoryId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
-const lease = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
-const ROOM_GONE = "This host's Relay room expired after a long time offline, or was removed. " +
+const ROOM_GONE = wordsHere("This host's Relay room expired after a long time offline, or was removed. " +
   "Start the host again with --preview <slot>/<lease> to register the same room. Then let each device paired before " +
-  "then back in with host invite --reentry --profile <folder>.";
+  "then back in with host invite --reentry --profile <folder>.");
 /** relay-routes.ts ends an unclaimed invitation after ten minutes. */
 const INVITATION_LIFE = 10 * 60_000;
 type Offer = {
@@ -111,7 +111,7 @@ function parse(args: readonly string[]): Options | null {
     seen.add(flag);
     if (flag === "--relay") options.origin = value;
     else if (flag === "--profile" && isAbsolute(value)) options.root = value;
-    else if (flag === "--preview" && lease.test(value)) options.lease = value;
+    else if (flag === "--preview" && isPlace(value)) options.lease = value;
     else if (flag === "--prepare" && options.prepare!.length < 32 && parseAllowedSource(value)) options.prepare!.push(value);
     else if (flag === "--prepare-folder" && isAbsolute(value)) options.prepareFolder = value;
     else if (flag === "--grant") {
@@ -130,7 +130,6 @@ function parse(args: readonly string[]): Options | null {
   if (!options.origin || !options.root) return null;
   if (options.prepareFolder && !options.prepare!.length) return null;
   if (options.prepare!.length && !options.grant!.includes("create-workspace")) return null;
-  // A Dev preview issues staging tickets only, so every host room is a staging room.
   options.target = { account: { origin: options.origin } };
   try { relayEndpoint(options.target); } catch { return null; }
   return options as Options;
@@ -308,12 +307,12 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
       if (!saved?.registered) {
         if (saved?.expired && (!options.lease || options.storedUnlock)) throw new Refused(ROOM_GONE, RELAY_ROOM_GONE_EXIT);
         if (!options.lease) {
-          throw new Refused("To reserve a Relay room, add --preview <slot>/<lease> and sign in with zeros login.", SERVICE_EXIT.needsAttention);
+          throw new Refused(wordsHere("To reserve a Relay room, add --preview <slot>/<lease> and sign in with zeros login."), SERVICE_EXIT.needsAttention);
         }
         // Reserving signs in with the CLI login, which asks for its own phrase.
         if (options.storedUnlock) {
-          throw new Refused("This host has no Relay room yet. Start it once in a terminal with --preview <slot>/<lease> " +
-            "to reserve one; --stored-unlock never asks for a phrase.", SERVICE_EXIT.needsAttention);
+          throw new Refused(wordsHere("This host has no Relay room yet. Start it once in a terminal with --preview <slot>/<lease> " +
+            "to reserve one; --stored-unlock never asks for a phrase."), SERVICE_EXIT.needsAttention);
         }
         const prior = saved;
         const { store, invitationKey } = protectedHostKeys(opened.profile.hostDb, unlock, "resume");
@@ -400,7 +399,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
           if (error instanceof RelayRefusedError) attempt = { kind: "refused", status: error.status, notice: error.notice };
           if (error instanceof RelayRefusedError && error.status === 410 && error.notice === "room-unknown") {
             if (!record.registered) {
-              err("Relay has not confirmed this reservation. Retry with --preview <slot>/<lease>.");
+              err(wordsHere("Relay has not confirmed this reservation. Retry with --preview <slot>/<lease>."));
               unconfirmed = true;
               stop.abort();
               break;
@@ -562,7 +561,7 @@ export async function inviteRelayDevice(args: readonly string[], deps: Pick<Rela
     out(JSON.stringify(reply.invitation));
     return 0;
   } catch (error) {
-    err(error instanceof HostNotRunningError ? "No Relay host is running for this profile. Start it with host start --relay first."
+    err(error instanceof HostNotRunningError ? wordsHere("No Relay host is running for this profile. Start it with host start --relay first.")
       : "The host did not issue an invitation. Retry once it is online.");
     return 1;
   }

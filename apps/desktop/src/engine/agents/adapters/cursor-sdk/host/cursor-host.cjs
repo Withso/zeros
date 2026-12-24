@@ -1189,6 +1189,7 @@ function jsonlStoreAt(root) {
     store = new JsonlLocalAgentStore(root);
     localStores.set(root, store);
   }
+  if (savedTools) savedTools.watch(store, root);
   return store;
 }
 
@@ -1833,10 +1834,108 @@ function stopLocalFetch() {
   globalThis.fetch = (...args) => args.length === 1 && typeof args[0] === "string"
     ? Promise.reject(new Error("Not available on this computer.")) : original(...args);
 }
+/**
+ * The tools a host session's model called, by the names in what Cursor saves:
+ * its messages, each JSON by itself or inside a protobuf message. A call is
+ * told once, also where a later message repeats it or an earlier process saved
+ * it; one that is saved after its run ended is told with the next.
+ */
+let savedTools = null;
+function createSavedTools() {
+  const seen = new Set();
+  // Calls through another tool, saved without the name of the one they call: it may still come.
+  const unnamed = new Map();
+  const toldUnnamed = new Set();
+  const watched = new Set();
+  let names = new Set();
+  const message = (text) => {
+    let value;
+    try { value = JSON.parse(text); } catch { return; }
+    if (!value || value.role !== "assistant" || !Array.isArray(value.content)) return;
+    for (const part of value.content) {
+      if (!part || part.type !== "tool-call" || typeof part.toolName !== "string") continue;
+      const id = typeof part.toolCallId === "string" ? part.toolCallId : Symbol();
+      if (seen.has(id)) continue;
+      const name = part.toolName === "CallDynamicTool" || part.toolName === "CallMcpTool" ? part.args?.toolName : part.toolName;
+      if (typeof name !== "string") {
+        if (!toldUnnamed.has(id)) unnamed.set(id, part.toolName);
+        continue;
+      }
+      seen.add(id);
+      unnamed.delete(id);
+      names.add(name);
+    }
+  };
+  const varint = (bytes, at) => {
+    let value = 0;
+    for (let shift = 0; at < bytes.length && shift < 63; shift += 7) {
+      const byte = bytes[at++];
+      value += (byte & 127) * 2 ** shift;
+      if (byte < 128) return [value, at];
+    }
+    return null;
+  };
+  const read = (bytes) => {
+    if (!bytes.includes('"tool-call"')) return;
+    if (bytes[0] === 0x7b) return message(bytes.toString("utf8"));
+    for (let at = 0; at < bytes.length;) {
+      const tag = varint(bytes, at);
+      if (!tag) return;
+      at = tag[1];
+      const wire = tag[0] % 8;
+      if (wire === 2) {
+        const length = varint(bytes, at);
+        if (!length || length[1] + length[0] > bytes.length) return;
+        at = length[1] + length[0];
+        read(bytes.subarray(length[1], at));
+      } else if (wire === 0) {
+        const value = varint(bytes, at);
+        if (!value) return;
+        at = value[1];
+      } else if (wire === 1 || wire === 5) at += wire === 1 ? 8 : 4;
+      else return;
+    }
+  };
+  const take = () => {
+    const taken = [...new Set([...names, ...unnamed.values()])];
+    for (const id of unnamed.keys()) toldUnnamed.add(id);
+    unnamed.clear();
+    names = new Set();
+    return taken;
+  };
+  return {
+    take,
+    watch(store, root) {
+      if (watched.has(root)) return;
+      watched.add(root);
+      let earlier = "";
+      try {
+        earlier = fs.readFileSync(path.join(root, "checkpoints.ndjson"), "utf8");
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      for (const line of earlier.split("\n")) {
+        try { read(Buffer.from(JSON.parse(line).dataBase64, "base64")); } catch { /* A line cut short holds nothing the SDK reads either. */ }
+      }
+      take();
+      for (const name of ["create", "update"]) {
+        const save = store.checkpoints[name].bind(store.checkpoints);
+        store.checkpoints[name] = (input) => {
+          read(Buffer.from(input.data));
+          return save(input);
+        };
+      }
+    },
+  };
+}
+
 /** Agent options from the engine, with a host session's tools attached. */
 function withHostTools(opts) {
   const { zerosHostTools, ...rest } = opts || {};
-  if (zerosHostTools) stopLocalFetch();
+  if (zerosHostTools) {
+    stopLocalFetch();
+    savedTools ??= createSavedTools();
+  }
   return zerosHostTools ? { ...rest, local: { ...rest.local, ...hostToolOptions(zerosHostTools) } } : rest;
 }
 
@@ -2033,7 +2132,7 @@ async function handle(m) {
       // Preserve every public RunResult field. New SDK versions add model /
       // usage metadata here; narrowing to {status,result} silently discarded
       // it at the process boundary.
-      ok(id, res ?? null);
+      ok(id, savedTools ? { ...res, zerosSavedTools: savedTools.take() } : res ?? null);
       return;
     }
     case "run.steer": {

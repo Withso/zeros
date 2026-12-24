@@ -243,6 +243,25 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     expect((await f.send(f.prompt(randomUUID(), { chatId: chats[1] }), f.viewer)).status).toBe(201);
   }, 60_000);
 
+  it("bounds how deep agents make chats by the chat of the turn's own key, whatever chat they claim to be", async () => {
+    const source = await viewerWorkspace(), caller = randomUUID(), target = f.workspace.id;
+    await source.chat(caller);
+    const agent = await tools({ ZEROS_API_URL: source.api.url, ZEROS_API_TOKEN: source.api.token, ZEROS_WORKSPACE_ID: source.id, ZEROS_SESSION_ID: caller });
+    await agent.call("session.create", { workspaceId: target, agent: "claude", text: "first" }, "first");
+    const statuses: unknown[] = [];
+    for (let depth = 1; depth <= 3; depth++) {
+      const turn = await deliver((await outbox(target)).at(-1).user_message_id), { api } = await (await f.worker("turn-lease", turn.lease)).json() as { api: { token: string } };
+      // It names the first chat of all, from which there is room for more.
+      const reply = await f.app.request("/api/v0/sessions", { method: "POST", body: JSON.stringify({ workspaceId: target, agent: "claude", message: "Next" }),
+        headers: { authorization: `Bearer ${api.token}`, "content-type": "application/json", "x-zeros-session-id": caller, "x-real-ip": "198.51.100.9" } });
+      statuses.push(reply.status === 409 ? (await reply.json() as { error: { code: string } }).error.code : reply.status);
+      await end(turn, "completed");
+    }
+    expect(statuses).toEqual([201, 201, "agent_chain_too_deep"]);
+    expect((await f.pool.query("SELECT agent_depth AS depth,chain_chat_id AS chat FROM cloud_v2_prompt_chats WHERE workspace_id=$1 ORDER BY agent_depth", [target])).rows)
+      .toEqual([1, 2, 3].map(depth => ({ depth, chat: caller })));
+  }, 60_000);
+
   it("refuses a read-only turn, a missing payer login and a withdrawn grant before saving a prompt or execution", async () => {
     const source = await viewerWorkspace(), caller = randomUUID();
     await source.chat(caller);

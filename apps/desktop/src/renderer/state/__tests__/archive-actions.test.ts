@@ -38,6 +38,7 @@ import {
   type WorkspaceLifecycleStatus,
   type Workspace,
 } from "../../platform/git";
+import { getInAppInteractionVersion } from "../../shared/ui/focus-navigation";
 import { toast } from "../../shared/ui/primitives/elements";
 import { WorkspaceOpError } from "../../platform/bridge/workspace-bridge";
 import {
@@ -46,8 +47,9 @@ import {
 } from "../../features/code-review/review-cache";
 
 vi.mock("../../shared/ui/primitives/elements", () => ({
-  toast: Object.assign(vi.fn(), { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() }),
+  toast: Object.assign(vi.fn(), { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn(), isShown: vi.fn(() => false) }),
 }));
+vi.mock("../../shared/ui/focus-navigation", () => ({ getInAppInteractionVersion: vi.fn(() => 0) }));
 vi.mock("../cloud-workspace-catalog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cloud-workspace-catalog")>()),
   manageCloudWorkspace: vi.fn(),
@@ -907,8 +909,7 @@ describe("the Archived toast", () => {
   // Every manual archive says so, with Undo, whether or not it had a tab.
   it("offers Undo after a manual archive, which restores the archived row and reopens the open workspace", async () => {
     const reopenTabs = vi.fn();
-    const openWorkspace = vi.fn(() => true);
-    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace, leaveSettings: () => false });
+    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace: () => false, leaveSettings: () => false });
     vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
     vi.mocked(workspaceRestore).mockResolvedValueOnce(restored());
     await archiveWorkspaceWithFeedback(target, dispatch);
@@ -920,8 +921,7 @@ describe("the Archived toast", () => {
     await settle();
     // The archived row restores; the live one would only be recovered.
     expect(workspaceRestore).toHaveBeenCalledWith({ workspaceId: target.id });
-    expect(reopenTabs).toHaveBeenCalledOnce();
-    expect(openWorkspace).toHaveBeenCalledWith(expect.objectContaining({ id: target.id, archivedAt: null }));
+    expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: target.id, archivedAt: null }));
   });
 
   it("offers Undo without a tab and leaves the view where it is for a workspace that was not open", async () => {
@@ -948,6 +948,121 @@ describe("the Archived toast", () => {
     vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
     await archiveWorkspaceWithFeedback(target, dispatch, { mergedPullRequest: { number: 1, head: "a".repeat(40) } });
     expect(archivedToast()).toBeUndefined();
+  });
+});
+
+describe("an archive that ends with the workspace live", () => {
+  const refusal = (context: ConstructorParameters<typeof WorkspaceOpError>[0]["context"]) => new WorkspaceOpError({
+    type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Refused", context,
+  });
+  const submodules = () => refusal({ unsavedSubmodules: ["lib"] });
+  const unpushed = () => refusal({ unpushedHead: "b".repeat(40) });
+  const reopenTabs = vi.fn();
+  const openWorkspace = vi.fn(() => true);
+  const shown = () => selectActiveFolder(useWorkspaceStore.getState());
+  const open = (row: Workspace) => dispatch({ type: "OPEN_WORKSPACE", folder: row.path, repoRoot: row.repoRoot, chatId: null });
+  /** Archive the target; the engine refuses after `meanwhile`. */
+  async function refused(error: unknown, meanwhile: () => void = () => {}) {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    expect(shown()).toBe(left.path);
+    expect(reopenTabs).not.toHaveBeenCalled();
+    meanwhile();
+    flight.reject(error);
+    await archive;
+  }
+  beforeEach(() => {
+    vi.mocked(toast.isShown).mockReturnValue(true);
+    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace, leaveSettings: () => false });
+  });
+  afterEach(() => {
+    vi.mocked(toast.isShown).mockReturnValue(false);
+    registerShellTabsActions(null);
+  });
+
+  it.each([
+    ["unsaved work in a submodule is asked about", submodules, "info"],
+    ["unpushed commits are asked about", unpushed, "info"],
+    ["the archive fails", () => new Error("blocked"), "error"],
+  ] as const)("puts its tabs back in front when %s", async (_case, error, kind) => {
+    await refused(error());
+    expect(visible()).toEqual([left, target, right]);
+    expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(target);
+    // The message takes the Archived toast's place instead of lying over it.
+    expect(toast[kind]).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.objectContaining({ id: "archived-target" }));
+    expect(toast.dismiss).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another workspace", () => open(right)],
+    ["Home", () => dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" })],
+  ])("puts only its tabs back when the user opened %s meanwhile", async (_case, meanwhile) => {
+    await refused(submodules(), meanwhile);
+    expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it("counts a chat the app starts in the neighbour as the same view, and one the user picks as another", async () => {
+    const chat = (id: string) => ({ id, folder: left.path, title: "Chat" });
+    const pick = (chatId: string) => dispatch({ type: "OPEN_WORKSPACE", folder: left.path, repoRoot: left.repoRoot, chatId });
+    await refused(submodules(), () => {
+      useWorkspaceStore.setState({ chats: [chat("one"), chat("two")] as never });
+      pick("one");
+    });
+    expect(reopenTabs).toHaveBeenLastCalledWith(target);
+    reopenTabs.mockClear();
+    open(target);
+    await refused(submodules(), () => pick("two"));
+    expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  it("leaves the view alone once somebody clicked or typed, also in the neighbour itself", async () => {
+    await refused(submodules(), () => { vi.mocked(getInAppInteractionVersion).mockReturnValue(1); });
+    expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(undefined);
+    // What came before the archive doesn't count.
+    reopenTabs.mockClear();
+    open(target);
+    await refused(submodules());
+    expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  it("opens a workspace that had no tab again", async () => {
+    registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, openWorkspace, leaveSettings: () => false });
+    await refused(submodules());
+    expect(openWorkspace).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  it("asks under its own toast once the Archived toast has left", async () => {
+    vi.mocked(toast.isShown).mockReturnValue(false);
+    await refused(submodules());
+    expect(toast.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ id: "archive-submodules-target" }));
+  });
+
+  it("closes its tabs and offers Undo again when archived again after an Undo", async () => {
+    const undo = () => (vi.mocked(toast).mock.lastCall![1] as { action: { onClick(): void } }).action.onClick();
+    await refused(submodules(), () => {
+      undo();
+      // The Undo's own open, which this fixture's tabs don't carry out.
+      open(target);
+      reopenTabs.mockClear();
+      void archiveWorkspaceWithFeedback(target, dispatch);
+      expect(shown()).toBe(left.path);
+      expect(toast).toHaveBeenCalledTimes(2);
+      expect(workspaceArchive).toHaveBeenCalledOnce();
+    });
+    expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(target);
+    expect(toast.info).toHaveBeenCalledOnce();
+  });
+
+  it("neither asks nor moves the view again after an Undo", async () => {
+    await refused(submodules(), () => {
+      const [, options] = vi.mocked(toast).mock.lastCall!;
+      (options as { action: { onClick(): void } }).action.onClick();
+      expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(target);
+    });
+    expect(reopenTabs).toHaveBeenCalledOnce();
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(visible()).toEqual([left, target, right]);
   });
 });
 

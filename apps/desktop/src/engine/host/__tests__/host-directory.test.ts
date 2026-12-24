@@ -10,7 +10,7 @@ import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
 import type { RemoteAccessFrame, RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal } from "@zeros/protocol/remote-host";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
-import { HOST, operation, PROFILE, repoDestination, ScriptedPort, tempDir, workspaceDestination } from "../../transport/__tests__/remote-host-fixtures";
+import { HOST, operation, PROFILE, repoDestination, ScriptedPort, tempDir as madeDir, workspaceDestination } from "../../transport/__tests__/remote-host-fixtures";
 import { hostDeviceSigner, type HostKeyStore } from "../device-key-store";
 import { generateDeviceKey } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
@@ -33,6 +33,8 @@ const ORG = randomUUID(), MACHINE = randomUUID(), WEB = randomUUID();
 const ARUN = randomUUID(), PRIYA = randomUUID(), SAM = randomUUID();
 const ALL: RemoteCapability[] = ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"];
 type Member = RemoteDirectory["members"][number];
+/** A Mac's temporary folder is a link, and a host refuses linked paths. */
+const tempDir = (prefix: string) => fs.realpathSync.native(madeDir(prefix));
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -217,6 +219,21 @@ describe("an enrolled host", () => {
     expect(stillAllowed.map(ask => ask())).toEqual([true, true]);
     host.plane.publish({ members: [host.arun] });
     await vi.waitFor(() => expect(stillAllowed.map(ask => ask())).toEqual([true, false]), { timeout: 2_000, interval: 10 });
+  });
+
+  it("offers a full terminal by the person's level now, and says nothing of a device it wasn't told of", async () => {
+    const host = await enrolledHost(), [mine, theirs, late] = [0, 1, 2].map(() => generateDeviceKey().signer.publicKey) as [string, string, string];
+    await answered(host);
+    const added = [mine, theirs, late].map(deviceKey =>
+      host.services.controllers.register({ deviceKey, displayName: "A Mac", repositories: {}, organizationMachine: MACHINE, takesEmptyGrant: true }).controllerId);
+    const offered = () => added.map(id => host.services.controllers.list().find(row => row.controllerId === id)?.offersFullTerminal);
+    expect(offered()).toEqual([undefined, undefined, undefined]);
+    host.plane.publish({ members: [{ ...host.arun, fullTerminal: true, devices: [mine] }, { ...host.priya, devices: [theirs] }] });
+    await answered(host);
+    expect(offered()).toEqual([true, false, undefined]);
+    host.plane.publish({ members: [{ ...host.arun, devices: [mine] }] });
+    await answered(host);
+    expect(offered()).toEqual([false, undefined, undefined]);
   });
 
   it("follows a new signing key, and after a restart still knows which it follows", async () => {
@@ -1200,7 +1217,7 @@ describe("agents on the computer itself", () => {
     const { as } = withAgents(host, undefined, install as never), arun = as(host.people.arun), priya = as(host.people.priya);
     const row = async (who: typeof arun, provider = "claude") => (await who.read("hostAgents.list", { installs: true })).result.agents.find((agent: { provider: string }) => agent.provider === provider);
     expect(await row(arun)).toMatchObject({ installable: "2.1.353" });
-    expect(await row(arun, "cursor")).toMatchObject({ installable: null });
+    expect(await row(arun, "antigravity")).toMatchObject({ installable: null });
     expect(await arun.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true, result: { provider: "claude" } });
     expect(await priya.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true });
     expect(install).toHaveBeenCalledTimes(1);
@@ -1213,7 +1230,7 @@ describe("agents on the computer itself", () => {
     finish("no-space");
     await vi.waitFor(async () => expect((await row(priya)).lastInstall).toEqual({ outcome: "no-space", at: 7 }));
     expect(await arun.change("hostAgents.cancel", { provider: "claude" })).toMatchObject({ result: { cancelled: false } });
-    expect(await arun.change("hostAgents.install", { provider: "cursor" })).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
+    expect(await arun.change("hostAgents.install", { provider: "antigravity" })).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
     // It ends with the access of whoever started it.
     await arun.change("hostAgents.install", { provider: "claude" });
     host.plane.publish({ members: [host.arun, { ...host.priya, role: "admin" }] });

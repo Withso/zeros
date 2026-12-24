@@ -4,8 +4,9 @@ import { lstatSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readRegularFile } from "../../../scripts/exclusive-file-lock.mjs";
+import { builtPlace, CLI_FOLDER, isPlace, type BuiltPlace } from "./cli-place";
 
-const PREVIEW = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/, FILE = "last-preview";
+const FILE = "last-preview";
 
 /** `root`: the CLI vault's folder, checked by the caller. */
 export function rememberPreview(root: string, preview: string): void {
@@ -16,11 +17,11 @@ export function rememberPreview(root: string, preview: string): void {
   } finally { rmSync(draft, { force: true }); }
 }
 function lastPreview(home: string): string | null {
-  const root = join(home, ".zeros-cli-dev");
+  const root = join(home, CLI_FOLDER);
   try {
     if (!lstatSync(root).isDirectory()) return null;
     const saved = readRegularFile(join(root, FILE))?.trim() ?? "";
-    return PREVIEW.test(saved) ? saved : null;
+    return isPlace(saved) ? saved : null;
   } catch { return null; }
 }
 
@@ -41,10 +42,26 @@ function place(args: readonly string[]): number | null {
   return first === "enroll" || first === "release" || first === "people" || first === "remove-room" || (first === "projects" && second === "create") ? args.length : null;
 }
 
+/** A released program's commands always act at its own server, and its hosts are reached over its own Relay. */
+function atBuiltPlace(args: readonly string[], { place: name, relay }: BuiltPlace): string[] {
+  const [command, first, second] = args, starts = command === "host" && first === "start" && !args.includes("--help");
+  const at = starts ? args.length : place(args), named = [...args];
+  if (at !== null && at <= args.length) named.splice(at, 0, "--preview", name);
+  const relayed = starts || command === "host" && first === "remove-room" ? 2 : command === "host" && first === "service" && second === "enable" ? 3 : null;
+  if (relayed !== null && !args.includes("--relay") && !args.includes("--help")) named.splice(relayed, 0, "--relay", relay);
+  return named;
+}
+
 type Deps = { home?: string; say?: (line: string) => void; fetch?: typeof fetch };
-/** Runs a command, with the preview last signed in to when it needs one and names none. */
+/** Runs a command, with the preview last signed in to when it needs one and names none, or with the built-in place. */
 export async function withLastPreview(args: readonly string[], run: (args: string[]) => Promise<number>,
   { home = homedir(), say = line => console.error(line), fetch: ask = fetch }: Deps = {}): Promise<number> {
+  const built = builtPlace;
+  if (built) {
+    const other = args.find((arg, i) => /^--preview(?:=|$)|^--relay=/.test(arg) || arg === "--relay" && args[i + 1] !== built.relay);
+    if (other) { say(`Unknown option ${other.split("=")[0]}.`); return 2; }
+    return run(atBuiltPlace(args, built));
+  }
   const at = place(args), preview = at === null ? null : lastPreview(home);
   if (at === null || preview === null || at > args.length) return run([...args]);
   // On the error stream: some commands print JSON.

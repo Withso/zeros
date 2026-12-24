@@ -1147,6 +1147,22 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         END;
     `,
   },
+  {
+    version: 23,
+    name: "relay certificate generations in Alpha",
+    sql: `
+      CREATE TABLE host_relay_generations_23 (
+        environment TEXT NOT NULL CHECK (environment IN ('dev', 'staging', 'alpha')),
+        room_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 4294967295),
+        issued_at INTEGER NOT NULL CHECK (issued_at >= 0),
+        PRIMARY KEY (environment, room_id)
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO host_relay_generations_23 SELECT environment, room_id, generation, issued_at FROM host_relay_generations;
+      DROP TABLE host_relay_generations;
+      ALTER TABLE host_relay_generations_23 RENAME TO host_relay_generations;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

@@ -5,7 +5,7 @@ export type MacProject = { id: string; name: string };
 /** Why this Mac isn't reachable while remote access is on, in the person's words. */
 export const MAC_REFUSALS = {
   "ticket-limit": "This Mac isn't reachable yet. Zeros tries again within the hour.",
-  "room-limit": "Three of your computers are already reachable. Turn remote access off on one, or remove one in Machines. Then turn it off and on here.",
+  "room-limit": "Ten of your computers are already reachable. Turn remote access off on one, or remove one in Machines. Then turn it off and on here.",
   other: "This Mac isn't reachable yet. Zeros keeps trying.",
   "machine-limit": `Your account already has ${REMOTE_PERSONAL_MACHINE_LIMIT} computers, the most it can have. Remove one in Machines first.`,
 } as const;

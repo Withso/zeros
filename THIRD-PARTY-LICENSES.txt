@@ -33,7 +33,7 @@ TERMS-GOVERNED COMPONENTS — RELEASE REVIEW REQUIRED
 - @anthropic-ai/claude-agent-sdk@0.3.353: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
 - @cursor/sdk@1.6.1: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
 
-PACKAGE INVENTORY (790 resolved package/version records)
+PACKAGE INVENTORY (788 resolved package/version records)
 -----------------
 
 @antfu/install-pkg@2.1.0
@@ -2386,13 +2386,6 @@ cross-spawn@7.1.2
   Source: https://github.com/moxystudio/node-cross-spawn
   License documents: aaa78451b6fe
 
-cssesc@3.0.0
-  License: MIT
-  Surfaces: root pnpm workspace
-  Author: Mathias Bynens https://mathiasbynens.be/
-  Source: https://github.com/mathiasbynens/cssesc
-  License documents: 483acb265f18
-
 csstype@3.2.3
   License: MIT
   Surfaces: marketing standalone deployment, root pnpm workspace
@@ -3102,16 +3095,9 @@ has-tostringtag@1.0.2
   Source: https://github.com/inspect-js/has-tostringtag
   License documents: e2560e002e13
 
-hasown@2.0.2
-  License: MIT
-  Surfaces: root pnpm workspace
-  Author: Jordan Harband <ljharb@gmail.com>
-  Source: https://github.com/inspect-js/hasOwn
-  License documents: bf9b0d665be2
-
 hasown@2.0.4
   License: MIT
-  Surfaces: control plane
+  Surfaces: control plane, root pnpm workspace
   Author: Jordan Harband <ljharb@gmail.com>
   Source: https://github.com/inspect-js/hasOwn
   License documents: bf9b0d665be2
@@ -3172,14 +3158,14 @@ hastscript@9.0.1
   Source: https://github.com/syntax-tree/hastscript
   License documents: dd1081884a92
 
-hono@4.13.16
+hono@4.13.26
   License: MIT
   Surfaces: root pnpm workspace
   Author: Yusuke Wada <yusuke@kamawada.com> (https://github.com/yusukebe)
   Source: https://github.com/honojs/hono
   License documents: a6ab98e5c77b
 
-hono@4.13.23
+hono@4.13.28
   License: MIT
   Surfaces: control plane
   Author: Yusuke Wada <yusuke@kamawada.com> (https://github.com/yusukebe)
@@ -4230,7 +4216,7 @@ possible-typed-array-names@1.1.0
   Source: https://github.com/ljharb/possible-typed-array-names
   License documents: 5e325595b4ea
 
-postcss-selector-parser@6.1.5
+postcss-selector-parser@6.1.6
   License: MIT
   Surfaces: root pnpm workspace
   Source: https://github.com/postcss/postcss-selector-parser
@@ -5315,7 +5301,7 @@ zwitch@2.0.4
   Source: https://github.com/wooorm/zwitch
   License documents: ca4662cb5d1b
 
-LICENSE AND NOTICE TEXTS (436 unique documents)
+LICENSE AND NOTICE TEXTS (435 unique documents)
 ------------------------
 
 ================================================================================
@@ -10236,8 +10222,8 @@ License: CC-BY-3.0
 ================================================================================
 DOCUMENT 2998094b38f7
 SHA-256: 2998094b38f7ace25f141fb36f334d8338f65a1812978d618b1161f4d77ae10e
-Applies to: postcss-selector-parser@6.1.5
-Source labels: postcss-selector-parser@6.1.5 — LICENSE-MIT
+Applies to: postcss-selector-parser@6.1.6
+Source labels: postcss-selector-parser@6.1.6 — LICENSE-MIT
 ================================================================================
 
 Copyright (c) Ben Briggs <beneb.info@gmail.com> (http://beneb.info)
@@ -13008,34 +12994,6 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
 CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-================================================================================
-DOCUMENT 483acb265f18
-SHA-256: 483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a
-Applies to: cssesc@3.0.0
-Source labels: cssesc@3.0.0 — LICENSE-MIT.txt
-================================================================================
-
-Copyright Mathias Bynens <https://mathiasbynens.be/>
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
-LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
-WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 DOCUMENT 4842ef52d000
@@ -21589,8 +21547,8 @@ SOFTWARE.
 ================================================================================
 DOCUMENT a6ab98e5c77b
 SHA-256: a6ab98e5c77b9070c443eaff2ff81034a6f8cc05a7524d5098eb0f24defa0115
-Applies to: hono@4.13.16, hono@4.13.23
-Source labels: hono@4.13.16 — LICENSE; hono@4.13.23 — LICENSE
+Applies to: hono@4.13.26, hono@4.13.28
+Source labels: hono@4.13.26 — LICENSE; hono@4.13.28 — LICENSE
 ================================================================================
 
 MIT License
@@ -24238,8 +24196,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ================================================================================
 DOCUMENT bf9b0d665be2
 SHA-256: bf9b0d665be2a689851eea667ca9f42066ea1d903b38349c51e6a44b2577680a
-Applies to: hasown@2.0.2, hasown@2.0.4, set-function-length@1.2.2
-Source labels: hasown@2.0.2 — LICENSE; hasown@2.0.4 — LICENSE; set-function-length@1.2.2 — LICENSE
+Applies to: hasown@2.0.4, set-function-length@1.2.2
+Source labels: hasown@2.0.4 — LICENSE; set-function-length@1.2.2 — LICENSE
 ================================================================================
 
 MIT License

@@ -79,6 +79,8 @@ export interface RemoteHostView {
   expired?: true;
   /** Nobody confirmed this person there within its limit: not even the names of its workspaces may be shown. */
   unconfirmed?: true;
+  /** Its organization gives this person no access any more. */
+  noAccess?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
 }
@@ -91,6 +93,9 @@ export type RemoteHostsMessage =
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
   /** What is held of these workspaces is no longer valid. The removed ones can't be seen any more. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
+  /** An administrator took this person's access there, or added them again: each said once. */
+  | { kind: "access-ended"; hostId: string }
+  | { kind: "access-back"; hostId: string }
   /** What this device keeps for one chat, for {@link RemoteChatQueues}. */
   | { kind: "prompts"; hostId: string; workspaceId: string; chatId: string; prompts: readonly unknown[]; failed: readonly unknown[]; problem?: string; deviceId: string }
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
@@ -724,6 +729,7 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     if (message.kind === "access") return this.accessMoved(message);
     if (message.kind === "answered") return this.answered(message);
+    if (message.kind === "access-ended" || message.kind === "access-back") return;
     if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
     if (!message.enabled) this.epoch += 1;

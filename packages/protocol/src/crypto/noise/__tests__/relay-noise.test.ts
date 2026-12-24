@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { generateEphemeralKeyPair, utf8Encode } from "../../primitives";
+import { RELAY_ENVIRONMENTS } from "../../../relay/environments";
 import { beginRelay, acceptRelay } from "../relay-noise";
 
 const context = {
@@ -33,6 +34,15 @@ it.each([
   const key = generateEphemeralKeyPair();
   const { message } = beginRelay(context, key.publicKey);
   expect(() => acceptRelay(other, key.secretKey, message)).toThrow();
+});
+
+it("keeps the environments apart, each with a handshake of its own", () => {
+  const key = generateEphemeralKeyPair();
+  for (const from of RELAY_ENVIRONMENTS) for (const to of RELAY_ENVIRONMENTS) {
+    const { message } = beginRelay({ ...context, environment: from }, key.publicKey), accept = () => acceptRelay({ ...context, environment: to }, key.secretKey, message);
+    if (from === to) expect(accept).not.toThrow(); else expect(accept).toThrow();
+  }
+  expect(() => beginRelay({ ...context, environment: "elsewhere" as never }, key.publicKey)).toThrow("Invalid relay context");
 });
 
 it("rejects a wrong static key and consumes the first response even on failure", () => {

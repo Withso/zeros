@@ -39,7 +39,7 @@ beforeEach(() => {
   writeFileSync(file(), JSON.stringify({ account: ACCOUNT, base: controlPlaneBaseUrl(), origin: ORIGIN, selection: "all" }), { mode: 0o600 });
   remoteHostsForTests.setAuthorizationRetryDelays([]);
   remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ lookup: async () => ({ accountId: native.user!.accountId, staffRole: "developer" }), api: () => controlPlaneBaseUrl() }),
-    () => ({ paired: () => [], repositoryLabels: () => ({}), status: () => ({}), shutdown: () => {}, reconnects: fakeReconnects(), overdue: fakeOverdue(), openHistoryCache: () => null }) as unknown as RemoteHostController);
+    () => ({ paired: () => [], repositoryLabels: () => ({}), status: () => ({}), shutdown: () => {}, noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(), openHistoryCache: () => null }) as unknown as RemoteHostController);
 });
 afterEach(async () => {
   native.user = null;

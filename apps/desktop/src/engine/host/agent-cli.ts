@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
-import { antigravityLoginStatus, discoverHostCliLogin } from "./host-cli-login";
+import { antigravityLoginStatus, cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import { resolveAgentLaunch } from "./agent-launch";
 import { verifiedExecutable } from "./pinned-executable";
@@ -44,7 +44,7 @@ export const HOST_LOGIN_COMMANDS = {
   antigravity: ["agy", "acp", "--login"],
 } as const;
 const commands = HOST_LOGIN_COMMANDS;
-const usage = "Usage: zeros agents list [--json] | install <claude|codex|opencode> | status <provider> | login <provider> | use <provider> <absolute-path>|--clear | allow <provider> | disallow <provider>";
+const usage = "Usage: zeros agents list [--json] | install <claude|codex|cursor|opencode> | status <provider> | login <provider> | use <provider> <absolute-path>|--clear | allow <provider> | disallow <provider>";
 type IO = { home: string; out(line: string): void; interactive: boolean };
 const stdio = (): IO => ({ home: homedir(), out: console.log, interactive: !!process.stdin.isTTY && !!process.stdout.isTTY });
 const windows = process.platform === "win32";
@@ -92,8 +92,12 @@ export async function locate(home: string, name: string) {
   return (await searchExecutable(name, standardExecutableDirs(home, name))).filename;
 }
 
+/** Cursor's is a package that Zeros runs, not a program a person starts or chooses: `cursor-agent` is something else. */
+type InstallableProgram = Exclude<InstallableAgent, "cursor">;
+const isProgram = (provider: Provider): provider is InstallableProgram => provider !== "cursor" && isInstallableAgent(provider);
+
 /** The program of an agent Zeros can install: the owner's choice, then the copy Zeros installed, then the account's own. */
-async function agentChoice(provider: InstallableAgent, home: string): Promise<{ executable: string; sha256?: string } | undefined> {
+async function agentChoice(provider: InstallableProgram, home: string): Promise<{ executable: string; sha256?: string } | undefined> {
   const chosen = (await readHostAgentSettings(home)).executables[provider];
   if (chosen) {
     if (!await trustedExecutable(chosen, bareName(chosen))) throw new Error("Unavailable selection");
@@ -110,18 +114,18 @@ async function agentChoice(provider: InstallableAgent, home: string): Promise<{ 
 
 const bareName = (file: string) => basename(file).replace(/\.exe$/i, "");
 
-async function trustedAgent(provider: InstallableAgent, file: string, searchPath: string) {
+async function trustedAgent(provider: InstallableProgram, file: string, searchPath: string) {
   if (!await trustedExecutable(file, bareName(file))) return false;
   const launch = await resolveAgentLaunch(provider, file, searchPath.split(windows ? ";" : ":").filter(Boolean));
   return typeof launch !== "string";
 }
 
 /** Whether this host runs that version. OpenCode's commands are known for the versions Zeros installs alone. */
-const accepts = (provider: InstallableAgent, version: string | null) => version !== null &&
+const accepts = (provider: InstallableProgram, version: string | null) => version !== null &&
   (provider === "opencode" ? knowsOpenCode(version) : compareVersions(version, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
 
 /** The version the program itself gives, run in an empty folder with nothing of this shell's environment. */
-async function versionOf(provider: InstallableAgent, executable: string, home: string): Promise<string | null> {
+async function versionOf(provider: InstallableProgram, executable: string, home: string): Promise<string | null> {
   const scratch = createPrivateDirectory("agent-version-");
   try {
     const paths = windows ? windowsProviderEnvironment(home, scratch, process.env.SystemRoot) : { PATH: programPath() };
@@ -137,7 +141,7 @@ const programPath = () => {
 };
 
 /** Refuses a new program that no longer reads the sign-in the one before it could. */
-async function keepsSignIn(provider: InstallableAgent, home: string): Promise<(executable: string, release: AgentRelease) => Promise<boolean>> {
+async function keepsSignIn(provider: InstallableProgram, home: string): Promise<(executable: string, release: AgentRelease) => Promise<boolean>> {
   const signedIn = async (executable: string, version: string) => ["signed-in", "configured"].includes((await discoverHostCliLogin(
     { executable, home, homes: hostProviderHomes(), ...(provider === "opencode" ? { provider, version } : { provider }) })).status);
   // A copy that is no longer what Zeros installed is never run, not even to ask it.
@@ -152,7 +156,9 @@ async function keepsSignIn(provider: InstallableAgent, home: string): Promise<(e
 
 /** What `zeros agents install` and the app do alike. An explicit choice is the owner's and is never replaced. */
 export async function installHostAgent(provider: InstallableAgent, options: Pick<InstallOptions, "home" | "signal" | "progress">) {
-  return installAgent(provider, { ...options, check: await keepsSignIn(provider, options.home), running: runningPrograms });
+  return installAgent(provider, { ...options,
+    // Cursor's sign-in is read by Zeros itself, whichever version is installed.
+    check: isProgram(provider) ? await keepsSignIn(provider, options.home) : undefined, running: runningPrograms });
 }
 
 const FAILURES: Record<InstallFailure, string> = {
@@ -161,9 +167,9 @@ const FAILURES: Record<InstallFailure, string> = {
 };
 
 async function install(provider: InstallableAgent, io: IO) {
-  const { name } = AGENT_PROVIDERS[provider], signIn = ` Run zeros agents login ${provider} to sign in.`;
-  const chosen = !!(await readHostAgentSettings(io.home)).executables[provider];
-  if (chosen || !await managedAgent(io.home, provider)) {
+  const { name } = AGENT_PROVIDERS[provider], signIn = isProgram(provider) ? ` Run zeros agents login ${provider} to sign in.` : " Sign in from Zeros.";
+  const chosen = isProgram(provider) && !!(await readHostAgentSettings(io.home)).executables[provider];
+  if (isProgram(provider) && (chosen || !await managedAgent(io.home, provider))) {
     const own = await agentChoice(provider, io.home).catch(() => undefined), version = own ? await versionOf(provider, own.executable, io.home) : null;
     if (accepts(provider, version)) { io.out(`${name} ${version} already available.${signIn}`); return 0; }
     if (chosen) { io.out(`The ${name} chosen with zeros agents use can't run here. Choose another, or clear it with zeros agents use ${provider} --clear.`); return 1; }
@@ -180,7 +186,8 @@ async function install(provider: InstallableAgent, io: IO) {
 
 async function inventory(home: string) {
   return Promise.all(providers.options.map(async provider => ({
-    provider, installed: !!await (isInstallableAgent(provider) ? agentChoice(provider, home).catch(() => undefined) : locate(home, commands[provider][0])),
+    provider, installed: !!await (isProgram(provider) ? agentChoice(provider, home).catch(() => undefined)
+      : provider === "cursor" && await managedAgent(home, provider) || locate(home, commands[provider][0])),
   })));
 }
 
@@ -203,17 +210,23 @@ export async function hostDoctor(args: readonly string[], io = stdio()) {
 }
 
 async function providerCommand(provider: Provider, login: boolean, io: IO) {
+  // Chats use the sign-in of Cursor's SDK, which Zeros reads itself. The Cursor CLI has one of its own.
+  if (provider === "cursor" && !login) {
+    const status = await cursorSdkLoginStatus(io.home);
+    io.out("cursor " + status);
+    return status === "unverified" ? 1 : 0;
+  }
   const [name, ...own] = commands[provider];
   const args = [...own, ...(provider === "antigravity" ? ["--gemini-dir", antigravityHostFolder(io.home)] : [])];
-  const choice = isInstallableAgent(provider) ? await agentChoice(provider, io.home).catch(() => undefined) : undefined;
-  const executable = isInstallableAgent(provider) ? choice?.executable : await locate(io.home, name);
-  if (!executable) { io.out(provider + " CLI unavailable in standard locations"); return 1; }
+  const choice = isProgram(provider) ? await agentChoice(provider, io.home).catch(() => undefined) : undefined;
+  const executable = isProgram(provider) ? choice?.executable : await locate(io.home, name);
+  if (!executable) { io.out(provider === "cursor" ? "Sign in to Cursor from Zeros." : provider + " CLI unavailable in standard locations"); return 1; }
   if (provider === "antigravity" && windows) { io.out("Antigravity isn't available on this computer."); return 1; }
   const scratch = createPrivateDirectory("agent-cli-");
   try {
     const paths = windows ? windowsProviderEnvironment(io.home, scratch, process.env.SystemRoot) : { PATH: programPath() };
     if (!paths) return 1;
-    if (isInstallableAgent(provider) && !await trustedAgent(provider, executable, paths.PATH)) return 1;
+    if (isProgram(provider) && !await trustedAgent(provider, executable, paths.PATH)) return 1;
     if (windows && choice?.sha256) await inspectWindowsManagedFile(dirname(hostAgentSettingsFile(io.home)), executable);
     const recheck = choice?.sha256 ? verifiedExecutable({ executable, sha256: choice.sha256 }) : undefined;
     recheck?.();
@@ -233,7 +246,8 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
         throw new Error("Unsupported CLI");
     }
     recheck?.();
-    if (login) {
+    // Of Cursor only the login comes this far.
+    if (login || provider === "cursor") {
       // A Mac keeps one sign-in for the whole account: a new one would replace the person's own.
       const saved = provider === "antigravity" && process.platform === "darwin" ? await antigravityLoginStatus(io.home) : "not-configured";
       if (saved !== "not-configured") {
@@ -247,17 +261,13 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
         child.once("exit", code => resolve(code === 0 ? 0 : 1));
       });
     }
-    if (provider === "cursor") {
-      io.out("Cursor SDK status requires its own credential store.");
-      return 1;
-    }
     const target = { executable, home: io.home, homes };
     const status = provider === "antigravity" ? await antigravityLoginStatus(io.home)
       : (await discoverHostCliLogin(provider === "opencode" ? { ...target, provider, version } : { ...target, provider })).status;
     io.out(provider + " " + status);
     return ["unverified","unavailable"].includes(status) ? 1 : 0;
   } catch (error) {
-    if (!isInstallableAgent(provider)) throw error;
+    if (!isProgram(provider)) throw error;
     io.out(`${AGENT_PROVIDERS[provider].name} could not be verified. Check the selected CLI and the managed installation.`);
     return 1;
   } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 4 }); }

@@ -290,7 +290,7 @@ export interface AgentGatewayOptions {
   /** Set only by a remote host running sessions for a controller; absent for Local. */
   hostPolicy?: import("./host-policy").AgentHostPolicy;
   /** See AgentAdapterContext.cursorHost. */
-  cursorHost?: import("./adapters/cursor-sdk/host/host-client").CursorHostFiles;
+  cursorHost?: AgentAdapterContext["cursorHost"];
 }
 
 // ── AgentAdapter — the per-CLI contract ──────────────────
@@ -321,9 +321,9 @@ export interface AgentAdapterContext {
    * must hide from its commands (AgentHostPolicy.sandboxDenied). Absent for
    * Local, whose sessions keep each provider's ordinary sandbox modes. */
   hostSandboxDenied?: () => readonly string[];
-  /** The files a Cursor session host runs, named by a remote host's package;
-   * unset, Cursor finds them as Local does. */
-  cursorHost?: import("./adapters/cursor-sdk/host/host-client").CursorHostFiles;
+  /** The files a Cursor session host runs, named by a remote host for the
+   * SDK entry a session was given; unset, Cursor finds them as Local does. */
+  cursorHost?: (sdkEntry?: string) => import("./adapters/cursor-sdk/host/host-client").CursorHostFiles | undefined;
 }
 
 export type AgentRole = "code";

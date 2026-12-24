@@ -22,6 +22,7 @@ import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
 import { mirrorServiceFolder, mirrorServicesRoot } from "./mirror-service-paths";
 import { canonicalHostPath } from "./profile";
+import { atPlace, builtPlace, isPlace, wordsHere } from "../../cli-place";
 
 export { mirrorServiceFolder, mirrorServicesRoot };
 import { assertServiceSpec, type ServiceSpec } from "./service-definition";
@@ -32,8 +33,8 @@ import { runningSupervisor, runSupervisor, stopRunningSupervisor, type Superviso
 import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
 import { createPrivateWindowsProfile } from "./windows-profile";
 
-export const MIRROR_SERVICE_USAGE = "Expected mirror service enable --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder>, " +
-  "or mirror service disable|start|stop|status --cloud <workspace-id> --folder <absolute-folder>.";
+export const MIRROR_SERVICE_USAGE = wordsHere("Expected mirror service enable --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder>, " +
+  "or mirror service disable|start|stop|status --cloud <workspace-id> --folder <absolute-folder>.");
 export const MIRROR_SERVICE_PREFIX = "build.zeros.mirror.";
 const CONFIG_FILE = "service.json";
 /** Names the child that last reported itself syncing, connected or retrying; `status` exits 0 only while it runs connected. */
@@ -59,7 +60,6 @@ export const MIRROR_SERVING = {
 } as const;
 const SERVICES_LOCK = "services.lock";
 
-const lease = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
 const serviceLabel = /^build\.zeros\.mirror\.[0-9a-f]{32}$/;
 const Config = z.strictObject({
   version: z.literal(1),
@@ -67,7 +67,7 @@ const Config = z.strictObject({
   id: z.uuid(),
   workspaceId: z.uuid(),
   folder: z.string().min(1).max(4096),
-  lease: z.string().regex(lease),
+  lease: z.string().refine(isPlace),
   node: z.string().min(1).max(4096),
   /** The Node major the service was enabled with; absent in settings from before it was recorded. */
   nodeMajor: z.number().int().positive().optional(),
@@ -139,7 +139,8 @@ export function mirrorServiceSpec(dir: string, label: string, config: Config): S
 
 /** The child the supervisor runs: the mirror itself, opening the login with its stored key and never prompting. */
 export function mirrorServiceChildArgs(config: Config): string[] {
-  return ["--no-global-search-paths", config.launcher, "connect", "--cloud", config.workspaceId, "--preview", config.lease,
+  // As a person would type it: a released program refuses the option, also from itself.
+  return ["--no-global-search-paths", config.launcher, "connect", "--cloud", config.workspaceId, ...(builtPlace ? [] : ["--preview", config.lease]),
     "--folder", config.folder, "--service", STOP_ON_STDIN_CLOSE, "--stored-unlock"];
 }
 
@@ -161,7 +162,7 @@ function parse(args: readonly string[]): Command | null {
     else return null;
   }
   const preview = flags.get("--preview");
-  if (verb === "enable" ? !preview || !lease.test(preview) : preview !== undefined) return null;
+  if (verb === "enable" ? !preview || !isPlace(preview) : preview !== undefined) return null;
   const label = flags.get("--label"), cloud = flags.get("--cloud"), folder = flags.get("--folder");
   // A service's own definition and the update name it by label; a person by workspace and folder.
   if (label !== undefined) {
@@ -280,12 +281,12 @@ function mirrorStopReason(code: number, config: Pick<Config, "workspaceId" | "fo
       return "The service's settings are not valid for this mirror. Run zeros mirror service enable again.";
     case SERVICE_EXIT.needsSignIn:
       return holdsLogin(path.dirname(path.dirname(dir)), config.lease.replace("/", "-"))
-        ? `This computer's sign-in ran out. Run zeros login --preview ${config.lease}, then ${start}`
-        : `This computer is signed out. Run zeros login --preview ${config.lease}, then zeros connect with a new folder.`;
+        ? `This computer's sign-in ran out. Run zeros login${atPlace(config.lease)}, then ${start}`
+        : `This computer is signed out. Run zeros login${atPlace(config.lease)}, then zeros connect with a new folder.`;
     case SERVICE_EXIT.ended:
       return `This mirror was disconnected, replaced or lost access to the workspace; remove its service with zeros mirror service disable ${selector}`;
     case SERVICE_EXIT.unlockUnavailable:
-      return `The stored CLI login key cannot be used. Run zeros login unlock-key store --preview ${config.lease}, then ${start}`;
+      return `The stored CLI login key cannot be used. Run zeros login unlock-key store${atPlace(config.lease)}, then ${start}`;
     case SERVICE_EXIT.needsAttention:
       return `The mirror is waiting for you: its folder or metadata changed, or the workspace cannot be mirrored. Resolve it, then ${start}`;
     default:
@@ -466,7 +467,7 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
       if (path.join(vault.root, "services") !== servicesRoot) throw new Error("Mirror service unavailable.");
       const vaultName = preview.replace("/", "-");
       const folder = realFolder(command.folder!);
-      const connectFirst = `Connect it once first: zeros connect --cloud ${workspaceId} --preview ${preview} --folder ${quoteArg(command.folder!)}`;
+      const connectFirst = `Connect it once first: zeros connect --cloud ${workspaceId}${atPlace(preview)} --folder ${quoteArg(command.folder!)}`;
       if (folder && mirrorIdentity(folder) === "both") {
         err(`${command.folder} holds the metadata of both a one-repository mirror and a mirror of several repositories. ` +
           "Choose a new folder and connect it once.");
@@ -482,7 +483,7 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
       }
       const hasKey = () => (deps.storedKey ?? ((h, name) => storedVaultKey(h, name) !== null))(home, vaultName);
       if (!hasKey()) {
-        err(`Store the CLI login key first: zeros login unlock-key store --preview ${preview}`);
+        err(`Store the CLI login key first: zeros login unlock-key store${atPlace(preview)}`);
         return 1;
       }
       const label = mirrorServiceLabel(workspaceId, folder), dir = mirrorServiceFolder(home, label);
@@ -510,7 +511,7 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
         return next;
       });
       if (!config) {
-        err(`Store the CLI login key first: zeros login unlock-key store --preview ${preview}`);
+        err(`Store the CLI login key first: zeros login unlock-key store${atPlace(preview)}`);
         return 1;
       }
       out("Mirror service enabled. It keeps this Cloud mirror running now and whenever you sign in.");
@@ -601,16 +602,16 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
       try {
         const removed = await (deps.removeKey ?? (async (h, name) => (await removeVaultKey(h, name, null)).removed))(home, vaultName);
         if (removed) out("Removed the stored CLI login key, since no other service uses it. " +
-          `Store it again with zeros login unlock-key store --preview ${current.lease} if something else needs it.`);
+          `Store it again with zeros login unlock-key store${atPlace(current.lease)} if something else needs it.`);
       } catch (error) {
         err(`The stored CLI login key was not removed${error instanceof Error && error.message ? ": " + error.message : "."} ` +
-          `Remove it with zeros login unlock-key remove --preview ${current.lease} --without-phrase`);
+          `Remove it with zeros login unlock-key remove${atPlace(current.lease)} --without-phrase`);
       }
       return 0;
     });
     if (others) out(`Kept the stored CLI login key: ${others === 1 ? "another service uses" : `${others} other services use`} it.`);
     out("Mirror service disabled. The mirror stays registered and its folder is kept. " +
-      `To end it: zeros disconnect --cloud ${current.workspaceId} --preview ${current.lease}`);
+      `To end it: zeros disconnect --cloud ${current.workspaceId}${atPlace(current.lease)}`);
     return 0;
   } catch (error) {
     err(error instanceof Error && error.message ? error.message : "Mirror service unavailable.");

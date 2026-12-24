@@ -5,21 +5,22 @@ import {
 } from "@zeros/protocol/cloud-v2-file-links";
 import { SyncRepositoryListSchema } from "@zeros/protocol/workspace-sync";
 import { runCliAccount, type CliAccountDependencies } from "./cli-account";
+import { builtPlace, isPlace, wordsHere } from "./cli-place";
 
 /**
  * file-link-v1's Dev CLI: a person's server-side file links between their own personal Cloud workspaces (Dev previews
  * with CLOUD_V2_FILE_LINKS). The control plane copies; this only creates, shows and changes links, so nothing needs to
  * keep running here.
  */
-export const FILE_LINK_USAGE = [
+export const FILE_LINK_USAGE = wordsHere([
   "Usage: zeros link create --from <workspace-id> [--from-repository <folder>] --to <workspace-id> [--to-repository <folder>] [--folder <path>]... [<path>...] --preview <slot>/<lease>",
   "       zeros link list --preview <slot>/<lease>",
   "       zeros link status|pause|resume|remove <link-id> --preview <slot>/<lease>",
   "       zeros link paths <link-id> [--add <path>]... [--remove <path>]... [--add-folder <path>]... [--remove-folder <path>]... --preview <slot>/<lease>",
-].join("\n");
+].join("\n"));
+const UNAVAILABLE = `File links are unavailable. ${builtPlace ? "Try again later" : "Check the Dev preview and try again"}.`;
 
 const ROOT = "/v1/cloud-v2/file-links";
-const LEASE = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
 const id = z.uuid();
 type Reply = { status: number; data: unknown; code?: string; retryAfter?: number };
 /** What these commands use of a verified login (VerifiedCliAccount): its file link routes only (`fileLinkRequest`, which
@@ -97,7 +98,7 @@ export function parseFileLinkArgs(args: readonly string[]): { command: FileLinkC
   }
   const one = (flag: string) => { const values = flags.get(flag); return values?.length === 1 ? values[0] : values ? null : undefined; };
   const lease = one("--preview");
-  if (!lease || !LEASE.test(lease)) return null;
+  if (!lease || !isPlace(lease)) return null;
   const allowed = (...names: string[]) => [...flags.keys()].every(flag => flag === "--preview" || names.includes(flag));
   const linkId = () => positional.length === 1 && id.safeParse(positional[0]).success ? positional[0]!.toLowerCase() : null;
   if (verb === "create") {
@@ -150,7 +151,7 @@ class Refusal extends Error {}
 /** A workspace's repository in a named folder, as its sync list names it. */
 async function repository(account: FileLinkAccount, end: End): Promise<FileLinkRepository | undefined> {
   if (!end.folder) return undefined;
-  if (!account.get) throw new Refusal("File links are unavailable. Check the Dev preview and try again.");
+  if (!account.get) throw new Refusal(UNAVAILABLE);
   const reply = await account.get(`/v1/cloud-v2/workspaces/${end.workspaceId}/sync/repositories`);
   if (reply.status === 409 && reply.code === "sync_repositories_single") throw new Refusal("That workspace has one repository. Leave out its folder.");
   if (reply.status !== 200) throw new Refusal(refusal(reply.status, reply.code));
@@ -163,14 +164,14 @@ function refusal(status: number, code: string | undefined): string {
   if (code && Object.hasOwn(REFUSED, code)) return REFUSED[code]!;
   if (status === 429) return "Too many file link changes. Try again in a few minutes.";
   if (status === 404) return REFUSED.not_found!;
-  return "File links are unavailable. Check the Dev preview and try again.";
+  return UNAVAILABLE;
 }
 
 /** Runs one parsed command for a verified login. */
 export async function runFileLinkCommand(account: FileLinkAccount, command: FileLinkCommand, out: (line: string) => void): Promise<number> {
   try {
     const call = async (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => {
-      if (!account.fileLinkRequest) throw new Refusal("File links are unavailable. Check the Dev preview and try again.");
+      if (!account.fileLinkRequest) throw new Refusal(UNAVAILABLE);
       const reply = await account.fileLinkRequest(method, path, body);
       if (reply.status !== 200 && reply.status !== 201 && reply.status !== 204) throw new Refusal(refusal(reply.status, reply.code));
       return reply.data;
@@ -200,7 +201,7 @@ export async function runFileLinkCommand(account: FileLinkAccount, command: File
     for (const line of describeFileLink(LinkSchema.parse(reply))) out(line);
     return 0;
   } catch (error) {
-    out(error instanceof Refusal ? error.message : "File links are unavailable. Check the Dev preview and try again.");
+    out(error instanceof Refusal ? error.message : UNAVAILABLE);
     return 1;
   }
 }

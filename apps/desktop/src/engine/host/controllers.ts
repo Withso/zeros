@@ -81,7 +81,7 @@ export interface DeviceRegistration extends DeviceApproval {
 export type WorkspaceScope = "repository" | "created";
 export type DeviceConsent = "full-terminal" | "untracked-files";
 /** `prepared`: the repositories it may use only because it brought them. */
-export type ListedController = RemoteGrant & { wanted?: DeviceConsent; ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true; untrackedFiles?: true; deviceName?: string; organizationProjects?: true; allPersonalProjects?: RemoteGrant["repositories"][string] };
+export type ListedController = RemoteGrant & { wanted?: DeviceConsent; ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true; untrackedFiles?: true; deviceName?: string; organizationProjects?: true; /** Whether its person may have a full terminal once the owner here allows it. Absent while the list names nobody for it. */ offersFullTerminal?: boolean; allPersonalProjects?: RemoteGrant["repositories"][string] };
 
 export interface IssuedController {
   controllerId: string;
@@ -121,7 +121,7 @@ const DECOY = createHash("sha256").update("zeros.remote.controller-credential.de
 // A paired organization device starts with no repository or preparation. Earlier
 // hosts reject that shape. Releasing the directory first revokes every device.
 const directoryGrant = z.strictObject(RemoteGrantSchema.shape);
-type OrganizationDirectory = () => Pick<HostDirectory, "acceptsOrganization" | "organizationProjects"> | null;
+type OrganizationDirectory = () => Pick<HostDirectory, "acceptsOrganization" | "organizationProjects"> & Partial<Pick<HostDirectory, "offersFullTerminal">> | null;
 
 export class HostControllers implements ControllerAuthority {
   private readonly directory?: OrganizationDirectory;
@@ -521,7 +521,11 @@ export class HostControllers implements ControllerAuthority {
         if (derived === "list") Object.assign(parsed.data, { allPersonalProjects: extra.capabilities });
       }
     }
-    if (organization) return derived === "list" && row.revoked_at === null ? { ...parsed.data, organizationProjects: true } : parsed.data;
+    if (organization && derived === "list" && row.revoked_at === null) {
+      const offersFullTerminal = this.directory?.()?.offersFullTerminal?.(row.controller_id);
+      return { ...parsed.data, organizationProjects: true, ...(offersFullTerminal !== undefined && { offersFullTerminal }) };
+    }
+    if (organization) return parsed.data;
     // Retiring a repository is final and ends everyone's access. The stored grant keeps naming it, under the same
     // epoch, and stands even when it names nothing else.
     return derived ? { ...parsed.data, repositories: Object.fromEntries(Object.entries(parsed.data.repositories).filter(([id]) => !this.retired(id))) } : parsed.data;

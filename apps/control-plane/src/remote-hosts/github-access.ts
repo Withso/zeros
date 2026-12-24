@@ -34,8 +34,20 @@ const pullRequests = z.array(z.object({
   number: z.int().positive(), state: z.enum(["open", "closed"]), draft: z.boolean().optional(), merged_at: z.string().nullable(),
   head: z.object({ repo: z.object({ full_name: z.string() }).nullable() }),
 })).max(30);
+const validation = z.object({
+  message: z.string().optional(), errors: z.array(z.union([z.string(), z.object({ field: z.string().nullish(), code: z.string().nullish(), message: z.string().nullish() })])).optional(),
+});
 const repository = z.object({ id: z.int().positive(), full_name: z.string() });
 const credential = z.object({ token: z.string().regex(/^[A-Za-z0-9_.-]{10,2048}$/), expires_at: z.string().nullish() });
+
+/** Why GitHub refused, for the server's log. Its words can quote the branches, the repository and the text, so those go. */
+function logRefusal(answer: unknown, project: string, { head, base, title, body }: RemotePullRequest) {
+  const { data } = validation.safeParse(answer), errors = (data?.errors ?? []).map(error => typeof error === "string" ? { message: error } : error);
+  const why = errors.length ? errors.map(error => [error.field, error.code, error.message].filter(Boolean).join(" ")).join("; ") : data?.message ?? "no reason";
+  const quoted = [project, ...project.split("/"), head, base, title, body].filter(Boolean).sort((a, b) => b.length - a.length);
+  const said = why.replace(new RegExp(quoted.map(word => word.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("|"), "gi"), "…").replace(/[^\x20-\x7e…]+/g, " ").slice(0, 200);
+  console.warn("[remote-machines] pull_request_refused: " + said);
+}
 
 function parse<T>(schema: z.ZodType<T>, payload: string) {
   try { return schema.parse(JSON.parse(payload)); } catch { throw invalid(); }
@@ -44,12 +56,27 @@ function parse<T>(schema: z.ZodType<T>, payload: string) {
 export function remoteGithub(pool: pg.Pool, keys: CloudAgentCredentialKeys, config: GithubBackendConfig) {
   const connections = new CloudGithubConnections(
     new CloudGithubConnectionStore(pool, keys, { accountConnection: config.accountConnection === true }), config);
+  /** They chose another way for this team, or stopped using GitHub there. Nothing chosen isn't a no: each push is their own press. */
+  const declined = async (userId: string, orgId: string) => {
+    const { rows: [chosen] } = await withSystemTx(pool, tx => tx.query<{ selected_method: string | null }>(
+      "SELECT selected_method FROM cloud_github_selections WHERE org_id=$1 AND owner_user_id=$2", [orgId, userId]));
+    return !!chosen && chosen.selected_method !== "github-app";
+  };
   return new RemoteGithubAccess(pool, keys, config, async (userId, orgId) => {
-    const scope = orgId ? { userId, organizationId: orgId } : (await connections.store.account(userId))?.scope;
-    if (!scope || (await connections.store.status(scope)).selectedMethod !== "github-app") return null;
-    const selected = await connections.access(scope);
-    return selected.material.method === "github-app"
-      ? { accessToken: selected.material.accessToken, assertCurrent: selected.assertCurrent } : null;
+    if (orgId && await declined(userId, orgId)) return null;
+    if (orgId && !connections.store.accountConnection) {
+      const scope = { userId, organizationId: orgId };
+      if ((await connections.store.status(scope)).selectedMethod !== "github-app") return null;
+      const selected = await connections.access(scope);
+      return selected.material.method === "github-app"
+        ? { accessToken: selected.material.accessToken, assertCurrent: selected.assertCurrent } : null;
+    }
+    // Their account's connection, as their own Mac uses it: it needs neither Pro nor Cloud.
+    const { accessToken, connectionId } = await connections.accountToken(userId);
+    return { accessToken, assertCurrent: async () => {
+      const now = await connections.accountConnection(userId);
+      if (!("connectionId" in now) || now.connectionId !== connectionId || (orgId && await declined(userId, orgId))) throw signIn();
+    } };
   });
 }
 
@@ -149,8 +176,9 @@ export class RemoteGithubAccess {
       await this.answer(response);
       return { state: "refused", reason: "pull-request-refused" };
     }
-    const said = response?.status === 422 ? JSON.stringify(await boundedJson(response, 64 * 1024, AbortSignal.timeout(5_000)).catch(() => null)) : "";
-    if (/No commits between/i.test(said)) return { state: "refused", reason: "pull-request-empty" };
+    const said = response?.status === 422 ? await boundedJson(response, 64 * 1024, AbortSignal.timeout(5_000)).catch(() => null) : undefined;
+    if (said !== undefined) logRefusal(said, project, asked);
+    if (/No commits between/i.test(JSON.stringify(said) ?? "")) return { state: "refused", reason: "pull-request-empty" };
     const after = await find();
     if (after) return opened(after, response?.status === 422);
     if (response?.status === 422) return { state: "refused", reason: "pull-request-refused" };
@@ -251,14 +279,14 @@ export class RemoteGithubAccess {
       if (Math.abs(asked.at - Date.now()) > REMOTE_GITHUB_INTENT_AGE_MS) return refused("device-clock-wrong");
       const started = Date.now();
       const scoped = await this.application("POST", { access_token: github.accessToken, target, repositories: [name],
-        permissions: { metadata: "read", ...(pullRequest ? { pull_requests: "write" } : { contents: push ? "write" : "read", ...(workflows && { workflows: "write" }) }) } });
+        permissions: { metadata: "read", ...(pullRequest ? { contents: "read", pull_requests: "write" } : { contents: push ? "write" : "read", ...(workflows && { workflows: "write" }) }) } });
       if (scoped.status === 401) {
         await scoped.body?.cancel();
         throw unavailable();
       }
       // The GitHub App may not open pull requests there.
       if (pullRequest && scoped.status === 422) {
-        await scoped.body?.cancel();
+        logRefusal(await boundedJson(scoped, 64 * 1024, AbortSignal.timeout(5_000)).catch(() => null), asked.project, pullRequest);
         return refused("pull-request-refused");
       }
       const answer = await this.answer(scoped);

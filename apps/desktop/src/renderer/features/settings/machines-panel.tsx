@@ -76,7 +76,7 @@ function MachineRow({ machine, onForget, onRemove, onOpen }: { machine: RemoteMa
   };
   const row = {
     leading: machineIcon,
-    label: <bdi>{name}</bdi>, hint: machine.connected ? "Online" : "Offline",
+    label: <bdi>{name}</bdi>, hint: machine.noAccess ? "No access" : machine.connected ? "Online" : "Offline",
   };
   const menu = (
     <DropdownMenu>

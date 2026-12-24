@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../electron/workos-desktop-client";
-import { PREVIEW_DESKTOP_CLIENT_ID as clientId, PREVIEW_WEB_CLIENT_ID, previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
+import { PREVIEW_DESKTOP_CLIENT_ID, PREVIEW_WEB_CLIENT_ID } from "../electron/dev-workos-auth-policy";
 import { FILE_LINK_STATUS_FEATURE } from "@zeros/protocol/cloud-v2-file-links";
 import { CLIENT_TOKEN_ROLLOVER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { retryAfterMs } from "@zeros/protocol/workspace-sync";
@@ -12,16 +12,18 @@ import {
 } from "./cli-vault";
 import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
 import { rememberPreview } from "./cli-last-preview";
+import { atPlace, builtPlace, isPlace, placeBase, SERVER_TITLE, wordsHere } from "./cli-place";
 import { askByKey, type PreviewCalls } from "./cli-machine-pass";
 import { readMachineIdentity } from "./cli-machine-store";
 import { SERVICE_EXIT } from "./engine/host/service-exit";
 import { unlockExitCode } from "./engine/host/unlock-cli";
 
 const workos = "https://api.workos.com/user_management";
-const audience = "https://dev-api.zeros.build";
-const usage = ["Usage: zeros login|whoami|logout --preview zd-<id>/<lease>",
+const auth = builtPlace?.auth ?? { clientId: PREVIEW_DESKTOP_CLIENT_ID, issuer: workos + "/" + PREVIEW_WEB_CLIENT_ID,
+  jwksUrl: "https://api.workos.com/sso/jwks/" + PREVIEW_WEB_CLIENT_ID, audience: "https://dev-api.zeros.build" }, { clientId } = auth;
+const usage = wordsHere(["Usage: zeros login|whoami|logout --preview zd-<id>/<lease>",
   "       zeros whoami --preview zd-<id>/<lease> --stored-unlock",
-  "       zeros login unlock-key store|status|remove --preview zd-<id>/<lease> [--without-phrase with remove]"].join("\n");
+  "       zeros login unlock-key store|status|remove --preview zd-<id>/<lease> [--without-phrase with remove]"].join("\n"));
 const device = z.object({
   device_code: z.string().min(16).max(1024),
   user_code: z.string().regex(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/),
@@ -205,9 +207,9 @@ function deviceHeaders(device: DeviceBinding): Record<string, string> {
   return { "x-zeros-device-id": device.deviceId, "x-zeros-device-registration": device.registrationId, "x-zeros-device-instance": device.instanceId };
 }
 
-/** The routes of the preview `lease` (`zd-<id>/<lease>`). */
+/** The routes of the preview `lease` (`zd-<id>/<lease>`), or of the built-in place. */
 export function previewCalls(lease: string, deps: Pick<CliAccountDependencies, "send"> = {}): PreviewCalls | null {
-  const base = previewControlPlaneBase(new URL(audience + "/p/" + lease)), send = deps.send ?? fetch;
+  const base = placeBase(lease), send = deps.send ?? fetch;
   return base ? { base, request(url, init) {
     const options: RequestInit & { cache: "no-store" } = {
       ...init, redirect: "error", credentials: "omit", cache: "no-store",
@@ -292,7 +294,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   const withoutPhrase = keyVerb === "remove" && extra.length === 1 && extra[0] === "--without-phrase";
   const storedUnlock = !!options.storedUnlock || keyVerb === undefined && command === "whoami" && extra.length === 1 && extra[0] === "--stored-unlock";
   if (!command || !["login", "whoami", "logout"].includes(command) ||
-    flag !== "--preview" || !lease || !/^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/.test(lease) ||
+    flag !== "--preview" || !lease || !isPlace(lease) ||
     (keyVerb === undefined ? extra.length !== Number(storedUnlock && !options.storedUnlock)
       : !["store", "status", "remove"].includes(keyVerb) || extra.length !== Number(withoutPhrase))) {
     out(usage);
@@ -305,8 +307,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   const wait = deps.wait ?? sleep;
   const secret = deps.secret ?? hiddenLine;
   const client = deps.client ?? new WorkOSDesktopClient({
-    config: { clientId, issuer: workos + "/" + PREVIEW_WEB_CLIENT_ID, audience,
-      jwksUrl: "https://api.workos.com/sso/jwks/" + PREVIEW_WEB_CLIENT_ID },
+    config: auth,
     fetch: (input, init) => request(String(input), init ?? {}),
   });
   const me = (access: string) => request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
@@ -315,8 +316,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     if (reply.status === 503) throw new Refused("Zeros sign-in is temporarily unavailable. Retry shortly.", SERVICE_EXIT.retryLater);
     if (!reply.ok) {
       const code = reply.status === 401 ? errorCode.safeParse(await json(reply).catch(() => null)) : undefined;
-      if (code?.success && ENDED_CODES.has(code.data.error.code)) throw signedOut("Zeros Dev did not confirm this account.");
-      throw new Refused("Zeros Dev did not confirm this account.", reply.status === 401 || reply.status === 429 || reply.status >= 500 ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
+      if (code?.success && ENDED_CODES.has(code.data.error.code)) throw signedOut(`${SERVER_TITLE} did not confirm this account.`);
+      throw new Refused(`${SERVER_TITLE} did not confirm this account.`, reply.status === 401 || reply.status === 429 || reply.status >= 500 ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
     }
     const body = z.object({ user: z.object({ id: z.string().uuid() }),
       // Newer servers say when a desktop sign-in ends; an unreadable value is treated as unknown.
@@ -325,6 +326,12 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     return { id: body.user.id, ends };
   };
   const identify = async (access: string) => (await confirmed(await me(access))).id;
+  /** Every use of a released program needs this, so somebody without it hears so before anything is kept here. */
+  const mayConnect = async (access: string) => {
+    const reply = await request(base + "/v1/remote-hosts/machines", { headers: { authorization: "Bearer " + access } });
+    const code = reply.status === 403 ? errorCode.safeParse(await json(reply).catch(() => null)) : undefined;
+    if (code?.success && code.data.error.code === "remote_machines_not_available") throw new Refused("Your account can't connect computers yet.");
+  };
   const revoke = async (access: string) => {
     const reply = await request(base + "/v1/auth/sessions/end-current", {
       method: "POST", headers: { authorization: "Bearer " + access },
@@ -405,7 +412,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       out("Removed the stored CLI login key.");
     } catch (error) {
       out(`The stored CLI login key couldn't be removed: ${error instanceof SealedKeyStoreError ? error.message : "its storage did not answer."} ` +
-        `Remove it with zeros login unlock-key remove --preview ${lease} --without-phrase.`);
+        `Remove it with zeros login unlock-key remove${atPlace(lease)} --without-phrase.`);
     }
   }
   /** `zeros login unlock-key`: the stored CLI login key that lets a service open this login without its phrase. Status
@@ -448,6 +455,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       const { verified, expired } = await login();
       try {
         const account = await identify(verified.accessToken);
+        if (builtPlace) await mayConnect(verified.accessToken);
         if (expired() || verified.expiresAt <= now()) throw new Refused("Device code expired. Run login again.");
         await locked(async vault => {
           if (vault.exists()) throw new Refused("A CLI login already exists. Run whoami or logout first.");
@@ -458,14 +466,14 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         throw error;
       }
       // Without it, later commands only have to name the preview.
-      try { const { root, check } = vaultRoot(home); check(); rememberPreview(root, lease); } catch { /* Named each time, as before. */ }
-      out("Signed in to Zeros Dev.");
+      if (!builtPlace) try { const { root, check } = vaultRoot(home); check(); rememberPreview(root, lease); } catch { /* Named each time, as before. */ }
+      out(`Signed in to ${SERVER_TITLE}.`);
       return 0;
     }
     if (!await locked(async vault => vault.exists())) {
       const kept = command === "logout" && await locked(async vault => vault.forgetKept(deps.store));
       if (command !== "logout" || !await endPairing() && !kept) throw signedOut("Signed out. Run zeros login first.");
-      out("Signed out of Zeros Dev.");
+      out(`Signed out of ${SERVER_TITLE}.`);
       return 0;
     }
     if (storedUnlock) {
@@ -511,7 +519,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       });
       if (!opened) {
         await forgetKey(keyed);
-        out("Signed out of Zeros Dev.");
+        out(`Signed out of ${SERVER_TITLE}.`);
         return 0;
       }
       record = opened;
@@ -536,11 +544,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     }
     out(error instanceof Refused || error instanceof CliLoginBusyError || error instanceof CliVaultBusyError || error instanceof SealedKeyStoreError
       ? error.message
-      : "Could not verify the CLI login. Check the preview, terminal and unlock phrase.");
+      : `Could not verify the CLI login. Check ${builtPlace ? "your connection" : "the preview"}, terminal and unlock phrase.`);
     return options.service ? serviceExit(error) : 1;
   }
   if (!onVerified) {
-    out("Zeros Dev account " + id);
+    out(SERVER_TITLE + " account " + id);
     const notice = loginEndingNotice(sessionEndsAt, now());
     if (notice) out(notice);
     return 0;

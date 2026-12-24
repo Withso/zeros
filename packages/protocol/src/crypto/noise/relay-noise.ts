@@ -7,9 +7,10 @@ import {
 } from "./nk";
 import { pureJsCrypto } from "./vendor/js";
 import { ZEROLEN } from "./vendor/protocol";
+import { RELAY_ENVIRONMENTS, type RelayEnvironment } from "../../relay/environments";
 
 export interface RelayContext {
-  readonly environment: "production" | "staging" | "dev";
+  readonly environment: RelayEnvironment;
   readonly roomId: Uint8Array;
   readonly relayKeyGeneration: number;
 }
@@ -24,7 +25,7 @@ export interface RelaySession {
 
 function prologue({ environment, roomId, relayKeyGeneration }: RelayContext) {
   if (
-    !["production", "staging", "dev"].includes(environment) ||
+    !RELAY_ENVIRONMENTS.includes(environment) ||
     roomId.length !== 16 ||
     !Number.isInteger(relayKeyGeneration) ||
     relayKeyGeneration < 0 ||
