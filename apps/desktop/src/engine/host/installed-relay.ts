@@ -123,7 +123,7 @@ export async function relayBubblewrap(root: string, pinned: z.infer<typeof hostE
   fallback = DEFAULT_BUBBLEWRAP): Promise<LinuxBubblewrap> {
   if (!pinned) return linuxBubblewrap(root, report, fallback);
   const binary = verifiedExecutable(pinned);
-  return { confirm: () => checkedBubblewrap(binary, report) };
+  return { confirm: () => checkedBubblewrap(binary, report), executable: binary };
 }
 
 async function serve(options: z.infer<typeof installedRelayStart>, link: RelayChildLink) {
