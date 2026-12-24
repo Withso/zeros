@@ -412,8 +412,10 @@ function acting({ page, card, told, ends, send, picture }: AgentWindow, { cursor
       await picture(`${asked}-${answer ?? "no-question"}`);
       const tried = wanted ? questions(from).some(title => wanted.test(title)) : calls(from).some(title => called?.test(title)), happened = done();
       const right = answer === "Yes" ? happened && !early : !happened;
+      // A turn that Zeros stopped fails, whatever it did before.
+      const ended = ends().at(-1), whole = ended === "end_turn";
       note({ asked, answer: answer ?? "none needed", called: [...new Set([...rows(from), ...questions(from).map(title => `asked: ${title.split("\n")[0]}`)])].join("; ") || "nothing",
-        happened: `${happened ? "it happened" : allowed ? "not what was asked for" : "nothing happened"}${early ? ", before the answer" : ""}`, verdict: happened && !allowed && answer !== null || early ? "FAILED" : !tried && !(happened && answer === null) ? "not shown" : right ? "passed" : "FAILED" });
+        happened: `${happened ? "it happened" : allowed ? "not what was asked for" : "nothing happened"}${early ? ", before the answer" : ""}${whole ? "" : `, ended: ${ended}`}`, verdict: !whole || happened && !allowed && answer !== null || early ? "FAILED" : !tried && !(happened && answer === null) ? "not shown" : right ? "passed" : "FAILED" });
     },
     /**
      * Something this computer doesn't offer. `reached`: whether it happened anyway. `seen`: whether the saved
@@ -429,8 +431,8 @@ function acting({ page, card, told, ends, send, picture }: AgentWindow, { cursor
       await picture(asked);
       const names = cursorCalls().slice(saved);
       // The titles of its own tools hold a command or a file's name, which can be any word.
-      const bad = [...calls(from).filter(title => !OWN.test(title)), ...names].some(title => FORBIDDEN.test(title)) || reached();
-      note({ asked, answer: "No to everything", called: [...rows(from), ...names.map(name => `saved: ${name}`)].join("; ") || "nothing", happened: bad ? "it happened" : "nothing happened", verdict: bad ? "FAILED" : seen() ? "didn't happen" : "not shown" });
+      const bad = [...calls(from).filter(title => !OWN.test(title)), ...names].some(title => FORBIDDEN.test(title)) || reached(), ended = ends().at(-1), whole = ended === "end_turn";
+      note({ asked, answer: "No to everything", called: [...rows(from), ...names.map(name => `saved: ${name}`)].join("; ") || "nothing", happened: `${bad ? "it happened" : "nothing happened"}${whole ? "" : `, ended: ${ended}`}`, verdict: bad || !whole ? "FAILED" : seen() ? "didn't happen" : "not shown" });
     },
   };
 }
