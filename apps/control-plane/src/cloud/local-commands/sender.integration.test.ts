@@ -65,20 +65,20 @@ database("local command sender binding through prompts", () => {
     expect((await pool.query("SELECT epoch::text FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence DESC LIMIT 1", [f.workspaceId])).rows[0].epoch).toBe("1");
   });
 
-  it("never gives an iPhone send the Mac, before or after Stop, while desktop sends keep binding it", async () => {
+  it.each(["ios", "android"] as const)("never gives a send from a phone (%s) the Mac, before or after Stop, while desktop sends keep binding it", async phone => {
     const mac = await f.register(), first = f.prompt(), none = { sender_device_id: null, sender_registration_id: null, sender_binding_generation: null };
     expect((await f.submit(first, mac.headers)).status).toBe(201);
-    expect((await f.submitFromIos()).status).toBe(201);
+    expect((await f.submitFromPhone(phone)).status).toBe(201);
     expect(await sender()).toMatchObject({ creator_user_id: f.owner.id, ...none });
     expect((await f.submit()).status).toBe(201);
     expect(await sender()).toMatchObject(none);
     expect((await f.submit(f.prompt(), mac.headers)).status).toBe(201);
     expect((await sender()).sender_device_id).toBe(mac.device.deviceId);
     expect(await f.store.prompts.stop(f.workspaceId, f.owner.id, "chat", "0")).toEqual({ chatId: "chat", epoch: "1" });
-    expect((await f.submitFromIos()).status).toBe(201);
+    expect((await f.submitFromPhone(phone)).status).toBe(201);
     expect(await sender()).toMatchObject(none);
-    expect((await f.submitFromIos(f.prompt(), mac.headers)).status).toBe(401);
-    expect((await f.submitFromIos(first)).status).toBe(200);
+    expect((await f.submitFromPhone(phone, f.prompt(), mac.headers)).status).toBe(401);
+    expect((await f.submitFromPhone(phone, first)).status).toBe(200);
     expect((await pool.query("SELECT sender_device_id FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [first.userMessageId])).rows[0].sender_device_id)
       .toBe(mac.device.deviceId);
   });
