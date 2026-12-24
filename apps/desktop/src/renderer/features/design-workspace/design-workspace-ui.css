@@ -99,12 +99,12 @@
 }
 
 .zd-design-corner-points[data-tight] > .zd-design-corner-point {
-  margin: calc(9px * var(--design-canvas-inverse-zoom));
-  width: 14px;
-  height: 14px;
+  margin: calc(8px * var(--design-canvas-inverse-zoom));
+  width: 16px;
+  height: 16px;
 }
 .zd-design-corner-points[data-tight] > .zd-design-corner-point::before {
-  inset: 3px;
+  inset: 4px;
 }
 
 .zd-design-corner-point:is([data-design-radius-handle="top-right"], [data-design-radius-handle="bottom-left"]) {
@@ -145,7 +145,7 @@
 }
 
 .zd-design-corner-points[data-tight] .zd-design-corner-value {
-  bottom: 17px;
+  bottom: 18px;
 }
 
 .zd-design-corner-value:is(input) {

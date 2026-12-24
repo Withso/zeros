@@ -134,7 +134,7 @@ export async function runDesignCanvasMarksSmoke({ page, check }) {
   await page.mouse.move(slight.x + slight.width / 2, slight.y + slight.height / 2);
   await expect(points).toHaveCSS("opacity", "1");
   const free = await page.evaluate(({ x, y, height }) => [0.4, 0.5, 0.6].every((share) => !document.elementFromPoint(x + 16, y + height * share)?.closest("[data-design-radius-handle]")), slight);
-  check("on a small layer the points leave its middle free", free && await point("top-left").evaluate((dot) => Math.round(dot.getBoundingClientRect().width)) === 14, JSON.stringify(slight));
+  check("on a small layer the points leave its middle free", free && await point("top-left").evaluate((dot) => Math.round(dot.getBoundingClientRect().width)) === 16, JSON.stringify(slight));
   await view({ zoom: 78 / short, panX: 200, panY: 200 });
   await expect(points).toHaveCount(0);
   check("a layer that is smaller still has none", true);
