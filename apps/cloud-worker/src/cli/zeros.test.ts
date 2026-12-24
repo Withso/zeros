@@ -289,12 +289,15 @@ it.each([
   expect(t.out()).not.toContain("private response");
 });
 
-it("passes on why agents were stopped and what to do", async () => {
-  const message = "Zeros stopped this message: agents have handed work on 24 times in 4 minutes without a person. Say what is open and end your turn. It goes on when the person writes.";
-  const api = await fakeApi({ "POST /api/v0/sessions": () => ({ status: 409, body: { error: { code: "agents_without_person", message } } }) });
+it.each([
+  [409, "agents_without_person", "UNAVAILABLE", false, "Zeros stopped this message: agents have handed work on 24 times in 4 minutes without a person. Say what is open and end your turn. It goes on when the person writes."],
+  [409, "agent_chain_too_deep", "UNAVAILABLE", false, "Zeros didn't make this chat: agents may make chats three below the one where a person wrote, and this chat is the third. Do the work here, or say what is open and end your turn."],
+  [429, "agent_chain_busy", "BUSY", true, "Zeros stopped this message: 8 chats of this work are already working, the most at once. Do the work here, or wait until one has finished and send it again."],
+] as const)("passes on why agents were stopped and what to do: %i %s", async (status, reason, code, retryable, message) => {
+  const api = await fakeApi({ "POST /api/v0/sessions": () => ({ status, body: { error: { code: reason, message } } }) });
   const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "sender" });
   await run(["cloud", "tools", "session.create", "--request-id", "attempt", "--input", JSON.stringify({ workspaceId: WORKSPACE, agent: "claude", text: "Test" })], t.io);
-  expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", message, retryable: false } });
+  expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code, message, retryable } });
 });
 
 it.each([
