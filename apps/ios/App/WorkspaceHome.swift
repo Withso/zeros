@@ -107,6 +107,8 @@ struct WorkspaceHome: View {
         let notice = content == .unavailable ? nil
             : HomeNotice.of(store.page(store.shownFilter), missed: store.page(store.activeFilter)?.missed == true,
                             online: connection.online, reconnecting: connection.reconnecting, viewOnly: viewOnly)
+        // Only where the server lets you start a workspace, and never under a list that couldn't be read.
+        let composes = cloud && !viewOnly && content != .unavailable
         // A read you asked for says itself what it came to, and where Home doesn't show only the network matters.
         let quiet = pulled || retrying != nil || (place != .home || state.arranging) && notice != .offline
         return List {
@@ -179,10 +181,9 @@ struct WorkspaceHome: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             today = Date()
         }
-        .boardBottomBar {
+        .boardBottomBar(solid: composes ? 19 : 8) {
             VStack(spacing: 10) {
-                // Only where the server lets you start a workspace, and never under a list that couldn't be read.
-                if cloud, !viewOnly, content != .unavailable { HomeComposer(action: newWorkspace, dictate: dictate) }
+                if composes { HomeComposer(action: newWorkspace, dictate: dictate) }
                 HomeMenu(place: .home) { next in
                     if next == .home { return toTop() }
                     searched = true

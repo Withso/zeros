@@ -52,12 +52,12 @@ struct OrganizationMenu: View {
                     }
                     MenuDivider()
                 }
-                MenuRow(title: Text("Settings"), lead: .icon("lucide-settings")) { _ in
+                MenuRow(title: Text("Settings"), lead: .icon("lucide-settings", besideDiscs: true)) { _ in
                     close()
                     settings()
                 }
                 if let requestCounts {
-                    MenuRow(title: Text("Request counts"), lead: .icon("lucide-circle-dot")) { _ in
+                    MenuRow(title: Text("Request counts"), lead: .icon("lucide-circle-dot", besideDiscs: true)) { _ in
                         close()
                         requestCounts()
                     }

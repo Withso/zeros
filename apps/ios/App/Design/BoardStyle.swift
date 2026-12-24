@@ -462,24 +462,44 @@ struct AvatarDisc: View {
 }
 
 private struct BoardBottomBar<Bar: View>: ViewModifier {
+    let solid: CGFloat
     let bar: () -> Bar
     /// The screen's own bottom inset: the home indicator's, or the keyboard's while it shows.
     @State private var bottom: CGFloat = 0
+    /// How far above the bar the list starts to fade.
+    private static var fade: CGFloat { 46 }
 
     func body(content: Content) -> some View {
         content
-            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            // iOS's own soft edge lets rows show through beside the bar's buttons; on the board nothing does.
+            .scrollEdgeEffectHidden(true, for: .bottom)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            // At its end the last row stands clear of the fade.
+            .contentMargins(.bottom, Self.fade, for: .scrollContent)
             .safeAreaBar(edge: .bottom) {
                 bar().padding(.bottom, BottomGap.of(bottom))
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        VStack(spacing: 0) {
+                            LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas],
+                                           startPoint: .top, endPoint: .bottom).frame(height: Self.fade + solid)
+                            ZerosColor.canvas
+                        }
+                        .padding(.top, -Self.fade)
+                        .ignoresSafeArea(edges: .bottom)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
             }
             .readsBottomInset(into: $bottom)
     }
 }
 
 extension View {
-    /// The boards' bottom bar over a list: the content fades softly under it, and it sits 25pt from the screen's edge.
-    func boardBottomBar<Bar: View>(@ViewBuilder _ bar: @escaping () -> Bar) -> some View {
-        modifier(BoardBottomBar(bar: bar))
+    /// The boards' bottom bar over a list: the content fades into the canvas and is gone `solid` below the bar's top, and
+    /// the bar sits 25pt from the screen's edge.
+    func boardBottomBar<Bar: View>(solid: CGFloat = 19, @ViewBuilder _ bar: @escaping () -> Bar) -> some View {
+        modifier(BoardBottomBar(solid: solid, bar: bar))
     }
 }
 

@@ -63,9 +63,12 @@ struct CardMenu<Page: Hashable, Rows: View>: View {
         .allowsHitTesting(front)
         .accessibilityHidden(!front)
         .modifier(CardSurface(dimmed: !front))
-        // What shows of a card behind takes you back to it.
+        // What shows of a card behind takes you back to it. Always there: taken away with the card's animation, it would
+        // still catch the next tap on a row.
         .overlay {
-            if !front { Color.clear.contentShape(.rect).onTapGesture { path.removeSubrange(depth...) }.accessibilityHidden(true) }
+            Color.clear.contentShape(.rect).onTapGesture { path.removeSubrange(depth...) }
+                .allowsHitTesting(!front)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -142,7 +145,8 @@ extension View {
 /// A line of a card: a choice, something to do, or the way into a submenu.
 struct MenuRow: View {
     enum Lead {
-        case icon(String)
+        /// `besideDiscs`: in a card with letter discs, whose column is a little wider.
+        case icon(String, besideDiscs: Bool = false)
         /// The letter disc of an organization.
         case disc(String)
     }
@@ -159,6 +163,7 @@ struct MenuRow: View {
     @Environment(\.menuChecks) private var checks
     @Environment(\.isEnabled) private var enabled
     @ScaledMetric(relativeTo: .body) private var iconWidth = 20.0
+    @ScaledMetric(relativeTo: .body) private var discWidth = 22.0
     @ScaledMetric(relativeTo: .body) private var checkWidth = 16.0
     @State private var row: CGFloat = 0
 
@@ -174,8 +179,9 @@ struct MenuRow: View {
                     .frame(width: checkWidth).padding(.trailing, -2)
                 }
                 switch lead {
-                case .icon(let name): Image(name).boardFont(18, relativeTo: .body).frame(width: iconWidth)
-                case .disc(let name): AvatarDisc(name: name, side: iconWidth * 1.1).frame(width: iconWidth * 1.1)
+                case .icon(let name, let besideDiscs):
+                    Image(name).boardFont(18, relativeTo: .body).frame(width: besideDiscs ? discWidth : iconWidth)
+                case .disc(let name): AvatarDisc(name: name, side: discWidth).frame(width: discWidth)
                 case nil: EmptyView()
                 }
                 title.font(.body).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
