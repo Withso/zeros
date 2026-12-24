@@ -10,7 +10,7 @@ import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
 import type { RemoteAccessFrame, RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal } from "@zeros/protocol/remote-host";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
-import { HOST, operation, PROFILE, repoDestination, ScriptedPort, tempDir, workspaceDestination } from "../../transport/__tests__/remote-host-fixtures";
+import { HOST, operation, PROFILE, repoDestination, ScriptedPort, tempDir as madeDir, workspaceDestination } from "../../transport/__tests__/remote-host-fixtures";
 import { hostDeviceSigner, type HostKeyStore } from "../device-key-store";
 import { generateDeviceKey } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
@@ -33,6 +33,8 @@ const ORG = randomUUID(), MACHINE = randomUUID(), WEB = randomUUID();
 const ARUN = randomUUID(), PRIYA = randomUUID(), SAM = randomUUID();
 const ALL: RemoteCapability[] = ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"];
 type Member = RemoteDirectory["members"][number];
+/** A Mac's temporary folder is a link, and a host refuses linked paths. */
+const tempDir = (prefix: string) => fs.realpathSync.native(madeDir(prefix));
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
