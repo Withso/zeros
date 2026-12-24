@@ -10,6 +10,10 @@ const AGENT_CHAT = readFileSync(
   resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/agent-chat.tsx"),
   "utf8",
 );
+const KEYBOARD = readFileSync(
+  resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/use-composer-keyboard.ts"),
+  "utf8",
+);
 const CHAT_BOX = readFileSync(
   resolve(process.cwd(), "apps/desktop/src/renderer/features/agent/chat-box.tsx"),
   "utf8",
@@ -87,7 +91,7 @@ describe("AgentChat wiring", () => {
   });
 
   it("hands the keyboard to a blocking card in both focus paths", () => {
-    const owns = AGENT_CHAT.match(/composerOwnsFocus\(\{[\s\S]*?\}\)/g) ?? [];
+    const owns = [KEYBOARD, AGENT_CHAT].flatMap(source => source.match(/composerOwnsFocus\(\{[\s\S]*?\}\)/g) ?? []);
     // Acquisition, the deferred acquisition recheck, a requested handoff (the
     // side panel hiding), the click guardian, the model picker handing the
     // keyboard back after a pick or Escape, and the ⌘U attach shortcut.

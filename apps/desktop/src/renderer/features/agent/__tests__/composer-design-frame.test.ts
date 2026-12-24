@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposerDesignFrame } from "../composer-design-frame";
+import { composerSendButton, composerSubmitState } from "../composer-submit-action";
 import { resetDesignRuntimeStoreForTests, useDesignRuntimeStore } from "../../design-workspace/state/design-runtime-store";
 import {
   cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames, visibleDesignCanvas,
@@ -214,9 +215,11 @@ describe("composer selection at send", () => {
 
     const buttonStart = box.indexOf("<PromptInputSubmit", clickStart);
     expect(box.slice(buttonStart, box.indexOf("/>", buttonStart))).toContain("aria-keyshortcuts={composerSendShortcut}");
-    expect(source).toContain("shortcut: composerSendShortcut,");
-    const shortcut = source.slice(source.indexOf("const composerSendShortcut ="), source.indexOf("\n", source.indexOf("const composerSendShortcut =")));
-    expect(shortcut).toContain('composerSubmit.primary === "queue"');
+    expect(source).toContain("send={composerSendButton(composerSubmit, {");
+    const typed = { preparing: false, failed: false, held: false, empty: false, canSend: true, canSave: false };
+    const running = (followUpPolicy?: "steer") => composerSubmitState({ streaming: true, hasDraft: true, editingQueuedMessage: false, followUpPolicy });
+    expect(composerSendButton(running(), typed).shortcut).toBeUndefined();
+    expect(composerSendButton(running("steer"), typed).shortcut).toBe("Enter");
   });
 
   it("uses the same submitted context for queue and steer, without a manual pin", () => {

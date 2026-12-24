@@ -1,0 +1,350 @@
+import { useEffect, useRef, useState } from "react";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import type { ComposerEditorApi, ComposerInitialContent, ComposerSerialized } from "./composer-editor";
+import { isSubmittedComposerDocument } from "./composer-submission";
+import type { AgentTextMessage } from "./use-agent-session";
+
+/** What a chat's place does with the messages that wait there. */
+export interface QueueActions {
+  /** All of them, in the order they show. */
+  rows: readonly AgentTextMessage[];
+  /** Those that can be changed in the box and moved. */
+  messages: readonly AgentTextMessage[];
+  /** Hands a row back to the box as if it had never been sent. False: it is changed where it waits. */
+  takeBack?: (id: string) => boolean;
+  /** What the box shows to change it. */
+  content: (id: string) => ComposerInitialContent;
+  /**
+   * Called when Save is pressed. What it returns writes the draft onto the
+   * message once its attachments are read, and says whether it did. `same` is
+   * false once the box holds something else.
+   */
+  save: (id: string) => (draft: ComposerSerialized, same: () => boolean) => Promise<boolean>;
+  /** False: it is on its way and stays. */
+  remove: (id: string) => boolean;
+  move?: (id: string, beforeId: string | null) => void;
+  /**
+   * Called when Send now is pressed. What it returns sends the message, saved
+   * before if it was being changed. Null: it can't go now, or the place sends it.
+   */
+  sendNow: (id: string) => ((saved: boolean) => Promise<unknown>) | null;
+  /** Nothing goes out while one is being changed. */
+  hold?: () => void;
+  release?: () => void;
+}
+
+/** The chosen row and the one being changed. Kept apart from `useQueuedEdit`, since the editor's keys need them first. */
+export function useQueueRows() {
+  // Mid-turn sends park in the queue card above the composer. Its ↑/↓ selection
+  // is virtual: the composer keeps DOM focus.
+  const [collapsed, setCollapsed] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copiedId) return;
+    const timer = window.setTimeout(() => setCopiedId(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copiedId]);
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selectedId;
+  const editingRef = useRef<string | null>(null);
+  editingRef.current = editingId;
+  const keysRef = useRef({
+    arrowUp: (): boolean => false,
+    arrowDown: (): boolean => false,
+    deleteKey: (): boolean => false,
+    move: (_direction: -1 | 1): boolean => false,
+    copy: (): boolean => false,
+    modEnter: (): boolean => false,
+    escape: (): boolean => false,
+  });
+  return { collapsed, setCollapsed, selectedId, setSelectedId, editingId, setEditingId, copiedId, setCopiedId, selectedRef, editingRef, keysRef };
+}
+export type QueueRows = ReturnType<typeof useQueueRows>;
+
+/** Choosing, changing, copying and removing a waiting message with the box and its keys. */
+export function useQueuedEdit({ state, queue, editor, interactive, onDraft, onLeave, onOtherSend }: {
+  state: QueueRows;
+  queue: QueueActions;
+  editor: Pick<ComposerEditorApi, "editor" | "serialize" | "setContent" | "focus" | "hasPendingAttachmentReads" | "waitForAttachmentReads">;
+  interactive: boolean;
+  /** The box holds the person's own draft again. */
+  onDraft: () => void;
+  /** The chat leaves the screen. */
+  onLeave: () => void;
+  /** ⌘↵ with no row chosen: the other way to send. */
+  onOtherSend: () => void;
+}) {
+  const { selectedRef, editingRef, keysRef, editingId, selectedId, setSelectedId, setEditingId, setCollapsed, setCopiedId } = state;
+  const { rows, messages } = queue;
+  /** The draft that was in the composer when a queued-message edit began —
+   *  restored on cancel/save/target-vanish so the user's typing survives. */
+  const stashRef = useRef<ComposerInitialContent | null>(null);
+  /** Re-entrancy latch for save (a second Enter while attachment
+   *  encoding awaits would double-apply the edit). */
+  const saveInFlightRef = useRef(false);
+  const generationRef = useRef(0);
+
+  /** Leave queued-edit mode. Restores the stashed pre-edit draft, releases
+   *  the provider-side queue hold, and hands focus back to the composer. */
+  const exitQueuedEdit = (releaseQueue = true) => {
+    if (editingRef.current == null) return;
+    generationRef.current++;
+    editingRef.current = null;
+    setEditingId(null);
+    setSelectedId(null);
+    editor.setContent(stashRef.current ?? { json: null, attachments: [] });
+    stashRef.current = null;
+    if (releaseQueue) queue.release?.();
+    // setContent doesn't emit an editor change — re-sync the live draft to
+    // the restored content explicitly.
+    onDraft();
+    if (interactive) queueMicrotask(() => editor.focus());
+  };
+
+  /** Load a queued message into the composer for editing. Stash the current
+   *  draft and hold the queue so a settling turn cannot flush the target. */
+  const startQueuedEdit = (id: string) => {
+    if (queue.takeBack?.(id)) return;
+    const target = messages.find((m) => m.id === id);
+    if (!target || target.queuedEditable === false || target.queuedDelivery) return;
+    if (editingRef.current === id) return;
+    if (editingRef.current == null) {
+      // First entry into edit mode — stash the in-progress draft. Switching
+      // targets mid-edit keeps the ORIGINAL stash (the queued text in the
+      // editor is never worth stashing).
+      const s = editor.serialize();
+      stashRef.current = s && !s.isEmpty ? { json: s.json, attachments: s.attachments } : null;
+      queue.hold?.();
+    }
+    generationRef.current++;
+    editingRef.current = id;
+    setEditingId(id);
+    setSelectedId(id);
+    setCollapsed(false);
+    editor.setContent(queue.content(id));
+    queueMicrotask(() => editor.focus());
+  };
+
+  /** Save the composer back onto the queued entry through the same pipeline as a
+   *  send, so nothing degrades through an edit. */
+  const saveQueuedEdit = async (releaseQueue = true): Promise<boolean> => {
+    const id = editingRef.current;
+    if (!id || saveInFlightRef.current) return false;
+    const generation = generationRef.current;
+    const here = () => editingRef.current === id && generationRef.current === generation;
+    saveInFlightRef.current = true;
+    try {
+      const write = queue.save(id);
+      while (editor.hasPendingAttachmentReads()) {
+        await editor.waitForAttachmentReads();
+        if (!here()) return false;
+      }
+      const draft = editor.serialize();
+      if (!draft) return false;
+      const saved = await write(draft, () => {
+        // Upload completion belongs to this edit instance and document only.
+        // Keep newer typing (or a different/reopened edit) intact, including
+        // when this save was initiated by Send now.
+        if (!here()) return false;
+        if (isSubmittedComposerDocument(draft.json, editor.serialize()?.json)) return true;
+        toast.error("Queued message changed while saving", {
+          description: "Your changes are still in the editor. Save again to include them.",
+        });
+        return false;
+      });
+      if (!saved) return false;
+    } finally {
+      saveInFlightRef.current = false;
+    }
+    exitQueuedEdit(releaseQueue);
+    return true;
+  };
+
+  const deleteQueued = (id: string) => {
+    const list = messages.some((m) => m.id === id) ? messages : rows;
+    const idx = list.findIndex((m) => m.id === id);
+    // Remove while the edit hold still owns the queue. Releasing first can
+    // dispatch this very message if the running turn finished during editing.
+    if (!queue.remove(id)) return;
+    if (editingRef.current === id) exitQueuedEdit();
+    // Deleting the message withdraws the prompt, not its files from the
+    // append-only context graph (context-graph-staging.ts). Keep the selection on
+    // the neighbouring row so repeated ⌫ walks the list.
+    if (selectedRef.current === id) {
+      const next = list[idx + 1]?.id ?? list[idx - 1]?.id ?? null;
+      setSelectedId(next === id ? null : next);
+    }
+  };
+
+  /** Copies a queued row's full text, not its one-line preview. */
+  const copyQueued = (id: string) => {
+    const text = rows.find((m) => m.id === id)?.text;
+    if (text === undefined) return;
+    void navigator.clipboard.writeText(text.trimEnd()).then(
+      () => setCopiedId(id),
+      () => { /* clipboard may be blocked under some sandbox configs */ },
+    );
+  };
+
+  /** "Send now": steer the running turn, or flush when idle. An edited row is
+   *  saved first, so what is sent is what the composer shows. */
+  const sendNowQueued = async (id: string) => {
+    const send = queue.sendNow(id);
+    if (!send) return;
+    const wasEditing = editingRef.current === id;
+    if (wasEditing && !(await saveQueuedEdit(false))) return;
+    let delivery: Promise<unknown> | undefined;
+    try {
+      // Select the edited message before releasing the hold, otherwise an
+      // idle queue can drain its earlier head (or this row) before Send now.
+      delivery = send(wasEditing);
+    } finally {
+      if (wasEditing) queue.release?.();
+    }
+    await delivery;
+    if (selectedRef.current === id) setSelectedId(null);
+  };
+
+  // ↑/↓/⌫/⌘↵/Esc from inside the editor — the queued card's virtual
+  // selection. Reassigned every render so the once-built keymap always sees
+  // fresh state through keysRef.
+  keysRef.current = {
+    arrowUp: () => {
+      if (editingRef.current) return false;
+      if (rows.length === 0) return false;
+      const selected = selectedRef.current;
+      if (selected == null) {
+        // Capture ↑ only when the caret has nowhere further up to go —
+        // multi-line drafts keep native line navigation.
+        const ed = editor.editor;
+        if (!ed) return false;
+        const sel = ed.state.selection;
+        if (!sel.empty || sel.from > 1) return false;
+        setCollapsed(false);
+        setSelectedId(rows[rows.length - 1]!.id);
+        return true;
+      }
+      const idx = rows.findIndex((m) => m.id === selected);
+      if (idx > 0) setSelectedId(rows[idx - 1]!.id);
+      return true;
+    },
+    arrowDown: () => {
+      if (editingRef.current) return false;
+      const selected = selectedRef.current;
+      if (selected == null) return false;
+      const idx = rows.findIndex((m) => m.id === selected);
+      if (idx === -1 || idx === rows.length - 1) {
+        setSelectedId(null);
+      } else {
+        setSelectedId(rows[idx + 1]!.id);
+      }
+      return true;
+    },
+    deleteKey: () => {
+      if (editingRef.current) return false;
+      const selected = selectedRef.current;
+      if (selected == null) return false;
+      deleteQueued(selected);
+      return true;
+    },
+    move: (direction) => {
+      if (editingRef.current) return false;
+      const selected = selectedRef.current;
+      const idx = messages.findIndex((m) => m.id === selected);
+      if (selected == null || idx === -1) return false;
+      // The selected row has the keyboard: consume the key even at an edge.
+      const neighbour = messages[idx + direction];
+      if (!messages[idx]!.queuedDelivery && neighbour && !neighbour.queuedDelivery) {
+        queue.move?.(selected, direction < 0 ? neighbour.id : messages[idx + 2]?.id ?? null);
+      }
+      return true;
+    },
+    copy: () => {
+      if (editingRef.current) return false;
+      const selected = selectedRef.current;
+      // A text selection in the composer keeps the native copy.
+      if (selected == null || editor.editor?.state.selection.empty === false) return false;
+      copyQueued(selected);
+      return true;
+    },
+    modEnter: () => {
+      if (editingRef.current) return false;
+      const selected = selectedRef.current;
+      if (selected != null) void sendNowQueued(selected);
+      else onOtherSend();
+      return true;
+    },
+    escape: () => {
+      if (editingRef.current) {
+        exitQueuedEdit();
+        return true;
+      }
+      if (selectedRef.current) {
+        setSelectedId(null);
+        return true;
+      }
+      return false;
+    },
+  };
+
+  // The edit target / selection can vanish underneath the card — Stop
+  // discards the queue, a remote surface removes the message. Exit edit
+  // mode (restoring the stashed draft) and drop the dangling selection.
+  useEffect(() => {
+    if (editingId && !messages.some((m) => m.id === editingId)) {
+      exitQueuedEdit();
+    } else if (selectedId && !rows.some((m) => m.id === selectedId)) {
+      setSelectedId(null);
+    }
+    // exitQueuedEdit is a per-render closure by design (it reaches current
+    // composer/session state); the ids + list are the real triggers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, rows, editingId, selectedId]);
+
+  // A retained chat no longer unmounts on every switch. Leaving its surface
+  // must still exit queued-edit mode and release the provider hold; otherwise
+  // an invisible editor could park that provider queue indefinitely.
+  const releaseRef = useRef<(() => void) | undefined>(undefined);
+  releaseRef.current = queue.release;
+  const exitQueuedEditRef = useRef(exitQueuedEdit);
+  exitQueuedEditRef.current = exitQueuedEdit;
+  const wasActiveRef = useRef(interactive);
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = interactive;
+    // Intent pre-rendering mounts a chat inactive. Only a real visible→parked
+    // transition owns queue release/draft persistence; otherwise a hover would
+    // publish a redundant global store write before the user even selects it.
+    if (interactive || !wasActive) return;
+    if (editingRef.current != null) exitQueuedEditRef.current();
+    else releaseRef.current?.();
+    // exitQueuedEdit restores the pre-edit stash synchronously; persist only
+    // afterward so a parked chat can never save queued-message text as its
+    // ordinary composer draft.
+    onLeave();
+  }, [onLeave, interactive, editingRef]);
+  // Bounded-deck eviction and application shutdown retain the old unmount
+  // guarantee as a final idempotent safety net.
+  useEffect(() => {
+    const generation = generationRef;
+    return () => {
+      generation.current++;
+      releaseRef.current?.();
+    };
+  }, []);
+
+  /** Enter with a message being changed saves it, and with a row chosen opens it. False: Enter sends the draft. */
+  const enter = (): boolean => {
+    if (editingRef.current) {
+      void saveQueuedEdit();
+      return true;
+    }
+    const selected = selectedRef.current;
+    if (selected) startQueuedEdit(selected);
+    return !!selected;
+  };
+
+  return { exitQueuedEdit, startQueuedEdit, saveQueuedEdit, deleteQueued, copyQueued, sendNowQueued, enter };
+}
