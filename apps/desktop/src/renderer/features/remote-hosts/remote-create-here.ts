@@ -82,13 +82,14 @@ export const pickForCreate = ({ hostId, pairing }: { hostId: string; pairing: st
 /** Its own words: Zeros' title service never gets a message for another computer. The computer names the workspace after it. */
 const titleOf = (text: string) => fallbackChatTitle(text)?.slice(0, REMOTE_TITLE_MAX_LENGTH);
 
-export function startCreate({ scope, agentId, baseBranch, choice, hold }: Omit<First, "text"> & { agentId: RemoteAgentProvider; baseBranch?: string }): void {
+/** `agentId` null: this person may run no agent there, so only the workspace is made. What was typed for one stays where it is. */
+export function startCreate({ scope, agentId, baseBranch, choice, hold }: Omit<First, "text"> & { agentId: RemoteAgentProvider | null; baseBranch?: string }): void {
   const bridge = activeRemoteHostBridge();
   if (!bridge) return;
-  const { hostId, repositoryId } = scope, text = createDrafts.get(scope)?.text ?? "";
+  const { hostId, repositoryId } = scope, text = agentId ? createDrafts.get(scope)?.text ?? "" : "";
   const title = titleOf(text);
   const flow = creates.begin(scope, crypto.randomUUID(), bridge, {
-    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", agentId, ...(title && { title }), ...(baseBranch && { baseBranch }),
+    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", ...(agentId ? { agentId } : { empty: true }), ...(title && { title }), ...(baseBranch && { baseBranch }),
   });
   if (!flow) return;
   firsts.set(flow, { scope, text, choice, hold });
@@ -174,12 +175,12 @@ export function openCreated(flow: RemoteCreateFlow): void {
 }
 
 async function deliver(flow: RemoteCreateFlow): Promise<void> {
-  const { workspaceId, input: { hostId, chatId } } = flow.snapshot(), { scope, text, choice, hold } = firsts.get(flow)!;
+  const { workspaceId, input: { hostId, chatId, empty } } = flow.snapshot(), { scope, text, choice, hold } = firsts.get(flow)!;
   const bridge = activeRemoteHostBridge(), target = { hostId, workspaceId: workspaceId! };
   if (!bridge) return;
   // Its computer has named the workspace after the chat since the list was read.
-  if (flow.snapshot().input.title) void bridge.rows.refresh(hostId);
-  const chatKey = remoteScopedId(target, chatId), destination = { kind: "workspace" as const, ...target };
+  if (empty || flow.snapshot().input.title) void bridge.rows.refresh(hostId);
+  const chatKey = remoteScopedId(target, chatId), made = empty ? remoteWorkspaceKey(target) : chatKey, destination = { kind: "workspace" as const, ...target };
   // The chat keeps the choice for what follows. The first message carries it too, in case this is lost.
   for (const [operation, change] of [["AGENT_SET_MODE", { modeId: choice.modeId }], ["AGENT_SET_MODEL", { modelId: choice.modelId }]] as const)
     if (Object.values(change)[0]) await bridge.operate(destination, operation, { chatId, ...change }).catch(() => undefined);
@@ -193,10 +194,10 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
   }
   const here = shown === remoteDraftKey(scope);
   // Create holds its text until the workspace takes its place.
-  if (here) await openRemoteWorkspace(chatKey).catch(() => false);
-  if (createDrafts.get(scope)?.text === text) createDrafts.delete(scope);
+  if (here) await openRemoteWorkspace(made).catch(() => false);
+  if (!empty && createDrafts.get(scope)?.text === text) createDrafts.delete(scope);
   creates.abandon(scope);
   toast.dismiss(toastOf(flow));
   changed();
-  if (!here) toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: { label: "Open", onClick: () => void openRemoteWorkspace(chatKey) } });
+  if (!here) toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: { label: "Open", onClick: () => void openRemoteWorkspace(made) } });
 }
