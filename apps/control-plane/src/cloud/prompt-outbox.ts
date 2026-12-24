@@ -210,7 +210,7 @@ export class CloudV2PromptOutbox {
       if (fromAgent && chat.stopped_by_person)
         throw new HttpError(409, "stopped_by_person", "The user stopped that chat. Agents cannot restart it until the user sends a message there.");
       const handOn = fromAgent ? await nextAgentHandOn(tx, { userId, workspaceId: options.senderCredential!.workspaceId, contextId: options.senderCredential!.contextId,
-        chatId: options.createdBySessionId }) : null;
+        chatId: options.createdBySessionId }, { workspaceId: id, chatId: payload.chatId }) : null;
       // Bound retained bytes as well as pending bytes. Terminal prompt bodies
       // duplicate the transcript and may be compacted; their receipts may not.
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
@@ -269,11 +269,16 @@ export class CloudV2PromptOutbox {
       advanced AS (UPDATE cloud_v2_prompt_chats SET next_sequence=$5,stopped_by_person=stopped_by_person AND $26::boolean,
         -- Between two numbers the one with the later person counts: what an agent still sends for the round before must not
         -- undo what a person has just written. Of the same person's, a turn that a message joins keeps the higher one.
-        (agent_hand_ons,person_wrote_at)=(SELECT CASE WHEN later THEN agent_hand_ons+1 WHEN keeps THEN agent_hand_ons ELSE coalesce($27::int,0) END,
-          CASE WHEN later OR keeps THEN person_wrote_at ELSE coalesce($28::timestamptz,clock_timestamp()) END
+        (agent_hand_ons,person_wrote_at,chain_workspace_id,chain_chat_id)=(SELECT CASE WHEN later THEN agent_hand_ons+1 WHEN keeps THEN agent_hand_ons ELSE coalesce($27::int,0) END,
+          CASE WHEN later OR keeps THEN person_wrote_at ELSE coalesce($28::timestamptz,clock_timestamp()) END,
+          CASE WHEN later OR keeps THEN chain_workspace_id ELSE $29::uuid END,CASE WHEN later OR keeps THEN chain_chat_id ELSE $30 END
           FROM (SELECT $27::int IS NOT NULL AND coalesce(person_wrote_at>$28::timestamptz,false) AS later,
             $27::int IS NOT NULL AND coalesce(person_wrote_at=$28::timestamptz,false) AND agent_hand_ons>=$27 AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox o
-              WHERE o.workspace_id=$1 AND o.chat_id=$3 AND o.state IN ${PENDING}) AS keeps) joined)
+              WHERE o.workspace_id=$1 AND o.chat_id=$3 AND o.state IN ${PENDING}) AS keeps) joined),
+        -- Who made it, and how deep, stay with the chat. One in which a person writes is theirs from then on.
+        (agent_depth,maker_workspace_id,maker_chat_id)=(SELECT CASE WHEN $27::int IS NULL THEN 0 WHEN made THEN agent_depth ELSE $31::smallint END,
+          CASE WHEN made THEN maker_workspace_id ELSE $32::uuid END,CASE WHEN made THEN maker_chat_id ELSE $33 END
+          FROM (SELECT EXISTS (SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$3) AS made) known)
         WHERE workspace_id=$1 AND chat_id=$3
         AND EXISTS (SELECT 1 FROM inserted) RETURNING workspace_id),
       discovered AS (INSERT INTO cloud_v2_chats(workspace_id,chat_id,row,created_by_session_id)
@@ -297,7 +302,9 @@ export class CloudV2PromptOutbox {
         options?.device?.deviceId ?? null, options?.device?.registrationId ?? null,
         authority?.authentication?.sessionId ?? null, options?.senderCredential?.kind ?? null, options?.senderCredential?.credentialId ?? null,
         options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null,
-        authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null]);
+        authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null,
+        handOn?.chain?.workspaceId ?? null, handOn?.chain?.chatId ?? null, handOn?.depth ?? 0,
+        handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);
       await options?.authorize?.(tx);
       return { receipt, replay: false, createdBySessionId: options?.createdBySessionId ?? null, steer: payload.mode === "steer" };

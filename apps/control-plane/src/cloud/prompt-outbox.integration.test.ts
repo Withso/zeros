@@ -9,6 +9,7 @@ import { grantTestPro } from "../test-pro.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { CloudV2Store, type CloudV2Workspace, type CloudV2WorkspaceState } from "./store.js";
+import { AGENT_CHAIN_LIMITS } from "./agent-hand-ons.js";
 import { CloudV2PromptOutbox, CLOUD_V2_PROMPT_LIMITS } from "./prompt-outbox.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -395,6 +396,133 @@ suite("durable cloud prompt delivery", () => {
       await person("a");
       await pool.query("UPDATE cloud_v2_prompt_outbox SET created_at=created_at-interval '20 minutes' WHERE workspace_id=$1", [workspace.id]);
       await sendThere();
+    });
+  });
+
+  describe("a chain of agents", () => {
+    type From = { workspaceId?: string; chatId: string | null };
+    const send = (from: From, to: string, workspaceId = workspace.id) => store.prompts.enqueueApi(workspaceId, creator, { chatId: to, userMessageId: randomUUID(), agentId: "codex", message: "Your part",
+      createdBySessionId: from.chatId, senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: from.workspaceId ?? workspace.id } });
+    const person = async (chatId: string) => { expect((await submit(prompt(randomUUID(), { chatId }))).status).toBe(201); };
+    const end = (...chats: string[]) => pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE state='queued' AND chat_id=ANY($1)", [chats]);
+    const chain = async (chatId: string) => (await pool.query("SELECT agent_depth AS depth,chain_chat_id AS chat,chain_workspace_id AS workspace FROM cloud_v2_prompt_chats WHERE chat_id=$1", [chatId])).rows[0];
+    const other = (extra: object = {}) => store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: creator, name: "Other", repository: "example/project",
+      branch: "work", baseBranch: "main", computerBuildId: null, ...extra });
+    const tooDeep = { status: 409, code: "agent_chain_too_deep", message: "Zeros didn't make this chat: agents may make chats three below the one where a person wrote, and this chat is the third. " +
+      "Do the work here, or say what is open and end your turn." };
+    const busy = { status: 429, code: "agent_chain_busy", message: "Zeros stopped this message: 8 chats of this work are already working, the most at once. Do the work here, or wait until one has finished and send it again." };
+
+    it("has the limits of the shared rules", async () => {
+      const { WORKSPACE_CHAIN_LIMITS } = await import(new URL("../../../../packages/protocol/src/workspace-delegation.ts", import.meta.url).href);
+      expect(AGENT_CHAIN_LIMITS).toEqual(WORKSPACE_CHAIN_LIMITS);
+    });
+
+    it("makes chats three below the person's, in other workspaces too, and keeps in which chat the person wrote", async () => {
+      const there = await other(), begun = { workspace: workspace.id, chat: "a" };
+      await person("a");
+      await send({ chatId: "a" }, "b"); await send({ chatId: "b" }, "c", there.id); await send({ workspaceId: there.id, chatId: "c" }, "d");
+      expect([await chain("a"), await chain("b"), await chain("c"), await chain("d")]).toEqual([{ depth: 0, workspace: null, chat: null }, { depth: 1, ...begun }, { depth: 2, ...begun }, { depth: 3, ...begun }]);
+      await expect(send({ chatId: "d" }, "e")).rejects.toMatchObject(tooDeep);
+      await expect(other({ initialPrompt: { chatId: "e", userMessageId: randomUUID(), agentId: "codex", message: "Your part", createdBySessionId: "d",
+        senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: workspace.id } } })).rejects.toMatchObject(tooDeep);
+      expect((await pool.query("SELECT 1 FROM cloud_v2_workspaces")).rowCount).toBe(2);
+      expect(await chain("e")).toBeUndefined();
+      // Chats that are there already hear from it: a second task, and an answer to the person's.
+      await send({ chatId: "d" }, "b"); await send({ chatId: "d" }, "a");
+      expect((await chain("b")).depth).toBe(1);
+      // A person writes there: it begins anew, and what it made stays where it was.
+      await person("d");
+      expect(await chain("d")).toEqual({ depth: 0, workspace: null, chat: null });
+      await send({ chatId: "d" }, "e");
+      expect(await chain("e")).toEqual({ depth: 1, workspace: workspace.id, chat: "d" });
+      expect((await chain("c")).depth).toBe(2);
+    });
+
+    it("lets whoever wrote last count for the chain as well", async () => {
+      await person("a"); await send({ chatId: "a" }, "b");
+      await person("c"); await send({ chatId: "c" }, "b");
+      expect((await chain("b")).chat).toBe("c");
+      await send({ chatId: "a" }, "b");
+      expect(await chain("b")).toMatchObject({ depth: 1, chat: "c" });
+    });
+
+    it("lets eight of twelve begin that are asked for together, and gives a place back at its end", async () => {
+      const there = await other(), chats = Array.from({ length: 12 }, (_, n) => `child-${n}`);
+      await person("a");
+      const all = await Promise.allSettled(chats.map((chatId, n) => send({ chatId: "a" }, chatId, n % 2 ? there.id : workspace.id)));
+      const begun = chats.filter((_, n) => all[n]!.status === "fulfilled"), refused = chats.filter((_, n) => all[n]!.status === "rejected");
+      expect([begun.length, refused.length]).toEqual([8, 4]);
+      for (const result of all) if (result.status === "rejected") expect(result.reason).toMatchObject(busy);
+      // Those at work hear more, the person's own chat hears from them, and another chain has places of its own.
+      await send({ chatId: "a" }, begun[0]!, chats.indexOf(begun[0]!) % 2 ? there.id : workspace.id);
+      await end("a");
+      await send({ workspaceId: chats.indexOf(begun[1]!) % 2 ? there.id : workspace.id, chatId: begun[1]! }, "a");
+      await person("z"); await send({ chatId: "z" }, "y");
+      await expect(send({ chatId: "a" }, refused[0]!)).rejects.toMatchObject(busy);
+      await end(begun[2]!);
+      await send({ chatId: "a" }, refused[0]!);
+      await expect(send({ chatId: "a" }, begun[2]!, chats.indexOf(begun[2]!) % 2 ? there.id : workspace.id)).rejects.toMatchObject(busy);
+      // A stopped one has ended, also before its machine says so.
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET state='accepted' WHERE chat_id=$1", [begun[3]]);
+      await store.prompts.stop(chats.indexOf(begun[3]!) % 2 ? there.id : workspace.id, creator, begun[3]!, "0");
+      await send({ chatId: "a" }, refused[1]!);
+    });
+
+    it("gives the last free place once when two are asked for in different workspaces", async () => {
+      const there = await other();
+      await person("a");
+      for (let n = 0; n < 7; n++) await send({ chatId: "a" }, `child-${n}`);
+      const waits = async () => (await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND query LIKE '%cloud-agent-chain%'")).rowCount;
+      let second!: Promise<unknown>;
+      await withSystemTx(pool, async tx => {
+        await store.prompts.enqueueApi(workspace.id, creator, { chatId: "eighth", userMessageId: randomUUID(), agentId: "codex", message: "Your part", createdBySessionId: "a",
+          senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: workspace.id } }, tx);
+        let settled = false;
+        second = send({ chatId: "a" }, "ninth", there.id).then(() => null, (error: unknown) => error).finally(() => { settled = true; });
+        // It has reached the first one's place, or passed it.
+        await vi.waitFor(async () => { if (!settled) expect(await waits()).toBe(1); }, { timeout: 5_000 });
+      });
+      expect(await second).toMatchObject(busy);
+    });
+
+    it("lets a worker answer the chat that made it, also while eight work", async () => {
+      const there = await other();
+      await person("a"); await send({ chatId: "a" }, "lead", there.id);
+      for (let n = 0; n < 7; n++) await send({ workspaceId: there.id, chatId: "lead" }, `worker-${n}`);
+      // The lead has given out its work and waits for the answers.
+      await end("lead", "a"); await send({ chatId: "a" }, "eighth");
+      await expect(send({ chatId: "eighth" }, "lead", there.id)).rejects.toMatchObject(busy);
+      // A second task from another chat doesn't change who made it.
+      await send({ chatId: "eighth" }, "worker-0");
+      await send({ chatId: "worker-0" }, "lead", there.id);
+      // The person's own chat hears from it too, though another one made it.
+      await send({ chatId: "worker-0" }, "a");
+      expect((await pool.query("SELECT maker_chat_id AS chat FROM cloud_v2_prompt_chats WHERE maker_chat_id IS NOT NULL ORDER BY 1")).rows.map(row => row.chat)).toEqual(["a", "a", ...Array(7).fill("lead")]);
+    });
+
+    it("has a chat without a message until now in the chain too, and never takes its first one for a person's", async () => {
+      await person("a"); await end("a");
+      const idle = Array.from({ length: 30 }, (_, n) => `idle-${n}`);
+      await pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) SELECT $1,id,jsonb_build_object('id',id) FROM unnest($2::text[]) id", [workspace.id, idle]);
+      let sent = 0, refused: HttpError | undefined;
+      for (const id of idle) for (const [from, to] of [["a", id], [id, "a"]] as const) {
+        if (refused) break;
+        refused = await send({ chatId: from }, to).then(() => undefined, (error: HttpError) => error);
+        if (!refused) { sent++; await end(to); }
+      }
+      expect([sent, refused?.code]).toEqual([20, "agents_without_person"]);
+      expect(await chain("idle-0")).toEqual({ depth: 0, workspace: workspace.id, chat: "a" });
+    });
+
+    it("counts the deepest chat at work when the workspace's shared key names none, and a person at the terminal otherwise", async () => {
+      await person("a"); await send({ chatId: "a" }, "b"); await send({ chatId: "b" }, "c"); await send({ chatId: "c" }, "d");
+      await expect(send({ chatId: null }, "e")).rejects.toMatchObject(tooDeep);
+      await end("d");
+      await send({ chatId: null }, "e");
+      expect(await chain("e")).toMatchObject({ depth: 3, chat: "a" });
+      await end("a", "b", "c", "e");
+      await send({ chatId: null }, "f");
+      expect(await chain("f")).toEqual({ depth: 0, workspace: null, chat: null });
     });
   });
 

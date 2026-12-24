@@ -11,7 +11,7 @@ export const ADVISORY_LOCK_PURPOSES = [
   "computer-version", "computer-gc", "workspace-fork", "codex-auth-renewal", "customization",
   "release-canary", "runtime-image-retirement", "device-key-rotation", "replica-command", "replica-receipt",
   "capability-key", "actor-session-capacity", "cloud-v2-computer-build", "cloud-v2-workspace-create", "cloud-v2-fixture-create",
-  "mcp-configuration", "mcp-authorization-start", "mcp-repository-admission", "cloud-github-connection", "cloud-environment-write", "cloud-api-session",
+  "mcp-configuration", "mcp-authorization-start", "mcp-repository-admission", "cloud-github-connection", "cloud-environment-write", "cloud-api-session", "cloud-agent-chain",
   "cloud-team-presence-cap", "cloud-v2-ready-copy-claim", "cloud-v2-maintenance-claim",
   "cloud-v2-shared-base-claim", "ios-push-registration", "cloud-v2-file-link-person", "remote-machine-enroll",
 ] as const;
