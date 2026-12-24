@@ -18,7 +18,8 @@ export const PR_TYPES = [
 ];
 export const PR_SCOPES = [
   "chat", "agents", "git", "review", "files", "terminal", "browser", "design", "sidebar",
-  "settings", "ui", "engine", "cloud", "control-plane", "web", "ios", "protocol", "release",
+  "settings", "ui", "engine", "cloud", "control-plane", "web", "ios", "android", "protocol",
+  "release",
 ];
 export const PR_SECTIONS = [
   "Why", "What changes", "Tests", "Rollout",

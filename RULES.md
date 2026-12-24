@@ -39,6 +39,8 @@ The top-level layout is intentional:
 | `apps/cloud-worker/`    | Standalone Boat VM worker: native agents, chat, files, Git and terminals                                  |
 | `apps/web/`             | Cloudflare Pages hub, auth handoff, and edge functions                                                    |
 | `apps/marketing/`       | Public marketing site source assembled into the web deployment                                            |
+| `apps/ios/`             | Native iPhone app in SwiftUI and its core Swift package                                                   |
+| `apps/android/`         | Native Android app in Kotlin and Jetpack Compose                                                          |
 | `packages/protocol/`    | Shared transport schemas, messages, validation, and redaction                                             |
 | `packages/zeros-logo-particles/` | Shared Zeros logo particle field (canvas). Desktop and marketing import it later; not wired yet |
 | `catalogs/`             | Versioned provider/model catalog data and schemas                                                         |
@@ -308,8 +310,8 @@ commit message, and runs again when the title or description is edited.
   before the colon for a breaking change. The scope is optional, at most one
   of `chat`, `agents`, `git`, `review`, `files`, `terminal`, `browser`,
   `design`, `sidebar`, `settings`, `ui`, `engine`, `cloud`, `control-plane`,
-  `web`, `ios`, `protocol` or `release`. The summary starts with a lowercase
-  imperative verb and says what changes for people, not which file changed.
+  `web`, `ios`, `android`, `protocol` or `release`. The summary starts with a
+  lowercase imperative verb and says what changes for people, not which file changed.
   No full stop, issue numbers or internal codes; at most 72 characters.
 - Description: Markdown headings in this order: Why, What changes,
   Screenshots (only when required), Tests, Rollout, Local workspace impact,

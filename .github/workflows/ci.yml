@@ -1250,6 +1250,11 @@ jobs:
     if: ${{ needs.scope.outputs.ledger && (fromJSON(needs.scope.outputs.ledger).full || fromJSON(needs.scope.outputs.ledger).lanes.ios == true) }}
     uses: ./.github/workflows/ios.yml
 
+  android:
+    needs: scope
+    if: ${{ needs.scope.outputs.ledger && (fromJSON(needs.scope.outputs.ledger).full || fromJSON(needs.scope.outputs.ledger).lanes.android == true) }}
+    uses: ./.github/workflows/android.yml
+
   cloud-v2-worker:
     name: cloud v2 worker
     needs: scope
@@ -1419,6 +1424,7 @@ jobs:
       - secret-scan
       - cloud-v2-worker
       - ios
+      - android
     runs-on: ubuntu-latest
     steps:
       - name: Setup Node
@@ -1522,6 +1528,7 @@ jobs:
             "secret-scan": ledger.jobs["secret-scan"],
             "cloud-v2-worker": ledger.lanes["cloud-runtime"] === true,
             ios: ledger.full || ledger.lanes.ios === true,
+            android: ledger.full || ledger.lanes.android === true,
           };
           const jobIds = Object.keys(selected);
           if (!sameKeys(needs, jobIds)) fail("The workflow job inventory is incomplete or unknown.");

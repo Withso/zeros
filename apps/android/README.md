@@ -1,0 +1,55 @@
+# Zeros for Android
+
+The Android team owns this native app, written in Kotlin with Jetpack Compose, and its versions, signing and
+distribution. It is a client for cloud workspaces. The app opens and shows the Zeros mark; sign-in, the connection to
+Cloud and the first screen follow, one pull request each.
+
+## Parts
+
+| Part     | Holds                                                                                                  |
+| -------- | ------------------------------------------------------------------------------------------------------ |
+| `core`   | What the server sends and what the app decides from it. Plain Kotlin, no Android.                      |
+| `design` | The colors and the Material 3 theme. A test compares the colors with `styles/tokens/base.tokens.json`. |
+| `app`    | The application `build.zeros.android.alpha`, named Zeros Alpha.                                        |
+
+A new part comes with its first content. `core` and `design` declare every public name (`explicitApi`), so what a part
+offers to the others is a decision.
+
+Nothing here depends on another app's code. Two inputs are shared: the design tokens, and the recorded server replies in
+`apps/ios/Tests/ZerosCoreTests/Fixtures`, which both phone apps are tested with. A change to either also runs the Android
+checks.
+
+## Build and test
+
+You need Java 21 or newer and the Android SDK, with `ANDROID_HOME` naming its folder. Gradle downloads the rest.
+
+```sh
+cd apps/android
+./gradlew :app:installDebug                                     # on a connected phone or emulator
+./gradlew checkStyle :core:test :design:testDebugUnitTest lint  # needs no phone
+./gradlew :app:android17DebugAndroidTest                        # starts its own emulator; also android12
+```
+
+`./gradlew fixStyle` corrects the style. Compiler warnings are errors. When the compiler fails without naming the
+warning, add `-PshowWarnings` to print it.
+
+`.github/workflows/android.yml` runs all of this on every change, builds the release app with R8, and tests on Android 12
+(the oldest version the app supports) and Android 17 (the version it is built for). It keeps the pictures the tests take
+for 14 days.
+
+## Rules
+
+- A value from a list the server can extend is a `ServerValue`: an unknown one is kept as sent and never guessed.
+- Placement is part of `WorkspaceAddress`, so saved data and routes stay valid when more than Cloud opens. A workspace
+  with another or an unknown placement is shown as not available, and nothing is sent to it.
+- What the app saves stays on the phone: it is excluded from backups and from transfers to a new phone.
+- The app is dark only. A light look has not been designed for the phone.
+
+## Differences from iPhone
+
+The iPhone app is the model for behavior, words and design. This table names what differs on purpose.
+
+| Topic             | iPhone                                 | Android                                                               |
+| ----------------- | -------------------------------------- | --------------------------------------------------------------------- |
+| Placement         | Read as text; every workspace is Cloud | Part of the address; anything but Cloud is not available              |
+| Fields of a reply | The whole workspace document           | Only the fields the app uses; the first screen that needs one adds it |

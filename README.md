@@ -26,9 +26,11 @@ and forks; the maintainer does not currently review external pull requests. See
 
 ## Platform status
 
-The shipping desktop target is macOS on Apple silicon (`dmg` and `zip`). Windows,
-Linux, iOS, and Android applications are not present in this repository yet;
-their app directories will be added when implementation begins.
+The shipping desktop target is macOS on Apple silicon (`dmg` and `zip`). Native
+iPhone and Android apps for cloud workspaces are in development in
+[`apps/ios`](apps/ios/README.md) and [`apps/android`](apps/android/README.md).
+Windows and Linux applications are not present in this repository yet; their app
+directories will be added when implementation begins.
 
 Zeros Local (`pnpm electron:local`) is account-free and Local-only.
 On a disposable Mac development checkout with Bun, use

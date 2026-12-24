@@ -93,6 +93,17 @@ describe("CI scope job mapping", () => {
     expect(selectChecks(POLICY, decision)).toContain("ios-simulator");
   });
 
+  it("selects the emulator for the Android app and for the inputs its tests share", () => {
+    const app = decide([change("apps/android/core/src/main/kotlin/build/zeros/core/Workspace.kt")]);
+    expect(app.full).toBe(false);
+    expect(selected(app)).toEqual(["android", "repository-contracts"]);
+    expect(selectChecks(POLICY, app)).toContain("android-build-and-emulator");
+
+    const fixture = decide([change("apps/ios/Tests/ZerosCoreTests/Fixtures/me.json")]);
+    expect(selected(fixture)).toEqual(["android", "ios", "repository-contracts"]);
+    expect(selected(decide([change("styles/tokens/base.tokens.json")]))).toContain("android");
+  });
+
   it("routes the migration exception registry to its database and contract checks", () => {
     expect(selected(decide([change("scripts/migration-expand-exceptions.ts")]))).toEqual([
       "control-plane", "control-plane-db", "repository-contracts",
