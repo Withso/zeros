@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteDirectorySchema } from "@zeros/protocol/remote-directory";
@@ -11,6 +11,7 @@ import { RemoteMachineEnrollSchema } from "@zeros/protocol/remote-machines";
 import { runCliAccount } from "../../../cli-account";
 import { accountVault } from "../../../cli-vault";
 import { HostNotRunningError } from "../admin-channel";
+import { nameForSetup } from "../computer-name";
 import { generateDeviceKey } from "../device-keys";
 import { runEnrollment } from "../enrollment-cli";
 import { runHostCli } from "../cli";
@@ -132,14 +133,16 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     const first = await world.run("", folder, "", "");
     expect(first).toMatchObject({ code: 0, unasked: 0, did: ["init", "login", "enroll", "relay", "enable --profile --relay https://relay.example --terminal", "invite"] });
     expect(first.asked).toEqual([
-      expect.stringMatching(/^What should this computer be called\? \[.+\] $/), "Which repository should Zeros use here? A folder on this computer, or an address to copy it from: ",
-      "Pushes and pull requests go to acme/web on GitHub? [Y/n] ", "Another repository? A folder, an address to copy it from, or Enter for none: ",
+      expect.stringMatching(/^What should this computer be called\? \[.+\] $/), "Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros: ",
+      "Pushes and pull requests go to acme/web on GitHub? [Y/n] ", "Another repository? A folder, an address to copy into ~/zeros, or Enter for none: ",
     ]);
     expect(first.said).toContainEqual(expect.stringContaining("example.authkit.app/device"));
-    expect(first.said.slice(-3)).toEqual([expect.stringContaining("Settings › Machines › Add machine"), "{line}", "Done."]);
+    // The line is long. What somebody needs to know about it stands below it, where they look while they wait.
+    expect(first.said.slice(-4)).toEqual([expect.stringMatching(/Settings › Machines › Add machine, and paste this line there:$/), "{line}",
+      "It works once, for ten minutes. Too late, or the window is closed? Run zeros setup again to get a new one.", "Done."]);
     expect(world.approved()).toEqual([{ id: "web", project: "acme/web" }]);
     expect(world.machines).toHaveLength(1);
-    expect(hostname()).toContain(world.machines[0]!.name.slice(0, 10));
+    expect(world.machines[0]!.name).toBe(nameForSetup("linux"));
     // The phrases exist only while it runs, and it says none.
     expect(world.phrases.size).toBeGreaterThan(0);
     for (const phrase of world.phrases) { expect(phrase.length).toBeGreaterThan(40); expect([...first.said, ...first.asked].join("\n")).not.toContain(phrase); }
@@ -226,7 +229,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     world.now.git = false;
     const without = await world.run("Studio");
     expect(without).toMatchObject({ code: 1, did: ["init", "login", "enroll", "relay", expect.stringContaining("enable")] });
-    expect(without.said.slice(-2)).toEqual(["Still missing here:\n  Git, from your system's packages.", "Not finished. Run zeros setup again to go on."]);
+    expect(without.said.slice(-2)).toEqual(["This computer stays connected after you sign out.", "Not finished: Git is missing. Install it from your system's packages, then run zeros setup again."]);
     world.now.git = true;
     expect(await world.run(world.repository("web"), "")).toMatchObject({ code: 0, did: ["invite"] });
   });
@@ -236,11 +239,14 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     world.now.author = false;
     const unnamed = await world.run("Studio", world.repository("web"), "");
     expect(unnamed).toMatchObject({ code: 0, unasked: 0 });
-    expect(unnamed.said).toContain(`Still missing here:\n  ${line}`);
+    // It is finished, and this is only good to know.
+    expect(unnamed.said.slice(-2)).toEqual(["Done.", `Worth knowing:\n  ${line}`]);
     world.now.author = true;
     expect((await world.run("", "")).said.join("\n")).not.toContain("A name for your commits");
     Object.assign(world.now, { git: false, author: false });
-    expect((await world.run("")).said).toContain("Still missing here:\n  Git, from your system's packages.");
+    const { said } = await world.run("");
+    expect(said.at(-1)).toMatch(/^Not finished: Git is missing\./);
+    expect(said.join("\n")).not.toContain("A name for your commits");
   });
 
   it("counts this account's Git as naming commits only with both its name and its email", async () => {
@@ -309,7 +315,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     const world = computer(), folder = world.repository("web");
     git("init", "-q", world.home);
     const { asked } = await world.run("Studio", folder, "");
-    expect(asked[1]).toBe("Which repository should Zeros use here? A folder on this computer, or an address to copy it from: ");
+    expect(asked[1]).toBe("Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros: ");
   });
 
   it("copies all of a repository or nothing, and never into a folder that is there", async () => {
@@ -333,6 +339,28 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect([readdirSync(parent), readdirSync(join(parent, "web"))]).toEqual([["web"], []]);
   });
 
+  it("copies only into a folder of its own, never into another repository, and names it before anything is copied", async () => {
+    const other = "zeros-repositories", source = "https://github.com/acme/web";
+    for (const [there, name] of [
+      [() => {}, "zeros"],
+      [(home: string) => mkdirSync(join(home, "zeros")), "zeros"],
+      [(home: string) => git("init", "-q", join(home, "zeros")), other],
+      [(home: string) => git("init", "-q", "--bare", join(home, "zeros")), other],
+      [(home: string) => { git("init", "-q", join(home, "app")); mkdirSync(join(home, "app", "sub")); symlinkSync(join(home, "app", "sub"), join(home, "zeros")); }, other],
+      [(home: string) => writeFileSync(join(home, "zeros"), ""), other],
+      [(home: string) => symlinkSync(join(home, "gone"), join(home, "zeros")), other],
+      // A home that is a repository itself has no folder outside of it.
+      [(home: string) => git("init", "-q", home), "zeros"],
+    ] as const) {
+      const world = computer(), into: string[] = [];
+      there(world.home);
+      const answers = ["Studio", source, "", ""], deps = world.deps(answers), asked: string[] = [];
+      expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...deps, ask: question => { asked.push(question); return deps.ask!(question); },
+        copy: async (_, parent) => { into.push(parent); return { folder: world.repository(`copied-${name}`) }; } })).toBe(0);
+      expect([into, asked[1]]).toEqual([[join(world.home, name)], `Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/${name}: `]);
+    }
+  });
+
   it("knows a folder from an address, and takes no address with a password in it", () => {
     const world = computer(), folder = world.repository("web");
     mkdirSync(join(folder, "src"));
@@ -349,9 +377,9 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     onTestFinished(() => { vi.unstubAllEnvs(); });
     vi.stubEnv("PATH", `/usr/bin:/bin:${bin}`);
     world.now.launcher = join(install, "zeros");
-    expect((await world.run("", world.repository("web"), "")).said.slice(-2)).toEqual(["To use it again: ~/.local-zeros-alpha/install/zeros", "Done."]);
+    expect((await world.run("", world.repository("web"), "")).said.slice(-2)).toEqual(["Done.", "To use it again: ~/.local-zeros-alpha/install/zeros"]);
     mkdirSync(bin, { recursive: true });
-    expect((await world.run("", "")).said.slice(-2)).toEqual(["From now on you can type zeros.", "Done."]);
+    expect((await world.run("", "")).said.slice(-2)).toEqual(["Done.", "From now on you can type zeros."]);
     expect((await world.run("", "")).said.slice(-1)).toEqual(["Done."]);
     expect((await world.run("", "")).said.join()).not.toMatch(/From now on|To use it/);
   });
@@ -391,12 +419,12 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     // Before anything of the service: whoever has no session of their own gets a user manager by it.
     expect(world.now.kept).toEqual(["init", "login", "enroll"]);
     expect(refused.said).not.toContain(line);
-    expect(refused.said.join("\n")).toMatch(/Still missing here:\n {2}To stay connected after you sign out, and after a restart: sudo loginctl enable-linger \S+\n/);
+    expect(refused.said.join("\n")).toMatch(/\nDone\.\nWorth knowing:\n {2}To stay connected after you sign out, and after a restart: sudo loginctl enable-linger \S+$/);
     // The same for one that was set up before it did this.
     world.now.stays = true;
     const { said } = await world.run("", "");
     expect(said).toContain(line);
-    expect(said.join("\n")).not.toMatch(/Still missing|linger/);
+    expect(said.join("\n")).not.toMatch(/Worth knowing|linger/);
     // A Mac has no such end.
     Object.assign(world.now, { platform: "darwin", stays: false });
     expect(await world.run("", "")).toMatchObject({ did: [], said: expect.not.arrayContaining([line]) });
@@ -407,7 +435,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     world.now.alone = true;
     const first = await world.run("Studio", world.repository("web"), "");
     expect(first).toMatchObject({ code: 0, did: ["init", "login", "enroll", "relay", expect.stringContaining("enable"), "invite"], said: expect.arrayContaining([line]) });
-    expect(first.said.join("\n")).toMatch(/Updates don't come by themselves here\. To get them: curl -fsSL \S+\/install\.sh \| sh\n/);
+    expect(first.said.join("\n")).toMatch(/Updates don't come by themselves here\. To get them: curl -fsSL \S+\/install\.sh \| sh$/);
     expect(readFileSync("install.sh", "utf8")).toContain(first.said.join("\n").match(/curl .* \| sh/)![0]);
     world.now.serving = false;
     expect(await world.run("", "")).toMatchObject({ code: 0, did: ["relay", "start --profile"], said: expect.arrayContaining([line]) });

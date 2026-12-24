@@ -116,6 +116,7 @@ it.each([true, false])("sends one invitation, handles the code before the IPC re
   const { pair, answer, cancel } = mount();
   await click("Add machine");
   expect(dialog()?.textContent).toContain("zeros host invite");
+  expect(dialog()?.textContent).toContain("It works once, for ten minutes. Too late, or the window is closed? Run the command again to get a new one.");
   await paste(JSON.stringify(wrapped ? { ...named, name: "stu\u202edio-\nlinux" } : invitation));
   expect(pair).toHaveBeenCalledTimes(1);
   expect(answer).toHaveBeenCalledExactlyOnceWith(id, true);

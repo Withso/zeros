@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { accountGitSetting } from "../git/git-exec";
 import { parseRepositorySource, sourceName, type RepositorySource } from "./repository-source";
@@ -17,6 +17,17 @@ export function checkoutAt(folder: string): string | null {
   const found = spawnSync(GIT, ["-C", folder, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const root = found.status === 0 ? found.stdout.replace(/\n$/, "") : "";
   try { return root ? realpathSync(root) : null; } catch { return null; }
+}
+
+/** The repository this folder is in, also one without files. */
+const repositoryAt = (folder: string) => spawnSync(GIT, ["-C", folder, "rev-parse", "--absolute-git-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).stdout?.trim() || null;
+/** The folder for copies: `zeros` in this home, unless that is something else already, such as another repository. */
+export function copiesFolder(home: string): string {
+  const folder = join(home, "zeros"), other = join(home, "zeros-repositories");
+  if (!lstatSync(folder, { throwIfNoEntry: false })) return folder;
+  if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory()) return other;
+  const repository = repositoryAt(folder);
+  return repository && repository !== repositoryAt(home) ? other : folder;
 }
 
 export type Chosen = { kind: "folder"; folder: string } | { kind: "copy"; source: RepositorySource } | { kind: "neither" };
