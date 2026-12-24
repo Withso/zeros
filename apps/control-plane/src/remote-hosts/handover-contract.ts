@@ -138,7 +138,7 @@ export const AgentHandoverQuestionSchema = z.strictObject({
 export type AgentHandoverQuestion = z.infer<typeof AgentHandoverQuestionSchema>;
 export const AgentHandoverQuestionsReplySchema = z.strictObject({
   questions: z.array(AgentHandoverQuestionSchema).max(L.items),
-  elsewhere: z.array(z.strictObject({ computer: label, waiting: z.int().positive().max(L.items) })).max(L.computers),
+  elsewhere: z.array(z.strictObject({ workspaceId: uuid, chatId, computer: label })).max(L.items),
 });
 export type AgentHandoverQuestionsReply = z.infer<typeof AgentHandoverQuestionsReplySchema>;
 export const AgentHandoverAnswerRequestSchema = z.strictObject({ handoverId: uuid, answer: AgentHandoverAnswerSchema });

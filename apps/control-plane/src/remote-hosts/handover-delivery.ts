@@ -146,18 +146,15 @@ export class AgentHandoverDelivery {
   // ── The person's apps ──
 
   /** What waits for this person. An app reads what a computer asks when it names a key by which that computer knows it, and of
-   * the others only where something waits. Naming is enough: every one of the person's own apps may know this. */
+   * the others only which chat waits for which computer. Naming is enough: every one of the person's own apps may know this. */
   async questions(userId: string, { deviceKeys }: AgentHandoverQuestionsRequest): Promise<AgentHandoverQuestionsReply> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<HandoverRow & { here: boolean }>(`SELECT s.*, EXISTS (SELECT 1 FROM remote_machine_devices d
         WHERE d.machine_id=s.machine_id AND d.user_id=s.user_id AND d.device_key=ANY($2)) AS here FROM (${SNAPSHOT} WHERE ${ASKS}) s
       WHERE s.ends_as IS NULL AND s.left_ms>0 AND s.document IS NOT NULL ORDER BY s.created_at,s.id LIMIT ${L.items}`, [userId, deviceKeys]), { consistentRead: true });
-    const elsewhere = new Map<string, { computer: string; waiting: number }>();
-    for (const row of rows) if (!row.here)
-      elsewhere.set(row.machine_id, { computer: label(row.computer) ?? "Computer", waiting: (elsewhere.get(row.machine_id)?.waiting ?? 0) + 1 });
     return {
       questions: rows.filter(({ here }) => here).map(row => ({ handover: this.document(row), challenge: row.challenge!, leftMs: row.left_ms,
         refused: row.refused_answers.filter(({ deviceKey }) => deviceKeys.includes(deviceKey)).at(-1)?.reason ?? null })),
-      elsewhere: [...elsewhere.values()],
+      elsewhere: rows.filter(({ here }) => !here).map(row => ({ workspaceId: row.workspace_id, chatId: row.chat_id, computer: label(row.computer) ?? "Computer" })),
     };
   }
 
@@ -178,10 +175,11 @@ export class AgentHandoverDelivery {
     });
   }
 
-  /** Changes whenever a question of this person opens, closes or gets an answer: their apps' streams tell by it. */
+  /** Changes whenever a question of this person opens, closes or gets an answer: their apps' streams tell by it. Empty while
+   * they could read none, so that it changes when they can again. */
   async waiting(tx: Tx, userId: string): Promise<string> {
     return (await tx.query<{ waiting: string | null }>(`SELECT md5(string_agg(h.id::text||h.challenge||h.refused_answers::text,',' ORDER BY h.id)) AS waiting
-      FROM agent_handovers h WHERE ${ASKS}`, [userId])).rows[0]?.waiting ?? "";
+      FROM agent_handovers h WHERE ${ASKS} AND NOT ${PAUSED} AND ${PERSON_MAY_CONNECT("$1")}`, [userId])).rows[0]?.waiting ?? "";
   }
 
   private async locked(tx: Tx, handoverId: string, whose: "machine_id" | "user_id", owner: string): Promise<HandoverRow | undefined> {

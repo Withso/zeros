@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AGENT_HANDOVER_REFUSALS, AgentChatPlaceSchema, AgentHandoverSchema, type AgentHandover, type AgentHandoverRefusal } from "@zeros/protocol/agent-handover";
-import { AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_STATES } from "@zeros/protocol/agent-handover-server";
+import { AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_STATES, type AgentHandoverAnswerRefusal } from "@zeros/protocol/agent-handover-server";
 import { HANDOVER_RESULTS, HandoverAnswerSchema, type HandoverComputer } from "./agent-handover";
 
 /**
@@ -92,10 +92,23 @@ export const HANDOUT_READS = {
   },
 } as const;
 export type HandoutRead = keyof typeof HANDOUT_READS;
-/** A question that the person answers in this app, with the names that this app has for the other computer and its repository. */
-export interface HandoutCard { askId: string; hostId: string; draft: Pick<HandoutDraft, "from" | "to" | "text">; computer: string; repository: string | null; until: number }
-/** What a press came to. `over`: it no longer waited. `again`: no answer came, and it still waits. */
-export type HandoutPressed = "taken" | "over" | "again";
+/** A question that the person answers in this app, with the names that this app has for the other computer and its repository.
+ * `hostId`: the connected computer with the chat that asks, or null for a chat in Cloud. `refused`: why the other computer didn't
+ * take their last answer to it. */
+export interface HandoutCard {
+  askId: string; hostId: string | null; draft: Pick<HandoutDraft, "from" | "to" | "text">; computer: string; repository: string | null; until: number;
+  refused?: AgentHandoverAnswerRefusal;
+}
+export type ComputerHandoutCard = HandoutCard & { hostId: string };
+/** A chat in Cloud whose question only an app that is paired with `computer` can answer. */
+export interface HandoutElsewhere { workspaceId: string; chatId: string; computer: string }
+/** What a press came to. `over`: it no longer waited. `again`: no answer came, and it still waits. `paused`: Zeros has paused connections. */
+export type HandoutPressed = "taken" | "over" | "again" | "paused";
+/** The computer that the work is for, or null for Cloud. */
+export function handoutComputer({ to }: Pick<HandoutDraft, "to">): string | null {
+  const goal = to.kind === "chat" ? to.chat : to.at;
+  return goal.at === "computer" ? goal.computerId : null;
+}
 export type HandoutPlaces = HandoverComputer[];
 
 /** Null when it isn't the contract's document even then. The name stays empty, so that every app builds the same document. */

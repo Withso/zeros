@@ -182,6 +182,13 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
   }).then(settle, () => settle(false));
 }
 
+/** One of the person's computers asks them about work of an agent in this chat. No part of its turn says so. */
+export function notifyHandoutAsked(chatId: string, askId: string): void {
+  const target = notificationTarget(chatId);
+  if (!isElectron() || !target.workspaceId) return;
+  void nativeInvoke("notify_user_agent", { ...target, workspaceName: cloudNotificationWorkspaceLabel(target.workspaceId), ...optionalChatTitle(chatId), kind: "approval", turnId: askId }).catch(() => {});
+}
+
 function subscribeAgentNotifications(): () => void {
   return useSessionsStore.subscribe((next, previous) => {
     if (next.sessions !== previous.sessions || next.pendingLocalTurns !== previous.pendingLocalTurns) {

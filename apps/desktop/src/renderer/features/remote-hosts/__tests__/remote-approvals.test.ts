@@ -161,7 +161,7 @@ describe("work that an agent in this chat wants to hand to another computer", ()
   const card = (change: Partial<HandoutCard["draft"]> = {}, chatId = CHAT): HandoutCard => ({ askId: randomUUID(), hostId: HOST, computer: "tower", repository: "website", until: Date.now() + 60_000,
     draft: { from: { workspaceId: WORKSPACE, chatId, title: "Benchmarks", depth: 0, mode: "ask" }, text: "Run the benchmarks and send me the numbers.",
       to: { kind: "new-chat", at: { at: "computer", computerId: TOWER }, projectId: "web", workspace: { kind: "new", name: null, baseBranch: "main" }, provider: "codex", model: "gpt-6", effort: null, name: null, mode: "ask" }, ...change } });
-  const cards = (...all: HandoutCard[]) => act(async () => { bridge.apply({ kind: "handouts", cards: all }); });
+  const cards = (...all: HandoutCard[]) => act(async () => { bridge.apply({ kind: "handouts", cards: all, elsewhere: [] }); });
   const details = () => [...element.querySelectorAll("[data-permission-context-item]")].map(item => item.textContent);
 
   it("asks with the text, the place and whose sign-in pays, only in that chat, and sends what the person pressed", async () => {
