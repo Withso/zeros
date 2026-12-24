@@ -36,6 +36,7 @@ it("shares only the iOS test data and the color tokens with the Android app", ()
   );
   expect([...new Set(outside)].sort()).toEqual([
     "../../styles/tokens/base.tokens.json",
+    "../ios/AppTests/PuzzleVectors.json",
     "../ios/Tests/ZerosCoreTests/Fixtures",
   ]);
 });

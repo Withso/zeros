@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 
 import {
-  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, hideDesignCard, showDesignCard,
+  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, followDesignCardFrame, hideDesignCard, showDesignCard,
   type DesignCardSurface,
 } from "./design-card-frame";
 import type { DesignCanvasRect } from "./design-canvas-math";
@@ -12,6 +12,9 @@ import { designWorkspaceView } from "./state/design-workspace-ui";
 
 /** How long a value let go is still on its way to the canvas and back. */
 const SAVED_MS = 1_500;
+/** The inspector still shows the selection of before. */
+const BEHIND = "[data-design-selection-settling], [data-design-inspector-behind]";
+const LONGEST_WAIT_MS = 250;
 
 /** Openings the canvas already made room for. */
 const settledIn = new WeakSet<DesignCardState>();
@@ -75,12 +78,11 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
       if (missing) zoomActionsRef.current?.makeRoom?.("style", missing, designCardMovesAtOnce());
     };
 
-    const stopRest = observeDesignSelectionRest(surface, (state) => {
+    const leftWithFrame = followDesignCardFrame(card, settledIn.has(card), canvas, () => measure.frame(frame));
+    const settle = () => {
       const stays = held() || inUse(element);
-      if (state !== "rest") {
-        // Its own value is changing, or the pointer is on its way to one.
-        if (state === "changing" && stays || state === "moving" && hasOpenPart(element)) return;
-        if (state === "quiet" && element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
+      if (leftWithFrame()) {
+        if (element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
         hideDesignCard(element);
         return;
       }
@@ -92,6 +94,28 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
       // It stands still under the hand, also where its frame just grew.
       if (!stays || element.hasAttribute("data-aside") || stands.for !== selected()) place();
       showDesignCard(element);
+    };
+    // The inspector follows a new selection a moment later. Until then the card
+    // stays as it is, so that its place and its rows change in one picture.
+    let waiting = 0;
+    const behind = () => element.querySelector(BEHIND) !== null;
+    const stopWaiting = () => { window.clearTimeout(waiting); waiting = 0; };
+    const caughtUp = new MutationObserver(() => {
+      if (!waiting || behind()) return;
+      stopWaiting();
+      settle();
+    });
+    caughtUp.observe(element, { subtree: true, attributeFilter: ["data-design-selection-settling", "data-design-inspector-behind"] });
+    const stopRest = observeDesignSelectionRest(surface, (state) => {
+      if (state !== "rest") {
+        const stays = held() || inUse(element);
+        stopWaiting();
+        // Its own value is changing, or the pointer is on its way to one.
+        if (state === "changing" && stays || state === "moving" && hasOpenPart(element)) return;
+        if (state === "quiet" && element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
+        hideDesignCard(element);
+      } else if (!behind()) settle();
+      else waiting ||= window.setTimeout(() => { waiting = 0; settle(); }, LONGEST_WAIT_MS);
     });
     const press = (event: PointerEvent) => {
       const target = event.target as Node;
@@ -105,7 +129,7 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
     window.addEventListener("pointerup", release, true);
     window.addEventListener("pointercancel", release, true);
     const resize = () => {
-      if (element.hasAttribute("data-aside")) return;
+      if (waiting || element.hasAttribute("data-aside")) return;
       if (!held() && !inUse(element)) return place();
       const { bottom } = measure.area();
       if (stands.y + element.offsetHeight > bottom) stand(stands.x, Math.max(0, bottom - element.offsetHeight));
@@ -114,6 +138,8 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
     for (const target of [element, canvas, beside]) if (target) sizes.observe(target);
     return () => {
       stopRest();
+      stopWaiting();
+      caughtUp.disconnect();
       sizes.disconnect();
       window.removeEventListener("pointerdown", press, true);
       element.removeEventListener("pointerleave", leave);

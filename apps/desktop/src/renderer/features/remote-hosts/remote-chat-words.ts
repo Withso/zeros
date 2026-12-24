@@ -39,7 +39,10 @@ const REFUSALS: Record<string, string> = {
 /** Instead of "Offline" while Zeros has paused everybody's connections. The app connects again by itself, so nobody is asked to. */
 export const PAUSED_BY_ZEROS = "Paused by Zeros";
 export const offlineLine = (line: string, paused: boolean | undefined) => paused ? `${PAUSED_BY_ZEROS}.` : line;
+/** Only right after the app's start, before the first answer. */
+export const CONNECTING = "Connecting…";
 export const CHATS_OFFLINE = "Offline. Connect to see its chats.";
+export const CHAT_OFFLINE = "Offline. Connect to see this chat.";
 export const FILES_OFFLINE = "Offline. Connect to see its files.";
 export const CHANGES_OFFLINE = "Offline. Connect to see its changes.";
 export const FILE_OFFLINE = "Offline. Connect to see this file.";

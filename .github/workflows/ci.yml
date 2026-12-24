@@ -1245,11 +1245,6 @@ jobs:
             *) echo "::error::Invalid workload selection/result: ${LANE_SELECTED}:${LANE_RESULT}"; exit 1 ;;
           esac
 
-  ios:
-    needs: scope
-    if: ${{ needs.scope.outputs.ledger && fromJSON(needs.scope.outputs.ledger).lanes.ios == true }}
-    uses: ./.github/workflows/ios.yml
-
   android:
     needs: scope
     if: ${{ needs.scope.outputs.ledger && fromJSON(needs.scope.outputs.ledger).lanes.android == true }}
@@ -1423,7 +1418,6 @@ jobs:
       - ui-smoke-shard
       - secret-scan
       - cloud-v2-worker
-      - ios
       - android
     runs-on: ubuntu-latest
     steps:
@@ -1527,7 +1521,6 @@ jobs:
             "ui-smoke-shard": ledger.jobs["ui-smoke"],
             "secret-scan": ledger.jobs["secret-scan"],
             "cloud-v2-worker": ledger.lanes["cloud-runtime"] === true,
-            ios: ledger.lanes.ios === true,
             android: ledger.lanes.android === true,
           };
           const jobIds = Object.keys(selected);

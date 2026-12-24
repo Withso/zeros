@@ -157,6 +157,12 @@ export function useInternalFeatureActive(feature: InternalFeature): boolean {
   return internalUser && on;
 }
 
+/** It is off, or this account may not use it. False while the account's role isn't known yet. */
+export function useInternalFeatureRefused(feature: InternalFeature): boolean {
+  const { me } = useTeams(), internalUser = useIsInternalUser(), [on] = useInternalFeature(feature);
+  return !on || (!!me && !internalUser);
+}
+
 subscribePreferenceCache(STORAGE_KEY, () => {
   current = readPersisted();
   emit();

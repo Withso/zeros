@@ -57,6 +57,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** `carried`: the app only carries it for another computer. */
   'agent.handover': 2,
   'agent.handoverApart': 2,
+  /** The app can say how that work stands, and stop it. */
+  'handout.open': 2,
   /** `before`: the messages this device sent the chat before Stop that may still be on their way. */
   AGENT_CANCEL: 2,
   /** `includeTargets`: without the commit it names, a branch or tag can't be deleted or renamed. */

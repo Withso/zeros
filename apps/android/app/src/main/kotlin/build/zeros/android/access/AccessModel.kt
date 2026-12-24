@@ -45,19 +45,37 @@ class AccessModel(
         viewModelScope.launch { signIn.answered(callback) }
     }
 
-    fun signOut() {
-        run { session.signOut(SignOutScope.Current) }
+    /** Keeps the account that waits for its deletion. */
+    fun restoreAccount() {
+        viewModelScope.launch { signIn.restoreAccount() }
     }
 
-    /** Leaves a sign-in that can't be opened any more, so that the person can sign in again. */
-    fun startOver() {
+    fun signOut() {
         run {
-            try {
-                session.signOut(SignOutScope.Current)
-            } catch (failure: AuthFailure) {
-                // The phone can't read who is signed in, so there is no one to sign out at the server.
-                if (failure.reason == AuthFailure.Reason.Storage) session.startOver()
-            }
+            session.signOut(SignOutScope.Current)
+            signIn.forget()
+        }
+    }
+
+    /** Leaves a sign-in that doesn't open. */
+    fun leave() {
+        run { startOver() }
+    }
+
+    fun signInAgain() {
+        run {
+            startOver()
+            signIn.start()
+        }
+    }
+
+    private suspend fun startOver() {
+        try {
+            session.signOut(SignOutScope.Current)
+        } catch (failure: AuthFailure) {
+            // The phone can't read who is signed in, so there is no one to sign out at the server.
+            if (failure.reason != AuthFailure.Reason.Storage) throw failure
+            session.startOver()
         }
     }
 
