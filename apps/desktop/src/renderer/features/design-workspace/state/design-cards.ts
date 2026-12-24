@@ -12,7 +12,12 @@ export interface DesignCardState { readonly frame: string | null }
 
 type OpenCards = Partial<Record<DesignCardKind, DesignCardState>>;
 
-const useDesignCardStore = create<{ byWorkspace: Readonly<Record<string, OpenCards>> }>(() => ({ byWorkspace: {} }));
+const useDesignCardStore = create<{ byWorkspace: Readonly<Record<string, OpenCards>>; aroundOpen: boolean }>(() => ({ byWorkspace: {}, aroundOpen: true }));
+
+/** The rows of the layer around, at the end of every style card. Folded once,
+ * they stay folded on the next card too. */
+export const useDesignCardAroundOpen = (): boolean => useDesignCardStore((state) => state.aroundOpen);
+export const setDesignCardAroundOpen = (aroundOpen: boolean): void => useDesignCardStore.setState({ aroundOpen });
 
 export const designSelectionShown = (view: DesignWorkspaceViewState): boolean => view.frameSelected || view.selectedNodeIds.length > 0;
 

@@ -307,8 +307,13 @@ export function DesignFieldOverlays({
   useEffect(() => {
     const root = rootRef.current;
     if (!active || !root) return;
+    // A part with fields of another layer has overlays of its own.
+    const foreign = (target: EventTarget | null) => {
+      const owner = target instanceof Element ? target.closest("[data-design-fields-owner]") : null;
+      return owner !== null && owner !== root && root.contains(owner);
+    };
     const fieldOf = (target: EventTarget | null) =>
-      target instanceof Element ? target.closest<HTMLElement>(FIELD) : null;
+      target instanceof Element && !foreign(target) ? target.closest<HTMLElement>(FIELD) : null;
     const lockedOf = (target: EventTarget | null) => {
       const field = fieldOf(target);
       return field?.matches(LOCKED) ? field : null;
@@ -415,7 +420,7 @@ export function DesignFieldOverlays({
         if (event.key === "Enter" || event.key === " ") openNow(locked, event.target instanceof HTMLElement ? event.target : null);
         return;
       }
-      latestApiRef.current.fieldShortcut(event);
+      if (!foreign(event.target)) latestApiRef.current.fieldShortcut(event);
     };
     // The panel scrolled under an open card; a pending one checks the field
     // is still under the pointer when it opens. A long value scrolling inside

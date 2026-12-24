@@ -178,6 +178,7 @@ import { blockingDesignLintReason, designLintFindingsByFrame, frameBlockingDesig
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
+import { DesignCardAround, designLayoutAround } from "./design-card-around";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
 import {
   clampDesignStyleFieldValue,
@@ -384,6 +385,11 @@ function inspectorFieldDraftWithUnit(text: string, unit: string): string {
  *  scrub, as opposed to an edit computed from the current details. */
 interface DesignGestureCommit {
   gesture?: boolean;
+}
+
+interface DesignLayoutCommit extends DesignGestureCommit {
+  /** The layers to lay out, where they are not the selected ones. */
+  nodeIds?: readonly string[];
 }
 
 interface DesignStylePreviewRequest {
@@ -2347,9 +2353,9 @@ export const DesignInspector = React.memo(function DesignInspector({
    * value a control sets: the agent changes the control on the main. A
    * computed value on a layer with no CSS tab: the agent edits its source. */
   const askAgentToChange = useCallback(
-    (properties: readonly string[]) => {
+    (properties: readonly string[], origins = fieldOriginsRef.current) => {
       const property = properties[0];
-      const lock = property ? fieldOriginsRef.current.lock(property) : null;
+      const lock = property ? origins.lock(property) : null;
       const { workspaceId: owner, frame: shown } = styleEditContextRef.current;
       const askAgent = askAgentRef.current;
       if (!askAgent || !property || !owner || !shown) return;
@@ -2985,7 +2991,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   );
 
   const commitLayoutAction = useCallback(
-    (action: DesignLayoutAction, options?: DesignGestureCommit): Promise<void> => {
+    (action: DesignLayoutAction, options?: DesignLayoutCommit): Promise<void> => {
       // As the style commit: a released gesture whose layers still read back
       // takes its save, prepared from confirmed measurements at its turn.
       const admissible = styleEditContextRef.current.active ||
@@ -2994,7 +3000,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         return Promise.resolve();
       const currentContext = styleEditContextRef.current;
       const { workspaceId, frame, stateContext } = currentContext;
-      const styleNodeIds = [...currentContext.styleNodeIds];
+      const styleNodeIds = [...(options?.nodeIds ?? currentContext.styleNodeIds)];
       if (!workspaceId || !frame || styleNodeIds.length === 0)
         return Promise.resolve();
       if (designHeldStateHolds(workspaceId, frame.file, styleNodeIds))
@@ -4152,6 +4158,36 @@ export const DesignInspector = React.memo(function DesignInspector({
     : undefined;
   if (mainBoundSize) for (const name of [...mainSizeControls.width, ...mainSizeControls.height]) inPlaceRef.current.add(name);
 
+  // A shown state is about this layer, so what lies around it waits.
+  const aroundId = card && styleNodeIds.length === 1 && !frameSelected && !shownState && !holding
+    ? designLayoutAround(presentedElementDetails, frame)
+    : null;
+  const aroundPart = aroundId && workspaceId && folder && frame && presentedElementDetails ? (
+    <DesignStyleOriginLabelContext.Provider value={styleOriginLabel}>
+      <DesignTokenCatalogContext.Provider value={tokenCatalog}>
+        <DesignCardAround
+          key={`${frame.file}:${aroundId}`}
+          workspaceId={workspaceId}
+          folder={folder}
+          frame={frame}
+          parentId={aroundId}
+          selectedId={presentedElementDetails.oid}
+          frameName={aroundId === layoutRootId ? designFrameDisplayName(frame) : null}
+          originsContext={originsContext}
+          active={active}
+          disabled={styleEditsDisabled}
+          renderField={(field) => (
+            <InspectorStyleField key={field.property} workspaceId={workspaceId} frame={frame.file} active={active} originLabel={styleOriginLabel} {...field} />
+          )}
+          onFlow={(flow) => commitLayoutAction({ type: "auto-layout", flow }, { nodeIds: [aroundId] })}
+          onAskAgent={askAgentToChange}
+          onSelect={() => void selectDesignTargets({ workspaceId, folder, targets: [{ frame: frame.file, ...(aroundId === layoutRootId ? {} : { nodeId: aroundId }) }] })
+            .catch((error) => toast.error("Couldn’t select that layer", { description: errorMessage(error) }))}
+        />
+      </DesignTokenCatalogContext.Provider>
+    </DesignStyleOriginLabelContext.Provider>
+  ) : null;
+
   // Width, placement, and the popover boundary belong to the floating panel
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
@@ -4236,6 +4272,7 @@ export const DesignInspector = React.memo(function DesignInspector({
               ) : null}
               {/* Export is the frame's: an instance offers it, its parts and slots do not. */}
               {selectionKind === "instance" ? exportSection : null}
+              {optionsPanel.active ? aroundPart : null}
               </div>
             </ScrollArea>
           </InertTabsContent>
@@ -4384,6 +4421,7 @@ export const DesignInspector = React.memo(function DesignInspector({
               </InspectorSection>
             ) : null}
             {exportSection}
+            {stylePanel.active ? aroundPart : null}
           </div>
           </ScrollArea>
         </InertTabsContent>

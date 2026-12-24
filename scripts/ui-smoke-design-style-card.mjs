@@ -190,6 +190,62 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   check("in a narrow tab they take turns", true);
   await page.setViewportSize({ width: 1440, height: 900 });
 
+  await open("newDesignTab&panelClosed&layoutGestures");
+  await surface(page, "view", { zoom: 0.45, panX: 120, panY: 90 });
+  await surface(page, "select", HEADING);
+  await canvas.focus();
+  await page.keyboard.press("s");
+  await settled();
+  const around = card.locator("[data-design-card-around]");
+  const drawn = () => page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').locator('[data-oid="home-hero"]')
+    .evaluate((element) => { const { columnGap, flexDirection } = element.ownerDocument.defaultView.getComputedStyle(element); return `${flexDirection} ${columnGap}`; });
+  const gap = around.locator('input[aria-label="Gap"]'), parent = around.getByRole("button", { name: /^In / });
+  check("the card ends with the layout and the gap of the layer around",
+    (await around.locator(".zd-card-name").allInnerTexts()).join() === "Layout,Gap" && await gap.inputValue() === "20" && await drawn() === "row 20px");
+  const pull = await box(around.locator("button.zd-card-name", { hasText: "Gap" }));
+  await page.mouse.move(pull.x + 8, pull.y + pull.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(pull.x + 14, pull.y + pull.height / 2, { steps: 3 });
+  await page.mouse.move(pull.x + 38, pull.y + pull.height / 2, { steps: 6 });
+  await expect.poll(drawn).toBe("row 50px");
+  check("pulling its gap changes the frame at once, and the card stays", await gap.inputValue() === "50" && await card.isVisible());
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  check("and it stays when let go", await gap.inputValue() === "50" && await drawn() === "row 50px");
+  await gap.click();
+  await page.keyboard.type("8");
+  await page.keyboard.press("Enter");
+  await expect.poll(drawn).toBe("row 8px");
+  const sibling = await outline();
+  await around.getByRole("combobox").click();
+  const flows = await page.getByRole("option").allInnerTexts();
+  await page.getByRole("option", { name: "Column" }).click();
+  await expect.poll(drawn).toBe("column 8px");
+  await page.waitForTimeout(500);
+  check("its layout can change here, but not go away", flows.join() === "Column,Row,Grid" && (await around.getByRole("combobox").innerText()) === "Column", JSON.stringify(flows));
+  check("the selected layer stays selected", (await surface(page, "read")).selectedNodeId === HEADING.layer && near((await outline()).x, sibling.x));
+  await shot("6-around");
+  await canvas.focus();
+  for (const [layout, value] of [["row 8px", "8"], ["row 50px", "50"], ["row 20px", "20"]]) {
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(drawn).toBe(layout);
+    await expect(gap).toHaveValue(value);
+  }
+  check("each change is one undo, and the card shows it", (await around.getByRole("combobox").innerText()) === "Row");
+  await around.getByRole("button", { name: /^Fold / }).click();
+  check("folded it says the same in one line", await gap.count() === 0 && /row, gap 20$/.test((await parent.innerText()).replace(/\s+/g, " ")), await parent.innerText());
+  await surface(page, "select", { frame: HOME });
+  await settled();
+  check("a frame has nothing around it", await around.count() === 0);
+  await surface(page, "select", HEADING);
+  await settled();
+  check("and folded stays folded", await gap.count() === 0 && await parent.isVisible());
+  await around.getByRole("button", { name: /^Unfold / }).click();
+  await expect(gap).toBeVisible();
+  await parent.click();
+  await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe("home-hero");
+  check("its name selects it", true);
+
   await open("panelClosed");
   await surface(page, "select", HEADING);
   await canvas.focus();

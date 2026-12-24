@@ -14,7 +14,7 @@ import { designWorkspaceView } from "./state/design-workspace-ui";
 const settledIn = new WeakSet<DesignCardState>();
 
 /** A menu or a color of the card is open beside it. */
-const hasOpenPart = (element: HTMLElement): boolean => element.querySelector('[aria-expanded="true"]') !== null;
+const hasOpenPart = (element: HTMLElement): boolean => element.querySelector('[aria-expanded="true"]:not([data-design-card-fold])') !== null;
 const inUse = (element: HTMLElement): boolean =>
   element.matches(":hover") || element.contains(document.activeElement) || hasOpenPart(element);
 

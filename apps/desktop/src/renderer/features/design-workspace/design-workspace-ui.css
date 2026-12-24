@@ -2388,6 +2388,30 @@
   width: 240px;
 }
 
+/* The layer around: the one line of the card, then its name and its rows. */
+.zd-card-around {
+  margin: 8px -4px 0;
+  padding: 4px 4px 0;
+  border-top: 1px solid var(--border1);
+}
+
+.zd-card-around-head {
+  display: flex;
+  height: 28px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 0 2px;
+}
+
+.zd-card-around-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  color: var(--fg2);
+  font-size: 13px;
+  font-weight: var(--weight-regular);
+}
+
 /* Design system Assets (frame DS-08): a quiet checkerboard under each asset,
  * so a transparent logo still reads. */
 .zd-design-asset-art {
