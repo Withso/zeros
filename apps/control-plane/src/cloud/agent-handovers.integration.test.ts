@@ -6,6 +6,7 @@ import type { AgentHandover } from "../remote-hosts/handover-contract.js";
 import { CloudV2Computers } from "./computer.js";
 import { nextAgentHandOn } from "./agent-hand-ons.js";
 import { withSystemTx } from "../db.js";
+import { CloudRepositoryLevels } from "./repository-levels.js";
 import * as runtime from "./runtime-capabilities.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 
@@ -351,7 +352,7 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     };
     const choose = async (projects: string[], user: AuthedUser = f.creator) => { const reply = await f.call("/v1/cloud-v2/agent-handovers/always", "PUT", { projects }, user); return [reply.status, await reply.json()] as [number, any]; };
     const chosen = async () => (await pool.query("SELECT project_id FROM cloud_agent_always WHERE user_id=$1 ORDER BY created_at", [f.creator.id])).rows.map(row => row.project_id);
-    const asks = [200, { state: "ask", organization: expect.any(Object), always: "Web" }], begins = [200, expect.objectContaining({ state: "queued" })];
+    const asks = [200, { state: "ask", organization: expect.any(Object), always: "Web" }], begins = [200, expect.objectContaining({ state: "queued" })], plain = [200, { state: "ask", organization: expect.any(Object) }];
 
     it("offers the project's own name, saves the choice with the work it came with, and then begins without asking", async () => {
       expect(await ask(work({ to: inProject() }))).toEqual(asks);
@@ -365,7 +366,7 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
       expect([begun, (await outbox(next.handoverId)).length]).toMatchObject([{ state: "queued", chatId: next.handoverId }, 1]);
       expect(await ask(next)).toEqual([200, begun]);
       // An app that doesn't know that work may begin without a question is asked each time.
-      expect(await ask(work({ to: inProject() }), "")).toEqual(asks);
+      expect(await ask(work({ to: inProject() }), "")).toEqual(plain);
       const { organizations } = (await (await f.call("/v1/cloud-v2/agent-handovers/places", "GET", undefined, f.creator)).json()) as any;
       expect(organizations.flatMap((row: any) => row.projects)).toContainEqual({ projectId: name(), name: "Web", always: true });
     });
@@ -380,7 +381,7 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     });
 
     it("still asks for a chat that only plans and for work from an organization's computer, and offers them nothing", async () => {
-      await choose([name()]); const plain = [200, { state: "ask", organization: expect.any(Object) }];
+      await choose([name()]);
       const planning = { chat: lead, title: null, depth: 0, mode: "plan" }; await chat("closed"); await pool.query("UPDATE cloud_v2_workspaces SET project_id=$2 WHERE id=$1", [f.workspace.id, project]);
       for (const change of [{ to: inProject({ mode: "plan" }), from: planning }, { to: inProject({ mode: "plan" }) }, { to: toChat("closed"), from: planning }]) expect(await ask(work(change))).toEqual(plain);
       expect(await ask(work({ to: inProject() }), "?begin=1", false, f.organizationId)).toEqual(plain);
@@ -391,7 +392,7 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
       await choose([name()]);
       const all = await Promise.all(Array.from({ length: 12 }, () => ask(work({ to: inProject(), startedBy: { accountId: f.creator.id, name: null, chat: { ...lead, chatId: randomUUID() } } }))));
       expect(all.map(([status]) => status)).toEqual(Array(12).fill(200));
-      expect([all.filter(([, reply]) => reply.state === "queued").length, all.filter(([, reply]) => reply.state === "ask" && reply.always === "Web").length]).toEqual([10, 2]);
+      expect([all.filter(([, reply]) => reply.state === "queued").length, all.filter(([, reply]) => reply.state === "ask" && !("always" in reply)).length]).toEqual([10, 2]);
       const made = async () => (await pool.query("SELECT count(*)::int AS n FROM cloud_v2_create_requests WHERE request_key LIKE 'agent-handover:%'")).rows[0].n;
       expect(await made()).toBe(10);
       // A yes is worth more than the count, and work in a workspace that is there makes none.
@@ -413,6 +414,11 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
       expect((await ask(work({ to: inProject() })))[1].state).not.toBe("queued");
       expect(await choose([name(own)])).toEqual([200, { saved: true }]);
       await pool.query("DELETE FROM cloud_projects WHERE id=$1", [project]); expect(await chosen()).toEqual([own]);
+      // Once the organization allows no projects of one's own, the choice for one is over. It doesn't come back with them.
+      const shared = await add("Shared"); await choose([name(own), name(shared)]);
+      const levels = new CloudRepositoryLevels(pool), { rows: [{ user_id: admin }] } = await pool.query("SELECT user_id FROM organization_members WHERE org_id=$1 AND role IN ('owner','admin') LIMIT 1", [f.organizationId]);
+      for (const allowed of [true, false, true]) await levels.setPersonalAllowed(f.organizationId, admin, allowed);
+      expect(await chosen()).toEqual([shared]); await choose([name(own)]);
       await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.creator.id]); expect(await chosen()).toEqual([]);
     });
 

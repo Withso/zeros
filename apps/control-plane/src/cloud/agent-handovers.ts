@@ -87,7 +87,9 @@ export class CloudAgentHandovers {
         if (began) return (await this.begun(user, handoverId, digest))!;
       }
       const { id, name, personal } = await this.organization(await this.begin(user, handover, digest, { stays: false, within }));
-      return { state: "ask", organization: { id, name, personal }, ...(project && { always: project.name }) };
+      // Where the person has chosen it already and this still asks, as after ten new workspaces, choosing it again changes nothing.
+      const offered = project && !await this.chosen(user, project) ? project.name : null;
+      return { state: "ask", organization: { id, name, personal }, ...(offered !== null && { always: offered }) };
     } catch (error) {
       if (error instanceof Refused) return { state: "refused", reason: error.reason };
       if (error instanceof HttpError && error.code === "stopped_by_person") return { state: "refused", reason: "stopped-by-person" };

@@ -60,6 +60,8 @@ export class LocalElsewhere {
     if (sent.state === "ask") {
       const { computer, repository, owner, always } = sent;
       const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, always, chat: chat === UNNAMED ? null : chat, draft }, signal);
+      // "Always" can let it begin in Cloud while the answer to that first question is lost. Whoever says no then ends it too.
+      if (!yes && (to.kind === "chat" ? to.chat : to.at).at === "cloud") void this.port.stop(CLOUD, [draft.handoverId]).catch(() => {});
       // The card can stay open for long: the turn, a Stop and the bounds count as they are now.
       allowed();
       if (!yes) throw failed(notAgreed(computer));

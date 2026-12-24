@@ -2000,6 +2000,17 @@ describe("work for another computer", () => {
       expect(elsewhere.read).not.toHaveBeenCalled();
     });
 
+    it("ends with a no what may have begun there, since Cloud's answer to the first question can be lost", async () => {
+      elsewhere.confirm.mockResolvedValue(null);
+      expect(code(await tool("session.create", there, "one"))).toBe("UNAVAILABLE");
+      expect(elsewhere.stop.mock.calls).toEqual([["cloud", [elsewhere.send.mock.calls[0]![0].handoverId]]]);
+      // A computer says itself by the number whether it has begun.
+      expect(code(await tool("session.create", input, "two"))).toBe("UNAVAILABLE");
+      expect(elsewhere.stop).toHaveBeenCalledTimes(1);
+      elsewhere.confirm.mockResolvedValue("once"); await tool("session.create", there, "three");
+      expect(elsewhere.stop).toHaveBeenCalledTimes(1);
+    });
+
     it("stops the last work it sent there, and says when that went on or was over", async () => {
       await tool("session.create", there, "one");
       const cancel = async (from = "p") => tool("session.cancel", { sessionId: cloud }, undefined, from), number = () => elsewhere.stop.mock.calls.at(-1)![1][0], drafts = () => elsewhere.send.mock.calls.map(([draft]) => draft.handoverId);
