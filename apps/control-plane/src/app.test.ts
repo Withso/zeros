@@ -337,13 +337,13 @@ describe("database cutover maintenance", () => {
   });
 });
 
-function iosConfig(channel: "alpha" | "production"): Config {
+function phoneConfig(channel: "alpha" | "production", only?: "ios" | "android"): Config {
   const suffix = channel === "alpha" ? "-alpha" : "";
   return loadConfig({
     ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", RAILWAY_ENVIRONMENT_NAME: channel,
     APP_ORIGIN: `https://app${suffix}.zeros.build`, AUTH_AUDIENCE: `https://api${suffix}.zeros.build`,
     AUTH_ISSUER: "https://api.workos.com/user_management/client_web", AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web",
-    AUTH_IOS_CLIENT_ID: "client_phone",
+    AUTH_IOS_CLIENT_ID: only === "android" ? "" : "client_ios", AUTH_ANDROID_CLIENT_ID: only === "ios" ? "" : "client_android",
   });
 }
 
@@ -365,9 +365,9 @@ describe("app assembly — Railway WorkOS boundary", () => {
     }
   });
 
-  it("keeps both unconfigured iOS entrypoints closed and uncacheable", async () => {
-    const query = new URLSearchParams({ state: "zeros-ios." + "n".repeat(43), code_challenge: "c".repeat(43) });
-    for (const [method, path] of [["GET", "/auth/ios/start?" + query], ["POST", "/auth/ios-revoke"]] as const) {
+  it.each(["ios", "android"])("keeps both unconfigured %s entrypoints closed and uncacheable", async (platform) => {
+    const query = new URLSearchParams({ state: `zeros-${platform}.${"n".repeat(43)}`, code_challenge: "c".repeat(43) });
+    for (const [method, path] of [["GET", `/auth/${platform}/start?${query}`], ["POST", `/auth/${platform}-revoke`]] as const) {
       const response = await app.request(path, { method });
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({ error: "not_found" });
@@ -375,25 +375,28 @@ describe("app assembly — Railway WorkOS boundary", () => {
     }
   });
 
-  it.each([["alpha", "zeros-ios-alpha"], ["production", "zeros-ios"]] as const)(
-    "starts PKCE only for the %s phone app and the configured callback", async (channel, scheme) => {
-      const configured = iosConfig(channel);
+  it.each([
+    ["ios", "alpha", "zeros-ios-alpha"], ["ios", "production", "zeros-ios"],
+    ["android", "alpha", "zeros-android-alpha"], ["android", "production", "zeros-android"],
+  ] as const)(
+    "starts PKCE only for the %s %s app and the configured callback", async (platform, channel, scheme) => {
+      const configured = phoneConfig(channel);
       const phone = createApp(configured, pool, emailConfig as never);
       const nonce = "n".repeat(43), challenge = "c".repeat(43);
       const start = (state: string, extra = "", pkce = challenge) => phone.request(
-        `https://other.example.test/auth/ios/start?state=${state}&code_challenge=${pkce}${extra}`);
+        `https://other.example.test/auth/${platform}/start?state=${state}&code_challenge=${pkce}${extra}`);
       const result = await start(`${scheme}.${nonce}`, "&fresh=1&client_id=client_web&redirect_uri=https://other.example.test&return=https://other.example.test");
       expect(result.status).toBe(303);
       expect(result.headers.get("referrer-policy")).toBe("no-referrer");
       const target = new URL(result.headers.get("location")!);
       expect(target.origin).toBe(new URL(configured.auth.issuer).origin);
-      expect(target.searchParams.get("client_id")).toBe("client_phone");
-      expect(target.searchParams.get("redirect_uri")).toBe(`${configured.workos!.appOrigin}/auth/ios/callback`);
+      expect(target.searchParams.get("client_id")).toBe(`client_${platform}`);
+      expect(target.searchParams.get("redirect_uri")).toBe(`${configured.workos!.appOrigin}/auth/${platform}/callback`);
       expect(target.searchParams.get("code_challenge_method")).toBe("S256");
       expect(target.searchParams.get("code_challenge") === challenge).toBe(true);
       expect(target.searchParams.get("state") === `${scheme}.${nonce}`).toBe(true);
       expect(target.searchParams.get("prompt")).toBe("login");
-      for (const wrong of ["zeros", "zeros-alpha", "zeros-dev", channel === "alpha" ? "zeros-ios" : "zeros-ios-alpha"]) {
+      for (const wrong of ["zeros", "zeros-alpha", "zeros-dev", "zeros-ios", "zeros-ios-alpha", "zeros-android", "zeros-android-alpha"].filter(other => other !== scheme)) {
         expect((await start(`${wrong}.${nonce}`)).status).toBe(400);
       }
       for (const extra of ["&state=another", "&code_challenge=another", "&fresh=1&fresh=1", "&fresh=0"]) {
@@ -401,9 +404,21 @@ describe("app assembly — Railway WorkOS boundary", () => {
       }
       expect((await start(`${scheme}.short`)).status).toBe(400);
       expect((await start(`${scheme}.${nonce}`, "", "short")).status).toBe(400);
-      expect((await phone.request("/auth/ios-revoke", { method: "POST" })).status).toBe(400);
+      expect((await phone.request(`/auth/${platform}-revoke`, { method: "POST" })).status).toBe(400);
     },
   );
+
+  it.each([["ios", "android"], ["android", "ios"]] as const)("keeps %s closed while only %s is configured", async (closed, open) => {
+    const configured = phoneConfig("alpha", open);
+    const phone = createApp(configured, pool, emailConfig as never);
+    const start = (platform: string) => phone.request(`/auth/${platform}/start?${new URLSearchParams({
+      state: `zeros-${platform}-alpha.${"n".repeat(43)}`, code_challenge: "c".repeat(43),
+    })}`);
+    expect((await start(open)).status).toBe(303);
+    expect((await start(closed)).status).toBe(404);
+    expect((await phone.request(`/auth/${open}-revoke`, { method: "POST" })).status).toBe(400);
+    expect((await phone.request(`/auth/${closed}-revoke`, { method: "POST" })).status).toBe(404);
+  });
 
   it("does not expose an anonymous verification-continuation endpoint", async () => {
     const response = await app.request(
@@ -450,10 +465,10 @@ describe("public Alpha Dev onboarding configuration", () => {
     });
   });
 
-  it("publishes the optional public iOS ID for Alpha discovery", async () => {
-    const configured = iosConfig("alpha");
+  it("publishes the optional public phone IDs for Alpha discovery", async () => {
+    const configured = phoneConfig("alpha");
     const response = await createApp(configured, pool, emailConfig as never).request("/auth/desktop/dev-config");
-    expect((await response.json()).env.AUTH_IOS_CLIENT_ID).toBe("client_phone");
+    expect((await response.json()).env).toMatchObject({ AUTH_IOS_CLIENT_ID: "client_ios", AUTH_ANDROID_CLIENT_ID: "client_android" });
   });
 
   it.each(["production"] as const)(

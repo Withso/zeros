@@ -14,6 +14,12 @@ const DEPLOYMENT_SCHEMES = {
   production: new Set(["zeros"]),
 };
 
+// Each phone app's state starts with its channel's name. Only iPhone's is also a scheme that its app opens.
+const PHONE_SCHEMES = {
+  ios: { alpha: "zeros-ios-alpha", production: "zeros-ios" },
+  android: { alpha: "zeros-android-alpha", production: "zeros-android" },
+};
+
 function noStorePage(body, status, scriptNonce = null) {
   const response = html(body, status);
   response.headers.set("cache-control", "no-store");
@@ -48,8 +54,8 @@ function requestState(params, env, platform) {
   const raw = params.get("state");
   if (platform === "desktop") return desktopState(raw, env);
   if (params.getAll("state").length !== 1 || env.ZEROS_SURFACE === "ops" || previewLease(env)) return null;
-  const scheme = env.ZEROS_DEPLOY_ENV === "alpha" ? "zeros-ios-alpha"
-    : env.ZEROS_DEPLOY_ENV === "production" ? "zeros-ios" : null;
+  const schemes = PHONE_SCHEMES[platform];
+  const scheme = Object.hasOwn(schemes, env.ZEROS_DEPLOY_ENV ?? "") ? schemes[env.ZEROS_DEPLOY_ENV] : null;
   if (!scheme || !raw?.startsWith(scheme + ".") || !TOKEN_PART.test(raw.slice(scheme.length + 1))) return null;
   return { value: raw, scheme };
 }
@@ -98,8 +104,8 @@ export function beginWorkOSDesktopAuthorization(request, env, options = {}) {
   return beginAuthorization(request, env, options, "desktop");
 }
 
-export function beginWorkOSIosAuthorization(request, env, options = {}) {
-  return beginAuthorization(request, env, options, "ios");
+export function beginWorkOSPhoneAuthorization(platform, request, env, options = {}) {
+  return beginAuthorization(request, env, options, platform);
 }
 
 async function beginAuthorization(request, env, options, platform) {
@@ -111,11 +117,11 @@ async function beginAuthorization(request, env, options, platform) {
   if (
     !state ||
     !codeChallenge ||
-    (platform === "ios" && url.searchParams.getAll("code_challenge").length !== 1) ||
+    (platform !== "desktop" && url.searchParams.getAll("code_challenge").length !== 1) ||
     fresh.length > 1 ||
     (fresh.length === 1 && fresh[0] !== "1")
   ) {
-    return invalidPage(env, undefined, platform === "ios" ? { href: null } : undefined);
+    return invalidPage(env, undefined, platform === "desktop" ? undefined : { href: null });
   }
   const query = new URLSearchParams({
     state: state.value,
@@ -139,7 +145,7 @@ async function beginAuthorization(request, env, options, platform) {
       headers,
     });
   } catch {
-    if (platform === "ios") return invalidPage(env, "Sign-in is unavailable right now. Try again shortly.", { href: null }, 503);
+    if (platform !== "desktop") return invalidPage(env, "Sign-in is unavailable right now. Try again shortly.", { href: null }, 503);
     return invalidPage(env, "Sign-in is unavailable right now. Try again shortly.", {
       label: "Try again",
       href: `${url.pathname}${url.search}`,
@@ -151,8 +157,8 @@ export function renderWorkOSDesktopCallback(request, env) {
   return renderCallback(request, env, "desktop");
 }
 
-export function renderWorkOSIosCallback(request, env) {
-  return renderCallback(request, env, "ios");
+export function renderWorkOSPhoneCallback(platform, request, env) {
+  return renderCallback(request, env, platform);
 }
 
 function renderCallback(request, env, platform) {
@@ -160,13 +166,27 @@ function renderCallback(request, env, platform) {
   const state = requestState(url.searchParams, env, platform);
   const code = callbackValue(url.searchParams.get("code"));
   const providerError = callbackValue(url.searchParams.get("error"));
-  const ambiguous = platform === "ios" &&
+  const ambiguous = platform !== "desktop" &&
     url.searchParams.getAll("code").length + url.searchParams.getAll("error").length !== 1;
   if (!state || ambiguous || (!code && !providerError) || (code && providerError)) {
-    return invalidPage(env, undefined, platform === "ios" ? { href: null } : undefined);
+    return invalidPage(env, undefined, platform === "desktop" ? undefined : { href: null });
   }
 
   const nonce = crypto.randomUUID().replaceAll("-", "");
+  if (platform === "android") {
+    // Any Android app can claim a scheme, but only the app verified for this address takes it over, before the page
+    // loads. A page that does load therefore passes nothing on.
+    return noStorePage(
+      shell(
+        "Sign-in wasn’t completed",
+        `<div class="title">Sign-in wasn’t completed</div>
+          <div class="sub">Return to Zeros and try signing in again.</div>
+          <script nonce="${nonce}">history.replaceState(null, "", window.location.pathname);</script>`,
+      ),
+      200,
+      nonce,
+    );
+  }
   const succeeded = Boolean(code);
   const script = `
     const SCHEME = ${JSON.stringify(state.scheme)};

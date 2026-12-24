@@ -15,22 +15,24 @@ export function workosVerificationConfig(env: NodeJS.ProcessEnv) {
     requireCheck([issuer, jwks].every(url => url.protocol === "https:" && !url.username && !url.password && !url.hash), "WorkOS verification requires qualified HTTPS issuer and JWKS URLs");
     requireCheck(/^client_[A-Za-z0-9]+$/.test(env.AUTH_WEB_CLIENT_ID ?? "") && /^client_[A-Za-z0-9]+$/.test(env.AUTH_DESKTOP_CLIENT_ID ?? "") &&
       env.AUTH_WEB_CLIENT_ID !== env.AUTH_DESKTOP_CLIENT_ID, "WorkOS verification requires distinct channel Web and Desktop client IDs");
-    const iosClientId = env.AUTH_IOS_CLIENT_ID?.trim();
-    if (iosClientId) {
-      requireCheck(/^client_[A-Za-z0-9_-]{1,240}$/.test(iosClientId) && iosClientId !== env.AUTH_WEB_CLIENT_ID && iosClientId !== env.AUTH_DESKTOP_CLIENT_ID,
-        "WorkOS verification requires a distinct iOS public client ID");
+    const taken = [env.AUTH_WEB_CLIENT_ID, env.AUTH_DESKTOP_CLIENT_ID], phones: Array<{ platform: "ios" | "android"; clientId: string }> = [];
+    for (const [platform, name, value] of [["ios", "iOS", env.AUTH_IOS_CLIENT_ID], ["android", "Android", env.AUTH_ANDROID_CLIENT_ID]] as const) {
+      const clientId = value?.trim();
+      if (!clientId) continue;
+      requireCheck(/^client_[A-Za-z0-9_-]{1,240}$/.test(clientId) && !taken.includes(clientId), `WorkOS verification requires a distinct ${name} public client ID`);
+      taken.push(clientId);
+      phones.push({ platform, clientId });
     }
-    return { issuerOrigin: issuer.origin, jwksUrl: jwks.href, webClientId: env.AUTH_WEB_CLIENT_ID!, desktopClientId: env.AUTH_DESKTOP_CLIENT_ID!,
-      ...(iosClientId ? { iosClientId } : {}) };
+    return { issuerOrigin: issuer.origin, jwksUrl: jwks.href, webClientId: env.AUTH_WEB_CLIENT_ID!, desktopClientId: env.AUTH_DESKTOP_CLIENT_ID!, phones };
   } catch (error) {
     throw error instanceof PromotionError ? error : new PromotionError("WorkOS verification public configuration is missing or invalid");
   }
 }
 
-function authorizationRedirect(response: Response, issuerOrigin: string, request: {
+function authorizationRedirect(client: string, response: Response, issuerOrigin: string, request: {
   clientId: string; redirectUri: string; state?: string; codeChallenge?: string;
 }) {
-  requireCheck(response.status === 303 && response.headers.get("cache-control")?.includes("no-store"), "WorkOS sign-in facade is unavailable or cacheable");
+  requireCheck(response.status === 303 && response.headers.get("cache-control")?.includes("no-store"), `WorkOS ${client} sign-in facade is unavailable or cacheable`);
   const authorization = new URL(response.headers.get("location") ?? "");
   requireCheck(authorization.origin === issuerOrigin && !authorization.username && !authorization.password && !authorization.hash &&
     authorization.pathname === "/user_management/authorize" && authorization.searchParams.get("client_id") === request.clientId &&
@@ -38,7 +40,7 @@ function authorizationRedirect(response: Response, issuerOrigin: string, request
     authorization.searchParams.get("provider") === "authkit" && authorization.searchParams.get("code_challenge_method") === "S256" &&
     (request.codeChallenge ? authorization.searchParams.get("code_challenge") === request.codeChallenge : /^[A-Za-z0-9_-]{43}$/.test(authorization.searchParams.get("code_challenge") ?? "")) &&
     (request.state ? authorization.searchParams.get("state") === request.state : /^[A-Za-z0-9_-]{16,256}$/.test(authorization.searchParams.get("state") ?? "")),
-  "WorkOS sign-in redirect does not match the channel's qualified PKCE contract");
+  `WorkOS ${client} sign-in redirect does not match the channel's qualified PKCE contract`);
   return authorization;
 }
 
@@ -78,7 +80,7 @@ export async function verifyWorkOS(config: Pick<PromotionConfig, "channel" | "ap
       const origin = surface === "ops" ? config.ops! : config.app;
       const start = new URL("/auth/start", origin); start.searchParams.set("return", `${origin}/`);
       const response = await send(start, "manual");
-      const authorization = authorizationRedirect(response, expected.issuerOrigin, { clientId: expected.webClientId, redirectUri: `${origin}/auth/callback` });
+      const authorization = authorizationRedirect(surface, response, expected.issuerOrigin, { clientId: expected.webClientId, redirectUri: `${origin}/auth/callback` });
       const cookies = response.headers.getSetCookie();
       requireCheck(cookies.some(cookie => /^__Host-zeros_auth_flow=[A-Za-z0-9_-]{43};/.test(cookie) &&
         !/;\s*Domain=/i.test(cookie) &&
@@ -86,8 +88,8 @@ export async function verifyWorkOS(config: Pick<PromotionConfig, "channel" | "ap
       "WorkOS sign-in flow cookie lacks its host-only security contract");
       await verifyProviderHandshake(authorization, send);
     }
-    const publicClients = [{ platform: "desktop", scheme: "zeros", id: expected.desktopClientId }];
-    if (expected.iosClientId) publicClients.push({ platform: "ios", scheme: "zeros-ios", id: expected.iosClientId });
+    const publicClients = [{ platform: "desktop", scheme: "zeros", id: expected.desktopClientId },
+      ...expected.phones.map(({ platform, clientId }) => ({ platform, scheme: `zeros-${platform}`, id: clientId }))];
     for (const { platform, scheme, id } of publicClients) {
       const channelScheme = config.channel === "production" ? scheme : `${scheme}-${config.channel}`;
       const state = `${channelScheme}.${randomBytes(32).toString("base64url")}`;
@@ -95,7 +97,7 @@ export async function verifyWorkOS(config: Pick<PromotionConfig, "channel" | "ap
       const start = new URL(`/auth/${platform}`, config.app);
       start.searchParams.set("state", state); start.searchParams.set("code_challenge", codeChallenge);
       const response = await send(start, "manual");
-      const authorization = authorizationRedirect(response, expected.issuerOrigin, {
+      const authorization = authorizationRedirect(platform, response, expected.issuerOrigin, {
         clientId: id, redirectUri: `${config.app}/auth/${platform}/callback`, state, codeChallenge,
       });
       requireCheck(response.headers.get("referrer-policy") === "no-referrer", `WorkOS ${platform} sign-in can disclose its handoff through the referrer`);
