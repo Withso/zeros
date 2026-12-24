@@ -48,6 +48,8 @@ On Windows use a new absolute path on a fixed NTFS volume and follow the machine
 
 The verified bootstrap includes its private Node executable, platform launcher, manager and Node license, and on Windows the program that starts services without a window. Use the installed `zeros` or `zeros.ps1` in place of `node "$INSTALL/zeros.cjs"` for every command below, including updates and uninstall. Host updates keep the bootstrap and its executable path. Replacing Node itself requires a new trusted bootstrap and a stopped service.
 
+A package signs in to a Dev preview, which `--preview` names. With `ZEROS_PACKAGE_CHANNEL=alpha` and the public sign-in settings of the Alpha app (`VITE_CONTROL_PLANE_URL` and the four `AUTH_` values) the build has Alpha’s server built in instead: the program takes no `--preview` and keeps its login in `.zeros-cli-alpha`. Nothing on the target can change that. No other channel can be built.
+
 Run `node scripts/check-internal-release.mjs --standalone` on each build platform. This checks the installed launcher with Node removed from the consumer's search path. On a disposable macOS or Linux account with a login service manager and secure storage, `node scripts/check-internal-service-update.mjs --standalone` also exercises updates to a registered service.
 
 ## Installed Mac desktop

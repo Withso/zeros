@@ -16,15 +16,15 @@ import { acquireHostProfileLock, HostProfileBusyError } from "./engine/host/prof
 import { hostProfileLayout } from "./engine/host/profile";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./engine/host/private-file";
 import { sealedKeyStore, SealedKeyStoreError, type SealedKeyStorage, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
+import { atPlace, isPlaceName } from "./cli-place";
 
-const LEASE_NAME = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})-[0-9a-f]{12}$/;
 const PKCS8_ED25519 = Buffer.from("302e020100300506032b657004220420", "hex");
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
 const key43 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const Approver = z.strictObject({ keyId: z.string().regex(/^[0-9a-f]{64}$/), publicKey: key43, pairingId: z.uuid(),
   workspaceId: z.uuid(), pinnedAt: z.iso.datetime() });
 const MachineRecordSchema = z.strictObject({
-  version: z.literal(1), lease: z.string().regex(LEASE_NAME), publicKey: key43,
+  version: z.literal(1), lease: z.string().refine(isPlaceName), publicKey: key43,
   /** Set once a pairing completed; null while this key has never been paired. */
   machineId: z.uuid().nullable(),
   /** The login (WorkOS session id) the control plane has this machine bound to. A move to a new login names it. */
@@ -55,7 +55,7 @@ const keyStore = (lease: string) => sealedKeyStore({
   credential: "zeros-cli-machine-",
   context: "zeros.cli.machine-key.v1",
   field: "machine",
-  binding: z.string().regex(LEASE_NAME),
+  binding: z.string().refine(isPlaceName),
   words: WORDS,
 });
 const recordFile = (lease: string) => lease + ".machine.json";
@@ -78,7 +78,7 @@ export function readMachineIdentity(home: string, lease: string, store: SealedKe
   return machineStoreAt(home, lease, store, false).read();
 }
 function machineStoreAt(home: string, lease: string, store: SealedKeyStoreDeps, locked: boolean) {
-  if (!LEASE_NAME.test(lease)) throw new Error("Invalid preview");
+  if (!isPlaceName(lease)) throw new Error("Invalid preview");
   const { root, check } = vaultRoot(home);
   let lock: { release(): void } | undefined;
   if (locked) try { lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, lease + ".machine.lock") }); } catch (error) {
@@ -95,7 +95,7 @@ function machineStoreAt(home: string, lease: string, store: SealedKeyStoreDeps, 
       return parsed.success && parsed.data.lease === lease ? parsed.data : "damaged";
     } catch { return "damaged"; }
   };
-  const forgetHint = `Run zeros machine forget --preview ${lease.replace(/-(?=[0-9a-f]{12}$)/, "/")}, then pair again with a new code.`;
+  const forgetHint = `Run zeros machine forget${atPlace(lease)}, then pair again with a new code.`;
   return {
     root,
     async read(): Promise<MachineRead> {

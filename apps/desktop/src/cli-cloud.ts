@@ -24,14 +24,15 @@ import { matchRecordedFolder, persistentIdentityOf, systemIdentityPlatform } fro
 import { HostProfileBusyError } from "./engine/host/profile-lock";
 import { SERVICE_EXIT } from "./engine/host/service-exit";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "./engine/host/windows-profile";
+import { atPlace, builtPlace, wordsHere } from "./cli-place";
 
 const binding = z.strictObject({ deviceId: z.uuid(), registrationId: z.uuid(), instanceId: z.uuid() });
-const usage = [
+const usage = wordsHere([
   "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> [--once] [--remember|--resume] [--stored-unlock]",
   "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> --service [--stored-unlock]",
   "zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file <relative-text-path> [--file <path> ...] [--once]",
   "zeros disconnect --cloud <workspace-id> --preview <slot>/<lease> [--stored-unlock]",
-].join("\n");
+].join("\n"));
 /** `renewMs`: how often an open sync socket renews its grant (30 seconds; shorter in tests). */
 /** `stdin`: the supervisor's pipe for STOP_ON_STDIN_CLOSE (process.stdin; a stream in tests). */
 type Dependencies = CopyOptions & Partial<Pick<DirectDeps, "dial" | "renewMs">> & { signal?: AbortSignal; stdin?: NodeJS.ReadableStream };
@@ -393,7 +394,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (enrolled.status === 409 && enrolled.code === "device_registration_changed")
         throw endedBy("Cloud mirror enrollment changed. Run the same command again.");
       if (enrolled.status === 409)
-        throw endedBy(`Another mirror of this workspace may be running with this CLI login. Stop it, or run zeros disconnect --cloud ${workspaceId} --preview ${preview} first.`);
+        throw endedBy(`Another mirror of this workspace may be running with this CLI login. Stop it, or run zeros disconnect --cloud ${workspaceId}${atPlace(preview)} first.`);
       // A full device list frees up only when the person disconnects something.
       if (enrolled.status === 429 && enrolled.code === "local_commands_limited")
         throw attention("This account already has 20 connected devices and mirrors. Disconnect ones you no longer use, in the Zeros app or with zeros disconnect --cloud, then try again.");
@@ -838,7 +839,7 @@ export async function runCloudCli(args: readonly string[], deps: Dependencies = 
       { service, storedUnlock, waitForZeros: command === "connect" && !options.includes("--once") });
   } catch (caught) {
     const error = folder && denied(caught, folder) || caught;
-    out(error instanceof MirrorError ? error.message : "Cloud mirror unavailable. Check access, the destination and the Dev preview.");
+    out(error instanceof MirrorError ? error.message : `Cloud mirror unavailable. Check access${builtPlace ? " and the destination" : ", the destination and the Dev preview"}.`);
     if (!service) return 1;
     if (error instanceof MirrorError) return error.exit;
     return error instanceof TypeError || (error as Error | null)?.name === "TimeoutError" ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed;

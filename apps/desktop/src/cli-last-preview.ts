@@ -4,8 +4,9 @@ import { lstatSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readRegularFile } from "../../../scripts/exclusive-file-lock.mjs";
+import { builtPlace, CLI_FOLDER, isPlace } from "./cli-place";
 
-const PREVIEW = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/, FILE = "last-preview";
+const FILE = "last-preview";
 
 /** `root`: the CLI vault's folder, checked by the caller. */
 export function rememberPreview(root: string, preview: string): void {
@@ -16,11 +17,11 @@ export function rememberPreview(root: string, preview: string): void {
   } finally { rmSync(draft, { force: true }); }
 }
 function lastPreview(home: string): string | null {
-  const root = join(home, ".zeros-cli-dev");
+  const root = join(home, CLI_FOLDER);
   try {
     if (!lstatSync(root).isDirectory()) return null;
     const saved = readRegularFile(join(root, FILE))?.trim() ?? "";
-    return PREVIEW.test(saved) ? saved : null;
+    return isPlace(saved) ? saved : null;
   } catch { return null; }
 }
 
@@ -42,14 +43,17 @@ function place(args: readonly string[]): number | null {
 }
 
 type Deps = { home?: string; say?: (line: string) => void; fetch?: typeof fetch };
-/** Runs a command, with the preview last signed in to when it needs one and names none. */
+/** Runs a command, with the preview last signed in to when it needs one and names none, or with the built-in place. */
 export async function withLastPreview(args: readonly string[], run: (args: string[]) => Promise<number>,
   { home = homedir(), say = line => console.error(line), fetch: ask = fetch }: Deps = {}): Promise<number> {
-  const at = place(args), preview = at === null ? null : lastPreview(home);
+  if (builtPlace && args.some(arg => /^--preview(?:=|$)/.test(arg))) { say("Unknown option --preview."); return 2; }
+  const at = place(args), preview = at === null ? null : builtPlace?.place ?? lastPreview(home);
   if (at === null || preview === null || at > args.length) return run([...args]);
+  const named = [...args.slice(0, at), "--preview", preview, ...args.slice(at)];
+  if (builtPlace) return run(named);
   // On the error stream: some commands print JSON.
   say(`Using preview ${preview}.`);
-  const code = await run([...args.slice(0, at), "--preview", preview, ...args.slice(at)]);
+  const code = await run(named);
   if (code !== 0 && code !== 2) {
     // Any Zeros refuses this without a sign-in.
     const there = await ask(`https://dev-api.zeros.build/p/${preview}/v1/me`, { redirect: "error", credentials: "omit", signal: AbortSignal.timeout(5_000) })

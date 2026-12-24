@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { internalHostCursorFiles, internalHostRuntimeFile } from "./internal-host-runtimes.mjs";
+import { builtPlace } from "./internal-release/place.mjs";
 import { windowsProgram } from "./internal-release/windows-program.mjs";
 
 const require = createRequire(import.meta.url);
@@ -75,7 +76,7 @@ const built = await build({
   // jsonc-parser's main entry is a UMD build whose internal requires the bundler can't follow, so use its ESM entry.
   alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   external: ["bun:sqlite", "@cursor/sdk"],
-  define: { "import.meta.url": "entryUrl", __ZEROS_HOST_PACKAGE__: "true", __ZEROS_BUILD_NAME__: JSON.stringify(process.env.ZEROS_BUILD_NAME ?? ""), __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CURSOR_SANDBOX__: String(cursorFiles.sandbox in assets), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
+  define: { "import.meta.url": "entryUrl", __ZEROS_HOST_PACKAGE__: "true", __ZEROS_BUILD_NAME__: JSON.stringify(process.env.ZEROS_BUILD_NAME ?? ""), __ZEROS_CLI_PLACE__: JSON.stringify(builtPlace()), __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CURSOR_SANDBOX__: String(cursorFiles.sandbox in assets), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
   plugins: [{
     name: "packaged-sqlite",
