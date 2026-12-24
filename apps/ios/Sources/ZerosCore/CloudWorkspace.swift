@@ -5,6 +5,9 @@ public struct CloudWorkspaceListQuery: Codable, Sendable {
     private enum MineFlag: String, Codable { case enabled = "1" }
     private enum CodingKeys: String, CodingKey { case organizationId, archived, limit, cursor, mine }
 
+    /// The most workspaces the server puts on one page.
+    public static let pageLimit = 200
+
     public let organizationId: String
     public let archived: Archived
     public let limit: Int
@@ -14,7 +17,7 @@ public struct CloudWorkspaceListQuery: Codable, Sendable {
     public init(organizationId: String, archived: Archived = .exclude, limit: Int = 50, cursor: String? = nil, mine: Bool = false) {
         self.organizationId = organizationId
         self.archived = archived
-        self.limit = min(200, max(1, limit))
+        self.limit = min(Self.pageLimit, max(1, limit))
         self.cursor = cursor
         self.mine = mine
     }

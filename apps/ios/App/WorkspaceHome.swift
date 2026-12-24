@@ -23,9 +23,9 @@ struct WorkspaceHome: View {
         let active = store.documents(store.activeFilter)
         let cloud = session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
         let page = store.page(store.activeFilter)
-        // The active list was read to its end and holds nothing.
-        let none = active.isEmpty && page?.value != nil && page?.value?.nextCursor == nil
-        // Nothing to show: an empty first page, or a failed read with nothing saved. The View menu has nothing to
+        // The active list was read and holds nothing.
+        let none = active.isEmpty && page?.value != nil
+        // Nothing to show: an empty list, or a failed read with nothing saved. The View menu has nothing to
         // arrange then, as on the board.
         let empty = active.isEmpty && (page?.failed == true || none)
         // With nothing active, Home says there are no workspaces only once it knows the archived list too: unknown is
@@ -164,7 +164,7 @@ struct WorkspaceHome: View {
 
     /// With nothing active, the Archived row shows only while there are archived workspaces.
     private func archivedShown(_ store: WorkspaceStore) -> Bool {
-        (store.archivedCount ?? 0) > 0 || store.archivedCountIsPartial
+        (store.archivedCount ?? 0) > 0
     }
 
     /// Its own group below the repositories, as on the board: quieter, with no lines.
@@ -176,11 +176,8 @@ struct WorkspaceHome: View {
                     Text("Archived").foregroundStyle(ZerosColor.secondary)
                     Spacer(minLength: 8)
                     HStack(spacing: 7) {
-                        // Only the archived list's first page is read here: more pages make the count a floor, and an
-                        // empty first page with more to come says nothing yet.
-                        if let count = store.archivedCount, count > 0 || !store.archivedCountIsPartial {
-                            Text(verbatim: count.formatted() + (store.archivedCountIsPartial ? "+" : ""))
-                                .font(.subheadline).foregroundStyle(ZerosColor.quiet)
+                        if let count = store.archivedCount {
+                            Text(count.formatted()).font(.subheadline).foregroundStyle(ZerosColor.quiet)
                         }
                         RowChevron()
                     }

@@ -9,7 +9,7 @@ import ZerosCore
 struct StaleNoticeTests {
     private struct Refused: Error {}
     private static let saved = Date(timeIntervalSince1970: 1_790_000_000)
-    private static let page = WorkspacePage(ids: ["a"], nextCursor: nil, confirmedAt: saved)
+    private static let page = WorkspacePage(ids: ["a"], confirmedAt: saved)
 
     @Test func aCopyThatRefreshedSaysNothing() async {
         let resource = Resource<WorkspacePage>()
