@@ -481,7 +481,6 @@ final class WorkspaceStore {
         func yours(_ row: CloudWorkspaceDocument) -> Bool {
             row.archivedAt == nil && row.creatorUserId == account && row.access(for: account).allowsExecution
         }
-        // Every list read so far counts, not only the page Home shows now: a refresh keeps only the first page.
         let listed = confirmed.values.filter { yours($0.document) }.max { $0.activity < $1.activity }?.document
         let opened = details.keys.sorted { $0.workspaceID < $1.workspaceID }.compactMap(document)
         return (listed ?? opened.first(where: yours)).map { owner.workspace($0.id) }

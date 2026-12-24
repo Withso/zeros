@@ -662,9 +662,8 @@ struct StoreTests {
         let app = AppDependencies.fixture()
         await app.session.open()
         let scope = try #require(app.session.scope)
-        await scope.workspaces.load()
         #expect(scope.workspaces.agentSource == nil)
-        await scope.workspaces.openWorkspace(scope.key.workspace(FixtureTransport.writableID))
+        await scope.workspaces.load()
         #expect(scope.workspaces.agentSource == scope.key.workspace(FixtureTransport.writableID))
         await scope.workspaces.loadRepositories()
         guard case .listing(let listing) = scope.workspaces.repositories.value,
