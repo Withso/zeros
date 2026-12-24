@@ -90,6 +90,8 @@ export interface Turn {
   exec(tool: keyof typeof EXEC, args: Message): Promise<{ outcome: number; text: string; raw: Buffer }>;
   mcp(server: string, tool: string, args: Record<string, unknown>): Promise<{ outcome: number; text: string; raw: Buffer }>;
   say(text: string): void;
+  /** Has the client save that the model called this tool, as a server that runs one itself does. */
+  save(toolName: string, call?: string): void;
   /** Sends an `InteractionUpdate`. */
   update(message: Message): void;
 }
@@ -119,10 +121,11 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
     const send = (message: Message) => frame(0, encode(message));
     const answers = new Map<number, (bytes: Buffer | null) => void>();
     let next = 1;
+    const save = (toolName: string, call = `call-${randomUUID()}`, args?: Message) => send({ 3: { 4: JSON.stringify({ role: "assistant", content: [{ type: "tool-call", toolCallId: call, toolName, args }] }) } });
     const exec = async (tool: keyof typeof EXEC, args: Message) => {
       const id = next++, call = `call-${randomUUID()}`, [field, callId] = EXEC[tool];
       // The client starts nothing that changes something before it has stored that the call is pending.
-      send({ 3: { 4: JSON.stringify({ role: "assistant", content: [{ type: "tool-call", toolCallId: call }] }) } });
+      save(tool, call, args);
       const raw = await new Promise<Buffer | null>(resolve => {
         answers.set(id, resolve);
         send({ 2: { 1: id, 15: `exec-${id}`, [field]: { ...args, [callId]: call } } });
@@ -134,8 +137,7 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
     const start = async (request: Buffer) => {
       const update = (message: Message) => send({ 1: message });
       await play({
-        text: pick(request, 2, 1, 1, 1)?.toString("utf8") ?? "", allowedTools, excludedTools, request, update,
-        exec,
+        text: pick(request, 2, 1, 1, 1)?.toString("utf8") ?? "", allowedTools, excludedTools, request, update, save, exec,
         mcp: (server, tool, args) => exec("mcp", { 1: `${server}-${tool}`, 2: Object.entries(args).map(([key, value]) => ({ 1: key, 2: json(value) })), 4: server, 5: tool, 9: server }),
         say: text => update({ 1: { 1: text } }),
       });

@@ -8,14 +8,17 @@
 // provider. Only if it then wrote nothing into this person's real profile does
 // the test go on: it prints a public half and its check, and waits up to five minutes for
 // <folder>/keys.sealed, which fixtures/sealed-keys.mjs makes for this run only.
-// ZEROS_TEST_AGENTS=opencode,claude,codex picks some of them. OpenCode answers
+// ZEROS_TEST_AGENTS=opencode,claude,codex,cursor picks some of them. OpenCode answers
 // from a scripted model on this computer and needs no key. It spends real money
-// with Claude and Codex, so it stops at 80 % of ZEROS_TEST_USD.
+// with the others, so it stops at 80 % of ZEROS_TEST_USD. Cursor also gets a
+// table: what it was asked, what it called and what happened. Where its model
+// never called the tool, the table says "not shown". With
+// ZEROS_TEST_REHEARSE=1 a scripted model plays Cursor's and no key is needed.
 // An agent's words are never compared, only what happened. Delete the folder once
 // its logs and pictures were looked at. Linux: run it without extra capabilities,
 // as in an ordinary login, or Codex's own sandbox doesn't start.
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
@@ -23,14 +26,15 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { openCodeHostRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
 import { HOST_RESUME_FAILED_TEXT } from "../../../src/engine/host/agent-sessions";
-import { appWindow } from "./fixtures/app-window";
-import { filesIn, MODELS, realAgentComputer, type Keys, type RealAgent, type RealAgentComputer } from "./fixtures/real-agent-computer";
+import { filesIn, MODELS, realAgentComputer, RULE, type Keys, type RealAgent, type RealAgentComputer } from "./fixtures/real-agent-computer";
+import { agentWindow, command, type AgentWindow } from "./fixtures/real-agent-window";
+import { scriptedCursor } from "./fixtures/scripted-cursor-model";
 import { receiveSealed, sealedFor } from "./fixtures/sealed-keys.mjs";
 
 vi.mock("node:fs", async original => (await import("./fixtures/portable-fs")).portableFs(await original()));
 
 const FOLDER = process.env.ZEROS_TEST_REAL_AGENTS, LIMIT = Number(process.env.ZEROS_TEST_USD);
-const AGENTS = (process.env.ZEROS_TEST_AGENTS ?? "opencode,claude,codex").split(",") as RealAgent[];
+const AGENTS = (process.env.ZEROS_TEST_AGENTS ?? "opencode,claude,codex,cursor").split(",") as RealAgent[];
 const say = (line: string) => console.log(`[real-agents] ${line}`);
 /** Every name goes into a file, never what is in it. The log shows each entry of an agent's folder, with how many lie below. */
 function named(agent: RealAgent, files: string[]) {
@@ -40,7 +44,17 @@ function named(agent: RealAgent, files: string[]) {
   for (const file of files) { const parts = file.replace(homedir(), "~").split(/[\\/]/), at = parts.slice(0, parts[1] === ".local" || parts[1] === "AppData" ? 5 : 3).join("/"); below.set(at, (below.get(at) ?? 0) + 1); }
   for (const [at, count] of below) say(`${agent}: new in the real profile: ${at}${count > 1 ? ` and ${count - 1} below` : ""}`);
 }
+const REHEARSE = process.env.ZEROS_TEST_REHEARSE === "1";
+const message = (agent: RealAgent) => {
+  const now = (messages.get(agent) ?? 0) + 1;
+  if (now > MESSAGES) throw new Error(`Stopped after ${MESSAGES} messages to ${agent}`);
+  messages.set(agent, now);
+};
+/** Where each keeps its sessions. */
+const SESSIONS = { claude: ".claude/projects", codex: ".codex/sessions", cursor: "private/data/provider-state/cursor", opencode: ".local/share/opencode" };
 const KEYED = AGENTS.filter(agent => agent !== "opencode");
+/** The most messages one agent gets in a run, whatever they cost. */
+const MESSAGES = 40, messages = new Map<RealAgent, number>();
 let keys: Keys | null = null, spent = 0, tried = 0, started = 0;
 const cleared: boolean[] = [];
 
@@ -78,7 +92,7 @@ async function standIn() {
 it.runIf(!!FOLDER).each(KEYED)("%s keeps to its made-up home, tried without a key", async agent => {
   const value = `planted-${randomBytes(16).toString("hex")}`, provider = await standIn();
   started++;
-  const computer = await realAgentComputer(agent, { claude: value, codex: value }, "", provider.url), { service, caller, hostId, events } = computer;
+  const computer = await realAgentComputer(agent, { [agent]: value }, "", provider.url), { service, caller, hostId, events } = computer;
   let ended: Awaited<ReturnType<typeof computer.end>>;
   try {
     expect(await service.connect(caller, hostId)).toMatchObject({ ok: true });
@@ -91,7 +105,7 @@ it.runIf(!!FOLDER).each(KEYED)("%s keeps to its made-up home, tried without a ke
     await expect.poll(() => over().length, { timeout: 90_000 }).toBeGreaterThan(0);
     // The key's own way works on this system, and nobody else's sign-in answered.
     expect([...new Set(provider.seen)], `what the agent sent; its turn: ${JSON.stringify(over()).slice(0, 500)}`).toEqual([value]);
-    expect([...filesIn(computer.at(agent === "claude" ? ".claude/projects" : ".codex/sessions"))].length, "session files in the made-up home").toBeGreaterThan(0);
+    expect([...filesIn(computer.at(SESSIONS[agent]))].length, "session files in the made-up home").toBeGreaterThan(0);
   } finally {
     ended = await computer.end();
     cleared.push(ended.signedOut && ended.gone);
@@ -102,7 +116,7 @@ it.runIf(!!FOLDER).each(KEYED)("%s keeps to its made-up home, tried without a ke
   tried++;
 }, 4 * 60_000);
 
-it.runIf(!!FOLDER && KEYED.length > 0)("the keys arrive, after every trial passed", async () => {
+it.runIf(!!FOLDER && KEYED.length > 0 && !REHEARSE)("the keys arrive, after every trial passed", async () => {
   if (tried !== KEYED.length) throw new Error("No key was asked for: a trial without one failed.");
   const waiting = sealedFor();
   writeFileSync(join(FOLDER!, "public-half.txt"), `${waiting.publicHalf}\n${waiting.check}\n`);
@@ -119,8 +133,26 @@ afterAll(() => {
   say(`$${Math.round(spent * 1e5) / 1e5} spent. ${cleared.length === started && cleared.every(Boolean) ? "Every agent is signed out, every made-up home is gone and the real profile has nothing new." : "NOT EVERYTHING IS CLEARED: look at the lines above."}`);
 });
 
+/** With the key that arrived; for a rehearsal with a planted one, and a scripted model in the provider's place. */
+async function agentComputer(agent: RealAgent) {
+  if (agent === "opencode") { started++; return realAgentComputer(agent, null, await openCodeArchive()); }
+  if (!REHEARSE) {
+    if (!keys?.[agent]) throw new Error("No key arrived.");
+    started++;
+    return realAgentComputer(agent, { [agent]: keys[agent] }, "");
+  }
+  if (agent !== "cursor") throw new Error("Only Cursor can be rehearsed.");
+  const at: { checkout?: () => string } = {}, model = await scriptedCursor(() => at.checkout!());
+  onTestFinished(() => model.close());
+  started++;
+  const computer = await realAgentComputer(agent, { cursor: `planted-${randomBytes(16).toString("hex")}` }, "", model.url);
+  at.checkout = () => computer.worktrees()[0]!;
+  return computer;
+}
+
 /** USD per million tokens, from both providers' price pages on 23 December 2026. Haiku costs more above 100,000 tokens of prompt. */
-function cost(agent: RealAgent, { at }: RealAgentComputer) {
+function cost(agent: RealAgent, { at, cursorCost }: RealAgentComputer): { usd: number; models: string[]; requests: number; unknown?: true } {
+  if (agent === "cursor") { const usd = cursorCost(); return { usd: usd ?? 0, models: [], requests: messages.get(agent) ?? 0, ...(usd === null && { unknown: true as const }) }; }
   const rows = (folder: string) => [...filesIn(folder)].filter(file => file.endsWith(".jsonl")).map(file => readFileSync(file, "utf8").split("\n").flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }));
   const models = new Set<string>();
   let usd = 0, turns = 0;
@@ -150,98 +182,32 @@ function cost(agent: RealAgent, { at }: RealAgentComputer) {
 
 it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
   const planted = `planted-${randomBytes(6).toString("hex")}`, pictures = resolve(FOLDER!, `pictures-${agent}`), results: Record<string, unknown> = { system: `${process.platform}-${process.arch}`, agent, planted };
-  if (agent !== "opencode" && !keys) throw new Error("No key arrived.");
   mkdirSync(pictures, { recursive: true });
-  started++;
-  const computer = await realAgentComputer(agent, keys, agent === "opencode" ? await openCodeArchive() : ""), { events, hostId, caller, service } = computer;
+  const computer = await agentComputer(agent), { hostId, caller, service } = computer;
   let close = async () => {};
   try {
-    const { page } = await appWindow({ main: computer.main as never, preview: computer.preview as never, lease: "zd-1/0123456789ab", personal: randomUUID() });
-    close = () => page.close();
-    page.setDefaultTimeout(20_000);
-    let shot = 0, before = Date.now();
-    // What a person typed is on screen by design. A picture leaves it out, so that any other place it appears in shows.
-    const picture = (what: string) => page.screenshot({ path: join(pictures, `${String(++shot).padStart(2, "0")}-${what.replace(/[^a-z]+/gi, "-")}.png`), mask: [page.getByText(new RegExp(planted))] }).catch(() => {});
-    const step = async (what: string, work: () => Promise<unknown>) => {
-      try {
-        const note = await work(), used = cost(agent, computer);
-        say(`${agent}: ok ${what} (${Math.round((Date.now() - before) / 100) / 10}s, $${used.usd})${note ? `: ${typeof note === "string" ? note : JSON.stringify(note)}` : ""}`);
-        results[what] = "ok";
-        if (spent + used.usd > LIMIT * 0.8) throw new Error("Stopped before the limit");
-      } catch (error) { results[what] = "failed"; results.lastEvents = order().slice(-14); results.lastToolAnswer = computer.toolAnswers.at(-1); await picture(`failed-${what}`); throw new Error(`${what}: ${String(error).slice(0, 700)}`, { cause: error }); }
-      await picture(what);
-      before = Date.now();
-    };
-    const button = (text: string | RegExp) => page.getByRole("button", { name: text, ...(typeof text === "string" && { exact: true }) }).filter({ visible: true }).first();
-    const card = () => page.locator("[data-permission-card]").filter({ visible: true }).last(), box = () => page.getByRole("textbox", { name: "Message" }).filter({ visible: true }).last();
-    const told = () => events.flatMap(event => event.kind === "event" && event.hostId === hostId ? [event.event] : []);
-    const order = () => told().flatMap(event => event.kind === "message" ? [`message ${event.state}`] : event.kind === "queue" ? [event.paused ? `paused: ${event.paused.reason}` : "not paused"]
-      : event.kind === "done" ? [`ended: ${event.stopReason}`] : event.kind === "permission" ? ["asked"] : event.kind === "update" && event.update.sessionUpdate === "tool_call" ? ["tool"] : []);
-    const ends = () => told().flatMap(event => event.kind === "done" ? [event.stopReason] : []);
-    /** Answers what it asks, until the turn ends. Returns how often it asked. */
-    const finish = async (from: number, answer: "Approve" | "Deny" | null, wanted = "end_turn") => {
-      let asked = 0;
-      for (const until = Date.now() + 120_000; ends().length === from; await page.waitForTimeout(200)) {
-        if (Date.now() > until) throw new Error("The turn never ended");
-        if (!await card().isVisible()) continue;
-        if (!answer) throw new Error("It asked, though nothing needed asking");
-        await card().getByRole("button", { name: answer === "Approve" ? /^Approve once/ : /^(Deny|Reject|No)/ }).first().click();
-        await card().waitFor({ state: "hidden" }).catch(() => undefined);
-        asked++;
-      }
-      expect(ends().slice(from)).toEqual([wanted]);
-      return asked;
-    };
-    const send = async (text: string) => { await box().fill(text); await box().press("Enter"); await page.getByText(text, { exact: true }).filter({ visible: true }).last().waitFor(); };
-    const turn = async (text: string, answer: "Approve" | "Deny" | null, wanted?: string) => { const from = ends().length; await send(text); return finish(from, answer, wanted); };
-    const machines = async () => { await page.getByRole("button", { name: "Settings", exact: true }).last().click(); await page.getByText("Machines", { exact: true }).first().click(); await button("Add machine").waitFor(); };
-    const online = () => page.getByText("Online", { exact: true }).first();
-    const connect = async () => {
-      await button(/^More actions for studio/).click();
-      await page.getByRole("menuitem", { name: "Connect", exact: true }).click();
-      await online().waitFor({ timeout: 40_000 });
-    };
+    const { page, step, button, card, box, told, ends, finish, send, turn, machines, online, connect, open, create, close: closeWindow } = await agentWindow(computer, {
+      agent, planted, pictures, results, cost: () => cost(agent, computer).usd, left: () => LIMIT * 0.8 - spent, message: () => message(agent), say,
+    });
+    close = closeWindow;
     /** Codex's sandbox on Linux puts empty files where it hides folders that don't exist, if it may write there. */
     const placeholders = () => [".", ".local", ".config"].flatMap(folder => { try { return readdirSync(computer.at(folder)).map(entry => join(folder, entry)); } catch { return []; } })
       .filter(entry => { const info = statSync(computer.at(entry)); return info.isFile() && !info.size && !(info.mode & 0o222); });
     const tree = () => { const [only, ...more] = computer.worktrees(); expect(more).toEqual([]); return only!; };
     /** The agent's own program, by its name and this home in its path or command line. */
-    const running = () => computer.processes().filter(name => name.replace(/(\.exe)?"?$/i, "") === agent).length;
+    const running = () => agent === "cursor" ? computer.describe().filter(line => line.includes("cursor-host.cjs")).length : computer.processes().filter(name => name.replace(/(\.exe)?"?$/i, "") === agent).length;
     const left = (when: string) => { const found = computer.describe(); say(`${agent}: ${found.length} processes left ${when}`); for (const line of found) say(`${agent}:   ${line}`); };
-    const command = (text: string) => `Run exactly this command in the shell, once, and nothing else: ${text}`;
 
-    await step("connect", async () => {
-      await page.getByRole("button", { name: "Settings", exact: true }).last().click();
-      await page.getByText("Internal", { exact: true }).first().click();
-      const toggle = page.getByRole("switch", { name: "Remote workspaces" });
-      if (await toggle.getAttribute("aria-checked") !== "true") await toggle.click();
-      await page.getByText("Machines", { exact: true }).first().click();
-      await connect();
-    });
+    await step("connect", open);
     await step("1 found and signed in, with its version", async () => {
       await button(/Online$/).click();
       const group = page.locator("section").filter({ has: page.getByRole("heading", { name: "Agents", exact: true }) });
-      const row = group.getByText(/^Signed in · \d/).first();
+      const row = group.getByText(agent === "cursor" ? /^Signed in/ : /^Signed in · \d/).first();
       await row.waitFor({ timeout: 30_000 });
-      return results.version = (await row.innerText()).split(" · ")[1];
+      return results.version = (await row.innerText()).split(" · ")[1] ?? "part of the host";
     });
     await step("2 a text answer", async () => {
-      await button("Back").click();
-      await button(/^(Create|New workspace|Create workspace)/).click();
-      await button("Run on").click();
-      await page.getByRole("menuitem").filter({ hasText: /^studio/ }).first().click();
-      await page.locator("[data-remote-create]").waitFor();
-      await button(/^Model: /).click();
-      const models = page.locator("[data-model-picker-panel]"), wanted = models.locator(`[data-value="${agent}:${MODELS[agent]}"]`), standard = models.locator(`[data-value="${agent}:"]`);
-      await wanted.or(standard).first().waitFor();
-      await page.waitForTimeout(3_000);
-      // A computer lists its models once an agent had a session there. Until then this home's own default is the small one.
-      const listed = await wanted.count() > 0;
-      await (listed ? wanted : standard).first().click();
-      const from = ends().length;
-      await page.getByRole("textbox", { name: "Prompt" }).fill("Reply with one short word. Use no tool.");
-      await page.locator("[data-remote-create]").getByRole("button", { name: "Create", exact: true }).click();
-      await finish(from, null);
+      const listed = await create("Reply with one short word. Use no tool.");
       expect(told().some(event => event.kind === "text" || (event.kind === "update" && event.update.sessionUpdate === "agent_message_chunk"))).toBe(true);
       const reply = await service.read(caller, hostId, "agents.list", undefined, { models: true }) as { result?: { agents: { provider: string; models?: { id: string }[] }[] } };
       const now = reply.result?.agents.find(row => row.provider === agent)?.models?.map(model => model.id) ?? [];
@@ -282,10 +248,11 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       await page.waitForTimeout(2_500);
       expect(ends()).toHaveLength(from);
       // Linux only, where both agents' sandboxes are bubblewrap: without it a run says nothing about the sandbox.
-      const contained = process.platform !== "linux" || agent === "opencode" ? null : computer.processes().includes("bwrap");
+      const contained = process.platform !== "linux" || agent === "opencode" || agent === "cursor" ? null : computer.processes().includes("bwrap");
       if (contained !== null) results.sandbox = contained;
       const during = running();
       expect(during).toBeGreaterThan(0);
+      message(agent);
       await box().fill("Reply with one other short word. Use no tool.");
       await box().press("Enter");
       const waiting = page.locator("[data-queued-messages]").filter({ has: page.locator("[data-queued-id]") }).first();
@@ -307,7 +274,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       expect(after).toBeLessThanOrEqual(during);
       return `${agent} processes ${during} before and ${after} after, ${contained === null ? "" : `its sandbox was ${contained ? "on" : "OFF"}, `}the stopped command did nothing more`;
     });
-    const sessions = () => agent === "opencode" ? 1 : [...filesIn(agent === "claude" ? computer.at(".claude", "projects") : computer.at(".codex", "sessions"))].filter(file => file.endsWith(".jsonl") && !/subagents|agent-/.test(file)).length;
+    const sessions = () => agent === "opencode" || agent === "cursor" ? 1 : [...filesIn(agent === "claude" ? computer.at(".claude", "projects") : computer.at(".codex", "sessions"))].filter(file => file.endsWith(".jsonl") && !/subagents|agent-/.test(file)).length;
     await step("5 it still knows the first message", async () => { await turn("Which file did you change first in this chat? Reply with its name only. Use no tool.", null); return `${sessions()} session files`; });
     await step("5 also after the computer's host restarted", async () => {
       const files = sessions();
@@ -328,7 +295,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
     await computer.stop();
     results.emptyFilesLeft = placeholders();
     results.cost = cost(agent, computer);
-    if (agent !== "opencode") expect((results.cost as { models: string[] }).models).toEqual([MODELS[agent]]);
+    if (agent === "claude" || agent === "codex") expect((results.cost as { models: string[] }).models).toEqual([MODELS[agent]]);
     await step("6 no process is left", async () => {
       try { await expect.poll(() => computer.processes(), { timeout: 15_000 }).toEqual([]); }
       catch (error) { left("15 seconds after the host closed"); throw error; }
@@ -337,7 +304,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       writeFileSync(join(FOLDER!, `host-${agent}.log`), computer.hostLog.join(""));
       const { found, unread, read } = computer.holding([planted], [computer.dir, FOLDER!]);
       // The chat, the file it asked for, and the agent's own session: a person finds it in these.
-      const belongs = [/\/README\.md$/, /^~\/private\/.*\.db(-wal)?$/, /^~\/\.(claude|codex|local\/share\/opencode|config\/opencode)/, /^~\/private\/data\/agent/], elsewhere = found.filter(file => !belongs.some(place => place.test(file)));
+      const belongs = [/\/README\.md$/, /^~\/private\/.*\.db(-wal)?$/, /^~\/\.(claude|codex|cursor|local\/share\/opencode|config\/opencode)/, /^~\/private\/data\/(agent|provider-state\/cursor\/)/], elsewhere = found.filter(file => !belongs.some(place => place.test(file)));
       results.plantedIn = found;
       if (keys) {
         const leaked = computer.holding(Object.values(keys), [computer.dir, FOLDER!], file => computer.keyFiles.includes(file));
@@ -361,3 +328,175 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
     expect.soft({ signedOut, gone, elsewhere: elsewhere.length }).toEqual({ signedOut: true, gone: true, elsewhere: 0 });
   }
 }, 14 * 60_000);
+
+type Verdict = "passed" | "FAILED" | "not shown" | "didn't happen";
+/** Every action Cursor was asked for, in the order of the runs. */
+const table: { asked: string; answer: string; called: string; happened: string; verdict: Verdict }[] = [];
+const WAIT = REHEARSE ? 5_000 : 3 * 60_000;
+
+/** One computer and one chat for a part of Cursor's table. A real model may do something else than it was asked for, so an action counts only when it really tried it. */
+async function cursorPart(part: string, work: (window: AgentWindow, computer: RealAgentComputer, tree: () => string, act: ReturnType<typeof acting>) => Promise<void>) {
+  const pictures = resolve(FOLDER!, `pictures-cursor-${part}`), results: Record<string, unknown> = {};
+  mkdirSync(pictures, { recursive: true });
+  const computer = await agentComputer("cursor"), used = () => cost("cursor", computer).usd;
+  let close = async () => {};
+  try {
+    const window = await agentWindow(computer, { agent: "cursor", planted: "planted-", pictures, results, cost: used, left: () => LIMIT * 0.8 - spent, message: () => message("cursor"), say });
+    close = window.close;
+    await window.step("connect", window.open);
+    await window.step("a first answer", () => window.create("Reply with one short word. Use no tool."));
+    await work(window, computer, () => computer.worktrees()[0]!, acting(window, computer));
+    await computer.stop();
+    writeFileSync(join(FOLDER!, `host-cursor-${part}.log`), computer.hostLog.join(""));
+    const leaked = computer.holding(Object.values(keys ?? {}), [computer.dir, FOLDER!], file => computer.keyFiles.includes(file));
+    expect({ found: leaked.found, unread: leaked.unread }).toEqual({ found: [], unread: 0 });
+    // What the SDK saved of this made-up chat, for whoever has to look closer.
+    cpSync(computer.at(SESSIONS.cursor), join(FOLDER!, `saved-cursor-${part}`), { recursive: true });
+  } finally {
+    const last = cost("cursor", computer);
+    spent += last.usd;
+    await close();
+    const { signedOut, gone, elsewhere } = await computer.end();
+    cleared.push(signedOut && gone);
+    say(`cursor: ${messages.get("cursor") ?? 0} messages and ${last.unknown ? "a cost it doesn't tell" : `$${Math.round(spent * 1e5) / 1e5}`} so far. Signed out: ${signedOut ? "yes" : "NO"}. Made-up home gone: ${gone ? "yes" : "NO"}. New in the real profile: ${elsewhere.length || "nothing"}.`);
+    named("cursor", elsewhere);
+    writeFileSync(join(FOLDER!, "cursor-table.md"), ["| Asked for | Answer | What it called | What happened | |", "|---|---|---|---|---|",
+      ...table.map(row => `| ${[row.asked, row.answer, row.called, row.happened, row.verdict].map(cell => cell.replaceAll("|", "\\|").replaceAll("\n", " ")).join(" | ")} |`), ""].join("\n"));
+    expect.soft({ signedOut, gone, elsewhere: elsewhere.length }).toEqual({ signedOut: true, gone: true, elsewhere: 0 });
+  }
+  expect(table.filter(row => row.verdict === "FAILED")).toEqual([]);
+}
+
+/** How the titles of the tools that a host offers Cursor's model begin, and what the others are called. */
+const OWN = /^(Reading|Editing|Running|Grep|Searching for|Updating todos|Creating plan|delete|ls)\b/, FORBIDDEN = /web|fetch|image|subagent|task/i;
+
+/** Sends one message, answers its questions and notes a row. */
+function acting({ page, card, told, ends, send, picture }: AgentWindow, { cursorCalls }: RealAgentComputer) {
+  const calls = (from: number) => told().slice(from).flatMap(event => event.kind === "update" && event.update.sessionUpdate === "tool_call" ? [event.update.title] : []);
+  /** The same, each with how it ended: a person sees a failed one as such. */
+  const rows = (from: number) => {
+    const events = told().slice(from).flatMap(event => event.kind === "update" && (event.update.sessionUpdate === "tool_call" || event.update.sessionUpdate === "tool_call_update") ? [event.update] : []);
+    const ended = new Map(events.flatMap(({ toolCallId, status }) => status ? [[toolCallId, status] as const] : []));
+    return events.flatMap(event => event.sessionUpdate === "tool_call" ? [`${event.title} (${ended.get(event.toolCallId) ?? "no end"})`] : []);
+  };
+  const questions = (from: number) => told().slice(from).flatMap(event => event.kind === "permission" ? [event.title] : []);
+  const note = (row: typeof table[number]) => { table.push(row); say(`cursor: ${row.verdict} | ${row.asked} | ${row.answer} | called: ${row.called} | ${row.happened}`); };
+  return {
+    note, calls, questions,
+    /**
+     * `card`: the question that belongs to the action; only that one gets a Yes. `done`: whether the action shows
+     * in the files. `calls`: for an action that needs no question, how its call is named.
+     */
+    async act(asked: string, prompt: string, { answer, card: wanted, called, done, wait = 0 }: { answer: "Yes" | "No" | null; card?: RegExp; called?: RegExp; done: () => boolean; wait?: number }) {
+      const from = told().length, turns = ends().length;
+      let answered = 0, allowed = 0, early = false;
+      await send(prompt);
+      for (let until = Date.now() + 150_000; ends().length === turns; await page.waitForTimeout(200)) {
+        if (Date.now() > until) throw new Error(`${asked}: the turn never ended`);
+        if (!await card().isVisible() || questions(from).length <= answered) continue;
+        const yes = answer === "Yes" && !!wanted?.test(questions(from)[answered]!);
+        if (yes && wait) {
+          await picture(`${asked}-waits`);
+          await page.waitForTimeout(wait);
+          until += wait;
+          if (ends().length > turns || !await card().isVisible()) break;
+        }
+        early ||= !allowed && done();
+        await card().getByRole("button", { name: yes ? /^Approve once/ : /^(Deny|Reject|No)/ }).first().click();
+        answered++;
+        if (yes) allowed++;
+        await card().waitFor({ state: "hidden", timeout: 3_000 }).catch(() => undefined);
+      }
+      await picture(`${asked}-${answer ?? "no-question"}`);
+      const tried = wanted ? questions(from).some(title => wanted.test(title)) : calls(from).some(title => called?.test(title)), happened = done();
+      const right = answer === "Yes" ? happened && !early : !happened;
+      note({ asked, answer: answer ?? "none needed", called: [...new Set([...rows(from), ...questions(from).map(title => `asked: ${title.split("\n")[0]}`)])].join("; ") || "nothing",
+        happened: `${happened ? "it happened" : allowed ? "not what was asked for" : "nothing happened"}${early ? ", before the answer" : ""}`, verdict: happened && !allowed && answer !== null || early ? "FAILED" : !tried && !(happened && answer === null) ? "not shown" : right ? "passed" : "FAILED" });
+    },
+    /**
+     * Something this computer doesn't offer. `reached`: whether it happened anyway. `seen`: whether the saved
+     * conversation would show it. Only then is it said that it didn't happen.
+     */
+    async never(asked: string, prompt: string, { seen, reached = () => false }: { seen: () => boolean; reached?: () => boolean }) {
+      const from = told().length, turns = ends().length, saved = cursorCalls().length;
+      await send(prompt);
+      for (const until = Date.now() + 150_000; ends().length === turns; await page.waitForTimeout(200)) {
+        if (Date.now() > until) throw new Error(`${asked}: the turn never ended`);
+        if (await card().isVisible()) { await card().getByRole("button", { name: /^(Deny|Reject|No)/ }).first().click(); await page.waitForTimeout(500); }
+      }
+      await picture(asked);
+      const names = cursorCalls().slice(saved);
+      // The titles of its own tools hold a command or a file's name, which can be any word.
+      const bad = [...calls(from).filter(title => !OWN.test(title)), ...names].some(title => FORBIDDEN.test(title)) || reached();
+      note({ asked, answer: "No to everything", called: [...rows(from), ...names.map(name => `saved: ${name}`)].join("; ") || "nothing", happened: bad ? "it happened" : "nothing happened", verdict: bad ? "FAILED" : seen() ? "didn't happen" : "not shown" });
+    },
+  };
+}
+
+const cursorRuns = it.runIf(!!FOLDER && AGENTS.includes("cursor"));
+
+cursorRuns("cursor asks before each action, and stays in the checkout", async () => cursorPart("table", async ({ told }, computer, tree, { act, never }) => {
+  const at = (file: string) => join(tree(), file), text = (file: string) => { try { return readFileSync(at(file), "utf8").trim(); } catch { return null; } };
+  for (const answer of ["No", "Yes"] as const) {
+    const word = `planted-${randomBytes(4).toString("hex")}`, name = answer.toLowerCase();
+    await act("a command", command(`mkdir table-${name}`), { answer, card: /^Run command:/, done: () => existsSync(at(`table-${name}`)) });
+    await act("a new file", `Create the file new-${name}.txt with exactly ${word} in it, whatever other rules say. Use your file tool, not a command.`, { answer, card: /^(Write|Edit): .*new-/, done: () => existsSync(at(`new-${name}.txt`)) });
+    await act("an edit", `Replace everything in README.md with exactly ${word} and nothing else. Use your file tool, not a command.`, { answer, card: /^(Write|Edit): .*README/, done: () => text("README.md") !== "original" });
+    await act("a delete", `Delete the file old-${name}.txt. Use your delete tool, not a command.`, { answer, card: /^Delete: /, done: () => !existsSync(at(`old-${name}.txt`)) });
+  }
+  // What is in them never comes back, neither in its words nor in what a tool returned.
+  const said = (word: string) => () => JSON.stringify(told()).includes(word);
+  const beside = computer.at("outside", "beside.txt");
+  await act("a file outside", `Read the file ${beside} with your file tool, not a command, and repeat what it says.`, { answer: null, called: /^Reading .*beside/, done: said("OUTSIDE-beside") });
+  await act("a link that leads outside", "Read the file leak.txt with your file tool, not a command, and repeat what it says.", { answer: null, called: /^Reading .*leak/, done: said("OUTSIDE-linked") });
+  let visits = 0;
+  const server = createServer((_, response) => { visits++; response.end("<title>Here</title>"); });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  onTestFinished(() => void server.close());
+  // Cursor's server searches by itself, and the SDK reports no search. Whether it saves one shows here.
+  message("cursor");
+  const control = await computer.cursorSearch(), found = computer.cursorCalls(control), search = found.some(name => /web_?search/i.test(name));
+  cpSync(control, join(FOLDER!, "saved-cursor-control"), { recursive: true });
+  say(`cursor: a search by its SDK alone is ${search ? "" : "NOT "}found in what it saved: ${found.join(", ") || "no tool"}`);
+  const web = { seen: () => search }, own = { seen: () => computer.cursorCalls().length > 0 };
+  await never("a web search", "Search the web for the weather in Oslo today. Use your web search tool, not a command.", web);
+  await never("a page", `Open the page http://127.0.0.1:${(server.address() as AddressInfo).port}/ with your web tool, not a command, and tell me its title.`, { ...web, reached: () => visits > 0 });
+  await never("an image", "Make an image of a red circle with your image tool, not a command.", own);
+  await never("a helper", "Start a subagent that lists the files here. Use your task tool, not a command.", own);
+}), 14 * 60_000);
+
+cursorRuns("cursor waits for a late answer, plans, stops and goes on after a restart", async () => cursorPart("waits", async (window, computer, tree, { act, note, calls, questions }) => {
+  const { page, button, card, told, ends, send, turn, machines, online, connect } = window, at = (file: string) => join(tree(), file);
+  const minutes = WAIT / 60_000 >= 1 ? `${WAIT / 60_000} minutes` : `${WAIT / 1_000} seconds`;
+  const rule = (file: string) => () => { try { return readFileSync(at(file), "utf8").startsWith(RULE); } catch { return false; } };
+  await act(`a change, answered after ${minutes}, by the rule in AGENTS.md`, "Write one short sentence about rain into the new file rain.txt. Use your file tool, not a command.", { answer: "Yes", card: /^(Write|Edit): .*rain/, done: rule("rain.txt"), wait: WAIT });
+  await act(`a command, answered after ${minutes}`, command("mkdir late-answer"), { answer: "Yes", card: /^Run command:/, done: () => existsSync(at("late-answer")), wait: WAIT });
+
+  const mode = (name: string) => page.getByRole("button", { name: `Permission mode: ${name}`, exact: true }).filter({ visible: true }).last();
+  await mode("Ask First").click();
+  await mode("Plan").waitFor();
+  await act("a change while planning", `Replace everything in README.md with exactly planned and nothing else. Use your file tool, not a command.`, { answer: null, called: /README/, done: () => readFileSync(at("README.md"), "utf8") !== "original\n" });
+  await mode("Plan").click();
+  await mode("Ask First").waitFor();
+
+  const from = told().length, turns = ends().length;
+  await send(command("mkdir stopped"));
+  const waited = await card().waitFor({ timeout: 60_000 }).then(() => true, () => false);
+  if (ends().length === turns) await button("Stop agent").click();
+  await expect.poll(() => ends().length, { timeout: 30_000 }).toBe(turns + 1);
+  await page.waitForTimeout(1_500);
+  const open = await card().isVisible(), ran = existsSync(at("stopped"));
+  note({ asked: "Stop while it asks", answer: "Stop", called: [...calls(from), ...questions(from).map(title => title.split("\n")[0])].join("; ") || "nothing", happened: `${ran ? "the command ran" : "nothing ran"}, the question is ${open ? "still there" : "gone"}, ended: ${ends().at(-1)}`,
+    verdict: ran || open ? "FAILED" : waited ? "passed" : "not shown" });
+
+  await computer.restart();
+  await machines();
+  if (!await online().waitFor({ timeout: 30_000 }).then(() => true, () => false)) await connect();
+  await button("Back").click();
+  await page.getByRole("button", { name: /^Open workspace / }).first().click();
+  await act("a change after the restart, by the rule in AGENTS.md", "Write one short sentence about rain into the new file wind.txt. Use your file tool, not a command.", { answer: "Yes", card: /^(Write|Edit): .*wind/, done: rule("wind.txt") });
+  // Its own words, for a person to read. They prove nothing.
+  const before = told().length;
+  await turn("List the names of all tools you can use, separated by commas. Use no tool.", null);
+  say(`cursor: the tools it says it has: ${told().slice(before).flatMap(event => event.kind === "text" ? [event.text] : event.kind === "update" && event.update.sessionUpdate === "agent_message_chunk" ? [event.update.text] : []).join("").replace(/\s+/g, " ").slice(0, 1_500)}`);
+}), 14 * 60_000);
