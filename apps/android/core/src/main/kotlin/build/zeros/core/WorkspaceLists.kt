@@ -4,6 +4,7 @@ import build.zeros.core.auth.AccountKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,6 +14,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import java.time.Clock
 import java.time.Instant
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /** One of an organization's two lists, active or archived. */
 public data class WorkspaceList(
@@ -58,12 +61,17 @@ public class WorkspaceLists(
 
     private val rows = mutableMapOf<String, Row>()
     private val reads = mutableMapOf<ArchivedFilter, Read>()
+    private val asked = linkedSetOf(ArchivedFilter.Exclude)
     private val loads = mutableMapOf<ArchivedFilter, Job>()
     private val failures = mutableMapOf<ArchivedFilter, CloudFailure>()
 
     /** Workspaces whose access ended, with the last request before that. Only a later one can bring them back. */
     private val removed = mutableMapOf<String, Int>()
     private var requests = 0
+
+    /** Workspaces to read again, one after the other, by [reading]. */
+    private val changed = linkedSetOf<String>()
+    private var reading: Job? = null
     private val saving = Mutex()
 
     private val mutableState = MutableStateFlow(WorkspaceListsState())
@@ -71,6 +79,7 @@ public class WorkspaceLists(
 
     /** Reads one list to its end. While it is being read, a second call waits for the same answer. */
     public suspend fun load(filter: ArchivedFilter) {
+        asked += filter
         val load =
             loads.getOrPut(filter) {
                 scope.launch(start = CoroutineStart.LAZY) {
@@ -86,10 +95,81 @@ public class WorkspaceLists(
         load.join()
     }
 
+    /** Reads the active list, and the archived one if it was ever asked for, from after this call on. */
+    public suspend fun refresh() {
+        for (filter in asked.toList()) {
+            loads[filter]?.join()
+            load(filter)
+        }
+    }
+
+    /**
+     * The server said that the workspace changed, or that it is new. Several changes that arrive while one is read take
+     * one more read, and many at once are read as lists.
+     */
+    public fun changed(workspaceId: String) {
+        changed += workspaceId.lowercase()
+        if (reading?.isActive == true) return
+        reading = scope.launch { readChanged() }
+    }
+
+    /** The server says each change once, so one that couldn't be read is read later. */
+    private suspend fun readChanged() {
+        var wait = FIRST_WAIT
+        while (changed.isNotEmpty()) {
+            val ids = changed.toList()
+            val isRead =
+                if (ids.size > MAX_SINGLE) {
+                    changed.clear()
+                    refresh()
+                    asked.none { failures[it]?.reason == CloudFailure.Reason.Unreachable }
+                } else {
+                    changed -= ids.first()
+                    readOne(ids.first())
+                }
+            if (isRead) {
+                wait = FIRST_WAIT
+            } else {
+                changed += ids
+                delay(wait)
+                wait = minOf(wait * 2, LONGEST_WAIT)
+            }
+        }
+    }
+
+    /** False when the server couldn't say now. */
+    private suspend fun readOne(id: String): Boolean {
+        val order = ++requests
+        val workspace =
+            try {
+                client.workspace(organizationId, id)
+            } catch (failure: CloudFailure) {
+                if (failure.isGone && order > (rows[id]?.order ?: 0)) remove(id, order)
+                return failure.reason != CloudFailure.Reason.Unreachable
+            }
+        if (order <= (removed[id] ?: 0) || order < (rows[id]?.order ?: 0)) return true
+        removed -= id
+        rows[id] = Row(order, workspace)
+        for ((filter, read) in reads.toMap()) {
+            if (id !in read.ids) reads[filter] = Read(setOf(id) + read.ids, read.at, read.isSaved)
+        }
+        publish()
+        workspace.address?.let { save(listOf(change(it, WireJson.encodeToString(workspace)))) }
+        reads.keys.forEach { saveIds(it) }
+        return true
+    }
+
+    /** The second is a workspace without an owner, which the lists leave out as well. */
+    private val CloudFailure.isGone: Boolean get() = status == 404 || code == "team_ownership_required"
+
     /** The server said that this account can't see the workspace any more. */
-    public fun remove(workspaceId: String) {
-        val id = workspaceId.lowercase()
-        removed[id] = requests
+    public fun remove(workspaceId: String): Unit = remove(workspaceId.lowercase(), requests)
+
+    private fun remove(
+        id: String,
+        order: Int,
+    ) {
+        removed[id] = maxOf(order, removed[id] ?: 0)
         val address = rows.remove(id)?.workspace?.address
         publish()
         if (address != null) save(listOf(change(address, null)))
@@ -97,22 +177,29 @@ public class WorkspaceLists(
 
     private suspend fun read(filter: ArchivedFilter) {
         publish()
+        val before = requests
         try {
             val ids = readToEnd(filter)
-            reads[filter] = Read(ids, clock.instant(), isSaved = false)
+            reads[filter] = Read(withNewer(ids, before), clock.instant(), isSaved = false)
             failures -= filter
             saveCopy(filter)
         } catch (failure: CloudFailure) {
             failures[filter] = failure
             val shown = reads[filter]
             if (shown == null && failure.reason == CloudFailure.Reason.Unreachable) {
-                openCopy(filter)
+                openCopy(filter, before)
             } else if (shown?.isSaved == true && failure.reason == CloudFailure.Reason.Refused) {
                 reads -= filter
                 save(listOf(SavedReadChange(owner, filter.savedName, value = null)))
             }
         }
     }
+
+    /** A workspace read alone after the request [before] can be missing in [ids], because its page came earlier. */
+    private fun withNewer(
+        ids: Set<String>,
+        before: Int,
+    ): Set<String> = rows.filterValues { it.order > before }.keys - ids + ids
 
     /**
      * The server's pages are in the order the workspaces were made, so one that is busy now can be on any of them. The
@@ -141,7 +228,10 @@ public class WorkspaceLists(
         return ids
     }
 
-    private suspend fun openCopy(filter: ArchivedFilter) {
+    private suspend fun openCopy(
+        filter: ArchivedFilter,
+        before: Int,
+    ) {
         val list = saved.read(account, owner, filter.savedName) ?: return
         val ids = decode<List<String>>(list.value) ?: return
         val copies = saved.readWorkspaces(account, organizationId, ROW)
@@ -150,23 +240,32 @@ public class WorkspaceLists(
             val workspace = decode<Workspace>(copy.value)
             if (workspace != null && id !in rows && id !in removed) rows[id] = Row(order = 0, workspace)
         }
-        reads[filter] = Read(ids.toSet(), list.savedAt, isSaved = true)
+        reads[filter] = Read(withNewer(ids.toSet(), before), list.savedAt, isSaved = true)
     }
 
-    /** The newest workspaces only: a phone without a connection needs no more than that. */
     private fun saveCopy(filter: ArchivedFilter) {
-        val list = workspaces(filter).orEmpty().take(MAX_SAVED)
-        val changes =
-            list.mapNotNull { workspace ->
+        val rows =
+            newest(filter).mapNotNull { workspace ->
                 workspace.address?.let { change(it, WireJson.encodeToString(workspace)) }
             }
-        val ids = WireJson.encodeToString(list.map { it.id.lowercase() })
-        save(changes + SavedReadChange(owner, filter.savedName, ids))
+        save(rows)
+        saveIds(filter)
     }
 
+    /** With the time of the whole list: one workspace read alone doesn't make the others newer. */
+    private fun saveIds(filter: ArchivedFilter) {
+        val ids = WireJson.encodeToString(newest(filter).map { it.id.lowercase() })
+        save(listOf(SavedReadChange(owner, filter.savedName, ids)), reads.getValue(filter).at)
+    }
+
+    /** A phone without a connection needs no more than these. */
+    private fun newest(filter: ArchivedFilter): List<Workspace> = workspaces(filter).orEmpty().take(MAX_SAVED)
+
     /** In the order asked for, so an older answer never lands on a newer one. */
-    private fun save(changes: List<SavedReadChange>) {
-        val at = clock.instant()
+    private fun save(
+        changes: List<SavedReadChange>,
+        at: Instant = clock.instant(),
+    ) {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             saving.withLock { saved.save(account, changes, at) }
         }
@@ -211,6 +310,9 @@ public class WorkspaceLists(
         const val ROW = "row"
         const val MAX_PAGES = 50
         const val MAX_SAVED = 200
+        const val MAX_SINGLE = 5
+        val FIRST_WAIT: Duration = 2.seconds
+        val LONGEST_WAIT: Duration = 60.seconds
 
         val ArchivedFilter.savedName: String get() = "list.$wireName"
     }

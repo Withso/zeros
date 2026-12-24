@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.io.IOException
@@ -18,6 +19,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 private const val ORGANIZATION = "22222222-2222-4222-8222-222222222222"
 
@@ -221,6 +224,264 @@ class WorkspaceListsTest {
             assertEquals(listOf("a"), lists.state.value.archived.names)
         }
 
+    @Test
+    fun `a changed workspace is read alone, and again when it changes meanwhile`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a", "b"))
+            val lists = phone.start()
+            lists.loaded()
+            phone.asked.clear()
+
+            val slow = CompletableDeferred<String>()
+            phone.answers["b"] = { slow.await() }
+            lists.changed(id("b").uppercase())
+            runCurrent()
+            phone.answer("b", one("b", title = "second"))
+            repeat(2) { lists.changed(id("b")) }
+            runCurrent()
+            assertEquals(listOf("b"), phone.asked)
+            slow.complete(one("b", title = "first"))
+            runCurrent()
+
+            assertEquals(listOf("b", "b"), phone.asked)
+            assertEquals(listOf("a", "b"), lists.active.names)
+            assertEquals(
+                "second",
+                lists.active.workspaces
+                    ?.last()
+                    ?.title,
+            )
+            phone.fail("active")
+            val copy = phone.start().loaded()
+            assertEquals("second", copy.workspaces?.last()?.title)
+        }
+
+    @Test
+    fun `a new workspace comes first, and stays when an older answer doesn't have it`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a"))
+            phone.answer("archived", page())
+            val lists = phone.start()
+            lists.loaded()
+            lists.load(ArchivedFilter.Only)
+            val slow = CompletableDeferred<String>()
+            phone.answers["active"] = { slow.await() }
+            val load = launch { lists.load(ArchivedFilter.Exclude) }
+            runCurrent()
+
+            phone.answer("b", one("b"))
+            lists.changed(id("b"))
+            runCurrent()
+            assertEquals(listOf("b", "a"), lists.active.names)
+            slow.complete(page("a"))
+            load.join()
+            assertEquals(listOf("b", "a"), lists.active.names)
+
+            phone.answer("b", one("b", archived = true))
+            lists.changed(id("b"))
+            runCurrent()
+            assertEquals(listOf("a"), lists.active.names)
+            assertEquals(listOf("b"), lists.state.value.archived.names)
+        }
+
+    @Test
+    fun `a changed workspace that isn't there any more goes, but not for lack of an answer`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a", "b"))
+            val lists = phone.start()
+            lists.loaded()
+
+            phone.fail("b", 503)
+            lists.changed(id("b"))
+            runCurrent()
+            assertEquals(listOf("a", "b"), lists.active.names)
+            phone.fail("b", 404)
+            lists.changed(id("b"))
+            advanceTimeBy(3.seconds)
+            assertEquals(listOf("a"), lists.active.names)
+
+            phone.answers["a"] = { throw refusal(409, "team_ownership_required") }
+            lists.changed(id("a"))
+            runCurrent()
+            assertEquals(emptyList(), lists.active.names)
+        }
+
+    @Test
+    fun `a change that couldn't be read is read later, less and less often`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a", "b"))
+            val lists = phone.start()
+            lists.loaded()
+            phone.asked.clear()
+
+            phone.fail("b")
+            phone.answer("a", one("a", title = "new"))
+            lists.changed(id("b"))
+            lists.changed(id("a"))
+            advanceTimeBy(5.minutes)
+            assertTrue(phone.asked.size in 8..12, "${phone.asked}")
+            assertEquals("new", lists.active.title("a"))
+
+            phone.answer("b", one("b", title = "new"))
+            advanceTimeBy(1.minutes)
+            assertEquals("new", lists.active.title("b"))
+            phone.asked.clear()
+            advanceTimeBy(5.minutes)
+            assertEquals(emptyList(), phone.asked)
+        }
+
+    @Test
+    fun `many changes that couldn't be read are read later as well`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a"))
+            val lists = phone.start()
+            lists.loaded()
+
+            phone.fail("active", 503)
+            for (name in listOf("a", "b", "c", "d", "e", "f")) lists.changed(id(name))
+            runCurrent()
+            assertEquals(listOf("a"), lists.active.names)
+            phone.answer("active", page("a", "b"))
+            advanceTimeBy(3.seconds)
+            assertEquals(listOf("a", "b"), lists.active.names)
+        }
+
+    @Test
+    fun `a late word that a workspace is gone doesn't outweigh a newer list`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a"))
+            val lists = phone.start()
+            val slow = CompletableDeferred<Unit>()
+            phone.answers["a"] = {
+                slow.await()
+                throw refusal(404, "workspace_not_found")
+            }
+            lists.changed(id("a"))
+            runCurrent()
+            lists.loaded()
+            slow.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("a"), lists.active.names)
+        }
+
+    @Test
+    fun `one workspace read alone doesn't make the saved list newer`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a", "b"))
+            val lists = phone.start()
+            lists.loaded()
+            val read = phone.now
+
+            phone.now = read.plusSeconds(3600)
+            phone.answer("b", one("b"))
+            lists.changed(id("b"))
+            runCurrent()
+            phone.fail("active")
+            assertEquals(read, phone.start().loaded().readAt)
+        }
+
+    @Test
+    fun `a workspace read alone stays when the list then opens on the saved copy`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a"))
+            phone.start().loaded()
+
+            val slow = CompletableDeferred<Unit>()
+            phone.answers["active"] = {
+                slow.await()
+                throw IOException()
+            }
+            phone.answer("b", one("b"))
+            val lists = phone.start()
+            val load = launch { lists.load(ArchivedFilter.Exclude) }
+            runCurrent()
+            lists.changed(id("b"))
+            runCurrent()
+            slow.complete(Unit)
+            load.join()
+            assertEquals(listOf("b", "a"), lists.active.names)
+        }
+
+    @Test
+    fun `an answer about a workspace that was removed meanwhile is not used`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a", "b"))
+            val lists = phone.start()
+            lists.loaded()
+            val slow = CompletableDeferred<String>()
+            phone.answers["b"] = { slow.await() }
+            lists.changed(id("b"))
+            runCurrent()
+            lists.remove(id("b"))
+            slow.complete(one("b"))
+            runCurrent()
+            assertEquals(listOf("a"), lists.active.names)
+        }
+
+    @Test
+    fun `a slow answer about one workspace never replaces a newer list`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.answer("active", page("a"))
+            val lists = phone.start()
+            val slow = CompletableDeferred<String>()
+            phone.answers["a"] = { slow.await() }
+            lists.changed(id("a"))
+            runCurrent()
+            lists.loaded()
+            slow.complete(one("a", title = "old"))
+            runCurrent()
+            assertNull(
+                lists.active.workspaces
+                    ?.single()
+                    ?.title,
+            )
+        }
+
+    @Test
+    fun `many changes read the lists that were asked for`() =
+        runTest {
+            val phone = ListPhone(this)
+            phone.fail("active")
+            val lists = phone.start()
+            lists.loaded()
+            phone.answer("active", page("a"))
+            phone.asked.clear()
+
+            for (name in listOf("a", "b", "c", "d", "e", "f", "g")) lists.changed(id(name))
+            runCurrent()
+            assertEquals(listOf("active"), phone.asked)
+            assertEquals(listOf("a"), lists.active.names)
+        }
+
+    @Test
+    fun `a refresh reads after it was asked, not only before`() =
+        runTest {
+            val phone = ListPhone(this)
+            val slow = CompletableDeferred<String>()
+            phone.answers["active"] = { slow.await() }
+            val lists = phone.start()
+            launch { lists.load(ArchivedFilter.Exclude) }
+            runCurrent()
+
+            val refresh = launch { lists.refresh() }
+            runCurrent()
+            phone.answer("active", page("a", "b"))
+            slow.complete(page("a"))
+            refresh.join()
+            assertEquals(listOf("a", "b"), lists.active.names)
+            assertEquals(2, phone.asked.size)
+        }
+
     private suspend fun WorkspaceLists.loaded(): WorkspaceList {
         load(ArchivedFilter.Exclude)
         return active
@@ -229,6 +490,13 @@ class WorkspaceListsTest {
     private val WorkspaceLists.active: WorkspaceList get() = state.value.active
 
     private val WorkspaceList.names: List<String>? get() = workspaces?.map { it.name }
+
+    private fun WorkspaceList.title(name: String): String? = workspaces?.first { it.name == name }?.title
+
+    private fun refusal(
+        status: Int,
+        code: String,
+    ) = HttpResponse(status, emptyMap(), """{"error":{"code":"$code"}}""".encodeToByteArray()).exception(Instant.EPOCH)
 }
 
 /** One phone: what it saved, and the lists started on it again and again. */
@@ -278,11 +546,17 @@ private class ListPhone(
 
     private suspend fun send(request: HttpRequest): HttpResponse {
         val uri = URI(request.url)
-        assertEquals("/v1/cloud-v2/workspaces", uri.path)
+        val path = uri.path.removePrefix("/v1/cloud-v2/workspaces")
         assertEquals("1", request.headers["X-Zeros-Team-Sharing"])
-        val query = uri.query.split("&").associate { it.substringBefore("=") to it.substringAfter("=") }
-        val list = if (query["archived"] == "only") "archived" else "active"
-        val name = listOfNotNull(list, query["cursor"]).joinToString("/")
+        val name =
+            if (path.isEmpty()) {
+                val query = uri.query.split("&").associate { it.substringBefore("=") to it.substringAfter("=") }
+                val list = if (query["archived"] == "only") "archived" else "active"
+                listOfNotNull(list, query["cursor"]).joinToString("/")
+            } else {
+                assertEquals("/${id(path.takeLast(1))}", path)
+                path.takeLast(1)
+            }
         asked += name
         val body = (answers[name] ?: throw IOException())()
         return HttpResponse(200, emptyMap(), body.encodeToByteArray())
@@ -329,10 +603,20 @@ private fun page(
     next: String? = null,
     archived: Boolean = false,
 ): String {
-    val template = Fixtures.read<WorkspaceListResponse>("workspaces-list-shared-page").workspaces.first()
-    val workspaces =
-        names.map {
-            template.copy(id = id(it), name = it, archivedAt = "2026-01-02T00:00:00.000Z".takeIf { archived })
-        }
+    val workspaces = names.map { workspace(it, archived) }
     return WireJson.encodeToString(WorkspaceListResponse(workspaces, teamSharing = 1, nextCursor = next))
+}
+
+private fun one(
+    name: String,
+    title: String? = null,
+    archived: Boolean = false,
+): String = WireJson.encodeToString(WorkspaceResponse(workspace(name, archived).copy(title = title)))
+
+private fun workspace(
+    name: String,
+    archived: Boolean,
+): Workspace {
+    val template = Fixtures.read<WorkspaceListResponse>("workspaces-list-shared-page").workspaces.first()
+    return template.copy(id = id(name), name = name, archivedAt = "2026-01-02T00:00:00.000Z".takeIf { archived })
 }

@@ -1,5 +1,7 @@
 package build.zeros.core
 
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.flow.Flow
 import java.io.IOException
 
 /** One request, as plain values, so the core decides what is sent and only the `cloud` part knows how. */
@@ -28,3 +30,28 @@ public fun interface HttpTransport {
     /** Throws [IOException] when no complete reply arrived. */
     public suspend fun send(request: HttpRequest): HttpResponse
 }
+
+/** Opens connections that stay open. A cancelled collector closes them. */
+public interface StreamTransport {
+    /** The lines of a reply, until the server ends it. Throws [StreamRefused], or [IOException] when it breaks. */
+    public fun lines(request: HttpRequest): Flow<String>
+
+    /**
+     * The messages of a WebSocket, which also sends everything put into [outgoing]. It has no other end than an
+     * exception: [StreamRefused], [SocketClosed] by the server, or [IOException] when it breaks.
+     */
+    public fun messages(
+        request: HttpRequest,
+        subprotocol: String,
+        outgoing: ReceiveChannel<String>,
+    ): Flow<String>
+}
+
+/** The server answered a request for a connection with an ordinary reply. */
+public class StreamRefused(
+    public val response: HttpResponse,
+) : Exception("$response")
+
+public class SocketClosed(
+    public val code: Int,
+) : Exception("closed $code")

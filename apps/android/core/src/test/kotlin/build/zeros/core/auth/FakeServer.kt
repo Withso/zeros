@@ -79,6 +79,7 @@ internal class FakeServer(
             AUTHENTICATE -> grant(request.fields())
             REVOKE -> revoke(request)
             ME -> withSession(request) { me() }
+            SNAPSHOT -> withSession(request) { """{"cursor":7}""" }
             else -> withSession(request) { "{}" }
         }
     }

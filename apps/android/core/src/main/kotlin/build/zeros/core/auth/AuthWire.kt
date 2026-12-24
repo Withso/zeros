@@ -116,14 +116,19 @@ internal class AuthWire(
     suspend fun send(
         request: HttpRequest,
         access: Secret?,
-    ): HttpResponse {
+    ): HttpResponse = transport.send(authorized(request, access))
+
+    fun authorized(
+        request: HttpRequest,
+        access: Secret?,
+    ): HttpRequest {
         val headers =
             buildMap {
                 putAll(request.headers)
                 put("X-Zeros-Client", config.clientHeader)
                 if (access != null) put("Authorization", "Bearer ${access.value}")
             }
-        return transport.send(HttpRequest(request.method, request.url, headers, request.body))
+        return HttpRequest(request.method, request.url, headers, request.body)
     }
 
     fun exception(response: HttpResponse): HttpException = response.exception(clock.instant())

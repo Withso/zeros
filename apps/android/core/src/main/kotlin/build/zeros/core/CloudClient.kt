@@ -36,16 +36,26 @@ public class CloudClient(
     private val workspaces = "$api/v1/cloud-v2/workspaces"
 
     public suspend fun workspaces(query: WorkspaceListQuery): WorkspaceListResponse {
-        val parameters =
-            query.parameters.joinToString(
-                "&",
-            ) { (name, value) -> "$name=${URLEncoder.encode(value, "UTF-8")}" }
+        val parameters = query.parameters.joinToString("&") { (name, value) -> "$name=${encoded(value)}" }
         val page = get("$workspaces?$parameters", WorkspaceListResponse.serializer())
         if (page.workspaces.any { it.organizationId != query.organizationId }) {
             throw CloudFailure(CloudFailure.Reason.Unreadable)
         }
         return page
     }
+
+    public suspend fun workspace(
+        organizationId: String,
+        workspaceId: String,
+    ): Workspace {
+        val workspace = get("$workspaces/${encoded(workspaceId)}", WorkspaceResponse.serializer()).workspace
+        if (workspace.organizationId != organizationId || !workspace.id.equals(workspaceId, ignoreCase = true)) {
+            throw CloudFailure(CloudFailure.Reason.Unreadable)
+        }
+        return workspace
+    }
+
+    private fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private suspend fun <T> get(
         url: String,

@@ -45,6 +45,11 @@ class RenewalTest {
 
             assertEquals("session_revoked", error.code)
             assertEquals(1, phone.server.count(FakeServer.LIST))
+            assertTrue(session.state.value is SignInState.SignedIn)
+
+            phone.server.endEverySession()
+            assertFailsWith<HttpException> { phone.list(session) }
+            assertEquals(SignInState.SignedOut(true), session.state.value)
         }
 
     @Test
