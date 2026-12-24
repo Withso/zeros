@@ -16,6 +16,7 @@ import { createRemoteDirectoryRoute, createRemoteMachineRoutes, DIRECTORY_PATH, 
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
 import { relayIssuer } from "./relay-issuer.js";
+import { purgeRemoved, startRemovedPurge } from "./removed.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const pair = () => {
@@ -577,10 +578,19 @@ suite("computers people control from another device", () => {
     const again = await w.enrolled();
     expect(again).not.toBe(machineId);
     expect((await directory(w)).machine.machineId).toBe(again);
-    await pool.query("UPDATE remote_machines SET released_at = clock_timestamp() - interval '31 days' WHERE id = $1", [machineId]);
-    w.advance(61 * 60_000);
-    await w.ask(null);
-    await vi.waitFor(async () => expect((await pool.query("SELECT id FROM remote_machines")).rows).toEqual([{ id: again }]));
+    const daysAgo = (days: number) => pool.query("UPDATE remote_machines SET released_at = clock_timestamp() - make_interval(days => $2) WHERE id = $1", [machineId, days]);
+    await daysAgo(29);
+    await purgeRemoved(pool);
+    expect((await pool.query("SELECT id FROM remote_machines")).rowCount).toBe(2);
+    await daysAgo(31);
+    // By itself, and again and again: no host asks here.
+    const stop = startRemovedPurge(pool, 20);
+    try {
+      const left = async () => (await pool.query("SELECT id FROM remote_machines")).rows;
+      await expect.poll(left).toEqual([{ id: again }]);
+      await pool.query("UPDATE remote_machines SET released_at = clock_timestamp() - interval '31 days', name = NULL WHERE id = $1", [again]);
+      await expect.poll(left).toEqual([]);
+    } finally { await stop(); }
   });
 
   it("keeps the room only a personal computer's own key names, until it is released", async () => {

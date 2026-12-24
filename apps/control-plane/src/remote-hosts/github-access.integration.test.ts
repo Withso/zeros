@@ -6,6 +6,7 @@ import { HttpError } from "../authz.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { RemoteGithubAccess, githubRoute, pullRequestRoute } from "./github-access.js";
 import { remoteGithubSigned } from "./github-contract.js";
+import { purgeRemoved } from "./removed.js";
 
 const pair = () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -117,18 +118,19 @@ test("two replicas answer once, persist only ciphertext and retry revocation aft
   expect(rows.every(r => r.repository_id === "42" && r.user_id === user && r.machine_id === machine && !r.ciphertext.includes(f.scoped))).toBe(true);
   expect([f.scoped,f.account,"owner/web"].some(value => JSON.stringify(rows).includes(value))).toBe(false);
   const count = async () => (await pool.query("SELECT 1 FROM remote_github_revocations")).rowCount;
-  await pool.query("UPDATE remote_github_access SET created_at=now()-interval '31 days'");
   await pool.query("UPDATE remote_github_revocations SET revoke_at=now()");
   await f.restart().revocations.sweep();
-  expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBe(0);
   expect(await count()).toBe(2);
   expect((await pool.query("SELECT 1 FROM remote_github_claims WHERE expires_at <= now()")).rowCount).toBe(0);
   f.state.revoked = true;
   await pool.query("UPDATE remote_github_revocations SET revoke_at=now()");
   await f.restart().revocations.sweep();
   expect(await count()).toBe(0);
+  await pool.query("UPDATE remote_github_access SET created_at=now()-interval '29 days'");
+  await purgeRemoved(pool);
+  expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBeGreaterThan(0);
   await pool.query("UPDATE remote_github_access SET created_at=now()-interval '31 days'");
-  await f.restart().revocations.sweep();
+  await purgeRemoved(pool);
   expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBe(0);
 });
 

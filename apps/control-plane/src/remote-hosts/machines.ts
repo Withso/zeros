@@ -34,7 +34,7 @@ type Capabilities = RemoteDirectory["members"][number]["projects"][number]["capa
 export const REMOTE_MACHINE_LIMITS = Object.freeze({ organization: 200, personal: REMOTE_PERSONAL_MACHINE_LIMIT, people: 200, projects: 200, devices: 20 });
 /** What an administrator may use of the largest directory a host reads. The rest is for names that grow later. */
 const EDIT_BYTES = REMOTE_DIRECTORY_MAX_BYTES - 64 * 1024;
-const HOLD_MS = 25_000, SEEN_MS = 5 * 60_000, PURGE_MS = 60 * 60_000;
+const HOLD_MS = 25_000, SEEN_MS = 5 * 60_000;
 /** Moves past every number used before it, also after a backup was restored. */
 const NEXT = (old: string, atLeast = "0") => `greatest(${old} + 1, ${atLeast}, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)`;
 
@@ -138,7 +138,6 @@ const documentOf = (machine: MachineRow, format: 1 | 2, facts: Facts, revision: 
 
 /** Computers people control from another device, who may use each, and the signed directory each one asks for. */
 export class RemoteMachines {
-  private purgedAt = 0;
   constructor(readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
     private readonly options: { now?: () => number; holdMs?: number } = {}) {}
 
@@ -164,7 +163,6 @@ export class RemoteMachines {
     const scope = { machineId: row.id, organizationId: row.org_id, ownerId: row.owner_user_id };
     if (request.formats.oldest > REMOTE_DIRECTORY_FORMATS.newest || request.formats.newest < REMOTE_DIRECTORY_FORMATS.oldest)
       throw new HttpError(409, "machine_update_required", "Update Zeros on this computer");
-    this.purge();
 
     const waiting = this.signals.open(scope);
     const until = performance.now() + (this.options.holdMs ?? HOLD_MS);
@@ -226,14 +224,6 @@ export class RemoteMachines {
         await tx.query("UPDATE remote_machines SET last_answered_at = clock_timestamp() WHERE id = $1", [machineId]);
       return revision === after ? null : documentOf(machine, format, facts, revision, nonce, this.now());
     });
-  }
-
-  /** Released machines go after 30 days. Hosts ask all the time, so this needs no worker of its own. */
-  private purge() {
-    if (this.now() - this.purgedAt < PURGE_MS) return;
-    this.purgedAt = this.now();
-    void withSystemTx(this.pool, tx => tx.query("DELETE FROM remote_machines WHERE released_at < clock_timestamp() - interval '30 days'"))
-      .catch(() => { this.purgedAt = 0; });
   }
 
   // ── People ──
