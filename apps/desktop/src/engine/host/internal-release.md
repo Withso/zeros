@@ -2,11 +2,11 @@
 
 ## Packages for Alpha
 
-People install `zeros` for Alpha on another computer with `curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh`, on a Mac with an Apple chip or on Linux (x64, arm64). It needs no administrator, changes no file of theirs and starts nothing. The program lies in `~/.local-zeros-alpha/install`, its sign-in in `~/.zeros-cli-alpha`. The same command again brings the newest version at once. `zeros uninstall` ends its service, removes the program and keeps the rest.
+People install `zeros` for Alpha on another computer with `curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh`, on a Mac with an Apple chip or on Linux (x64, arm64) with glibc 2.34 or newer, such as Ubuntu 22.04, Debian 12 or Amazon Linux 2023. `install.sh` loads the native files once before it installs anything. It needs no administrator, changes no file of theirs and starts nothing. The program lies in `~/.local-zeros-alpha/install`, its sign-in in `~/.zeros-cli-alpha`. The same command again brings the newest version at once. `zeros uninstall` ends its service, removes the program and keeps the rest.
 
 `.github/workflows/alpha-packages.yml` builds them after each Alpha app, from the same commit, while `scripts/packages/alpha.json` says `"enabled": true`. The Relay’s address they have built in is `origin` in `apps/relay/deploy/alpha.json`; the workflow “Alpha Relay” prints it, and stops if the file names another. An empty one ends the build.
 
-1. Three machines build with `scripts/packages/build.mjs`. They don't have the key. The build fails if a package of an agent's maker, or one without its licence text, is inside.
+1. Three machines build with `scripts/packages/build.mjs`. They don't have the key. The build fails if a package of an agent's maker, or one without its licence text, is inside. On Linux it also fails if a native file needs a newer glibc than that (`scripts/packages/native.mjs`), and for arm64 it compiles SQLite itself, because the file its package brings needs glibc 2.38.
 2. One job signs with `scripts/packages/sign.mjs`. It installs nothing, can't publish, and takes only builds of the same run and commit. The key (`ZEROS_PACKAGES_SIGNING_KEY`) has to belong to the public half in `install.sh`; otherwise nothing is signed and what is out stays valid. Start the workflow by hand to print that public half.
 3. `scripts/packages/try.sh` installs the signed packages on all three systems.
 4. `scripts/packages/publish.mjs` uploads them to the release `zeros-alpha`. Each file is named by its SHA-256, and one signed list for each system names the newest version, so nobody gets a mix. Three versions stay. An older one is never published over a newer one.

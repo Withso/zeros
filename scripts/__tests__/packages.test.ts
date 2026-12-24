@@ -2,10 +2,12 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { inventory } from "../internal-release/sign.mjs";
 import { bundledFolders, bundledPackages, licenseTexts } from "../packages/licenses.mjs";
+import { checkNative, sqliteForArm64Linux } from "../packages/native.mjs";
 import { listName, publicKey, readList, SYSTEMS } from "../packages/packages.mjs";
 import { githubRelease, publishPackages } from "../packages/publish.mjs";
 import { signPackages } from "../packages/sign.mjs";
@@ -20,7 +22,7 @@ function builds(version = 7, change: (facts: Record<string, unknown>, system: st
   for (const system of SYSTEMS) {
     const dir = join(root, system, "files"), [platform, arch] = system.split("-");
     mkdirSync(dir, { recursive: true });
-    for (const name of [...HOST, ...KEPT, "manager.cjs"]) writeFileSync(join(dir, name), name === "node" ? `#!/bin/sh\nfor last; do :; done\necho "ran $last with $2" | sed "s|/.*/||"\n` : `${name} of ${name === "host.cjs" ? version : system}`);
+    for (const name of [...HOST, ...KEPT, "manager.cjs"]) writeFileSync(join(dir, name), name === "node" ? `#!/bin/sh\nfor last; do :; done\n[ "$2" != -e ] || exit 0\necho "ran $last with $2" | sed "s|/.*/||"\n` : `${name} of ${name === "host.cjs" ? version : system}`);
     const facts = { platform, arch, commit, run, version, name: `0.4.1-alpha.${version}`, compatibility: {}, files: HOST, standalone: KEPT, inventory: inventory(dir, readdirSync(dir).sort()) };
     change(facts, system);
     writeFileSync(join(root, system, "facts.json"), JSON.stringify(facts));
@@ -173,16 +175,32 @@ it.runIf(process.platform === "linux")("installs with one command only what the 
   rmSync(join(served, listName(system)));
   refused(/could not be loaded/);
   // A system on which its Node can't start, such as Alpine: said in words, not by the shell alone.
-  const unfit = builds(8), into = join(folder(), "signed");
-  for (const name of SYSTEMS) {
-    const facts = join(unfit, name, "facts.json"), files = join(unfit, name, "files");
-    writeFileSync(join(files, "node"), "#!/lib/no-such-loader\n");
-    writeFileSync(facts, JSON.stringify({ ...JSON.parse(readFileSync(facts, "utf8")), inventory: inventory(files, readdirSync(files).sort()) }));
+  // The same where its Node starts, and one of the two native files doesn't load: here with this computer's own Node.
+  for (const [version, node] of [[8, "#!/lib/no-such-loader\n"], [9, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`]] as const) {
+    const unfit = builds(version), into = join(folder(), "signed");
+    for (const name of SYSTEMS) {
+      const facts = join(unfit, name, "facts.json"), files = join(unfit, name, "files");
+      writeFileSync(join(files, "node"), node);
+      writeFileSync(facts, JSON.stringify({ ...JSON.parse(readFileSync(facts, "utf8")), inventory: inventory(files, readdirSync(files).sort()) }));
+    }
+    signPackages(unfit, into, signer, { commit, run, trusted: trustedOf(signer) });
+    cpSync(into, served, { recursive: true });
+    refused(/^Zeros wasn't installed\. Its program does not start on this system\. .* glibc 2\.34 such as Ubuntu 22\.04/);
   }
-  signPackages(unfit, into, signer, { commit, run, trusted: trustedOf(signer) });
-  cpSync(into, served, { recursive: true });
-  refused(/^Zeros wasn't installed\. Its program does not start on this system\./);
 }, 120_000);
+
+it("packs no native file that a Linux we name couldn't load, nor one that doesn't say what it needs", () => {
+  const file = (...needs: string[]) => Buffer.from(["\x7fELF", "free", ...needs, "GLIBC_PRIVATE", "end"].join("\0"), "latin1");
+  expect(() => checkNative("sqlite.node", file("GLIBC_2.17", "GLIBC_2.34", "GLIBCXX_3.4.29", "CXXABI_1.3.13"))).not.toThrow();
+  expect(() => checkNative("sqlite.node", file("GLIBC_2.2.5", "GLIBC_2.38"))).toThrow("sqlite.node needs GLIBC_2.38. Our packages promise GLIBC_2.34.");
+  expect(() => checkNative("pty.node", file("GLIBC_2.17", "GLIBCXX_3.4.31"))).toThrow("pty.node needs GLIBCXX_3.4.31.");
+  for (const silent of [file(), file("GLIBCXX_3.4.22"), Buffer.alloc(0)]) expect(() => checkNative("pty.node", silent)).toThrow("pty.node doesn't say which glibc it needs.");
+  // What the check is for: the file that better-sqlite3 brings.
+  const brought = (system: string) => readFileSync(join(dirname(createRequire(import.meta.url).resolve("better-sqlite3/package.json")), "prebuilds", `${system}.node`));
+  expect(() => checkNative("sqlite.node", brought("linux-x64"))).not.toThrow();
+  expect(() => checkNative("sqlite.node", brought("linux-arm64"))).toThrow("sqlite.node needs GLIBC_2.38.");
+  expect([sqliteForArm64Linux("linux", "x64"), sqliteForArm64Linux("darwin", "arm64")]).toEqual([null, null]);
+});
 
 it("has one address for the packages in install.sh and in the program", async () => {
   const { PACKAGES } = await import("../internal-release/place.mjs") as unknown as { PACKAGES: { alpha: string } };
