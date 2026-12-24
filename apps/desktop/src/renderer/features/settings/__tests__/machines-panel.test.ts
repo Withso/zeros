@@ -54,7 +54,7 @@ let root: ReturnType<typeof createRoot>;
 const button = (text: string) => [...document.querySelectorAll("button")].find(b => b.textContent === text)!;
 const click = async (text: string) => act(async () => button(text).click());
 const dialog = () => document.querySelector('[role="dialog"]');
-function mount(saved: object[] = []) {
+function mount(saved: object[] = [], props: Parameters<typeof MachinesPanel>[0] = {}) {
   const cancel = vi.fn(async () => ({ ok: true }));
   const abandon = vi.fn(async () => ({ ok: true }));
   const forget = vi.fn(async () => ({ ok: true }));
@@ -70,7 +70,7 @@ function mount(saved: object[] = []) {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
   root = createRoot(parent);
-  act(() => root.render(createElement(MachinesPanel)));
+  act(() => root.render(createElement(MachinesPanel, props)));
   return commands;
 }
 async function paste(text: string) {
@@ -182,6 +182,8 @@ it.each(["refused", "relay-unavailable", "approval-unknown"])("removes the code 
   expect(pair).toHaveBeenCalledTimes(1);
 });
 
+/** An entry's name, without the line under it. */
+const entry = (item: HTMLElement) => item.querySelector("span > span")?.textContent ?? item.textContent;
 async function openMenu() {
   const trigger = document.querySelector<HTMLButtonElement>('[aria-label="More actions for studio-linux"]')!;
   await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
@@ -192,7 +194,7 @@ it("forgets the exact offline pairing only after confirmation", async () => {
   const { forget } = mount();
   await openMenu();
   await act(async () => document.querySelectorAll<HTMLElement>('[role="menuitem"]').forEach(row => {
-    if (row.textContent === "Forget") row.click();
+    if (entry(row) === "Forget") row.click();
   }));
   expect(dialog()?.textContent).toContain("Forget studio-linux?");
   expect(dialog()?.textContent).toContain("This Mac loses access and deletes its saved chats. Workspaces stay on studio-linux.");
@@ -207,7 +209,8 @@ it.each([true, false])("places Disconnect above Forget for a reconnecting machin
   mount();
   await openMenu();
   const rows = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-  expect(rows().slice(-2).map(item => item.textContent)).toEqual(["Disconnect", "Forget"]);
+  expect(rows().slice(-2).map(entry)).toEqual(["Disconnect", "Forget"]);
+  expect(rows().slice(-2).map(item => item.textContent)).toEqual(["DisconnectUntil you connect again", "ForgetRemoves it from this Mac only"]);
   await act(async () => rows().at(-2)!.click());
   await openMenu();
   await act(async () => rows().at(-2)!.click());
@@ -408,8 +411,8 @@ const choose = async (name: string, item: string) => {
   await act(async () => {
     document.querySelector(`[aria-label="More actions for ${name}"]`)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
-  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')], names = items.map(row => row.textContent);
-  await act(async () => items.find(row => row.textContent === item)!.click());
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')], names = items.map(entry);
+  await act(async () => items.find(row => entry(row) === item)!.click());
   return names;
 };
 
@@ -521,6 +524,24 @@ it.each([["says no", async () => false], ["fails", async () => { throw new Error
   expect([rowOf("studio-linux"), forget.mock.calls]).toEqual(["studio-linuxOffline", []]);
 });
 
+it("has the same three on the computer's own page, each with what it does", async () => {
+  state.machines = [{ ...machine, organizationId: null, connected: true, reconnects: true }];
+  state.disconnect.mockResolvedValue({ ok: true });
+  main(known);
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId })]);
+  mount([], { openMachine: { machine: null, hostId, name: "studio-linux" }, onOpenMachine: () => {} });
+  await settle();
+  const page = document.body.textContent!;
+  for (const line of ["DisconnectUntil you connect again", "ForgetRemoves it from this Mac only", "Remove from accountRemoves it from all your devices"]) expect(page).toContain(line);
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Disconnect: studio-linux"]')!.click());
+  expect(state.disconnect).toHaveBeenCalledTimes(1);
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Forget: studio-linux"]')!.click());
+  expect(dialog()?.textContent).toContain("Forget studio-linux?");
+  await click("Cancel");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Remove from account: studio-linux"]')!.click());
+  expect(dialog()?.textContent).toContain("Remove studio-linux from your account?");
+});
+
 it("says at a computer that Zeros paused, instead of Offline", async () => {
   state.machines = [{ ...machine, reconnects: true, paused: true }];
   main(known);
@@ -576,10 +597,10 @@ it("opens the page of the person's own computers and of those they administer, a
   for (const name of ["colleague", "unknown", "elsewhere"]) await openRow(name);
   expect(opened).toEqual([]);
   await openRow("studio-linux");
-  expect(document.body.textContent).toBe("Agents of studio-linux, own: true, a");
+  expect(document.body.textContent).toMatch(/^Agents of studio-linux, own: true, aAccessForget/);
   draw(null);
   await openRow("office");
-  expect(document.body.textContent).toBe("Agents of office, own: false, bPeople of office");
+  expect(document.body.textContent).toMatch(/^Agents of office, own: false, bPeople of officeAccessForget/);
 });
 
 it("opens the person's own computer that was off since the app started", async () => {

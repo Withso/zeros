@@ -43,6 +43,49 @@ const connectRefusal = (reason = "", own = false) => own && reason === "not-a-me
   : reason === "access-revoked" || reason === "access-expired" ? ENDED
     : Object.hasOwn(REFUSED, reason) ? REFUSED[reason]! : "Couldn’t connect to this machine.";
 
+/** What each way of ending it does, in the menu and on the computer's own page. */
+const ENDINGS = {
+  disconnect: { label: "Disconnect", hint: "Until you connect again" },
+  forget: { label: "Forget", hint: "Removes it from this Mac only" },
+  remove: { label: "Remove from account", hint: "Removes it from all your devices" },
+} as const;
+const EndingItem = ({ what, onSelect }: { what: keyof typeof ENDINGS; onSelect(): void }) => (
+  <DropdownMenuItem variant={what === "disconnect" ? "default" : "destructive"} onSelect={onSelect}>
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span className="text-xs leading-4.5">{ENDINGS[what].label}</span>
+      <span className="text-fg3 text-3xxs leading-4">{ENDINGS[what].hint}</span>
+    </span>
+  </DropdownMenuItem>
+);
+/** The app keeps one on this Mac connected by itself, and main refuses to disconnect it. */
+const mayDisconnect = (machine: RemoteMachine) => !machine.local && !!(machine.connected || machine.reconnects);
+async function disconnect(machine: RemoteMachine, setBusy: (busy: boolean) => void) {
+  setBusy(true);
+  try {
+    const result = await disconnectMachine(machine);
+    if (result && !result.ok) toast.error("Couldn’t save the change. Try Disconnect again.");
+  } catch {
+    toast.error("Couldn’t disconnect this machine.");
+  } finally {
+    setBusy(false);
+  }
+}
+
+/** The same three as in the list's menu, on the computer's own page. */
+function MachineEndings({ machine, onForget, onRemove }: { machine: RemoteMachine; onForget(): void; onRemove?: (() => void) | undefined }) {
+  const [busy, setBusy] = useState(false);
+  const row = (what: keyof typeof ENDINGS, run: () => void) => (
+    <SettingsRow label={ENDINGS[what].label} hint={ENDINGS[what].hint}>
+      <Button variant={what === "disconnect" ? "secondary" : "destructive-secondary"} disabled={busy} aria-label={`${ENDINGS[what].label}: ${machineName(machine.name)}`} onClick={run}>{what === "remove" ? "Remove" : ENDINGS[what].label}</Button>
+    </SettingsRow>
+  );
+  return <SettingsGroup title="Access">
+    {mayDisconnect(machine) && row("disconnect", () => void disconnect(machine, setBusy))}
+    {row("forget", onForget)}
+    {onRemove && row("remove", onRemove)}
+  </SettingsGroup>;
+}
+
 const machineIcon = <Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />;
 
 /** One of the person's own computers that this Mac was never added to. */
@@ -55,7 +98,7 @@ function UnaddedRow({ machine, onRemove }: { machine: ListedMachine; onRemove():
           <IconButton size="inline" label={`More actions for ${name}`}><Ellipsis /></IconButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem variant="destructive" onSelect={onRemove}>Remove from account</DropdownMenuItem>
+          <EndingItem what="remove" onSelect={onRemove} />
         </DropdownMenuContent>
       </DropdownMenu>
     </SettingsRow>
@@ -65,17 +108,6 @@ function UnaddedRow({ machine, onRemove }: { machine: ListedMachine; onRemove():
 function MachineRow({ machine, onForget, onRemove, onOpen }: { machine: RemoteMachine; onForget(): void; onRemove?(): void; onOpen?(): void }) {
   const [busy, setBusy] = useState(false);
   const name = machineName(machine.name);
-  const disconnect = async () => {
-    setBusy(true);
-    try {
-      const result = await disconnectMachine(machine);
-      if (result && !result.ok) toast.error("Couldn’t save the change. Try Disconnect again.");
-    } catch {
-      toast.error("Couldn’t disconnect this machine.");
-    } finally {
-      setBusy(false);
-    }
-  };
   const state = machine.noAccess ? "No access" : machine.connected ? "Online" : machine.paused ? PAUSED_BY_ZEROS : "Offline";
   const row = { leading: machineIcon, label: <bdi>{name}</bdi>, hint: machine.local ? `This Mac · ${state}` : state };
   const menu = (
@@ -91,10 +123,9 @@ function MachineRow({ machine, onForget, onRemove, onOpen }: { machine: RemoteMa
           void connectMachine(machine).then(result => { if (result && !result.ok) toast.error(connectRefusal(result.reason, machine.organizationId === null)); }, () => toast.error(connectRefusal()))
             .finally(() => setBusy(false));
         }}>Connect</DropdownMenuItem>}
-        {/* The app keeps one on this Mac connected by itself, and main refuses to disconnect it. */}
-        {!machine.local && (machine.connected || machine.reconnects) && <DropdownMenuItem onSelect={() => void disconnect()}>Disconnect</DropdownMenuItem>}
-        <DropdownMenuItem variant="destructive" onSelect={onForget}>Forget</DropdownMenuItem>
-        {onRemove && <DropdownMenuItem variant="destructive" onSelect={onRemove}>Remove from account</DropdownMenuItem>}
+        {mayDisconnect(machine) && <EndingItem what="disconnect" onSelect={() => void disconnect(machine, setBusy)} />}
+        <EndingItem what="forget" onSelect={onForget} />
+        {onRemove && <EndingItem what="remove" onSelect={onRemove} />}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -229,11 +260,20 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
     askForMachine(null);
   }, [askedRow, askedFor, mayOpenAsked, onOpenMachine]);
   useEffect(() => surfaceActive ? () => askForMachine(null) : undefined, [surfaceActive]);
+  const removal = (row: RemoteMachine) => { const mine = own.find(({ hostId }) => hostId === row.hostId); return mine && (() => setRemoving({ machine: mine, paired: row })); };
+  const endings = <>
+    {surfaceActive && dialog && dialog !== "add" && machines.some(item => item.pairing === dialog.pairing) &&
+      <ForgetMachine machine={dialog} onClose={close} />}
+    {surfaceActive && removing && <RemoveMachine machineId={removing.machine.machineId} name={removing.paired?.name ?? removing.machine.name}
+      paired={removing.paired} onClose={() => setRemoving(null)} />}
+  </>;
   if (openMachine && !gone) return (
     <>
       {opened && <MachineUpdate key={`update ${opened.pairing}`} machine={opened} computer={openMachine.name} surfaceActive={surfaceActive} />}
       {opened && <MachineAgents key={opened.pairing} machine={opened} computer={openMachine.name} own={!openMachine.machine} surfaceActive={surfaceActive} />}
       {openMachine.machine && <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} paired={opened ?? undefined} surfaceActive={surfaceActive} />}
+      {opened && <MachineEndings key={`endings ${opened.pairing}`} machine={opened} onForget={() => setDialog(opened)} onRemove={removal(opened)} />}
+      {endings}
     </>
   );
   return (
@@ -266,9 +306,9 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       )}
       <SettingsGroup title="Machines" aria-label="Machines">
         {machines.map(row => {
-          const machine = administered.get(row.hostId), mine = own.find(({ hostId }) => hostId === row.hostId);
+          const machine = administered.get(row.hostId);
           return <MachineRow key={row.pairing} machine={row} onForget={() => setDialog(row)}
-            onRemove={mine && (() => setRemoving({ machine: mine, paired: row }))}
+            onRemove={removal(row)}
             onOpen={onOpenMachine && mayOpen(row) ? () => onOpenMachine({ machine: machine ?? null, hostId: row.hostId, name: machineName(row.name) }) : undefined} />;
         })}
         {unadded.map(machine => <UnaddedRow key={machine.machineId} machine={machine} onRemove={() => setRemoving({ machine })} />)}
@@ -281,12 +321,9 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       <OfflineChats surfaceActive={surfaceActive} />
       <AgentsElsewhere machines={machines} surfaceActive={surfaceActive} />
       {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
-      {surfaceActive && dialog && dialog !== "add" && machines.some(item => item.pairing === dialog.pairing) &&
-        <ForgetMachine machine={dialog} onClose={close} />}
+      {endings}
       {surfaceActive && losing && <RemoveDevice name={losing.name} description="It can no longer open this Mac, and agents it started here stop. It deletes its saved chats when it next connects. You can add it again later."
         remove={() => change({ key: losing.key, remove: true })} onClose={() => setLosing(null)} />}
-      {surfaceActive && removing && <RemoveMachine machineId={removing.machine.machineId} name={removing.paired?.name ?? removing.machine.name}
-        paired={removing.paired} onClose={() => setRemoving(null)} />}
     </>
   );
 }
