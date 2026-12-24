@@ -119,7 +119,7 @@ struct WorkspaceHome: View {
                 if filteredOut {
                     QuietScreen(line: "No workspaces match these filters", button: "Reset filters") {
                         // Without a filter it is hidden sections that hold the workspaces back.
-                        let organization = scope.key.organizationID, filtered = store.view.changed(.filter, in: organization)
+                        let organization = scope.key.organizationID, filtered = store.homeView.changed(.filter, in: organization)
                         let sections = store.arrangement(now: today).map(\.key)
                         store.change { if filtered { $0.reset(.filter, in: organization) } else { $0.unhide(sections) } }
                     }

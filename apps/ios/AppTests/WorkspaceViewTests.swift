@@ -20,6 +20,7 @@ struct WorkspaceViewTests {
         var pullRequests: [PullRequestState] = []
         var daysAgo: Double? = 0
         var madeDaysAgo: Double = 0
+        var owner = WorkspaceOwner.mine
         var unread = false
         var draft = false
     }
@@ -39,7 +40,7 @@ struct WorkspaceViewTests {
         return RowGroups.sections(rows, in: view, organization: "org", facts: { row in
             RowFacts(name: row.id, repository: row.repository, status: row.status, archived: row.archived,
                      pullRequests: row.pullRequests, updated: row.daysAgo.map(ago), created: ago(row.madeDaysAgo),
-                     unread: row.unread, draft: row.draft)
+                     owner: row.owner, unread: row.unread, draft: row.draft)
         }, now: Self.now, calendar: Self.calendar)
     }
 
@@ -280,7 +281,7 @@ struct WorkspaceViewTests {
         let older = WorkspaceView.decoded(Data(#"{"grouping":"lastUpdated","showArchived":true,"showPullRequests":false}"#.utf8))
         #expect(older?.grouping == .recency && older?.showArchived == true && older?.needsYouOnTop == true)
         // A grouping this version doesn't know falls back to the default; the rest is kept.
-        let newer = WorkspaceView.decoded(Data(#"{"grouping":"owner","showArchived":true,"extra":1}"#.utf8))
+        let newer = WorkspaceView.decoded(Data(#"{"grouping":"assignee","showArchived":true,"extra":1}"#.utf8))
         #expect(newer?.grouping == .repository && newer?.showArchived == true)
         #expect(WorkspaceView.decoded(Data("not json".utf8)) == nil)
         #expect(WorkspaceView.decoded(nil) == nil)
@@ -338,6 +339,23 @@ struct WorkspaceViewTests {
         #expect(shown { $0.grouping = .status; $0.statuses = [.working] } == ["Working": ["busy"], "Archived": old])
     }
 
+    /// With team sharing: yours, then a teammate's that you follow. Without it nothing is left of a choice by owner.
+    @Test func workspacesAreToldApartByTheirOwner() {
+        let rows = [Row(id: "theirs", repository: "example/notes", owner: .following), Row(id: "yours")]
+        #expect(groups(rows, by: .owner).map(\.key) == [.owner(.mine), .owner(.following)])
+        #expect(sections(rows, by: .owner) == [["yours"], ["theirs"]])
+        var view = WorkspaceView()
+        view.owners = [.following]
+        #expect(groups(rows, in: view).map { $0.rows.map(\.id) } == [["theirs"], []])
+        #expect(view.withoutOwners == WorkspaceView())
+        view.grouping = .owner
+        view.subgrouping = .repository
+        #expect(view.withoutOwners == WorkspaceView())
+        view.grouping = .status
+        view.subgrouping = .owner
+        #expect(view.withoutOwners.grouping == .status && view.withoutOwners.subgrouping == .none)
+    }
+
     @Test func repositoriesAreChosenForOneOrganization() throws {
         var view = WorkspaceView()
         view.filter("example/project", true, in: "org")
@@ -346,6 +364,7 @@ struct WorkspaceViewTests {
         #expect(view.repositories == ["org": ["Example/Project"], "other": ["example/notes"]])
         view.statuses = [.idle]
         view.pullRequests = [nil, .closed]
+        view.owners = [.following]
         view.unreadOnly = true
         view.draftOnly = true
         #expect(WorkspaceView.decoded(try JSONEncoder().encode(view)) == view)

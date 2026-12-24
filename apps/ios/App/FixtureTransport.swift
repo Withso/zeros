@@ -119,6 +119,11 @@ actor FixtureTransport: ShellTransport {
             row["github"] = item.2 == "context-size" ? pull : nil
             // Yours to run, so a working row can be swiped to Stop.
             row["readOnly"] = false
+            // A teammate's workspace that you follow, among your own.
+            let theirs = item.2 == "bedrock"
+            row["creatorUserId"] = theirs ? "11111111-aaaa-4111-8111-111111111111" : sample.creatorUserId
+            row["viewerRole"] = theirs ? "member" : "creator"
+            row["following"] = theirs
             row["state"] = item.4 ?? "running"
             let when = Date().addingTimeInterval(-item.3 * 60).formatted(.iso8601)
             row["createdAt"] = when

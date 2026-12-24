@@ -124,7 +124,7 @@ final class LaunchTests: XCTestCase {
             backButton(app).tap()
             _ = app.buttons["menu-home"].waitForExistence(timeout: 2)
         }
-        let row = app.buttons["workspace-22222222-2222-4222-8222-222222222222"]
+        let row = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         let other = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertTrue(eventually { (row.value as? String)?.contains("Unsent draft") == true })

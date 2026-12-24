@@ -88,12 +88,28 @@ final class WorkspaceStore {
     /// With nothing active, Home says there are no workspaces only once the archived list was read too: unknown is never
     /// shown as none.
     var home: HomeContent {
-        if !documents(shownFilter).isEmpty { return .rows }
+        if !homeRows(shownFilter).isEmpty { return .rows }
         for filter in view.includesArchived ? [activeFilter] : [activeFilter, archivedFilter] where page(filter)?.value == nil {
             return page(filter)?.failed == true ? .unavailable : .loading
         }
-        return documents(archivedFilter).isEmpty ? .empty : .onlyArchived
+        return homeRows(archivedFilter).isEmpty ? .empty : .onlyArchived
     }
+
+    /// A list without the teammates' workspaces you don't follow. As on the Mac these stay off Home; Search finds them.
+    private func homeRows(_ filter: ListFilter) -> [CloudWorkspaceDocument] { documents(filter).filter { ownership(of: $0) != nil } }
+
+    /// Whose work a workspace is, as on the Mac; nil for a teammate's that you neither follow nor pinned.
+    private func ownership(of row: CloudWorkspaceDocument) -> WorkspaceOwner? {
+        guard let following = row.following, row.viewerRole != .known(.creator),
+              row.creatorUserId != owner.account.accountID else { return .mine }
+        return following || row.pinned == true ? .following : nil
+    }
+
+    /// Teammates share their workspaces here, so Home can tell yours from theirs.
+    var sharesTeam: Bool { documents(shownFilter).contains { $0.following != nil } }
+
+    /// The View menu's choices as far as they mean something in this organization.
+    var homeView: WorkspaceView { sharesTeam ? view : view.withoutOwners }
 
     /// Personal organizations read one list of the latest 200, archived included, and filter it here.
     func readFilter(_ filter: ListFilter) -> ListFilter { isPersonal ? ListFilter() : filter }
@@ -164,12 +180,12 @@ final class WorkspaceStore {
 
     /// Home's groups under the View menu's choices.
     func groups(now: Date) -> [RowGroup<CloudWorkspaceDocument>] {
-        RowGroups.sections(documents(shownFilter), in: view, organization: owner.organizationID, facts: facts, now: now)
+        RowGroups.sections(homeRows(shownFilter), in: homeView, organization: owner.organizationID, facts: facts, now: now)
     }
 
     /// The groups to put in order or hide.
     func arrangement(now: Date) -> [(key: RowGroupKey, count: Int?)] {
-        RowGroups.arrangement(of: documents(shownFilter).map(facts), in: view, now: now)
+        RowGroups.arrangement(of: homeRows(shownFilter).map(facts), in: homeView, now: now)
     }
 
     private func facts(_ row: CloudWorkspaceDocument) -> RowFacts {
@@ -177,7 +193,8 @@ final class WorkspaceStore {
         return RowFacts(name: row.title ?? row.name, repository: row.repository, status: status(of: row),
                         archived: row.archivedAt != nil, pullRequests: row.pullRequests.map(\.state),
                         updated: record?.activity, created: record?.creation,
-                        unread: unread.contains(row.id.lowercased()), draft: hasDraft(row))
+                        owner: ownership(of: row) ?? .following, unread: unread.contains(row.id.lowercased()),
+                        draft: hasDraft(row))
     }
 
     /// How many pages of a list are read at most, as on the Mac.
@@ -318,7 +335,7 @@ final class WorkspaceStore {
         await viewRestored()
         if refresh || page?.value == nil || savedPages.contains(readFilter) { await load() }
         // With nothing active, only archived workspaces may be left, which `home` has to know.
-        if !isPersonal, !view.includesArchived, page?.value != nil, documents(activeFilter).isEmpty,
+        if !isPersonal, !view.includesArchived, page?.value != nil, homeRows(activeFilter).isEmpty,
            refresh || page(archivedFilter)?.value == nil || savedPages.contains(readFilter(archivedFilter)) {
             await load(filter: archivedFilter)
         }
@@ -403,16 +420,18 @@ final class WorkspaceStore {
         if view.opened.first != onScreen { change { $0.open(onScreen) } }
     }
 
-    /// The repositories of Home's workspaces, the one worked in last first.
-    var usedRepositories: [String] {
+    /// The repositories of the workspaces Search looks through, the one worked in last first.
+    var usedRepositories: [String] { repositories(of: documents(shownFilter)) }
+
+    private func repositories(of rows: [CloudWorkspaceDocument]) -> [String] {
         var seen = Set<String>()
-        return documents(shownFilter).map(\.repository).filter { seen.insert($0.lowercased()).inserted }
+        return rows.map(\.repository).filter { seen.insert($0.lowercased()).inserted }
     }
 
     /// The repositories the View menu can filter by: those of Home's workspaces, and any still chosen whose last workspace
     /// left, so it can be taken off again.
     var filterableRepositories: [String] {
-        let used = usedRepositories, names = Set(used.map { $0.lowercased() })
+        let used = repositories(of: homeRows(shownFilter)), names = Set(used.map { $0.lowercased() })
         return used + (view.repositories[owner.organizationID] ?? []).filter { !names.contains($0.lowercased()) }
     }
 

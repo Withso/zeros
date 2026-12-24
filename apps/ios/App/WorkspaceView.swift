@@ -13,9 +13,14 @@ nonisolated enum WorkspaceSort: String, Codable, CaseIterable, Sendable {
 
 /// How Home groups its rows, in the order of the Mac View menu's Group.
 nonisolated enum WorkspaceGrouping: String, Codable, CaseIterable, Sendable {
-    case repository, status
+    case repository, status, owner
     case recency = "lastUpdated"
     case pullRequest, none
+}
+
+/// Whose work a workspace is: yours, or a teammate's that you follow.
+nonisolated enum WorkspaceOwner: String, Codable, CaseIterable, Sendable {
+    case mine, following
 }
 
 /// The Mac's View menu as the phone keeps it, with the groups folded away and, for Search, the workspaces opened last.
@@ -30,6 +35,7 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     var statuses: Set<WorkspaceAgentStatus> = []
     /// Nil stands for a workspace without a pull request.
     var pullRequests: Set<PullRequestState?> = []
+    var owners: Set<WorkspaceOwner> = []
     /// The repositories chosen in each organization, by its id.
     private(set) var repositories: [String: [String]] = [:]
     /// Only workspaces where an agent finished and nobody looked yet on this phone.
@@ -72,6 +78,7 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         needsYouOnTop = read(.needsYouOnTop, start.needsYouOnTop)
         statuses = read(.statuses, start.statuses)
         pullRequests = read(.pullRequests, start.pullRequests)
+        owners = read(.owners, start.owners)
         repositories = read(.repositories, start.repositories)
         unreadOnly = read(.unreadOnly, start.unreadOnly)
         draftOnly = read(.draftOnly, start.draftOnly)
@@ -91,7 +98,7 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     var includesArchived: Bool { grouping == .status ? !hides(.archived) : showArchived }
 
     /// The menu and its submenus, each with a Reset of its own.
-    enum Menu { case all, sort, filter, statuses, repositories, pullRequests, group, subgroup, show }
+    enum Menu { case all, sort, filter, statuses, repositories, pullRequests, owners, group, subgroup, show }
 
     /// Puts a menu's choices back to where they start, the repositories in this organization only. Folded groups are not
     /// one of them.
@@ -106,6 +113,7 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         if covers(.filter, .statuses) { statuses = start.statuses }
         if covers(.filter, .repositories) { repositories[organization] = nil }
         if covers(.filter, .pullRequests) { pullRequests = start.pullRequests }
+        if covers(.filter, .owners) { owners = start.owners }
         if covers(.filter) {
             unreadOnly = start.unreadOnly
             draftOnly = start.draftOnly
@@ -146,7 +154,17 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         let states: [PullRequestState?] = row.pullRequests.isEmpty ? [nil] : row.pullRequests
         return (statuses.isEmpty || statuses.contains(row.status))
             && (pullRequests.isEmpty || states.contains(where: pullRequests.contains))
+            && (owners.isEmpty || owners.contains(row.owner))
             && (!unreadOnly || row.unread) && (!draftOnly || row.draft)
+    }
+
+    /// The same choices where nobody shares workspaces, so there is no owner to choose by.
+    var withoutOwners: Self {
+        var view = self
+        view.owners = []
+        if view.subgrouping == .owner { view.subgrouping = .none }
+        if view.grouping == .owner { view.grouping = .repository }
+        return view
     }
 
     /// Archived can be hidden only as a status: under the other groupings the menu's own switch shows it.
@@ -257,6 +275,7 @@ nonisolated indirect enum RowGroupKey: Hashable, Sendable {
     case all
     case repository(String)
     case status(WorkspaceAgentStatus)
+    case owner(WorkspaceOwner)
     case pullRequest(PullRequestState?)
     case recency(RecencyGroup)
     case archived
@@ -273,6 +292,7 @@ nonisolated indirect enum RowGroupKey: Hashable, Sendable {
         case .all: "all"
         case .repository(let name): "repository:" + name.lowercased()
         case .status(let status): "status:" + status.rawValue
+        case .owner(let owner): "owner:" + owner.rawValue
         case .pullRequest(let state): "pull-request:" + (state?.rawValue ?? "none")
         case .recency(let group): "last-updated:\(group)"
         case .archived: "archived"
@@ -287,6 +307,8 @@ nonisolated indirect enum RowGroupKey: Hashable, Sendable {
         case .status(.needsYou): String(localized: "Needs you")
         case .status(.working): String(localized: "Working")
         case .status(.idle): String(localized: "Idle")
+        case .owner(.mine): String(localized: "Mine")
+        case .owner(.following): String(localized: "Following")
         case .pullRequest(.open): String(localized: "Open")
         case .pullRequest(.draft): String(localized: "Draft")
         case .pullRequest(.merged): String(localized: "Merged")
@@ -313,6 +335,7 @@ nonisolated struct RowFacts: Sendable {
     var pullRequests: [PullRequestState]
     var updated: Date?
     var created: Date?
+    var owner = WorkspaceOwner.mine
     var unread = false
     var draft = false
 }
@@ -385,6 +408,7 @@ nonisolated enum RowGroups {
                 }
                 order = repositories
             case .status: order = WorkspaceAgentStatus.allCases.map(RowGroupKey.status)
+            case .owner: order = WorkspaceOwner.allCases.map(RowGroupKey.owner)
             case .recency: order = RecencyGroup.allCases.map(RowGroupKey.recency)
             case .pullRequest: order = PullRequestState.allCases.map(RowGroupKey.pullRequest) + [.pullRequest(nil)]
             case .none: order = [.all]
@@ -395,6 +419,7 @@ nonisolated enum RowGroups {
             switch grouping {
             case .repository: spelled[row.repository.lowercased()] ?? .repository(row.repository)
             case .status: .status(row.status)
+            case .owner: .owner(row.owner)
             case .recency: .recency(RecencyGroup.of(row.updated, now: now, calendar: calendar))
             case .pullRequest: .pullRequest(row.pullRequests.first)
             case .none: .all

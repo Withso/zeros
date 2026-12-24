@@ -55,6 +55,53 @@ struct StoreTests {
         #expect(store.usedRepositories == groups.compactMap(\.key.repository))
     }
 
+    /// As on the Mac, a teammate's workspace stands on Home once you follow or pin it. Search finds every one.
+    @Test func homeLeavesOutATeammatesWorkspaceYouDoNotFollow() async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
+        func list(_ rows: [(id: String, sharing: String)]) -> ListTransport {
+            let documents = rows.map { row in
+                #"""
+                {"id":"\#(row.id)","organizationId":"org","name":"Workspace \#(row.id)","repository":"example/\#(row.id)","branch":"b",
+                 "baseBranch":"main","state":"running","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z",
+                 "placement":"cloud","version":2,"capabilities":{"design":false,"browser":false,"simulators":false,"terminal":true,
+                 "files":true,"git":true,"agents":["codex"]}\#(row.sharing)}
+                """#
+            }
+            let reply = #"{"teamSharing":1,"workspaces":[\#(documents.joined(separator: ","))],"nextCursor":null}"#
+            return ListTransport { _, query in
+                try JSONDecoder().decode(CloudWorkspaceListResponse.self, from: query.archived == .only
+                    ? Data(#"{"teamSharing":1,"workspaces":[],"nextCursor":null}"#.utf8) : Data(reply.utf8))
+            }
+        }
+        func theirs(following: Bool, pinned: Bool = false) -> String {
+            #","creatorUserId":"someone","viewerRole":"member","following":\#(following),"pinned":\#(pinned)"#
+        }
+        let yours = #","creatorUserId":"\#(owner.account.accountID)","viewerRole":"creator","following":true"#
+        let shared = WorkspaceStore(owner: owner, transport: list([
+            ("a", yours), ("b", theirs(following: true)), ("c", theirs(following: false)), ("d", theirs(following: false, pinned: true)),
+        ]), now: { .now })
+        await shared.openHome()
+        #expect(shared.sharesTeam)
+        shared.change { $0.grouping = .owner }
+        #expect(shared.groups(now: .now).map { $0.rows.map(\.id) } == [["a"], ["b", "d"]])
+        #expect(shared.filterableRepositories == ["example/a", "example/b", "example/d"])
+        #expect(shared.found("Workspace c", in: nil).map(\.id) == ["c"])
+
+        // Nothing of yours, and nothing you follow: Home is empty, not filtered.
+        let others = WorkspaceStore(owner: owner, transport: list([("c", theirs(following: false))]), now: { .now })
+        await others.openHome()
+        #expect(others.home == .empty)
+
+        // Nobody shares here: a choice by owner made in another organization changes nothing.
+        let alone = WorkspaceStore(owner: owner, transport: list([("a", ""), ("b", "")]), now: { .now })
+        await alone.openHome()
+        alone.change {
+            $0.grouping = .owner
+            $0.owners = [.following]
+        }
+        #expect(!alone.sharesTeam && alone.groups(now: .now).map(\.key) == [.repository("example/a"), .repository("example/b")])
+    }
+
     /// The account stream closes on every trip to the background and when the connection is lost. An agent at work stays
     /// at work until the stream says otherwise, and one that finished meanwhile is unread, also after a relaunch.
     @Test func anAgentAtWorkStaysAtWorkWhileTheStreamIsAway() async throws {
