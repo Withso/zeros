@@ -37,7 +37,8 @@ jobs:
           name: android-alpha-unsigned
           path: apps/android/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
-          retention-days: 1
+          # As long as the approval may wait.
+          retention-days: 30
 
   # The upload key is only here: Gradle, its plugins and the app's libraries never run on this machine.
   sign:

@@ -25,16 +25,19 @@ it("requires a fresh main dispatch, the Android checks and environment approval"
 });
 
 it("gives the upload key only to the signing step, on a machine that builds nothing", () => {
-  expect(JSON.stringify([checks, build])).not.toMatch(/secrets/);
+  const { steps, ...job } = sign;
   expect(
-    sign.steps.filter((step) => /secrets/.test(JSON.stringify(step))),
-  ).toEqual([
-    expect.objectContaining({
-      env: { ANDROID_UPLOAD_KEY: "${{ secrets.ANDROID_UPLOAD_KEY }}" },
-      run: expect.not.stringContaining("${{"),
-    }),
-  ]);
-  for (const { run, uses } of sign.steps) {
+    JSON.stringify([{ ...workflow, jobs: {} }, checks, build, job]),
+  ).not.toMatch(/secrets/i);
+  expect(steps.filter((step) => /secrets/i.test(JSON.stringify(step)))).toEqual(
+    [
+      expect.objectContaining({
+        env: { ANDROID_UPLOAD_KEY: "${{ secrets.ANDROID_UPLOAD_KEY }}" },
+        run: expect.not.stringContaining("${{"),
+      }),
+    ],
+  );
+  for (const { run, uses } of steps) {
     expect(uses ?? "").not.toMatch(/checkout/);
     expect(run ?? "").not.toMatch(/gradle/i);
     expect(run ?? "").not.toMatch(/\bset\s+-\w*x/);
