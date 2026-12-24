@@ -123,7 +123,7 @@ function nativeDesignPreview(owner: DesignPreviewOwner, input: { file: string; s
  * 64-frame batches it runs at once while the next fills. Larger levels stay
  * few: zooming in asks for many at once, and each is a large render, decode
  * and encode that would otherwise saturate the renderer mid-gesture. */
-const DESIGN_THUMBNAIL_BATCH_CONCURRENCY = 128;
+const DESIGN_THUMBNAIL_BATCH_CONCURRENCY = 192;
 const DESIGN_LARGE_PICTURE_CONCURRENCY: Partial<Record<DesignPreviewLevel, number>> = { overview: 16, detail: DESIGN_SOURCE_PREVIEW_CONCURRENCY };
 
 /** Local engines with a capture host render many frames per capture, out of
@@ -188,6 +188,9 @@ export const designFramePreviews = new DesignFramePreviews({
   concurrency: (owner, level) => (isCloudWorkspace(owner.workspaceId) ? 1
     : !thumbnailsAvailable(owner) ? DESIGN_SOURCE_PREVIEW_CONCURRENCY
     : (level && DESIGN_LARGE_PICTURE_CONCURRENCY[level]) ?? DESIGN_THUMBNAIL_BATCH_CONCURRENCY),
+  // One batch's small pictures arrive together. Were each to hold its slot
+  // until it is encoded, the next batch would leave with the first few.
+  freesOnArrival: (owner, level) => DESIGN_LARGE_PICTURE_CONCURRENCY[level] === undefined && thumbnailsAvailable(owner),
   quietMs: () => designBackgroundWork.quietRemainingMs(),
   // A render waits for a quiet slot in the canvas's background lane and then
   // leaves it, so tiles and audits never queue behind its round trip. Each

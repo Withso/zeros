@@ -62,6 +62,7 @@ function harness(options: {
   rendersFar?: (owner: DesignPreviewOwner) => boolean;
   renderGapMs?: (owner: DesignPreviewOwner) => number;
   concurrency?: (owner: DesignPreviewOwner, level?: DesignPreviewLevel) => number;
+  freesOnArrival?: (owner: DesignPreviewOwner, level: DesignPreviewLevel) => boolean;
   quietMs?: () => number;
   downscale?: (picture: Blob, width: number, height: number, level: DesignPreviewLevel) => Promise<Blob>;
 } = {}) {
@@ -97,6 +98,7 @@ function harness(options: {
     ...(options.rendersFar ? { rendersFar: options.rendersFar } : {}),
     ...(options.renderGapMs ? { renderGapMs: options.renderGapMs } : {}),
     ...(options.concurrency ? { concurrency: options.concurrency } : {}),
+    ...(options.freesOnArrival ? { freesOnArrival: options.freesOnArrival } : {}),
     ...(options.quietMs ? { quietMs: options.quietMs } : {}),
     ...(options.downscale ? { downscale: options.downscale } : {}),
   });
@@ -489,21 +491,56 @@ it("renders up to its concurrency at once, never the same picture twice, and one
   }
 });
 
-it("renders up to 128 pictures at once for a batching engine and names their owner to the scheduler", async () => {
+it("renders up to 192 pictures at once for a batching engine and names their owner to the scheduler", async () => {
   const waiting: Array<() => void> = [];
   const h = harness({
-    concurrency: () => 200,
+    concurrency: () => 300,
     render: (_owner, input) => new Promise(resolve => waiting.push(() => resolve({ sourceVersion: input.sourceVersion, theme: input.theme,
       mimeType: "image/png", width: 128, height: 80, data: PNG }))),
   });
-  h.previews.setDemand(h.token, demand(local, Array.from({ length: 140 }, (_, index) => [`f${index}.html`, 1] as [string, number])));
+  h.previews.setDemand(h.token, demand(local, Array.from({ length: 210 }, (_, index) => [`f${index}.html`, 1] as [string, number])));
   await h.settle();
-  // Bounded at 128 (two engine batches) even when an owner asks for more.
-  expect(h.renders).toHaveLength(128);
-  expect(h.scheduled.slice(0, 128).every(capture => capture?.owner === local)).toBe(true);
+  // Bounded at 192 (two engine batches and the next) even when an owner asks for more.
+  expect(h.renders).toHaveLength(192);
+  expect(h.scheduled.slice(0, 192).every(capture => capture?.owner === local)).toBe(true);
   for (const finish of waiting.splice(0)) finish();
   await h.settle();
-  expect(h.renders).toHaveLength(140);
+  expect(h.renders).toHaveLength(210);
+});
+
+it("asks for a full batch when one arrives, before its pictures are encoded", async () => {
+  // Each encoded picture used to free one slot, so the next batch left with
+  // the first few and a 1,000-frame page took many small batches.
+  const waiting: Array<() => void> = [], encodes: Array<() => void> = [];
+  const h = harness({
+    concurrency: (_owner, level) => level === "detail" ? 2 : 64,
+    freesOnArrival: (_owner, level) => level !== "detail",
+    render: (_owner, input) => new Promise(resolve => waiting.push(() => resolve({ sourceVersion: input.sourceVersion, theme: input.theme,
+      mimeType: "image/png", width: 128, height: 80, data: PNG }))),
+    encode: (png) => new Promise(resolve => encodes.push(() => resolve(png))),
+  });
+  h.previews.setDemand(h.token, demand(local, [
+    ...Array.from({ length: 4 }, (_, index) => [`d${index}.html`, 1, "detail"] as [string, number, "detail"]),
+    ...Array.from({ length: 500 }, (_, index) => [`t${index}.html`, 1] as [string, number]),
+  ]));
+  await h.settle();
+  const arrive = async () => { for (const finish of waiting.splice(0)) finish(); await h.settle(); };
+  expect(h.renders).toHaveLength(64);
+  await arrive();
+  // 62 small ones arrived and 62 are asked for at once; the two large ones
+  // keep their slots until they are encoded.
+  expect(h.renders).toHaveLength(126);
+  expect(h.renders.filter(render => render.maxDimension === 1280)).toHaveLength(2);
+  // A slow encoder holds the engine back after 128 arrived pictures.
+  await arrive();
+  await arrive();
+  await arrive();
+  expect(h.renders).toHaveLength(64 + 128);
+  expect(encodes).toHaveLength(h.renders.length);
+  while (encodes.length || waiting.length) { for (const finish of encodes.splice(0)) finish(); await arrive(); }
+  expect(new Set(h.renders.map(render => render.file)).size).toBe(504);
+  expect(h.renders).toHaveLength(504);
+  expect(h.previews.usage().producing).toBe(0);
 });
 
 it("bounds large pictures by their own level limit while small ones fill the batch", async () => {

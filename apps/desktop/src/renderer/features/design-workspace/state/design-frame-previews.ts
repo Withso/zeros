@@ -167,6 +167,9 @@ export interface DesignFramePreviewDependencies {
    * level, at once of that level. A renderer-side vector producer runs
    * several; the native capture host stays serial. */
   concurrency?(owner: DesignPreviewOwner, level?: DesignPreviewLevel): number;
+  /** Whether a picture of this level leaves its render slot when it arrives,
+   * before it is encoded (default no). For an engine that renders in batches. */
+  freesOnArrival?(owner: DesignPreviewOwner, level: DesignPreviewLevel): boolean;
   /** Remaining camera-gesture quiet time; canvas-wide notices wait for it. */
   quietMs?(): number;
   /** The canvas background lane: one task at a time, after input settles. */
@@ -210,8 +213,22 @@ interface Picture {
 
 /** Encoded pictures remain cacheable independently of visible pixel leases. */
 const POOL_MAX_ENTRIES = 10_000;
-/** At most this many pictures render at once (two batches of a batching engine). */
-const DESIGN_PREVIEW_MAX_PARALLEL = 128;
+/** At most this many pictures render at once: the two batches of a batching
+ * engine and the next one, which fills meanwhile. */
+const DESIGN_PREVIEW_MAX_PARALLEL = 192;
+/** At most this many arrived pictures wait for their encoding beside them. */
+const DESIGN_PREVIEW_MAX_ENCODING = 128;
+
+/** A picture in the making. */
+interface Production {
+  readonly controller: AbortController;
+  readonly demand: DesignPreviewDemand;
+  readonly item: DesignPreviewDemandItem;
+  readonly epoch: number;
+  readonly key: string;
+  /** Rendered, and out of its render slot. */
+  arrived?: true;
+}
 
 interface Attempt {
   failures: number;
@@ -392,7 +409,7 @@ export class DesignFramePreviews {
    * if it returns to the same owner and generation before that work ends. */
   private productionEpoch = 0;
   /** Renders in flight, and their keys so a parallel slot never repeats one. */
-  private readonly productions = new Set<{ controller: AbortController; demand: DesignPreviewDemand; item: DesignPreviewDemandItem; epoch: number; key: string }>();
+  private readonly productions = new Set<Production>();
   private readonly producingKeys = new Set<string>();
   private pumpTimer: unknown = null;
   private readonly attempts = new Map<string, Attempt>();
@@ -946,7 +963,8 @@ export class DesignFramePreviews {
     // Each level has its own limit: large pictures cost far more to render,
     // decode and encode than the small ones a batch fills.
     const running = new Map<DesignPreviewLevel, number>();
-    for (const production of this.productions) running.set(production.item.level, (running.get(production.item.level) ?? 0) + 1);
+    for (const production of this.productions)
+      if (!production.arrived) running.set(production.item.level, (running.get(production.item.level) ?? 0) + 1);
     const full = new Map<DesignPreviewLevel, boolean>();
     const levelFull = (level: DesignPreviewLevel) => {
       let value = full.get(level);
@@ -982,10 +1000,18 @@ export class DesignFramePreviews {
     return waitUntil === Infinity ? null : { waitUntil };
   }
 
+  /** Pictures that hold a render slot: all in the making, except the arrived
+   * ones up to their own bound. */
+  private rendering(): number {
+    let arrived = 0;
+    for (const production of this.productions) if (production.arrived) arrived++;
+    return this.productions.size - Math.min(arrived, DESIGN_PREVIEW_MAX_ENCODING);
+  }
+
   private pump(): void {
     if (!this.demand) return;
     const limit = Math.max(1, Math.min(DESIGN_PREVIEW_MAX_PARALLEL, Math.floor(this.deps.concurrency?.(this.demand.owner) ?? 1)));
-    if (this.productions.size >= limit) return;
+    if (this.rendering() >= limit) return;
     if (this.pumpTimer !== null) {
       this.deps.clearTimer(this.pumpTimer);
       this.pumpTimer = null;
@@ -1014,11 +1040,16 @@ export class DesignFramePreviews {
     }
     const { item, key } = next;
     const epoch = this.productionEpoch;
-    const production = { controller: new AbortController(), demand, item, epoch, key };
+    const production: Production = { controller: new AbortController(), demand, item, epoch, key };
+    const arrived = () => {
+      if (production.arrived || !this.deps.freesOnArrival?.(demand.owner, item.level)) return;
+      production.arrived = true;
+      this.pump();
+    };
     this.productions.add(production);
     this.producingKeys.add(key);
     const priority = item.near === false ? "nearby" : item.level === "detail" ? "detail" : "visible";
-    void this.deps.schedule(() => this.produce(demand, item, key, epoch, production.controller.signal, priority), {
+    void this.deps.schedule(() => this.produce(demand, item, key, epoch, production.controller.signal, priority, arrived), {
       key, signal: production.controller.signal, priority, owner: demand.owner,
     })
       .catch(() => {})
@@ -1028,7 +1059,7 @@ export class DesignFramePreviews {
         this.pump();
       });
     // Fill the remaining parallel slots with the next wanted pictures.
-    if (this.productions.size < limit) this.pump();
+    if (this.rendering() < limit) this.pump();
   }
 
   private canAccept(demand: DesignPreviewDemand, item: DesignPreviewDemandItem, epoch: number, exactLevel = false): boolean {
@@ -1042,7 +1073,7 @@ export class DesignFramePreviews {
   }
 
   private async produce(demand: DesignPreviewDemand, item: DesignPreviewDemandItem, key: string, epoch: number, signal: AbortSignal,
-    priority: "visible" | "detail" | "nearby" = "visible"): Promise<void> {
+    priority: "visible" | "detail" | "nearby", arrived: () => void): Promise<void> {
     // The lane may run this after input settled for a while; re-check that
     // the picture is still wanted and allowed.
     if (signal.aborted || !this.canAccept(demand, item, epoch, true) || this.pictures.has(key)) return;
@@ -1085,6 +1116,7 @@ export class DesignFramePreviews {
     }
     if (reply.sourceVersion !== item.sourceVersion || reply.theme !== demand.theme) return;
     const png = new Blob([decodeBase64(reply.data)], { type: "image/png" });
+    arrived();
     const encoded = await this.deps.encode(png, renderLevel).catch(() => png);
     if (!this.canAccept(demand, item, epoch)) return;
     const rendered = { blob: encoded.size > 0 && encoded.size <= png.size ? encoded : png, width: reply.width, height: reply.height };
