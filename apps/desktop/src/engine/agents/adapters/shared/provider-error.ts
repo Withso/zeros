@@ -300,6 +300,8 @@ export function normalizeProviderError(
     if (RATE_CODES.has(key)) return finish("rate-limited", code);
     if (MODEL_CODES.has(key)) return finish("model-unavailable", code);
     if (SESSION_CODES.has(key)) return finish("session-expired", code);
+    // Cursor's own code for a run that a later one replaced.
+    if (provider === "cursor" && key === "expired") return finish("session-expired", code);
     if (TERMINAL_CODES.has(key)) return finish("protocol-error", code);
     if (key === "serveroverloaded")
       return finish(

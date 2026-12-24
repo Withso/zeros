@@ -89,8 +89,8 @@ const CALLED: Partial<Record<keyof typeof EXEC, string>> = { shell: "Shell", wri
 export interface Turn {
   /** The person's message, the tools the run may use, and the whole request. */
   text: string; allowedTools?: string; excludedTools?: string; request: Buffer;
-  /** Runs one of the client's tools and returns its answer: which case it was (1: it worked, 0: the client has no such tool), and its text. */
-  exec(tool: keyof typeof EXEC, args: Message): Promise<{ outcome: number; text: string; raw: Buffer }>;
+  /** Runs one of the client's tools and returns its answer: which case it was (1: it worked, 0: the client has no such tool), and its text. A streamed command answers more than once: `until` is the case to wait for. */
+  exec(tool: keyof typeof EXEC, args: Message, until?: number): Promise<{ outcome: number; text: string; raw: Buffer }>;
   mcp(server: string, tool: string, args: Record<string, unknown>): Promise<{ outcome: number; text: string; raw: Buffer }>;
   say(text: string): void;
   /** Has the client save that the model called this tool, as a server that runs one itself does. */
@@ -132,14 +132,14 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
       blobs.forEach((blob, index) => send({ 4: { 1: 1_000 + index, 3: { 1: ids[index], 2: blob } } }));
       send({ 3: { 1: ids } });
     };
-    const exec = async (tool: keyof typeof EXEC, args: Message) => {
+    const exec: Turn["exec"] = async (tool, args, until) => {
       const id = next++, call = `call-${randomUUID()}`, [field, callId] = EXEC[tool];
       // The client starts nothing that changes something before it has stored that the call is pending.
       const through = tool === "delete" ? { namespace: "cursor", toolName: "Delete" } : tool === "mcp" ? { namespace: args[4], toolName: args[5] } : undefined;
       if (through) save("CallDynamicTool", call, through);
       else save(CALLED[tool] ?? tool, call, args);
       const raw = await new Promise<Buffer | null>(resolve => {
-        answers.set(id, resolve);
+        answers.set(id, bytes => { if (until === undefined || bytes === null || decode(bytes).has(until)) resolve(bytes); });
         send({ 2: { 1: id, 15: `exec-${id}`, [field]: { ...args, [callId]: call } } });
       });
       if (raw === null) return { outcome: 0, text: "", raw: Buffer.alloc(0) };

@@ -79,6 +79,7 @@ describe("pinned harness capability contracts", () => {
     expect(domains?.interaction.questionResponse.implementation).toBe(
       "unavailable",
     );
+    expect(domains?.backgroundWork.stopTask.implementation).toBe("harness-native");
     expect(domains?.browser.nativeSession.implementation).toBe("unavailable");
     expect(domains?.account.validateApiKey.implementation).toBe(
       "harness-native",
