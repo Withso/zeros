@@ -1592,6 +1592,7 @@ const endedRunSweep = setInterval(() => {
       observedRuns.delete(runId);
       settleElicitations(runId);
       settleToolApprovals(runId);
+      stopHostCalls(runId);
     }
   }
 }, 60_000);
@@ -1753,6 +1754,92 @@ function settleToolApprovals(runId) {
   }
 }
 
+// A host session's file and command tools run in the engine, which asks a
+// person before each change and each command: `local.fs` keeps the SDK's own
+// away from this computer, and every call on it goes over the bridge.
+const hostCalls = new Map();
+const MAX_PENDING_HOST_CALLS = 256;
+function hostCall(runId, call, args, context) {
+  const signal = context && context.signal;
+  if (!observedRuns.has(runId) || hostCalls.size >= MAX_PENDING_HOST_CALLS || (signal && signal.aborted)) {
+    return Promise.reject(new Error("The turn ended first."));
+  }
+  const callId = randomUUID();
+  return new Promise((resolve, reject) => {
+    const finish = (settle) => {
+      if (!hostCalls.delete(callId)) return;
+      if (signal) signal.removeEventListener("abort", stop);
+      settle();
+    };
+    const stop = () => finish(() => {
+      send({ k: "ev", ev: "run.hostCallStopped", runId, callId });
+      reject(new Error("The turn ended first."));
+    });
+    hostCalls.set(callId, {
+      runId, stop,
+      answer: ({ result, error }) => finish(() => typeof error === "string" ? reject(new Error(error)) : resolve(result)),
+    });
+    if (signal) signal.addEventListener("abort", stop, { once: true });
+    send({
+      k: "ev", ev: "run.hostCall", runId, callId, call, args,
+      ...(context && typeof context.toolCallId === "string" ? { toolCallId: context.toolCallId } : {}),
+    });
+  });
+}
+function stopHostCalls(runId) {
+  for (const [, pending] of hostCalls) if (pending.runId === runId) pending.stop();
+}
+/** The local options of a host session, for one run. Without a run, every tool refuses. */
+function hostToolOptions({ workspace, command }, runId = null) {
+  const call = (name, args, context) => hostCall(runId, name, args, context);
+  const rows = async function* (name, args) { yield* await call(name, args); };
+  const at = (value) => value || "/";
+  return {
+    reportedWorkspacePath: workspace,
+    fs: {
+      stat: (path) => call("stat", { path: at(path) }),
+      read: async (path) => {
+        const { text, base64 } = await call("read", { path: at(path) });
+        return typeof text === "string" ? text : new Uint8Array(Buffer.from(base64, "base64"));
+      },
+      write: async (path, contents) => {
+        await call("write", { path: at(path), ...(typeof contents === "string" ? { text: contents } : { base64: Buffer.from(contents).toString("base64") }) });
+      },
+      delete: async (path) => { await call("delete", { path: at(path) }); },
+      list: (path, options) => rows("list", { ...options, path: at(path) }),
+      glob: (pattern, path, options) => rows("glob", { ...options, pattern, path: at(path) }),
+      grep: (query) => rows("grep", { ...query, path: at(query.path) }),
+    },
+    customTools: {
+      [command.name]: {
+        description: command.description, inputSchema: command.inputSchema,
+        execute: async (args, context) => {
+          const { text, failed } = await call("command", args, context);
+          return { content: [{ type: "text", text }], isError: failed };
+        },
+      },
+    },
+  };
+}
+/**
+ * The one tool `local.fs` leaves on this computer: SDK 1.6.1's local web
+ * fetch, which asks nobody. It alone calls fetch with nothing but an address.
+ */
+let localFetchStopped = false;
+function stopLocalFetch() {
+  if (localFetchStopped) return;
+  localFetchStopped = true;
+  const original = globalThis.fetch;
+  globalThis.fetch = (...args) => args.length === 1 && typeof args[0] === "string"
+    ? Promise.reject(new Error("Not available on this computer.")) : original(...args);
+}
+/** Agent options from the engine, with a host session's tools attached. */
+function withHostTools(opts) {
+  const { zerosHostTools, ...rest } = opts || {};
+  if (zerosHostTools) stopLocalFetch();
+  return zerosHostTools ? { ...rest, local: { ...rest.local, ...hostToolOptions(zerosHostTools) } } : rest;
+}
+
 async function handle(m) {
   const { id, op } = m;
   const args = m.args || {};
@@ -1764,14 +1851,14 @@ async function handle(m) {
     case "agent.create": {
       const { zerosLocalModelCatalog, ...opts } = args;
       const agent = await withModelValidation(zerosLocalModelCatalog, () =>
-        Agent.create(withLocalStore(opts)),
+        Agent.create(withLocalStore(withHostTools(opts))),
       );
       ok(id, registerAgent(agent));
       return;
     }
     case "agent.resume": {
       const agent = await withModelValidation(args.zerosLocalModelCatalog, () =>
-        Agent.resume(args.agentId, withLocalStore(args.opts)),
+        Agent.resume(args.agentId, withLocalStore(withHostTools(args.opts))),
       );
       ok(id, registerAgent(agent));
       return;
@@ -1807,7 +1894,8 @@ async function handle(m) {
       const observeConnection = args.observers && args.observers.connection === true;
       const observeElicitation = args.observers && args.observers.elicitation === true;
       const observeToolApproval = args.observers && args.observers.toolApproval === true;
-      if (observeDelta || observeStep || observeConnection || observeElicitation || observeToolApproval) {
+      const hostTools = args.observers && args.observers.hostTools;
+      if (observeDelta || observeStep || observeConnection || observeElicitation || observeToolApproval || hostTools) {
         observedRuns.add(runId);
       }
       if (observeDelta) {
@@ -1852,6 +1940,7 @@ async function handle(m) {
       if (observeToolApproval) {
         local.onToolApproval = (request, context) => approveTool(runId, request, context);
       }
+      if (hostTools) Object.assign(local, hostToolOptions(hostTools, runId));
       if (Object.keys(local).length) sendOptions.local = local;
       const sendStartedAt = Date.now();
       let run;
@@ -1870,6 +1959,7 @@ async function handle(m) {
         observedRuns.delete(runId);
         settleElicitations(runId);
         settleToolApprovals(runId);
+        stopHostCalls(runId);
         throw error;
       }
       const timing = {
@@ -1931,6 +2021,7 @@ async function handle(m) {
         observedRuns.delete(args.runId);
         settleElicitations(args.runId);
         settleToolApprovals(args.runId);
+        stopHostCalls(args.runId);
       }
       debugCursorTransport(
         `run ${args.runId} wait completed (status=${String(
@@ -1974,6 +2065,7 @@ async function handle(m) {
         observedRuns.delete(args.runId);
         settleElicitations(args.runId);
         settleToolApprovals(args.runId);
+        stopHostCalls(args.runId);
         entry.cancelled = true;
         entry.endedAt = entry.endedAt || Date.now();
         try {
@@ -2002,6 +2094,12 @@ async function handle(m) {
           false,
         );
       }
+      ok(id, null);
+      return;
+    }
+    case "hostCall.respond": {
+      const pending = hostCalls.get(args.callId);
+      if (pending) pending.answer(args);
       ok(id, null);
       return;
     }

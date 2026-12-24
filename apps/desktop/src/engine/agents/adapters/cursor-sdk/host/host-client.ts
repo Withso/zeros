@@ -247,6 +247,7 @@ export class CursorHostClient {
   /** Tool approvals the person has not answered yet; the host withdraws one
    *  when its run is cancelled or ends. */
   private readonly toolApprovals = new Map<string, { runId: string; controller: AbortController }>();
+  private readonly hostCalls = new Map<string, { runId: string; controller: AbortController }>();
   /** Captured from a `fatal` line so the rejection that follows host death can
    *  explain WHY (e.g. @cursor/sdk couldn't load) instead of "host exited". */
   private fatalMessage: string | null = null;
@@ -350,7 +351,7 @@ export class CursorHostClient {
       }
       case "ev": {
         const runId = typeof m.runId === "string" ? m.runId : String(m.runId);
-        if (m.ev === "run.connection" || m.ev === "run.elicitation" || m.ev === "run.toolApproval" || m.ev === "run.toolApprovalSettled") {
+        if (m.ev === "run.connection" || m.ev === "run.elicitation" || m.ev === "run.toolApproval" || m.ev === "run.toolApprovalSettled" || m.ev === "run.hostCall" || m.ev === "run.hostCallStopped") {
           this.runCallback(runId, m);
           return;
         }
@@ -385,6 +386,10 @@ export class CursorHostClient {
       } catch {
         /* observation is inert */
       }
+      return;
+    }
+    if (m.ev === "run.hostCall" || m.ev === "run.hostCallStopped") {
+      this.hostCall(runId, m, callbacks);
       return;
     }
     if (m.ev === "run.toolApproval" || m.ev === "run.toolApprovalSettled") {
@@ -450,7 +455,38 @@ export class CursorHostClient {
       );
   }
 
+  /** A host session's file or command tool, which this engine runs. */
+  private hostCall(runId: string, m: Record<string, unknown>, callbacks: CursorLocalSendCallbacks | undefined): void {
+    const { callId, call, args, toolCallId } = m;
+    if (typeof callId !== "string") return;
+    if (m.ev === "run.hostCallStopped") {
+      this.hostCalls.get(callId)?.controller.abort();
+      this.hostCalls.delete(callId);
+      return;
+    }
+    const answer = (settled: { result: unknown } | { error: string }) => {
+      this.hostCalls.delete(callId);
+      void this.request("hostCall.respond", { callId, ...settled }).catch(() => {});
+    };
+    const run = callbacks?.hostTools?.run;
+    if (!run || typeof call !== "string") return answer({ error: "Not available on this computer." });
+    const controller = new AbortController();
+    this.hostCalls.set(callId, { runId, controller });
+    void Promise.resolve()
+      .then(() => run(call, args, { signal: controller.signal, ...(typeof toolCallId === "string" ? { toolCallId } : {}) }))
+      .then(result => answer({ result: result ?? null }), error => answer({ error: error instanceof Error ? error.message : "This tool failed." }));
+  }
+
+  private stopHostCalls(runId?: string): void {
+    for (const [callId, pending] of this.hostCalls) {
+      if (runId !== undefined && pending.runId !== runId) continue;
+      this.hostCalls.delete(callId);
+      pending.controller.abort();
+    }
+  }
+
   private withdrawToolApprovals(runId?: string): void {
+    this.stopHostCalls(runId);
     for (const [approvalId, pending] of this.toolApprovals) {
       if (runId !== undefined && pending.runId !== runId) continue;
       this.toolApprovals.delete(approvalId);
@@ -710,10 +746,10 @@ export class CursorHostClient {
       const queue = new AsyncMsgQueue<HostRunQueueItem>();
       this.queues.set(runId, queue);
       const { onDelta, onStep, onNativePromptStage, local, ...rest } = options ?? {};
-      const { onConnectionStateChange, onMcpElicitation, onToolApproval, ...wireLocal } = local ?? {};
+      const { onConnectionStateChange, onMcpElicitation, onToolApproval, hostTools, ...wireLocal } = local ?? {};
       const wireOptions = local ? { ...rest, local: wireLocal } : rest;
-      if (onConnectionStateChange || onMcpElicitation || onToolApproval)
-        this.runCallbacks.set(runId, { onConnectionStateChange, onMcpElicitation, onToolApproval });
+      if (onConnectionStateChange || onMcpElicitation || onToolApproval || hostTools)
+        this.runCallbacks.set(runId, { onConnectionStateChange, onMcpElicitation, onToolApproval, hostTools });
       const observe = (stage: "native_write" | "sdk_run_created") => {
         try { void Promise.resolve(onNativePromptStage?.(stage)).catch(() => {}); } catch { /* observation is inert */ }
       };
@@ -732,6 +768,7 @@ export class CursorHostClient {
               ...(typeof onConnectionStateChange === "function" ? { connection: true } : {}),
               ...(typeof onMcpElicitation === "function" ? { elicitation: true } : {}),
               ...(typeof onToolApproval === "function" ? { toolApproval: true } : {}),
+              ...(hostTools ? { hostTools: hostTools.offered } : {}),
             },
           },
           CONTROL_REQUEST_TIMEOUT_MS,

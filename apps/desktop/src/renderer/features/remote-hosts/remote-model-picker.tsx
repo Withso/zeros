@@ -13,6 +13,7 @@ const NOTHING = () => {};
 /** Why an agent can't start there now. Undefined: it can. */
 export function agentReason({ allowed, runtime, signIn, unavailable }: RemoteAgentRow): string | undefined {
   if (!allowed || unavailable.includes("not-allowed")) return "Not allowed there";
+  if (unavailable.includes("unsupported-platform")) return "Not available there";
   if (unavailable.includes("not-installed") || !runtime) return "Not installed there";
   if (signIn !== "signed-in" && signIn !== "configured") return "Not signed in there";
   return runtime.supported && !unavailable.length ? undefined : "Not available there";

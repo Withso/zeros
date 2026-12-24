@@ -4,6 +4,7 @@ import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { openBoundedFileSync } from "../../../files/bounded-read-sync";
 import { AgentFailureError } from "../../types";
 import type { AcpSessionGuard } from "../acp/descriptor";
 import { openCodeCheckoutInstructions } from "../opencode/checkout-instructions";
@@ -71,19 +72,20 @@ async function privateFolder(dir: string): Promise<string> {
   return dir;
 }
 
-async function plainFile(file: string): Promise<string | null> {
+/** Null where nothing or no ordinary file has that name. A file another chat's start replaces meanwhile is still read whole. */
+function plainFile(file: string): string | null {
   try {
-    if (!(await lstat(file)).isFile()) return null;
-    return await readFile(file, "utf8");
+    const fd = openBoundedFileSync(file, path.dirname(file));
+    try { return fs.readFileSync(fd, "utf8"); } finally { fs.closeSync(fd); }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (["ENOENT", "ELOOP", "EISDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
     throw error;
   }
 }
 
 /** Whole or not at all, since another chat's Antigravity may be reading it. */
 async function put(file: string, text: string): Promise<void> {
-  if (await plainFile(file) === text) return;
+  if (plainFile(file) === text) return;
   const stage = `${file}.${randomUUID()}.tmp`;
   try {
     await writeFile(stage, text, { mode: 0o600, flag: "wx" });
@@ -114,7 +116,7 @@ async function accountDenies(home: string): Promise<string[]> {
 
 async function settings(file: string): Promise<Record<string, unknown>> {
   try {
-    return z.record(z.string(), z.unknown()).parse(JSON.parse(await plainFile(file) ?? "{}"));
+    return z.record(z.string(), z.unknown()).parse(JSON.parse(plainFile(file) ?? "{}"));
   } catch {
     return {};
   }
@@ -122,10 +124,10 @@ async function settings(file: string): Promise<Record<string, unknown>> {
 
 /** Kept, so a chat finds its agent again after a restart. */
 async function secret(file: string): Promise<string> {
-  const saved = await plainFile(file);
+  const saved = plainFile(file);
   if (saved && /^[0-9a-f]{64}$/.test(saved)) return saved;
   await put(file, randomBytes(32).toString("hex"));
-  return await plainFile(file) ?? "";
+  return plainFile(file) ?? "";
 }
 
 const agent = (name: string, description: string, tools: readonly string[], hooks: string, body: string, helpers: readonly string[] = []) => [
