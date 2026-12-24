@@ -5,7 +5,7 @@
 //
 //   node --import tsx apps/desktop/electron/remote-hosts/__tests__/relay-journey-host.ts
 //     --name <linux|windows> --relay <origin> --preview <slot>/<lease> --handover <private folder>
-//     [--wait-minutes 40] [--window-seconds 315] [--clicks [--windows 2] | --agents]
+//     [--wait-minutes 40] [--window-seconds 315] [--clicks [--windows 2] | --agents | --cursor]
 //
 // With --clicks the computer is enrolled for the person who signs in, their
 // device is paired with `zeros host invite`, and every change comes from
@@ -15,6 +15,10 @@
 // With --agents the computer is enrolled the same way, and its repository is
 // retired once the device is paired: there is nothing to work on, and the app
 // manages its agents (agents-proof.ts). Those are scripts, on a Mac or Linux.
+//
+// With --cursor it keeps its repository, and the app installs Cursor there and
+// works in one workspace (last-clicks.ts). Its downloads stop half way until
+// the first one was cancelled, so there is time to cancel it on any network.
 //
 // With --pull-request <owner/name> --repository <a clone of it> its agent asks
 // for pull requests in a copy of that clone, by clicks as well. Relay is asked
@@ -26,7 +30,7 @@
 // invitation, a code, a phrase or a sign-in address.
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -38,7 +42,7 @@ import { callHostAdmin } from "../../../src/engine/host/admin-channel";
 import { managedOpenCode } from "../../../src/engine/host/__tests__/managed-opencode";
 import { createPrivateWindowsProfile } from "../../../src/engine/host/windows-profile";
 import { stagingTarget } from "../../../../relay/src/staging-proof";
-import { before, CUES, GRANT, handover, pause, printOf, PULL, REPOSITORY, TYPED, type Answered, type Confirmed, type Invited, type Pasted } from "./relay-journey-handover";
+import { before, CANCELLED, CLEAN, CUES, GRANT, handover, pause, printOf, PULL, REPOSITORY, TYPED, type Answered, type Confirmed, type Invited, type Pasted } from "./relay-journey-handover";
 import type { AgentsDone, AgentsReady } from "./agents-proof";
 import { installScriptedLogins } from "./scripted-agent-logins";
 import { EDITED, offlineOpenCode, promptFor, scriptedOpenCodeModel } from "./scripted-opencode-model";
@@ -57,11 +61,11 @@ const { values: options } = parseArgs({ options: {
   name: { type: "string" }, relay: { type: "string" }, preview: { type: "string" }, handover: { type: "string" },
   "wait-minutes": { type: "string", default: "40" }, "window-seconds": { type: "string", default: "315" },
   "pull-request": { type: "string" }, repository: { type: "string" }, organization: { type: "string" },
-  clicks: { type: "boolean", default: false }, agents: { type: "boolean", default: false }, windows: { type: "string", default: "1" },
+  clicks: { type: "boolean", default: false }, agents: { type: "boolean", default: false }, cursor: { type: "boolean", default: false }, windows: { type: "string", default: "1" },
 } });
 
 /** The person clicks, on their own enrolled computer. */
-const project = options["pull-request"], personal = options.clicks || options.agents || !!project;
+const project = options["pull-request"], personal = options.clicks || options.agents || options.cursor || !!project;
 /** What the person's clicks left. The prints are compared with the app's own. */
 interface Clicked { repositoryUntouched: boolean; workspaces: number; committed: boolean; clean: boolean; note: string | null; saved: string | null; setup: boolean; run: boolean }
 /** What the pull requests left: the commits of each workspace, and everyone they name. */
@@ -93,7 +97,7 @@ async function main() {
   const { name, relay, preview } = options;
   const wait = Number(options["wait-minutes"]) * minutes, window = Number(options["window-seconds"]) * seconds;
   if (!name || !/^[a-z0-9-]{1,32}$/.test(name) || !relay || !preview || !/^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/.test(preview) ||
-      (options.agents && (options.clicks || windows)) || (project && (options.clicks || options.agents || !options.repository || !RemoteGithubProjectSchema.safeParse(project).success)) || !options.handover || !["1", "2"].includes(options.windows) || !(wait > 0) || !(window > 2 * CLOSING)) throw new Failed("Check the arguments.");
+      (options.agents && (options.clicks || windows)) || (options.cursor && (options.clicks || options.agents || !!project || windows)) || (project && (options.clicks || options.agents || !options.repository || !RemoteGithubProjectSchema.safeParse(project).success)) || !options.handover || !["1", "2"].includes(options.windows) || !(wait > 0) || !(window > 2 * CLOSING)) throw new Failed("Check the arguments.");
   const origin = stagingTarget(relay);
   const files = handover(resolve(options.handover));
   const interrupted = new AbortController();
@@ -111,7 +115,7 @@ async function main() {
   const home = windows ? join(base, ".zj-" + randomBytes(4).toString("hex")) : mkdtempSync(join(base, ".zj-"));
   if (windows) createPrivateWindowsProfile(home);
   const temp = join(home, "t"), repo = join(home, "repo"), release = join(home, "release");
-  const profile = join(home, "p");
+  const profile = join(home, "p"), goOn = join(home, "go-on");
   mkdirSync(temp, { mode: 0o700 });
   const inherited = windows ? ["PATH", "SystemRoot", "windir", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData",
     "PROCESSOR_ARCHITECTURE", "COMPUTERNAME", "USERNAME", "USERDOMAIN"] : ["PATH", "USER", "LOGNAME"];
@@ -225,7 +229,7 @@ async function main() {
     }
   }
   async function start(first: boolean, signal: AbortSignal) {
-    const next = host = terminal(["host", "start", "--relay", origin, ...atProfile, ...(first ? ["--preview", preview!] : []), ...(options.agents ? [] : ["--terminal"])],
+    const next = host = terminal(["host", "start", "--relay", origin, ...atProfile, ...(first ? ["--preview", preview!] : []), ...(options.agents || options.cursor ? [] : ["--terminal"])],
       first ? [hostPrompt, loginPrompt] : [hostPrompt]);
     let ended = false;
     void next.exit.then(() => { ended = true; });
@@ -235,7 +239,7 @@ async function main() {
       await pause(100, signal);
     }
     reserved = true;
-    if (!options.agents && next.text().includes("terminals are unavailable")) throw new Unable("This machine cannot isolate a workspace terminal.");
+    if (!options.agents && !options.cursor && next.text().includes("terminals are unavailable")) throw new Unable("This machine cannot isolate a workspace terminal.");
     return next;
   }
   async function stop() {
@@ -278,10 +282,12 @@ async function main() {
       model = await scriptedOpenCodeModel({ folder: home, profile, executable: managedOpenCode(home)!.executable }, project ? message =>
         message.includes(PULL.again) ? asks(PULL.second) : message.includes(PULL.empty) ? asks(PULL.nothing) : message.includes(PULL.ask) ? asks(PULL.title)
           : message.includes("Commit all changes.") ? { command: shellCommand("git add -A && git commit -q -m Walk"), lines: 0 }
-          : message.includes(promptFor("allow")) ? writes(written) : message.includes(promptFor("revoke")) ? writes(randomUUID()) : { command: "", lines: 1 } : options.clicks ? message =>
+          : message.includes(promptFor("allow")) ? writes(written) : message.includes(promptFor("revoke")) ? writes(randomUUID()) : { command: "", lines: 1 } : options.clicks || options.cursor ? message =>
         message.includes(promptFor("allow")) ? writes(written)
           : message.includes("Commit all changes.") ? { command: shellCommand("git add -A && git commit -q -m Walk"), lines: 0 } : { command: "", lines: 1 } : undefined);
     }
+    // After OpenCode, whose own download isn't to wait.
+    if (options.cursor) Object.assign(env, { NODE_OPTIONS: `--import=${fileURLToPath(new URL("fixtures/preview-fetch.mjs", import.meta.url))}`, ZEROS_JOURNEY_HOLD: goOn, ZEROS_JOURNEY_PACE: String(8 * seconds) });
     step("make a repository and a host profile");
     if (project) {
       run("git", ["clone", "-q", "--no-hardlinks", resolve(options.repository!), repo], 2 * minutes);
@@ -486,8 +492,9 @@ setInterval(() => {}, 1000);
     await says("Type the code");
     asked.type(code);
     // An organization's computer asks nothing more: its list of people decides.
-    await says(options.agents || options.organization ? "Device approved" : "Allowed a full terminal.");
+    await says(options.agents || options.cursor || options.organization ? "Device approved" : "Allowed a full terminal.");
     if (options.agents) return emptyComputer(signal);
+    if (options.cursor) return cursorComputer(signal);
     if (project) {
       step("serve the device");
       await files.take("done.json", signal, say);
@@ -526,6 +533,29 @@ setInterval(() => {}, 1000);
     await pause(LAST, signal);
   }
 
+  async function cursorComputer(signal: AbortSignal) {
+    step("wait for Cursor's first installation to be cancelled");
+    const over = new AbortController(), either = AbortSignal.any([signal, over.signal]);
+    void files.take("done.json", either, say).then(() => over.abort(new Failed("The app stopped before that.")), () => {});
+    await files.take(CANCELLED, either, say);
+    over.abort();
+    const versions = join(home, ".zeros-host", "agent-runtimes", "cursor"), left = () => existsSync(versions) ? readdirSync(versions, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).length : 0;
+    // The app hears of the cancelling before the computer has thrown its files away.
+    for (let tries = 0; left(); tries++) {
+      if (tries === 40) throw new Failed("The cancelled installation left files behind.");
+      await pause(250, signal);
+    }
+    writeFileSync(goOn, "");
+    files.write(CLEAN, {});
+    step("wait for the clicks");
+    await files.take("done.json", signal, say);
+    step("compare what the clicks left");
+    const [tree, ...others] = trees(), said = (...args: string[]) => run("git", args, 30 * seconds, tree).trim();
+    if (!left()) throw new Failed("Cursor is not there.");
+    if (existsSync(join(home, ".cursor", "sdk", "auth.json"))) throw new Failed("Cursor is signed in.");
+    if (!tree || others.length || said("log", "-1", "--format=%s") !== "Walk" || said("status", "--porcelain") || !disk().repository.untouched) throw new Failed("The workspace is not as the clicks left it.");
+  }
+
   async function emptyComputer(signal: AbortSignal) {
     step("take its only repository away");
     cli(["host", "repositories", "retire", REPOSITORY, ...atProfile]);
@@ -552,7 +582,7 @@ setInterval(() => {}, 1000);
   };
   await attempt("stop the host", stop);
   if (opened) report.seconds["host stopped"] = Math.round((Date.now() - opened) / 100) / 10;
-  if (head && !options.agents) await attempt("read what is on disk", () => { 
+  if (head && !options.agents && !options.cursor) await attempt("read what is on disk", () => { 
     if (project) report.published = published(); else if (options.clicks) report.clicked = clicked(); else report.disk = disk();
   });
   report.modelRequests = model?.seen.context.length ?? 0;
@@ -583,7 +613,7 @@ setInterval(() => {}, 1000);
     throw new Failed("What is on disk is not what the clicks left.");
   if (project && !(report.published?.repositoryUntouched && report.published.clean && report.published.commits.sort().join() === "0,2"))
     throw new Failed("What is on disk is not what the pull requests left.");
-  if (options.agents || project) return finished();
+  if (options.agents || options.cursor || project) return finished();
   const [workspace, ...others] = report.disk?.workspaces ?? [];
   if (!did && (!report.disk?.repository.untouched || !workspace || others.length || workspace.edited !== "approved" || workspace.files["denied.txt"] ||
       report.modelRequests !== 2)) throw new Failed("What is on disk is not what the journey left.");
