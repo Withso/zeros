@@ -632,6 +632,17 @@ export class HostAgentSessions {
       .map(([chatId, session]) => { this.sessions.delete(chatId); return this.retireIdle(gateway, chatId, session); }));
   }
 
+  /**
+   * Ends each session between turns whose person may no longer run its last one, with whatever that turn left running:
+   * nobody could see it or stop it. A running turn ends by its own check.
+   */
+  recheck(): void {
+    const { gateway } = this;
+    if (!gateway) return;
+    for (const [chatId, session] of [...this.sessions])
+      if (!this.turns.has(chatId) && !authorized(() => session.commands.allowed())) void this.letGo(gateway, chatId, session);
+  }
+
   private allowed(turn: Turn): boolean {
     if (turn.abort.signal.aborted) return false;
     if (authorized(turn.authorize)) return true;
