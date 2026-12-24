@@ -207,6 +207,9 @@ importers:
       '@vscode/ripgrep':
         specifier: ^1.18.0
         version: 1.18.0
+      '@wonder-design/icons-react':
+        specifier: 1.0.2
+        version: 1.0.2(react@18.3.1)
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -3843,6 +3846,11 @@ packages:
 
   '@webgpu/types@0.1.21':
     resolution: {integrity: sha512-pUrWq3V5PiSGFLeLxoGqReTZmiiXwY3jRkIG5sLLKjyqNxrwm/04b4nw7LSmGWJcKk59XOM/YRTUwOzo4MMlow==}
+
+  '@wonder-design/icons-react@1.0.2':
+    resolution: {integrity: sha512-4zfAU5JNRXQhNVaNbzw9Yv8+qmbnqq16px456bfkl0YJypw0ASfJP84IMwFa91GlOOUyF6dsCMnu/JulxaQZQA==}
+    peerDependencies:
+      react: '>=18'
 
   '@xmldom/xmldom@0.8.15':
     resolution: {integrity: sha512-/5NV/vDALVFDXgLmfsy9TRCBlKwO2LNBFzpzvb9iIj+jR+eSc6DLYYvVOdivT/jm7MtU6TebYuRmzEOI7w40UA==}
@@ -10426,6 +10434,10 @@ snapshots:
       '@vscode/ripgrep-win32-x64': 1.18.0
 
   '@webgpu/types@0.1.21': {}
+
+  '@wonder-design/icons-react@1.0.2(react@18.3.1)':
+    dependencies:
+      react: 18.3.1
 
   '@xmldom/xmldom@0.8.15': {}
 

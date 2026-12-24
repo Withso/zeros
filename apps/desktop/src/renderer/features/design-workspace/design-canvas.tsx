@@ -41,7 +41,7 @@ import { useActiveChatId } from "../../state/workspace-store";
 import { useInternalFeatureActive } from "../settings/internal-features";
 import { DesignPageTools, useDesignCanvasAsk } from "./design-page-tools";
 import { DESIGN_CLICKED_CONTROL, designFocusedControlKeepsKey } from "./design-focused-control-keys";
-import { DesignSelectionTools, designSelectionPanelShortcut, toggleDesignSelectionPanel } from "./design-selection-tools";
+import { DESIGN_PRESSED, DesignSelectionTools, designSelectionPanelShortcut, toggleDesignSelectionPanel } from "./design-selection-tools";
 
 import {
   DESIGN_FRAME_COORDINATE_LIMIT,
@@ -6935,7 +6935,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       if (selectionPanel && workspaceId) {
         event.preventDefault();
-        if (event.repeat) return;
+        // A held value would lose the panel under it.
+        if (event.repeat || viewport.hasAttribute(DESIGN_PRESSED)) return;
         toggleDesignSelectionPanel(workspaceId, selectionPanel);
         // A closed panel cannot keep the focus its own row or field held.
         if (!viewport.contains(document.activeElement)) viewport.focus({ preventScroll: true });
@@ -10051,7 +10052,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           <DesignSelectionTools workspaceId={workspaceId} viewport={viewportRef} world={worldRef} frames={frameViews}
             frameElement={frameElementOf}
             targets={activeTool === "select" && !inlineTextEdit && !renamingFrame && !currentPlayback ? paintedSelectedTargets : NO_SELECTED_TARGETS}
-            moving={selectionOverlaySuppressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
+            moving={selectionOverlaySuppressed} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
             askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk} />
         ) : null}
         {askRequested ? (
