@@ -175,8 +175,7 @@ export async function prepareAntigravityHost(dir: string, cwd: string, home = ho
 
   return {
     args: ["--gemini-dir", dir, `--agent=${name}`],
-    // 1.5.23 connects to these, and doesn't say so.
-    guard: { mcpTransports: { http: true }, check: request => check(request, dir, checks, empty), decide: (tool, servers) => decide(tool, servers, checkout) },
+    guard: { check: request => check(request, dir, checks, empty), decide: (tool, servers) => decide(tool, servers, checkout) },
   };
 }
 
@@ -190,7 +189,7 @@ async function check(request: Parameters<AcpSessionGuard["check"]>[0], dir: stri
   const { sessionId } = z.object({ sessionId: z.uuid() }).parse(await request("session/new", { cwd: empty, mcpServers: [] }));
   try {
     await request("session/prompt", { sessionId, prompt: [{ type: "text", text: CHECK + id }] });
-    if (await plainFile(mark) === null) throw unavailable();
+    if (plainFile(mark) === null) throw unavailable();
   } finally {
     await request("session/close", { sessionId }).catch(() => undefined);
     const cli = path.join(dir, "antigravity-cli");
