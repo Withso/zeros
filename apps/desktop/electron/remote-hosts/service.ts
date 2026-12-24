@@ -1358,12 +1358,17 @@ export class RemoteHostsService {
     this.tries.delete(hostId);
     const { generation } = this;
     this.asking.add(hostId);
+    // The computer's own signed word, from an earlier connection.
+    const told = this.current()?.status(hostId).reading?.state === "access-revoked";
     try {
       void this.watchAccess(hostId);
-      const reply = await this.reach(caller, hostId);
+      const reply = await this.reach(caller, hostId), controller = this.current();
       // Relay's word is all a computer that was removed can leave behind. "Ended": the host turned this device away before Relay heard of it.
-      if (!reply.ok && ["relay-pass-revoked", "relay-room-expired", "relay-ended"].includes(this.current()?.status(hostId).reading?.cause ?? "") && await this.removedAtZeros(hostId))
-        return refuse("access-revoked");
+      if (!reply.ok && controller && this.generation === generation &&
+          ["relay-pass-revoked", "relay-room-expired", "relay-ended"].includes(controller.status(hostId).reading?.cause ?? "")) {
+        if (told) this.endAccess(controller, hostId);
+        if (told || await this.removedAtZeros(hostId)) return refuse("access-revoked");
+      }
       if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
       return reply;
     } finally {

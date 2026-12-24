@@ -28,6 +28,7 @@ import { decodeStoredAgentMessage, type AgentMessage } from "@zeros/protocol/age
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { AppDevice } from "../../../shared/local-devices";
 import { isMacMessage, MAC_REFUSALS, type MacRefusal, type MacSelection } from "../../../shared/mac-access";
+import { ListedPairings } from "../reconnect-list";
 import { DevControllerRelay } from "../controller-relay";
 import { RemoteHostController } from "../controller";
 import { controllerResources } from "../direct-controller";
@@ -746,6 +747,17 @@ it("says that access ended also while the Relay still takes the removed device's
   expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
   tell();
   expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
+});
+
+it("says each time that access ended, also when Zeros hasn't named the removed device yet", { timeout: 60_000 }, async () => {
+  const { m, device, hostId } = await paired(), [row] = await m.devices();
+  vi.spyOn(ListedPairings.prototype, "has").mockReturnValue(false);
+  onTestFinished(() => { vi.restoreAllMocks(); });
+  expect(await m.devices(row!.key)).toEqual([]);
+  await vi.waitFor(() => expect(connected(device)).toBe(false), { timeout: 1_000 });
+  await vi.waitFor(() => expect(m.zeros.kept[0]!.devices).toEqual([]), { timeout: 1_000 });
+  for (let n = 0; n < 2; n += 1) expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
+  expect(device.service.hosts(caller).hosts[0]).toMatchObject({ connected: false });
 });
 
 it.each(["remote access is off", "Zeros doesn't answer"])("keeps a device out that was removed while %s, and lets the other one back in", { timeout: 90_000 }, async kind => {

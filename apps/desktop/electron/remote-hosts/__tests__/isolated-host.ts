@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { spawn } from "node-pty";
 import { stagingTarget } from "../../../../relay/src/staging-proof";
+import { hostEnvironment } from "./fixtures/host-environment";
 import { Failed } from "./live-shared-desktop";
 import { before, handover, pause } from "./relay-journey-handover";
 
@@ -55,7 +56,7 @@ async function main() {
   const home = mkdtempSync(join(realpathSync.native(homedir()), ".zi-")), profile = join(home, "p"), repo = join(home, "web"), temp = join(home, "t"), mark = "zi" + randomBytes(6).toString("hex");
   mkdirSync(temp, { mode: 0o700 });
   const env: Record<string, string> = {
-    ...Object.fromEntries(["PATH", "USER", "LOGNAME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]!]])),
+    ...hostEnvironment(),
     HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp, SHELL: "/bin/bash", ZEROS_WALK: mark,
     ...(process.env.ZEROS_JOURNEY_PRELOAD && { NODE_OPTIONS: `--import=${process.env.ZEROS_JOURNEY_PRELOAD}`, ZEROS_JOURNEY_PREVIEW: process.env.ZEROS_JOURNEY_PREVIEW! }),
   };

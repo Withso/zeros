@@ -27,6 +27,7 @@ import { managedOpenCode } from "../../../src/engine/host/__tests__/managed-open
 import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
 import { hostProfileLayout, hostStateDbFile } from "../../../src/engine/host/profile";
 import { stagingTarget } from "../../../../relay/src/staging-proof";
+import { hostEnvironment } from "./fixtures/host-environment";
 import { before, handover, pause as pauseFor, type Confirmed } from "./relay-journey-handover";
 import { answered, clock, Failed, hostIn, pair, refusal } from "./live-shared-desktop";
 import { CUES, EVERYTHING, HOST_STEPS, type OwnerInvited } from "./live-shared-handover";
@@ -83,7 +84,7 @@ async function main() {
   report.planted = [planted];
   mkdirSync(temp, { mode: 0o700 });
   const environment = (at: string): Record<string, string> => ({
-    ...Object.fromEntries(["PATH", "USER", "LOGNAME"].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]!]])),
+    ...hostEnvironment(),
     ...offlineOpenCode, HOME: at, TMPDIR: temp, TMP: temp, TEMP: temp,
     // The rehearsal answers for the preview and its sign-in on loopback.
     ...(process.env.ZEROS_JOURNEY_PRELOAD && { NODE_OPTIONS: `--import=${process.env.ZEROS_JOURNEY_PRELOAD}`, ZEROS_JOURNEY_PREVIEW: process.env.ZEROS_JOURNEY_PREVIEW! }),
