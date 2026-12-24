@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- These ask whether something newer exists, so a build that passed yesterday could fail today. -->
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <!-- R8 inlines these accessors, and a private composable called from a lambda always has one. -->
+    <issue id="SyntheticAccessor" severity="ignore" />
+</lint>
