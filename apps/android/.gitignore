@@ -2,6 +2,7 @@
 /.kotlin/
 /build/
 /app/build/
+/cloud/build/
 /core/build/
 /design/build/
 /local.properties

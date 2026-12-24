@@ -74,6 +74,7 @@ dependencies {
     implementation(project(":design"))
     implementation(libs.activity.compose)
 
+    androidTestImplementation(project(":cloud"))
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)

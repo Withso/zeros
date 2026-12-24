@@ -9,10 +9,11 @@ Cloud and the first screen follow, one pull request each.
 | Part     | Holds                                                                                                  |
 | -------- | ------------------------------------------------------------------------------------------------------ |
 | `core`   | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.        |
+| `cloud`  | The network, and the file that keeps the sign-in. Only a key of the phone's Keystore opens it.         |
 | `design` | The colors and the Material 3 theme. A test compares the colors with `styles/tokens/base.tokens.json`. |
 | `app`    | The application `build.zeros.android.alpha`, named Zeros Alpha.                                        |
 
-A new part comes with its first content. `core` and `design` declare every public name (`explicitApi`), so what a part
+A new part comes with its first content. `core`, `cloud` and `design` declare every public name (`explicitApi`), so what a part
 offers to the others is a decision.
 
 Nothing here depends on another app's code. Two inputs are shared: the design tokens, and the recorded server replies in
@@ -26,7 +27,7 @@ You need Java 21 or newer and the Android SDK, with `ANDROID_HOME` naming its fo
 ```sh
 cd apps/android
 ./gradlew :app:installDebug                                     # on a connected phone or emulator
-./gradlew checkStyle :core:test :design:testDebugUnitTest lint  # needs no phone
+./gradlew checkStyle test lint                                  # needs no phone
 ./gradlew :app:android17DebugAndroidTest                        # starts its own emulator; also android12
 ```
 
