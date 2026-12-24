@@ -37,12 +37,20 @@ struct WorkspaceHome: View {
     /// Names the Recency groups, so they move at midnight with the ages in the rows.
     @State private var today = Date()
     @State private var buttons: [HomeState.Menu.Kind: CGRect] = [:]
-    /// The list is read again because you pulled it down: the loader takes the notice's place.
+    /// The list is read again because you pulled it down, until it has closed again. The loader takes the first line's
+    /// place, but the line's row stays as it was: under your finger the list would jump by a row that comes or goes.
     @State private var pulled = false
+    /// The first line as it stood before the pull.
+    @State private var kept: TopLine?
     /// Since when the list is read again because you tapped the notice.
     @State private var retrying: Date?
     /// The notice VoiceOver last spoke.
     @State private var told: HomeNotice?
+
+    /// The list's first line above the rows: the notice, or the loader after a tap on it.
+    private enum TopLine: Equatable {
+        case notice(HomeNotice), loader(since: Date)
+    }
 
     var body: some View {
         let store = scope.workspaces
@@ -109,19 +117,28 @@ struct WorkspaceHome: View {
                             online: connection.online, reconnecting: connection.reconnecting, viewOnly: viewOnly)
         // Only where the server lets you start a workspace, and never under a list that couldn't be read.
         let composes = cloud && !viewOnly && content != .unavailable
-        // Neither a notice nor the loader in its place stands above the rows.
-        let bare = retrying == nil && (notice == nil || pulled)
+        let line: TopLine? = if let retrying { .loader(since: retrying) } else if let notice { .notice(notice) } else { nil }
+        let top = pulled ? kept : line
         // A read you asked for says itself what it came to, and where Home doesn't show only the network matters.
         let quiet = pulled || retrying != nil || (place != .home || state.arranging) && notice != .offline
         return List {
-            if let retrying {
-                RunStream(phase: 0, since: retrying).frame(maxWidth: .infinity, minHeight: 52).homeFirstRow().noticeRow()
-            } else if let notice, !pulled {
-                HomeNoticePill(notice: notice) { retry(store) }.homeFirstRow().noticeRow()
+            if let top {
+                Group {
+                    switch top {
+                    case .notice(let notice): HomeNoticePill(notice: notice) { retry(store) }
+                    case .loader(let since): RunStream(phase: 0, since: since)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: HomeNoticePill.height)
+                .opacity(pulled ? 0 : 1)
+                .allowsHitTesting(!pulled)
+                .accessibilityHidden(pulled)
+                .homeFirstRow()
+                .noticeRow()
             }
             switch content {
-            case .loading: HomeLoading(first: bare)
-            case .rows: if !filteredOut { rows(of: groups, in: store, first: bare) }
+            case .loading: HomeLoading(first: top == nil)
+            case .rows: if !filteredOut { rows(of: groups, in: store, first: top == nil) }
             case .unavailable, .empty, .onlyArchived: EmptyView()
             }
         }
@@ -153,16 +170,20 @@ struct WorkspaceHome: View {
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
         .tint(ZerosColor.ink)
-        .streamRefreshable(online: connection.online) {
+        .streamRefreshable(online: connection.online, below: pulled && top != nil ? HomeNoticePill.height : 0) {
             withAnimation(motion) { pulled = true }
-            defer { withAnimation(motion) { pulled = false } }
             Task { await scope.icons.refresh(asked: true) }
             if viewOnly { Task { await session.accessMayHaveEnded(scope.key) } }
             await store.openHome(refresh: true)
             if store.missed { told = .notUpToDate }
             return !store.missed
+        } closed: {
+            withAnimation(motion) { pulled = false }
         }
-        .animation(motion, value: notice)
+        .animation(motion, value: top)
+        // Not in the pull's own action, which can still have the line of an earlier drawing.
+        .onChange(of: line, initial: true) { _, line in if !pulled { kept = line } }
+        .onChange(of: pulled) { _, pulled in if !pulled { kept = line } }
         // Spoken once as it appears, without moving focus.
         .onChange(of: quiet ? told : notice, initial: true) { _, notice in
             guard notice != told else { return }

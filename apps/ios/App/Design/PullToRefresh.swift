@@ -3,14 +3,19 @@ import SwiftUI
 extension View {
     /// Apple's pull to refresh, its distance and its haptic, with the Mac's loader in place of the wheel. `refresh`
     /// answers whether the list is up to date; without a network there is nothing to wait for, so the list closes at once.
-    func streamRefreshable(online: Bool, _ refresh: @escaping @MainActor () async -> Bool) -> some View {
-        modifier(StreamRefreshable(online: online, refresh: refresh))
+    /// `closed`: the list is back in its place after it. `below`: an empty line of the list under the loader's room, which
+    /// the loader has too.
+    func streamRefreshable(online: Bool, below: CGFloat = 0, _ refresh: @escaping @MainActor () async -> Bool,
+                           closed: @escaping @MainActor () -> Void = {}) -> some View {
+        modifier(StreamRefreshable(online: online, below: below, refresh: refresh, closed: closed))
     }
 }
 
 private struct StreamRefreshable: ViewModifier {
     let online: Bool
+    let below: CGFloat
     let refresh: @MainActor () async -> Bool
+    let closed: @MainActor () -> Void
     /// The room the list leaves under the bar: as far as you pull, then where Apple rests the list while it loads.
     @State private var room: CGFloat = 0
     /// The bar's height, unknown until the first layout: no room is measured before.
@@ -32,7 +37,7 @@ private struct StreamRefreshable: ViewModifier {
                 guard online else { return }
                 loading = (.now, pulled)
                 closing = false
-                defer { if room > 0 { closing = true } else { loading = nil } }
+                defer { if room > 0 { closing = true } else { close() } }
                 // Shorter, the loader would only flash.
                 async let least: Void? = try? await Task.sleep(for: .milliseconds(500))
                 AccessibilityNotification.Announcement(String(localized: "Updating")).post()
@@ -49,17 +54,22 @@ private struct StreamRefreshable: ViewModifier {
                 return room < 1 ? 0 : room
             } action: { _, now in
                 room = now
-                if now == 0, closing { (loading, closing) = (nil, false) }
+                if now == 0, closing { close() }
             }
             .overlay(alignment: .top) {
                 if room > 0 {
                     RunStream(phase: loading?.phase ?? pulled, since: loading?.since, side: Self.side)
                         // It comes out from under the bar with the list, then keeps to the middle.
-                        .offset(y: min(room - Self.height / 2, room / 2) - Self.side / 2 + .homeListTop)
+                        .offset(y: min(room - Self.height / 2, room / 2) + below / 2 - Self.side / 2 + .homeListTop)
                         .opacity(min(1, room / Self.height))
                         .allowsHitTesting(false)
                 }
             }
+    }
+
+    private func close() {
+        (loading, closing) = (nil, false)
+        closed()
     }
 }
 

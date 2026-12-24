@@ -435,6 +435,7 @@ struct QuietScreen: View {
 struct HomeNoticePill: View {
     /// Its row in the list.
     static let row = "home-notice"
+    static let height: CGFloat = 52
     let notice: HomeNotice
     let retry: () -> Void
 

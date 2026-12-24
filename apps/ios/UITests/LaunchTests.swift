@@ -64,7 +64,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(row(6).value as? String, "1 open pull request")
         XCTAssertLessThan(project.frame.midY, row(3).frame.midY)
         // The board's distances: from the bar's buttons to the first heading, and from one workspace to the next.
-        // The heading's lower edge is 22 points under its middle; iOS 27 cuts its upper one off at the row's.
+        // The heading's lower edge is 22 points under its middle; its upper one is cut off at the row's.
         XCTAssertEqual(project.frame.maxY - app.buttons["Organization"].frame.midY, 48 + 22, accuracy: 1.5)
         XCTAssertEqual(row(1).frame.midY - row(3).frame.midY, 62, accuracy: 0.5)
         // Pulled down far, the list keeps its first heading.
@@ -313,6 +313,38 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["New Workspace"].exists)
         try auditNamingIssues(app)
+    }
+
+    /// Pulled down, the loader takes the notice's place while the list keeps its line, since a row that comes or goes
+    /// under your finger makes the list jump. Closed again, everything is back.
+    @MainActor
+    func testPullingDownKeepsTheNoticesLine() {
+        for loads in [true, false] {
+            let app = fixtureApp()
+            app.launchArguments += ["-fixture-lists", "-fixture-view-only"] + (loads ? ["-fixture-slow-refresh"] : [])
+            app.launch()
+            waitForHome(app)
+            let notice = app.staticTexts["View only"], project = heading(app, "repository:example/project")
+            XCTAssertTrue(notice.waitForExistence(timeout: 5))
+            waitUntilStill(project)
+            let place = project.frame.midY, list = app.collectionViews.firstMatch
+            let pull = {
+                list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                    .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+            }
+            if loads {
+                // The first second's reads still come.
+                for _ in 0..<3 where notice.isHittable {
+                    pull()
+                    _ = eventually(timeout: 2) { !notice.isHittable }
+                }
+                XCTAssertTrue(eventually { !notice.isHittable && abs(project.frame.midY - place - 60) < 5 })
+            } else {
+                pull()
+                XCTAssertTrue(eventually { notice.isHittable && abs(project.frame.midY - place) < 1 })
+            }
+            app.terminate()
+        }
     }
 
     /// A first read without an answer leaves one line and one button, with nothing to filter or write in.
