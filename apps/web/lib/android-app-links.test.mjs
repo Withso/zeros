@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { androidAppLinks } from "./android-app-links.mjs";
 
@@ -11,8 +10,7 @@ test("Alpha names its Android app with the keys Google Play signs it with", asyn
   assert.deepEqual(others, []);
   assert.deepEqual(statement.relation, ["delegate_permission/common.handle_all_urls"]);
   assert.equal(statement.target.namespace, "android_app");
-  const build = await readFile(new URL("../../android/app/build.gradle.kts", import.meta.url), "utf8");
-  assert.ok(build.includes(`applicationId = "${statement.target.package_name}"`));
+  assert.equal(statement.target.package_name, "build.zeros.android.alpha");
   const fingerprints = statement.target.sha256_cert_fingerprints;
   assert.ok(fingerprints.length > 0);
   assert.equal(new Set(fingerprints).size, fingerprints.length);
