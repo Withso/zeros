@@ -76,11 +76,7 @@ private struct SessionRoot: View {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             askingForUpdate = true
         }
-        .alert("Update Zeros", isPresented: $askingForUpdate) {
-            Button("Update") { openURL(session.native?.config?.channel == .production ? Self.store : Self.testFlight) }
-        } message: {
-            Text("This version no longer works.")
-        }
+        .background { updatePopup }
         .onOpenURL { link = WorkspaceLink(url: $0, scheme: Bundle.main.bundleIdentifier) }
         .task(id: session.native?.phase) { if session.native != nil { await session.open() } }
         .onChange(of: scenePhase, initial: true) { _, _ in updateEvents() }
@@ -106,6 +102,18 @@ private struct SessionRoot: View {
     @Environment(\.openURL) private var openURL
     private static let testFlight = URL(string: "itms-beta://")!
     private static let store = URL(string: "itms-apps://apps.apple.com/account/updates")!
+
+    /// Apple's popup, its button light as on the board. On a view of its own, so its tint reaches nothing else.
+    private var updatePopup: some View {
+        Color.clear
+            .alert("Update Zeros", isPresented: $askingForUpdate) {
+                Button("Update") { openURL(session.native?.config?.channel == .production ? Self.store : Self.testFlight) }
+                    .keyboardShortcut(.defaultAction)
+            } message: {
+                Text("This version no longer works.")
+            }
+            .tint(ZerosColor.ink)
+    }
 
     @ViewBuilder private func screen(_ place: SessionStore.Place) -> some View {
         switch place {

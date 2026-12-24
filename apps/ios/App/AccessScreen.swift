@@ -96,21 +96,26 @@ private struct AccessButton: ButtonStyle {
 /// "Terms · Privacy" as one quiet line, each word still a full-size target.
 private struct PolicyLinks: View {
     var body: some View {
-        HStack(spacing: 0) {
-            link("Terms", "https://zeros.build/terms")
-            // A drawn dot: the few pixels of a written one fail the contrast audit in any color.
-            Circle().fill(ZerosColor.quiet).frame(width: 2.5, height: 2.5).accessibilityHidden(true)
-            link("Privacy", "https://zeros.build/privacy")
+        HStack(spacing: Self.dot) {
+            link("Terms", "https://zeros.build/terms") {
+                // A drawn dot: the few pixels of a written one fail the contrast audit in any color. Part of the first
+                // link, since iOS 27's audit takes a hidden one that stands alone for an element without a name.
+                Circle().fill(ZerosColor.quiet).frame(width: Self.dot, height: Self.dot).offset(x: Self.dot)
+            }
+            link("Privacy", "https://zeros.build/privacy") { EmptyView() }
         }
         .font(.footnote)
     }
 
-    private func link(_ title: LocalizedStringKey, _ address: String) -> some View {
+    private static let dot: CGFloat = 2.5
+
+    private func link(_ title: LocalizedStringKey, _ address: String, @ViewBuilder after: () -> some View) -> some View {
         Link(destination: URL(string: address)!) {
             Text(title)
                 .foregroundStyle(ZerosColor.quiet)
                 .padding(.horizontal, 4)
                 .frame(minWidth: 44, minHeight: 44)
+                .overlay(alignment: .trailing, content: after)
                 .contentShape(.rect)
         }
     }

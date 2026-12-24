@@ -14,6 +14,10 @@ nonisolated enum AccountPictures {
     }()
 
     static func read(_ account: String) async throws -> RepositoryPicture? {
+        #if DEBUG
+        // A scripted sign-in asks nobody.
+        if ProcessInfo.processInfo.arguments.contains("-scripted-sign-in") { return nil }
+        #endif
         guard let url = URL(string: "https://github.com/\(account).png?size=120") else { return nil }
         let (data, response) = try await session.data(from: url)
         switch (response as? HTTPURLResponse)?.statusCode {

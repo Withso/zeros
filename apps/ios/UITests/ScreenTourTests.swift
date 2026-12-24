@@ -550,7 +550,6 @@ final class ScreenTourTests: XCTestCase {
         let start = XCUIApplication()
         start.launchArguments = ["-scripted-sign-in", "-start-animation"]
         start.launch()
-        shoot(start, "access-06-opening")
         _ = start.buttons["continue"].waitForExistence(timeout: 10)
         shoot(start, "access-01-welcome")
         start.buttons["continue"].tap()

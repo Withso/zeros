@@ -41,24 +41,25 @@ protocol ShellTransport: RepositoryIconReads {
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket
 }
 
-/// Reading scripts in tests that never create a workspace or show a repository's icon.
+/// Reading scripts in tests that never create a workspace or show a repository's icon. `@concurrent`, because an actor
+/// that takes one of these from here crashes as it is called when Xcode 27.0 built it.
 extension ShellTransport {
-    nonisolated func repositoryIcons(_ owner: OrganizationKey) async throws -> RepositoryIconList {
+    @concurrent nonisolated func repositoryIcons(_ owner: OrganizationKey) async throws -> RepositoryIconList {
         throw ShellError.missingFixture
     }
 
-    nonisolated func accountPicture(_ account: String) async throws -> RepositoryPicture? { throw ShellError.missingFixture }
+    @concurrent nonisolated func accountPicture(_ account: String) async throws -> RepositoryPicture? { throw ShellError.missingFixture }
 
-    nonisolated func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
+    @concurrent nonisolated func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
         throw ShellError.missingFixture
     }
 
-    nonisolated func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
+    @concurrent nonisolated func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply {
         throw ShellError.missingFixture
     }
 
-    nonisolated func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
+    @concurrent nonisolated func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
         throw ShellError.missingFixture
     }
 }
