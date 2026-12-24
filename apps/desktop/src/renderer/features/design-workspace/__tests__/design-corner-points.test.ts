@@ -11,7 +11,7 @@ vi.mock("../state/design-selection", () => ({
 
 import { DesignCornerPoints } from "../design-corner-points";
 import {
-  designCornerPointsFit, designCornerPreviewStyles, designCornersHeld, designCornerStyles, designDrawnRadius, designQuietSpacingMarks, designSpacingEntryValue,
+  designCornerPreviewStyles, designCornersHeld, designCornerStyles, designDrawnRadius, designQuietSpacingMarks, designSpacingEntryValue,
 } from "../design-layout-tools";
 import { designLayoutToolsKey, emphasizeDesignLayoutTools } from "../state/design-layout-tools-live";
 
@@ -49,13 +49,6 @@ describe("corner points", () => {
     expect(designDrawnRadius("top-left", { "top-left": 0, "top-right": 0, "bottom-right": 0, "bottom-left": 0 }, 200, 40)).toBe(0);
   });
 
-  it("leave a small layer its middle and its padding marks", () => {
-    expect(designCornerPointsFit(200, 51, null)).toBe(false);
-    expect(designCornerPointsFit(200, 52, null)).toBe(true);
-    const padding = { top: 8, right: 8, bottom: 8, left: 8 };
-    expect(designCornerPointsFit(200, 72, padding)).toBe(false);
-    expect(designCornerPointsFit(200, 90, padding)).toBe(true);
-  });
 });
 
 describe("spacing marks", () => {
@@ -88,7 +81,7 @@ describe("pulling a corner point", () => {
     ...node, sourceVersion: "1", wholeFrame: false, box,
     overlay: { left: 0, top: 0, width: 200, height: 200, rotation: 0, pivotX: 100, pivotY: 100 },
     styles: { borderTopLeftRadius: "10px", borderTopRightRadius: "10px", borderBottomRightRadius: "10px", borderBottomLeftRadius: "10px" },
-    spacingMarks: false, zoom: 1, active: true, liveZoom: () => 1, gestureCancelRef, canPull: () => true, onCommit: commit, ...change,
+    zoom: 1, active: true, liveZoom: () => 1, gestureCancelRef, canPull: () => true, onCommit: commit, ...change,
   })));
   const point = (corner = "top-left") => host.querySelector<HTMLElement>(`[data-design-radius-handle="${corner}"]`)!;
   const lit = (name = "lit") => [...host.querySelectorAll<HTMLElement>(`[data-${name}]`)].map((element) => element.dataset.designRadiusHandle).filter(Boolean);
@@ -110,6 +103,8 @@ describe("pulling a corner point", () => {
     HTMLElement.prototype.setPointerCapture = () => {};
     HTMLElement.prototype.hasPointerCapture = () => false;
     host = document.body.appendChild(document.createElement("div"));
+    host.tabIndex = -1;
+    host.dataset.designCanvasViewport = "";
     root = createRoot(host);
   });
   afterEach(() => {
@@ -152,14 +147,22 @@ describe("pulling a corner point", () => {
 
   it("opens its number with a click", async () => {
     await show();
-    await send(point(), "pointerdown", 16, 16);
-    await send(window, "pointerup", 17, 16);
-    const input = host.querySelector("input")!;
+    const open = async () => {
+      await send(point(), "pointerdown", 16, 16);
+      await send(window, "pointerup", 17, 16);
+      return host.querySelector("input")!;
+    };
+    let input = await open();
     expect([input.value, document.activeElement === input]).toEqual(["10", true]);
     const type = (value: string) => act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    await type("30");
+    await key("keydown", "Escape", {}, input);
+    expect([host.querySelector("input"), document.activeElement === host]).toEqual([null, true]);
+    expect(commit).not.toHaveBeenCalled();
+    input = await open();
     await type("wide");
     await key("keydown", "Enter", {}, input);
     expect(input.getAttribute("aria-invalid")).toBe("true");
@@ -173,8 +176,46 @@ describe("pulling a corner point", () => {
     await show();
     await key("keydown", "ArrowUp", {}, point());
     await key("keydown", "ArrowUp", { shiftKey: true }, point());
+    expect(previews.show).toHaveBeenLastCalledWith(expect.objectContaining({ styles: expect.objectContaining({ "border-bottom-right-radius": "21px" }) }));
+    expect(commit).not.toHaveBeenCalled();
     await key("keydown", "ArrowDown", { altKey: true }, point());
-    expect(commit.mock.calls.map(([styles]) => styles["border-radius"] ?? styles["border-top-left-radius"])).toEqual(["11px", "21px", "20px"]);
+    expect(commit.mock.calls).toEqual([[expect.objectContaining({ "border-radius": "21px" })]]);
+    expect(previews.show).toHaveBeenLastCalledWith(expect.objectContaining({
+      styles: { "border-top-left-radius": "20px", "border-top-right-radius": "21px", "border-bottom-right-radius": "21px", "border-bottom-left-radius": "21px" },
+    }));
+    // Before Cmd+Z undoes a step, it is saved.
+    await key("keydown", "Meta", { metaKey: true });
+    expect(commit).toHaveBeenLastCalledWith({ "border-top-left-radius": "20px" });
+    await key("keydown", "z", { metaKey: true });
+    act(() => root.unmount());
+    root = createRoot(host);
+    expect(commit).toHaveBeenCalledTimes(2);
+  });
+
+  it("saves steps once they rest, and when the point loses the keyboard", async () => {
+    await show();
+    await key("keydown", "ArrowUp", {}, point());
+    await vi.waitFor(() => expect(commit).toHaveBeenCalledTimes(1), 2_000);
+    await show({ styles: { borderTopLeftRadius: "11px", borderTopRightRadius: "11px", borderBottomRightRadius: "11px", borderBottomLeftRadius: "11px" } });
+    point().focus();
+    await key("keydown", "ArrowUp", {}, point());
+    await act(async () => point().blur());
+    expect(commit.mock.calls.map(([styles]) => styles["border-radius"])).toEqual(["11px", "12px"]);
+  });
+
+  it("leave a small layer its middle, unless a row of the card points at them", async () => {
+    const sized = (height: number) => show({ box: { ...box, height }, overlay: { left: 0, top: 0, width: 200, height, rotation: 0, pivotX: 100, pivotY: 100 } });
+    const root = () => host.querySelector<HTMLElement>("[data-design-corner-points]");
+    await sized(79);
+    expect(root()).toBeNull();
+    const owner = {}, name = designLayoutToolsKey(node.workspaceId, node.frame, node.nodeId);
+    act(() => emphasizeDesignLayoutTools(name, owner, ["border-radius"]));
+    expect(root()).not.toBeNull();
+    act(() => emphasizeDesignLayoutTools(name, owner, null));
+    await sized(80);
+    expect(root()?.dataset.tight).toBe("");
+    await sized(160);
+    expect(root()?.dataset.tight).toBeUndefined();
   });
 
   it("leaves a press with Cmd, and one that moves the canvas, to what lies under it", async () => {

@@ -220,7 +220,6 @@ import {
   DESIGN_RADIUS_CORNERS,
   type DesignRadiusCorner,
   designRadiusHandleFits,
-  designLayoutToolsFit,
   designRadiusHandleInset,
 } from "./design-layout-tools";
 import {
@@ -423,7 +422,6 @@ type DesignCanvasTool = "select" | "hand" | "frame" | "rectangle" | "text" | Des
 
 /** Both copy paths say the same thing; one toast id keeps a double attempt to one toast. */
 const DESIGN_COPY_PREPARING = "This frame is still loading. Copy it again when it’s ready.";
-const LAYOUT_DISPLAYS: ReadonlySet<string> = new Set(["flex", "inline-flex", "grid", "inline-grid"]);
 const DESIGN_RADIUS_CURSOR = designResizeCursor(45);
 const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);
 
@@ -4785,7 +4783,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (!workspaceId || activeTool !== "select" || designRuntimeLayerLabel(details) === "Text" || designCanvasStyleToolsBlocked(frame, [details.oid])) return null;
       return <DesignCornerPoints workspaceId={workspaceId} frame={frame.file} sourceVersion={frame.sourceVersion} nodeId={details.oid} wholeFrame={wholeFrame}
         box={box} overlay={overlay} styles={details.styles} zoom={view.zoom} active={active} liveZoom={liveDesignZoom} gestureCancelRef={gestureCancelRef}
-        spacingMarks={LAYOUT_DISPLAYS.has(details.styles.display ?? "") && designLayoutToolsFit({ width: overlay.width, height: overlay.height, zoom: view.zoom })}
         canPull={() => !spacePressedRef.current && !handToolRef.current} onCommit={styles => commitInlineSpacing(frame, details, styles)} />;
     }
     if (!workspaceId || activeTool !== "select" || !designRadiusHandleFits(overlay.width, overlay.height, view.zoom) ||
