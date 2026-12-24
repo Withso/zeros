@@ -4,8 +4,9 @@ import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { automationAllowing, HostAutomationSchema, type HandoverWay } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
-  CLOUD, HANDOVER_START_MS, HandoverAnswerSchema, HandoverCancelSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent,
+  CLOUD, HANDOVER_START_MS, HandoverAnswerSchema, HandoverCancelSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent, type HandoverStopped,
 } from "../../shared/agent-handover";
+import { HANDED_WORK_READS } from "../../shared/agent-handout";
 
 import { HandoverRefused, type CloudHandovers } from "./cloud-handovers";
 
@@ -29,6 +30,8 @@ type Answered = { ok: true; result: z.infer<typeof HandoverAnswerSchema> } | Ext
 const MAX_PENDING = 16;
 /** Everything else says that it didn't begin. */
 const UNCERTAIN: ReadonlySet<string | undefined> = new Set(["uncertain", "outcome-unknown", "invalid-response", undefined]);
+/** What it says to a question that it doesn't know. */
+const OLDER: ReadonlySet<string | undefined> = new Set(["not-available", "unknown-operation"]);
 /** It can be asked again in a moment. */
 const AWAY: ReadonlySet<string | undefined> = new Set(["not-connected", "revalidating", "uncertain", "superseded"]);
 const AGAIN_MS = 1_000, QUIET_MS = 60_000, CLOUD_AGAIN_MS = 10 * 60_000, CLOUD_LOST_MS = 60_000;
@@ -124,8 +127,26 @@ export class AgentHandoverControl {
       }
       case "send": return this.send(request.draft, request.agreed, request.always === true, person);
       case "read": return request.hostId === CLOUD ? this.cloud.read(request, request.messages, { known: request.known, after: request.after, signal }) : this.read(request);
-      case "stop": return this.cloud.stop(request.handoverId);
+      // Cloud ends all that a chat does at once.
+      case "stop": return request.hostId === CLOUD ? this.cloud.stop(request.handoverIds[0]!) : this.stop(request.hostId, request.handoverIds, person);
     }
+  }
+
+  /** A computer ends one piece of work. What waits behind another would start right after it, so the newest goes first. */
+  private async stop(hostId: string, handoverIds: readonly string[], { accountId }: Person): Promise<HandoverStopped> {
+    const host = this.deps.hosts.list().find(row => row.hostId === hostId);
+    if (!host) throw new HandoverRefused("That computer isn't in the list. Read computer.list again.");
+    const said = new Set<HandoverStopped["result"]>(), runs = "The work there may still be running.";
+    if (!host.online) throw new HandoverRefused(`${host.name} isn't connected right now. ${runs}`);
+    for (const handoverId of handoverIds) {
+      const reply = await this.deps.hosts.read(hostId, "agent.handoverStop", { kind: "host", hostId }, { handoverId, from: this.deps.computerId(accountId) }).catch(() => null);
+      if (reply && !reply.ok && OLDER.has(reply.reason)) throw new HandoverRefused(`${host.name} needs a newer Zeros before an agent elsewhere can stop work there. ${runs}`);
+      const read = reply?.ok ? HANDED_WORK_READS["agent.handoverStop"].result.safeParse(reply.result).data : undefined;
+      if (!read) throw new HandoverRefused(`${host.name} didn't answer. ${runs}`);
+      // Null: it never got this one.
+      if (read.stop) said.add(read.stop);
+    }
+    return { result: (["ended", "person-since"] as const).find(result => said.has(result)) ?? "over" };
   }
 
   /** `carried`: as an agent on another computer finds them, whose work this app only carries, and only those that it may know of. */

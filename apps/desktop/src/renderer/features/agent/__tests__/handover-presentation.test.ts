@@ -121,6 +121,16 @@ describe("an agent's work for another computer in the chat that sent it", () => 
     expect([says(call(stop, "in_progress")), ...["stopped", "already-ended", "goes-on-for-a-person"].map(ended), says(call(stop, "completed", no("UNAVAILABLE", "No answer came.")))])
       .toEqual(["Stopping work in Cloud", "Stopped work in Cloud", "Work in Cloud had already ended", "Work in Cloud goes on · You wrote there", "Work in Cloud not stopped"]);
   });
+
+  it("says what became of a stop, there and in Cloud", () => {
+    const cloud = cloudScopedId({ organizationId: "44444444-4444-4444-8444-444444444444", workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+    for (const [sessionId, where] of [[there, "on Server"], [cloud, "in Cloud"]] as const) {
+      const stop = { operation: "session.cancel", input: { sessionId } }, said = (outcome: string) => says(call(stop, "completed", ok({ sessionId, outcome })));
+      expect([says(call(stop, "in_progress")), said("stopped"), said("already-ended"), said("goes-on-for-a-person"), says(call(stop, "failed", no("UNAVAILABLE", "No answer came.")))]).toEqual([
+        `Stopping work ${where}`, `Stopped work ${where}`, `Work ${where} had already ended`, `Work ${where} goes on · You wrote there`, `Work ${where} not stopped`]);
+      expect(handoverRow(call(stop, "completed", ok({ sessionId, outcome: "stopped" })))).toMatchObject({ chatId: sessionId });
+    }
+  });
 });
 
 describe("the same in a chat on a connected computer, whose rows never hold the call", () => {

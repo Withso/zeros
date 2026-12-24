@@ -19,6 +19,8 @@ const draft = z.strictObject({
   handOns: document.handOns, personAt: document.personAt, to: document.to, text: document.text,
 });
 export type AgentHandoverDraft = z.infer<typeof draft>;
+/** Far more than ever wait in one chat. */
+export const HANDOVER_STOPS_AT_ONCE = 100;
 export const HandoverRequestSchema = z.discriminatedUnion("action", [
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("computers") }),
   /** `agreed`: the person's yes to exactly this draft, which was sent before without it. `always`: and to this project on that
@@ -28,8 +30,8 @@ export const HandoverRequestSchema = z.discriminatedUnion("action", [
    * `known`: the state it has. Cloud then answers once there is another one, a computer at once. */
   z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("read"), hostId: place, workspaceId: uuid, chatId: uuid, messages: z.boolean(),
     after: id.optional(), known: z.enum(HANDOVER_CHAT_STATES).optional() }),
-  /** Ends work in Cloud, by its number. */
-  z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("stop"), handoverId: uuid }),
+  /** Ends what a chat there does for the chats that handed it work. All of theirs, by number, the newest first. */
+  z.strictObject({ type: z.literal("handover.request"), requestId, action: z.literal("stop"), hostId: place, handoverIds: z.array(uuid).min(1).max(HANDOVER_STOPS_AT_ONCE) }),
 ]);
 /** The turn that asked has ended: nobody waits for that answer any more. */
 export const HandoverCancelSchema = z.strictObject({ type: z.literal("handover.cancel"), requestId });
