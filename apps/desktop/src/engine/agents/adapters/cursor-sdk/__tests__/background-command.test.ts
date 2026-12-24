@@ -8,6 +8,9 @@ import { HostExecutionBoundary } from "../../../containment/host-boundary";
 import { AgentGateway } from "../../../gateway";
 
 /** Local's real gateway, process boundary and Cursor SDK, against a server on this computer that plays the model. */
+/** The model gives most commands a title, and Cursor writes it into the head of its record. */
+const TITLE = "Start the \"dev\" server";
+
 describe.skipIf(process.platform === "win32")("a background command of Cursor's in Local, with its real SDK", () => {
   let root: string, checkout: string, gateway: AgentGateway;
   let server: Awaited<ReturnType<typeof cursorStandIn>>;
@@ -47,8 +50,8 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
 
   const starts = [
     // The model starts it in the background, or the SDK moves it there when its time is up.
-    ["started there", (turn: Turn, command: string) => turn.exec("backgroundShell", { 1: command, 2: checkout, 4: { 1: false } }), 1],
-    ["moved there", (turn: Turn, command: string) => turn.exec("shellStream", { 1: command, 2: checkout, 3: 500, 8: { 1: false }, 13: 2 }, 7), 7],
+    ["started there", (turn: Turn, command: string) => turn.exec("backgroundShell", { 1: command, 2: checkout, 4: { 1: false }, 7: TITLE }), 1],
+    ["moved there", (turn: Turn, command: string) => turn.exec("shellStream", { 1: command, 2: checkout, 3: 500, 8: { 1: false }, 13: 2, 15: TITLE }, 7), 7],
   ] as const;
 
   it.each(starts)("%s, outlives its turn and Stop, and ends with its chat or the engine", async (_name, start, outcome) => {

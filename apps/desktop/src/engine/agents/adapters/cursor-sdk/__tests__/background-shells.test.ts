@@ -9,8 +9,8 @@ const CURSOR = 100, OTHER = 200;
 let home: string, folder: string, processes: Map<number, ProcessRow>, changed: ReturnType<typeof vi.fn<() => void>>, shells: CursorBackgroundShells;
 const cwd = "/work/checkout";
 const row = (parent: number, start = "Thu Dec 24 09:58:35 2026"): ProcessRow => ({ parent, group: 1, start });
-const record = (name: number, pid: number, command: string, output = "", more = "") => writeFile(path.join(folder, `${name}.txt`),
-  `---\npid: ${pid}\ncwd: "${cwd}"\ncommand: ${JSON.stringify(command)}\nstatus: running  \nstarted_at: 2026-12-24T09:58:36.180Z\nrunning_for_ms: 37       \n---\n${output}${more}`);
+const record = (name: number, pid: number, command: string, output = "", more = "", title = "") => writeFile(path.join(folder, `${name}.txt`),
+  `---\npid: ${pid}\ncwd: "${cwd}"\ncommand: ${JSON.stringify(command)}\n${title && `title: ${JSON.stringify(title)}\n`}status: running  \nstarted_at: 2026-12-24T09:58:36.180Z\nrunning_for_ms: 37       \n---\n${output}${more}`);
 const commands = () => shells.tasks.map(task => task.command);
 
 beforeEach(async () => {
@@ -31,6 +31,14 @@ it("takes only what runs below this chat's Cursor, and is told once", async () =
   await shells.look();
   expect(shells.tasks).toEqual([{ taskId: "cursor-shell-1-301", name: 'say "hi"\nand more', command: 'say "hi"\nand more', taskType: "cursor_shell", startedAt: Date.parse("2026-12-24T09:58:36.180Z"), updatedAt: expect.any(Number) }]);
   expect(changed).toHaveBeenCalledTimes(1);
+});
+
+it("takes a command that the model gave a title, with its output", async () => {
+  processes.set(300, row(CURSOR));
+  await record(1, 300, "pnpm dev", "ready\n", "", 'Start the "dev" server: port 3000');
+  await shells.look();
+  expect(shells.tasks).toMatchObject([{ command: "pnpm dev", startedAt: Date.parse("2026-12-24T09:58:36.180Z") }]);
+  expect(await shells.output("cursor-shell-1-300")).toMatchObject({ output: "ready\n", truncated: false });
 });
 
 it("passes over an old record and one that a link leads to", async () => {

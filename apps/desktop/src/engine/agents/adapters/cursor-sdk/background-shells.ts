@@ -15,7 +15,8 @@ interface Shell { file: string; pid: number; start: string; task: BackgroundTask
 const POLL_MS = 5_000, HEADER_BYTES = 128 * 1024, OUTPUT_BYTES = 64 * 1024, KEPT = 20;
 /** How long a command may take to end by itself, and how long to wait for the last of it. */
 const FORCE_MS = 2_000, GIVE_UP_MS = 7_000;
-const HEADER = /^---\npid: ([1-9]\d{0,9})\ncwd: .*\ncommand: (.*)\nstatus: .*\nstarted_at: (\S+)\n(?:.*\n)*?---\n/;
+/** One field a line, a text in quotes. Some are only there sometimes, such as the title that the model gave the command. */
+const HEADER = /^---\n((?:[a-z_]+: .*\n)+)---\n/;
 const FOOTER = /\n---\nexit_code: [\s\S]{0,200}$/;
 
 /** Each by itself: on a Mac everything behind the first "=" is that column's heading. */
@@ -158,14 +159,17 @@ export class CursorBackgroundShells {
       };
       const head = (await read(0, Math.min(size, HEADER_BYTES))).toString("utf8"), found = HEADER.exec(head);
       if (!found) return;
-      const [header, pid, quoted, started] = found as unknown as [string, string, string, string];
-      let command = quoted;
-      try { command = String(JSON.parse(quoted)); } catch { /* As it is written. */ }
+      const [header, lines] = found as unknown as [string, string];
+      const fields = new Map(lines.trimEnd().split("\n").map(line => [line.slice(0, line.indexOf(": ")), line.slice(line.indexOf(": ") + 2).trim()]));
+      const pid = fields.get("pid") ?? "";
+      let command = fields.get("command");
+      if (!/^[1-9]\d{0,9}$/.test(pid) || command === undefined) return;
+      try { command = String(JSON.parse(command)); } catch { /* As it is written. */ }
       const begins = Buffer.byteLength(header), from = Math.max(begins, size - OUTPUT_BYTES);
       let tail = fresh ? Buffer.alloc(0) : await read(from, size - from);
       // Not from the middle of a character.
       if (from > begins) while (tail.length && (tail[0]! & 0xc0) === 0x80) tail = tail.subarray(1);
-      return { pid: Number(pid), command: command.trim() || "Background command", startedAt: Date.parse(started) || Date.now(),
+      return { pid: Number(pid), command: command.trim() || "Background command", startedAt: Date.parse(fields.get("started_at") ?? "") || Date.now(),
         output: { output: tail.toString("utf8").replace(FOOTER, ""), totalBytes: size - begins, truncated: from > begins } };
     } catch { return; }
     finally { await entry.handle.close().catch(() => {}); }
