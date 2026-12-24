@@ -60,6 +60,7 @@ function message(text, owner = sessionId) {
 
 async function replayHistory() {
   update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Replayed reasoning" } });
+  if (process.env.FIXTURE_REPLAY_TOOL === "1") update({ sessionUpdate: "tool_call", toolCallId: "earlier", name: "run", kind: "execute", title: "Run check", status: "completed" });
   if (process.env.FIXTURE_REPLAY_PLAN === "1") {
     const { frameCount, paddingBytes = 0 } = JSON.parse(readFileSync(join(cwd, "replay-plan.json"), "utf8"));
     const padding = "é".repeat(Math.floor(paddingBytes / Buffer.byteLength("é")));
