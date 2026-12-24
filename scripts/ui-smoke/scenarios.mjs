@@ -374,6 +374,7 @@ export const scenarioRegistry = [
   fresh("scroll-area-drag", "scroll-area-drag", "runScrollAreaDragSmoke", 900, 650),
   fresh("cloud-chat-edits", "cloud-chat-edits", "runCloudChatEditsSmoke", 900, 400),
   fresh("local-commands", "local-commands", "runLocalCommandsSmoke", 900, 700),
+  fresh("cloud-handouts", "cloud-handouts", "runCloudHandoutsSmoke", 900, 700),
   fresh("notify-user", "notify-user", "runNotifyUserSmoke", 900, 700),
   fresh("cloud-workspace-details", "cloud-workspace-details", "runCloudWorkspaceDetailsSmoke", 900, 700),
   fresh("file-links", "file-links", "runFileLinksSmoke", 900, 700),

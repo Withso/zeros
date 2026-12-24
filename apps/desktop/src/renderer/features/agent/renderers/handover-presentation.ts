@@ -5,10 +5,11 @@ import { CLOUD } from "../../../../../shared/agent-handover";
 import { parseCloudSessionId } from "../../../../../shared/cloud-session-id";
 import type { AgentToolMessage } from "../use-agent-session";
 import { toolRecord } from "./native-tool-presentation";
-import { productToolCall, toolResultText } from "./workspace-tool-presentation";
+import { productToolCall, toolResultText, workspaceToolCall } from "./workspace-tool-presentation";
 
-/** What an agent did with another computer, or with Cloud. `chatId`: the chat there, once this row may name it. */
-export interface HandoverRow { computer: string | null; label(computer: string): string; after?: string; chatId?: string; agentId?: string | null; name?: string }
+/** What an agent did with another computer, or with Cloud. `chatId`: the chat there, once this row may name it. `asking`: its
+ * work may still wait for the person. */
+export interface HandoverRow { computer: string | null; asking?: true; label(computer: string): string; after?: string; chatId?: string; agentId?: string | null; name?: string }
 
 const word = (value: unknown) => typeof value === "string" && value ? value : undefined;
 /** Its name in a row. `machine`: what this app calls that computer, while it knows it. */
@@ -28,7 +29,7 @@ const REASONS: Partial<Record<AgentHandoverRefusal, string>> = {
 function reasonOf(message: string): string | undefined {
   const known = (Object.keys(REASONS) as AgentHandoverRefusal[]).find(reason => AGENT_HANDOVER_REFUSALS[reason] === message);
   return known ? REASONS[known] : message.startsWith("The user didn't agree to this work on ") ? "You said no"
-    : message.endsWith(" isn't connected right now.") ? "Not connected"
+    : message.includes(" isn't connected right now.") ? "Not connected"
     : message.endsWith(" needs a newer Zeros before it can take work from agents.") ? "Needs a newer Zeros" : undefined;
 }
 
@@ -41,7 +42,7 @@ function handoverWords({ operation, computer, chatId, running, reply }: Handing)
   const where = (name: string) => `${computer === CLOUD ? "in" : "on"} ${name}`;
   const chat = chatId ? { chatId } : {}, starts = operation === "session.create";
   if (starts || operation === "message.send") {
-    if (running) return { computer, label: name => `Asking to hand work to ${name}` };
+    if (running) return { computer, asking: true, label: name => `Asking to hand work to ${name}` };
     const { ok, data, error } = reply(), made = toolRecord(data), failed = toolRecord(error);
     if (ok !== true) return failed.code === "OUTCOME_UNKNOWN" || ok === undefined
       ? { computer, label: name => `Work may have started ${where(name)}. Look there before sending it again.` }
@@ -61,7 +62,7 @@ function handoverWords({ operation, computer, chatId, running, reply }: Handing)
 const isRunning = ({ status }: AgentToolMessage) => status === "pending" || status === "in_progress";
 /** The row of a Zeros tool that reached for another computer, or null for any other call. */
 export function handoverRow(tool: AgentToolMessage): HandoverRow | null {
-  const call = productToolCall(tool, LOCAL_ORCHESTRATION_TOOL_SERVER);
+  const call = productToolCall(tool, LOCAL_ORCHESTRATION_TOOL_SERVER) ?? workspaceToolCall(tool);
   if (call?.name !== "CallWorkspaceTool") return tool.rawInput === undefined ? resultRow(tool) : null;
   const input = toolRecord(call.args.input), operation = call.args.operation, there = elsewhere(input.sessionId);
   return handoverWords({ operation, computer: operation === "session.create" ? word(input.computer)?.toLowerCase() : there?.hostId, chatId: there ? input.sessionId as string : undefined, running: isRunning(tool), reply: () => reply(tool) });

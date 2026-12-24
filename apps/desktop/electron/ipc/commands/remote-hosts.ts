@@ -30,6 +30,7 @@ import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices
 import { AgentHandoverControl } from "../../remote-hosts/agent-handover-control";
 import { CloudHandovers } from "../../remote-hosts/cloud-handovers";
 import { HandoutCarrier } from "../../remote-hosts/handout-carrier";
+import { CloudQuestions } from "../../remote-hosts/cloud-questions";
 import { deviceIdFor, deviceNameFor } from "../../local-commands/device-identity";
 import { attachHandovers } from "../../sidecar";
 import { getAppSetting, setAppSetting } from "./app";
@@ -117,6 +118,12 @@ const handouts = new HandoutCarrier({
   cards: { show: card => service.handoutCards.show(card), over: askId => service.handoutCards.over(askId) },
 });
 
+const cloudQuestions = new CloudQuestions({
+  seat: () => service.cloudSeat(), request: accountRequest, sign: (...input) => service.signHandover(...input), changed: () => service.tellHandouts(),
+});
+/** The app's stream to Zeros says that something waits for this person, or it opened. */
+export function remoteQuestionsHeard(opened: boolean): void { cloudQuestions.heard(opened); }
+
 let noticeSink: RemoteNoticeSink | null = null;
 /** Where alerts are shown, once the app has a notification center. */
 export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
@@ -133,7 +140,7 @@ service = new RemoteHostsService({
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
   deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions, hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
   signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),
   // Every build: a sign-out also clears what an earlier build with other computers left there.
   forgetSaved: account => { if (app.isReady()) forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); },

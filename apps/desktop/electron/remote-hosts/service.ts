@@ -21,7 +21,8 @@ import type {
 } from "./controller";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import type { HandoverHosts } from "./agent-handover-control";
-import type { HandoutCard } from "../../shared/agent-handout";
+import type { ComputerHandoutCard, HandoutCard, HandoutElsewhere } from "../../shared/agent-handout";
+import type { CloudQuestions, CloudSeat } from "./cloud-questions";
 import type { HandoutCarrier, HandoutCarrierDeps } from "./handout-carrier";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
 import type { PairedHost } from "./paired-hosts";
@@ -164,8 +165,8 @@ export type RemoteHostsEvent =
   | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
-  /** Everything that agents on connected computers now ask this person to let them hand on. */
-  | { kind: "handouts"; cards: readonly HandoutCard[] }
+  /** Everything that agents on connected computers and in Cloud now ask this person to let them hand on. */
+  | { kind: "handouts"; cards: readonly HandoutCard[]; elsewhere: readonly HandoutElsewhere[] }
   | {
     kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
     /** Present only for a resync: a replay continues what the window was last given on an earlier stream. */
@@ -308,6 +309,8 @@ export interface RemoteHostsServiceDeps {
   hostsChanged?: (any: boolean | null) => void;
   /** Carries work between the person's computers for agents on them. */
   handouts?: Pick<HandoutCarrier, "connected" | "again" | "gone" | "frame" | "press">;
+  /** What the person's computers ask about work of an agent in Cloud. */
+  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "has" | "press" | "seated" | "listed">;
   consent?: {
     devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
@@ -448,7 +451,7 @@ export class RemoteHostsService {
    * notice that what came earlier is no longer valid.
    */
   private readonly shown = new Map<string, string>();
-  private readonly handouts = new Map<string, HandoutCard>();
+  private readonly handouts = new Map<string, ComputerHandoutCard>();
   /** The pairing of each computer whose connection dropped, while the window keeps what it shows of it. */
   private readonly kept = new Map<string, string>();
   private readonly history = new SavedHistory({
@@ -897,6 +900,7 @@ export class RemoteHostsService {
       if (!this.localOnly || identity === null) return { enabled: true };
       if (this.deps.authorizer.entitled(identity)) {
         this.localOnly = false;
+        this.deps.cloudQuestions?.seated();
         this.keepLocal();
         this.reconnect();
         return { enabled: true };
@@ -1175,7 +1179,7 @@ export class RemoteHostsService {
       // Released even when the host list can't be published: each waiter checks the generation and owner itself.
       suspension.release();
     }
-    if (this.deps.handouts) this.tellHandouts();
+    this.tellHandouts();
     for (const hostId of this.sessions.keys()) {
       void this.prompts.connected(hostId);
       // Nothing could be shown meanwhile.
@@ -1270,6 +1274,7 @@ export class RemoteHostsService {
       run.stop.abort();
     }
     this.deps.hostsChanged?.(null);
+    this.deps.cloudQuestions?.seated();
     controller?.shutdown();
     this.deps.registrations?.stop();
     this.deps.notices?.clear();
@@ -1332,6 +1337,7 @@ export class RemoteHostsService {
     this.watchExpiry();
     this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts });
     this.deps.hostsChanged?.(hosts.length > 0);
+    this.deps.cloudQuestions?.seated();
   }
 
   /** The person's computers for work that an agent hands over. Empty while nobody is admitted, or their role is read again. */
@@ -1363,7 +1369,7 @@ export class RemoteHostsService {
 
   /** Where {@link HandoutCarrier} shows its questions: in the chat that asks. */
   readonly handoutCards = {
-    show: (card: HandoutCard) => {
+    show: (card: ComputerHandoutCard) => {
       this.handouts.set(card.askId, card);
       this.tellHandouts();
       this.deps.notices?.handout(card);
@@ -1377,13 +1383,24 @@ export class RemoteHostsService {
     },
   };
 
-  private tellHandouts(): void {
-    this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values()] });
+  tellHandouts(): void {
+    const { handouts, cloudQuestions } = this.deps;
+    if (handouts || cloudQuestions)
+      this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values(), ...cloudQuestions?.cards() ?? []], elsewhere: cloudQuestions?.elsewhere() ?? [] });
   }
+
+  /** Whom an answer to a question from Zeros is signed as. */
+  cloudSeat(): CloudSeat | null {
+    const { owner } = this, controller = this.current();
+    return owner && !this.localOnly ? { account: owner.account, session: owner.session, computers: (controller?.paired() ?? []).map(({ hostId, label: name, controllerKey: deviceKey }) =>
+      ({ hostId, name, deviceKey, labels: controller!.repositoryLabels(hostId) })) } : null;
+  }
+  signHandover: ConstructorParameters<typeof CloudQuestions>[0]["sign"] = async (...input) => await this.current()?.handoverAnswer(...input) ?? null;
 
   /** What the person pressed on such a card. */
   async pressHandout(caller: RemoteHostsCaller, askId: string, yes: boolean): Promise<RemoteCallResult> {
-    return this.refusal(caller) ?? { ok: true, result: await this.deps.handouts?.press(askId, yes) ?? "over" };
+    const { handouts, cloudQuestions } = this.deps;
+    return this.refusal(caller) ?? { ok: true, result: await (cloudQuestions?.has(askId) ? cloudQuestions : handouts)?.press(askId, yes) ?? "over" };
   }
 
   /** What the window lets go of has nothing a replay could go on from: it would ask for a second connection. */
@@ -1533,6 +1550,7 @@ export class RemoteHostsService {
     if (outcome === "listed" || outcome === "held") this.setListed(controller, host.pairingAlias);
     if (outcome === "listed") {
       try { controller.listed.register(owner.session, host.pairingAlias, controller.paired().map(entry => entry.pairingAlias)); } catch { /* Registered again at the next start. */ }
+      this.deps.cloudQuestions?.listed();
     }
     return outcome;
   }

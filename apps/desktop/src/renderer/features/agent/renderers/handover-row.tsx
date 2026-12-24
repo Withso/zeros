@@ -15,11 +15,11 @@ import type { RendererContext } from "./types";
 /** Work an agent handed to another computer or to Cloud, with the chat there. */
 export function HandoverEventRow({ tool, row, ctx, detail }: { tool: AgentToolMessage; row: HandoverRow; ctx: RendererContext; detail: React.ReactNode }) {
   const cloud = row.computer === CLOUD, machine = useRemoteMachines().find(({ hostId }) => hostId === row.computer)?.name;
-  const name = placeName(row.computer, machine);
+  const name = placeName(row.computer, machine), leads = !!row.chatId && (cloud || !!machine);
   const label = row.label(name);
   const meta = useMemo(() => ({ Icon: cloud ? Cloud : Server, label, expandable: true, tone: "ok" as const }), [cloud, label]);
-  return <EventRow message={tool} ctx={ctx} detail={detail} meta={meta} trailingTarget={!!row.chatId} trailingNode={row.chatId ? <>
-    <ChatThere chatId={row.chatId} computer={name} name={row.name} agentId={row.agentId} />
+  return <EventRow message={tool} ctx={ctx} detail={detail} meta={meta} trailingTarget={leads} trailingNode={row.chatId ? <>
+    {leads && <ChatThere chatId={row.chatId} computer={name} name={row.name} agentId={row.agentId} />}
     {row.after && <span className="text-fg3 shrink-0 text-xs">{row.after}</span>}
   </> : undefined} />;
 }
