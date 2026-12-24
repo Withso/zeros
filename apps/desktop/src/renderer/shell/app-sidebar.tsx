@@ -197,7 +197,6 @@ import { useSidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { remoteMachines, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { machineGroups, machineRows, type MachineGroup, type MachineWorkspaceList, type MachineWorkspace } from "./sidebar-machine-workspace";
 import {
-  SidebarMachineWorkspaceRow,
   PendingSidebarWorkspaceRow,
   SidebarWorkspaceRow,
 } from "./sidebar-workspace-row";
@@ -1065,9 +1064,10 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   };
 
   const renderMachine = (row: MachineWorkspace, grouped: boolean) => (
-    <SidebarMachineWorkspaceRow key={row.key} row={row} active={remote?.activeKey === row.key}
-      grouped={grouped} surfaceActive={!hidden} onOpen={() => {
-        if (!hidden && remoteMachines().includes(row.machine) && remote?.organizationId === getActiveOrganizationIdSnapshot())
+    <SidebarWorkspaceRow key={row.key} workspace={row.workspace} machine={row.machine} mayShare={row.mayShare}
+      active={remote?.activeKey === row.key} grouped={grouped} surfaceActive={!hidden}
+      chatIds={EMPTY_WORKSPACE_CHAT_IDS} project={null} repositoryLead onPrefetch={() => {}} onSelect={() => {
+        if (remoteMachines().includes(row.machine) && remote?.organizationId === getActiveOrganizationIdSnapshot())
           remote.onOpen(row.key);
       }} />
   );
