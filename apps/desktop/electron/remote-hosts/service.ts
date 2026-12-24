@@ -238,9 +238,10 @@ const sameIdentity = (a: RemoteHostsIdentity | null, b: RemoteHostsIdentity | nu
   !!a && !!b && a.account === b.account && a.session === b.session;
 /** How the host lists this app; a person sees it in `zeros devices`. */
 const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
-/** What the app speaks on every connection. A host takes a list of at most eight. */
+/** What the app speaks on every connection. The first eight go out alone, so a host from before `questions` still takes them. */
 export const APP_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([
   "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery", "publish-requests",
+  "questions",
 ]);
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */

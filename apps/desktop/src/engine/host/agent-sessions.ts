@@ -34,7 +34,8 @@ import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { bounded, hostPathProjector, permissionText } from "./permission-text";
 import { SessionCommands } from "./session-commands";
 import type { SessionMarks } from "./session-marks";
-import { type SessionCommand, HOST_ASK_MODES, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { type SessionCommand, HOST_ASK_MODES, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS } from "./operation-params";
+import { questionResponse, questionTexts, shownQuestion } from "./remote-questions";
 import { savedCursorLogin } from "./host-cli-login";
 import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
 import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
@@ -599,9 +600,9 @@ export class HostAgentSessions {
       if (answered && optionId && response.decision === "allow" && pending.planExit) this.leavePlan(pending.chatId);
       return answered;
     }
-    if (!("text" in response)) return false;
+    if ("decision" in response) return false;
     this.pending.delete(providerRequestId);
-    return this.gateway.answerQuestion(providerRequestId, questionAnswer(pending.request, response.text), pending.request.nativeRequestId);
+    return this.gateway.answerQuestion(providerRequestId, questionResponse(pending.request, response), pending.request.nativeRequestId);
   }
 
   async command(native: string, provider: HostSessionProvider, controllerId: string, command: SessionCommand, authorize: () => boolean) {
@@ -1610,15 +1611,12 @@ export class HostAgentSessions {
     // A question answered with the next prompt has nothing waiting for an answer here.
     if (!request.blocking) return;
     const turn = this.activeTurn(request.sessionId);
-    const [question] = request.questions;
-    // One question at a time, answered with text. Anything else is dismissed and the provider goes on without it.
-    if (!turn || request.questions.length !== 1 || !question || question.secret) {
+    if (!turn) {
       this.gateway?.answerQuestion(questionId, { outcome: { outcome: "dismissed" } }, request.nativeRequestId);
       return;
     }
-    const choices = question.options.map(option => option.label.trim()).filter(Boolean);
-    const prompt = [question.prompt.trim(), ...(choices.length ? [`Choices: ${choices.join(", ")}`] : [])].join("\n");
-    const match = this.matches([prompt]);
+    const shown = shownQuestion(request);
+    const match = typeof shown === "string" ? null : this.matches([shown.prompt, ...questionTexts(request)]);
     if (match) {
       this.gateway?.answerQuestion(questionId, { outcome: { outcome: "dismissed" } }, request.nativeRequestId);
       this.trip(turn, match);
@@ -1628,22 +1626,10 @@ export class HostAgentSessions {
     this.flushAll(turn);
     this.pending.set(questionId, { turnId: turn.turnId, kind: "question", request });
     this.publish(turn, {
-      kind: "question", turnId: turn.turnId, providerRequestId: questionId, prompt: boundRemoteText(prompt, REMOTE_PROMPT_LIMITS.prompt),
+      kind: "question", turnId: turn.turnId, providerRequestId: questionId, ...(typeof shown === "string" ? { prompt: "", unshown: shown } : shown),
       ...(request.expiresAt !== undefined ? { deadline: request.expiresAt } : {}),
     });
   }
-}
-
-/** A text answer to a one-question request: the choice it names, else free text where the question takes it, else dismissed. */
-export function questionAnswer(request: QuestionRequest, text: string): QuestionResponse {
-  const question = request.questions[0];
-  if (!question) return { outcome: { outcome: "dismissed" } };
-  const wanted = text.trim().toLowerCase();
-  const option = question.options.find(choice => choice.label.trim().toLowerCase() === wanted);
-  if (option) return { outcome: { outcome: "answered", answers: [{ questionId: question.id, selectedOptionIds: [option.id] }] } };
-  if ((question.allowOther || !question.options.length) && wanted)
-    return { outcome: { outcome: "answered", answers: [{ questionId: question.id, selectedOptionIds: [], freeText: text.trim() }] } };
-  return { outcome: { outcome: "dismissed" } };
 }
 
 /** An update's size as it waits and as it is sent: its JSON, plus `OUTGOING_OVERHEAD`. */

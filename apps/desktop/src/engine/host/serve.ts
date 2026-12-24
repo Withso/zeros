@@ -400,6 +400,7 @@ export function composeHostServices(
     noteMissing: (id, consent) => controllers.noteMissing(id, consent),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
+    showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now,
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
     promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),

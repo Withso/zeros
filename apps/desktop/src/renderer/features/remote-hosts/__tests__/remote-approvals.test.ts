@@ -82,6 +82,31 @@ it("asks one at a time, a question by its text, and only in the chat it is for",
   expect(element.textContent).toBe("");
 });
 
+it("shows several questions on one card with their choices, and answers each by its place", async () => {
+  const asked = ask({ kind: "question", title: undefined, prompt: "As text", questions: [
+    { prompt: "Which runner?", choices: [{ label: "Vitest", description: "As today" }, { label: "Jest" }], several: false, other: true },
+    { prompt: "Which checks?", choices: [{ label: "Types" }, { label: "Lint" }, { label: "Smoke" }], several: true, other: false },
+  ] });
+  await event(JSON.parse(JSON.stringify(asked)));
+  expect(element.textContent).toContain("Which runner?");
+  expect(element.textContent).toContain("As today");
+  expect(element.textContent).not.toContain("As text");
+  await press("Jest");
+  await act(async () => { element.querySelector<HTMLButtonElement>("[aria-label='Question 2']")!.click(); });
+  expect(element.textContent).not.toContain("Type something");
+  await press("Types");
+  await press("Smoke");
+  await act(async () => { element.querySelector<HTMLButtonElement>("[aria-label='Submit answer']")!.click(); });
+  expect(answer).toHaveBeenCalledExactlyOnceWith(HOST, { destination: { hostId: HOST, workspaceId: WORKSPACE }, requestId: asked.requestId, resolverEpoch: 1, turnId: asked.turnId, kind: "question" },
+    { answers: [{ choices: [1] }, { choices: [0, 2] }] });
+});
+
+it("leaves a question with choices unanswered with an empty text, as one without", async () => {
+  await event(JSON.parse(JSON.stringify(ask({ kind: "question", title: undefined, prompt: "?", questions: [{ prompt: "Which?", choices: [{ label: "A" }, { label: "B" }], several: false, other: true }] }))));
+  await act(async () => { element.querySelector<HTMLButtonElement>("[aria-label^='Dismiss']")!.click(); });
+  expect(answer.mock.calls[0]![2]).toEqual({ text: "" });
+});
+
 it.each(["permission", "question"])("keeps a %s in sight through a drop, off with the reason, and gone once it ran out there", async kind => {
   await event(kind === "permission" ? ask({ expiresAt: Date.now() + 1 }) : JSON.parse(JSON.stringify(ask({ kind, title: undefined, prompt: "Which port?" }))));
   await act(async () => { bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ connected: false, reconnects: true })] }); });

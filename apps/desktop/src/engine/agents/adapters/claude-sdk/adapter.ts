@@ -4181,8 +4181,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       pq.dialogResolve?.({ behavior: "cancelled" });
       pq.toolResolve?.({
         behavior: "deny",
-        message:
-          "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
+        message: outcome.outcome === "dismissed" && outcome.unanswerable
+          ? "The user can't answer this here. Go on with your best judgment, and say in your reply what is still open."
+          : "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
       });
     }
 

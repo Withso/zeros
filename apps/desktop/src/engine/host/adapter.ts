@@ -3,6 +3,8 @@ import { someFiles, type PublishCommit, type PublishFacts } from "./publish-requ
 import type { PublishAsk, PublishOutcome } from "./publish-tool";
 import { RemotePublishConsentSchema, RemotePullRequestSchema, remoteSomeFilesText, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import type { StoredChatHistory } from "./stored-history";
+import { answersRemoteQuestions, RemoteQuestionAnswersSchema, type RemoteQuestion, type RemoteQuestionAnswers } from "@zeros/protocol/remote-questions";
+import { UNSHOWN_QUESTIONS, type UnshownQuestion } from "./remote-questions";
 import type { RemoteHistoryEvent, RemoteHistoryParams, RemoteHistoryChangesParams } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_FAILURES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
@@ -326,7 +328,9 @@ export interface HostChatView {
   updatedAt: number;
 }
 
-export type HostAnswerResponse = { decision: "allow" | "deny"; publish?: RemotePublishConsent } | { text: string };
+export type HostAnswerResponse = { decision: "allow" | "deny"; publish?: RemotePublishConsent } | { text: string } | { answers: RemoteQuestionAnswers }
+  /** Never from an app: nobody could be shown the question. */
+  | { unanswerable: true };
 
 /** What the person was asked to publish, and the workspace as it was then. */
 interface PendingPublish { request: RemotePublishRequest; facts: PublishFacts }
@@ -340,7 +344,7 @@ export type HostAgentEvent =
   | { kind: "permission"; turnId: string; providerRequestId: string; title: string; needs?: "edit"; deadline?: number; publish?: PendingPublish }
   /** The agent asks for a pull request, and its call waits. The host looks what would be in it, then asks the person. */
   | { kind: "publish"; turnId: string; providerRequestId: string; ask: PublishAsk }
-  | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; deadline?: number }
+  | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; questions?: RemoteQuestion[]; unshown?: UnshownQuestion; deadline?: number }
   /** The provider asks for its one controlled edit; the adapter decides through writeFixtureFile. */
   | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
   /** A provider session's activity, as a version 4 controller sees it. */
@@ -353,7 +357,7 @@ export type RemoteHostEvent =
   | (z.infer<typeof RemoteQueueEventSchema> & { turnId?: never })
   | { kind: "text"; workspaceId: string; chatId: string; turnId: string; text: string }
   | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string; publish?: RemotePublishRequest }
-  | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string }
+  | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string; questions?: RemoteQuestion[] }
   /** A provider session's activity. Recorded in full; a session that doesn't speak agent sessions sees its reply text or nothing. */
   | { kind: "update"; workspaceId: string; chatId: string; turnId: string; update: RemoteAgentUpdate }
   /** `failed` and `interrupted` reach a session that doesn't speak agent sessions as `cancelled`. */
@@ -453,6 +457,8 @@ export interface HostAdapterDeps {
   noteMissing?: (controllerId: string, consent: "full-terminal" | "untracked-files") => void;
   /** Receives every event before any grant filtering; the transport filters with remoteEventVisible. */
   publish?: (scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting) => void;
+  /** Whether an open app of somebody who `may` answer shows several questions at once; null while none is open. */
+  showsQuestions?: (may: (session: RemotePrincipal) => boolean) => boolean | null;
   /** Zeros' own updates, where an updater manages this installation. */
   update?: Pick<HostUpdate, "show" | "start" | "cancel">;
   digest?: (canonical: string) => string;
@@ -550,6 +556,9 @@ export type HandoversEnd = "disabled" | "administrator" | "no-access";
 
 /** What a chat says of a request nobody answered before it ran out. */
 const UNANSWERED = "Nobody answered in time, so the agent stopped";
+/** Not "failed": an app shows such a row only as "Error", without its words. */
+const unansweredRow = (requestId: string, title: string): RemoteAgentUpdate =>
+  ({ sessionUpdate: "tool_call", toolCallId: `unanswered-${requestId}`, title, kind: "other", status: "completed" });
 
 const ReadEnvelopeSchema = z.object({
   principal: RemotePrincipalSchema,
@@ -570,6 +579,7 @@ const AnswerEnvelopeSchema = z.object({
   response: z.union([
     z.object({ decision: z.enum(["allow", "deny"]), publish: RemotePublishConsentSchema.optional() }).strict(),
     z.object({ text: z.string().max(4096) }).strict(),
+    z.object({ answers: RemoteQuestionAnswersSchema }).strict(),
   ]),
 }).strict();
 
@@ -1177,6 +1187,9 @@ export class HostAdapter {
     if (this.deps.access && !this.promptOffered(session, pending, () => true)) return refuse("unknown-workspace");
     if (pending.publish) return this.answerPublish(session, pending, pending.publish, response as Extract<HostAnswerResponse, { decision: unknown }>);
     if ("publish" in response) return refuse("invalid-request");
+    const questions = pending.event.kind === "question" ? pending.event.questions : undefined;
+    if ("answers" in response ? !questions || !answersRemoteQuestions(questions, response.answers) : "text" in response && !!response.text.trim() && (questions?.length ?? 0) > 1)
+      return refuse("invalid-request");
     this.pending.delete(answer.requestId);
     this.turnChanged(this.turns.get(pending.turnId));
     let delivered: boolean;
@@ -1401,7 +1414,7 @@ export class HostAdapter {
         const expiresAt = this.promptExpiry(turn, event.deadline);
         const shown: Pending["event"] = event.kind === "permission"
           ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: boundRemoteText(event.title, REMOTE_PROMPT_LIMITS.title), ...(event.publish && { publish: event.publish.request }) }
-          : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: boundRemoteText(event.prompt, REMOTE_PROMPT_LIMITS.prompt) };
+          : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: boundRemoteText(event.prompt, REMOTE_PROMPT_LIMITS.prompt), ...(event.questions && { questions: event.questions }) };
         const pending: Pending = {
           requestId, kind: event.kind, workspaceId: turn.workspaceId, repositoryId: turn.repositoryId,
           nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
@@ -1431,6 +1444,13 @@ export class HostAdapter {
           // whose prompt expired does; a later successful check can't revive it.
           if (standing === "unestablished") {
             this.abandonTurn(turn);
+            return;
+          }
+          const unshown = event.kind === "question" ? event.unshown ?? (!turn.local && (event.questions?.length ?? 0) > 1 &&
+            this.deps.showsQuestions?.(app => this.mayAnswer(app, pending)) === false ? "older" as const : undefined) : undefined;
+          if (unshown) {
+            record(scope("transcript"), { kind: "update", ...base, update: unansweredRow(requestId, UNSHOWN_QUESTIONS[unshown]) });
+            void this.deps.port.answer({ providerRequestId: event.providerRequestId, kind: "question", response: { unanswerable: true } }).catch(() => this.abandonTurn(turn));
             return;
           }
           this.pending.set(requestId, pending);
@@ -1742,9 +1762,7 @@ export class HostAdapter {
     const turn = this.turns.get(pending.turnId);
     if (turn?.local) return;
     // Kept in the chat, for whoever asks for it later: a device that was away never saw the request.
-    this.onAgentEvent({ kind: "update", turnId: pending.turnId, update: {
-      sessionUpdate: "tool_call", toolCallId: `unanswered-${pending.requestId}`, title: UNANSWERED, kind: "other", status: "failed",
-    } });
+    this.onAgentEvent({ kind: "update", turnId: pending.turnId, update: unansweredRow(pending.requestId, UNANSWERED) });
     // The agent hears it and goes on. The work stays where it is.
     if (pending.publish) {
       this.deps.port.endPublish?.(pending.providerRequestId, { state: "no-answer" });

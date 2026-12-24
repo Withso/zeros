@@ -69,6 +69,7 @@ import {
   RemoteMessageSearchResultSchema, answersRemoteSearch, type RemoteMessageSearchResult,
   RemoteAgentUpdateSchema,
   RemoteSessionCapabilitiesResultSchema,
+  REMOTE_SESSION_CAPABILITIES_AT_ONCE,
   RemoteStopReasonSchema,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
@@ -80,6 +81,7 @@ import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-h
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
+import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
@@ -425,7 +427,9 @@ const PromptSchema = z.discriminatedUnion("kind", [
   z.object({ ...prompt, kind: z.literal("permission"), title: z.string().max(REMOTE_PROMPT_LIMITS.title),
     /** Only to a session that announced `publish-requests`. */
     publish: RemotePublishRequestSchema.optional() }).strict(),
-  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(REMOTE_PROMPT_LIMITS.prompt) }).strict(),
+  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(REMOTE_PROMPT_LIMITS.prompt),
+    /** Only to a session that announced `questions`. */
+    questions: RemoteQuestionsSchema.optional() }).strict(),
 ]);
 type RemotePrompt = z.infer<typeof PromptSchema>;
 export type RemoteHostPrompt = RemotePrompt;
@@ -590,6 +594,7 @@ export const RemoteAnswerSchema = z.object({
 export const RemoteAnswerResponseSchema = z.union([
   z.object({ decision: z.enum(["allow", "deny"]) }).strict(),
   z.object({ text: z.string().max(4096) }).strict(),
+  z.object({ answers: RemoteQuestionAnswersSchema }).strict(),
 ]);
 
 /** A status answer for one operation; `unconfirmed` must name the operation asked about. */
@@ -2639,6 +2644,13 @@ export class RemoteHostSession {
    * nothing accepted, and catching up goes on.
    */
   private async negotiate(announce: readonly RemoteSessionCapability[]): Promise<void> {
+    const rounds: RemoteSessionCapability[][] = [];
+    for (let from = 0; from < announce.length; from += REMOTE_SESSION_CAPABILITIES_AT_ONCE) rounds.push(announce.slice(from, from + REMOTE_SESSION_CAPABILITIES_AT_ONCE));
+    // Sent together. A host that takes only the first refuses the second, and the session goes on without what it names.
+    await Promise.all(rounds.map(names => this.announce(names)));
+  }
+
+  private async announce(announce: readonly RemoteSessionCapability[]): Promise<void> {
     const id = `c${++this.ids}`;
     const request = { principal: { ...this.principal }, operation: REMOTE_SESSION_CAPABILITIES_READ, params: { announce: [...announce] } };
     if (!this.link.send({ type: "read", id, request })) return;
@@ -2649,11 +2661,11 @@ export class RemoteHostSession {
     if (!result?.success || !result.data.ok) return;
     const answer = RemoteSessionCapabilitiesResultSchema.safeParse(result.data.result);
     if (!answer.success || answer.data.accepted.some(name => !announce.includes(name))) return;
-    this.agentSessionsAccepted = answer.data.accepted.includes("agent-sessions");
-    this.transcriptBindingAccepted = answer.data.accepted.includes("transcript-binding");
-    this.relayRecoveryAccepted = answer.data.accepted.includes("relay-recovery");
-    this.repositoryPreparationAccepted = answer.data.accepted.includes("repository-preparation");
-    this.operationCatalogAccepted = answer.data.accepted.includes("operation-catalog");
+    this.agentSessionsAccepted ||= answer.data.accepted.includes("agent-sessions");
+    this.transcriptBindingAccepted ||= answer.data.accepted.includes("transcript-binding");
+    this.relayRecoveryAccepted ||= answer.data.accepted.includes("relay-recovery");
+    this.repositoryPreparationAccepted ||= answer.data.accepted.includes("repository-preparation");
+    this.operationCatalogAccepted ||= answer.data.accepted.includes("operation-catalog");
   }
 
   /**
@@ -3213,6 +3225,7 @@ export class RemoteHostSession {
       shown.kind !== target.data.kind || shown.resolverEpoch !== target.data.resolverEpoch)
       return refuse("wrong-request");
     if (("decision" in reply.data) !== (shown.kind === "permission")) return refuse("wrong-kind");
+    if ("answers" in reply.data && !(shown.kind === "question" && shown.questions && answersRemoteQuestions(shown.questions, reply.data.answers))) return refuse("invalid-request");
     if (shown.expiresAt <= this.controller.clock()) {
       this.retirePrompt(requestId);
       return refuse("expired");
