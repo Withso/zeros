@@ -35,7 +35,7 @@ export type CloudApiPrompt = {
 };
 
 const PENDING = "('queued','inboxed','dispatching','accepted')";
-export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, receipts: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
+export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
 type Limits = typeof CLOUD_V2_PROMPT_LIMITS;
 type ReceiptCache = { userId: string; queueRevision?: number | undefined };
 type Workspace = { id: string; org_id?: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null;
@@ -133,7 +133,7 @@ export class CloudV2PromptOutbox {
         SELECT $1,$2 FROM capacity WHERE NOT deleted AND NOT at_capacity AND NOT EXISTS (SELECT 1 FROM existing)
         ON CONFLICT DO NOTHING RETURNING epoch,next_sequence,stopped_by_person)
       SELECT capacity.deleted,capacity.at_capacity,c.epoch::text,c.next_sequence::text,c.stopped_by_person FROM capacity
-      LEFT JOIN (SELECT * FROM existing UNION ALL SELECT * FROM created) c ON true`, [id, chatId, this.limits.receipts])).rows[0]!;
+      LEFT JOIN (SELECT * FROM existing UNION ALL SELECT * FROM created) c ON true`, [id, chatId, this.limits.chats])).rows[0]!;
     if (current.deleted) throw new HttpError(409, "conversation_deleted", "This conversation was deleted");
     if (current.epoch !== null) return { epoch: current.epoch, next_sequence: current.next_sequence!, stopped_by_person: current.stopped_by_person! };
     if (current.at_capacity) throw new HttpError(429, "prompt_outbox_full", "The saved message queue is full");
@@ -212,13 +212,13 @@ export class CloudV2PromptOutbox {
       // duplicate the transcript and may be compacted; their receipts may not.
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
         WHERE workspace_id=$1 AND payload IS NOT NULL AND terminal_at < clock_timestamp() - interval '7 days'`, [id]);
-      const usage = (await tx.query<{ total: number; pending: number; bytes: number; retained: number }>(`SELECT count(*)::int AS total,
-        count(*) FILTER (WHERE state IN ${PENDING})::int AS pending,
+      // Finished ones without their text are only receipts, and a workspace may have any number of them.
+      const usage = (await tx.query<{ pending: number; bytes: number; retained: number }>(`SELECT count(*) FILTER (WHERE state IN ${PENDING})::int AS pending,
         coalesce(sum(payload_bytes) FILTER (WHERE state IN ${PENDING}),0)::int AS bytes,
         coalesce(sum(payload_bytes),0)::int AS retained
-        FROM cloud_v2_prompt_outbox WHERE workspace_id=$1`, [id])).rows[0]!;
-      if (usage.total >= this.limits.receipts || usage.pending >= this.limits.pending || usage.bytes + bytes > this.limits.bytes)
-        throw new HttpError(429, "prompt_outbox_full", "The saved message queue is full. Wait for messages to finish or delete old chats");
+        FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND (state IN ${PENDING} OR (payload IS NOT NULL AND terminal_at IS NOT NULL))`, [id])).rows[0]!;
+      if (usage.pending >= this.limits.pending || usage.bytes + bytes > this.limits.bytes)
+        throw new HttpError(429, "prompt_outbox_full", "The saved message queue is full. Wait for messages to finish");
       if (usage.retained + bytes > this.limits.bytes * 2) await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
         WHERE workspace_id=$1 AND terminal_at IS NOT NULL AND payload IS NOT NULL`, [id]);
       const sequence = (BigInt(chat.next_sequence) + 1n).toString();
