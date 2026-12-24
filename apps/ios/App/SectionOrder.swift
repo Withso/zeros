@@ -27,7 +27,6 @@ struct SectionOrder: View {
                         .zIndex(drag?.from == index ? 1 : 0)
                 }
             }
-            .padding(.top, 6)
             .transaction { if reduceMotion { $0.animation = nil } }
         }
         .background(ZerosColor.canvas)

@@ -63,7 +63,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(row(6).label.contains("ago"), row(6).label)
         XCTAssertEqual(row(6).value as? String, "1 open pull request")
         XCTAssertLessThan(project.frame.midY, row(3).frame.midY)
-        XCTAssertLessThan(row(3).frame.midY, row(1).frame.midY)
+        // The board's distances: from the bar's buttons to the first heading, and from one workspace to the next.
+        XCTAssertEqual(project.frame.midY - app.buttons["Organization"].frame.midY, 48, accuracy: 1.5)
+        XCTAssertEqual(row(1).frame.midY - row(3).frame.midY, 62, accuracy: 0.5)
         XCTAssertEqual(project.value as? String, "8 workspaces, expanded")
         project.tap()
         XCTAssertTrue(row(3).waitForNonExistence(timeout: 5))

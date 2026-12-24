@@ -26,6 +26,25 @@ extension View {
                    relativeTo style: Font.TextStyle = .subheadline) -> some View {
         modifier(BoardFont(size: size, weight: weight, design: design, style: style))
     }
+
+    /// A line of words as high as on the boards, 22 points for the body and 20 for the subheadline, since Apple's own
+    /// lines are lower. It grows with the text size.
+    func boardLine(_ style: Font.TextStyle = .subheadline) -> some View {
+        modifier(BoardLine(height: style == .body ? 22 : 20, style: style))
+    }
+}
+
+extension CGFloat {
+    /// Home's list starts 4 points under the bar's buttons, as on the board; Apple's bar ends 10 points under them.
+    static let homeListTop: CGFloat = -6
+}
+
+private struct BoardLine: ViewModifier {
+    @ScaledMetric private var height: CGFloat
+
+    init(height: CGFloat, style: Font.TextStyle) { _height = ScaledMetric(wrappedValue: height, relativeTo: style) }
+
+    func body(content: Content) -> some View { content.frame(minHeight: height) }
 }
 
 /// The boards' screen title: 28pt bold under the bar at the 20pt margin, scrolling with the list. Paired with
@@ -368,6 +387,7 @@ struct QuietScreen: View {
                 Text(line).font(.body).foregroundStyle(ZerosColor.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .boardLine(.body)
                 if let button {
                     Button(action: action) {
                         Text(button).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
@@ -413,7 +433,12 @@ struct HomeNoticePill: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func pill(_ glass: Glass) -> some View { NoticePill(words: notice.words, glass: glass) }
+    private func pill(_ glass: Glass) -> some View {
+        NoticePill(words: notice.words, glass: glass)
+            // Lower than a touch target by itself.
+            .padding(.vertical, 4)
+            .contentShape(.rect)
+    }
 }
 
 /// A few quiet words on glass.
@@ -427,9 +452,6 @@ struct NoticePill: View {
             .padding(.horizontal, 16)
             .frame(minHeight: 36)
             .glassEffect(glass, in: .capsule)
-            // Lower than a touch target by itself.
-            .padding(.vertical, 4)
-            .contentShape(.rect)
     }
 }
 

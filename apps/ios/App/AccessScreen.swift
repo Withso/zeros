@@ -152,7 +152,7 @@ struct AccountScreen: View {
         NavigationStack {
             QuietScreen(line: line, button: button, busy: busy) { if let action { action() } else { menu = avatar } }
                 .background(ZerosColor.canvas)
-                .safeAreaInset(edge: .top, spacing: 0) { TopNotice(words: notice) }
+                .safeAreaInset(edge: .top, spacing: 0) { TopNotice(words: notice).padding(.top, 4) }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
@@ -182,7 +182,7 @@ private struct TopNotice: View {
     var body: some View {
         ZStack {
             if let words {
-                NoticePill(words: String(localized: words)).padding(.top, 4).padding(.horizontal, 24)
+                NoticePill(words: String(localized: words)).padding(.horizontal, 24)
                     .accessibilityIdentifier("access-notice")
             }
         }

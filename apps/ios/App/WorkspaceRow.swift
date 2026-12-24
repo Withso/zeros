@@ -109,6 +109,7 @@ struct WorkspaceRowLink: View {
                             Text(verbatim: row.project?.name ?? row.repository.repositoryName)
                                 .font(.subheadline).foregroundStyle(ZerosColor.quiet)
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                                .boardLine()
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -131,6 +132,7 @@ struct WorkspaceRowLink: View {
                     .accessibilityHidden(true)
             }
         }
+        .boardLine(.body)
     }
 
     private func details(_ state: RowState) -> some View {
@@ -151,6 +153,7 @@ struct WorkspaceRowLink: View {
         }
         .font(.subheadline).foregroundStyle(ZerosColor.quiet)
         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        .boardLine()
     }
 
     /// What VoiceOver adds to the words it sees: a compact row's state or age, the pull requests, and the repository.

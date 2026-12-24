@@ -176,8 +176,7 @@ struct WorkspaceHome: View {
         }
         // The last active workspace can leave while Home shows: whether any are archived is read then.
         .task(id: content) { if content == .loading { await store.openHome() } }
-        // The list starts right under the bar, as on the board; iOS 26 adds its own margin otherwise.
-        .contentMargins(.top, 0, for: .scrollContent)
+        .contentMargins(.top, .homeListTop, for: .scrollContent)
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             today = Date()
         }
