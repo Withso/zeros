@@ -12,6 +12,7 @@ import {
 } from "./remote-host-stream";
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
+import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import {
   remoteArchivedList, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema,
@@ -277,6 +278,7 @@ const READ_RESULTS = {
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
   "chats.queue": RemoteChatQueueSchema,
+  "chats.agent": RemoteChatAgentSchema,
   "chats.history": RemoteHistoryResultSchema,
   "chats.historyChanges": RemoteHistoryChangesResultSchema,
   "workspace.list": z.strictObject({ workspaces: z.array(RemoteWorkspaceRowSchema.extend({ mayArchive: z.boolean().optional() })), ...remoteArchivedList }),

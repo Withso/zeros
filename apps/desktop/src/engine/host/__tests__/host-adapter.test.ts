@@ -293,7 +293,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.agent", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",

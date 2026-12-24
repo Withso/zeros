@@ -377,7 +377,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'mcp.resolveComposed': 'run-agent', 'mcp.gateway.status': 'run-agent',
     // Changing who sees a workspace also needs its ownership, which only the host knows (remote-authority.ts).
     'workspace.access': 'read', 'workspace.share': 'read', 'workspace.reassign': 'read',
-    'chats.list': 'read', 'chats.queue': 'read', 'chats.history': 'read', 'chats.historyChanges': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
+    'chats.list': 'read', 'chats.queue': 'read', 'chats.agent': 'read', 'chats.history': 'read', 'chats.historyChanges': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',
     'git.status': 'read', 'git.changeCounts': 'read', 'git.changeLineCounts': 'read', 'git.hasChanges': 'read',
     'git.diff': 'read', 'git.show': 'read', 'git.blame': 'read', 'git.log': 'read', 'git.branches': 'read',

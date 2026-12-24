@@ -12,6 +12,7 @@ import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/rem
 import { z } from "zod";
 import { HOST_MODE_IDS } from "./session-modes";
 import { RemoteWorkspaceArchiveParamsSchema, RemoteWorkspaceListParamsSchema, RemoteWorkspaceRestoreParamsSchema } from "@zeros/protocol/remote-archive";
+import { RemoteChatAgentParamsSchema } from "@zeros/protocol/remote-chat-agent";
 import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
 import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
@@ -187,6 +188,8 @@ export const HOST_READ_PARAMS = {
   ...REMOTE_HISTORY_READS,
   "chats.list": EmptyParams,
   "chats.queue": z.strictObject({ chatId: uuid, includeChoice: z.literal(true).optional(), includeEffort: z.literal(true).optional(), includeReason: z.literal(true).optional() }),
+  /** What a chat's message box shows of its agent: its commands, its context, and whether it can compact now. */
+  "chats.agent": RemoteChatAgentParamsSchema,
   "chats.titleSeeds": z.strictObject({ chatIds: historyChatIds.refine(ids => ids.length > 0) }),
   "chats.summariesForFolder": z.strictObject({ excludeChatId: uuid.optional() }),
   "messages.search": RemoteMessageSearchParamsSchema,

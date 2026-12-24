@@ -43,6 +43,7 @@ export const HOST_FEATURE_OPERATIONS = {
   names: { missing: absent, operations: ["workspace.rename", "chats.rename", "workspace.setStatus"] },
   archive: { missing: absent, operations: ["workspace.archive", "workspace.restore"] },
   agents: { missing: absent, operations: ["agents.list"] },
+  chatAgent: { missing: absent, operations: ["chats.agent"] },
   choices: { missing: absent, operations: ["AGENT_SET_MODE", "AGENT_SET_MODEL"] },
   signIn: { missing: absent, operations: ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"] },
   hostAgents: { missing: absent, operations: [...Object.keys(HOST_AGENT_CHANGES), ...Object.keys(HOST_AGENT_READS)] },

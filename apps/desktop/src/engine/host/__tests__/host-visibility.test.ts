@@ -104,7 +104,7 @@ describe("a workspace someone can't see", () => {
   itDirectHost("gives nothing to its ids asked for in someone's own", async () => {
     const w = await world(), mine = requests({ head: w.head, chatId: w.chatId, terminalId: randomUUID() });
     const none = requests({ head: "0123456789".repeat(4), chatId: randomUUID(), terminalId: randomUUID() });
-    for (const name of ["chats.queue", "chats.titleSeeds", "messages.window", "git.show", "git.blame"] as const) {
+    for (const name of ["chats.agent", "chats.queue", "chats.titleSeeds", "messages.window", "git.show", "git.blame"] as const) {
       const guessed = await w.read("priya", name, w.hers, mine.reads[name]);
       expect({ name, guessed }).toEqual({ name, guessed: await w.read("priya", name, w.hers, none.reads[name]) });
       expect(guessed, name).toMatchObject({ ok: false });
@@ -125,7 +125,7 @@ describe("a workspace someone can see", () => {
     for (const [name, params] of asked) {
       const his = await w.read("arun", name, w.his, params), hers = await w.read("priya", name, w.his, params);
       expect(his, name).toMatchObject(name === "workspace.runLog" ? { ok: false, reason: "full-terminal-required" }
-        : ["AGENT_BACKGROUND_TASK_OUTPUT", "chats.history", "chats.historyChanges"].includes(name) ? { ok: false, reason: "not-available" } : { ok: true });
+        : ["AGENT_BACKGROUND_TASK_OUTPUT", "chats.agent", "chats.history", "chats.historyChanges"].includes(name) ? { ok: false, reason: "not-available" } : { ok: true });
       if (name === "workspace.access") expect(hers).toMatchObject({ ok: true, result: { may: { share: false } } });
       else if (!["git.branches", "git.listAllBranches"].includes(name)) expect({ name, answer: hers }).toEqual({ name, answer: his });
       expect(await w.read("sam", name, w.his, params), name).toEqual({ ok: false, reason: "unknown-workspace" });

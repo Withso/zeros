@@ -5,6 +5,7 @@ import { RemotePublishConsentSchema, RemotePullRequestSchema, remoteSomeFilesTex
 import type { StoredChatHistory } from "./stored-history";
 import { answersRemoteQuestions, RemoteQuestionAnswersSchema, type RemoteQuestion, type RemoteQuestionAnswers } from "@zeros/protocol/remote-questions";
 import { UNSHOWN_QUESTIONS, type UnshownQuestion } from "./remote-questions";
+import { RemoteChatAgentSchema, type RemoteChatAgent } from "@zeros/protocol/remote-chat-agent";
 import type { RemoteHistoryEvent, RemoteHistoryParams, RemoteHistoryChangesParams } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_FAILURES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
@@ -299,6 +300,8 @@ export interface HostEnginePort {
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>, person?: { free: boolean; last(provider: HostSessionProvider): string | null }): Promise<RemoteAgentsList>;
   /** The same agents for a device that may manage them, on a host with sign-ins. */
   readonly hostAgents?: HostAgents;
+  /** Null: not a chat of an agent whose sessions this host runs. */
+  chatAgent?(chatId: string, controllerId: string, nativeWorkspaceId: string): RemoteChatAgent | null;
   sessionCommand?(native: string, controllerId: string, command: SessionCommand, authorize: () => boolean): Promise<unknown>;
   cancelTurn(input: { owner?: true; nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   /** `controllerId`: the device it came from. */
@@ -2394,6 +2397,14 @@ export class HostAdapter {
       if (!after.ok) return refuse(after.reason);
       return result ? { ok: true, result } : refuse("invalid-request");
     }
+    if (operation === "chats.agent") {
+      const { chatId } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.agent"]>;
+      if (!this.deps.port.chatAgent) return refuse("not-available");
+      if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
+      if (!this.agentAllowed(session, target, binding.workspaceId)) return refuse("capability-not-granted");
+      const state = this.deps.port.chatAgent(chatId, session.controllerId, binding.nativeWorkspaceId);
+      return state ? { ok: true, result: RemoteChatAgentSchema.parse(state) } : refuse("not-available");
+    }
     if (operation === "chats.queue") {
       if (!this.prompts) return refuse("not-available");
       const { chatId, includeChoice, includeEffort, includeReason } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
@@ -2493,7 +2504,7 @@ export class HostAdapter {
     const has: Record<HostFeature, boolean> = {
       handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, standingGithub: this.offersGithub(), approvals: !!this.deps.keptApprovals, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
-      names: !!port.renameChat, archive: !!this.deps.archives, agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
+      names: !!port.renameChat, archive: !!this.deps.archives, agents: !!port.listAgents, chatAgent: !!port.chatAgent, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));

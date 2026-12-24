@@ -117,3 +117,16 @@ itDirectHost("asks everybody in a workspace where somebody untrusted can plant s
   await w.start("ada", mine, chat);
   expect(w.opened.at(-1)!.env.ZEROS_PERMISSION_MODE).toBe("default");
 }, 30_000);
+
+itDirectHost("tells whoever may run the chat's agent what it can do, and nobody else", async () => {
+  const w = await world(), shared = await w.workspace("ada"), chat = await w.chat("ada", shared), read = (name: "ada" | "ben") => w.read(name, "chats.agent", shared, { chatId: chat });
+  const session = await w.start("ada", shared, chat);
+  w.update(session, { sessionUpdate: "usage_update", used: 50, size: 200 });
+  const said = { commands: null, context: { used: 50, size: 200, autoCompactAt: null }, compact: null, compacting: false };
+  expect([await read("ada"), await read("ben")]).toEqual([{ ok: true, result: said }, { ok: false, reason: "unknown-workspace" }]);
+  await w.share("ada", shared, "project");
+  expect(await read("ben")).toEqual({ ok: true, result: said });
+  w.plane.publish({ members: [w.member("ada"), w.member("ben", { projects: [{ projectId: w.projectId, revision: 2, capabilities: ["read"], otherWorkspaces: true, workspaceLimit: null }] })] });
+  await w.heard();
+  expect(await read("ben")).toEqual({ ok: false, reason: "capability-not-granted" });
+}, 30_000);
