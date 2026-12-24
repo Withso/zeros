@@ -120,7 +120,10 @@ class KeystoreAuthVaultTest {
     }
 
     private object NoAccounts : AccountData {
-        override suspend fun open(account: AccountKey) = Unit
+        override suspend fun open(
+            account: AccountKey,
+            me: MeResponse,
+        ) = Unit
 
         override suspend fun me(account: AccountKey): MeResponse? = null
 

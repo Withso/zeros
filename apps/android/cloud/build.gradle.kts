@@ -1,5 +1,7 @@
 plugins {
     alias(libs.plugins.android.library)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.room)
 }
 
 android {
@@ -29,12 +31,20 @@ kotlin {
     compilerOptions {
         allWarningsAsErrors = !providers.gradleProperty("showWarnings").isPresent
         extraWarnings = true
+        // The code Room generates has it on every line, and warnings can't be turned off for generated files alone.
+        freeCompilerArgs.add("-Xwarning-level=REDUNDANT_VISIBILITY_MODIFIER:disabled")
     }
+}
+
+room3 {
+    schemaDirectory("$projectDir/schemas")
 }
 
 dependencies {
     api(project(":core"))
     implementation(libs.okhttp)
+    implementation(libs.room.runtime)
+    ksp(libs.room.compiler)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.coroutines.test)

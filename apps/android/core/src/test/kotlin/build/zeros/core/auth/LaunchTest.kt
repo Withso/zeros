@@ -60,6 +60,7 @@ class LaunchTest {
         runTest {
             val phone = Phone(this)
             phone.signIn(phone.launch())
+            phone.accounts.saved.clear()
             phone.server.online = false
             val session = phone.launch()
 

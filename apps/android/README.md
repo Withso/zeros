@@ -9,12 +9,12 @@ Cloud and the first screen follow, one pull request each.
 | Part     | Holds                                                                                                  |
 | -------- | ------------------------------------------------------------------------------------------------------ |
 | `core`   | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.        |
-| `cloud`  | The network, and the file that keeps the sign-in. Only a key of the phone's Keystore opens it.         |
+| `cloud`  | The network, the file that keeps the sign-in, and one database for each account.                       |
 | `design` | The colors and the Material 3 theme. A test compares the colors with `styles/tokens/base.tokens.json`. |
 | `app`    | The application `build.zeros.android.alpha`, named Zeros Alpha.                                        |
 
-A new part comes with its first content. `core`, `cloud` and `design` declare every public name (`explicitApi`), so what a part
-offers to the others is a decision.
+A new part comes with its first content. `core`, `cloud` and `design` declare every public name (`explicitApi`), so what
+a part offers to the others is a decision.
 
 Nothing here depends on another app's code. Two inputs are shared: the design tokens, and the recorded server replies in
 `apps/ios/Tests/ZerosCoreTests/Fixtures`, which both phone apps are tested with. A change to either also runs the Android
@@ -58,6 +58,8 @@ certificate, both as PEM. Only the last job sees it, on a machine where neither 
   before anything else happens.
 - `core` compiles against Java 8's library, because Android 12 has only parts of the newer ones.
 - What the app saves stays on the phone: it is excluded from backups and from transfers to a new phone.
+- Everything one account saved lies in one folder, which goes when the account signs out. A change to a table needs a
+  migration and the new file in `cloud/schemas`.
 - The app is dark only. A light look has not been designed for the phone.
 
 ## Differences from iPhone

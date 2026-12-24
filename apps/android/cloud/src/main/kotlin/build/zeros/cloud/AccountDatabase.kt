@@ -1,0 +1,76 @@
+package build.zeros.cloud
+
+import androidx.room3.Dao
+import androidx.room3.Database
+import androidx.room3.Delete
+import androidx.room3.Entity
+import androidx.room3.Query
+import androidx.room3.RoomDatabase
+import androidx.room3.Transaction
+import androidx.room3.Upsert
+
+@Database(entities = [SavedReadRow::class], version = 1)
+internal abstract class AccountDatabase : RoomDatabase() {
+    abstract fun savedReads(): SavedReadDao
+}
+
+/** Ids are in lowercase, because the server's live updates write them that way. An empty one means none. */
+@Entity(tableName = "saved_read", primaryKeys = ["organization", "placement", "workspace", "name"])
+internal data class SavedReadRow(
+    val organization: String,
+    val placement: String,
+    val workspace: String,
+    val name: String,
+    val value: String,
+    val savedAt: Long,
+)
+
+@Dao
+internal interface SavedReadDao {
+    @Query(
+        """
+        SELECT * FROM saved_read
+        WHERE organization = :organization AND placement = :placement AND workspace = :workspace AND name = :name
+        """,
+    )
+    suspend fun find(
+        organization: String,
+        placement: String,
+        workspace: String,
+        name: String,
+    ): SavedReadRow?
+
+    @Query("SELECT * FROM saved_read WHERE organization = :organization AND workspace != '' AND name = :name")
+    suspend fun findInWorkspaces(
+        organization: String,
+        name: String,
+    ): List<SavedReadRow>
+
+    @Upsert
+    suspend fun put(rows: List<SavedReadRow>)
+
+    /** Only the key of each row counts. */
+    @Delete
+    suspend fun erase(rows: List<SavedReadRow>)
+
+    @Transaction
+    suspend fun change(
+        erased: List<SavedReadRow>,
+        saved: List<SavedReadRow>,
+    ) {
+        erase(erased)
+        put(saved)
+    }
+
+    @Query("DELETE FROM saved_read WHERE organization != '' AND organization NOT IN (:kept)")
+    suspend fun eraseOrganizationsExcept(kept: Collection<String>)
+
+    @Transaction
+    suspend fun openAs(
+        me: SavedReadRow,
+        organizations: Collection<String>,
+    ) {
+        eraseOrganizationsExcept(organizations)
+        put(listOf(me))
+    }
+}

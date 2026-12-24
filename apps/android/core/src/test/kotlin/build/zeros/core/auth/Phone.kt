@@ -56,8 +56,12 @@ internal class FakeAccounts : AccountData {
     val opened = mutableListOf<AccountKey>()
     var failing = false
 
-    override suspend fun open(account: AccountKey) {
+    override suspend fun open(
+        account: AccountKey,
+        me: MeResponse,
+    ) {
         opened += account
+        saved[account] = me
     }
 
     override suspend fun me(account: AccountKey): MeResponse? {
@@ -127,7 +131,6 @@ internal class Phone(
     /** Signed in, saved, and started again. */
     suspend fun signedIn(): AuthSession {
         val me = signIn(launch())
-        accounts.saved[account] = me
         val next = launch()
         assertEquals(SignInState.SignedIn(me, checked = true), next.restore())
         return next

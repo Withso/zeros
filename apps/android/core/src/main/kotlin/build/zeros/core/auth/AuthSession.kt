@@ -58,8 +58,14 @@ public enum class SignOutResult {
 
 /** What the phone saves for each account. Every step throws [AuthFailure.Reason.Storage] when the phone can't do it. */
 public interface AccountData {
-    /** Lets [account] save, which it can't before and after it was erased. */
-    public suspend fun open(account: AccountKey)
+    /**
+     * The server said that [account] is [me]. Now it can save, which it can't before and after it was erased, and what
+     * it saved for an organization that [me] no longer names goes.
+     */
+    public suspend fun open(
+        account: AccountKey,
+        me: MeResponse,
+    )
 
     /** Who the saved copy says this account is. */
     public suspend fun me(account: AccountKey): MeResponse?
@@ -192,7 +198,7 @@ public class AuthSession(
                     throw failure
                 }
             val account = AccountKey(environment, me.user.id)
-            accounts.open(account)
+            accounts.open(account, me)
             change { it.copy(active = BoundSession(account, session), unbound = null) }
             publish(reply, claims, me)
             return me
@@ -425,7 +431,7 @@ public class AuthSession(
         val next = bound.copy(session = bound.session.copy(refresh = reply.refresh))
         unsaved = next.session
         orNull { change { it.copy(active = next, unbound = null) } }
-        val me = current?.me ?: check(next, reply).also { accounts.open(bound.account) }
+        val me = current?.me ?: check(next, reply).also { accounts.open(bound.account, it) }
         requireSame(started)
         if (refusedSession == bound.session.sessionId) refusedSession = null
         if (bound.refused) orNull { changeRefused(bound, false) }
