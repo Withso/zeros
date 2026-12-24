@@ -14,6 +14,7 @@ import { DesktopAttachment } from "./desktop-attachment";
 import type { DirectoryClock } from "./directory-age";
 import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
 import { HostEnrollments } from "./enrollment";
+import { HostHandovers } from "./handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
 import { askGithubAt, HostGithubAccess } from "./github-access";
 import { HostDirectory } from "./host-directory";
@@ -378,7 +379,7 @@ export function composeHostServices(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
-    promptStore: new SqlitePromptStore(db),
+    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });

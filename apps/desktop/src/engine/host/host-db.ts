@@ -1169,6 +1169,39 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
     // Since when. NULL: they are not.
     sql: `ALTER TABLE host_directory ADD COLUMN paused_at INTEGER;`,
   },
+  {
+    version: 25,
+    name: "work that agents elsewhere hand over",
+    sql: `
+      -- One row for each piece of work, by the number its sender gave it. Its text is never here.
+      CREATE TABLE host_handovers (
+        handover_id  TEXT PRIMARY KEY CHECK (handover_id = lower(handover_id)),
+        -- SHA-256 of the exact document, so a person's yes counts for what they saw.
+        digest       TEXT NOT NULL CHECK (length(digest) = 64),
+        account_id   TEXT NOT NULL,
+        chain_id     TEXT NOT NULL,
+        arrived_at   INTEGER NOT NULL,
+        -- Set once it begins: the chat it went to, and the message that carries it.
+        chat_id      TEXT,
+        operation_id TEXT UNIQUE,
+        -- The workspace this host made for it, from before its chat begins.
+        workspace_id TEXT,
+        -- 1 once a person wrote in that chat after it.
+        person_since INTEGER NOT NULL DEFAULT 0 CHECK (person_since IN (0, 1)),
+        CHECK ((chat_id IS NULL) = (operation_id IS NULL))
+      ) WITHOUT ROWID;
+      CREATE INDEX host_handovers_arrived ON host_handovers (account_id, arrived_at);
+      CREATE INDEX host_handovers_chain ON host_handovers (chain_id) WHERE chat_id IS NOT NULL;
+      CREATE INDEX host_handovers_chat ON host_handovers (chat_id) WHERE chat_id IS NOT NULL;
+      CREATE TRIGGER host_handovers_once BEFORE UPDATE ON host_handovers
+        WHEN NEW.handover_id IS NOT OLD.handover_id OR NEW.digest IS NOT OLD.digest OR NEW.account_id IS NOT OLD.account_id
+          OR NEW.chain_id IS NOT OLD.chain_id OR (OLD.chat_id IS NOT NULL AND (NEW.chat_id IS NOT OLD.chat_id OR NEW.operation_id IS NOT OLD.operation_id))
+          OR (OLD.workspace_id IS NOT NULL AND NEW.workspace_id IS NOT OLD.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'Handed over work begins once'); END;
+      -- Chats whose turn a person stopped, until one writes there. The queue forgets a Stop that held nothing back.
+      CREATE TABLE host_stopped_chats (chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

@@ -6,6 +6,7 @@ import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remo
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
+import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
 import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceAccessParamsSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareV2ParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
@@ -59,7 +60,7 @@ export const HOST_SESSION_MODES = {
 /** What a chat may have saved or an app may ask for. Whether it can be chosen here is another question. */
 const HOST_MODE_IDS = ["default", "plan", "ask", "read-only"] as const;
 /** A provider's own model id, as its list names it. */
-const modelId = z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/);
+export const HostModelIdSchema = z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/);
 
 /** Agents a chat or workspace may name: the offline fixture, or a provider whose sessions the host runs. */
 const HostAgentSchema = z.enum(["fixture", ...HOST_SESSION_PROVIDERS]);
@@ -71,7 +72,7 @@ export type HostLinkSignInProvider = RemoteAgentLinkProvider;
 
 const promptParams = z.strictObject({
   chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1),
-  modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: modelId.nullable().optional(),
+  modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: HostModelIdSchema.nullable().optional(),
 });
 const EmptyParams = z.object({}).strict();
 
@@ -107,6 +108,8 @@ export const HOST_OPERATION_PARAMS = {
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
   AGENT_PROMPT: promptParams,
+  /** Work from an agent elsewhere (agent-handover.ts). `agreed`: the person's yes to this exact document. */
+  "agent.handover": z.strictObject({ handover: AgentHandoverSchema, agreed: z.boolean() }),
   AGENT_UNQUEUE: RemoteUnqueueParamsSchema,
   AGENT_RESUME_QUEUE: RemoteResumeQueueParamsSchema,
   AGENT_STEER: promptParams.extend({ turnId: uuid }),
@@ -116,7 +119,7 @@ export const HOST_OPERATION_PARAMS = {
   /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
   AGENT_SET_MODE: z.object({ chatId: uuid, modeId: z.enum(HOST_MODE_IDS) }).strict(),
   /** The chat's model from its next turn: one its provider lists on this host, or null for the provider's default. */
-  AGENT_SET_MODEL: z.object({ chatId: uuid, modelId: modelId.nullable() }).strict(),
+  AGENT_SET_MODEL: z.object({ chatId: uuid, modelId: HostModelIdSchema.nullable() }).strict(),
   /** Opens a terminal running the provider's own login on the host; it is then read and written as a terminal. */
   AGENT_SIGN_IN: terminalChanges.PTY_CREATE.extend({ provider: HostSignInProviderSchema }),
   /** Starts the provider's own login on the host for a link and code; `agents.signIn` reads them. */
