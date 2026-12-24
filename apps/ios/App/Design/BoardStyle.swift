@@ -48,8 +48,14 @@ extension View {
 }
 
 extension CGFloat {
-    /// Home's list starts 4 points under the bar's buttons, as on the board; Apple's bar ends 10 points under them.
+    /// Home's first line starts 4 points under the bar's buttons, as on the board; Apple's bar ends 10 points under them.
     static let homeListTop: CGFloat = -6
+}
+
+extension View {
+    /// The list's first row, moved up to `homeListTop` by being shorter. Moved by a negative content margin, the list
+    /// would lose the row when you pull it down.
+    func homeFirstRow(_ first: Bool = true) -> some View { padding(.top, first ? .homeListTop : 0) }
 }
 
 private struct BoardLine: ViewModifier {

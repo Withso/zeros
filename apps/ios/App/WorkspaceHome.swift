@@ -109,17 +109,19 @@ struct WorkspaceHome: View {
                             online: connection.online, reconnecting: connection.reconnecting, viewOnly: viewOnly)
         // Only where the server lets you start a workspace, and never under a list that couldn't be read.
         let composes = cloud && !viewOnly && content != .unavailable
+        // Neither a notice nor the loader in its place stands above the rows.
+        let bare = retrying == nil && (notice == nil || pulled)
         // A read you asked for says itself what it came to, and where Home doesn't show only the network matters.
         let quiet = pulled || retrying != nil || (place != .home || state.arranging) && notice != .offline
         return List {
             if let retrying {
-                RunStream(phase: 0, since: retrying).frame(maxWidth: .infinity, minHeight: 52).noticeRow()
+                RunStream(phase: 0, since: retrying).frame(maxWidth: .infinity, minHeight: 52).homeFirstRow().noticeRow()
             } else if let notice, !pulled {
-                HomeNoticePill(notice: notice) { retry(store) }.noticeRow()
+                HomeNoticePill(notice: notice) { retry(store) }.homeFirstRow().noticeRow()
             }
             switch content {
-            case .loading: HomeLoading()
-            case .rows: if !filteredOut { rows(of: groups, in: store) }
+            case .loading: HomeLoading(first: bare)
+            case .rows: if !filteredOut { rows(of: groups, in: store, first: bare) }
             case .unavailable, .empty, .onlyArchived: EmptyView()
             }
         }
@@ -176,7 +178,8 @@ struct WorkspaceHome: View {
         }
         // The last active workspace can leave while Home shows: whether any are archived is read then.
         .task(id: content) { if content == .loading { await store.openHome() } }
-        .contentMargins(.top, .homeListTop, for: .scrollContent)
+        // iOS 26 adds a margin of its own otherwise.
+        .contentMargins(.top, 0, for: .scrollContent)
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             today = Date()
         }
@@ -223,32 +226,37 @@ struct WorkspaceHome: View {
         Task { await store.openHome(refresh: true) }
     }
 
-    private func rows(of groups: [RowGroup<CloudWorkspaceDocument>], in store: WorkspaceStore) -> some View {
+    /// `first`: nothing stands above the rows.
+    private func rows(of groups: [RowGroup<CloudWorkspaceDocument>], in store: WorkspaceStore, first: Bool) -> some View {
         ForEach(groups, id: \.key) { group in
-            if group.key != .all { heading(group, first: group.key == groups.first?.key, in: store) }
+            let leads = group.key == groups.first?.key
+            if group.key != .all { heading(group, gap: leads ? 0 : 8, first: first && leads, in: store) }
             if !store.view.folds(group.key) {
                 // Only a heading names the repository: elsewhere its logo stands at the row's end.
                 let showsRepository = group.key.repository == nil
-                if group.parts.isEmpty { rows(group.rows, showsRepository: showsRepository) }
+                if group.parts.isEmpty {
+                    rows(group.rows, showsRepository: showsRepository, first: first && group.key == .all)
+                }
                 ForEach(group.parts, id: \.key) { part in
-                    heading(part, first: false, in: store)
+                    heading(part, gap: 4, in: store)
                     if !store.view.folds(part.key) { rows(part.rows, showsRepository: showsRepository) }
                 }
             }
         }
     }
 
-    private func heading(_ group: RowGroup<CloudWorkspaceDocument>, first: Bool, in store: WorkspaceStore) -> some View {
+    private func heading(_ group: RowGroup<CloudWorkspaceDocument>, gap: CGFloat, first: Bool = false,
+                         in store: WorkspaceStore) -> some View {
         let folded = store.view.folds(group.key)
-        return GroupHeading(group: group.key, count: group.rows.count, folded: folded, first: first) {
+        return GroupHeading(group: group.key, count: group.rows.count, folded: folded, gap: gap, first: first) {
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.change { $0.fold(group.key, !folded) } }
         }
         .id(group.key.id)
     }
 
-    private func rows(_ rows: [CloudWorkspaceDocument], showsRepository: Bool) -> some View {
+    private func rows(_ rows: [CloudWorkspaceDocument], showsRepository: Bool, first: Bool = false) -> some View {
         ForEach(rows, id: \.id) { row in
-            WorkspaceRowLink(scope: scope, row: row, showsRepository: showsRepository)
+            WorkspaceRowLink(scope: scope, row: row, showsRepository: showsRepository, first: first && row.id == rows.first?.id)
                 .swipeActions(edge: .trailing) { stopAction(row) }
         }
     }
@@ -298,6 +306,8 @@ private struct GroupHeading: View {
     let group: RowGroupKey
     let count: Int
     let folded: Bool
+    /// Above it.
+    let gap: CGFloat
     let first: Bool
     let toggle: () -> Void
 
@@ -326,7 +336,8 @@ private struct GroupHeading: View {
                                    : Text("^[\(count) workspace](inflect: true), expanded"))
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("group-" + group.id)
-        .listRowInsets(EdgeInsets(top: first ? 0 : part ? 4 : 8, leading: 0, bottom: 0, trailing: 0))
+        .homeFirstRow(first)
+        .listRowInsets(EdgeInsets(top: gap, leading: 0, bottom: 0, trailing: 0))
         .listRowSeparator(.hidden)
         .listRowBackground(ZerosColor.canvas)
     }
@@ -382,6 +393,8 @@ struct HomeComposer: View {
 
 /// Home's first read, as on the board: the shapes of its headings and rows in place, pulsing gently.
 private struct HomeLoading: View {
+    /// Nothing stands above it.
+    let first: Bool
     /// A heading's bar, then its rows' bars, in points.
     private static let shapes: [(heading: CGFloat, rows: [(CGFloat, CGFloat)])] = [
         (96, [(168, 92), (140, 72), (186, 60)]), (48, [(154, 84), (204, 96)]), (64, [(132, 88)]),
@@ -413,6 +426,7 @@ private struct HomeLoading: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Loading workspaces")
             .accessibilityHidden(index != 0)
+            .homeFirstRow(first && index == 0)
             .listRowInsets(EdgeInsets(top: index == 0 ? 0 : 8, leading: 0, bottom: 0, trailing: 0))
             .listRowSeparator(.hidden)
             .listRowBackground(ZerosColor.canvas)

@@ -52,6 +52,8 @@ struct WorkspaceRowLink: View {
     let row: CloudWorkspaceDocument
     /// The repository's logo at the row's end, where no heading names the repository.
     var showsRepository = false
+    /// Home's first row, where no heading stands above it.
+    var first = false
     @Environment(\.accessibilityDifferentiateWithoutColor) private var withoutColour
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var leadWidth = 20.0
@@ -119,6 +121,7 @@ struct WorkspaceRowLink: View {
         }
         .padding(.leading, 14).padding(.trailing, 20).padding(.vertical, view.compact ? 0 : 9)
         .frame(minHeight: 44)
+        .homeFirstRow(first)
         .contentShape(.rect)
     }
 

@@ -66,6 +66,11 @@ final class LaunchTests: XCTestCase {
         // The board's distances: from the bar's buttons to the first heading, and from one workspace to the next.
         XCTAssertEqual(project.frame.midY - app.buttons["Organization"].frame.midY, 48, accuracy: 1.5)
         XCTAssertEqual(row(1).frame.midY - row(3).frame.midY, 62, accuracy: 0.5)
+        // Pulled down far, the list keeps its first heading.
+        let place = project.frame.midY, list = app.collectionViews.firstMatch
+        list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+            .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+        XCTAssertTrue(eventually { project.isHittable && abs(project.frame.midY - place) < 1 })
         XCTAssertEqual(project.value as? String, "8 workspaces, expanded")
         project.tap()
         XCTAssertTrue(row(3).waitForNonExistence(timeout: 5))
