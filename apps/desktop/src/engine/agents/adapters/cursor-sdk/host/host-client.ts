@@ -219,6 +219,8 @@ export interface HostTransport {
   onLine(cb: (line: string) => void): void;
   onExit(cb: () => void): void;
   dispose(): void | Promise<void>;
+  /** The process everything this host starts runs below. */
+  pid?: number;
 }
 
 interface Pending {
@@ -633,6 +635,8 @@ export class CursorHostClient {
       }
     });
   }
+
+  get pid(): number | undefined { return this.transport?.pid; }
 
   async dispose(): Promise<void> {
     const t = this.transport;
@@ -1065,6 +1069,7 @@ export function spawnSubprocessTransport(
   });
 
   return {
+    pid: child.pid,
     send: (line: string, onWrite?: (error?: Error | null) => void) => {
       if (child.stdin && !child.stdin.destroyed) {
         try {
@@ -1108,6 +1113,7 @@ export function spawnSubprocessTransport(
 export interface CursorHostRuntime {
   module: CursorSdkModule;
   dispose(): Promise<void>;
+  pid(): number | undefined;
 }
 
 /** Create a dedicated Cursor host rooted below one prepared execution
@@ -1116,7 +1122,7 @@ export function createCursorHostRuntime(
   options: CursorHostSpawnOptions,
 ): CursorHostRuntime {
   const client = new CursorHostClient(() => spawnSubprocessTransport(options));
-  return { module: client.module(), dispose: () => client.dispose() };
+  return { module: client.module(), dispose: () => client.dispose(), pid: () => client.pid };
 }
 
 let singleton: CursorHostClient | null = null;

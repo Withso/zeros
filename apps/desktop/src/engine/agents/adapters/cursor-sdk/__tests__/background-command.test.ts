@@ -1,5 +1,6 @@
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { BackgroundTasksUpdate } from "@zeros/protocol/agent-events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cursorStandIn, type Turn } from "../../../../host/__tests__/cursor-stand-in";
 import { resetLoginShellPathForTests } from "../../shared/login-shell-path";
@@ -11,12 +12,14 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
   let root: string, checkout: string, gateway: AgentGateway;
   let server: Awaited<ReturnType<typeof cursorStandIn>>;
   let play: (turn: Turn, chat: string) => Promise<unknown>;
+  let rows: Map<string, BackgroundTasksUpdate>;
 
   beforeEach(async () => {
     // Not under /tmp, which Cursor keeps for itself.
     root = await realpath(await mkdtemp("/var/tmp/zeros-cursor-background-"));
     checkout = path.join(root, "checkout");
     await Promise.all(["home", "checkout"].map(name => mkdir(path.join(root, name))));
+    rows = new Map();
     server = await cursorStandIn(async turn => {
       await play(turn, turn.text.split("\n").at(-1)!);
       turn.say("done");
@@ -24,7 +27,7 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     for (const [name, value] of Object.entries({ SHELL: "/bin/sh", HOME: path.join(root, "home"), ZEROS_USER_SETTINGS_DIR: path.join(root, "settings"), ZEROS_DATA_DIR: path.join(root, "data"),
       NO_PROXY: "127.0.0.1", CURSOR_BACKEND_URL: server.url, CURSOR_API_KEY: "key_synthetic-test-only" })) vi.stubEnv(name, value);
     gateway = new AgentGateway({ projectRoot: checkout, executionBoundary: new HostExecutionBoundary({ projectRoot: checkout }), events: {
-      onSessionUpdate: () => {}, onPermissionRequest: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {},
+      onSessionUpdate: (_agent, { sessionId, update }) => { if (update.sessionUpdate === "background_tasks_update") rows.set(sessionId, update); }, onPermissionRequest: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {},
     } });
   });
   afterEach(async () => {
@@ -42,11 +45,13 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
   const started = (chat: string) => vi.waitFor(async () => expect(await running(chat)).toEqual([true, true]), { timeout: 10_000 });
   const gone = (chat: string) => vi.waitFor(async () => expect(await running(chat)).toEqual([false, false]), { timeout: 5_000 });
 
-  it.each([
+  const starts = [
     // The model starts it in the background, or the SDK moves it there when its time is up.
     ["started there", (turn: Turn, command: string) => turn.exec("backgroundShell", { 1: command, 2: checkout, 4: { 1: false } }), 1],
     ["moved there", (turn: Turn, command: string) => turn.exec("shellStream", { 1: command, 2: checkout, 3: 500, 8: { 1: false }, 13: 2 }, 7), 7],
-  ] as const)("%s, outlives its turn and Stop, and ends with its chat or the engine", async (_name, start, outcome) => {
+  ] as const;
+
+  it.each(starts)("%s, outlives its turn and Stop, and ends with its chat or the engine", async (_name, start, outcome) => {
     let stopHere = (): void => {};
     const waiting = () => new Promise<void>(resolve => { stopHere = resolve; });
     let reached = waiting();
@@ -89,5 +94,39 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     await gateway.dispose();
     await gone("two");
     await gone("three");
+  }, 60_000);
+
+  it.each(starts)("%s, has a row in its own chat only, with its output, until it is stopped or ends", async (_name, start) => {
+    const file = (chat: string) => path.join(root, chat);
+    play = async (turn, word) => {
+      if (word === "one") await start(turn, `trap '' TERM; echo 'said "one"'; sh -c 'trap "" TERM; while :; do sleep 0.1; done' & printf '%s\\n' $$ $! > '${file(word)}'; wait; wait`);
+      if (word === "two") await start(turn, `sh -c 'while [ ! -e "${file("enough")}" ]; do sleep 0.1; done' & printf '%s\\n' $$ $! > '${file(word)}'; wait; echo over`);
+    };
+    const chats = new Map<string, string>();
+    for (const chat of ["one", "two", "three"]) {
+      const { sessionId } = await gateway.newSession("cursor", { cwd: checkout });
+      await gateway.setMode("cursor", sessionId, "agent");
+      chats.set(chat, sessionId);
+      expect(await gateway.prompt("cursor", sessionId, [{ type: "text", text: chat }])).toMatchObject({ stopReason: "end_turn" });
+    }
+    const row = (chat: string) => rows.get(chats.get(chat)!), output = (chat: string, taskId: string) => gateway.readBackgroundTaskOutput("cursor", chats.get(chat)!, taskId);
+    for (const chat of ["one", "two"]) {
+      await started(chat);
+      expect(row(chat)).toMatchObject({ waiting: true, tasks: [{ taskType: "cursor_shell", command: expect.stringContaining(file(chat)) }] });
+    }
+    expect(row("three")).toBeUndefined();
+    const [one, two] = ["one", "two"].map(chat => row(chat)!.tasks[0]!.taskId) as [string, string];
+    expect(await output("one", one)).toEqual({ taskId: one, output: 'said "one"\n', totalBytes: 11, truncated: false });
+
+    // Another chat can neither read nor end it. Both programs ignore the first request to end.
+    await expect(output("two", one)).rejects.toThrow();
+    await expect(gateway.stopBackgroundTask("cursor", chats.get("two")!, one)).rejects.toThrow();
+    await gateway.stopBackgroundTask("cursor", chats.get("one")!, one);
+    expect([await running("one"), await running("two")]).toEqual([[false, false], [true, true]]);
+    expect(row("one")).toMatchObject({ waiting: false, tasks: [] });
+
+    await writeFile(file("enough"), "");
+    await vi.waitFor(() => expect(row("two")).toMatchObject({ waiting: false, tasks: [] }), { timeout: 10_000 });
+    await vi.waitFor(async () => expect(await output("two", two)).toMatchObject({ output: "over\n" }), { timeout: 5_000 });
   }, 60_000);
 });
