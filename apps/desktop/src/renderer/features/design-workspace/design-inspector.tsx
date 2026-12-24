@@ -706,6 +706,7 @@ export function InspectorEditField({
     const baseline = baselineRef.current;
     if (requestedDraft === baseline) {
       cancelPreview();
+      setPresentedDraft(baseline);
       adoptIncomingValue();
       return;
     }
@@ -724,7 +725,7 @@ export function InspectorEditField({
       return;
     }
     const resolvedDraft = withinBounds(typedValue(requestedDraft, baseline));
-    if (resolvedDraft !== requestedDraft) setPresentedDraft(resolvedDraft);
+    setPresentedDraft(resolvedDraft);
     if (resolvedDraft === baseline) {
       cancelPreview();
       adoptIncomingValue();
@@ -775,7 +776,7 @@ export function InspectorEditField({
   const letterLabel = glyph !== null || (labelText?.length ?? 0) <= 2;
   // A value written as calc() carries its own units.
   const writtenAsIs = origin.lock?.kind === "computed" && value !== valueProp;
-  const suffix = writtenAsIs
+  const suffix = writtenAsIs || (styleProperty && !presentation.unit && parseDesignStyleNumericParts(presentation.text)?.unit)
     ? null
     : (fieldSuffix ??
       (compact && styleProperty === "rotate"
@@ -990,16 +991,12 @@ export function InspectorEditField({
             // declaration outright before the next digit put it back.
             const text = event.target.value;
             historyStep.drop();
-            const pastedNumeric = parseDesignStyleNumericParts(text);
-            if (
-              styleProperty &&
-              pastedNumeric?.unit &&
-              designStyleUnitOptions(
-                styleProperty,
-                pastedNumeric.unit,
-              ).includes(pastedNumeric.unit)
-            ) {
-              setPresentedDraft(text);
+            // A typed unit stays in the text, half written ("20p") or whole, and
+            // moves to its own place once the value is taken.
+            if (styleProperty && parseDesignStyleNumericParts(text)?.unit) {
+              draftRef.current = text;
+              setDraft(text);
+              setPresentation({ text, unit: null });
               return;
             }
             if (

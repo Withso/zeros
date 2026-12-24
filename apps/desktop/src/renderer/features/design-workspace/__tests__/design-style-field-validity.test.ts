@@ -199,12 +199,15 @@ function mount(field: FieldCase, commits: string[]) {
   return host.querySelector<HTMLInputElement>("input")!;
 }
 
-async function typeAndEnter(input: HTMLInputElement, text: string) {
+/** `text` in one piece, as pasted, or letter by letter behind what the field shows. */
+async function typeAndEnter(input: HTMLInputElement, text: string, letters = false) {
   act(() => input.focus());
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+  const set = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  if (letters) [...text].forEach((letter, index) => set(index ? input.value + letter : letter));
+  else set(text);
   await act(async () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
@@ -234,6 +237,17 @@ describe("a typed Style value", () => {
         await typeAndEnter(input, typed);
         expect(commits, `${field.label} ${typed}`).toEqual([written]);
         expect(messages, `${field.label} ${typed}`).toEqual([]);
+        unmount();
+      }
+    });
+
+    it(`${field.label} writes the same typed letter by letter`, async () => {
+      for (const [typed, written] of field.valid) {
+        // Its exponent is worked out as soon as it is a number.
+        if (typed === "1e3px") continue;
+        const commits: string[] = [];
+        await typeAndEnter(mount(field, commits), typed, true);
+        expect(commits, `${field.label} ${typed}`).toEqual([written]);
         unmount();
       }
     });
