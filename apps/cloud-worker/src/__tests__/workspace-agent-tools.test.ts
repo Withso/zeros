@@ -199,6 +199,26 @@ it("offers NotifyUser only with notifyUser: 1, delivers once per turn to the rou
   expect(delivered[1]).toMatchObject({ userMessageId: "user-2", executionId: sessionId });
 });
 
+it.each([1, undefined] as const)("hands work to the owner's computers for a turn that runs, where the configuration says that they have one: %s", async agentHandovers => {
+  const f = await repositoryFixture(), asked: unknown[] = [];
+  const driver = new FakeDriver(), relay = Object.assign(new FakeRelay(), { agentHandover: async (...call: unknown[]) => { asked.push(call.slice(0, 2)); return { computers: [] }; } });
+  const worker = new CloudWorker({ directory: f.state, homeDirectory: f.directory, transport: relay, prepareCheckout: async () => {}, workspaceServices: { watch: false }, drivers: { codex: () => driver } });
+  cleanups.push(() => worker.dispose());
+  worker.start();
+  await relay.receive({ ...config, workspace: f.scope.workspace, api: { url: "https://api.example.test/api/v0", token: "zw2a_" + "A".repeat(43) }, ...(agentHandovers ? { agentHandovers } : {}) });
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const create = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "caller", cwd: f.scope.key });
+  await relay.request(CLIENT_A, create);
+  await expect.poll(() => driver.opened?.mcpServers).toBeDefined();
+  const { url, headers } = driver.opened!.mcpServers!.zeros_workspace, client = new Client({ name: "fixture-agent", version: "1" });
+  cleanups.push(() => client.close());
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }));
+  expect(JSON.stringify((await client.listTools()).tools).includes("computer.list")).toBe(!!agentHandovers);
+  const listed = await client.callTool({ name: "CallWorkspaceTool", arguments: { operation: "computer.list" } });
+  expect(listed.structuredContent).toMatchObject(agentHandovers ? { ok: true, data: { items: [] } } : { ok: false, error: { code: "USAGE" } });
+  expect(asked).toEqual(agentHandovers ? [["/computers", { chatId: "caller", contextId: undefined }]] : []);
+});
+
 it.each([true, false])("binds the shared tools to the admitted Cloud turn and fences Stop (delivery %s)", async delivery => {
   const f = await repositoryFixture();
   const driver = new FakeDriver(), relay = new FakeRelay();

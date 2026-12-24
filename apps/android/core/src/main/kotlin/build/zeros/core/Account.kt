@@ -25,7 +25,12 @@ public data class Organization(
     val role: String,
     val isPersonal: Boolean,
     val workspaceCapabilities: OrganizationWorkspaceCapabilities,
-)
+    val seat: String?,
+) {
+    /** This account reads the cloud workspaces here. Starting one takes a seat that is paid and not on hold. */
+    public val isViewOnly: Boolean
+        get() = workspaceCapabilities.cloud && (seat == "free" || seat == "hold")
+}
 
 @Serializable
 public data class OrganizationWorkspaceCapabilities(

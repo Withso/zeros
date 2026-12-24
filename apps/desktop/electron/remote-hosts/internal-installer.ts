@@ -701,7 +701,7 @@ function emptiedByUninstall(base: string, root: string, check: (dir: string, pri
   try {
     check(base, true);
     // Without a profile, another installer may have made this folder a moment ago.
-    if (!lstatSync(root, { throwIfNoEntry: false })) return readdirSync(base).filter(name => name !== ".DS_Store").join() === "profile";
+    if (!lstatSync(root, { throwIfNoEntry: false })) return readdirSync(base).some(name => PROFILE.test(name));
     check(root, true);
     const names = readdirSync(root);
     if (!names.every(name => incidental(root, name))) return false;
@@ -712,6 +712,23 @@ function emptiedByUninstall(base: string, root: string, check: (dir: string, pri
 
 /** Its folder in the account's home. A released build never touches one made for Dev, nor the folder `.zeros-<channel>`, which is the app's. */
 const HOME = builtPlace ? `.local-zeros-${builtPlace.place}` : ".local-zeros";
+
+/** The folders that `installUser` made, once nothing is left in them. A folder that somebody else chose stays. */
+function removeEmptied(root: string) {
+  const base = dirname(root);
+  if (basename(root) !== "install" || basename(base) !== HOME) return;
+  try {
+    // Beside files that nobody here made, a missing folder would keep the next installation out.
+    const beside = readdirSync(base).filter(name => name !== basename(root) && !finderFile(base, name));
+    if (beside.length && !beside.some(name => PROFILE.test(name))) return;
+    for (const dir of [root, base]) {
+      const names = readdirSync(dir);
+      if (!names.every(name => dir === root ? incidental(root, name) : finderFile(base, name))) return;
+      for (const name of names) rmSync(join(dir, name), { force: true });
+      rmdirSync(dir);
+    }
+  } catch { /* It is gone already, or somebody installs again. */ }
+}
 
 function installUser() {
   const home = realpathSync.native(homedir());
@@ -812,6 +829,7 @@ function main(args: string[]) {
   const leaving = action === "uninstall" && args.length === 1, added = leaving && stillAdded(root);
   if (leaving && builtPlace) endServices(root);
   runInstalled(root, args);
+  if (leaving) removeEmptied(root);
   if (leaving && builtPlace && process.platform === "linux" && !withoutSystemd() && lingering())
     console.log("This account's programs still keep running after you sign out. If nothing else here needs that: loginctl disable-linger");
   if (added) console.log("This computer may still be in your Zeros account. Remove it there, under Settings › Machines.");

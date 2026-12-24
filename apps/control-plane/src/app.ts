@@ -16,13 +16,15 @@ import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.
 import { relayIssuer, type RelayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
 import { githubRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
+import type { AgentHandoverDelivery } from "./remote-hosts/handover-delivery.js";
+import { createHandoverAppRoutes } from "./remote-hosts/handover-routes.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./remote-hosts/machine-routes.js";
 import { createRemotePauseRoutes } from "./remote-hosts/pause.js";
 import type { RemoteMachines } from "./remote-hosts/machines.js";
 import { createAuthMiddleware } from "./auth.js";
 import type { SignInVerdicts } from "./sign-in-verdicts.js";
 import type { SessionVerdicts } from "./session-verdicts.js";
-import { createAccountSessionRoutes } from "./account-sessions.js";
+import { createAccountSessionRoutes, takeOtherDevicesOff } from "./account-sessions.js";
 import { createIosPushRoutes } from "./ios-push/routes.js";
 import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
 import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
@@ -99,6 +101,8 @@ export type CreateAppDependencies = {
   /** REMOTE_MACHINES_ENABLED: absent, none of its routes exist. */
   remoteMachines?: RemoteMachines;
   remoteGithub?: RemoteGithubAccess;
+  /** CLOUD_V2_AGENT_HANDOVERS, beside remoteMachines. */
+  agentHandovers?: AgentHandoverDelivery;
 };
 
 export type ControlPlaneApp = Hono & {
@@ -328,6 +332,7 @@ export function createApp(
       "/",
       createWorkOSNativeRevocationRoutes(workosProvider, {
         phones: phones.map(({ platform }) => ({ platform, verifyBearer: token => workosProvider.verifyPhoneBearer(platform, token) })),
+        otherDevicesOff: (subject, sessionId) => takeOtherDevicesOff(pool, subject, sessionId),
         onAllSessionsRevoked: async ({ providerSubject }) => {
           const queued = await enqueueSessionsRevokedNotification(
             pool,
@@ -428,7 +433,7 @@ export function createApp(
   if (mcp) app.route("/", createMcpPublicRoutes(mcp.oauth));
 
   if (dependencies.remoteMachines) {
-    app.route("/", createRemoteDirectoryRoute(dependencies.remoteMachines));
+    app.route("/", createRemoteDirectoryRoute(dependencies.remoteMachines, dependencies.agentHandovers));
     if (dependencies.remoteGithub) app.route("/", githubRoute(dependencies.remoteGithub));
   }
 
@@ -503,6 +508,7 @@ export function createApp(
   if (dependencies.remoteMachines) {
     app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay));
     app.route("/", createRemotePauseRoutes(pool));
+    if (dependencies.agentHandovers) app.route("/", createHandoverAppRoutes(dependencies.agentHandovers));
     if (dependencies.remoteGithub) app.route("/", pullRequestRoute(dependencies.remoteGithub));
   }
   app.route("/", createFeedbackRoutes(config.feedback));

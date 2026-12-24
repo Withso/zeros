@@ -1206,6 +1206,13 @@ async function main() {
       headingDetails,
       HOME_SOURCE_VERSION,
     );
+  if (new URLSearchParams(window.location.search).has("newDesignTab")) {
+    const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
+    const { setInternalFeatureEnabled } = await import("../features/settings/internal-features");
+    acceptOrganizationSnapshot({ user: { id: "55555555-5555-4555-8555-555555555555", email: "fixture@example.test",
+      displayName: "Fixture", staffRole: "developer" }, organizations: [], teams: [] });
+    setInternalFeatureEnabled("newDesignTab", true);
+  }
   // The suites read the inspector, which the product keeps closed until asked.
   if (
     !new URLSearchParams(window.location.search).has("panelClosed") &&

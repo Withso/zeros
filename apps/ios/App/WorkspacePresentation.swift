@@ -1,8 +1,6 @@
 import Foundation
 import ZerosCore
 
-enum WorkspaceSort: Hashable { case activity, creation }
-
 extension CloudWorkspaceDocument {
     var activityDate: Date? { Self.instant(activeAt) ?? Self.instant(createdAt) }
 
@@ -40,27 +38,41 @@ nonisolated struct RepositoryChoice: Decodable, Identifiable, Sendable {
     let readyCopy: String?
 }
 
-/// What a list shows beside its rows, as on the board: repository chips to narrow it, and, under Working, the
-/// workspaces that finished lately.
-nonisolated enum ListExtras {
-    /// How far back "Recently finished" reaches, and how many rows it keeps.
-    static let recentWindow: TimeInterval = 24 * 60 * 60
-    static let recentLimit = 5
-
-    /// Each repository once, in the order its first row shows. None when there is only one: a chip would change nothing.
-    static func repositories(_ repositories: [String]) -> [String] {
-        var seen = Set<String>()
-        let order = repositories.filter { seen.insert($0).inserted }
-        return order.count > 1 ? order : []
+/// How long ago a workspace was last active: a compact row's "3m", or in words.
+nonisolated enum RowAge {
+    static func text(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let seconds = max(0, now.timeIntervalSince(date)), days = days(from: date, to: now, calendar)
+        return switch true {
+        case seconds < 60: String(localized: "now")
+        case seconds < 3600: "\(Int(seconds / 60))m"
+        case seconds < 12 * 3600 || days < 1: "\(Int(seconds / 3600))h"
+        case days < 365: "\(days)d"
+        default: "\(days / 365)y"
+        }
     }
 
-    /// Rows that are no longer working and were last active within a day, newest first, at most five.
-    static func recentlyFinished<Row>(_ rows: [Row], working: (Row) -> Bool, activity: (Row) -> Date?, now: Date) -> [Row] {
-        let since = now.addingTimeInterval(-recentWindow)
-        let recent = rows.compactMap { row -> (Row, Date)? in
-            guard !working(row), let date = activity(row), date >= since, date <= now.addingTimeInterval(60) else { return nil }
-            return (row, date)
+    /// "5 hours ago", "Yesterday", "12 days ago", "3 weeks ago": the calendar day decides from half a day back.
+    static func words(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let seconds = max(0, now.timeIntervalSince(date)), days = days(from: date, to: now, calendar)
+        let back = switch true {
+        case seconds < 60: DateComponents(second: 0)
+        case seconds < 3600: DateComponents(minute: -Int(seconds / 60))
+        case seconds < 12 * 3600 || days < 1: DateComponents(hour: -Int(seconds / 3600))
+        case days < 14: DateComponents(day: -days)
+        case days < 60: DateComponents(weekOfMonth: -(days / 7))
+        case days < 365: DateComponents(month: -(days / 30))
+        default: DateComponents(year: -(days / 365))
         }
-        return recent.sorted { $0.1 > $1.1 }.prefix(recentLimit).map(\.0)
+        let format = RelativeDateTimeFormatter()
+        format.dateTimeStyle = .named
+        format.formattingContext = .beginningOfSentence
+        format.calendar = calendar
+        if let locale = calendar.locale { format.locale = locale }
+        return format.localizedString(from: back)
+    }
+
+    /// Calendar days, as people count them.
+    private static func days(from date: Date, to now: Date, _ calendar: Calendar) -> Int {
+        calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
     }
 }

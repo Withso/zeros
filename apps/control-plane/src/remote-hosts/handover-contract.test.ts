@@ -1,0 +1,76 @@
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
+import * as mirror from "./handover-contract.js";
+
+type Module = Record<string, unknown>;
+let document: Module, server: Module;
+beforeAll(async () => {
+  const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
+  [document, server] = await Promise.all(["agent-handover.ts", "agent-handover-server.ts"].map(file => import(new URL(file, root).href) as Promise<Module>)) as [Module, Module];
+});
+
+const computerId = randomUUID(), workspaceId = randomUUID(), challenge = "A".repeat(43);
+const handover = (): mirror.AgentHandover => ({
+  version: 1, handoverId: randomUUID(), sentBy: "agent", startedBy: { accountId: randomUUID(), name: "Priya", chat: { at: "cloud", workspaceId, chatId: "lead" } },
+  from: { chat: { at: "cloud", workspaceId, chatId: "chat" }, title: "Benchmarks", depth: 1, mode: "full" }, handOns: 2, personAt: 1_800_000_000_000,
+  to: { kind: "new-chat", at: { at: "computer", computerId }, projectId: "repository", workspace: { kind: "new", name: null, baseBranch: "main" },
+    provider: "codex", model: null, effort: "high", name: "Zürich 🚀", mode: "ask" },
+  text: "Run \"it\"\n  — then say so ✅",
+});
+
+describe("the handover contract", () => {
+  it("has the same names, limits and fields as the computer's", () => {
+    // Only a computer cuts a result and names its repositories.
+    const theirs: Module = Object.fromEntries(Object.entries(server).filter(([name]) => !["agentHandoverResult", "agentHandoverRepositories"].includes(name)));
+    for (const name of ["AGENT_HANDOVER_CONTEXT", "AgentChatPlaceSchema", "AgentHandoverSchema", "agentHandoverMessage", "AGENT_HANDOVER_REFUSALS"]) theirs[name] = document[name];
+    expect(Object.keys(mirror).sort()).toEqual(Object.keys(theirs).sort());
+    for (const [name, value] of Object.entries(mirror)) {
+      if (typeof value === "function") expect(typeof theirs[name]).toBe("function");
+      else if (value instanceof z.ZodType) expect([name, z.toJSONSchema(value)]).toEqual([name, z.toJSONSchema(theirs[name] as z.ZodType)]);
+      else expect([name, value]).toEqual([name, theirs[name]]);
+    }
+  });
+
+  it("builds the bytes that an app signs, and reads its signature, as the computer does", () => {
+    const work = handover(), { publicKey, privateKey } = generateKeyPairSync("ed25519"), said = { decision: "yes" as const, challenge, signedAt: work.personAt };
+    const bytes = (module: Module) => (module.agentHandoverAnswerMessage as typeof mirror.agentHandoverAnswerMessage)(said, work);
+    expect(Buffer.from(mirror.agentHandoverMessage(work))).toEqual(Buffer.from((document.agentHandoverMessage as typeof mirror.agentHandoverMessage)(work)));
+    expect(Buffer.from(bytes(mirror))).toEqual(Buffer.from(bytes(server)));
+    const answer = { ...said, deviceKey: publicKey.export({ format: "jwk" }).x as string, signature: sign(null, bytes(server), privateKey).toString("base64url") };
+    for (const { agentHandoverAnswerSigned } of [mirror, server as typeof mirror]) {
+      expect(agentHandoverAnswerSigned(answer, work)).toBe(true);
+      expect(agentHandoverAnswerSigned(answer, { ...work, text: `${work.text} ` })).toBe(false);
+      expect(agentHandoverAnswerSigned({ ...answer, decision: "no" }, work)).toBe(false);
+    }
+  });
+
+  it.each<[string, boolean, (value: any) => void]>([
+    ["as it is", true, () => {}],
+    ["a chat that is there", true, value => { value.to = { kind: "chat", chat: { at: "computer", computerId, workspaceId: "ws", chatId: "chat" } }; }],
+    ["a mode looser than the sender's", false, value => { value.from.mode = "plan"; }],
+    ["a field that nobody knows", false, value => { value.to.path = "/home"; }],
+    ["a title that hides characters", false, value => { value.from.title = "a\u202Eb"; }],
+    ["no text", false, value => { value.text = " \n"; }],
+    ["an unknown agent", false, value => { value.to.provider = "other"; }],
+    ["a person's own message", false, value => { value.sentBy = "person"; }],
+  ])("agrees with the computer about %s", (_, valid, change) => {
+    const value = structuredClone(handover());
+    change(value);
+    for (const module of [mirror, document as typeof mirror]) expect(module.AgentHandoverSchema.safeParse(value).success).toBe(valid);
+  });
+
+  it.each<[string, boolean, Record<string, unknown>]>([
+    ["asking", true, {}],
+    ["asking without its number", false, { challenge: null }],
+    ["running", true, { state: "running", challenge: null, chat: { workspaceId: "ws", chatId: "chat" } }],
+    ["running nowhere", false, { state: "running", challenge: null }],
+    ["refused without a reason", false, { state: "refused", challenge: null }],
+    ["a result before the end", false, { result: { text: "Done", cut: false } }],
+    ["waiting, which is the server's own", false, { state: "waiting", challenge: null }],
+    ["stopped by a stop", true, { state: "stopped", challenge: null, stop: "ended" }],
+  ])("agrees with the computer about a report: %s", (_, valid, change) => {
+    const report = { kind: "handover", handoverId: randomUUID(), counter: 1, state: "asking", challenge, refusedAnswer: null, reason: null, chat: null, result: null, stop: null, ...change };
+    for (const module of [mirror, server as typeof mirror]) expect(module.AgentHandoverReportSchema.safeParse(report).success).toBe(valid);
+  });
+});

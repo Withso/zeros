@@ -4,6 +4,7 @@ import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/prot
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { z } from "zod";
+import { HANDOUT_READS } from "../../../shared/agent-handout";
 import { unsignedFetch } from "../../../shared/remote-checkout-contract";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
@@ -13,7 +14,8 @@ import { SAVED_WORKSPACE_LIMIT, SavedNamesSchema, SavedPageSchema, SavedWorkspac
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const operationNames = Object.keys(HOST_OPERATION_PARAMS) as [keyof typeof HOST_OPERATION_PARAMS, ...Array<keyof typeof HOST_OPERATION_PARAMS>];
-const readNames = Object.keys(HOST_READ_PARAMS) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
+/** Only main carries work between computers: a window gets its cards from main and answers them there. */
+const readNames = Object.keys(HOST_READ_PARAMS).filter(name => !(name in HANDOUT_READS)) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
 
 export const FeatureArgs = z.object({ enabled: z.boolean() }).strict();
 export const NoArgs = z.union([z.undefined(), z.object({}).strict()]);
@@ -104,6 +106,7 @@ const deviceChange = z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), c
 const deviceRemoval = deviceChange.pick({ key: true }).extend({ remove: z.literal(true) });
 export const LocalDevicesArgs = z.union([deviceChange, deviceRemoval, z.strictObject({}).transform(() => undefined)]);
 export const ConsentAnswerArgs = z.strictObject({ id: uuid, allowed: z.boolean() });
+export const HandoutArgs = z.strictObject({ askId: uuid, yes: z.boolean() });
 
 /** Each command's own, for whoever stands in for main. */
 export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
@@ -114,5 +117,5 @@ export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
   remote_hosts_pair_abandon: AbandonArgs, remote_hosts_forget: ForgetArgs, remote_hosts_resync: HostArgs, remote_hosts_uncertain: HostArgs,
   remote_hosts_uncertain_status: UncertainArgs, remote_hosts_uncertain_retry: UncertainArgs, remote_hosts_uncertain_dismiss: UncertainArgs,
   remote_hosts_ssh_identity: IdentityArgs, remote_hosts_ssh_scan: ScanArgs, remote_hosts_pair_recover: RecoverArgs,
-  remote_hosts_mac_access: MacArgs, remote_hosts_remove_machine: RemoveMachineArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs,
+  remote_hosts_mac_access: MacArgs, remote_hosts_remove_machine: RemoveMachineArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs, remote_hosts_handout: HandoutArgs,
 };

@@ -17,7 +17,7 @@ export function useRemoteTurn(chatId: string | undefined, messages: readonly Age
     () => queues?.turn(chatId!) ?? null, () => null,
   );
   const asking = useSyncExternalStore(watchRemotePrompts, () => turnId !== null &&
-    Object.values(bridge?.content(target!.hostId)?.prompts ?? {}).some(prompt => prompt.turnId === turnId), () => false);
+    (!!bridge?.handout(chatId!) || Object.values(bridge?.content(target!.hostId)?.prompts ?? {}).some(prompt => prompt.turnId === turnId)), () => false);
   const connected = useSyncExternalStore(onRemoteRouterChange, () => turnId !== null && !!bridge?.connected(chatId), () => false);
   if (turnId === null) return { running: false, asking: false, offline: false };
   // A turn can begin before its prompt is here: the one above it is over.

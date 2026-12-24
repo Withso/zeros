@@ -1291,7 +1291,8 @@ export class CloudWorker {
         }, this.options.onTiming, this.options.modelDiscovery,
         (executionId, context) => context ? this.contextGateway(context, rootScope.root, agents!).then(gateway => gateway.providers(executionId)) : mcp!.providers(executionId),
         async input => this.workspaceMcp.admit(input.executionId, new WorkspaceAgentTools({
-          coordination: input.coordination, promptDelivery: () => this.promptDeliveryEnabled, assertCurrent: () => input.assertExecutionCurrent(),
+          coordination: input.coordination, promptDelivery: () => this.promptDeliveryEnabled,
+          ...(this.options.transport.agentHandover ? { handovers: { call: this.options.transport.agentHandover, workspaceId: config.workspace.id, chatId: input.conversationId } } : {}), assertCurrent: () => input.assertExecutionCurrent(),
           terminalOutput: async ({ source, ...request }) => {
             if (source !== "setup") {
               const contextId = config.actingUser === 1 ? agents!.activeTurn(input.nativeExecutionId)?.contextId : undefined;

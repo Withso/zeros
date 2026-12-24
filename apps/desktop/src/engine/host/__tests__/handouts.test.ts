@@ -1,0 +1,149 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HANDOUT_LIMITS, HANDOUT_READS, HandoutDraftSchema, HandoutFrameSchema, handoutHandover, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutSent } from "../../../../shared/agent-handout";
+import { HostHandouts, type HandoutApp } from "../handouts";
+
+const ME = randomUUID(), OTHER = randomUUID(), TOWER = randomUUID(), OFFICE = randomUUID(), HERE = randomUUID(), MIN = 60_000;
+const draft = (change: Partial<HandoutDraft> = {}): HandoutDraft => HandoutDraftSchema.parse({
+  handoverId: randomUUID(), beganIn: null, from: { workspaceId: randomUUID(), chatId: randomUUID(), title: "Benchmarks", depth: 1, mode: "ask" }, handOns: 2, personAt: 1_000,
+  to: { kind: "new-chat", at: { at: "computer", computerId: TOWER }, projectId: "web", workspace: { kind: "new", name: null, baseBranch: null }, provider: "claude", model: null, effort: null, name: null, mode: "ask" },
+  text: "Run the benchmarks", ...change });
+const begun: HandoutSent = { state: "started", workspaceId: randomUUID(), chatId: randomUUID() };
+const row = (computer: string, online = true) => ({ computer, name: computer.slice(0, 4), online, takesWork: "asks" as const, repositories: [], agents: [] });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+const settle = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+
+function open(host: HostHandouts, reaches: ReturnType<typeof row>[] | null, accountId = ME) {
+  const frames: HandoutFrame[] = [];
+  const app: HandoutApp = { accountId, send(frame) {
+    frames.push(HandoutFrameSchema.parse(frame));
+    if (reaches && "ask" in frame && frame.ask.kind === "places") queueMicrotask(() => host.answer(app, frame.ask.askId, { places: reaches }));
+  } };
+  const waiting = host.open(app), asks = (kind: HandoutAsk["kind"]) => frames.flatMap(frame => "ask" in frame && frame.ask.kind === kind ? [frame.ask] : []);
+  return { app, frames, waiting, asks, over: () => frames.flatMap(frame => "over" in frame ? [frame.over] : []),
+    sent: (sent: HandoutSent, at = -1) => host.answer(app, asks("send").at(at)!.askId, { sent }), card: () => asks("card").at(-1), gone: () => host.gone(app),
+    press: (yes = true) => host.press(app, asks("card").at(-1)!.askId, yes), after: (sent: HandoutSent) => host.answer(app, asks("card").at(-1)!.askId, { sent }) };
+}
+
+it("only hears again what waits when it opens on the same line once more: what it carries goes on", async () => {
+  const host = new HostHandouts(), mac = open(host, [row(TOWER)]), done = host.send(ME, draft(), () => true); await settle();
+  mac.sent({ state: "ask" }); await settle();
+  expect(host.open(mac.app)).toMatchObject([{ askId: mac.card()!.askId, kind: "card" }]);
+  mac.press(); expect(host.open(mac.app)).toEqual([]);
+  mac.after(begun); expect(await done).toEqual(begun);
+});
+
+describe("the document that apps build from a computer's draft", () => {
+  it("names the person and the computer that the app knows, and is the same from each app", () => {
+    const work = draft(), one = handoutHandover(work, ME, HERE)!;
+    expect(one).toMatchObject({ handoverId: work.handoverId, startedBy: { accountId: ME, name: null, chat: { at: "computer", computerId: HERE, chatId: work.from.chatId } }, from: { chat: { computerId: HERE }, depth: 1 } });
+    expect(handoutHandover(work, ME, HERE)).toEqual(one);
+    const lead = { at: "cloud" as const, workspaceId: randomUUID(), chatId: "lead" };
+    expect(handoutHandover(draft({ beganIn: lead }), ME, HERE)?.startedBy.chat).toEqual(lead);
+  });
+
+  it.each([["a person", { startedBy: { accountId: OTHER } }], ["a computer", { from: { ...draft().from, computerId: OTHER } }], ["a yes", { agreed: true }]])("has no place for %s", (_, more) => {
+    expect(HandoutDraftSchema.safeParse({ ...draft(), ...more }).success).toBe(false);
+    expect(HANDOUT_READS["handout.answer"].params.safeParse({ askId: randomUUID(), answer: { sent: { state: "ask" } }, ...more }).success).toBe(false);
+  });
+});
+
+describe("what a computer asks of its person's apps", () => {
+  it("puts together what each app reaches, without waiting long for a slow one, and never asks another person's", async () => {
+    const host = new HostHandouts();
+    expect(await host.places(ME)).toBeNull();
+    open(host, [row(TOWER), row(OFFICE, false)]); open(host, [row(OFFICE)]); const slow = open(host, null), theirs = open(host, [row(HERE)], OTHER);
+    const places = host.places(ME); await settle(HANDOUT_LIMITS.placesMs);
+    expect((await places)!.map(({ computer, online }) => [computer, online])).toEqual([[TOWER, true], [OFFICE, true]]);
+    expect([slow.asks("places").length, theirs.frames]).toEqual([1, []]);
+  });
+
+  it("gives work to one app that reaches the computer, and tells what became of it", async () => {
+    const host = new HostHandouts(), wrong = open(host, [row(OFFICE)]), right = open(host, [row(TOWER)]), work = draft();
+    const done = host.send(ME, work, () => true); await settle();
+    expect([wrong.asks("send"), right.asks("send").map(ask => ask.kind === "send" && ask.draft)]).toEqual([[], [work]]);
+    // Another app can't answer for it, and the right one only once.
+    expect([host.answer(wrong.app, right.asks("send")[0]!.askId, { sent: begun }), right.sent(begun), right.sent(begun)]).toEqual([false, true, false]);
+    expect(await done).toEqual(begun);
+  });
+
+  it("says plainly when no app is open, and when none of them reaches that computer", async () => {
+    const host = new HostHandouts();
+    expect(await host.send(ME, draft(), () => true)).toEqual({ state: "no-app" });
+    open(host, [row(OFFICE), row(TOWER, false)]);
+    const done = host.send(ME, draft(), () => true); await settle();
+    expect(await done).toEqual({ state: "not-there" });
+  });
+
+  it("gives the same number to the next app when a line breaks or an app was wrong, and says that it may have begun when none is left", async () => {
+    const host = new HostHandouts(), first = open(host, [row(TOWER)]), second = open(host, [row(TOWER)]), third = open(host, [row(TOWER)]), work = draft();
+    const done = host.send(ME, work, () => true); await settle();
+    third.gone(); await settle(); second.sent({ state: "elsewhere" }); await settle();
+    expect([first, second, third].map(app => app.asks("send").map(ask => ask.kind === "send" && ask.draft.handoverId))).toEqual(Array(3).fill([work.handoverId]));
+    first.gone(); await settle();
+    expect(await done).toEqual({ state: "unknown" });
+  });
+
+  it("shows a card in each app that reaches the computer, also in one that opens later, and lets one of them go", async () => {
+    const host = new HostHandouts(), phone = open(host, [row(TOWER)]), mac = open(host, [row(TOWER)]), blind = open(host, [row(OFFICE)]), work = draft();
+    const done = host.send(ME, work, () => true); await settle(); mac.sent({ state: "ask" }); await settle(5 * MIN);
+    const late = open(host, [row(TOWER)]), stranger = open(host, [row(TOWER)], OTHER);
+    expect([phone.card(), mac.card(), blind.card()]).toMatchObject([{ draft: work, leftMs: 30 * MIN }, { draft: work }, undefined]);
+    expect([late.waiting, stranger.waiting]).toEqual([[{ ...phone.card(), leftMs: 25 * MIN }], []]);
+    expect(host.press(stranger.app, phone.card()!.askId, true)).toBe(false);
+    expect([phone.press(), mac.press()]).toEqual([true, false]);
+    expect([phone.over(), mac.over(), late.over()]).toEqual(Array(3).fill([phone.card()!.askId]));
+    expect([mac.after(begun), phone.after(begun)]).toEqual([false, true]);
+    expect(await done).toEqual(begun);
+  });
+
+  it("keeps the card while no app is open", async () => {
+    const host = new HostHandouts(), first = open(host, [row(TOWER)]), done = host.send(ME, draft(), () => true); await settle();
+    first.sent({ state: "ask" }); await settle(); first.gone(); await settle(MIN);
+    const next = open(host, null);
+    expect(next.waiting).toHaveLength(1);
+    expect(host.press(next.app, next.waiting[0]!.askId, false)).toBe(false);
+    expect(await done).toEqual({ state: "declined" });
+  });
+
+  it.each([["the turn has ended meanwhile", "ended"], ["the app is gone after the yes", "unknown"], ["the other computer asks once more", "asks-again"], ["nobody answers for half an hour", "no-answer"]])("starts nothing by itself when %s", async (_, state) => {
+    let runs = true;
+    const host = new HostHandouts(), app = open(host, [row(TOWER)]), done = host.send(ME, draft(), () => runs); await settle();
+    app.sent({ state: "ask" }); await settle();
+    if (state === "ended") { runs = false; expect(app.press()).toBe(false); }
+    if (state === "unknown") { expect(app.press()).toBe(true); app.gone(); }
+    if (state === "asks-again") { expect(app.press()).toBe(true); app.after({ state: "ask" }); }
+    if (state === "no-answer") await settle(30 * MIN);
+    expect([await done, app.over().length, app.press()]).toEqual([{ state }, 1, false]);
+  });
+
+  it("asks no app once the turn is over, and names no card whose time ran out while this computer slept", async () => {
+    let now = 0;
+    const host = new HostHandouts(() => now), app = open(host, [row(TOWER)]);
+    const late = host.send(ME, draft(), () => false); await settle();
+    expect([await late, app.asks("send")]).toEqual([{ state: "ended" }, []]);
+    void host.send(ME, draft(), () => true); await settle(); app.sent({ state: "ask" }); await settle();
+    now = HANDOUT_LIMITS.cardMs - 1; expect(open(host, null).waiting).toMatchObject([{ leftMs: 1 }]);
+    now += 1; expect(open(host, null).waiting).toEqual([]);
+  });
+
+  it("takes the card away when the turn ends", async () => {
+    const host = new HostHandouts(), app = open(host, [row(TOWER)]), stop = new AbortController(), done = host.send(ME, draft(), () => true, stop.signal); await settle();
+    app.sent({ state: "ask" }); await settle(); stop.abort();
+    expect([await done, app.over()]).toEqual([{ state: "ended" }, [app.card()!.askId]]);
+  });
+
+  it("lets eight wait for one person, also of nine at the same moment, and goes on after one is settled", async () => {
+    const host = new HostHandouts(), app = open(host, [row(TOWER)]); open(host, [row(TOWER)], OTHER);
+    const all = Array.from({ length: 9 }, () => host.send(ME, draft(), () => true)); await settle();
+    expect(await all[8]).toEqual({ state: "full" });
+    for (let at = 0; at < 8; at++) app.sent({ state: "ask" }, at);
+    await settle();
+    expect(app.asks("card")).toHaveLength(8);
+    app.press(false); await settle();
+    void host.send(ME, draft(), () => true); void host.send(OTHER, draft(), () => true); await settle();
+    expect(app.asks("send")).toHaveLength(9);
+  });
+});

@@ -13,6 +13,7 @@ import {
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
+import type { HandoutCard, HandoutPressed } from "../../../../shared/agent-handout";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
@@ -20,6 +21,8 @@ import {
 } from "@zeros/protocol/remote-host";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
+import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
+import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { listsHostRead, RemoteHostUpdate } from "./remote-host-update";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
@@ -83,6 +86,8 @@ export interface RemoteHostView {
   noAccess?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
+  /** It isn't connected because Zeros has paused everybody's connections. */
+  paused?: true;
 }
 
 export type RemoteHostsMessage =
@@ -91,6 +96,8 @@ export type RemoteHostsMessage =
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
+  /** Everything that agents there now ask this person to let them hand on. */
+  | { kind: "handouts"; cards: readonly HandoutCard[] }
   /** What is held of these workspaces is no longer valid. The removed ones can't be seen any more. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   /** An administrator took this person's access there, or added them again: each said once. */
@@ -158,6 +165,7 @@ export interface RemoteHostCommands {
   prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction): Promise<CallResult>;
   history(action: RemoteHistoryAction): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
+  handout(askId: string, yes: boolean): Promise<CallResult>;
   pending(hostId: string): Promise<CallResult>;
   /** Makes the host's connection again from a fresh snapshot: only for a host the owner connected. */
   resync(hostId: string): Promise<CallResult>;
@@ -246,6 +254,7 @@ const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   "agents.list": RemoteAgentsListResultSchema,
+  "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
@@ -407,6 +416,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly looks = new Map<string, { at: number; waiting?: ReturnType<typeof setTimeout> }>();
+  private handouts: readonly HandoutCard[] = [];
 
   readonly hostAgents = new RemoteHostAgents({
     connected: hostId => this.connectedHost(hostId),
@@ -433,6 +443,23 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!listsHostRead(await this.deps.commands.operations(hostId), "hostSpaces.show")) return null;
     return (await this.prepareRead("hostSpaces.show", hostId, { kind: "host", hostId }))().state;
   }
+  /** What agents from elsewhere may start on a computer, by this person's own choice. */
+  readonly hostAutomation = {
+    /** "none": it takes no such work, or none that this person may give it. */
+    show: async (hostId: string): Promise<HostAutomation | "none"> => {
+      if (!listsHostRead(await this.deps.commands.operations(hostId), "hostAutomation.show")) return "none";
+      const read = await this.prepareRead("hostAutomation.show", hostId, { kind: "host", hostId });
+      try { return read(); }
+      catch (error) {
+        if (error instanceof RemoteRefusedError && error.reason === "capability-not-granted") return "none";
+        throw error;
+      }
+    },
+    set: async (hostId: string, setting: RemoteAutomation): Promise<void> => {
+      const answer = await this.operate({ kind: "host", hostId }, "hostAutomation.set", { setting });
+      if (!answer.ok) throw refusedBy(answer);
+    },
+  };
   readonly terminals = new RemoteTerminals(this);
   private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
   private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
@@ -510,7 +537,21 @@ export class RemoteHostBridge implements RemoteRouter {
     let target: RemoteWorkspaceTarget;
     try { target = workspaceTarget(key); } catch { return null; }
     const content = this.content(target.hostId);
-    return content && this.connectedHost(target.hostId) ? workspaceActivity(content, target.workspaceId) : null;
+    if (!content || !this.connectedHost(target.hostId)) return null;
+    const activity = workspaceActivity(content, target.workspaceId);
+    return activity !== "input" && this.handouts.some(card => card.hostId === target.hostId && card.draft.from.workspaceId === target.workspaceId) ? "approval" : activity;
+  }
+
+  /** What an agent in that chat asks to hand to another computer. */
+  handout(chatKey: string): HandoutCard | null {
+    const at = parseRemoteScopedId(chatKey);
+    return at && this.connectedHost(at.hostId) && this.handouts.find(({ hostId, draft: { from } }) => hostId === at.hostId && from.workspaceId === at.workspaceId && from.chatId === at.id) || null;
+  }
+
+  /** With what the person pressed on that card. */
+  async pressHandout(askId: string, yes: boolean): Promise<HandoutPressed> {
+    const answer = await this.deps.commands.handout(askId, yes).catch(() => null);
+    return answer?.ok ? answer.result as HandoutPressed : "again";
   }
 
   /** The computers where an agent works or waits for this person, or did when the connection ended. */
@@ -751,10 +792,17 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     if (message.kind === "access") return this.accessMoved(message);
     if (message.kind === "answered") return this.answered(message);
+    if (message.kind === "handouts") {
+      this.handouts = message.cards;
+      return promptsMoved();
+    }
     if (message.kind === "access-ended" || message.kind === "access-back") return;
     if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
-    if (!message.enabled) this.epoch += 1;
+    if (!message.enabled) {
+      this.epoch += 1;
+      this.handouts = [];
+    }
     const changed: string[] = [], back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
     for (const hostId of new Set([...this.hosts.keys(), ...next.keys()])) {
@@ -1076,7 +1124,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private async prepareRead<R extends RemoteRead>(
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
   ): Promise<() => z.infer<(typeof READ_RESULTS)[R]>> {
-    if (Object.hasOwn(HOST_AGENT_READS, operation) || Object.hasOwn(HOST_UPDATE_READS, operation) || Object.hasOwn(HOST_SPACES_READS, operation)) this.reachable(hostId);
+    if (Object.hasOwn(HOST_AGENT_READS, operation) || Object.hasOwn(HOST_UPDATE_READS, operation) || Object.hasOwn(HOST_SPACES_READS, operation) || Object.hasOwn(HOST_AUTOMATION_READS, operation)) this.reachable(hostId);
     else this.dispatchable(hostId);
     const deliver = await this.prepareReply(() => destination?.kind === "workspace"
       ? this.connection(destination).read(operation, params)
@@ -1199,7 +1247,7 @@ export class RemoteHostBridge implements RemoteRouter {
 
   /** For remote-aware callers: one host operation, with the same checks. */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
-    if (Object.hasOwn(HOST_AGENT_CHANGES, operation) || Object.hasOwn(HOST_UPDATE_CHANGES, operation)) this.reachable(destination.hostId);
+    if (Object.hasOwn(HOST_AGENT_CHANGES, operation) || Object.hasOwn(HOST_UPDATE_CHANGES, operation) || Object.hasOwn(HOST_AUTOMATION_CHANGES, operation)) this.reachable(destination.hostId);
     else this.dispatchable(destination.hostId);
     const deliver = await this.prepareReply(() => destination.kind === "workspace"
       ? this.connection(destination).operate(operation, params)

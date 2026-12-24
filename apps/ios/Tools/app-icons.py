@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generate the Icon Composer app icons for Zeros (Production) and Zeros Alpha.
+"""Generate the Icon Composer app icons for Zeros (Production) and Zeros Alpha, and the launch screen's mark.
 
 Run from the repository root: python3 apps/ios/Tools/app-icons.py [--check]
 
 Both channels share the Mac's graphite tile and Zeros mark; only the mark's
-colour changes. The mark is the brand mark in apps/marketing/public/zeros-logo.svg.
+colour changes, and inside the app it is white on both. The mark is MARK_PATH in
+apps/web/lib/page.ts, the one the sign-in page shows.
 """
 import json
 import re
@@ -13,16 +14,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 APP = ROOT / "apps/ios/App"
-LOGO = ROOT / "apps/marketing/public/zeros-logo.svg"
+PAGE = ROOT / "apps/web/lib/page.ts"
 
 CANVAS = 1024
-# Height of the mark as a share of the canvas. The Mac icon draws it at 68% of
-# its tile; iOS masks the full canvas, so it sits slightly smaller here.
-MARK_HEIGHT = 0.6
+# The mark's share of the tile, and the tiles of its square.
+MARK_SHARE = 0.5
+MARK_TILES = 4
+# The mark in the app, in points: the start animation takes over from the launch screen's.
+MARK_SIDE = 96
 TILE = ("#2E2E2E", "#1A1A1A")
 TILE_DARK = ("#161616", "#0A0A0A")
+WHITE = ("#FFFFFF", "#E8E8E8")
 CHANNELS = {
-    "AppIcon": ("#FFFFFF", "#E8E8E8"),
+    "AppIcon": WHITE,
     "AppIconAlpha": ("#FCD6B7", "#FAB490"),
 }
 
@@ -39,21 +43,17 @@ def gradient(top, bottom):
     }
 
 
-def mark_svg(start, end):
-    paths = re.findall(r'<path d="([^"]+)"', LOGO.read_text())
-    if len(paths) != 4:
-        sys.exit(f"error: expected the four shapes of the Zeros mark in {LOGO}")
-    # Bounds of the four shapes in the logo's 128-unit view box.
-    x0, y0, x1, y1 = 20.0, 10.0, 107.797, 118.0
-    scale = CANVAS * MARK_HEIGHT / (y1 - y0)
-    tx = CANVAS / 2 - (x0 + x1) / 2 * scale
-    ty = CANVAS / 2 - (y0 + y1) / 2 * scale
-    body = "".join(f'<path d="{d}"/>' for d in paths)
+def mark_svg(start, end, canvas, share):
+    path = re.search(r'const MARK_PATH = "([^"]+)"', PAGE.read_text())
+    if not path:
+        sys.exit(f"error: no MARK_PATH in {PAGE}")
+    scale = canvas * share / MARK_TILES
+    edge = canvas * (1 - share) / 2
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{CANVAS}" height="{CANVAS}" viewBox="0 0 {CANVAS} {CANVAS}">\n'
-        f'<defs><linearGradient id="z" gradientUnits="userSpaceOnUse" x1="{x0}" y1="{y0}" x2="{x1}" y2="{y1}">'
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas}" height="{canvas}" viewBox="0 0 {canvas} {canvas}">\n'
+        f'<defs><linearGradient id="z" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="{MARK_TILES}" y2="{MARK_TILES}">'
         f'<stop offset="0" stop-color="{start}"/><stop offset="1" stop-color="{end}"/></linearGradient></defs>\n'
-        f'<g transform="translate({tx:.3f} {ty:.3f}) scale({scale:.5f})" fill="url(#z)">{body}</g>\n'
+        f'<path transform="translate({edge:g} {edge:g}) scale({scale:g})" fill="url(#z)" d="{path[1]}"/>\n'
         "</svg>\n"
     )
 
@@ -79,7 +79,13 @@ def outputs():
     for name, (start, end) in CHANNELS.items():
         icon = APP / f"{name}.icon"
         yield icon / "icon.json", json.dumps(manifest(), indent=2, sort_keys=True) + "\n"
-        yield icon / "Assets/mark.svg", mark_svg(start, end)
+        yield icon / "Assets/mark.svg", mark_svg(start, end, CANVAS, MARK_SHARE)
+    launch = APP / "Assets.xcassets/start-mark.imageset"
+    yield launch / "Contents.json", json.dumps({
+        "images": [{"filename": "start-mark.svg", "idiom": "universal"}],
+        "info": {"author": "xcode", "version": 1},
+    }, indent=2) + "\n"
+    yield launch / "start-mark.svg", mark_svg(*WHITE, MARK_SIDE, 1)
 
 
 check = "--check" in sys.argv[1:]

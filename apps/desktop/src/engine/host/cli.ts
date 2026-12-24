@@ -32,7 +32,7 @@ export interface HostCliIo {
 
 export interface HostCliDeps {
   platform?: NodeJS.Platform;
-  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort" | "directory" | "mayAdmit">;
+  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort" | "directory" | "handovers" | "mayAdmit">;
   io?: HostCliIo;
   /** Resolves when a foreground host should stop; by default SIGINT or SIGTERM. */
   untilStopped?: () => Promise<void>;

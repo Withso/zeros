@@ -13,12 +13,14 @@ import { nativeInvoke, nativeListen } from "../../platform/runtime";
 import { useInternalFeatureActive } from "./internal-features";
 import { AddMachine, ForgetMachine, RemoveDevice, RemoveMachine } from "./machine-pairing";
 import { lastSeen, machineName } from "./machine-text";
-import { connectMachine, disconnectMachine, useOwnHosts, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
+import { connectMachine, disconnectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
+import { AgentsElsewhere } from "./agents-elsewhere";
 import { MachineAgents } from "./machine-agents";
 import { MachineUpdate } from "./machine-update";
 import { MachinePeoplePage } from "./machine-people-page";
 import { useAdministeredMachines, useOwnMachines } from "./machine-people-store";
+import { PAUSED_BY_ZEROS } from "../remote-hosts/remote-chat-words";
 import { OfflineChats } from "./offline-chats";
 import { PairedMachines } from "./paired-machines";
 import { askedForMachine, askForMachine, subscribeAskedMachine } from "./settings-navigation";
@@ -74,10 +76,8 @@ function MachineRow({ machine, onForget, onRemove, onOpen }: { machine: RemoteMa
       setBusy(false);
     }
   };
-  const row = {
-    leading: machineIcon,
-    label: <bdi>{name}</bdi>, hint: machine.noAccess ? "No access" : machine.connected ? "Online" : "Offline",
-  };
+  const state = machine.noAccess ? "No access" : machine.connected ? "Online" : machine.paused ? PAUSED_BY_ZEROS : "Offline";
+  const row = { leading: machineIcon, label: <bdi>{name}</bdi>, hint: machine.local ? `This Mac · ${state}` : state };
   const menu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -91,7 +91,8 @@ function MachineRow({ machine, onForget, onRemove, onOpen }: { machine: RemoteMa
           void connectMachine(machine).then(result => { if (result && !result.ok) toast.error(connectRefusal(result.reason, machine.organizationId === null)); }, () => toast.error(connectRefusal()))
             .finally(() => setBusy(false));
         }}>Connect</DropdownMenuItem>}
-        {(machine.connected || machine.reconnects) && <DropdownMenuItem onSelect={() => void disconnect()}>Disconnect</DropdownMenuItem>}
+        {/* The app keeps one on this Mac connected by itself, and main refuses to disconnect it. */}
+        {!machine.local && (machine.connected || machine.reconnects) && <DropdownMenuItem onSelect={() => void disconnect()}>Disconnect</DropdownMenuItem>}
         <DropdownMenuItem variant="destructive" onSelect={onForget}>Forget</DropdownMenuItem>
         {onRemove && <DropdownMenuItem variant="destructive" onSelect={onRemove}>Remove from account</DropdownMenuItem>}
       </DropdownMenuContent>
@@ -211,7 +212,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
   const enabled = useInternalFeatureActive("remoteWorkspaces");
   const mac = useMacAccess(surfaceActive && !openMachine);
   const { devices, busy, change } = useLocalDevices(enabled && surfaceActive && !openMachine);
-  const known = new Set([...machines.map(row => row.hostId), ...useOwnHosts()]);
+  const known = new Set(machines.map(row => row.hostId));
   // Without knowing which one is this Mac, it could be offered for removal as another computer.
   const thisMac = mac.view === null ? null : mac.view?.hostId;
   const unadded = thisMac === undefined ? [] : own.filter(({ hostId }) => hostId !== thisMac && !known.has(hostId));
@@ -278,6 +279,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       </SettingsGroup>
       <PairedMachines surfaceActive={surfaceActive} />
       <OfflineChats surfaceActive={surfaceActive} />
+      <AgentsElsewhere machines={machines} surfaceActive={surfaceActive} />
       {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
       {surfaceActive && dialog && dialog !== "add" && machines.some(item => item.pairing === dialog.pairing) &&
         <ForgetMachine machine={dialog} onClose={close} />}

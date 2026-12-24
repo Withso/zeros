@@ -260,6 +260,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
+import { registerDesignInspectorStyle } from "./design-inspector-style";
 import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
@@ -3702,6 +3703,14 @@ export const DesignInspector = React.memo(function DesignInspector({
   // live while whichever panel holds them is shown.
   const styleActive = selectionKind === "instance" ? shownTab === "options" : inspectorTabs.includes("style") && shownTab === "style";
   const cssActive = shownTab === "css";
+  const turnsToStyle = inspectorTabs.includes("style") && activeTab !== "style";
+  useEffect(() => {
+    if (!workspaceId) return;
+    return registerDesignInspectorStyle(workspaceId, () => {
+      if (turnsToStyle) selectInspectorTab("style");
+      return turnsToStyle;
+    });
+  }, [selectInspectorTab, turnsToStyle, workspaceId]);
   // An instance whose main is gone renders nothing; it is named by the
   // component it asks for rather than read as an empty Frame.
   const missingComponent = frame && instanceNodeId && !selectedPart && !selectedSlot && styleNodeIds.length <= 1

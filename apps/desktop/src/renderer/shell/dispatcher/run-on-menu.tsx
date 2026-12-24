@@ -5,6 +5,7 @@ import { machineOwner } from "../../features/remote-hosts/remote-create-here";
 import { remoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { useTeams } from "../../features/team/team-store";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
+import { PAUSED_BY_ZEROS } from "../../features/remote-hosts/remote-chat-words";
 import { Button } from "../../shared/ui/primitives/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -30,6 +31,8 @@ export function RunOnMenu({ machines, value, disabled, onPlacement, onMachine }:
     const owner = machineOwner(machine);
     return machineShownHere(owner) ? undefined : owner ? `In ${(me?.organizations ?? me?.teams)?.find(row => row.id === owner)?.name ?? "another organization"}` : owner === null ? "In Personal" : "";
   };
+  /** Why it can't be chosen; else, for a separate host on this Mac, that it is beside the Local one above. */
+  const note = (machine: RemoteMachine) => elsewhere(machine) ?? (machine.local ? "This Mac" : undefined);
   const selected = typeof value === "string" ? placements.find(p => p.key === value)! : { Icon: Server, label: value.name };
   return (
     <div className="ml-auto min-w-0">
@@ -60,7 +63,7 @@ export function RunOnMenu({ machines, value, disabled, onPlacement, onMachine }:
             >
               <Server strokeWidth={1.5} aria-hidden />
               <span className="flex-1 truncate">{machine.name}</span>
-              {machine.connected ? elsewhere(machine) && <span className="text-fg3 max-w-24 truncate text-3xxs">{elsewhere(machine)}</span> : <span className="text-fg3 text-3xxs">Offline</span>}
+              {machine.connected ? note(machine) && <span className="text-fg3 max-w-24 truncate text-3xxs">{note(machine)}</span> : <span className="text-fg3 text-3xxs">{machine.paused ? PAUSED_BY_ZEROS : "Offline"}</span>}
               {typeof value !== "string" && value.pairing === machine.pairing && <Check className="text-fg1" aria-hidden />}
             </DropdownMenuItem>
           ))}

@@ -115,6 +115,8 @@ export const ANSWERED_HERE = `EXISTS (SELECT 1 FROM cloud_v2_machine_approver_pi
  * separate fact: a channel heartbeat cannot make a workspace connection live. */
 export class CloudLocalDevices {
   execution?: CloudExecutionContexts;
+  /** What else a person's apps are asked (remote-hosts/handover-delivery.ts): another text whenever that changed. */
+  alsoWaiting?: (tx: Tx, userId: string) => Promise<string>;
   constructor(readonly pool: pg.Pool) {}
 
   private async workspace<T>(user: AuthedUser, workspaceId: string, action: (tx: Tx) => Promise<T>, read = false): Promise<T> {
@@ -160,8 +162,9 @@ export class CloudLocalDevices {
       }
       const askEachTime = !!row.machine_ref && (await tx.query<{ asked: boolean }>("SELECT ask_each_time_at IS NOT NULL AS asked FROM cloud_v2_device_machines WHERE user_id=$1 AND id=$2",
         [user.id, row.machine_ref])).rows[0]?.asked === true;
-      const waiting = !approves || row.machine_ref ? "" : (await tx.query<{ ids: string | null }>(`SELECT string_agg(r.request_id::text,',' ORDER BY r.request_id) AS ids
+      const commands = !approves || row.machine_ref ? "" : (await tx.query<{ ids: string | null }>(`SELECT string_agg(r.request_id::text,',' ORDER BY r.request_id) AS ids
         FROM local_command_requests r WHERE ${WAITS_FOR_ANSWER} OR r.sender_user_id=$1 AND r.target_kind='workspace' AND r.phase='pending'`, [user.id])).rows[0]?.ids ?? "";
+      const waiting = commands + (row.machine_ref ? "" : await this.alsoWaiting?.(tx, user.id) ?? "");
       return { device: device(row), presence: presence(row), hasRequests: row.has_requests, askEachTime, waiting, checkedAt: row.checked_at.toISOString() };
     }, { consistentRead: streamId === undefined });
   }

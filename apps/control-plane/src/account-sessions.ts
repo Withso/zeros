@@ -128,6 +128,7 @@ async function revokeSessions(
       caller,
     );
     revocable.delete(caller);
+    if (target === undefined) await takeOtherDevicesOff(pool, user.identity.subject, caller);
     const targets =
       target === undefined ? [...revocable] : local.filter((id) => revocable.has(id));
     const fence = async (ids: string[]) => {
@@ -150,6 +151,25 @@ async function revokeSessions(
       "Could not finish signing out. Try again.",
     );
   }
+}
+
+async function endAtProvider(provider: WorkOSSessionProvider | undefined, sessionId: string) {
+  if (!provider)
+    throw new HttpError(503, "sessions_unavailable", "Session management is unavailable.");
+  try {
+    await provider.revokeSession(sessionId);
+  } catch (error) {
+    // Already over there, as after an answer that was lost.
+    if ((error as { status?: number }).status !== 404)
+      throw new HttpError(503, "session_revocation_incomplete", "Could not finish signing out. Try again.");
+  }
+}
+
+/** Signed out everywhere else: no other device opens the person's computers any more. */
+export async function takeOtherDevicesOff(pool: pg.Pool, subject: string, sessionId: string): Promise<void> {
+  await withSystemStatement(pool, sql`DELETE FROM remote_machine_devices d USING user_identities i
+    WHERE i.provider='workos' AND i.provider_sub=${SqlFragment.text(subject, WorkOSIdentifier)} AND i.status='active'
+      AND d.user_id=i.user_id AND d.provider_session_id IS DISTINCT FROM ${SqlFragment.text(sessionId, WorkOSIdentifier)}`);
 }
 
 export async function fenceRevokedSessions(
@@ -199,18 +219,18 @@ export function createAccountSessionRoutes(
     await next();
   });
   const limit = rateLimit("account-session-revocation", 10, 60_000);
-  // Dev previews have no provider management key. End the caller's
-  // session in this preview only, including any later refresh of that SID.
-  if (preview) {
-    app.post(`${path}/end-current`, limit, async c => {
-      const user = c.get("user");
-      const { sessionId, clientKind } = user.authentication;
-      if (!sessionId || clientKind !== "desktop" || user.identity.provider !== "workos")
-        return c.body(null, 403);
-      await fenceRevokedSessions(pool, user, [sessionId]);
-      return c.body(null, 204);
-    });
-  }
+  // `zeros logout`: exactly the caller's own sign-in.
+  app.post(`${path}/end-current`, limit, async c => {
+    const user = c.get("user");
+    const { sessionId, clientKind } = user.authentication;
+    if (!sessionId || clientKind !== "desktop" || user.identity.provider !== "workos")
+      return c.body(null, 403);
+    // Dev previews have no provider management key. There it ends in this
+    // preview only, including any later refresh of that SID.
+    if (!preview) await endAtProvider(provider, sessionId);
+    await fenceRevokedSessions(pool, user, [sessionId]);
+    return c.body(null, 204);
+  });
   app.get(path, async (c) =>
     c.json({ sessions: await listSessions(pool, c.get("user")) }),
   );

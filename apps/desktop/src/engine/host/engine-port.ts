@@ -571,6 +571,9 @@ export class RealHostEnginePort implements HostEnginePort {
     }
   }
 
+  /** Ends what a finished turn left open for somebody who may no longer run it. */
+  recheckAgents(): void { this.sessions?.recheck(); }
+
   /** Ends what agents of this workspace's chats keep open between turns. */
   async endAgentsIn(nativeWorkspaceId: string): Promise<void> {
     await this.sessions?.endIn(nativeWorkspaceId);
@@ -601,6 +604,11 @@ export class RealHostEnginePort implements HostEnginePort {
 
   recoverPreparations(): void {
     this.repositories.preparations.recover();
+  }
+
+  repositoryName(repositoryId: string): string | null {
+    const root = this.repositories.recordedRoot(repositoryId);
+    return root && path.basename(root);
   }
 
   repositoryApproved(repositoryId: string): boolean {

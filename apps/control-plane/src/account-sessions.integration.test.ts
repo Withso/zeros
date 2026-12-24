@@ -11,7 +11,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { createAccountSessionRoutes } from "./account-sessions.js";
+import { createAccountSessionRoutes, takeOtherDevicesOff } from "./account-sessions.js";
 import type { AuthedUser } from "./auth.js";
 import { HttpError } from "./authz.js";
 import {
@@ -19,6 +19,7 @@ import {
   localDeviceStream,
 } from "./cloud/local-commands/test-fixture.js";
 import { ingestWorkOSManagementEvent } from "./workos-sync-events.js";
+import { createWorkOSNativeRevocationRoutes } from "./workos-desktop-revocation.js";
 import type { WorkOSDesktopProvider } from "./workos-provider.js";
 import { requestTiming, type RequestDatabaseCost } from "./request-timing.js";
 
@@ -96,6 +97,19 @@ describe.skipIf(!url)("Account sessions", () => {
     expect(result.rows.map(row => row.provider_session_id)).not.toContain(caller);
   });
 
+  it("signs a command line out of its own login only, at WorkOS and here", async () => {
+    const caller = f.owner.authentication.sessionId!;
+    const another = await addSession(f.owner, "desktop");
+    const active = new Set([caller, another.providerId]);
+    const { call, provider } = routes(f.owner, active);
+    expect((await call("/end-current", "POST")).status).toBe(204);
+    expect(provider.revokeSession.mock.calls).toEqual([[caller]]);
+    expect([...active]).toEqual([another.providerId]);
+    expect((await call()).status).toBe(401);
+    const { rows } = await pool.query("SELECT status FROM auth_sessions WHERE provider_session_id=$1", [another.providerId]);
+    expect(rows).toEqual([{ status: "active" }]);
+  });
+
   it("sends the list and the authorized target lookup in one database query apiece", async () => {
     const { call, costs } = routes(f.owner, new Set([f.owner.authentication.sessionId!]));
     const list = await call();
@@ -103,9 +117,9 @@ describe.skipIf(!url)("Account sessions", () => {
     const current = (await list.json()).sessions[0];
     expect((await call(`/${current.id}`, "DELETE")).status).toBe(409);
     expect(await (await call("/revoke-others", "POST")).json()).toEqual({ revoked: 0 });
-    // BEGIN, role, RLS context, one application SELECT, COMMIT in one driver call.
-    for (const cost of costs) {
-      expect.soft(cost).toMatchObject({ queriesCompleted: 1, sqlStatements: 5, transactions: 1 });
+    // BEGIN, role, RLS context, one application SELECT, COMMIT in one driver call. The last one also takes devices off.
+    for (const [cost, times] of costs.map((cost, index) => [cost, index === 2 ? 2 : 1] as const)) {
+      expect.soft(cost).toMatchObject({ queriesCompleted: times, sqlStatements: 5 * times, transactions: times });
     }
     expect(costs).toHaveLength(3);
   });
@@ -264,7 +278,27 @@ describe.skipIf(!url)("Account sessions", () => {
     expect(await listed()).toEqual(["a", "c", "d", "e"]);
     expect((await pool.query("SELECT device_key FROM remote_machine_removed_devices")).rows).toEqual([{ device_key: key("b") }]);
     expect((await call("/revoke-others", "POST")).status).toBe(200);
-    expect(await listed()).toEqual(["a", "d", "e"]);
+    // Every other one of this person.
+    expect(await listed()).toEqual(["a"]);
+  });
+
+  it.each([true, false])("takes every other device off the person's computers when they sign out everywhere, WorkOS reachable: %s", async (reachable) => {
+    const user = f.owner, caller = user.authentication.sessionId!, machineId = randomUUID(), key = (c: string) => c.repeat(43);
+    const second = await addSession(user, "desktop"), third = await addSession(user, "desktop");
+    await pool.query(`INSERT INTO remote_machines(id,owner_user_id,host_id,profile_id,host_key,name,offline_history) VALUES($1,$2,$3,$4,$5,'Studio','allowed')`,
+      [machineId, user.id, randomUUID(), randomUUID(), key("h")]);
+    for (const person of [user.id, f.other.id]) await pool.query("INSERT INTO remote_machine_people(machine_id,user_id) VALUES($1,$2)", [machineId, person]);
+    for (const [name, person, session] of [["a", user.id, caller], ["b", user.id, second.providerId], ["c", user.id, third.providerId], ["x", f.other.id, "another"]] as const)
+      await pool.query("INSERT INTO remote_machine_devices(machine_id,user_id,device_key,provider_session_id) VALUES($1,$2,$3,$4)", [machineId, person, key(name), session]);
+    // Its sign-in is already over.
+    await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE id=$1", [third.id]);
+    const { provider } = routes(user, new Set([caller, second.providerId]), reachable ? undefined : second.providerId);
+    const app = createWorkOSNativeRevocationRoutes({ ...provider, verifyDesktopBearer: async () => ({ subject: user.identity.subject, sessionId: caller }) } as never,
+      { otherDevicesOff: (subject, sessionId) => takeOtherDevicesOff(pool, subject, sessionId) });
+    const everywhere = await app.request("/auth/desktop-revoke", { method: "POST",
+      headers: { authorization: "Bearer fixture", "content-type": "application/json" }, body: JSON.stringify({ scope: "all" }) });
+    expect(everywhere.status).toBe(reachable ? 200 : 503);
+    expect((await pool.query<{ device_key: string }>("SELECT device_key FROM remote_machine_devices ORDER BY 1")).rows.map(row => row.device_key[0])).toEqual(["a", "x"]);
   });
 
   it("requires local and provider authority, rejects self-revocation and hides foreign targets", async () => {

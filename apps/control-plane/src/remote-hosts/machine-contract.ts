@@ -41,7 +41,7 @@ export const RemoteMachineEnrolledSchema = z.strictObject({
 export const RemoteMachineDeviceSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema, at, signature });
 export const RemoteMachineDeviceRemovalSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema });
 const rules = {
-  trustedPeople: z.boolean().optional(), offlineHistory: z.enum(["allowed", "prohibited"]).optional(), automaticUpdates: z.boolean().optional(),
+  trustedPeople: z.boolean().optional(), offlineHistory: z.enum(["allowed", "prohibited"]).optional(), automaticUpdates: z.boolean().optional(), agentsFromElsewhere: z.boolean().optional(),
   maxAgeMs: z.int().min(REMOTE_DIRECTORY_MIN_AGE_MS).max(REMOTE_DIRECTORY_MAX_AGE_MS).optional(),
 };
 export const RemoteMachineSettingsSchema = z.strictObject({ name: label.optional(), ...rules, expected: z.strictObject(rules).optional() })
@@ -76,7 +76,7 @@ export const RemoteMachineDetailSchema = z.strictObject({
   machine: RemoteMachineSchema,
   settings: z.strictObject({
     trustedPeople: z.boolean(), offlineHistory: z.enum(["allowed", "prohibited"]), maxAgeMs: z.int().positive().nullable(),
-    automaticUpdates: z.boolean().optional(),
+    automaticUpdates: z.boolean().optional(), agentsFromElsewhere: z.boolean().optional(),
   }),
   people: z.array(z.strictObject({
     accountId: uuid, name: z.string().max(200), trusted: z.boolean(), fullTerminal: z.boolean(), devices: z.int().nonnegative(),

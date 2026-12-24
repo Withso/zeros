@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark in Alpha's color, on 46 % of the 72dp that every launcher shows. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="13"
+    android:viewportHeight="13">
+    <group
+        android:translateX="4.5"
+        android:translateY="4.5">
+        <path android:pathData="M0 0h1v1h-1Z M2 0h2v1h-1v1h-1Z M1 2h1v2h-2v-1h1Z M3 3h1v1h-1Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endColor="#FAB490"
+                    android:endX="4"
+                    android:endY="4"
+                    android:startColor="#FCD6B7"
+                    android:startX="0"
+                    android:startY="0"
+                    android:type="linear" />
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

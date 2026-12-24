@@ -19,6 +19,8 @@ export interface WorkspaceToolAccess {
   env: Readonly<Record<string, string>>;
   writable: boolean;
   check(write: boolean): void;
+  /** Present where this turn's person has a computer: the context that names them, if turns have one. */
+  elsewhere?: { contextId?: string } | undefined;
 }
 
 export interface WorkspaceToolAdmission {

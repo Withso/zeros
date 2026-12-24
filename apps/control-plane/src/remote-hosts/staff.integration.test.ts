@@ -17,13 +17,15 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { workosTestEnv } from "../test-workos-env.js";
 import { directorySigner } from "./directory-signer.js";
 import { RemoteGithubAccess } from "./github-access.js";
+import { AgentHandoverDelivery } from "./handover-delivery.js";
 import { RemoteMachines } from "./machines.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
 
 /** What belongs to connected computers, by its address. */
 const OURS = /^\/v1\/(?:remote-hosts\/|cloud-v2\/(?:.*\/)?(?:machines|device-pairings|device-approvals|device-approvers|command-approvals|file-links)(?:\/|$))/;
 /** A computer asks these with its own key and no person's sign-in: what each answers follows the role by itself. */
-const BY_KEY = ["POST /v1/cloud-v2/machines/pass", "POST /v1/remote-hosts/directory", "POST /v1/remote-hosts/github-access", "POST /v1/remote-hosts/room"];
+const BY_KEY = ["POST /v1/cloud-v2/machines/pass", "POST /v1/remote-hosts/directory", "POST /v1/remote-hosts/github-access", "POST /v1/remote-hosts/handovers",
+  "POST /v1/remote-hosts/handovers/report", "POST /v1/remote-hosts/room"];
 /** All that somebody without the role can still do: take something away. */
 const ENDING = [
   "DELETE /v1/cloud-v2/device-approvers/:keyId",
@@ -59,12 +61,13 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
   afterAll(async () => { await pool.end(); await new Promise(done => jwks.close(done)); });
   beforeEach(async () => { await resetMigratedTestDatabase(pool); });
 
-  function service(on = pool) {
+  function service(on = pool, handovers = true) {
     const config = loadConfig(env), keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
     const devices = new CloudLocalDevices(on), requests = new CloudLocalCommands(on, keys, devices), machines = new CloudDeviceMachines(on);
     requests.machineTargets = requests.workspaceTargets = true;
     return createApp(config, on, { from: null, token: null, apiUrl: "", inviteLinkBase: "" }, {
       remoteMachines: new RemoteMachines(on, directorySigner(config.remoteMachines!.secrets), new RemoteMachineSignals(on)),
+      ...(handovers && { agentHandovers: new AgentHandoverDelivery(on, keys, new RemoteMachineSignals(on)) }),
       remoteGithub: new RemoteGithubAccess(on, keys, { appId: 1, apiBaseUrl: "https://github.example.test", clientId: "id", clientSecret: "secret" }, async () => null),
       cloudV2: { routes: { store: new CloudV2Store(on), computers: {}, bridgeBaseUrl: "wss://api.example.test", promptOutbox: true, machinePasses: new CloudMachinePasses(on),
         deviceMachines: machines, devicePairings: new CloudDevicePairings(on, devices), fileLinks: new CloudFileLinks(on),
@@ -100,6 +103,7 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
   it("ask for the staff role on every route, except where something is only taken away", async () => {
     const app = service(), routes = routesOf(app);
     expect(routes).toEqual(expect.arrayContaining([...BY_KEY, ...ENDING, ...SWITCH, "GET /v1/remote-hosts/machines", "GET /v1/remote-hosts/relay/issuer", "POST /v1/remote-hosts/pull-request",
+      "POST /v1/remote-hosts/handovers/answer", "POST /v1/remote-hosts/handovers/questions",
       "GET /v1/cloud-v2/machines", "GET /v1/cloud-v2/device-approvals", "GET /v1/cloud-v2/file-links", "POST /v1/cloud-v2/device-pairings/redeem"]));
     const refused = (role: string | null) => answering(app, role, "remote_machines_not_available");
     const asking = { found: routes.filter(route => ![...BY_KEY, ...ENDING, ...SWITCH].includes(route)), statuses: [403] };
@@ -151,6 +155,17 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
       expect((await answering(open, "developer", "remote-access-paused")).found).toEqual([]);
     } finally { env.REMOTE_MACHINES_ENABLED = "on"; await own.end(); }
   }, 60_000);
+
+  it("hear nothing of agents' work from a server without that switch, with a person's sign-in or a computer's own key", async () => {
+    const asks = async (app: ReturnType<typeof service>, path: string) => {
+      const { call } = await person(app), nobody = await app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      return [(await call("POST", path)).status, nobody.status];
+    };
+    const without = service(pool, false), paths = routesOf(service()).filter(route => !routesOf(without).includes(route)).map(route => route.split(" ")[1]!);
+    expect(paths).toEqual(["/v1/remote-hosts/handovers", "/v1/remote-hosts/handovers/answer", "/v1/remote-hosts/handovers/questions", "/v1/remote-hosts/handovers/report"]);
+    for (const path of paths) expect([path, await asks(without, path)]).toEqual([path, [404, 401]]);
+    for (const path of ["/v1/remote-hosts/handovers", "/v1/remote-hosts/handovers/report"]) expect([path, await asks(service(), path)]).toEqual([path, [400, 400]]);
+  });
 
   it("read the role at each request, and have an issuer that calls itself Alpha's", async () => {
     const app = service(), { id, call } = await person(app), may = async () => (await call("GET", "/v1/remote-hosts/relay/issuer")).body;

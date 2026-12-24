@@ -85,6 +85,10 @@ final class ChatSender {
     var live: AccountStreamLiveState? {
         didSet { if live != oldValue { liveChanged(from: oldValue) } }
     }
+    /// The turn as the account stream last knew it, for the screen while the stream is away: an agent at work doesn't
+    /// look idle for it. Only `live` decides what may be sent.
+    var lastLive: AccountStreamLiveState?
+    var shownLive: AccountStreamLiveState? { live ?? (machineStopped() ? nil : lastLive) }
     /// The last post never reached the server.
     private(set) var unreachable = false
     /// The phone has a network path.
@@ -113,6 +117,8 @@ final class ChatSender {
     /// Whether the account stream proves this chat's live state now. While it is away an idle chat and one at work
     /// look the same, so only a proven idle turn counts as already finished.
     @ObservationIgnored var liveProven: @MainActor () -> Bool = { true }
+    /// Whether the machine was seen stopped after `lastLive`, which ends the turn it tells of.
+    @ObservationIgnored var machineStopped: @MainActor () -> Bool = { false }
     /// The post a send started, which a later send's may replace.
     @ObservationIgnored private(set) var posting: Task<Void, Never>?
 
@@ -127,14 +133,19 @@ final class ChatSender {
     }
 
     /// The agent is busy with a turn this phone must not run ahead of.
-    var busy: Bool {
-        switch live {
+    var busy: Bool { Self.busy(live) }
+
+    /// The agent is at work, as far as this phone knows.
+    var atWork: Bool { Self.busy(shownLive) }
+
+    private static func busy(_ state: AccountStreamLiveState?) -> Bool {
+        switch state {
         case .queued, .working, .waiting, .stopping: true
         case .idle, .failed, nil: false
         }
     }
 
-    var canStop: Bool { busy || queue.delivered != nil }
+    var canStop: Bool { atWork || queue.delivered != nil }
 
     /// While a Stop is on its way or unanswered, nothing new may start.
     private var holdsQueue: Bool {
@@ -289,6 +300,7 @@ final class ChatSender {
                                                                          includePayload: .omitted)), valid else { return }
         if let status = page.items.first { queue.observe(status) }
         queue.observe(epoch: page.epoch)
+        if queue.delivered == nil { lastLive = live }
         try? await persist()
         await drain()
     }
@@ -368,6 +380,7 @@ final class ChatSender {
         // The epoch moved past the one the Stop named: it took.
         if let reached = Int64(page.epoch), let asked = Int64(sent), reached > asked {
             queue.markStopped(at: tapped ?? now())
+            lastLive = live
         }
         queue.settleStop(epoch: page.epoch)
         stop = .idle
@@ -383,6 +396,7 @@ final class ChatSender {
             case .epochAdvanced:
                 queue.stopped(through: epoch)
                 queue.markStopped(at: tapped ?? now())
+                lastLive = live
             // The epoch the Stop named is not the chat's now: settle it as one that never arrived and offer Stop again.
             case .readEpochAndOfferStop:
                 queue.settleStop(epoch: epoch)

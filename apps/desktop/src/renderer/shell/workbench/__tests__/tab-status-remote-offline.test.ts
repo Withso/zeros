@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { RemoteHostBridge, type RemoteHostCommands } from "../../../platform/bridge/remote-host-bridge";
+import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { resetWorkbenchAvailabilityForTests } from "../../../state/workbench-availability";
 import { WorkbenchTabFrame } from "../tab-status";
 import { workbenchSourcesFor, workbenchStatusKey } from "../tab-status-model";
@@ -43,6 +45,23 @@ it.each([
       expect(parent.textContent).not.toMatch(/engine|Retry/);
     }
   }
+  act(() => sources.remove("body"));
+});
+
+it.each(["files", "changes", "agents", "terminal"] as const)("while Zeros has paused connections an empty tab says so, and asks nobody to connect: %s", type => {
+  const bridge = new RemoteHostBridge({ active: () => true, commands: {} as RemoteHostCommands });
+  const report = (paused?: true) => act(() => bridge.apply({ kind: "hosts", enabled: true, hosts: [{ hostId: "11111111-1111-4111-8111-111111111111", name: "studio", hostKeyFingerprint: "", sshKeyFingerprint: null,
+    lastSeen: null, repositoryLabels: {}, connected: false, state: null, grant: { repositories: {} }, pairing: "a", ...(paused && { paused }) }] }));
+  setRemoteRouter(bridge);
+  onTestFinished(() => setRemoteRouter(null));
+  report(true);
+  const tab = { id: "tab", type, title: type } as WorkbenchTab, sources = workbenchSourcesFor(workbenchStatusKey(folder, tab), folder);
+  act(() => sources.update("body", { primary: true, pending: false, hasContent: false, error: new Error("not connected") }));
+  act(() => root.render(createElement(WorkbenchTabFrame, { tab, folder, active: true, children: createElement("p", null, "README.md") })));
+  const line = () => parent.querySelector("[data-workbench-empty]")?.textContent;
+  expect(line()).toBe("Paused by Zeros.");
+  report();
+  expect(line()).toMatch(/^Offline\. Connect to /);
   act(() => sources.remove("body"));
 });
 

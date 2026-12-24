@@ -22,11 +22,18 @@ export class LocalHandOns {
   /** Turns on their way, by their chat, or by nothing while their workspace is made. */
   private readonly places = new Set<{ chainId: string; chatId?: string }>();
 
-  constructor(private readonly works: (chatId: string) => boolean) {}
+  /** `limit`: an agent was held back after `passed`, by the chain of the chat in which the person wrote. */
+  constructor(private readonly works: (chatId: string) => boolean, private readonly limit?: (chatId: string, chainId: string, passed: string) => void) {}
 
   /** A person wrote in this chat, also during a turn. It's theirs from then on, whoever made it. */
   person(chatId: string): void {
     this.chats.set(chatId, { count: 0, personAt: Date.now(), chainId: chatId, depth: 0 });
+  }
+
+  /** The person let the agents of this chain go on. It counts like a message of theirs, and every chat stays whose it is. */
+  goOn(chainId: string): void {
+    const personAt = Date.now();
+    for (const [chatId, chat] of this.chats) if (chat.chainId === chainId) this.chats.set(chatId, { ...chat, count: 0, personAt });
   }
 
   private of(chatId: string): HandOns {
@@ -60,7 +67,8 @@ export class LocalHandOns {
   assertCount(senderChatId: string): Readonly<HandOns> {
     const chat = this.of(senderChatId), { count, personAt } = chat, now = Date.now(), minutes = Math.floor((now - personAt) / 60_000);
     if (count + 1 > allowed(minutes)) {
-      throw new LocalOrchestrationError("UNAVAILABLE", `Zeros stopped this message: agents have handed work on ${times(count, "time")} ${within(minutes)} without a person. ` +
+      const passed = this.held(senderChatId);
+      throw new LocalOrchestrationError("UNAVAILABLE", `Zeros stopped this message: agents have handed work on ${passed} without a person. ` +
         "Say what is open and end your turn. It goes on when the person writes.");
     }
     this.sent = this.sent.filter((at) => at > now - HOUR_MS);
@@ -69,6 +77,14 @@ export class LocalHandOns {
         `Say what is open and end your turn. The next one can go out in ${times(Math.ceil((this.sent[0]! + HOUR_MS - now) / 60_000), "minute")}.`);
     }
     return chat;
+  }
+
+  /** This chat's agent may not hand work on without a person, by the count here or by that of another place, whose clock can
+   * differ. The person is asked once. */
+  held(senderChatId: string): string {
+    const { count, personAt, chainId } = this.of(senderChatId), passed = `${times(count, "time")} ${within(Math.max(0, Math.floor((Date.now() - personAt) / 60_000)))}`;
+    this.limit?.(senderChatId, chainId, passed);
+    return passed;
   }
 
   /** A message to another computer went out. It counts here for the hour, and there for what works at once. */

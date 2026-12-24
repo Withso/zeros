@@ -102,7 +102,7 @@ async function computer() {
       list: async () => service.hosts(WINDOW), connect: unused, disconnect: async hostId => service.disconnect(WINDOW, hostId),
       open: (...args) => service.openWorkspace(WINDOW, ...args), operations: hostId => service.read(WINDOW, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}),
       read: (...args) => service.read(WINDOW, ...args), operate: (...args) => service.operate(WINDOW, ...args),
-      answer: unused, pending: unused, resync: unused, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      answer: unused, handout: unused, pending: unused, resync: unused, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     onTestFinished(() => bridge.close());
     apply = event => bridge.apply(event);

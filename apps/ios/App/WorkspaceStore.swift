@@ -7,10 +7,8 @@ nonisolated struct ListFilter: Hashable {
     var mine = false
 }
 
-struct RepositoryGroup {
-    let repository: String
-    let rows: [CloudWorkspaceDocument]
-}
+/// What Home holds, as far as was read.
+nonisolated enum HomeContent: Equatable { case loading, rows, empty, onlyArchived, unavailable }
 
 /// A list as the server last gave it, every page of it.
 nonisolated struct WorkspacePage: Sendable {
@@ -38,12 +36,15 @@ final class WorkspaceStore {
     let repositories = Resource<RepositoryAvailability>()
     private var branchLists: [String: Resource<[CloudSourceBranches.Branch]>] = [:]
     let isPersonal: Bool
-    var sort = WorkspaceSort.activity
     private var valid = true
     private var backgroundSince: Date?
     var filter = ListFilter()
-    /// live-v1 turn states of followed workspaces' chats that are not idle, by workspace then chat.
+    /// live-v1 turn states of the chats that are not idle, by workspace then chat, as the account stream last knew them:
+    /// while it is away an agent at work stays at work. Empty for a workspace at rest, nil for one never heard of.
     private(set) var live: [String: [String: AccountStreamLiveState]] = [:]
+    /// The workspaces the account stream speaks for now, and for those it left, the read order at that time.
+    private var spoken: Set<String> = []
+    @ObservationIgnored private var left: [String: UInt64] = [:]
     private var agentOptions: [ChatCacheKey.Workspace: Resource<AgentOptionsRead>] = [:]
     /// Workspaces whose access ended, by lowercase id, with the read order at removal. Only a list read sent after
     /// that can name one again.
@@ -52,6 +53,8 @@ final class WorkspaceStore {
     /// Saves that access to a removed workspace was confirmed again, before its row shows.
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
     private var unread = WorkspaceUnread()
+    /// The read of what an earlier launch kept as unread, until it ends.
+    @ObservationIgnored private var unreadRead: Task<Void, Never>?
     private var onScreen: String?
     /// Sessions started on this phone: their first message creates them. Kept after the server lists them, until the
     /// workspace is revoked or the account's stores are reset.
@@ -59,8 +62,12 @@ final class WorkspaceStore {
     var readFilter: ListFilter { readFilter(filter) }
     var page: Resource<WorkspacePage>? { pages[readFilter] }
     var documents: [CloudWorkspaceDocument] { documents(filter) }
-    /// What Home and its lists read: archived workspaces join them while the View menu shows them.
-    var activeFilter: ListFilter { ListFilter(archived: view.showArchived ? .include : .exclude, mine: filter.mine) }
+    /// What Home reads: archived workspaces join it while the View menu shows them.
+    var activeFilter: ListFilter { ListFilter(archived: view.includesArchived ? .include : .exclude, mine: filter.mine) }
+    /// The list Home shows: the active workspaces it already has until the list with archived ones is in.
+    var shownFilter: ListFilter {
+        page(activeFilter)?.value == nil ? ListFilter(archived: .exclude, mine: filter.mine) : activeFilter
+    }
     var archivedFilter: ListFilter { ListFilter(archived: .only, mine: filter.mine) }
     /// The View menu's choices. `change` saves them for the account.
     private(set) var view = WorkspaceView()
@@ -69,18 +76,47 @@ final class WorkspaceStore {
     private let views: ViewPreferences?
     /// What this organization's reads last answered, kept for the next launch. Nil keeps nothing.
     private let savedReads: SavedCopy?
+    /// The messages started here and not sent.
+    private let drafts: UnsentDrafts
     @ObservationIgnored private let saves = SerialSaves()
     /// Lists and workspaces showing only what an earlier launch saved: opening them reads them again.
     private var savedPages: Set<ListFilter> = []
     private var savedDetails: Set<ChatCacheKey.Workspace> = []
     private var savedSessions: Set<ChatCacheKey.Workspace> = []
+    /// Changes the server spoke of that aren't read yet, and how long a burst of them gathers.
+    @ObservationIgnored private var hints: [WorkspaceHint] = []
+    @ObservationIgnored private var hintRead: Task<Void, Never>?
+    @ObservationIgnored var gathering = Duration.seconds(1)
     /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
     @ObservationIgnored private var viewRead: Task<Void, Never>?
-    /// Known once the archived list (or a personal organization's single list) has loaded.
-    var archivedCount: Int? { page(archivedFilter)?.value == nil ? nil : documents(archivedFilter).count }
-    /// The archived list's read failed with nothing read before it: whether any are archived is unknown, so Home with
-    /// nothing active can't say there are none.
-    var archivedUnreadable: Bool { archivedCount == nil && page(archivedFilter)?.failed == true }
+    /// With nothing active, Home says there are no workspaces only once the archived list was read too: unknown is never
+    /// shown as none.
+    var home: HomeContent {
+        if !homeRows(shownFilter).isEmpty { return .rows }
+        for filter in view.includesArchived ? [activeFilter] : [activeFilter, archivedFilter] where page(filter)?.value == nil {
+            return page(filter)?.failed == true ? .unavailable : .loading
+        }
+        return homeRows(archivedFilter).isEmpty ? .empty : .onlyArchived
+    }
+
+    /// The last time Home was read, an answer it needs didn't come.
+    var missed: Bool { page(activeFilter)?.missed == true || home == .unavailable }
+
+    /// A list without the teammates' workspaces you don't follow. As on the Mac these stay off Home; Search finds them.
+    private func homeRows(_ filter: ListFilter) -> [CloudWorkspaceDocument] { documents(filter).filter { ownership(of: $0) != nil } }
+
+    /// Whose work a workspace is, as on the Mac; nil for a teammate's that you neither follow nor pinned.
+    private func ownership(of row: CloudWorkspaceDocument) -> WorkspaceOwner? {
+        guard let following = row.following, row.viewerRole != .known(.creator),
+              row.creatorUserId != owner.account.accountID else { return .mine }
+        return following || row.pinned == true ? .following : nil
+    }
+
+    /// Teammates share their workspaces here, so Home can tell yours from theirs.
+    var sharesTeam: Bool { documents(shownFilter).contains { $0.following != nil } }
+
+    /// The View menu's choices as far as they mean something in this organization.
+    var homeView: WorkspaceView { sharesTeam ? view : view.withoutOwners }
 
     /// Personal organizations read one list of the latest 200, archived included, and filter it here.
     func readFilter(_ filter: ListFilter) -> ListFilter { isPersonal ? ListFilter() : filter }
@@ -92,15 +128,15 @@ final class WorkspaceStore {
         let rows = (pages[readFilter(filter)]?.value?.ids ?? []).filter { revoked[$0.lowercased()] == nil }.compactMap { confirmed[$0] }.filter {
             filter.archived == .include || ($0.document.archivedAt != nil) == (filter.archived == .only)
         }
-        let time: KeyPath<Record, Date> = sort == .activity ? \.activity : \.creation
         return rows.sorted { left, right in
-            let a = left[keyPath: time], b = right[keyPath: time]
-            return a == b ? left.document.id < right.document.id : a > b
+            left.activity == right.activity ? left.document.id < right.document.id : left.activity > right.activity
         }.map(\.document)
     }
 
     init(owner: OrganizationKey, transport: any ShellTransport, isPersonal: Bool = false, now: @escaping () -> Date,
-         uuid: @escaping () -> UUID = UUID.init, views: ViewPreferences? = nil, saved: (any SavedReadJournal)? = nil) {
+         uuid: @escaping () -> UUID = UUID.init, views: ViewPreferences? = nil, saved: (any SavedReadJournal)? = nil,
+         drafts: UnsentDrafts? = nil) {
+        self.drafts = drafts ?? UnsentDrafts()
         self.isPersonal = isPersonal
         self.owner = owner
         self.transport = transport
@@ -108,6 +144,7 @@ final class WorkspaceStore {
         self.uuid = uuid
         self.views = views
         savedReads = saved.map { SavedCopy(journal: $0, owner: owner) }
+        if let savedReads { readUnread(savedReads) }
         if let saved = views?.current {
             apply(saved)
         } else if let views {
@@ -142,17 +179,29 @@ final class WorkspaceStore {
 
     private func apply(_ next: WorkspaceView) {
         view = next
-        filter.archived = next.showArchived ? .include : .exclude
+        filter.archived = next.includesArchived ? .include : .exclude
     }
 
     /// Finishes once the account's saved View menu is applied.
     func viewRestored() async { await viewRead?.value }
 
-    /// A smart list's rows on Home: archived workspaces join All agents while they're shown, never a status.
-    func rows(in list: WorkspaceSmartList) -> [CloudWorkspaceDocument] {
-        documents(activeFilter).filter { row in
-            list == .all || (row.archivedAt == nil && list.includes(status(of: row)))
-        }
+    /// Home's groups under the View menu's choices.
+    func groups(now: Date) -> [RowGroup<CloudWorkspaceDocument>] {
+        RowGroups.sections(homeRows(shownFilter), in: homeView, organization: owner.organizationID, facts: facts, now: now)
+    }
+
+    /// The groups to put in order or hide.
+    func arrangement(now: Date) -> [(key: RowGroupKey, count: Int?)] {
+        RowGroups.arrangement(of: homeRows(shownFilter).map(facts), in: homeView, now: now)
+    }
+
+    private func facts(_ row: CloudWorkspaceDocument) -> RowFacts {
+        let record = confirmed[row.id]
+        return RowFacts(name: row.title ?? row.name, repository: row.repository, status: status(of: row),
+                        archived: row.archivedAt != nil, pullRequests: row.pullRequests.map(\.state),
+                        updated: record?.activity, created: record?.creation,
+                        owner: ownership(of: row) ?? .following, unread: unread.contains(row.id.lowercased()),
+                        draft: hasDraft(row))
     }
 
     /// How many pages of a list are read at most, as on the Mac.
@@ -226,13 +275,59 @@ final class WorkspaceStore {
             // Removed again while its data reopened: the later removal stands.
             if revoked[id]?.removal == removed.removal { revoked[id] = nil }
         }
-        for item in rows where confirmed[item.id].map({ $0.order <= order }) ?? true {
-            let creation = CloudWorkspaceDocument.instant(item.createdAt) ?? .distantPast
-            confirmed[item.id] = Record(order: order, document: item,
-                                        activity: CloudWorkspaceDocument.instant(item.activeAt) ?? creation,
-                                        creation: creation)
-        }
+        for item in rows { confirm(item, order) }
         return (rows, isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor)
+    }
+
+    private func confirm(_ row: CloudWorkspaceDocument, _ order: UInt64) {
+        guard confirmed[row.id].map({ $0.order <= order }) ?? true else { return }
+        let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? .distantPast
+        confirmed[row.id] = Record(order: order, document: row, activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation,
+                                   creation: creation)
+    }
+
+    /// The server says that a workspace changed. As on the Mac, what a burst of hints names is read once: the workspace
+    /// alone, or the list where more than one changed, one is gone, or its own read fails.
+    func hinted(_ hint: WorkspaceHint) {
+        guard valid, hint.organizationID.lowercased() == owner.organizationID.lowercased() else { return }
+        hints.append(hint)
+        guard hintRead == nil else { return }
+        hintRead = Task { [gathering] in
+            defer { hintRead = nil }
+            while !hints.isEmpty {
+                do { try await Task.sleep(for: gathering) } catch { return }
+                let burst = hints
+                hints = []
+                let named = Set(burst.map { $0.workspaceID.lowercased() })
+                // A list on its way may have left before the change: it is waited for, then read again.
+                let reading = page?.loading == true
+                if !reading, named.count == 1, let only = named.first, !burst.contains(where: \.deleted), await reread(only) { continue }
+                if reading { await load() }
+                await openHome(refresh: true)
+            }
+        }
+    }
+
+    /// Finishes once every hint so far is read.
+    func hintsRead() async { await hintRead?.value }
+
+    /// Reads one workspace's document into every list that is there. False where the list has to say what became of it.
+    private func reread(_ id: String) async -> Bool {
+        guard valid, revoked[id] == nil else { return false }
+        let key = owner.workspace(workspaceID(matching: id) ?? id)
+        order += 1
+        let order = order
+        guard let row = try? await transport.detail(key).workspace, row.id == key.workspaceID,
+              row.organizationId == owner.organizationID, valid, revoked[id] == nil else { return false }
+        confirm(row, order)
+        for (filter, list) in pages {
+            // Each list shows only the archived or active ones of its ids.
+            guard let page = list.value, !page.ids.contains(row.id), !filter.mine || row.creatorUserId == owner.account.accountID
+            else { continue }
+            list.retain(WorkspacePage(ids: page.ids + [row.id], confirmedAt: page.confirmedAt))
+        }
+        if case .available = details[key]?.value { details[key]?.retain(.available(row)) }
+        return true
     }
 
     /// Rows from the saved copy, under any row a read of this launch confirmed. A workspace whose access ended in
@@ -292,53 +387,105 @@ final class WorkspaceStore {
     func openHome(refresh: Bool = false) async {
         await viewRestored()
         if refresh || page?.value == nil || savedPages.contains(readFilter) { await load() }
-        // Home's Archived row says how many there are; a personal organization's one list already holds them.
-        if !isPersonal, refresh || page(archivedFilter)?.value == nil || savedPages.contains(readFilter(archivedFilter)) {
+        // With nothing active, only archived workspaces may be left, which `home` has to know.
+        if !isPersonal, !view.includesArchived, page?.value != nil, homeRows(activeFilter).isEmpty,
+           refresh || page(archivedFilter)?.value == nil || savedPages.contains(readFilter(archivedFilter)) {
             await load(filter: archivedFilter)
         }
     }
 
-    /// Workspaces whose changes the account stream should announce: what Home shows, plus the one open.
+    /// Workspaces whose changes the account stream should announce: those of the list on screen, which stays until the one
+    /// Home asks for is in, plus the one open.
     func followTargets(open: ChatCacheKey.Workspace?) -> [AccountStreamTarget] {
-        var ids = documents.filter { $0.archivedAt == nil }.map(\.id)
+        var ids = documents(shownFilter).filter { $0.archivedAt == nil }.map(\.id)
         if let open, open.organizationID == owner.organizationID, !ids.contains(open.workspaceID) { ids.insert(open.workspaceID, at: 0) }
         return ids.map { AccountStreamTarget(organizationId: owner.organizationID, workspaceId: $0) }
     }
 
     func setLive(_ snapshot: [String: [String: AccountStreamLiveState]]) {
-        guard valid, live != snapshot else { return }
-        let ids = Set(live.keys).union(snapshot.keys)
-        live = snapshot
-        for id in ids {
-            unread.observe(workspace: id, working: snapshot[id]?.values.contains(.working) == true, onScreen: onScreen == id)
+        guard valid else { return }
+        let speaksFor = Set(snapshot.keys)
+        for id in spoken.subtracting(speaksFor) { left[id] = order }
+        if spoken != speaksFor { spoken = speaksFor }
+        let changed = snapshot.filter { live[$0.key] != $0.value }
+        guard !changed.isEmpty else { return }
+        live.merge(changed) { $1 }
+        note { unread in
+            for (id, chats) in changed { unread.observe(workspace: id, chats: chats, onScreen: onScreen == id) }
         }
     }
 
+    /// Changes what is unread and keeps it for the next launch, once what the last one kept is read.
+    private func note(_ change: (inout WorkspaceUnread) -> Void) {
+        var next = unread
+        change(&next)
+        guard next != unread else { return }
+        unread = next
+        guard unreadRead == nil else { return }
+        saveUnread()
+    }
+
+    private func saveUnread() {
+        guard let copy = savedReads else { return }
+        let at = now(), kept = unread
+        saves.enqueue { await copy.save(kept, at: at) }
+    }
+
+    private func readUnread(_ copy: SavedCopy) {
+        unreadRead = Task { [weak self] in
+            let saved: WorkspaceUnread?
+            // A copy that can't be read is left as it is: this launch saves nothing over it.
+            do { saved = try await copy.unread() } catch { return }
+            guard let self, self.valid else { return }
+            self.unreadRead = nil
+            if let saved { self.unread.restore(saved, heard: self.live, onScreen: self.onScreen) }
+            // Access that ended meanwhile takes the workspace out of the copy too.
+            for id in self.revoked.keys { self.unread.forget(id) }
+            if self.unread != saved ?? WorkspaceUnread() { self.saveUnread() }
+        }
+    }
+
+    /// Finishes once what an earlier launch kept as unread is read.
+    func unreadRestored() async { await unreadRead?.value }
+
     /// The Mac sidebar's status for a row: failures and questions, then work, then a finish nobody has seen.
     func status(of row: CloudWorkspaceDocument) -> WorkspaceAgentStatus {
-        let id = row.id.lowercased()
+        let id = row.id.lowercased(), stopped = stoppedSince(row.id)
         return .of(machineFailed: row.machineFailed, setupFailed: row.setupFailed,
-                   live: live[id].map { Array($0.values) } ?? [], unread: unread.contains(id))
+                   live: (live[id] ?? [:]).values.filter { !stopped || $0 != .working }, unread: unread.contains(id))
     }
+
+    /// Whether the machine was read as stopped after the stream last spoke for the workspace: the agent it knew at work
+    /// has ended then.
+    func stoppedSince(_ workspaceID: String) -> Bool {
+        let id = workspaceID.lowercased()
+        guard !spoken.contains(id), let record = confirmed[workspaceID], record.document.machineAtRest else { return false }
+        return record.order > left[id] ?? 0
+    }
+
+    func hasDraft(_ row: CloudWorkspaceDocument) -> Bool { drafts.contains(row.id.lowercased()) }
 
     /// Opening a workspace reads its finished turns, as bringing a chat on screen does on the Mac.
     func showing(_ workspaceID: String?) {
         onScreen = workspaceID?.lowercased()
-        if let onScreen { unread.read(onScreen) }
+        guard let onScreen else { return }
+        note { $0.read(onScreen) }
+        if view.opened.first != onScreen { change { $0.open(onScreen) } }
     }
 
-    /// Home's rows by repository, in the order their newest row appears.
-    func repositoryGroups() -> [RepositoryGroup] {
-        var order: [String] = [], groups: [String: [CloudWorkspaceDocument]] = [:]
-        for row in documents(activeFilter) {
-            if groups[row.repository] == nil { order.append(row.repository) }
-            groups[row.repository, default: []].append(row)
-        }
-        return order.map { RepositoryGroup(repository: $0, rows: groups[$0] ?? []) }
+    /// The repositories of the workspaces Search looks through, the one worked in last first.
+    var usedRepositories: [String] { repositories(of: documents(shownFilter)) }
+
+    private func repositories(of rows: [CloudWorkspaceDocument]) -> [String] {
+        var seen = Set<String>()
+        return rows.map(\.repository).filter { seen.insert($0.lowercased()).inserted }
     }
 
-    func openList(_ list: HomeList) async {
-        if case .archived = list, page(archivedFilter)?.value == nil { await load(filter: archivedFilter) }
+    /// The repositories the View menu can filter by: those of Home's workspaces, and any still chosen whose last workspace
+    /// left, so it can be taken off again.
+    var filterableRepositories: [String] {
+        let used = repositories(of: homeRows(shownFilter)), names = Set(used.map { $0.lowercased() })
+        return used + (view.repositories[owner.organizationID] ?? []).filter { !names.contains($0.lowercased()) }
     }
 
     /// The stream names workspaces in lowercase; reads keep the server's spelling.
@@ -362,7 +509,7 @@ final class WorkspaceStore {
         for key in confirmed.keys where key.lowercased() == id { confirmed[key] = nil }
         for key in agentOptions.keys where key.workspaceID.lowercased() == id { agentOptions.removeValue(forKey: key)?.invalidate() }
         started = started.filter { $0.workspace.workspaceID.lowercased() != id }
-        unread.forget(id)
+        note { $0.forget(id) }
     }
 
     func document(_ key: ChatCacheKey.Workspace) -> CloudWorkspaceDocument? {
@@ -535,10 +682,17 @@ final class WorkspaceStore {
         return row.archivedAt == nil && row.access(for: key.account.accountID).allowsExecution
     }
 
-    /// A new session in this workspace, under a new id. The server creates it with its first message, as on the Mac.
-    func startSession(in key: ChatCacheKey.Workspace) -> ChatCacheKey? {
+    /// A new session in this workspace, under a new id. The server creates it with its first message, as on the Mac. One
+    /// started earlier whose words were never sent opens again instead, as no list names it, but not from itself.
+    func startSession(in key: ChatCacheKey.Workspace, from current: String? = nil) -> ChatCacheKey? {
         guard canStartSession(in: key) else { return nil }
-        let chat = ChatCacheKey(workspace: key, chatID: uuid().uuidString.lowercased())
+        var chat = ChatCacheKey(workspace: key, chatID: uuid().uuidString.lowercased())
+        if let list = sessions(in: key)?.value,
+           let left = drafts.unlisted(in: key.workspaceID, listed: Set(list.chats.map(\.id) + [current].compactMap(\.self))) {
+            let earlier = ChatCacheKey(workspace: key, chatID: left)
+            // A deleted session takes no more messages: what you wrote there goes on in the new one.
+            if list.chatDeletions.contains(left) { drafts.move(from: earlier, to: chat) } else { chat = earlier }
+        }
         started.insert(chat)
         return chat
     }

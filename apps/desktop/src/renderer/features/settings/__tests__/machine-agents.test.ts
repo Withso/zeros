@@ -115,6 +115,7 @@ it("keeps what it last knew while the computer is offline, and changes nothing",
 
 it.each<[string, object, () => void, string]>([
   ["it is offline and was never read", { connected: false }, () => {}, "AgentsOffline. Connect to see its agents."],
+  ["Zeros has paused connections and it was never read", { connected: false, paused: true }, () => {}, "AgentsPaused by Zeros."],
   ["Zeros is older there", {}, () => hostAgents.list.mockResolvedValue("update"), "AgentsUpdate Zeros on that computer to see its agents."],
   ["it is a Mac opened through its own app", {}, () => hostAgents.list.mockResolvedValue("there"), "AgentsManage its agents in Zeros on that Mac."],
 ])("says so in the empty state when %s", async (_, change, set, words) => {

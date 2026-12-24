@@ -51,6 +51,10 @@ describe("the engine's line to the app for handed over work", () => {
       const stop = new AbortController(), given = pipe.send(draft, agreed, stop.signal).catch((error: Error) => error.message); stop.abort();
       expect(await given).toEqual(agreed ? { state: "unknown" } : "The turn that asked for this has ended.");
     }
+    // Whoever only asks says so: nobody holds that question for a turn that is over.
+    const gone = line(), stop = new AbortController(), question = gone.pipe.read({ ...at, hostId: "cloud" }, false, stop.signal, { known: "working" }).catch((error: Error) => error.message);
+    stop.abort(); await question;
+    expect(gone.lines).toEqual([expect.objectContaining({ action: "read", hostId: "cloud", known: "working" }), { type: "handover.cancel", requestId: gone.lines[0]!.requestId }]);
     const again = pipe.send(draft, true), list = pipe.computers().catch((error: Error) => error.message);
     pipe.reset();
     expect([await again, await list]).toEqual([{ state: "unknown" }, "Zeros has to be open on this Mac to hand work to another computer."]);

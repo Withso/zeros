@@ -29,6 +29,18 @@ export function useRemoteComputerOffline(folder: string | null | undefined): boo
     () => !!folder && isRemoteDestinationValue(folder) && !activeRemoteHostBridge()?.connected(folder), () => false);
 }
 
+/** That computer isn't connected because Zeros has paused everybody's connections. */
+export function useRemoteComputerPaused(folder: string | null | undefined): boolean {
+  return useSyncExternalStore(onRemoteRouterChange, () => {
+    try {
+      const target = folder ? remoteTargetForValue(folder) : null;
+      return !!target && !!activeRemoteHostBridge()?.host(target.hostId)?.paused;
+    } catch {
+      return false;
+    }
+  }, () => false);
+}
+
 /** Nothing of the folder's chats is on this device, and its computer isn't connected. */
 export function useRemoteChatsOffline(folder: string | null | undefined): boolean {
   const offline = useRemoteComputerOffline(folder);

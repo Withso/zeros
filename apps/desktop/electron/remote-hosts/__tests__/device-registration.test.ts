@@ -50,6 +50,14 @@ describe("registering a device with Zeros", () => {
     expect(t.prove).toHaveBeenCalledExactlyOnceWith({ accountId: ME.account, machineId: MACHINE, at: 5 });
   });
 
+  it("says whose each paired computer is, by one list, and nothing of one whose key the person never checked", async () => {
+    const org = randomUUID(), mine = { ...HOST, hostId: randomUUID() }, other = { ...HOST, hostId: randomUUID() };
+    const t = setup(() => list(machine({ organizationId: org }), machine({ hostId: mine.hostId, kind: "personal", organizationId: null }), machine({ hostId: other.hostId, hostKey: key("X") })));
+    expect([...(await t.registrations.owners([HOST, mine, other], ME))!]).toEqual([[HOST.hostId, org], [mine.hostId, null]]);
+    expect(t.calls).toHaveLength(1);
+    expect(await setup(() => ({ status: 503 })).registrations.owners([HOST], ME)).toBeUndefined();
+  });
+
   it.each([
     ["no computer enrolled", []], ["another computer with this name", [machine({ hostId: randomUUID() })]], ["another profile", [machine({ profileId: randomUUID() })]],
     ["the same ids with another key", [machine({ hostKey: key("X") })]], ["a computer they only administer", [machine({ devices: null })]],

@@ -26,8 +26,8 @@ import { workspaceIsReadOnly } from "../../state/workspace-history";
 import { useCloudFolderIsReader } from "../../state/cloud-workspace-creators";
 import { TeamSharingReadOnlyBar } from "../team-sharing-read-only-bar";
 import { WorkspaceHistoryBar } from "../workspace-history-bar";
-import { CHATS_OFFLINE } from "../../features/remote-hosts/remote-chat-words";
-import { useRemoteChatsOffline } from "../../features/remote-hosts/remote-computer-expired";
+import { CHATS_OFFLINE, offlineLine } from "../../features/remote-hosts/remote-chat-words";
+import { useRemoteChatsOffline, useRemoteComputerPaused } from "../../features/remote-hosts/remote-computer-expired";
 import { TRANSCRIPT_STATUS_ROW_CLS } from "../../features/agent/composer-shell";
 import { selectActiveFolder, useActivePage, useWorkspaceStore } from "../../state/store";
 
@@ -135,7 +135,7 @@ export function ConversationPane({
     if (folder && state.localLinkNavigation?.passive) state.dispatch({ type: "ACTIVATE_LOCAL_LINK", folder });
   };
   const workbenchCollapsed = readOnly || requestedWorkbenchCollapsed;
-  const chatsOffline = useRemoteChatsOffline(workspace?.path);
+  const chatsOffline = useRemoteChatsOffline(workspace?.path), paused = useRemoteComputerPaused(workspace?.path);
   // The transcript column's own status row, as in a read-only chat.
   const emptyRow = (text: string) => (
     <div className="mx-auto w-full max-w-(--chat-column) flex-1 px-7 pt-8">
@@ -156,7 +156,7 @@ export function ConversationPane({
           />
         )}
       </>
-    ) : chatsOffline ? emptyRow(CHATS_OFFLINE) : null;
+    ) : chatsOffline ? emptyRow(offlineLine(CHATS_OFFLINE, paused)) : null;
   // User-resizable Conversation pane. Drag from the right edge updates conversation pane's
   // share of the row; localStorage persists across reload.
   const sectionRef = useRef<HTMLElement | null>(null);

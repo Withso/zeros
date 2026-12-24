@@ -15,7 +15,7 @@ import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { useDocumentActive } from "../../state/use-document-active";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { AgentIcon } from "../agent/agent-icon";
-import { NOT_CONNECTED } from "../remote-hosts/remote-chat-words";
+import { NOT_CONNECTED, offlineLine } from "../remote-hosts/remote-chat-words";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { getOrganizationStoreGeneration } from "../team/team-store";
 import { MachineAgentSignIn, type SignInEnd } from "./machine-agent-sign-in";
@@ -106,7 +106,7 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
 
   if (typeof shown === "string") return <Agents><SettingsEmpty title={NOT_LISTED[shown]} /></Agents>;
   if (!list) {
-    if (!connected) return <Agents><SettingsEmpty title="Offline. Connect to see its agents." /></Agents>;
+    if (!connected) return <Agents><SettingsEmpty title={offlineLine("Offline. Connect to see its agents.", machine.paused)} /></Agents>;
     if (read.error) return <Agents><MessageRow tone="error" role="alert" flush actions={<Button variant="ghost" onClick={() => read.refresh()}>Retry</Button>}>Couldn’t load this computer’s agents.</MessageRow></Agents>;
     return (
       <div aria-busy="true" aria-label="Agents">

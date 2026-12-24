@@ -14,7 +14,12 @@ import { DesktopAttachment } from "./desktop-attachment";
 import type { DirectoryClock } from "./directory-age";
 import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
 import { HostEnrollments } from "./enrollment";
+import { HostAutomationChoices } from "./automation";
+import { askHandoversAt, HandoverRequests, type AskHandovers, type HandoverRequestsOptions } from "./handover-requests";
+import { HostHandouts } from "./handouts";
 import { HostHandovers } from "./handovers";
+import { hostSigned } from "./named-room";
+import { ServerHandovers } from "./server-handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
 import { askGithubAt, HostGithubAccess } from "./github-access";
 import { HostDirectory } from "./host-directory";
@@ -79,6 +84,8 @@ export interface HostServices {
   update?: Pick<HostUpdate, "stop">;
   /** Present only on an enrolled host. */
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
+  /** Present only on an enrolled host that takes work agents hand over through Zeros. */
+  handoverRequests?: { start(): void; stop(): Promise<void> } | null;
 }
 
 export interface HostServeSteps<P extends HostServeProfile, S extends HostServices> {
@@ -152,6 +159,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
   // (resolver, databases, Git environment, profile lock) is released.
   const unwind = async () => {
     services?.update?.stop();
+    await services?.handoverRequests?.stop();
     await services?.directoryRequests?.stop();
     services?.adapter.stopQueuedTurns?.();
     if (transportStarted && services) await services.transport.stop();
@@ -180,6 +188,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     steps.beforeWork?.(profile);
     services.adapter.recoverPrompts?.();
     services.directoryRequests?.start();
+    services.handoverRequests?.start();
     await steps.mayAdmit?.();
     step("admit-controllers");
     transportStarted = true;
@@ -307,6 +316,12 @@ export interface HostDirectoryOptions {
   timing?: DirectoryRequestOptions["timing"];
 }
 
+/** Work that agents hand to this computer through Zeros. Without these options it asks for none. */
+export interface HostHandoverOptions extends Pick<HandoverRequestsOptions, "problem" | "random" | "timing"> {
+  /** How it asks. By default over HTTPS, the control plane it was enrolled with. */
+  ask?: AskHandovers;
+}
+
 /** Builds the host's adapter and controller transport over an opened profile's host database. */
 export function composeHostServices(
   profile: HostServeProfile & { desktopRoots?: readonly string[] },
@@ -315,6 +330,7 @@ export function composeHostServices(
     profileId: string;
     access?: import("./workspace-access").HostAccessDirectory;
     directory?: HostDirectoryOptions;
+    handovers?: HostHandoverOptions;
     createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
       signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
     now?: () => number;
@@ -365,6 +381,8 @@ export function composeHostServices(
     installation, idle: () => !!sink.adapter?.idleForUpdate(), managed: updaterManages(installation.root, profile.layout.root), start: () => startUpdater(installation.root),
   }) : undefined;
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
+  const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;
+  let heard = () => false;
   const adapter = sink.adapter = new HostAdapter({
     update,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
@@ -379,7 +397,7 @@ export function composeHostServices(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
-    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db),
+    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), fromServer: !!fromServer, heardFromServer: () => heard(),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });
@@ -399,8 +417,9 @@ export function composeHostServices(
       },
     } : {}),
   });
-  if (directory) bindings.onChange = workspaceId => {
-    try {
+  bindings.onChange = workspaceId => {
+    adapter.workspaceChanged();
+    if (directory) try {
       const binding = bindings.get(workspaceId);
       transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
     } catch { /* A failed notification cannot undo a committed workspace change. */ }
@@ -414,7 +433,12 @@ export function composeHostServices(
     catch { console.error("This host could not save whether it may update by itself. Check its free space and permissions."); }
   };
   updates();
-  if (directory) directory.onTaken = updates;
+  if (directory) directory.onTaken = () => {
+    updates();
+    // The new list decides already, and refuses what can't be ended here. Everything else about it goes on.
+    try { adapter.elsewhereChecked(); }
+    catch { console.error("This host could not end what waits here from agents elsewhere. Check its free space and permissions."); }
+  };
   if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
   if (spaces && port instanceof RealHostEnginePort) {
@@ -442,9 +466,31 @@ export function composeHostServices(
   }) : null;
   const enrollment = new HostEnrollments(db, now, directory);
   enrollment.onChanged = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
+  const inbox = fromServer && new ServerHandovers(db, { adapter, controllers }, now);
+  const handoverRequests = fromServer && inbox && new HandoverRequests(
+    inbox,
+    fromServer.options.ask ?? askHandoversAt(fromServer.directory.origin), (context, value) => hostSigned(fromServer.signer, context, value),
+    { ...fromServer.options, identity: { hostId: options.hostId, profileId: options.profileId }, takes: () => adapter.takesHandovers(), clock: () => options.directory?.clock?.wall() ?? now() },
+  );
+  if (inbox && handoverRequests) {
+    heard = () => handoverRequests.heard;
+    adapter.onHandoversEnd = (reason, accountId) => {
+      // Even when its questions to Zeros can't end, what waits here does.
+      try { if (inbox.end(reason, accountId)) handoverRequests.askNow(); }
+      catch { handoverRequests.broken(); }
+    };
+    adapter.watchHandovers(handoverId => { if (inbox.refresh(handoverId)) handoverRequests.askNow(); });
+    inbox.onChange = () => handoverRequests.askNow();
+  }
+  if (directory && handoverRequests) {
+    // What waited because this host couldn't tell who may do what.
+    const renewed = directory.onRenewed;
+    directory.onRenewed = () => { renewed(); handoverRequests.askNow(); };
+  }
   return {
     adapter, transport, controllers, repositories, port, pairings, update,
     directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
+    handoverRequests: handoverRequests || null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),
   };
 }
@@ -465,6 +511,8 @@ export function hostServeSteps(options: {
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
   directory?: HostDirectoryOptions;
+  /** For an enrolled host: it asks Zeros for work that agents hand to it, and Zeros' own switch decides whether any comes. */
+  handovers?: HostHandoverOptions;
   mayAdmit?: () => Promise<void>;
   /** The host's own log of why operations failed (never sent to controllers). */
   diagnostic?: (entry: HostDiagnostic) => void;
@@ -501,6 +549,7 @@ export function hostServeSteps(options: {
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
       directory: options.directory,
+      ...(options.handovers ? { handovers: options.handovers } : {}),
       ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
     }),
   };

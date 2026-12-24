@@ -1,6 +1,7 @@
-import { workspaceToolDefinitions, workspaceToolReply } from "@zeros/protocol/workspace-tools";
+import { elsewhereToolDefinitions, workspaceToolDefinitions, workspaceToolReply } from "@zeros/protocol/workspace-tools";
 import { createApi } from "../cli/api";
 import { cloudWorkspaceTool } from "../cli/workspace-tools";
+import { CloudElsewhere, type AgentHandoverCall } from "../handovers";
 import type { WorkspaceToolAccess } from "./workspace-tools";
 import { VisualizationTools, visualizeDefinitions } from "@zeros/protocol/visualize-tools";
 import { randomUUID } from "node:crypto";
@@ -177,6 +178,8 @@ export type { TerminalSource } from "@zeros/protocol/workspace-read-tools";
 export interface WorkspaceAgentToolOptions extends WorkspaceReadToolPorts {
   coordination?: () => WorkspaceToolAccess;
   promptDelivery?: () => boolean;
+  /** Reaches the person's own computers, where `coordination` says that they have one. */
+  handovers?: { call: AgentHandoverCall; workspaceId: string; chatId: string };
   review?: CodeReviewAgentToolsCore;
   /** Present only while this worker and its organization allow local commands. */
   localCommands?: { run(input: LocalCommandInput, signal: AbortSignal): Promise<{ result: LocalCommandResult; acknowledge(): Promise<void> }>; checkout: string;
@@ -211,9 +214,14 @@ export class WorkspaceAgentTools implements AgentToolSet {
 
   listTools(): ToolDefinition[] {
     this.assertCurrent();
-    return [...WORKSPACE_READ_TOOL_DEFINITIONS, ...visualizeDefinitions, ...(this.includesCoordination ? workspaceToolDefinitions : []), ...(this.options.localCommands ? [localCommandDefinition(!!this.options.localCommands.reason, !!this.options.localCommands.targets, !!this.options.localCommands.workspaces)] : []),
+    return [...WORKSPACE_READ_TOOL_DEFINITIONS, ...visualizeDefinitions, ...(this.includesCoordination ? this.elsewhere ? elsewhereToolDefinitions : workspaceToolDefinitions : []), ...(this.options.localCommands ? [localCommandDefinition(!!this.options.localCommands.reason, !!this.options.localCommands.targets, !!this.options.localCommands.workspaces)] : []),
       ...(this.options.localCommands?.targets ? [listTargetsDefinition(!!this.options.localCommands.workspaces)] : []), ...(this.options.notifyUser ? [notifyUserDefinition] : []),
       ...(this.review?.listTools() ?? [])];
+  }
+
+  private get elsewhere(): CloudElsewhere | undefined {
+    const { handovers, coordination } = this.options, access = handovers && coordination?.();
+    return access?.elsewhere && new CloudElsewhere(handovers!.call, { workspaceId: handovers!.workspaceId, chatId: handovers!.chatId, ...access.elsewhere }, access.check);
   }
 
   async callTool(name: string, raw: unknown, signal: AbortSignal): Promise<ToolResult> {
@@ -223,7 +231,7 @@ export class WorkspaceAgentTools implements AgentToolSet {
       const { env, writable, check } = this.options.coordination();
       const api = createApi({ env, stderr: () => {} }, false, value => value, check);
       const request = name === "ListWorkspaceTools" ? { operation: "catalog", input: raw ?? {} } : raw;
-      const result = await cloudWorkspaceTool(api, env, request, writable, signal, this.options.promptDelivery?.());
+      const result = await cloudWorkspaceTool(api, env, request, writable, signal, this.options.promptDelivery?.(), this.elsewhere);
       this.assertCurrent();
       return workspaceToolReply(result);
     }

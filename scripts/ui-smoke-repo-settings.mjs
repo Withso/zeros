@@ -255,7 +255,9 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await expect(page.getByRole("switch", { name: "Show Bots", exact: true })).toBeChecked();
   // Workspaces on other computers stay off until staff turn them on.
   await expect(page.getByRole("switch", { name: "Remote workspaces", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch")).toHaveCount(5);
+  // The new Design tab is built step by step; everybody starts on today's.
+  await expect(page.getByRole("switch", { name: "New Design tab", exact: true })).not.toBeChecked();
+  await expect(page.getByRole("switch")).toHaveCount(6);
   await resourceSummary.click();
   await expect(resourceSummary).not.toBeChecked();
   await page.getByRole("tab", { name: "General", exact: true }).click();

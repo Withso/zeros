@@ -1,4 +1,4 @@
-import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_ALWAYS_ALLOW_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE } from "./contract.js";
+import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_ALWAYS_ALLOW_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE, AGENT_HANDOVERS_WORKER_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
@@ -39,6 +39,8 @@ import { localBody, localUuid, localRouteError } from "./local-commands/routes.j
 import { requestSignal, type CloudLocalCommandSignals } from "./local-commands/signals.js";
 import { NOTIFY_USER_FEATURE, NotifyUserWorkerRequestSchema } from "./notify-user/contract.js";
 import { NotificationRateLimit, type CloudNotifyUser } from "./notify-user/store.js";
+import { createHandoverWorkerRoutes } from "../remote-hosts/handover-routes.js";
+import type { AgentHandovers } from "../remote-hosts/handovers.js";
 import { CloudV2RepositorySetupStatusSchema, CloudV2SetupStatusSchema } from "./setup-status-contract.js";
 import type { RepositorySetupReport } from "./workspace-repository-setup.js";
 import { CLOUD_RECOVERY_QUIESCE_FEATURE, CloudRecoveryRequestSchema, CloudRecoveryReplySchema,
@@ -93,6 +95,8 @@ export type CloudV2WorkerRouteDeps = {
   /** CLOUD_V2_DIRECT_GITHUB_ENABLED: config.directGithub for a creator-only workspace's worker that advertises direct-github-v1. */
   directGithub?: boolean;
   localCommands?: { requests: CloudLocalCommands; signals: CloudLocalCommandSignals; workspaces?: CloudWorkspaceCommands };
+  /** CLOUD_V2_AGENT_HANDOVERS: an agent hands work to one on its person's computer. */
+  agentHandovers?: AgentHandovers;
   notifications?: CloudNotifyUser;
   workspaceSync?: Pick<CloudWorkspaceSync, "advertise">;
   /** workspace-repositories-v1: a repository after the first reports its own setup status. */
@@ -170,13 +174,14 @@ const workerFeatures = (c: Context) => new Set((c.req.header("x-zeros-worker-fea
 const workerMcpServers = (features: ReadonlySet<string>, servers: RuntimeMcpServer[]) => workerRuntimeMcpServers(servers,
   { toolPermissions: features.has(MCP_TOOL_PERMISSIONS_WORKER_FEATURE), memberToolRules: features.has(MCP_MEMBER_TOOL_RULES_WORKER_FEATURE),
     account: features.has(MCP_TOOL_ACCOUNT_WORKER_FEATURE) });
-function leaseReply<T extends { gitIdentity: { name: string } | null; personName?: string | undefined; mcpServers?: RuntimeMcpServer[] | undefined; mcpEditable?: string[] | undefined }>(c: Context, lease: T) {
+function leaseReply<T extends { gitIdentity: { name: string } | null; personName?: string | undefined; mcpServers?: RuntimeMcpServer[] | undefined; mcpEditable?: string[] | undefined; agentHandovers?: 1 | undefined }>(c: Context, lease: T) {
   // Persisted material remains readable by a control plane without this field.
-  const { personName: _personName, mcpEditable, ...value } = lease;
+  const { personName: _personName, mcpEditable, agentHandovers, ...value } = lease;
   const features = workerFeatures(c), personName = features.has("creator-commit-identity-v1") ? lease.gitIdentity?.name : undefined;
   // mcp-always-allow-v1: a worker that does not offer Always allow parses leases strictly, so it never gets `mcpEditable`.
   return { ...value, ...(value.mcpServers ? { mcpServers: workerMcpServers(features, value.mcpServers) } : {}), ...(personName ? { personName } : {}),
-    ...(mcpEditable?.length && value.mcpServers && features.has(MCP_ALWAYS_ALLOW_WORKER_FEATURE) ? { mcpEditable } : {}) };
+    ...(mcpEditable?.length && value.mcpServers && features.has(MCP_ALWAYS_ALLOW_WORKER_FEATURE) ? { mcpEditable } : {}),
+    ...(agentHandovers && features.has(AGENT_HANDOVERS_WORKER_FEATURE) ? { agentHandovers } : {}) };
 }
 function bearer(c: Context): string {
   const header = c.req.header("authorization") ?? "";
@@ -287,7 +292,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
     if (!before) throw unauthorized();
     assertLegacyMaterial(before);
     let config: ConfigFrame;
-    let localCommandsEnabled = false, offers: Awaited<ReturnType<CloudLocalCommands["offers"]>> | undefined;
+    let localCommandsEnabled = false, agentHandovers = false, offers: Awaited<ReturnType<CloudLocalCommands["offers"]>> | undefined;
     try {
       config = await deps.config(before, mode, before);
       if (before.botParent && !config.botParent) throw unauthorized();
@@ -298,6 +303,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
       localCommandsEnabled = Boolean(!before.botParent && features.has(LOCAL_COMMANDS_FEATURE) && deps.promptOutbox &&
         (active ? config.localCommands === 1 : await deps.localCommands?.requests.enabled(before.id)));
       if (localCommandsEnabled && (features.has(DEVICE_COMMANDS_FEATURE) || features.has(WORKSPACE_COMMANDS_FEATURE))) offers = await deps.localCommands?.requests.offers(before.id);
+      agentHandovers = !before.botParent && !active && features.has(AGENT_HANDOVERS_WORKER_FEATURE) && await deps.agentHandovers?.offered(before.id) === true;
     }
     catch (error) {
       if (!(error instanceof HttpError) || error.code !== "github_authorization_changed") throw error;
@@ -347,6 +353,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(localCommandsEnabled && features.has(LOCAL_COMMANDS_REASON_FEATURE) ? { localCommandReason: 1 } : {}),
         ...(localCommandsEnabled && features.has(DEVICE_COMMANDS_FEATURE) && offers?.devices ? { deviceCommands: 1 } : {}),
         ...(localCommandsEnabled && features.has(WORKSPACE_COMMANDS_FEATURE) && offers?.workspaces ? { workspaceCommands: 1 } : {}),
+        ...(agentHandovers ? { agentHandovers: 1 } : {}),
         ...(!before.botParent && features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
         ...(environment ? { environment } : {}),
         ...(!before.botParent && !active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
@@ -612,6 +619,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     app.route("/",local);
   }
+  if (deps.agentHandovers) app.route("/", createHandoverWorkerRoutes(`${CLOUD_V2_WORKER_API}/agent-handovers`, deps.agentHandovers, c => session(c, deps)));
   if (deps.botConversations) app.post(`${CLOUD_V2_WORKER_API}/bot-source`, bodyLimit({ maxSize: 16 * 1024 }), async c => {
     const { token, bootId, workspace } = await session(c, deps);
     if (!workspace.botParent?.projectless || !supportsParent(workerFeatures(c), workspace.botParent)) throw unauthorized();

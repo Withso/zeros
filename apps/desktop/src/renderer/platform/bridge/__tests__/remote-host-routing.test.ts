@@ -70,6 +70,7 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
       ({ ok: true, result: hostRead(op, (reads += 1), params) })),
     operate: vi.fn(async () => ({ ok: true })),
     answer: vi.fn(async () => ({ ok: true })),
+    handout: vi.fn(async () => ({ ok: true, result: "taken" })),
     pending: vi.fn(async () => ({ ok: true, result: { requests: [] } })),
     resync: vi.fn(async () => ({ ok: true })),
     uncertain: vi.fn(async () => ({ ok: true, result: { sends: [], unreadable: 0, pairing: PAIRING } })),
@@ -899,15 +900,16 @@ describe("routing follows the effective gate", () => {
     return { value, fake, report, unlisten, emit: (message: unknown) => listeners.forEach(listener => listener(message as never)) };
   }
 
-  it("shows only current paired machines and never connects a replacement from an old menu", async () => {
+  it("shows current paired machines, one set up on this Mac too, and never connects a replacement from an old menu", async () => {
     const rt = runtime();
     const stop = startRemoteWorkspaces(rt.value);
     try {
       await vi.waitFor(() => expect(remoteMachines()).toHaveLength(1));
       expect(rt.fake.connect).not.toHaveBeenCalled();
       const offline = hostView({ connected: false });
-      rt.emit({ kind: "hosts", enabled: true, hosts: [offline, hostView({ hostId: HOST_B, carrier: "local" })] });
-      expect(remoteMachines()).toEqual([{ hostId: HOST_A, name: offline.name, pairing: offline.pairing, connected: false }]);
+      rt.emit({ kind: "hosts", enabled: true, hosts: [offline, hostView({ hostId: HOST_B, name: "studio", carrier: "local" })] });
+      expect(remoteMachines()).toEqual([{ hostId: HOST_A, name: offline.name, pairing: offline.pairing, connected: false },
+        { hostId: HOST_B, name: "studio", pairing: PAIRING, connected: true, local: true }]);
       const first = remoteMachines()[0]!;
       rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...offline, pairing: "different" }] });
       await connectMachine(first);

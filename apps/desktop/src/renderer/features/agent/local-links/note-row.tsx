@@ -8,6 +8,7 @@ const LABELS = {
   done: "Chat finished",
   permission: "Permission requested",
   question: "Question asked",
+  continue: "You said continue",
 } as const;
 
 export function LocalNoteRow({ note }: { note: LocalMessageNote }) {

@@ -22,6 +22,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "../shared/ui/primitives/dropdown-menu";
+import { PAUSED_BY_ZEROS } from "../features/remote-hosts/remote-chat-words";
 import { cloudMarkState } from "./sidebar-cloud-mark";
 import {
   prMarkGroups,
@@ -321,7 +322,7 @@ export function SidebarWorkspaceRowMeta({
   active = true,
 }: {
   workspace: Pick<Workspace, "id">;
-  machine?: { name: string; connected: boolean };
+  machine?: { name: string; connected: boolean; paused?: true };
   pulls: readonly SidebarPullRequest[];
   status: SidebarRowStatus | null;
   cloud: boolean;
@@ -335,7 +336,7 @@ export function SidebarWorkspaceRowMeta({
   const groups = prMarkGroups(pulls);
   const offline = machine?.connected === false;
   const age = useSidebarRowAge(updatedAt ?? 0, active && !offline && updatedAt !== null);
-  const time = offline ? "Offline" : updatedAt === null ? "" : age;
+  const time = offline ? machine.paused ? PAUSED_BY_ZEROS : "Offline" : updatedAt === null ? "" : age;
   const statusPx = status ? status.label.length * STATUS_CHAR_PX + 8 : time.length * STATUS_CHAR_PX + 8;
   const available = Math.max(0, width - 20 - statusPx);
   const layout = width === 0 ? "separate" : prMarkLayout(groups, available);

@@ -19,6 +19,8 @@ import { callHostAdmin, HostNotRunningError } from "../../../src/engine/host/adm
 import { readHostIdentity } from "../../../src/engine/host/host-db";
 import { readHostDeviceKey } from "../../../src/engine/host/device-key-store";
 import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
+import { loopbackHandovers } from "../../../src/engine/host/__tests__/handover-fixtures";
+import { HANDOVER_PROBLEM_TEXT } from "../../../src/engine/host/handover-requests";
 import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
 import { runInternalHost } from "../../../src/engine/host/internal-launch";
 import {
@@ -355,6 +357,36 @@ it.each(["its list of devices", "Relay"])("ends for good when its owner removes 
   expect(w.errors.join("\n")).not.toContain("Relay room expired");
   // A service started again by hand, and the owner with a login: neither brings it back.
   for (const again of [w.base, args]) expect([await w.run(again).done, w.errors.at(-1)]).toEqual([SERVICE_EXIT.ended, gone]);
+}, 90_000);
+
+it("asks the Zeros it was enrolled with for work that agents hand over right after each start, and writes nothing while Zeros has none", async () => {
+  const w = await setup(), opened = openHostProfile({ root: w.root }), device = generateDeviceKey().signer.publicKey;
+  let plane!: Awaited<ReturnType<typeof loopbackDirectory>>, server!: Awaited<ReturnType<typeof loopbackHandovers>>;
+  try {
+    const { hostId, profileId } = readHostIdentity(opened.hostDb)!, hostKey = readHostDeviceKey(opened.hostDb)!, machineId = randomUUID(), owner = randomUUID();
+    plane = await loopbackDirectory({ hostId, profileId, hostKey }, {
+      revision: 1, maxAgeMs: null, projects: [], machine: { machineId, kind: "personal", ownerId: owner, trustedPeople: false, offlineHistory: "prohibited" },
+      members: [{ accountId: owner, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [device], projects: [] }],
+    });
+    onTestFinished(() => plane.close());
+    server = await loopbackHandovers(() => ({ hostId, profileId, hostKey }));
+    onTestFinished(() => server.close());
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId, personalOwner: owner, origin: plane.origin, trust: plane.trust }, Date.now());
+  } finally { opened.release(); }
+  plane.rooms("kept");
+  const args = [...w.base, "--preview", LEASE], lines = Object.values(HANDOVER_PROBLEM_TEXT);
+  // Zeros without that switch on answers 404: asked at the start, once more for the list it hears then, and not again for an hour.
+  const off = w.run(args);
+  onTestFinished(async () => { await off.stop(); });
+  await expect.poll(() => w.output.some(line => line.includes("is online through Relay")) && plane.handoversAsked.length > 0, { timeout: 30_000 }).toBe(true);
+  expect(await off.stop()).toBe(0);
+  expect([plane.handoversAsked.length <= 2, w.errors.filter(line => lines.includes(line))]).toEqual([true, []]);
+  // Its switch goes on: a restart is enough.
+  plane.handovers(server.origin);
+  const on = w.run(args);
+  onTestFinished(async () => { await on.stop(); });
+  await expect.poll(() => server.questions.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  expect(w.errors.filter(line => lines.includes(line))).toEqual([]);
 }, 90_000);
 
 it("tells a device over Relay why an enrolled host refuses it", async () => {

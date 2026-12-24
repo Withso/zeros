@@ -44,7 +44,8 @@ const OUTCOME_WORDS: Record<string, string> = {
   no_target: "No Mac to run on", disabled: "Local commands are off", cancelled: "Stopped", interrupted: "Interrupted",
 };
 
-function resultText(tool: AgentToolMessage): string {
+/** The text a tool answered with, bounded. */
+export function toolResultText(tool: AgentToolMessage): string {
   const parts: string[] = [];
   const visit = (value: unknown) => {
     if (typeof value === "string") { parts.push(value); return; }
@@ -83,7 +84,7 @@ function localCommandMeta(tool: AgentToolMessage, args: Record<string, unknown>,
     return state.waitingOn ? { ...base, trailing: workspace ? "Waiting for approval" : `Waiting for approval on ${state.waitingOn.slice(0, 128)}` }
       : state.ended ? { ...base, trailing: OUTCOME_WORDS.cancelled }
       : state.waking ? { ...base, trailing: `Waking ${state.waking.slice(0, 128)}` } : base;
-  const text = resultText(tool), outcome = line(text, "outcome"), exit = line(text, "exit code"), error = line(text, "error");
+  const text = toolResultText(tool), outcome = line(text, "outcome"), exit = line(text, "exit code"), error = line(text, "error");
   let words: string | undefined;
   if (outcome === "completed") words = exit && exit !== "0" ? `Failed with exit code ${exit}` : undefined;
   else if (outcome === "failed") words = error === "cwd_not_found" ? "Folder not found"

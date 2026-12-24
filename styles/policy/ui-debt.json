@@ -244,9 +244,6 @@
         "button": 3,
         "input": 1
       },
-      "apps/desktop/src/renderer/features/design-workspace/design-canvas.tsx": {
-        "button": 1
-      },
       "apps/desktop/src/renderer/features/design-workspace/design-color-picker.tsx": {
         "button": 1,
         "input": 4

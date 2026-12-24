@@ -47,7 +47,7 @@ beforeEach(() => {
     "git.log": () => ({ commits: [{ sha: c.head }] }), "git.changeCounts": () => ({ all: c.all }), "git.target": () => ({ base: c.base }),
   };
   h.bridge = {
-    accessKey: () => String(c.key), connected: () => c.connected, host: () => ({ name: "studio" }),
+    accessKey: () => String(c.key), connected: () => c.connected, host: () => ({ name: "studio", organizationId: null }),
     agentLists: { subscribe: () => () => {}, view: () => lists.get(c.agents) ?? lists.set(c.agents, { agents: c.agents, checkedAt: 1 }).get(c.agents) },
     operate: async (_to: unknown, operation: string, params: unknown) => { if (c.refuses) return { ok: false, reason: "refused" }; c.operated.push([operation, params]); return { ok: true }; },
     queues: { subscribe: () => () => {}, view: () => ({ turnId: c.turnId, choice: { modeId: "plan", modelId: null } }), act: async (_chat: string, action: unknown) => { c.acts.push(action); } },
@@ -269,7 +269,7 @@ it("sends nothing from a new chat its computer refuses, or where no agent is rea
   await row.press();
   expect([c.acts, h.error.mock.calls.length, isNewRemoteChat(chat.id)]).toEqual([[], 1, true]);
   await row.after({ refuses: false, agents: [{ ...CLAUDE, signIn: "signed-out" }] });
-  expect(row.off).toBe("No agent is ready on studio");
+  expect(row.off).toBe("Sign in an agent on studio first.");
   await row.press();
   expect(c.acts).toEqual([]);
 });

@@ -11,23 +11,15 @@ nonisolated struct OrganizationKey: Codable, Hashable, Sendable {
     }
 }
 
-/// A list Home opens: a status like the Mac sidebar's groups, one repository, or the archived workspaces.
-nonisolated enum HomeList: Hashable, Codable {
-    case status(WorkspaceSmartList)
-    case repository(String)
-    case archived
-}
-
 nonisolated enum Route: Hashable, Codable {
     case createWorkspace(OrganizationKey)
     /// A new workspace's session while the workspace is made (Decision 8).
     case creating(OrganizationKey)
-    case list(OrganizationKey, HomeList)
     case workspace(ChatCacheKey.Workspace)
     case chat(ChatCacheKey)
 }
 
-protocol ShellTransport: Actor {
+protocol ShellTransport: RepositoryIconReads {
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange>
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult>
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
@@ -49,18 +41,25 @@ protocol ShellTransport: Actor {
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket
 }
 
-/// Reading scripts in tests that never create a workspace.
+/// Reading scripts in tests that never create a workspace or show a repository's icon. `@concurrent`, because an actor
+/// that takes one of these from here crashes as it is called when Xcode 27.0 built it.
 extension ShellTransport {
-    nonisolated func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
+    @concurrent nonisolated func repositoryIcons(_ owner: OrganizationKey) async throws -> RepositoryIconList {
         throw ShellError.missingFixture
     }
 
-    nonisolated func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
+    @concurrent nonisolated func accountPicture(_ account: String) async throws -> RepositoryPicture? { throw ShellError.missingFixture }
+
+    @concurrent nonisolated func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
+        throw ShellError.missingFixture
+    }
+
+    @concurrent nonisolated func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
         -> CloudWorkspaceCreateReply {
         throw ShellError.missingFixture
     }
 
-    nonisolated func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
+    @concurrent nonisolated func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
         throw ShellError.missingFixture
     }
 }
@@ -142,6 +141,39 @@ final class SessionStore {
     private(set) var identity = Resource<CloudMeResponse>()
     private(set) var scope: OrganizationStores?
     var organizations: [CloudOrganizationSummary] { identity.value?.organizations ?? [] }
+    /// The account's name, or its email before the server knows a name.
+    var accountName: String {
+        guard let user = identity.value?.user else { return native?.deletion?.email ?? "" }
+        return user.displayName ?? user.email
+    }
+
+    /// What the app shows.
+    enum Place: Equatable {
+        case opening, welcome, outdated, home, noOrganization, failed
+        /// The organization you were in, by name.
+        case removed(String)
+        case deletion(AccountDeletion)
+    }
+
+    var place: Place {
+        switch native?.phase {
+        case .restoring: return .opening
+        case .upgradeRequired: return .outdated
+        case .deletionScheduled(let deletion): return .deletion(deletion)
+        case .unavailable, .serverDisabled, .retry, .signedOut: return .welcome
+        case .signedIn, nil: break
+        }
+        if scope != nil { return .home }
+        if let removed { return .removed(removed) }
+        if identity.value != nil, organizations.isEmpty { return .noOrganization }
+        return identity.failed ? .failed : .opening
+    }
+
+    /// The server refuses this version: it shows what was saved and reads nothing.
+    private var outdated: Bool {
+        if case .upgradeRequired = native?.phase { return true }
+        return false
+    }
     /// The organization whose access ended while it was open, named on the Access board's "No access to" screen
     /// until you switch to another organization.
     private(set) var removed: String?
@@ -166,7 +198,7 @@ final class SessionStore {
         uuid = UUID.init
     }
 
-    /// Reads the account's organizations again, as on the no-organization and Access removed screens.
+    /// Reads the account's organizations again, as on the no-organization and access removed screens.
     func checkAgain() async {
         // The screen on show stays while the account is read, and stays if that read fails or still names no
         // organization: only one to open replaces it.
@@ -227,8 +259,10 @@ final class SessionStore {
             current = get()
             transport = fixture
         case .native(let native):
-            if case .upgradeRequired = native.phase { return }
-            guard native.phase == .signedIn, let me = native.identity, let live = native.live, let config = native.config else {
+            // What is on show stays as it is.
+            if outdated, scope != nil || native.identity == nil { return }
+            guard native.phase == .signedIn || outdated, let me = native.identity, let live = native.live,
+                  let config = native.config else {
                 resetScope()
                 return
             }
@@ -265,7 +299,7 @@ final class SessionStore {
         guard identity === request, account == current, request.value != nil else { return }
         // Only a server's answer is kept for a launch without a connection, and only it says what goes: a copy that
         // was only saved can be older than what was saved after it.
-        let answered = !request.failed && native?.unverified != true
+        let answered = !request.failed && native?.unverified != true && !outdated
         if answered, let me = request.value {
             let cache = cache, at = now()
             identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
@@ -290,6 +324,7 @@ final class SessionStore {
         // The saved copy can be of an organization you have left since: it goes as a refused read would take it.
         if let shown { await leaveIfGone(shown, name: name) }
         await scope?.workspaces.refreshSaved()
+        await scope?.icons.reconnected()
     }
 
     /// Finishes once who the account is has been saved for the next launch.
@@ -310,7 +345,7 @@ final class SessionStore {
         switch credentials {
         case .fixture(let value, _): transport = value
         case .native(let native):
-            guard native.phase == .signedIn, let live = native.live else { return }
+            guard native.phase == .signedIn || outdated, let live = native.live else { return }
             transport = live
         }
         guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
@@ -337,6 +372,7 @@ final class OrganizationStores {
     let generation: UUID
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
+    let icons: RepositoryIcons
     /// The new workspace being written on Home, for this organization only.
     let newWorkspace: WorkspaceDraft
     private let cache: any AppCache
@@ -350,11 +386,16 @@ final class OrganizationStores {
         self.generation = generation
         self.cache = cache
         newWorkspace = WorkspaceDraft(journal: cache, owner: key)
+        let copy = SavedCopy(journal: cache, owner: key)
+        icons = RepositoryIcons(owner: key, transport: transport, copy: copy, now: now)
+        let drafts = UnsentDrafts(copy: copy, now: now)
         let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now, views: views,
-                                        saved: cache)
+                                        saved: cache, drafts: drafts)
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
-                             findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) })
+                             findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) },
+                             drafts: drafts)
+        chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.
         workspaces.accessConfirmed = { [weak self] workspace in await self?.changeAccess { try await $0.activate(workspace) }.value }
@@ -378,7 +419,6 @@ final class OrganizationStores {
         guard valid else { return false }
         switch route {
         case .createWorkspace(let owner), .creating(let owner): return owner == key
-        case .list(let owner, _): return owner == key
         case .workspace(let workspace):
             return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)
         case .chat(let chat): return workspaces.session(chat) != nil || workspaces.isStarted(chat)
@@ -389,6 +429,7 @@ final class OrganizationStores {
         valid = false
         workspaces.invalidate()
         chats.invalidate()
+        icons.invalidate()
         newWorkspace.invalidate()
     }
 

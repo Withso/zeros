@@ -120,6 +120,9 @@ public struct CloudWorkspaceDocument: Codable, Sendable {
     public let canExecute: Bool?
     public let canManage: Bool?
     public let viewerRole: CloudResponseValue<CloudViewerRole>?
+    /// Whether you follow this workspace and whether you pinned it. Only with team sharing.
+    public let following: Bool?
+    public let pinned: Bool?
 
     public func access(for viewerID: String) -> CloudWorkspaceAccess {
         guard creatorUserId != nil else { return .unavailableInThisVersion }

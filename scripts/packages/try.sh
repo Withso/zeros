@@ -34,5 +34,5 @@ for option in '--preview zd-1/000000000000' '--relay https://example.com'; do
 done
 install | grep -q '^Reused '
 in_home "$zeros" uninstall
-[ -z "$(ls -A "$home/.local-zeros-alpha/install")" ]
+[ ! -e "$home/.local-zeros-alpha" ]
 echo "Installed, started and removed."

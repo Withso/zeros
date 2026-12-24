@@ -14,7 +14,10 @@ import { hostGitActor, listedGitAuthor, sameGitActor, type HostGitActor } from "
 import type { GitAuthor } from "./git-author";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
-import { handoverDigest, handoverLevel, handoverMode, type AgentHandoverResult, type HostHandovers } from "./handovers";
+import type { HostAutomationChoices } from "./automation";
+import type { HandoutApp, HostHandouts } from "./handouts";
+import { HANDOUT_READS, type HandoutFrame, type HandoutRead } from "../../../shared/agent-handout";
+import { handoverDigest, handoverEnd, handoverLevel, handoverMode, type AgentHandoverResult, type HandoverStanding, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
 import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } from "./host-agents";
@@ -49,6 +52,7 @@ import {
   type RemotePrincipal,
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
+  canonicalRemoteOperationInput,
 } from "@zeros/protocol/remote-host";
 import { HostSpacesSchema } from "@zeros/protocol/remote-host-spaces";
 import { HostUpdateSchema } from "@zeros/protocol/remote-host-update";
@@ -58,7 +62,7 @@ import { REPOSITORY_PREPARE_FAILURES, RepositoryPrepareResultSchema, type Reposi
 import {
   REMOTE_AGENT_CAPABILITIES, REMOTE_HISTORY_CHAT_LIMIT, remoteHistoryResults,
   remoteRepositoriesWith, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema, RemoteAgentsListResultSchema,
-  type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
+  type RemoteAgentProvider, type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
 import {
   checkoutReads, checkoutWrites, checkoutSwitches, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
@@ -67,7 +71,8 @@ import {
 import type { OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import { WorkspaceLimitReached } from "./host-directory";
-import { agentChainId, decideAgentHandover } from "@zeros/protocol/agent-handover";
+import { agentChainId, agentHandoverPrompt, decideAgentHandover, type AgentHandover, type RemoteAutomation } from "@zeros/protocol/agent-handover";
+import { HOST_AUTOMATION_CHANGES, HostAutomationSchema, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { hostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
 import {
@@ -154,6 +159,7 @@ export interface HostEnginePort {
   readonly terminalsEnabled?: boolean;
   readonly fullTerminalsEnabled?: boolean;
   recheckTerminals?(): void;
+  recheckAgents?(): void;
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
@@ -181,6 +187,8 @@ export interface HostEnginePort {
   workspaceCreation(reservation: HostCreationReservation): Promise<HostCreationState>;
   /** The host administrator's approval is current and still names its recorded checkout. */
   repositoryApproved(repositoryId: string): boolean;
+  /** As people know it: its folder's name. */
+  repositoryName?(repositoryId: string): string | null;
   /** Whether the owner chose a usable folder for the repositories a controller brings. */
   preparationOffered?(): boolean;
   /** Finds a checkout the controller may use or clones one; a clone is kept only while `permission` allows its address. */
@@ -411,6 +419,14 @@ export interface HostAdapterDeps {
   github?: HostGithubAccess;
   promptStore?: HostPromptStore;
   handovers?: HostHandovers;
+  /** What agents here ask of their person's open apps, to hand work to another computer. */
+  handouts?: HostHandouts;
+  /** What each person lets agents from elsewhere start here. */
+  automation?: HostAutomationChoices;
+  /** Whether this host asks Zeros' server for work that agents hand to it. */
+  fromServer?: boolean;
+  /** Whether Zeros' server last took such a question: only then may people let work from Cloud in. True without it. */
+  heardFromServer?: () => boolean;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
     creator?(binding: RemoteWorkspaceBinding): string | undefined;
@@ -433,7 +449,7 @@ export interface HostAdapterDeps {
   now?: () => number;
   newId?: () => string;
   recordPayer?(turnId: string, provider: string): void;
-  transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
+  transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded"> & Partial<Pick<HostTranscript, "ended">>;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
   /** The host's own log; see HostDiagnostic. */
@@ -557,6 +573,8 @@ class OutcomeUnknown extends Error {}
 
 type WorkspaceTarget = Extract<RemoteResolvedTarget, { kind: "workspace" }>;
 const isHandover = (operation: string) => operation === "agent.handover" || operation === "agent.handoverApart";
+/** The workspace here that a document's work goes to, or null for one that this host makes for it. */
+const handoverWorkspace = ({ to }: AgentHandover) => to.kind === "chat" ? to.chat.workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
 type HandoverParams = z.infer<(typeof HOST_OPERATION_PARAMS)["agent.handover"]>;
 /** Only where the host knows whose work it is, and keeps what waits. */
 const offersHandovers = ({ handovers, access, promptStore }: Pick<HostAdapterDeps, "handovers" | "access" | "promptStore">) => !!handovers && !!access && !!promptStore;
@@ -698,6 +716,7 @@ export class HostAdapter {
       hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
     }, { kind: "message", workspaceId, chatId, turnId, operationId: sender.operationId, sender: this.prompts!.named(sender), text: message.prompt, state },
     { workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: message.grantEpoch });
+    this.messageChanged(sender.operationId);
   }
 
   /**
@@ -911,6 +930,7 @@ export class HostAdapter {
     if (Object.hasOwn(REMOTE_SCRIPT_CHANGES, request.operation) && !this.deps.scripts) return refuse("not-available");
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
+    if (request.operation === "hostAutomation.set" && (!offersHandovers(this.deps) || !this.deps.automation)) return refuse("not-available");
     if (isHandover(request.operation)) {
       if (!offersHandovers(this.deps) || !authority) return refuse("not-available");
       const { destination } = request, binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
@@ -1135,6 +1155,7 @@ export class HostAdapter {
     if (pending.publish) return this.answerPublish(session, pending, pending.publish, response as Extract<HostAnswerResponse, { decision: unknown }>);
     if ("publish" in response) return refuse("invalid-request");
     this.pending.delete(answer.requestId);
+    this.turnChanged(this.turns.get(pending.turnId));
     let delivered: boolean;
     try {
       delivered = await this.deps.port.answer({ providerRequestId: pending.providerRequestId, kind: pending.kind, response });
@@ -1290,7 +1311,9 @@ export class HostAdapter {
   onAgentEvent(event: HostAgentEvent): void {
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
-    if (event.kind === "done" && !turn.local && (turn.interrupted || this.directoryPending(turn.sender.controllerId)))
+    // Nobody stopped a turn that ends because this host does.
+    if (event.kind === "done" && !turn.local && (turn.interrupted || this.directoryPending(turn.sender.controllerId) ||
+        (this.queueClosed && event.stopReason === "cancelled" && !this.prompts?.stopped(turn.turnId))))
       event = { ...event, stopReason: "interrupted" };
     // Completion can arrive during start. Drop any pending asks now, but
     // release the chat only after the buffered transcript has been flushed.
@@ -1310,7 +1333,10 @@ export class HostAdapter {
     const record = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
       if (payload.kind === "text") this.recordTranscript(turn, { kind: "text", text: payload.text });
       else if (payload.kind === "update") this.recordTranscript(turn, { kind: "update", update: payload.update });
-      else if (payload.kind === "done") this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason });
+      else if (payload.kind === "done") {
+        this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason });
+        this.turnChanged(turn);
+      }
       else if (payload.kind === "refused")
         this.recordTranscript(turn, { kind: "refused", capability: payload.capability, reason: payload.reason });
       this.deps.publish?.(eventScope, payload, routing);
@@ -1367,6 +1393,7 @@ export class HostAdapter {
           }
           this.pending.set(requestId, pending);
           this.deps.publish?.(scope(event.kind), shown, routing);
+          this.turnChanged(turn);
         };
         // Until the start succeeds the prompt does not exist for anyone: not in
         // pending snapshots, not answerable. A failed start discards it unseen.
@@ -1612,6 +1639,11 @@ export class HostAdapter {
     return expired.length;
   }
 
+  /** A workspace was made, archived or removed: what waits in its chats and may no longer start leaves its queue. */
+  workspaceChanged(): void {
+    if (this.prompts) queueMicrotask(() => this.prompts?.recheck());
+  }
+
   /**
    * Ends every turn whose owner may no longer run it, of one controller or of
    * all: nobody could approve, answer or stop it. Run when a grant changes,
@@ -1622,6 +1654,7 @@ export class HostAdapter {
     if (controllerId) this.deps.port.recheckTerminals?.();
     this.deps.scripts?.recheck();
     this.prompts?.recheck();
+    this.deps.port.recheckAgents?.();
     for (const turn of [...this.turns.values()]) {
       if (turn.local) continue;
       if (controllerId !== undefined && turn.sender.controllerId !== controllerId) continue;
@@ -1644,6 +1677,7 @@ export class HostAdapter {
   private async expire(pending: Pending): Promise<void> {
     if (this.pending.get(pending.requestId) !== pending) return;
     this.pending.delete(pending.requestId);
+    this.turnChanged(this.turns.get(pending.turnId));
     if (this.turns.get(pending.turnId)?.local) return;
     // Kept in the chat, for whoever asks for it later: a device that was away never saw the request.
     this.onAgentEvent({ kind: "update", turnId: pending.turnId, update: {
@@ -1872,6 +1906,11 @@ export class HostAdapter {
       if (operation === "hostSpaces.show") {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
         return this.deps.port.spaceState ? { ok: true, result: HostSpacesSchema.parse({ state: await this.deps.port.spaceState() }) } : refuse("not-available");
+      }
+      if (operation === "hostAutomation.show") {
+        if (!offersHandovers(this.deps) || !this.deps.automation) return refuse("not-available");
+        const shown = this.automationOf(session);
+        return shown ? { ok: true, result: HostAutomationSchema.parse(shown.automation) } : refuse("capability-not-granted");
       }
       if (operation === "hostUpdate.show") {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
@@ -2171,7 +2210,7 @@ export class HostAdapter {
     const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      handovers: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
+      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, handouts: offersHandovers(this.deps) && !!this.deps.handouts, scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
@@ -2181,6 +2220,309 @@ export class HostAdapter {
     return { operations: catalog.operations.map(row => MAC_OPERATIONS.has(row.operation) ? row : {
       operation: row.operation, revision: row.revision, state: "unavailable", reason: "not-on-this-placement",
     }) };
+  }
+
+  /** What "Always" names for this repository: its project, or itself where there are none. */
+  private automationPlace(controllerId: string, repositoryId: string): HostAutomation["projects"][number] | undefined {
+    const { access, port } = this.deps, member = access?.member(controllerId, repositoryId);
+    if (!member) return undefined;
+    if (member.projectId === null) return { projectId: repositoryId, revision: null, name: port.repositoryName?.(repositoryId) || repositoryId };
+    return access?.projects?.(controllerId)?.find(row => row.projectId === member.projectId);
+  }
+
+  /** This device's person, their choice as it counts now, and what it can name. Undefined for one who may run no agent here. */
+  private automationOf(session: RemotePrincipal): { accountId: string; automation: HostAutomation } | undefined {
+    if (!this.answers(session).ok) return undefined;
+    const { access } = this.deps, { controllerId } = session, grant = this.deps.grant(controllerId);
+    const repositories = remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).filter(id => this.permits(session, id, "run-agent"));
+    const accountId = repositories.map(id => access?.member(controllerId, id)?.accountId).find(Boolean);
+    if (!accountId) return undefined;
+    const projects = new Map(repositories.flatMap(id => this.automationPlace(controllerId, id) ?? []).map(place => [place.projectId, place])), own = access?.projects?.(controllerId) ?? null;
+    let setting = this.deps.automation?.read(accountId)?.setting ?? null;
+    if (setting?.agents === "always") {
+      // A project they lost, or lost and have again, isn't theirs to let anybody into by an old choice.
+      const chosen = setting.projects.filter(row => !own || own.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
+      setting = chosen.length ? { ...setting, cloud: setting.cloud && !!this.letsCloudIn(accountId), projects: chosen } : { agents: "ask" };
+    }
+    return { accountId, automation: { setting, kind: own ? "projects" : "repositories", projects: [...projects.values()].slice(0, 200), administrator: access?.elsewhere ?? null,
+      fromServer: this.takesHandovers() && (this.deps.heardFromServer?.() ?? true), fromComputers: false } };
+  }
+
+  /**
+   * The app that let work from Cloud in for this person, while it may run agents here itself: in this repository, or in any.
+   * Such work starts with its rights and no others.
+   */
+  private letsCloudIn(accountId: string, repositoryId?: string): RemotePrincipal | null {
+    const chosen = this.deps.automation?.read(accountId), grant = chosen && this.deps.grant(chosen.controllerId);
+    if (!grant || chosen.setting.agents !== "always" || !chosen.setting.cloud) return null;
+    const app = { hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: chosen.controllerId, grantEpoch: grant.epoch };
+    const may = (id: string) => this.accountCurrent({ controllerId: app.controllerId, accountId }, id) && this.permits(app, id, "run-agent");
+    return remoteRepositoriesWith(grant, app, ["run-agent"], this.now()).some(id => (repositoryId === undefined || id === repositoryId) && may(id)) ? app : null;
+  }
+
+  /** The person's choice for work in this repository, as the shared rule asks for it. Cloud counts only under the app that let it in. */
+  private automationFor(accountId: string, controllerId: string, repositoryId: string): RemoteAutomation | null {
+    const setting = this.deps.automation?.read(accountId)?.setting ?? null;
+    if (setting?.agents !== "always") return setting;
+    const place = this.automationPlace(controllerId, repositoryId);
+    return place && setting.projects.some(row => row.projectId === place.projectId && row.revision === place.revision)
+      ? { agents: "always", cloud: setting.cloud && this.letsCloudIn(accountId, repositoryId)?.controllerId === controllerId, computers: setting.computers, projects: [{ projectId: repositoryId, revision: place.revision }] } : { agents: "ask" };
+  }
+
+  private chooseAutomation(session: RemotePrincipal, setting: RemoteAutomation): z.infer<(typeof HOST_AUTOMATION_CHANGES)["hostAutomation.set"]["result"]> {
+    const { automation } = this.deps, shown = this.automationOf(session);
+    if (!automation || !shown) throw new AccessChanged("capability-not-granted");
+    const { accountId, automation: { setting: before, projects } } = shown;
+    // What another of their apps chose may stay, also where this one can't run agents.
+    const known = [...projects, ...(before?.agents === "always" ? before.projects : [])];
+    if (setting.agents === "always" && !setting.projects.every(row => known.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision)))
+      throw new AccessChanged("capability-not-granted");
+    automation.save(accountId, session.controllerId, setting, this.now());
+    if (setting.agents === "disabled") this.endHandovers("disabled", accountId);
+    return { saved: true };
+  }
+
+  /** One connection of an app that can carry work. It takes no other device's or person's word. */
+  openHandouts(session: RemotePrincipal, send: (frame: HandoutFrame) => void): { read(request: unknown): HostResult; close(): void } | undefined {
+    const { handouts } = this.deps;
+    if (!handouts || !offersHandovers(this.deps)) return undefined;
+    let app: HandoutApp | undefined;
+    const close = () => { if (app) handouts.gone(app); app = undefined; };
+    return { close, read: request => {
+      const parsed = ReadEnvelopeSchema.safeParse(request), operation = parsed.data?.operation as HandoutRead, spec = HANDOUT_READS[operation];
+      const params = parsed.success ? spec.params.safeParse(parsed.data.params ?? {}) : undefined;
+      if (!parsed.success || !params?.success) return refuse("invalid-params");
+      if (!samePrincipal(parsed.data.principal, session)) return refuse("identity-changed");
+      const { destination } = parsed.data, accountId = this.automationOf(session)?.accountId;
+      if (destination?.kind !== "host" || destination.hostId !== session.hostId) return refuse("invalid-request");
+      if (!accountId || (app && app.accountId !== accountId)) { close(); return refuse("capability-not-granted"); }
+      if (operation === "handout.open") {
+        app ??= { accountId, send: frame => { if (this.automationOf(session)?.accountId === accountId) send(frame); } };
+        return { ok: true, result: HANDOUT_READS[operation].result.parse({ asks: handouts.open(app) }) };
+      }
+      if (!app) return refuse("not-available");
+      if (operation === "handout.press") { const { askId, yes } = params.data as { askId: string; yes: boolean }; return { ok: true, result: { go: handouts.press(app, askId, yes) } }; }
+      const { askId, answer } = params.data as Extract<typeof params.data, { answer: unknown }>;
+      return { ok: true, result: { taken: handouts.answer(app, askId, answer) } };
+    } };
+  }
+
+  /** What waits here from agents elsewhere won't start: for one person, or for everybody. What runs goes on. */
+  private endHandovers(reason: "disabled" | "administrator", accountId?: string): void {
+    const { handovers } = this.deps;
+    // Its questions through Zeros' server end first, found by the person's own record of them, which goes next.
+    this.onHandoversEnd?.(reason, accountId);
+    for (const handoverId of handovers?.forgetOpen(accountId) ?? []) this.handoverChanged(handoverId);
+    if (handovers) this.prompts?.withdraw(operationId => handovers.carries(operationId, accountId));
+  }
+
+  /** Another list decides from here on. */
+  elsewhereChecked(): void { if (this.deps.access?.elsewhere === "disabled") this.endHandovers("administrator"); }
+
+  /** Where a document's work goes, as `app` sees it: the workspace there, or the repository for one this host makes for it. */
+  private handoverPlace(app: RemotePrincipal, handover: AgentHandover): { place: WorkspaceTarget | Extract<RemoteResolvedTarget, { kind: "repository" }>; destination: string | null } | undefined {
+    const workspaceId = handoverWorkspace(handover), { to } = handover;
+    if (workspaceId === null) return to.kind === "new-chat" ? { place: { kind: "repository", repositoryId: to.projectId }, destination: null } : undefined;
+    const binding = this.visibleBinding(app, workspaceId);
+    return binding && { place: workspaceTarget(binding), destination: workspaceId };
+  }
+
+  /** Whether this host asks Zeros' server for new work that agents hand to it. */
+  takesHandovers(): boolean {
+    return !!this.deps.fromServer && offersHandovers(this.deps) && !!this.deps.automation && this.deps.access?.elsewhere !== "disabled";
+  }
+
+  /**
+   * Whether this host can tell now who may do what. While Zeros paused connections, or its list of people is missing or too
+   * old, it can't, and nobody lost anything: what arrives then waits, and is never refused for that.
+   */
+  knowsPeople(): boolean {
+    const refusal = this.deps.access?.refusal("");
+    return refusal !== undefined && refusal !== "remote-access-paused" && refusal !== "directory-required" && refusal !== "directory-expired";
+  }
+
+  /**
+   * Whether this app may answer for work that came through Zeros' server (server-handovers.ts), and start it: paired here, listed
+   * as the person who began the chain, and allowed to run agents there now, and to make a workspace for a new one.
+   */
+  mayAnswerHandover(app: RemotePrincipal, handover: AgentHandover): boolean {
+    const at = offersHandovers(this.deps) ? this.handoverPlace(app, handover) : undefined;
+    if (!at) return false;
+    const { place, destination } = at, { to } = handover, may = (capability: RemoteCapability) => this.finalCheck(app, capability, place, destination).ok;
+    return this.deps.access?.member(app.controllerId, place.repositoryId)?.accountId === handover.startedBy.accountId && may("run-agent") && may("read") &&
+      (to.kind === "chat" || to.workspace.kind === "existing" || may("create-workspace"));
+  }
+
+  /** Who decides about such work before anybody answered: the app that let work from Cloud in, or else the first of `apps` that may. */
+  handoverApp(handover: AgentHandover, apps: readonly RemotePrincipal[]): RemotePrincipal | null {
+    const { to } = handover, workspaceId = handoverWorkspace(handover);
+    const repositoryId = workspaceId === null ? (to.kind === "new-chat" ? to.projectId : undefined) : this.deps.bindings.get(workspaceId)?.repositoryId;
+    const cloud = repositoryId ? this.letsCloudIn(handover.startedBy.accountId, repositoryId) : null;
+    return [...(cloud ? [cloud] : []), ...apps].find(app => this.mayAnswerHandover(app, handover)) ?? null;
+  }
+
+  /** Operations this host makes itself for work that Zeros' server passed on. */
+  private readonly passing = new Set<string>();
+  /** Such work being decided, by its number, and what its sender stopped meanwhile, before this host had a record of it. */
+  private readonly sending = new Map<string, number>();
+  private readonly halted = new Set<string>();
+  private readonly watching = new Set<(handoverId: string) => void>();
+  /** Numbers whose standing may have changed, each told once after what changed it. */
+  private changedHandovers: Set<string> | null = null;
+  /** Told before what waits here for a person's answer ends: for one person who turned it off, or for everybody. */
+  onHandoversEnd?: (reason: "disabled" | "administrator", accountId?: string) => void;
+
+  /**
+   * Work that came through Zeros' server, as if `app` had sent it over its own line: the same operation, receipt and checks,
+   * decided and started with that app's rights. `agreed`: it carries the person's yes, signed by `app`.
+   * `not-allowed`: this app can't stand for it; `failed`: it can't start here; `unavailable`: try again.
+   */
+  async passedOn(operationId: string, handover: AgentHandover, app: RemotePrincipal, agreed: boolean): Promise<AgentHandoverResult | { state: "not-allowed" | "failed" | "unavailable" }> {
+    const at = this.mayAnswerHandover(app, handover) ? this.handoverPlace(app, handover) : undefined;
+    if (!at) return { state: "not-allowed" };
+    const { hostId } = this.deps, params = { handover, agreed };
+    const unsigned = at.destination === null
+      ? { operationId, principal: app, destination: { kind: "repository" as const, hostId, repositoryId: at.place.repositoryId }, operation: "agent.handoverApart" }
+      : { operationId, principal: app, destination: { kind: "workspace" as const, hostId, workspaceId: at.destination }, operation: "agent.handover" };
+    const { handoverId } = handover;
+    this.passing.add(operationId);
+    this.sending.set(handoverId, (this.sending.get(handoverId) ?? 0) + 1);
+    try {
+      const done = await this.operate(app, { ...unsigned, payloadDigest: this.digest(canonicalRemoteOperationInput(unsigned, params)) }, params);
+      if (done.ok) return done.result as AgentHandoverResult;
+      const code = done.reason === "failed" ? done.error?.code : done.reason;
+      if (code === "outcome-unknown" || code === "host-operation-failed" || code === "not-available") return { state: "unavailable" };
+      return { state: code === "invalid-params" || done.reason === "failed" ? "failed" : "not-allowed" };
+    } finally {
+      this.passing.delete(operationId);
+      const left = this.sending.get(handoverId)! - 1;
+      if (left) this.sending.set(handoverId, left);
+      else {
+        this.sending.delete(handoverId);
+        // A record of it may have come meanwhile: from now on that says so.
+        if (this.halted.delete(handoverId)) this.deps.handovers?.halt(handoverId, this.now());
+      }
+    }
+  }
+
+  /**
+   * Where work that came here stands now, by the number it came with, for whoever may ask about it: that is checked before.
+   * Null: nothing came by that number, or a question for it ended before it began.
+   */
+  handoverStanding(handoverId: string): HandoverStanding | null {
+    const row = this.deps.handovers?.find(handoverId);
+    if (!row) return null;
+    const senderStopped = row.stopped_at !== null, of = { result: null, personSince: row.person_since > 0, senderStopped };
+    if (!row.chat_id || !row.workspace_id || !row.operation_id) return { state: senderStopped ? "stopped" : "asking", chat: null, ...of };
+    const chat = { workspaceId: row.workspace_id, chatId: row.chat_id }, status = this.deps.promptStore?.status(row.operation_id);
+    if (senderStopped) return { state: "stopped", chat, ...of };
+    if (status?.state !== "running" || !status.turnId) return { state: status?.state ?? "dropped", chat, ...of };
+    const { turnId } = status;
+    if (this.turns.has(turnId)) return { state: [...this.pending.values()].some(ask => ask.turnId === turnId) ? "needs_answer" : "running", chat, ...of };
+    // Without its end in the chat yet, that is on its way.
+    const ended = this.deps.transcript?.ended?.({ ...chat, turnId });
+    return ended ? { chat, ...of, ...handoverEnd(ended) } : { state: "running", chat, ...of };
+  }
+
+  /**
+   * The stop of the agent that handed this work over, for whoever may ask it: that is checked before. What didn't begin never
+   * does, also after a restart; what waits leaves its chat's queue, and a turn ends. Nothing ends once a person wrote in that
+   * chat since, and the chat is never held as stopped by a person. `stop` is null for work that had ended before. Null: it
+   * couldn't be ended now.
+   */
+  async stopHandover(handoverId: string): Promise<{ stop: "ended" | "person-since" | null; standing: HandoverStanding | null } | null> {
+    const { handovers } = this.deps, now = this.handoverStanding(handoverId);
+    const ended = () => {
+      handovers?.halt(handoverId, this.now());
+      this.handoverChanged(handoverId);
+      return { stop: "ended" as const, standing: this.handoverStanding(handoverId) };
+    };
+    if (!now || now.state === "asking") {
+      if (!now && this.sending.has(handoverId)) this.halted.add(handoverId);
+      return ended();
+    }
+    if (now.senderStopped || (now.state !== "queued" && now.state !== "running" && now.state !== "needs_answer")) return { stop: null, standing: now };
+    if (now.personSince) return { stop: "person-since", standing: now };
+    const operationId = handovers!.find(handoverId)!.operation_id!;
+    if (now.state === "queued") {
+      this.prompts?.withdraw(id => id === operationId);
+      return this.deps.promptStore?.status(operationId)?.state === "dropped" ? ended() : null;
+    }
+    const turnId = this.deps.promptStore!.status(operationId)!.turnId!, turn = this.turns.get(turnId);
+    // Without the turn here its end is on its way, and a person's Stop that is ending it stays theirs.
+    if (!turn || this.prompts?.stopped(turnId)) return null;
+    // Held as stopping first: a turn whose provider is still opening never begins.
+    this.prompts?.halt(turnId);
+    const starting = !!turn.queued && this.starting.has(turnId);
+    let done = false;
+    try {
+      const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: turn.nativeWorkspaceId, chatId: turn.chatId, turnId, ...(this.deps.port.macOwner && { owner: true as const }) });
+      done = starting || result.cancelled === true;
+    } finally {
+      if (!done) this.prompts?.halt(turnId, false);
+    }
+    return done ? ended() : null;
+  }
+
+  /** Told the number of work handed over here whenever where it stands may have changed, and nothing else of it. Returns its end. */
+  watchHandovers(listener: (handoverId: string) => void): () => void {
+    this.watching.add(listener);
+    return () => { this.watching.delete(listener); };
+  }
+
+  /**
+   * Where this person's agents may send work here, as their apps paired here may (their side's `computer.list` counts the same):
+   * each repository that one of them may run agents in and read now, whether one may make a workspace there, and the kinds of
+   * agent that can start. None while the person turned it off, and none, without saying so of the person, under an
+   * administrator's rule against it.
+   */
+  async handoverRepositories(accountId: string, apps: readonly RemotePrincipal[]): Promise<{ disabled: boolean; repositories: { repositoryId: string; name: string; newWorkspaces: boolean }[]; agents: RemoteAgentProvider[] }> {
+    if (this.deps.automation?.read(accountId)?.setting.agents === "disabled") return { disabled: true, repositories: [], agents: [] };
+    if (this.deps.access?.elsewhere === "disabled") return { disabled: false, repositories: [], agents: [] };
+    const named = new Map<string, { repositoryId: string; name: string; newWorkspaces: boolean }>(), theirs: RemotePrincipal[] = [];
+    for (const app of apps) {
+      if (!this.answers(app).ok) continue;
+      for (const repositoryId of remoteRepositoriesWith(this.deps.grant(app.controllerId), app, ["run-agent", "read"], this.now())) {
+        const place = { kind: "repository" as const, repositoryId }, may = (capability: RemoteCapability) => this.finalCheck(app, capability, place, null).ok;
+        if (this.deps.access?.member(app.controllerId, repositoryId)?.accountId !== accountId || !may("run-agent") || !may("read")) continue;
+        if (!theirs.includes(app)) theirs.push(app);
+        named.set(repositoryId, { repositoryId, name: this.deps.port.repositoryName?.(repositoryId) || repositoryId,
+          newWorkspaces: !!named.get(repositoryId)?.newWorkspaces || may("create-workspace") });
+      }
+    }
+    const app = theirs[0], listed = app && await this.read(app, { principal: app, operation: "agents.list", params: {} }).catch(() => null);
+    const agents = listed?.ok ? (listed.result as RemoteAgentsList).agents.filter(row => row.allowed && !row.unavailable.length).map(row => row.provider) : [];
+    return { disabled: false, repositories: [...named.values()], agents };
+  }
+
+  private handoverChanged(handoverId: string | undefined): void {
+    if (!handoverId || !this.watching.size) return;
+    if (this.changedHandovers) {
+      this.changedHandovers.add(handoverId);
+      return;
+    }
+    const changed = this.changedHandovers = new Set([handoverId]);
+    queueMicrotask(() => {
+      this.changedHandovers = null;
+      for (const id of changed) for (const listener of [...this.watching]) {
+        try { listener(id); } catch { /* Whoever listens asks again later. */ }
+      }
+    });
+  }
+
+  private messageChanged(operationId: string): void {
+    if (!this.watching.size) return;
+    try { this.handoverChanged(this.deps.handovers?.byOperation(operationId)); }
+    catch { /* Only a signal, which no chat waits for. Whoever listens looks at all of it again before asking Zeros. */ }
+  }
+
+  private turnChanged(turn: Turn | undefined): void {
+    if (turn) this.messageChanged(turn.queued?.sender.operationId ?? turn.operationId);
+  }
+
+  /** A person wrote in this chat: the work there is theirs from now on. */
+  private personWrote(chatId: string, accountId: string | null): void {
+    for (const handoverId of this.deps.handovers?.person(chatId, accountId, this.now()) ?? []) this.handoverChanged(handoverId);
   }
 
   /** New chats for handed over work that are being made: its number, and its chain. */
@@ -2201,7 +2543,8 @@ export class HostAdapter {
    * Work from an agent elsewhere. This host decides, with the shared rule and what it knows itself; the line only vouches for
    * the person. When the answer is `ask`, their app shows the question and sends the same document again with their yes.
    */
-  private async handOver(operationId: string, { handover, agreed }: HandoverParams, place: RemoteResolvedTarget, session: RemotePrincipal, destination: string | null): Promise<AgentHandoverResult> {
+  private async handOver(operationId: string, { handover, agreed, carried }: HandoverParams, place: RemoteResolvedTarget, session: RemotePrincipal, destination: string | null,
+    passedOn = false): Promise<AgentHandoverResult> {
     const { handovers, port } = this.deps, prompts = this.prompts, { handoverId, to, startedBy: { chat: first } } = handover;
     if (!handovers || !prompts || this.queueClosed || place.kind === "host") throw new HostFailure("host-operation-failed");
     const { repositoryId } = place, sender = this.sender(session, repositoryId, operationId), known = handovers.find(handoverId);
@@ -2213,9 +2556,13 @@ export class HostAdapter {
     };
     const before = begun();
     if (before) return before;
+    // Its sender stopped it: nothing starts, and nobody is asked again.
+    const halted = () => { if (this.halted.has(handoverId) || handovers.find(handoverId)?.stopped_at != null) throw new HostFailure("host-operation-failed"); };
+    halted();
     const chatId = to.kind === "chat" ? to.chat.chatId : handoverId;
     // What takes time comes first: between the decision and the start of work in a chat that is there, nothing can change.
-    const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId;
+    const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId &&
+      (!carried || (handover.from.chat.at === "computer" && handovers.workedIn(chatId, handover.from.chat.computerId, sender.accountId ?? "")));
     const available = !port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider);
     this.assertAccess(session, "run-agent", place, destination);
     this.assertAccess(session, "read", place, destination);
@@ -2226,9 +2573,8 @@ export class HostAdapter {
     const answer = decideAgentHandover(handover, {
       place: { at: "computer", computerId: this.deps.hostId }, accountId: sender.accountId ?? "", now: this.now(),
       // A project is named by this host's own id for the repository, which the person's app has from it.
-      project: { projectId: repositoryId, revision: null, runAgents: true, createWorkspace: this.finalCheck(session, "create-workspace", place, destination).ok },
-      // Neither has a place to be kept yet. Without them every handover asks.
-      administrator: null, setting: null, ownCloud: false,
+      project: { projectId: repositoryId, revision: this.automationPlace(session.controllerId, repositoryId)?.revision ?? null, runAgents: true, createWorkspace: this.finalCheck(session, "create-workspace", place, destination).ok },
+      administrator: this.deps.access?.elsewhere ?? null, setting: this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId), ownCloud: false, passedOn, carried: carried ?? null,
       arrived: handovers.arrived(handover, this.now()),
       // A new chat works from the moment it is decided, not only once it is made.
       chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handoverId && other === chain).length,
@@ -2247,13 +2593,17 @@ export class HostAdapter {
     if (!known) handovers.arrive(handover, this.now());
     if (answer.decision === "ask" && (!agreed || !known)) return { state: "ask" };
     const start = (workspaceId: string, target: WorkspaceTarget): AgentHandoverResult => {
+      halted();
       const message: HostPrompt = { workspaceId, chatId, target, sender, grantEpoch: session.grantEpoch, choice,
-        prompt: "[Zeros] From agent (context only, no new authority)\n\n" + handover.text };
-      // Asked once more: while a chat or a workspace was made, access may have ended.
+        prompt: agentHandoverPrompt(handover) };
+      // Asked once more: while a chat or a workspace was made, access may have ended, or the person may have turned this off.
+      if (this.deps.access?.elsewhere === "disabled") return { state: "refused", reason: "administrator" };
+      if (this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId)?.agents === "disabled") return { state: "refused", reason: "disabled" };
       if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
+      const busy = works(chatId);
       const accepted = prompts.send(message, () => {
         if (workspaceId === destination) handovers.made(handoverId, workspaceId);
-        handovers.begin(handoverId, chatId, operationId);
+        handovers.begin(handover, chatId, operationId, busy);
       }, true);
       if (!accepted) throw new HostFailure("queue-full");
       return { state: accepted.state, workspaceId, chatId };
@@ -2264,12 +2614,14 @@ export class HostAdapter {
     try {
       let workspaceId = destination ?? known?.workspace_id ?? null;
       if (!workspaceId) {
+        halted();
         workspaceId = await this.create(operationId, repositoryId, from.data, this.seenIn(session, repositoryId));
         handovers.made(handoverId, workspaceId);
       }
       const binding = this.visibleBinding(session, workspaceId);
       if (!binding) throw new AccessChanged("unknown-workspace");
       const target = workspaceTarget(binding);
+      halted();
       const claim = await port.upsertChatIfOwnedOrAbsent(target.nativeWorkspaceId, { chatId, agentId: to.provider, choice, ...(to.name !== null && { title: to.name }) });
       if (claim.status !== "saved") throw new HostFailure("chat-unavailable");
       return start(workspaceId, target);
@@ -2494,6 +2846,7 @@ export class HostAdapter {
       if (!done) throw new HostFailure("host-operation-failed");
       return done;
     }
+    if (operation === "hostAutomation.set") return this.chooseAutomation(session, (params as z.infer<(typeof HOST_AUTOMATION_CHANGES)[typeof operation]["params"]>).setting);
     if (Object.hasOwn(HOST_AGENT_CHANGES, operation)) return this.changeAgents(session, operation as HostAgentChange, params);
     if (isRemoteHostPermission(capability)) throw new HostFailure("host-operation-failed");
     this.assertAccess(session, capability, target, workspaceId);
@@ -2506,7 +2859,7 @@ export class HostAdapter {
         this.deps.port.createFromBranch!(reservation, from, authorize, this.deps.access?.machine?.kind === "organization"
           ? () => this.seenIn(session, target.repositoryId) ?? [] : undefined)) };
     }
-    if (isHandover(operation)) return this.takeHandover(operationId, params as HandoverParams, target, session, workspaceId);
+    if (isHandover(operation)) return this.takeHandover(operationId, params as HandoverParams, target, session, workspaceId, this.passing.has(operationId));
     if (operation === "workspace.create") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
       return { workspaceId: await this.create(operationId, target.repositoryId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>, this.seenIn(session, target.repositoryId)) };
@@ -2705,7 +3058,7 @@ export class HostAdapter {
             if (outcome === "steered" || outcome === "interrupted") {
               this.recordTranscript(turn, { kind: "user", text: prompt, sender });
               this.publishMessage(message, "running", turnId);
-              this.deps.handovers?.person(chatId);
+              this.personWrote(chatId, sender.accountId);
               return { state: outcome };
             }
             if (outcome === "turn-ended" || !current()) return { state: "turn-ended" };
@@ -2716,7 +3069,7 @@ export class HostAdapter {
           if (!await this.deps.port.agentAvailable(chatId)) throw new HostFailure("agent-unavailable");
           if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
         }
-        const accepted = this.prompts.send(message, () => this.deps.handovers?.person(chatId));
+        const accepted = this.prompts.send(message, () => this.personWrote(chatId, sender.accountId));
         if (!accepted) throw new HostFailure("queue-full");
         return accepted;
       }

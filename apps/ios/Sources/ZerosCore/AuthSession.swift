@@ -49,6 +49,11 @@ public actor AuthSession {
     private var flight: Task<Access, Error>?
     private var wake: Task<Void, Never>?
     private var transitioning = false
+    private var signingOut = false
+    /// The wait before a refresh's next try.
+    private var backoff: Task<Void, Error>?
+    /// The sign-in as last refreshed while the Keychain couldn't keep it. The refresh token it replaced is spent.
+    private var unsaved: BoundRefresh?
     /// The tries at owed sign-outs on their way: one at each person's (`sub`) sign-outs of every session, one at the
     /// others. They never share one, so waiting for one person's never waits on another's or on the others.
     private var everywhereSends: [String: Task<Bool, Never>] = [:]
@@ -66,6 +71,18 @@ public actor AuthSession {
     /// The session (`sid`) of the sign-in the server last turned down in this run, beside the mark in the vault: should
     /// the Keychain not keep that mark, a Try again in this run still opens nothing from the saved copy.
     private var refusedSession: String?
+    /// A sign-in whose account waits for its deletion: the server lets it do nothing but restore the account. Kept in
+    /// memory only, so a relaunch asks you to sign in again.
+    private var condemned: Condemned?
+    private struct Condemned {
+        var reply: TokenReply
+        let hints: TokenReply.Hints
+        let method: String?, since: Date?
+        let deletion: String
+        var unbound: UnboundRefresh {
+            UnboundRefresh(sub: hints.sub, sid: hints.sid, refresh: reply.refresh_token, method: method, since: since)
+        }
+    }
 
     public init(config: NativeAuthConfig, accessGroup: String, cache: any ChatCache,
                 savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil },
@@ -143,6 +160,7 @@ public actor AuthSession {
                                      method: method, since: since)
             try saveActive(bound)
             publish(reply, hints, me)
+            wait(as: nil, sid: hints.sid)
             return me
         } catch let failure as AuthFailure where failure.isUpgrade {
             let hints = try reply.hints(config: wire.config)
@@ -156,8 +174,54 @@ public actor AuthSession {
         } catch AuthFailure.clientDisabled {
             throw AuthFailure.clientDisabled
         } catch {
+            if (error as? AuthHTTPError)?.code == "account_deleted", let hints = try? reply.hints(config: wire.config),
+               let deletion = try? await wire.scheduledDeletion(reply) {
+                wait(as: Condemned(reply: reply, hints: hints, method: method, since: since, deletion: deletion.id), sid: hints.sid)
+                throw AuthFailure.deletionScheduled(deletion.account)
+            }
             try? await wire.revoke(reply.access_token, scope: .current)
             throw AuthFailure.binding
+        }
+    }
+
+    /// Keeps the account that waits for its deletion, and signs in to it.
+    public func restoreAccount() async throws -> CloudMeResponse {
+        guard var waiting = condemned, !transitioning else { throw AuthFailure.signedOut }
+        transitioning = true
+        defer { transitioning = false }
+        // The screen may have stood there for longer than an access token lasts.
+        if Date(timeIntervalSince1970: try waiting.reply.hints(config: wire.config).exp).timeIntervalSince(now()) <= 60 {
+            waiting.reply = try await rotateUnbound(waiting.unbound)
+            condemned = waiting
+        }
+        do { try await wire.restoreAccount(waiting.reply.access_token, deletion: waiting.deletion) }
+        catch let error as AuthHTTPError where error.code == "deletion_not_pending" {
+            // Already restored: by a try whose answer was lost, or on the Mac.
+        }
+        condemned = nil
+        return try await bind(waiting.reply, method: waiting.method, since: waiting.since)
+    }
+
+    /// A new sign-in, `sid`, takes the place of the one that waited to restore its account.
+    private func wait(as next: Condemned?, sid: String) {
+        if let earlier = condemned, earlier.hints.sid != sid { signOutLater(earlier) }
+        condemned = next
+    }
+
+    /// Leaves the account that waits for its deletion as it is.
+    public func leaveAccount() {
+        guard let waiting = condemned else { return }
+        condemned = nil
+        signOutLater(waiting)
+    }
+
+    /// Owed until the server hears it, as any sign-out.
+    private func signOutLater(_ waiting: Condemned) {
+        try? changeVault { $0.pending.append(owed(waiting.unbound, scope: .current)) }
+        Task {
+            // One already on its way read what was owed before this.
+            await othersSend?.value
+            sendOwedSignOutsLater()
         }
     }
 
@@ -376,6 +440,14 @@ public actor AuthSession {
         return me
     }
 
+    /// Who the saved sign-in belongs to, from the saved copy, once the server refuses this version: the app shows what it
+    /// saved behind the update it asks for, and can check nothing.
+    public func outdatedOwner() async -> CloudMeResponse? {
+        guard terminal?.isUpgrade == true, let bound = try? vault.read()?.active, bound.refused != true,
+              let me = await savedIdentity(bound.account), me.user.id == bound.account.accountID else { return nil }
+        return me
+    }
+
     /// `action` runs once a refresh checks the saved sign-in, a read's as well as `verify`'s.
     public func whenChecked(_ action: @escaping @Sendable () -> Void) { checked = action }
 
@@ -400,7 +472,10 @@ public actor AuthSession {
     /// One try, without the backoff a checked sign-in's refresh waits out: offline, a read falls back to the saved
     /// copy at once, and the app checks again later on its own schedule.
     private func savedAccess() async throws -> AuthAccess {
+        let started = generation
         try await sendOwedSignOutsBeforeCheck()
+        // A sign-out that began meanwhile spends the same single-use refresh token.
+        guard started == generation, !transitioning else { throw AuthFailure.signedOut }
         do { return try await refreshedAccess(retry: false) }
         catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
         catch AuthFailure.refused {
@@ -411,10 +486,19 @@ public actor AuthSession {
     }
 
     private func saveActive(_ bound: BoundRefresh) throws {
+        unsaved = bound
         var record = try vault.read() ?? AuthRecord()
         record.active = bound
         record.unbound = nil
         try vault.write(record)
+        unsaved = nil
+    }
+
+    /// The sign-in to refresh or sign out: the saved one, as last refreshed.
+    private func active() throws -> BoundRefresh? {
+        guard let bound = try vault.read()?.active else { return nil }
+        guard let unsaved, unsaved.account == bound.account, unsaved.sid == bound.sid else { return bound }
+        return unsaved
     }
 
     private func rotateUnbound(_ value: UnboundRefresh) async throws -> TokenReply {
@@ -433,9 +517,19 @@ public actor AuthSession {
 
     private func rotate(_ stored: BoundRefresh, retry: Bool = true) async throws -> TokenReply {
         let started = generation
-        return try await wire.grant(["grant_type": "refresh_token", "refresh_token": stored.refresh], refreshing: retry) {
+        return try await wire.grant(["grant_type": "refresh_token", "refresh_token": stored.refresh], refreshing: retry,
+                                    pause: { try await self.pause($0) }) {
             try await self.checkRotation(started)
         }
+    }
+
+    /// The provider can ask for many minutes. A sign-out ends the wait, and refreshes the sign-in itself.
+    private func pause(_ seconds: TimeInterval) async throws {
+        guard !signingOut else { throw AuthFailure.signedOut }
+        let wait = Task { try await wire.sleep(seconds) }
+        backoff = wait
+        defer { backoff = nil }
+        do { try await wait.value } catch { throw signingOut ? AuthFailure.signedOut : error }
     }
 
     private func checkRotation(_ started: UUID) throws {
@@ -513,7 +607,7 @@ public actor AuthSession {
 
     private func refresh(retry: Bool = true) async throws -> Access {
         if let flight { return try await flight.value }
-        guard let bound = try vault.read()?.active else { throw AuthFailure.signedOut }
+        guard let bound = try active() else { throw AuthFailure.signedOut }
         let started = generation
         needsRefresh = true
         func check() async throws -> Access {
@@ -606,6 +700,7 @@ public actor AuthSession {
 
     public func monitorForeground(onFailure: @Sendable (AuthFailure) async -> Void = { _ in },
                                   onGap: @escaping @Sendable () async -> Void = {},
+                                  onHint: @escaping @Sendable (WorkspaceHint) async -> Void = { _ in },
                                   onOffer: @escaping @Sendable (URL?) async -> Void = { _ in },
                                   canConnect: @Sendable () async -> Bool = { true }) async {
         guard let events, current != nil else { return }
@@ -619,9 +714,10 @@ public actor AuthSession {
                 var request = wire.config.prepare(URLRequest(url: wire.config.api.appending(path: "v1/auth/events")), bearer: issued.bearer)
                 request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 if let cursor { request.setValue(String(cursor), forHTTPHeaderField: "Last-Event-ID") }
-                let consumed: @Sendable (Int64, Bool) async -> Void = { [weak self] cursor, gap in
+                let consumed: @Sendable (Int64, Bool, WorkspaceHint?) async -> Void = { [weak self] cursor, gap, hint in
                     guard let self, await self.consume(cursor, generation: started) else { return }
                     if gap { await onGap() }
+                    if let hint { await onHint(hint) }
                 }
                 #if DEBUG
                 let observer = EventObserver(consumed: consumed, offered: onOffer, diagnostics: wire.diagnostics)
@@ -687,6 +783,7 @@ public actor AuthSession {
     #endif
 
     public func cloudRead(_ source: URLRequest, owner: ChatCacheKey.Account, route: CloudReadRoute) async throws -> Data {
+        if let terminal { throw terminal }
         guard let url = source.url, url.scheme == "https", url.host == wire.config.api.host,
               url.port == nil, url.user == nil, url.password == nil, url.path.hasPrefix("/v1/"),
               owner.environment == wire.config.environment, owner.accountID == (current?.me ?? saved)?.user.id
@@ -722,7 +819,12 @@ public actor AuthSession {
     public func signOutOutcome(_ scope: AuthScope) async throws -> AuthSignOut {
         guard !transitioning else { throw AuthFailure.busy }
         transitioning = true
-        defer { transitioning = false }
+        signingOut = true
+        defer {
+            transitioning = false
+            signingOut = false
+        }
+        backoff?.cancel()
         if let flight { _ = try? await flight.value }
         if var unbound = try vault.read()?.unbound {
             var result: RevokeResult = .needsFreshBearer
@@ -753,7 +855,7 @@ public actor AuthSession {
         }
         // A refresh on its way can find the session already ended. Nothing is left to send the sign-out with then, so
         // only this device's holds: one of every session wasn't heard.
-        guard var bound = try vault.read()?.active else { return scope == .current ? .revoked : .refused }
+        guard var bound = try active() else { return scope == .current ? .revoked : .refused }
         var result: RevokeResult = .needsFreshBearer
         if let current, !needsRefresh, current.expiry.timeIntervalSince(now()) > 60 {
             result = await revoke(current.value, scope: scope)
@@ -809,6 +911,7 @@ public actor AuthSession {
         wake = nil
         current = nil
         saved = nil
+        unsaved = nil
         checked = nil
         cursor = nil
         terminal = nil

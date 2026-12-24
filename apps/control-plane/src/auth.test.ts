@@ -187,6 +187,10 @@ it.each(["client_phone", "client_android"])("admits a verified %s token through 
   expect((await result.json()).error.message).toBe(REACHED_DB);
 });
 
+const { otherDevicesOff } = vi.hoisted(() => ({ otherDevicesOff: vi.fn(async () => {}) }));
+vi.mock("./account-sessions.js", async importOriginal => ({
+  ...(await importOriginal<typeof import("./account-sessions.js")>()), takeOtherDevicesOff: otherDevicesOff,
+}));
 it("binds each native revoke route to its own signed client and keeps global revocation account-wide", async () => {
   const provider = new RailwayWorkOSProvider(config.auth, config.workos!);
   const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
@@ -220,6 +224,8 @@ it("binds each native revoke route to its own signed client and keeps global rev
   revoke.mockClear();
   const all = await logout("ios", bearers[2]!, "all");
   expect(all.status).toBe(200);
+  // Of all these requests only this one also takes devices off, for the person and sign-in it was made with.
+  expect(otherDevicesOff.mock.calls).toEqual([[poolStub, "user_example", ids[2]]]);
   expect(await all.json()).toEqual({ revoked: ids.length });
   expect(revoke.mock.calls.length).toBe(ids.length);
   expect(ids.every(id => revoke.mock.calls.some(([revoked]) => revoked === id))).toBe(true);

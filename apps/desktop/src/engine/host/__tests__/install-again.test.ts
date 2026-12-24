@@ -82,3 +82,30 @@ unix("says at an uninstall that the computer is still in somebody's account, unl
   expect(uninstall()).toEqual({ status: 0, said: expect.stringMatching(sentence) });
   expect(fs.readFileSync(join(root, "..", "profile-2", "ended"), "utf8")).toBe("host service disable --keep-key --profile");
 }, 90_000);
+
+unix("takes its own empty folders along, and can be installed again beside whatever stays", () => {
+  const { root, install, uninstall } = computer(), base = join(root, "..");
+  install(7);
+  expect(uninstall().status).toBe(0);
+  expect(fs.existsSync(base)).toBe(false);
+  install(7);
+  fs.writeFileSync(join(base, "notes"), "mine");
+  expect(uninstall().status).toBe(0);
+  expect(fs.readdirSync(base).sort()).toEqual(["install", "notes"]);
+  expect(install(7)).toEqual({ status: 0, said: expect.stringMatching(/^Installed /) });
+  fs.rmSync(join(base, "notes"));
+  expect(uninstall().status).toBe(0);
+  for (const kept of ["profile", "profile-2"]) {
+    install(7);
+    fs.mkdirSync(join(base, kept), { mode: 0o700 });
+    expect(uninstall().status).toBe(0);
+    expect(fs.readdirSync(base)).toEqual([kept]);
+    expect(install(7)).toEqual({ status: 0, said: expect.stringMatching(/^Installed /) });
+    fs.writeFileSync(join(root, "mine"), "");
+    expect(uninstall().status).toBe(1);
+    fs.rmSync(join(root, "mine"));
+    expect(uninstall().status).toBe(0);
+    fs.rmSync(join(base, kept), { recursive: true });
+    fs.rmdirSync(base);
+  }
+}, 90_000);

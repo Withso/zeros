@@ -1,0 +1,276 @@
+package build.zeros.core.home
+
+import build.zeros.core.ArchivedFilter
+import build.zeros.core.CloudClient
+import build.zeros.core.OrderedSaves
+import build.zeros.core.SavedReadOwner
+import build.zeros.core.SavedReads
+import build.zeros.core.WireJson
+import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceLists
+import build.zeros.core.WorkspaceListsState
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.live.LiveNotice
+import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
+import java.time.Clock
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.format.DateTimeParseException
+
+/** One organization's Home, as long as the person is in it. Everything it keeps runs on the one thread of [scope]. */
+public class OrganizationHome internal constructor(
+    private val account: AccountKey,
+    public val organizationId: String,
+    client: CloudClient,
+    accountPictures: AccountPictures,
+    private val preferences: HomePreferences,
+    private val saved: SavedReads,
+    private val saves: OrderedSaves,
+    private val scope: CoroutineScope,
+    clock: Clock,
+) {
+    /** What the agents are at, by workspace and session. */
+    private class Agents(
+        /** As last heard: while nothing is heard, an agent at work stays at work. */
+        val chats: Map<String, Map<String, LiveState>> = emptyMap(),
+        /** The workspaces that are heard of now. */
+        val current: Set<String> = emptySet(),
+        /** The others that were, with the workspace as it was read before that. */
+        val left: Map<String, Workspace?> = emptyMap(),
+    ) {
+        /**
+         * What it is at now. A machine that was read as stopped after it was last heard of has ended the work of its
+         * agent.
+         */
+        fun at(workspace: Workspace): Collection<LiveState> {
+            val id = workspace.id.lowercase()
+            val chats = chats[id].orEmpty().values
+            val hasEnded = id !in current && workspace.isAtRest && left[id] !== workspace
+            return if (hasEnded) chats - LiveState.Working else chats
+        }
+
+        operator fun minus(id: String) = Agents(chats - id, current - id, left - id)
+    }
+
+    private val lists = WorkspaceLists(account, organizationId, client, saved, scope, clock)
+    private val agents = MutableStateFlow(Agents())
+    private val unread = MutableStateFlow(UnreadWorkspaces())
+    private var isUnreadRestored = false
+    private val gone = mutableSetOf<String>()
+    private val open = MutableStateFlow<String?>(null)
+
+    public val icons: RepositoryIcons =
+        RepositoryIcons(account, organizationId, client, accountPictures, saved, saves, scope, clock)
+
+    public val state: StateFlow<HomeState> =
+        combine(lists.state, preferences.view, agents, unread, ::home)
+            .stateIn(scope, SharingStarted.Eagerly, HomeState(organizationId))
+
+    /** The workspaces whose agents the live connection should tell about, the open one first. */
+    internal val followed: Flow<List<String>> =
+        combine(lists.state, open) { lists, open ->
+            val active =
+                lists.active.workspaces
+                    .orEmpty()
+                    .sortedByDescending { it.updated ?: Instant.MIN }
+                    .map { it.id.lowercase() }
+            (listOfNotNull(open) + active).distinct()
+        }.distinctUntilChanged()
+
+    /** The server answered as if the organization didn't exist, which it does once the account's access has ended. */
+    internal val isRefused: Flow<Boolean> =
+        lists.state.map { it.active.failure?.status == NOT_FOUND }.distinctUntilChanged()
+
+    init {
+        scope.launch { restoreUnread() }
+        scope.launch {
+            preferences.restored()
+            launch { lists.load(ArchivedFilter.Exclude) }
+            preferences.view.filter { it.includesArchived }.first()
+            // From now on every refresh reads it as well.
+            lists.load(ArchivedFilter.Only)
+        }
+    }
+
+    /** Reads everything again. False when the server didn't answer. */
+    public suspend fun refresh(): Boolean =
+        scope
+            .async {
+                launch { icons.refresh(asked = true) }
+                lists.refresh()
+                !home(lists.state.value, preferences.view.value, agents.value, unread.value).isMissed
+            }.await()
+
+    /** There is reason to think that what couldn't be read can be read now. */
+    internal fun catchUp() {
+        scope.launch {
+            launch { icons.catchUp() }
+            if (state.value.isMissed) lists.refresh()
+        }
+    }
+
+    public fun change(change: (HomeView) -> HomeView) {
+        scope.launch { preferences.change(change) }
+    }
+
+    /** The workspace on screen, or null when it is left. Opening one reads what its agent finished. */
+    public fun show(workspaceId: String?) {
+        scope.launch {
+            val id = workspaceId?.lowercase()
+            open.value = id
+            if (id == null) return@launch
+            note(unread.value.read(id))
+            if (preferences.view.value.opened
+                    .firstOrNull() != id
+            ) {
+                preferences.change { it.open(id) }
+            }
+        }
+    }
+
+    internal fun notice(notice: LiveNotice) {
+        when (notice) {
+            LiveNotice.Everything -> {
+                scope.launch { lists.refresh() }
+            }
+
+            is LiveNotice.WorkspaceChanged -> {
+                if (notice.organizationId.equals(organizationId, ignoreCase = true)) lists.changed(notice.workspaceId)
+            }
+
+            is LiveNotice.WorkspaceRemoved -> {
+                val id = notice.workspaceId.lowercase()
+                gone += id
+                lists.remove(id)
+                agents.value -= id
+                note(unread.value.forget(id))
+            }
+        }
+    }
+
+    /** What the live connection says now. A workspace that is missing isn't heard of, which is never the same as idle. */
+    internal fun heard(turns: Map<String, Map<String, LiveState>>) {
+        val before = agents.value
+        val lists = lists.state.value
+        val known =
+            (lists.active.workspaces.orEmpty() + lists.archived.workspaces.orEmpty()).associateBy { it.id.lowercase() }
+        val heard = turns.filterKeys { it in known }
+        val left = (before.current - heard.keys).associateWith { known[it] }
+        agents.value = Agents(before.chats + heard, heard.keys, before.left - heard.keys + left)
+        val news = heard.filter { (id, chats) -> before.chats[id] != chats }
+        note(news.entries.fold(unread.value) { all, (id, chats) -> all.heard(id, chats, isOpen = id == open.value) })
+    }
+
+    private fun note(next: UnreadWorkspaces) {
+        if (next == unread.value) return
+        unread.value = next
+        if (isUnreadRestored) saveUnread()
+    }
+
+    private suspend fun restoreUnread() {
+        val copy = saved.read(account, owner, UNREAD)?.let { decoded(it.value) }
+        val restored =
+            unread.value
+                .after(copy ?: UnreadWorkspaces(), agents.value.chats, open.value)
+                .let { gone.fold(it, UnreadWorkspaces::forget) }
+        unread.value = restored
+        isUnreadRestored = true
+        if (restored != (copy ?: UnreadWorkspaces())) saveUnread()
+    }
+
+    private fun saveUnread(): Unit = saves.save(owner, UNREAD, WireJson.encodeToString(unread.value))
+
+    private fun decoded(value: String): UnreadWorkspaces? =
+        try {
+            WireJson.decodeFromString<UnreadWorkspaces>(value)
+        } catch (_: SerializationException) {
+            null
+        }
+
+    private val owner get() = SavedReadOwner.Organization(organizationId)
+
+    private fun home(
+        lists: WorkspaceListsState,
+        choices: HomeView,
+        agents: Agents,
+        unread: UnreadWorkspaces,
+    ): HomeState {
+        val needed = listOfNotNull(lists.active, lists.archived.takeIf { choices.includesArchived })
+        val rows =
+            needed
+                .flatMap { it.workspaces.orEmpty() }
+                .map { row(it, agents, unread) }
+                .sortedWith(compareByDescending<HomeRow> { it.updatedAt ?: Instant.MIN }.thenBy { it.id })
+        val sharesTeam = rows.any { it.workspace.following != null }
+        val missing = needed.filter { it.workspaces == null }
+        return HomeState(
+            organizationId = organizationId,
+            content =
+                when {
+                    rows.any { it.owner != null } -> HomeContent.Rows
+                    missing.any { it.failure != null } -> HomeContent.Unavailable
+                    missing.isNotEmpty() -> HomeContent.Loading
+                    else -> HomeContent.Empty
+                },
+            rows = rows,
+            view = if (sharesTeam) choices else choices.withoutOwners,
+            sharesTeam = sharesTeam,
+            isMissed = needed.any { it.failure != null },
+        )
+    }
+
+    private fun row(
+        workspace: Workspace,
+        agents: Agents,
+        unread: UnreadWorkspaces,
+    ): HomeRow {
+        val isUnread = workspace.id.lowercase() in unread
+        val chats = agents.at(workspace)
+        val status = AgentStatus.of(workspace.machineFailed || workspace.setupFailed, chats, isUnread)
+        return HomeRow(
+            workspace = workspace,
+            status = status,
+            state = RowState.of(workspace, chats, status),
+            owner =
+                when {
+                    workspace.following == null || workspace.creatorUserId == account.accountId -> WorkspaceOwner.Mine
+                    workspace.following || workspace.pinned == true -> WorkspaceOwner.Following
+                    else -> null
+                },
+            pullRequests = workspace.pullRequestMarks,
+            isUnread = isUnread,
+            // The first screen that can write a message brings the drafts.
+            hasDraft = false,
+            updatedAt = workspace.updated,
+            createdAt = instant(workspace.createdAt),
+        )
+    }
+
+    private val Workspace.updated: Instant? get() = instant(activeAt) ?: instant(createdAt)
+
+    private fun instant(text: String?): Instant? =
+        try {
+            text?.let { OffsetDateTime.parse(it).toInstant() }
+        } catch (_: DateTimeParseException) {
+            null
+        }
+
+    private companion object {
+        const val UNREAD = "unread"
+        const val NOT_FOUND = 404
+    }
+}

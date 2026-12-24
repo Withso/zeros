@@ -17,7 +17,7 @@ const f = vi.hoisted(() => ({
   securityConstructor: vi.fn(), securityStart: vi.fn(), securityNotify: vi.fn(), securityStop: vi.fn(async () => {}),
   brokerConstructor: vi.fn(), broker: { stop: vi.fn(async () => {}) },
   cloud: vi.fn(), lifecycle: { start: vi.fn() }, lifecycleStop: vi.fn(async () => {}),
-  startLocalCommands: vi.fn(), localCommandsStop: vi.fn(async () => {}), localCommandSignals: { close: vi.fn(async () => {}) },
+  startLocalCommands: vi.fn(), localCommandsStop: vi.fn(async () => {}), localCommandSignals: { close: vi.fn(async () => {}) }, stopHandoverSignals: vi.fn(async () => {}),
   teamSharing: { signals: { close: vi.fn(async () => {}) } },
   api: { credentials: { close: vi.fn(async () => {}) }, service: {} },
   runtimeUpdates: { close: vi.fn() },
@@ -91,7 +91,7 @@ beforeEach(() => {
     routes: f.routes, proxy: f.proxy, api: f.api, connections: f.relay, workers: {}, relay: roles.relay ? f.relay : null,
     lifecycle: roles.lifecycle ? f.lifecycle : null, loginChanges: roles.relay ? f.loginChanges : null,
     runtimeUpdates: f.runtimeUpdates, stopLiveRecovery: f.stopLiveRecovery,
-    startLocalCommands: roles.lifecycle ? f.startLocalCommands : () => async () => {}, localCommandSignals: f.localCommandSignals,
+    startLocalCommands: roles.lifecycle ? f.startLocalCommands : () => async () => {}, localCommandSignals: f.localCommandSignals, stopHandoverSignals: f.stopHandoverSignals,
     startAuthority: () => async () => {},
     teamSharing: f.teamSharing, ...(config.cloudV2.devicePresenceLease || config.cloudV2.relayClientLease ? { processLease: f.processLease } : {}),
     ...(config.cloudV2.deployDrain ? { deployDrain: f.drain } : {}),
@@ -221,7 +221,7 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(f.stopNotifications).toHaveBeenCalledOnce(); expect(f.workos.stop).toHaveBeenCalledOnce(); expect(f.securityStop).toHaveBeenCalledOnce();
     expect(f.promptSignals.wakeAll).toHaveBeenCalledOnce(); expect(f.promptChanges.stop).toHaveBeenCalledOnce();
     expect(f.api.credentials.close).toHaveBeenCalledOnce();
-    expect(f.localCommandSignals.close).toHaveBeenCalledOnce(); expect(f.localCommandsStop).toHaveBeenCalledOnce();
+    expect(f.localCommandSignals.close).toHaveBeenCalledOnce(); expect(f.localCommandsStop).toHaveBeenCalledOnce(); expect(f.stopHandoverSignals).toHaveBeenCalledOnce();
     expect(f.teamSharing.signals.close).toHaveBeenCalledOnce();
     expect(f.stopLiveRecovery).toHaveBeenCalledOnce();
     expect(f.promptSignals.wakeAll.mock.invocationCallOrder[0]).toBeLessThan(f.server.close.mock.invocationCallOrder[0]!);

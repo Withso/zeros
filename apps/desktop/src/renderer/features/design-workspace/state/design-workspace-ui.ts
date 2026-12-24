@@ -565,10 +565,12 @@ export const useDesignWorkspaceUiStore = create<DesignWorkspaceUiStore>(
       }));
     },
 
-    setViewport(workspaceId, viewport, owner) {
+    // A camera gesture starts from the whole view and lands later. Whatever was
+    // selected or opened meanwhile is newer than the copy it still carries.
+    setViewport(workspaceId, { zoom, panX, panY }, owner) {
       if (owner && (owner.workspaceId !== workspaceId || !isCurrentDesignPageOwner(owner))) return;
       set((state) => ({
-        byWorkspace: updateWorkspaceView(state.byWorkspace, workspaceId, viewport),
+        byWorkspace: updateWorkspaceView(state.byWorkspace, workspaceId, { zoom, panX, panY }),
       }));
     },
 

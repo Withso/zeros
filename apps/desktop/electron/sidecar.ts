@@ -1495,7 +1495,7 @@ async function doSpawnEngine(
         void mcpControl.receive(controlValue);
         return;
       }
-      if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === "handover.request") {
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && (controlValue.type === "handover.request" || controlValue.type === "handover.cancel")) {
         if (currentMcpChild()) handoverRequest?.(controlValue);
         return;
       }

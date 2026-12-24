@@ -21,7 +21,7 @@ const command = isAlphaChannel
   ? "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh && ~/.local-zeros-alpha/install/zeros setup"
   : "zeros host invite";
 const damaged = "This invitation isn’t valid. Copy it again from the other computer.";
-const expired = "This invitation has expired. Make a new one on the other computer.";
+const expired = "This invitation has expired. Run the command there again.";
 const unavailable = "Couldn’t reach the other computer. Check that it’s online and try again.";
 const named = z.strictObject({ name: z.string(), expiresAt: z.int().positive(), invitation: RelayInvitationSchema });
 
@@ -179,8 +179,8 @@ export function AddMachine({ onClose }: Close) {
               </div>
             ) : (
               <>
-                <div className="bg-bg2 flex h-8 items-center justify-between gap-2 rounded-md pr-1 pl-3">
-                  <code className="text-fg1 min-w-0 truncate font-mono text-xs">{command}</code>
+                <div className="bg-bg2 flex items-start justify-between gap-2 rounded-md py-1 pr-1 pl-3">
+                  <code className="text-fg1 min-w-0 py-1 font-mono text-xs break-all">{command}</code>
                   <IconButton size="compact" label="Copy command" onClick={() => void copyToClipboardWithFallback(command)
                     .then(ok => ok ? toast.success("Copied") : toast.error("Could not copy"))}><Copy /></IconButton>
                 </div>
@@ -188,6 +188,7 @@ export function AddMachine({ onClose }: Close) {
                   aria-invalid={problem ? true : undefined} aria-description={problem} rows={3} disabled={!ready || !!attempt}
                   autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off"
                   onInput={event => { setFilled(!!event.currentTarget.value.trim()); setProblem(undefined); }} />
+                <p className="text-fg3 text-xs">It works once, for ten minutes. Too late, or the window is closed? Run the command again to get a new one.</p>
               </>
             )}
           </DialogBody>

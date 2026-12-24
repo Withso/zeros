@@ -97,8 +97,8 @@ async function app({ paired = true, feature = true, project = true }: Options = 
         snapshot: { order: order(), workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false } });
       send({ kind: "event", order: order(), event: { workspaceId: ids[1], chatId: ids[9], turnId: ids[3], ...event } });
     };
-    const falls = (silent: boolean) => {
-      Object.assign(hosts[0]!, { connected: !silent, reconnects: true });
+    const falls = (silent: boolean, paused?: boolean) => {
+      Object.assign(hosts[0]!, { connected: !silent, reconnects: true, paused });
       for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: structuredClone(hosts) });
     };
     Object.assign(window, { calls, expire, works, falls, __ZEROS_NATIVE__: {
@@ -178,6 +178,13 @@ it("shows an agent at work there in the row and the tab, and that its computer w
     // Its workspace is still open, so main is told to go on trying it.
     await expect.poll(async () => (await watches()).slice(before)).toEqual([[HOST]]);
     await picture("remote-offline");
+    const falls = (paused: boolean) => page.evaluate(paused => (window as unknown as { falls(silent: boolean, paused: boolean): void }).falls(true, paused), paused);
+    await falls(true);
+    await row.getByText("Paused by Zeros").waitFor({ timeout: 10_000 });
+    expect(await row.innerText()).not.toMatch(/Offline|Working|Needs/);
+    await picture("remote-paused");
+    await falls(false);
+    await row.getByText("Offline").waitFor({ timeout: 10_000 });
   } finally { await page.close(); }
 }, 60_000);
 

@@ -46,6 +46,7 @@ export const LocalLinkPill = memo(function LocalLinkPill({
   fallback,
   selected = false,
   appearance = "pill",
+  hint,
   className,
 }: {
   href: string;
@@ -56,6 +57,8 @@ export const LocalLinkPill = memo(function LocalLinkPill({
    *  the name, then a 16px logo, with no pill. On hover only the name takes
    *  the bg1-hover fill (the pane's own hover), with no border. */
   appearance?: "pill" | "sender";
+  /** Instead of the link's own address, for a chat that no such link leads to. */
+  hint?: string;
   className?: string;
 }) {
   const context = useLocalLinks();
@@ -125,9 +128,9 @@ export const LocalLinkPill = memo(function LocalLinkPill({
   return (
     <Tooltip
       label={
-        available
+        hint ?? (available
           ? `${[label, organization, locked && "Private"].filter(Boolean).join(" · ")} — ${href}`
-          : `Unavailable ${link.kind} — ${href}`
+          : `Unavailable ${link.kind} — ${href}`)
       }
     >
       <Button

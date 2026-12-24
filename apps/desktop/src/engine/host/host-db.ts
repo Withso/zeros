@@ -1202,6 +1202,84 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE TABLE host_stopped_chats (chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
     `,
   },
+  {
+    version: 26,
+    name: "what each person lets agents elsewhere start",
+    sql: `
+      CREATE TABLE host_automation (
+        account_id    TEXT PRIMARY KEY,
+        setting       TEXT NOT NULL CHECK (json_valid(setting)),
+        -- The app that chose it last. Work that Zeros' server passes on has no more rights than this app.
+        controller_id TEXT NOT NULL,
+        chosen_at     INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      -- "Every repository, also those you add later" stays while the list names no device of the owner, as when they may not
+      -- connect computers for a time. It gives nothing then, and the server never lists a removed device again.
+      DROP TRIGGER host_personal_projects_listed;
+      CREATE TRIGGER host_personal_projects_listed AFTER UPDATE OF document ON host_directory
+        BEGIN
+          DELETE FROM host_personal_projects
+          WHERE machine_id IS NOT NEW.machine_id OR machine_id IS NOT json_extract(NEW.document, '$.machine.machineId')
+            OR owner_id IS NOT json_extract(NEW.document, '$.machine.ownerId')
+            OR json_extract(NEW.document, '$.machine.kind') IS NOT 'personal';
+        END;
+    `,
+  },
+  {
+    version: 27,
+    name: "how far agents have handed work on",
+    sql: `
+      -- Set when the work begins, and empty for what began before this version.
+      ALTER TABLE host_handovers ADD COLUMN depth INTEGER CHECK (depth BETWEEN 1 AND 3);
+      ALTER TABLE host_handovers ADD COLUMN hand_ons INTEGER CHECK (hand_ons > 0);
+      ALTER TABLE host_handovers ADD COLUMN person_at INTEGER;
+      -- The chat elsewhere in which the person wrote. Empty: they wrote in this one, later.
+      ALTER TABLE host_handovers ADD COLUMN began_in TEXT CHECK (json_valid(began_in));
+      -- The computer whose chat sent it, from its arrival on. Empty for Cloud.
+      ALTER TABLE host_handovers ADD COLUMN sent_from TEXT;
+      -- When each person last wrote in a chat here.
+      CREATE TABLE host_chat_people (
+        chat_id    TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        wrote_at   INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, account_id)
+      ) WITHOUT ROWID;
+    `,
+  },
+  {
+    version: 28,
+    name: "work that agents hand over through Zeros",
+    sql: `
+      -- One row for each piece of work Zeros' server offered, by its number. The document itself is never here:
+      -- Zeros sends it again with a person's answer, and its digest has to match.
+      CREATE TABLE host_server_handovers (
+        handover_id TEXT PRIMARY KEY CHECK (handover_id = lower(handover_id)),
+        digest      TEXT NOT NULL CHECK (length(digest) = 64),
+        arrived_at  INTEGER NOT NULL,
+        -- By this host's own clock: after it, a person's answer is too late.
+        deadline    INTEGER NOT NULL,
+        -- While it asks: this host's number for the question, saved before the question goes out, and since when.
+        challenge   TEXT,
+        asked_at    INTEGER,
+        -- Its newest report, numbered, and the newest that Zeros confirmed.
+        counter     INTEGER NOT NULL DEFAULT 0,
+        state       TEXT,
+        report      TEXT CHECK (report IS NULL OR json_valid(report)),
+        sent        INTEGER NOT NULL DEFAULT 0,
+        CHECK ((report IS NULL) = (counter = 0) AND (state IS NULL) = (counter = 0))
+      ) WITHOUT ROWID;
+      CREATE INDEX host_server_handovers_unsent ON host_server_handovers (arrived_at) WHERE counter > sent;
+      CREATE INDEX host_server_handovers_open ON host_server_handovers (state, deadline);
+    `,
+  },
+  {
+    version: 29,
+    name: "work that its sender stopped",
+    sql: `
+      -- When the agent that handed it over stopped it. Nothing of it starts after that, however a yes comes.
+      ALTER TABLE host_handovers ADD COLUMN stopped_at INTEGER;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never
