@@ -639,11 +639,15 @@ export class AcpSession {
   private stopUnasked(tool: string) {
     // Before the first turn it is only what a resumed chat did earlier.
     if (this.settings.posture !== "ask" || this.cancelTimer || !this.lastTurn) return;
-    const mode = this.options.find((o) => o.category === "mode")?.currentValue ?? this.modes?.currentModeId;
-    const message = this.guard?.unasked?.(tool, typeof mode === "string" ? mode : undefined);
+    const message = this.guard?.unasked?.(tool, this.modeId());
     if (!message) return;
     this.emit({ sessionUpdate: "error_notice", noticeId: randomUUID(), severity: "error", message });
     this.cancel();
+  }
+
+  private modeId(): string | undefined {
+    const mode = this.options.find((o) => o.category === "mode")?.currentValue ?? this.modes?.currentModeId;
+    return typeof mode === "string" ? mode : undefined;
   }
 
   private emitConfig() {
@@ -680,7 +684,7 @@ export class AcpSession {
     if (!options.success || typeof tool.toolCallId !== "string")
       return cancelled;
     this.askedTools.add(tool.toolCallId);
-    if (this.guard?.decide(tool, this.mcpServerNames) === "allow") {
+    if (this.guard?.decide(tool, this.mcpServerNames, this.modeId()) === "allow") {
       const allow = options.data.find((o) => o.kind === "allow_once");
       if (allow) return { outcome: { outcome: "selected", optionId: allow.optionId } };
     }

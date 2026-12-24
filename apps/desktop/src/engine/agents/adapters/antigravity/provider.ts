@@ -50,7 +50,7 @@ export const antigravityProvider: AcpProviderDescriptor = {
       return { cwd: context.cwd, env: context.env ?? {}, args: [...await antigravityAcpArgs(false), ...args], guard };
     }
     const keyed = credential?.method === "api-key";
-    const args = await antigravityAcpArgs(keyed), asks = askFirst(keyed ? antigravityApiKeyDir() : undefined, context.env?.HOME);
+    const args = await antigravityAcpArgs(keyed), asks = askFirst(context.cwd, keyed ? antigravityApiKeyDir() : undefined, context.env?.HOME);
     return { cwd: context.cwd, env: context.env ?? {}, args: [...args, ...(asks?.args ?? [])], guard: asks?.guard };
   },
   account: {
