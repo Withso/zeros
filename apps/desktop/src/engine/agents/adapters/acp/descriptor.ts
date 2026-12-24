@@ -46,7 +46,7 @@ export interface AcpSessionGuard {
   /** What needs no person. May name the tool as the host knows it. */
   decide(toolCall: Record<string, unknown>, mcpServers: readonly string[], modeId?: string): "allow" | "ask";
   /** What to say when this tool ran in a mode that asks, without a question before it. Then the turn is stopped. */
-  unasked?(tool: string, modeId: string | undefined): string | undefined;
+  unasked?(tool: string, modeId: string | undefined, input?: unknown): string | undefined;
 }
 
 export interface AcpExtensionContext {
