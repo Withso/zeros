@@ -2068,6 +2068,10 @@ describe("work for another computer", () => {
       ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "bypass" });
       await tool("session.create", there, "three");
       expect(card(2)).toEqual(["Claude · Default model", "New workspace in web", "Uses your Claude sign-in in Cloud"]);
+      // "Always" holds for their chats that ask for every step as well, so it says there what it opens.
+      elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: "web", always: "web" });
+      await tool("session.create", there, "four");
+      expect(card(3)).toEqual(["Claude · Default model", "New workspace in web", "Uses your Claude sign-in in Cloud", alone]);
     });
 
     it("says the chat's own mode, whatever the agent says of itself", async () => {

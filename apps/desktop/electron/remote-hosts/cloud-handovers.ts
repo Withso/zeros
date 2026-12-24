@@ -12,11 +12,11 @@ const SEND_MS = 60_000, HELD_MS = 40_000, FULL_MS = 3_000, AGAIN_MS = 2_000, SET
 const uuid = z.uuid(), id = z.string().min(1).max(256);
 const refusal = z.object({ error: z.object({ message: z.string().min(1) }) });
 const answer = z.union([
-  z.object({ state: z.literal("ask"), organization: z.object({ id: uuid, name: z.string(), personal: z.boolean() }) }),
+  z.object({ state: z.literal("ask"), organization: z.object({ id: uuid, name: z.string(), personal: z.boolean() }), always: z.string().min(1).optional() }),
   z.object({ state: z.literal("refused"), reason: z.enum(Object.keys(AGENT_HANDOVER_REFUSALS) as [AgentHandoverRefusal]) }),
   z.object({ state: z.enum(["queued", "running", "started", "dropped"]), organizationId: uuid, workspaceId: uuid, chatId: uuid }),
 ]);
-const places = z.object({ organizations: z.array(z.object({ id: uuid, name: z.string(), agents: z.array(z.string()), projects: z.array(z.object({ projectId: id, name: z.string() })) })) });
+const places = z.object({ organizations: z.array(z.object({ id: uuid, name: z.string(), agents: z.array(z.string()), projects: z.array(z.object({ projectId: id, name: z.string(), always: z.boolean().default(false) })) })) });
 const chatState = z.object({ state: z.enum(HANDOVER_CHAT_STATES), revision: z.string() });
 const stopped = z.object({ result: z.enum(HANDOVER_STOPS) });
 const messages = z.object({ data: z.array(z.object({ id: z.string(), content: z.unknown(), createdAt: z.string() })), hasMore: z.boolean() });
@@ -30,43 +30,50 @@ export class HandoverRefused extends Error { constructor(message: string, readon
 export interface CloudAsker { organization?: string | null | undefined; computer: string }
 const asked = ({ organization, computer }: CloudAsker, query: Record<string, string> = {}) => new URLSearchParams({ ...query, ...(organization && { organization }), computer }).toString();
 
+/** `own`: work from a chat on this Mac, which begins without a question where the person has chosen so. What the app only carries
+ * for another computer always asks. `always`: with their yes, later work in that project begins without one too. */
+export interface CloudTerms { organization?: string | null; own?: boolean; always?: boolean }
+
 /** Cloud as a place for an agent's work. The server decides about each piece and knows what became of it. `organization`: an
  * organization's computer asks, and Zeros then answers for that organization alone. */
 export class CloudHandovers {
   constructor(private readonly request: MachineRequest) {}
 
   /** Null where this person can't start work in Cloud. Rejects when it can't be asked now. */
-  async row(organization: string | null = null, timeoutMs?: number): Promise<HandoverComputer | null> {
+  async row({ organization = null, own = false }: CloudTerms = {}, timeoutMs?: number): Promise<HandoverComputer | null> {
     const found = await this.places(organization, timeoutMs);
     if (!found.length) return null;
     // Two organizations can have a project of one name, and an agent has to tell them apart.
     const repositories = found.flatMap(({ name: owner, projects }) => projects.map(({ projectId, name }) => ({ repository: projectId, name: found.length > 1 ? `${name} (${owner})` : name, newWorkspaces: true })));
     const agents = REMOTE_AGENT_PROVIDERS.filter(provider => found.some(({ agents }) => agents.includes(provider)));
-    return { computer: CLOUD, name: NAME, online: true, takesWork: repositories.length && agents.length ? "asks" : "no", repositories, agents, note: NOTE };
+    const always = own && found.every(({ projects }) => projects.every(project => project.always));
+    return { computer: CLOUD, name: NAME, online: true, takesWork: !repositories.length || !agents.length ? "no" : always ? "yes" : "asks", repositories, agents, note: NOTE };
   }
 
-  async deliver(handover: AgentHandover, agreed: boolean, organization: string | null = null): Promise<HandoverSent> {
-    const ask = async (yes: boolean) => {
-      const reply = await this.request("POST", ROOT, { handover, agreed: yes, ...(organization && { organization }) }, { timeoutMs: SEND_MS }).catch(() => null);
+  async deliver(handover: AgentHandover, agreed: boolean, { organization = null, own = false, always = false }: CloudTerms = {}): Promise<HandoverSent> {
+    const ask = async (yes: boolean, terms = "") => {
+      const reply = await this.request("POST", ROOT + terms, { handover, agreed: yes, ...(organization && { organization }) }, { timeoutMs: SEND_MS }).catch(() => null);
       return reply && reply.status < 500 ? reply : null;
     };
-    let reply = await ask(agreed);
-    if (!reply && !agreed && !(reply = await ask(false))) return { state: "failed", message: "Cloud didn't answer. Nothing was started there." };
-    // The yes may have arrived. Asking for the same number without it can't begin anything, and says once it has begun.
+    // In the address, where an older server passes over them and asks.
+    let reply = await ask(agreed, agreed ? always ? "?always=1" : "" : own ? "?begin=1" : "");
+    const mayHaveBegun = agreed || own;
+    if (!reply && !mayHaveBegun && !(reply = await ask(false))) return { state: "failed", message: "Cloud didn't answer. Nothing was started there." };
+    // It may have arrived. Asking for the same number without a yes can't begin anything, and says once it has begun.
     for (const from = Date.now(); !reply;) {
       if (Date.now() - from >= SETTLED_MS) return { state: "unknown" };
       await new Promise(resolve => setTimeout(resolve, AGAIN_MS));
       const now = await ask(false), known = now && answer.safeParse(now.data).data;
-      if (known && "chatId" in known) reply = now;
+      if (known && ("chatId" in known || (!agreed && known.state === "ask"))) reply = now;
     }
     const { status, data } = reply, result = answer.safeParse(data).data;
     if (status === 200 && result) {
       if (result.state === "refused") return result;
       if (result.state !== "ask") return { ...result, computer: NAME };
       const { to } = handover, project = to.kind === "chat" ? null : (await this.places(organization).catch(() => [])).flatMap(({ projects }) => projects).find(({ projectId }) => projectId === to.projectId);
-      return { state: "ask", computer: NAME, repository: project?.name ?? null, ...(!result.organization.personal && { owner: result.organization.name }) };
+      return { state: "ask", computer: NAME, repository: project?.name ?? null, ...(!result.organization.personal && { owner: result.organization.name }), ...(own && result.always !== undefined && { always: result.always }) };
     }
-    if (status === 200) return agreed ? { state: "unknown" } : { state: "failed", message: "Cloud's answer can't be read. Nothing was started there." };
+    if (status === 200) return mayHaveBegun ? { state: "unknown" } : { state: "failed", message: "Cloud's answer can't be read. Nothing was started there." };
     return { state: "failed", message: this.said(status, data) ?? "Cloud didn't take this work." };
   }
 
