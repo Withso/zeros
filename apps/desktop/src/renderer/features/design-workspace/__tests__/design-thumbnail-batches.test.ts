@@ -138,3 +138,49 @@ it("keeps as many batches at the engine as it runs at once, so one composes whil
   await Promise.all(requests);
   expect(render.mock.calls.map(call => call[1].map(frame => frame.file))).toEqual([["a.html", "b.html"], ["c.html", "d.html"], ["e.html", "f.html"]]);
 });
+
+it("gives the place of requests taken back to the group that is wanted next", async () => {
+  const finish: Array<() => void> = [];
+  const render = vi.fn<DesignThumbnailBatchRender>((_group, frames, signal) => new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    finish.push(() => resolve({ pictures: frames.map(frame => pictureOf(frame.file, frame.sourceVersion)), stale: [], failed: [] }));
+  }));
+  const { batches, tick } = harness(render, 2, 2);
+  const recall = new AbortController();
+  const far = ["a", "b", "c", "d", "e", "f"].map(name => batches.request(group, { file: `${name}.html`, sourceVersion: version(1) }, undefined, recall.signal));
+  const answers = Promise.allSettled(far);
+  expect(batches.usage()).toEqual({ waiting: 2, batches: 2 });
+  recall.abort(new Error("made way"));
+  // The oldest batch may be nearly done and keeps going. The one behind it
+  // and the one that never left are gone.
+  expect(render.mock.calls.map(call => call[2].aborted)).toEqual([false, true]);
+  expect(batches.usage().waiting).toBe(0);
+  const wanted = batches.request({ ...group, maxDimension: 384 }, { file: "x.html", sourceVersion: version(1) });
+  const again = ["c", "d"].map(name => batches.request(group, { file: `${name}.html`, sourceVersion: version(1) }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  // The full batch behind it doesn't overtake the wanted one.
+  expect(render).toHaveBeenCalledTimes(2);
+  tick();
+  expect(render.mock.calls.slice(2).map(call => call[1].map(frame => frame.file))).toEqual([["x.html"]]);
+  while (finish.length) { for (const done of finish.splice(0)) done(); await new Promise(resolve => setTimeout(resolve, 0)); }
+  await Promise.all([wanted, ...again]);
+  expect((await answers).map(answer => answer.status === "fulfilled" ? "pictured" : (answer.reason as Error).message))
+    .toEqual(["pictured", "pictured", "made way", "made way", "made way", "made way"]);
+  await expect(batches.request(group, { file: "g.html", sourceVersion: version(1) }, undefined, recall.signal)).rejects.toThrow("made way");
+  expect(batches.usage()).toEqual({ waiting: 0, batches: 0 });
+});
+
+it("keeps a batch at the engine while one of its frames is still wanted", async () => {
+  const finish: Array<() => void> = [];
+  const render = vi.fn<DesignThumbnailBatchRender>((_group, frames) => new Promise(resolve => finish.push(() =>
+    resolve({ pictures: frames.map(frame => pictureOf(frame.file, frame.sourceVersion)), stale: [], failed: [] }))));
+  const { batches } = harness(render, 2, 2);
+  const recall = new AbortController();
+  const requests = ["a", "b", "c", "d"].map(name => batches.request(group, { file: `${name}.html`, sourceVersion: version(1) }, undefined,
+    name === "d" ? undefined : recall.signal));
+  recall.abort(new Error("made way"));
+  expect(render.mock.calls.map(call => call[2].aborted)).toEqual([false, false]);
+  for (const done of finish.splice(0)) done();
+  // What the engine drew anyway is used.
+  expect((await Promise.all(requests)).map(reply => "data" in reply && reply.data)).toEqual(["png:a.html", "png:b.html", "png:c.html", "png:d.html"]);
+});

@@ -162,6 +162,8 @@ export interface DesignFramePreviewDependencies {
       capture?: { key: string; priority: "visible" | "detail" | "nearby" };
     },
     signal?: AbortSignal,
+    /** Takes the request back as long as nothing draws it; ignored after that. */
+    recall?: AbortSignal,
   ): Promise<DesignPreviewReply>;
   /** Pictures rendered at once for this owner (default one), and with a
    * level, at once of that level. A renderer-side vector producer runs
@@ -222,6 +224,7 @@ const DESIGN_PREVIEW_MAX_ENCODING = 128;
 /** A picture in the making. */
 interface Production {
   readonly controller: AbortController;
+  readonly recall: AbortController;
   readonly demand: DesignPreviewDemand;
   readonly item: DesignPreviewDemandItem;
   readonly epoch: number;
@@ -622,6 +625,7 @@ export class DesignFramePreviews {
     while (this.firstSeen.size > 4096) this.firstSeen.delete(this.firstSeen.keys().next().value!);
     this.demand = demand;
     this.cancelObsoleteProduction();
+    this.recallUnseen(demand);
     this.wanted.clear();
     for (const item of demand.items)
       this.wanted.set(designPreviewFrameKey(demand.owner, item.file, demand.theme), item.sourceVersion);
@@ -676,6 +680,17 @@ export class DesignFramePreviews {
     for (const production of this.productions)
       if (!this.canAccept(production.demand, production.item, production.epoch))
         production.controller.abort(new Error("Design preview owner or generation retired."));
+  }
+
+  /** When the camera shows frames that have no picture yet, the ones that wait
+   * for a batch and are no longer near the screen give them their slots. */
+  private recallUnseen(demand: DesignPreviewDemand): void {
+    if (!this.productions.size) return;
+    const near = new Set<string>();
+    for (const item of demand.items) if (item.near !== false) near.add(this.demandKeys.get(item)!);
+    if (![...near].some((key) => this.missing(key))) return;
+    for (const production of this.productions)
+      if (!near.has(production.key)) production.recall.abort(new Error("Design preview made way for a frame on the screen."));
   }
 
   // ── Owners ─────────────────────────────────────────────
@@ -955,6 +970,12 @@ export class DesignFramePreviews {
 
   // ── Production ─────────────────────────────────────────
 
+  /** Neither here, on the way, on disk, nor known to have moved on. */
+  private missing(key: string): boolean {
+    return !(this.pictures.has(key) || this.reading.has(key) || this.stale.has(key) || this.made.has(key) ||
+      this.producingKeys.has(key) || this.index?.has(key));
+  }
+
   private next(now: number): { item: DesignPreviewDemandItem; key: string } | { waitUntil: number } | null {
     const demand = this.demand;
     if (!demand) return null;
@@ -978,10 +999,8 @@ export class DesignFramePreviews {
       if (item.near === false && !far) continue;
       if (levelFull(item.level)) continue;
       const key = this.demandKeys.get(item)!;
-      if (this.pictures.has(key) || this.reading.has(key) || this.stale.has(key) || this.made.has(key) ||
-        this.producingKeys.has(key)) continue;
       // Stored but not yet read: the read in flight or the next hydrate paints it.
-      if (this.index?.has(key)) continue;
+      if (!this.missing(key)) continue;
       const attempt = this.attempts.get(key);
       if (attempt && (attempt.failures >= MAX_FAILURES || attempt.capacity > MAX_CAPACITY_RETRIES)) continue;
       if (attempt && attempt.retryAt > now) {
@@ -1040,7 +1059,7 @@ export class DesignFramePreviews {
     }
     const { item, key } = next;
     const epoch = this.productionEpoch;
-    const production: Production = { controller: new AbortController(), demand, item, epoch, key };
+    const production: Production = { controller: new AbortController(), recall: new AbortController(), demand, item, epoch, key };
     const arrived = () => {
       if (production.arrived || !this.deps.freesOnArrival?.(demand.owner, item.level)) return;
       production.arrived = true;
@@ -1049,7 +1068,7 @@ export class DesignFramePreviews {
     this.productions.add(production);
     this.producingKeys.add(key);
     const priority = item.near === false ? "nearby" : item.level === "detail" ? "detail" : "visible";
-    void this.deps.schedule(() => this.produce(demand, item, key, epoch, production.controller.signal, priority, arrived), {
+    void this.deps.schedule(() => this.produce(demand, item, key, epoch, production.controller.signal, production.recall.signal, priority, arrived), {
       key, signal: production.controller.signal, priority, owner: demand.owner,
     })
       .catch(() => {})
@@ -1072,7 +1091,7 @@ export class DesignFramePreviews {
         (candidate.near !== false || (this.deps.rendersFar?.(demand.owner) ?? true)));
   }
 
-  private async produce(demand: DesignPreviewDemand, item: DesignPreviewDemandItem, key: string, epoch: number, signal: AbortSignal,
+  private async produce(demand: DesignPreviewDemand, item: DesignPreviewDemandItem, key: string, epoch: number, signal: AbortSignal, recall: AbortSignal,
     priority: "visible" | "detail" | "nearby", arrived: () => void): Promise<void> {
     // The lane may run this after input settled for a while; re-check that
     // the picture is still wanted and allowed.
@@ -1097,9 +1116,9 @@ export class DesignFramePreviews {
       reply = await this.deps.render(demand.owner, {
         file: item.file, sourceVersion: item.sourceVersion, theme: demand.theme,
         maxDimension: DESIGN_PREVIEW_LEVELS[renderLevel], capture: { key, priority },
-      }, signal);
+      }, signal, recall);
     } catch (error) {
-      if (this.canAccept(demand, item, epoch)) this.failed(demand.owner, key, errorText(error));
+      if (!(recall.aborted && error === recall.reason) && this.canAccept(demand, item, epoch)) this.failed(demand.owner, key, errorText(error));
       return;
     } finally {
       this.renderedAt.set(demand.owner.workspaceId, this.deps.now());

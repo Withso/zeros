@@ -149,17 +149,17 @@ export const designFramePreviews = new DesignFramePreviews({
   // Frames the source vector can represent are pictured from it in the
   // renderer: milliseconds each, several at once, the same pixels the canvas
   // tiles draw. Anything else (and any vector failure) keeps the native host.
-  render: async (owner, input, signal) => {
+  render: async (owner, input, signal, recall) => {
     if (thumbnailsAvailable(owner)) {
       try {
         // Today's previews render in the light scheme; batches keep the same pixels.
         const reply = await designThumbnailBatches.request({ workspaceId: owner.workspaceId, directoryId: owner.directoryId,
           theme: input.theme, colorScheme: "light", maxDimension: input.maxDimension },
-        { file: input.file, sourceVersion: input.sourceVersion }, signal);
+        { file: input.file, sourceVersion: input.sourceVersion }, signal, recall);
         sourcePreviewUsage.batched++;
         return reply;
       } catch (error) {
-        if (signal?.aborted) throw error;
+        if (signal?.aborted || (recall?.aborted && error === recall.reason)) throw error;
         sourcePreviewUsage.fallbacks++;
         sourcePreviewUsage.lastFallback = (error instanceof Error ? error.message : String(error)).slice(0, 120);
         if (!sourcePreviewUsage.firstBatchFailure) {
