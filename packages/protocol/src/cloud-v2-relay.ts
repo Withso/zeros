@@ -18,7 +18,7 @@ import {
 } from "./workspace-transcript";
 import { CloudV2ChatEditAckSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./cloud-v2-prompts";
 import { RepositorySetupPathSchema } from "./repository-setup";
-import { FileLinkPathListSchema, FileLinkRepositorySchema, FileLinkRoleSchema } from "./cloud-v2-file-links";
+import { FileLinkFolderListSchema, FileLinkNameListSchema, FileLinkRepositorySchema, FileLinkRoleSchema } from "./cloud-v2-file-links";
 export { RepositorySetupPathSchema, REPOSITORY_SETUP_MAX_BYTES } from "./repository-setup";
 export { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_SIGN_IN_WAIT_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudFailureSchema, CloudProviderFailureSchema, CloudMcpFailureSchema, cloudFailureMessage, mcpServerLabel, mcpServerNameFromNote } from "./cloud-failure";
 export type { CloudFailure, CloudProviderFailure, CloudMcpFailure } from "./cloud-failure";
@@ -181,6 +181,16 @@ export const CloudV2CheckoutFailureSchema = z.object({
     "auth_failed", "remote_unreachable", "timeout", "cancelled", "output_limit", "spawn_failed", "invalid_state", "unknown"]),
 }).strict();
 export type CloudV2CheckoutFailure = z.infer<typeof CloudV2CheckoutFailureSchema>;
+const failureWord = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+/** One failed turn for the control plane's log: closed words, and the provider's own code and HTTP status. Never its text,
+ * a chat or a person. An older control plane answers 404, which changes nothing. */
+export const CloudV2TurnFailureSchema = z.object({
+  agent: z.enum(["claude", "codex", "cursor"]), kind: failureWord, step: failureWord, reason: failureWord, cloud: failureWord.optional(),
+  code: z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/).optional(), status: z.number().int().min(100).max(599).optional(),
+  /** Whether the agent had written, thought or used a tool in this turn. */
+  answered: z.boolean(),
+}).strict();
+export type CloudV2TurnFailure = z.infer<typeof CloudV2TurnFailureSchema>;
 export const CLOUD_V2_MAX_DIGEST_CHATS = 4096;
 export const CloudV2HistoryDigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
 /** history-digest-deletions-v1: the reply also names the control plane's soft-deleted chats (kept until the workspace
@@ -341,7 +351,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     /** The worker's own inbound bridge only (file-link-v1): the link client a verified `link-open` grant opened, never sent by
      * the control plane as an `open`. Served its role's operations on exactly these paths, and never activity. */
     link: z.object({ id: z.uuid(), role: FileLinkRoleSchema, userId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
-      epoch: z.string().regex(/^(0|[1-9][0-9]{0,19})$/), paths: FileLinkPathListSchema, repository: FileLinkRepositorySchema.optional() }).strict().optional(),
+      epoch: z.string().regex(/^(0|[1-9][0-9]{0,19})$/), paths: FileLinkNameListSchema.optional(), folders: FileLinkFolderListSchema.optional(), v: z.literal(2).optional(),
+      repository: FileLinkRepositorySchema.optional() }).strict().optional(),
     /** The worker's own inbound bridge only: the control plane's id for this client, its lease authority, kept beside the per-carrier local routing id. */
     authorityClientId: clientId.optional(),
     /** Activated acting-user-v1 only: the CP-authored person and client context; a worker never trusts a client's claim. */
@@ -403,6 +414,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     /** device-commands-v1 workers with local commands, while paired-computer commands are on: RunLocalCommand offers
      * `device` and ListCommandTargets joins it. */
     deviceCommands: z.literal(1).optional(),
+    workspaceCommands: z.literal(1).optional(),
     /** notify-user-v1: NotifyUser on zeros_workspace (batch B1). */
     notifyUser: z.literal(1).optional(),
     loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
@@ -600,6 +612,8 @@ const epochMs = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const contextApi = z.object({ url: z.url({ protocol: /^https$/ }).max(2048), token: z.string().regex(/^zw2x_[A-Za-z0-9_-]{43}$/) }).strict();
 export const SHARED_TURN_FOLLOW_UPS_FEATURE = "shared-turn-follow-ups-v1";
 export const SHARED_TURN_CONTEXT_HEADER = "x-zeros-turn-context";
+/** On a machine's Stop that a person asked for: it also stops chats by itself. A header, because an earlier control plane refuses an unknown field. */
+export const STOPPED_BY_PERSON_HEADER = "x-zeros-stopped-by-person";
 /** The dispatch's person, generation and user message (the parent message for a steer). */
 export const CloudV2ActorSchema = z.object({ userId: z.uuid(), generation: CloudV2GenerationSchema, userMessageId: CloudV2PromptIdSchema }).strict();
 export type CloudV2Actor = z.infer<typeof CloudV2ActorSchema>;

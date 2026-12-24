@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { WorkspaceError } from "./scope";
 import { operationEnvironment } from "../sharing/operation-environment";
@@ -62,10 +62,7 @@ export function gitCommandError(stderr: string, error: { killed?: boolean; signa
  * can contain remote URLs and credentials, so it never crosses the bridge. */
 export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): CommandRunner {
   return (program, args, options = {}) => new Promise((resolve, reject) => {
-    const operation = operationEnvironment.getStore();
-    const env = operation ? workerChildEnvironment(undefined, mergeGitEnvironment(wiring, operation.git), {}, operation.zeros) : workerChildEnvironment(undefined, wiring);
-    env.GIT_TERMINAL_PROMPT = "0"; env.GIT_EDITOR = "true";
-    if (options.readOnly) env.GIT_OPTIONAL_LOCKS = "0";
+    const env = commandEnvironment(wiring, options.readOnly);
     const child = execFile(program, args, { cwd, env, encoding: "buffer", timeout: options.timeout ?? 30_000,
       maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024 }, (error, output, errorOutput) => {
       const code = error && typeof error.code === "number" ? error.code : error ? -1 : 0;
@@ -79,6 +76,35 @@ export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): Comm
     });
     child.stdin?.on("error", () => {});
     child.stdin?.end(options.input);
+  });
+}
+
+function commandEnvironment(wiring: NodeJS.ProcessEnv, readOnly?: boolean): NodeJS.ProcessEnv {
+  const operation = operationEnvironment.getStore();
+  const env = operation ? workerChildEnvironment(undefined, mergeGitEnvironment(wiring, operation.git), {}, operation.zeros) : workerChildEnvironment(undefined, wiring);
+  env.GIT_TERMINAL_PROMPT = "0"; env.GIT_EDITOR = "true";
+  if (readOnly) env.GIT_OPTIONAL_LOCKS = "0";
+  return env;
+}
+
+/** The NUL-separated records of one reading Git command that `counts` keeps, or null once there are more than `max`: Git
+ * is ended there. */
+export function gitRecords(cwd: string, args: string[], max: number, counts: (record: Buffer) => boolean, timeoutMs = 30_000): Promise<Buffer[] | null> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, { cwd, env: commandEnvironment({}, true), stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs });
+    const records: Buffer[] = [];
+    let rest = Buffer.alloc(0), over = false;
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (over) return;
+      rest = Buffer.concat([rest, chunk]);
+      for (let end = rest.indexOf(0); end >= 0; end = rest.indexOf(0)) {
+        const record = Buffer.from(rest.subarray(0, end)); rest = rest.subarray(end + 1);
+        if (counts(record)) records.push(record);
+        if (records.length > max) { over = true; child.kill("SIGKILL"); return; }
+      }
+    });
+    child.once("error", () => reject(gitCommandError("", null)));
+    child.once("close", (code, signal) => over ? resolve(null) : code === 0 ? resolve(records) : reject(gitCommandError("", { signal, killed: signal !== null })));
   });
 }
 

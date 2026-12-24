@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { DeviceChange, HostDevice } from "../../shared/local-devices";
 import { callHostAdmin, HostNotRunningError, type HostAdminResult } from "../../src/engine/host/admin-channel";
 import type { RemoteGrantSummary } from "@zeros/protocol/remote-pairing";
 import { localProfileRoot } from "./local-carrier";
@@ -79,4 +81,40 @@ async function attachAt(root: string, { pairingId, controllerKey, account, expec
     if (result.reason !== "not-confirmed" || Date.now() >= deadline) return { ok: false, reason: result.reason };
     await new Promise(resolve => setTimeout(resolve, 50));
   }
+}
+
+export function localDevicesAt(find: (profileId: string) => string | null = localProfileRoot) {
+  return async ({ hostId, profileId, controllerId }: { hostId: string; profileId: string; controllerId: string },
+    account: string, current: () => boolean, change?: DeviceChange): Promise<HostDevice[]> => {
+    const root = find(profileId);
+    if (!root) return [];
+    const desktop = { account, controllerId };
+    const list = async () => {
+      if (!current()) return [];
+      const result = await callHostAdmin(root, { op: "grants.list", desktop });
+      if (!result.ok || !("grants" in result) || !current()) return [];
+      return result.grants.flatMap(row => {
+        if (row.hostId !== hostId || row.profileId !== profileId || row.controllerId === controllerId ||
+            !row.deviceName || row.revokedAt !== undefined || (row.expiresAt !== undefined && row.expiresAt <= Date.now())) return [];
+        const capabilities = [...Object.values(row.repositories).flat(), ...row.preparation?.capabilities ?? [], ...row.allPersonalProjects ?? []];
+        const key = createHash("sha256").update(JSON.stringify([hostId, profileId, controllerId, row.controllerId, row.epoch])).digest("hex");
+        return [{ row, device: { name: row.deviceName, key, fullTerminal: !!row.fullTerminal, untrackedFiles: result.personal ? "always" as const : !!row.untrackedFiles,
+          canAllowFullTerminal: !!result.enrolled && capabilities.includes("terminal") } }];
+      });
+    };
+    const devices = await list();
+    if (!change) return devices.map(entry => entry.device);
+    const selected = devices.find(entry => entry.device.key === change.key);
+    const full = change.consent === "full-terminal";
+    if (!selected || !current() || (!full && selected.device.untrackedFiles === "always") || (full && change.allowed && !selected.device.canAllowFullTerminal) ||
+        (full ? selected.device.fullTerminal : selected.device.untrackedFiles) === change.allowed) return devices.map(entry => entry.device);
+    const { controllerId: target, epoch } = selected.row;
+    if (change.allowed) {
+      const answer = await callHostAdmin(root, { op: "grants.ask", controllerId: target, desktop, epoch, consent: change.consent }, 95_000);
+      if (!current() || !answer.ok || !("decision" in answer) || answer.decision !== "allow") return (await list()).map(entry => entry.device);
+    }
+    await callHostAdmin(root, { op: full ? "grants.full-terminal" : "grants.untracked-files", desktop,
+      controllerId: target, allowed: change.allowed, expect: { hostId, profileId, epoch } });
+    return (await list()).map(entry => entry.device);
+  };
 }

@@ -18,7 +18,7 @@ import {
 import { CheckoutRefused } from "../../../shared/remote-checkout-contract";
 import { PairedHostStoreError } from "../paired-hosts";
 import {
-  hostReceipt, pairWithHarness, socketCarrier, SSH, SSH_PIN, testController, type CarrierScript, type DropGate, type TestController,
+  hostReceipt, pairWithHarness, socketCarrier, SSH, SSH_PIN, testController, waitingOnly, type CarrierScript, type DropGate, type TestController,
 } from "./controller-fixtures";
 
 const harnesses: Harness[] = [];
@@ -148,11 +148,11 @@ describe("every outbound path is authorized first", () => {
     const clock = { now: h.clock.now };
     const gate: DropGate = { dropNext: false };
     const script = counting();
-    const c = await testController(socketCarrier(() => h.socketPath, gate, script), { now: () => clock.now, timeoutMs: 400 });
+    const c = await testController(socketCarrier(() => h.socketPath, gate, script), { now: () => clock.now });
     const host = await pairWithHarness(h, c, { web: FULL }, h.clock.now + 60_000);
     const session = await connected(c);
     gate.dropNext = true;
-    const lost = await session.operate("workspace.create", repoDestination("web"), {});
+    const lost = await waitingOnly(session, 400, () => session.operate("workspace.create", repoDestination("web"), {}));
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
 
     clock.now = h.clock.now + 60_000;
@@ -425,7 +425,7 @@ describe("a create resolved through its status", () => {
   it.each([false, true])("settles a lost create without restoring a retired workspace (retired %s)", async retired => {
     const h = await deviceHarness();
     const gate: DropGate = { dropNext: false };
-    const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });
+    const c = await testController(socketCarrier(() => h.socketPath, gate));
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
     const hold = h.port.holdCreates();
@@ -553,7 +553,7 @@ describe("a notice that can't be removed", () => {
   it("never hides a confirmed result, and keeps a dismissal retryable until its notice is gone", async () => {
     const h = await deviceHarness();
     const gate: DropGate = { dropNext: false };
-    const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });
+    const c = await testController(socketCarrier(() => h.socketPath, gate));
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
     const remove = c.notices.remove.bind(c.notices);
@@ -577,7 +577,7 @@ describe("a notice that can't be removed", () => {
     expect(c.controller.unreadableNotices()).toEqual([]);
 
     gate.dropNext = true;
-    const lost = await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } });
+    const lost = await waitingOnly(session, 400, () => session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } }));
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
     expect(() => c.controller.dismissUncertain(lost.operationId!)).toThrow("EIO");
     expect(c.controller.uncertainSends(HOST)).toEqual([expect.objectContaining({ operationId: lost.operationId })]);
@@ -888,6 +888,13 @@ describe("what a session learns and delivers", () => {
     ["git.merge", { mode: "ff-only" }, { state: "diverged", sha: head }, true],
     ["git.continue", {}, { state: "merged", sha: merge }, true],
     ["git.continue", {}, stopped, true],
+    ["git.continue", { kind: "rebase" }, { state: "continued", sha: merge }, true],
+    ["git.continue", { kind: "revert" }, { state: "merged", sha: merge }, false],
+    ["git.rebase", {}, { state: "dirty", sha: target }, false],
+    ["git.cherryPick", {}, { state: "picked", sha: merge }, true],
+    ["git.revert", {}, { state: "picked", sha: merge }, false],
+    ["git.reset", { mode: "mixed" }, { sha: head }, false],
+    ["git.reset", { mode: "soft" }, { sha: target }, true],
     ["git.abort", { kind: "merge" }, { state: "aborted", kind: "merge", sha: head }, true],
     ["git.abort", { kind: "merge" }, { state: "aborted", kind: "revert", sha: head }, false],
   ] as const)("a %s reply to %j: %j", async (operation, change, reply, accepted) => {
@@ -904,7 +911,9 @@ describe("what a session learns and delivers", () => {
     const created = await session.operate("workspace.create", repoDestination("web"), {});
     const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
     const base: Record<string, unknown> = operation === "git.merge" ? { expectedHead: head, expectedTarget: target }
-      : { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index };
+      : operation === "git.continue" || operation === "git.abort"
+        ? { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index }
+        : { expectedHead: head, expectedTarget: target, expectedIndexFingerprint: index };
     const params = { ...base, ...change };
     expect((await session.operate(operation, dest, params)).ok).toBe(accepted);
     expect(session.closed).toBe(!accepted);
@@ -920,7 +929,7 @@ describe("what a session learns and delivers", () => {
     const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
     const refused = await session.operate("git.continue", dest, { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index });
     expect(refused).toMatchObject({
-      ok: false, reason: "failed", error: { code: "git-identity-missing", message: expect.stringMatching(/user\.name and user\.email/) },
+      ok: false, reason: "failed", error: { code: "git-identity-missing", message: "Git has no name and email on that computer. Set them there, then try again." },
     });
     expect(c.controller.uncertainSends(HOST)).toEqual([]);
     expect(session.closed).toBe(false);

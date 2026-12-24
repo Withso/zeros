@@ -16,6 +16,7 @@ import {
   withoutStoredSlot, type LoginHeader, type VaultUnlock,
 } from "./cli-vault-slots";
 import { z } from "zod";
+import { CLI_FOLDER, isPlaceName } from "./cli-place";
 
 const invalid = () => new Error("CLI vault unavailable");
 const windows = process.platform === "win32";
@@ -54,9 +55,9 @@ export function accountVault(home: string, lease: string, mirror?: string) {
  * it exits. Null when no live process holds it; `pid` null when a lock is there but its owner cannot be read. Reads
  * only: never creates the vault, and never retires a lock. */
 export function mirrorRunLock(home: string, lease: string, mirror: string): { pid: number | null } | null {
-  if (!LEASE_NAME.test(lease) || !/^[a-f0-9]{64}$/.test(mirror)) throw invalid();
+  if (!isPlaceName(lease) || !/^[a-f0-9]{64}$/.test(mirror)) throw invalid();
   let raw: string | null;
-  try { raw = readRegularFile(join(canonicalHostPath(home), ".zeros-cli-dev", lease + ".mirror-" + mirror + ".lock")); } catch {
+  try { raw = readRegularFile(join(canonicalHostPath(home), CLI_FOLDER, lease + ".mirror-" + mirror + ".lock")); } catch {
     return { pid: null };
   }
   if (raw === null) return null;
@@ -68,14 +69,21 @@ export function mirrorRunLock(home: string, lease: string, mirror: string): { pi
 }
 
 function publicVault(vault: ReturnType<typeof vaultFiles>) {
-  return { release: vault.release, exists: vault.exists, open: vault.open, save: vault.save, remove: vault.remove };
+  return { release: vault.release, exists: vault.exists, open: vault.open, save: vault.save, remove: vault.remove,
+    begin: vault.begin, runOut: vault.runOut, forgetKept: vault.forgetKept };
 }
 
-const LEASE_NAME = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})-[0-9a-f]{12}$/;
+/** What stays of a login whose sign-in ran out: its key slots and account, so that the same person's next login still
+ * opens its mirror records. No sign-in token. */
+const keptFile = (root: string, lease: string) => join(root, lease + ".kept");
+const KEPT_MS = 90 * 24 * 60 * 60_000;
+/** Whether this vault has the login, or what stays of one that ran out. Reads no key and takes no lock. */
+export const holdsLogin = (root: string, lease: string) =>
+  [join(root, lease + ".sealed"), keptFile(root, lease)].some(file => !!lstatSync(file, { throwIfNoEntry: false }));
 const loginBinding = (lease: string) => "zeros.cli.login.v1/" + lease;
 
 export function vaultRoot(home: string) {
-  const root = join(canonicalHostPath(home), ".zeros-cli-dev");
+  const root = join(canonicalHostPath(home), CLI_FOLDER);
   if (!lstatSync(root, { throwIfNoEntry: false })) {
     if (windows) createPrivateWindowsProfile(root);
     else mkdirSync(root, { mode: 0o700 });
@@ -93,11 +101,11 @@ export function vaultRoot(home: string) {
 
 function vaultFiles(home: string, lease: string, mirror?: string) {
   if (mirror !== undefined && !/^[a-f0-9]{64}$/.test(mirror)) throw invalid();
-  if (!LEASE_NAME.test(lease)) throw invalid();
+  if (!isPlaceName(lease)) throw invalid();
   const { root, check } = vaultRoot(home);
   const name = mirror ? lease + ".mirror-" + mirror : lease;
   const file = join(root, name + ".sealed");
-  const loginFile = join(root, lease + ".sealed");
+  const loginFile = join(root, lease + ".sealed"), kept = keptFile(root, lease);
   const lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, name + ".lock") });
   const binding = (mirror ? "zeros.cli.mirror.v1/" : "zeros.cli.login.v1/") + name;
   const context = Buffer.from(binding);
@@ -116,7 +124,7 @@ function vaultFiles(home: string, lease: string, mirror?: string) {
       return readFileSync(fd);
     } finally { closeSync(fd); }
   };
-  const write = (bytes: Buffer) => {
+  const write = (bytes: Buffer, to = file) => {
     check();
     const temp = join(root, randomUUID() + ".tmp");
     const fd = openSync(temp, "wx", 0o600);
@@ -126,7 +134,7 @@ function vaultFiles(home: string, lease: string, mirror?: string) {
         fsyncSync(fd);
       } finally { closeSync(fd); }
       check();
-      renameSync(temp, file);
+      renameSync(temp, to);
     } catch (error) {
       try { unlinkSync(temp); } catch { /* A failed write stays encrypted. */ }
       throw error;
@@ -134,7 +142,7 @@ function vaultFiles(home: string, lease: string, mirror?: string) {
   };
   /** The login's data key, when the login is in the second format. */
   const loginKey = (unlock: VaultUnlock): Buffer | null => {
-    const bytes = mirror ? read(loginFile) : read(file);
+    const bytes = mirror ? read(loginFile) ?? read(kept) : read(file);
     if (!bytes || !isVaultV2(bytes)) return null;
     const { header } = parseVaultV2(bytes);
     if (header.kind !== "login") throw invalid();
@@ -159,8 +167,47 @@ function vaultFiles(home: string, lease: string, mirror?: string) {
       return Buffer.concat([salt, nonce, cipher.getAuthTag(), body]);
     } finally { key.fill(0); }
   };
+  /** Whether there was one. The stored key goes with it, unless a login of an older `zeros` holds one by now. */
+  const forgetKept = (store: SealedKeyStoreDeps = {}) => {
+    check();
+    if (!lstatSync(kept, { throwIfNoEntry: false })) return false;
+    unlinkSync(kept);
+    if (!lstatSync(loginFile, { throwIfNoEntry: false })) try { vaultKeyStore(lease).remove(root, store); } catch { /* it opens nothing any more */ }
+    return true;
+  };
   return {
-    root, name, binding, check, read, write,
+    root, name, binding, check, read, write, forgetKept,
+    /** Drops this login, whose sign-in ran out by itself, and keeps what opens its mirror records, for 90 days. In the
+     * first format the phrase alone opens them. */
+    runOut(unlock: VaultUnlock, account: string) {
+      const bytes = read(file), key = loginKey(unlock);
+      if (!bytes || !key) return this.remove();
+      try { write(encodeLogin(parseVaultV2(bytes).header as LoginHeader, key, { account }), kept); } finally { key.fill(0); }
+      unlinkSync(file);
+    },
+    /** Saves a new login. It takes on the kept keys of the same account; anyone else's are removed. */
+    async begin(phrase: string, record: unknown, account: string, store: SealedKeyStoreDeps = {}) {
+      const keys = vaultKeyStore(lease);
+      let bytes: Buffer | null = null;
+      try { bytes = read(kept); } catch { /* removed below */ }
+      const stored = bytes && keys.stored(root, store) ? await keys.load(root, lease, store) : null;
+      const slots = bytes && [phrase, ...stored?.ok ? [new StoredVaultKey(stored.key)] : []].flatMap(unlock => {
+        try {
+          const header = parseVaultV2(bytes).header as LoginHeader, key = loginDataKey(header, unlock, binding);
+          return (openVaultV2(bytes, binding, key) as { account?: unknown }).account === account ? [{ header, key, unlock }] : [];
+        } catch { return []; }
+      })[0];
+      try {
+        if (slots) {
+          const { header, key, unlock } = slots;
+          write(encodeLogin(unlock !== phrase ? loginHeader(binding, key, phrase, (unlock as StoredVaultKey).key) : stored ? header : withoutStoredSlot(header), key, record));
+          unlinkSync(kept);
+          return;
+        }
+      } finally { slots?.key.fill(0); if (stored?.ok) stored.key.fill(0); }
+      forgetKept(store);
+      this.save(phrase, record);
+    },
     release: lock.release,
     exists: () => !!lstatSync(file, { throwIfNoEntry: false }),
     open(unlock: VaultUnlock): unknown {
@@ -195,6 +242,7 @@ function vaultFiles(home: string, lease: string, mirror?: string) {
       check();
       unlinkSync(file);
       if (!mirror) {
+        forgetKept();
         try { vaultKeyStore(lease).remove(root); } catch { /* without its login file the key opens nothing */ }
       }
     },
@@ -210,7 +258,11 @@ export async function openAccountVault(home: string, lease: string, wait: (ms: n
 
 async function waitForVault(home: string, lease: string, wait: (ms: number) => Promise<unknown> = sleep, attempts = 20) {
   for (let attempt = 1; ; attempt++) {
-    try { return vaultFiles(home, lease); } catch (error) {
+    try {
+      const vault = vaultFiles(home, lease), age = lstatSync(keptFile(vault.root, lease), { throwIfNoEntry: false })?.mtimeMs;
+      if (age !== undefined && Date.now() - age > KEPT_MS) vault.forgetKept();
+      return vault;
+    } catch (error) {
       if (!(error instanceof HostProfileBusyError)) throw error;
       if (attempt >= attempts) throw new CliLoginBusyError();
     }
@@ -233,7 +285,7 @@ function vaultKeyStore(lease: string) {
     credential: "zeros-cli-login-",
     context: "zeros.cli.login-key.v1",
     field: "login",
-    binding: z.string().regex(LEASE_NAME),
+    binding: z.string().refine(isPlaceName),
     words: VAULT_KEY_WORDS,
   });
 }
@@ -275,9 +327,14 @@ async function lockAll(home: string, lease: string) {
   }
 }
 
+/** The records this login's phrase opens. One of an earlier login opens with neither and stays as it is. */
+function opened(mirrors: ReturnType<typeof vaultFiles>[], phrase: string) {
+  return mirrors.flatMap(vault => { try { return [{ vault, record: vault.open(phrase) }]; } catch { return []; } });
+}
+
 /** Which storage holds this login's key, or `null`. */
 export function storedVaultKey(home: string, lease: string, deps: SealedKeyStoreDeps = {}): SealedKeyStorage | null {
-  if (!LEASE_NAME.test(lease)) throw invalid();
+  if (!isPlaceName(lease)) throw invalid();
   return vaultKeyStore(lease).stored(vaultRoot(home).root, deps);
 }
 
@@ -297,7 +354,7 @@ export async function storeVaultKey(home: string, lease: string, phrase: string,
     const bytes = all.login.read(join(root, lease + ".sealed"));
     if (!bytes) throw invalid();
     const record = all.login.open(phrase);
-    const records = all.mirrors.map(vault => ({ vault, record: vault.open(phrase) }));
+    const records = opened(all.mirrors, phrase);
     dataKey = isVaultV2(bytes) ? loginDataKey(parseVaultV2(bytes).header as LoginHeader, phrase, loginBinding(lease)) : randomBytes(32);
     const storage = await store.store(root, lease, key, deps);
     try {
@@ -328,8 +385,8 @@ export async function removeVaultKey(home: string, lease: string, phrase: string
   if (phrase !== null) {
     const all = await lockAll(home, lease);
     try {
-      const records = all.mirrors.map(vault => ({ vault, record: vault.open(phrase) }));
       const record = all.login.open(phrase);
+      const records = opened(all.mirrors, phrase);
       // Records first: they open with the phrase alone at once, while the login still opens either way.
       for (const { vault, record: data } of records) vault.write(vault.sealV1(phrase, data));
       all.login.write(all.login.sealV1(phrase, record));
@@ -363,7 +420,7 @@ export async function removeVaultKey(home: string, lease: string, phrase: string
 export async function loadStoredVaultKey(home: string, lease: string, deps: SealedKeyStoreDeps = {}): Promise<
   { ok: true; key: StoredVaultKey; storage: SealedKeyStorage } | ({ ok: false } & SealedKeyRefusal)
 > {
-  if (!LEASE_NAME.test(lease)) throw invalid();
+  if (!isPlaceName(lease)) throw invalid();
   const store = vaultKeyStore(lease);
   const { root } = vaultRoot(home);
   const loaded = await store.load(root, lease, deps);

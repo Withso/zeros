@@ -20,6 +20,7 @@ import { localRelay } from "./recovery-fixture";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../../../src/engine/db/database";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire, type JourneyApp } from "./relay-journey-desktop";
 import { CUES, handover } from "./relay-journey-handover";
+import { checkArguments } from "./fixtures/main-arguments";
 import { previewServer } from "./fixtures/preview-server";
 
 const LEASE = "zd-1/0123456789ab";
@@ -45,11 +46,13 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
   });
   // What the window itself does with the same events, a new connection included.
   const view = new RemoteHostBridge({ active: () => true, commands: {
-    list: async () => service.hosts(caller), connect: hostId => service.connect(caller, hostId), resync: hostId => service.resync(caller, hostId),
-    read: () => { throw new Error("The window asked by itself."); }, operate: () => { throw new Error("The window acted by itself."); },
+    list: async () => service.hosts(caller), connect: hostId => service.connect(caller, hostId), disconnect: async hostId => service.disconnect(caller, hostId), resync: hostId => service.resync(caller, hostId),
+    open: () => { throw new Error("The window asked by itself."); }, operations: () => { throw new Error("The window asked by itself."); }, read: () => { throw new Error("The window asked by itself."); }, operate: () => { throw new Error("The window acted by itself."); },
     answer: () => { throw new Error("The window answered by itself."); }, pending: hostId => service.pending(caller, hostId),
     uncertain: async hostId => service.uncertain(caller, hostId), checkStatus: (hostId, id) => service.checkStatus(caller, hostId, id),
     retry: () => { throw new Error("The window retried by itself."); }, dismiss: async () => ({ ok: true }),
+    prompts: () => { throw new Error("Unused"); },
+    history: () => { throw new Error("Unused"); },
   } });
   expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
   type Args = Record<string, never>;
@@ -66,7 +69,10 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
   };
   return {
     events,
-    invoke: async <T>(command: string, args = {}) => await commands[command]!(args) as T,
+    invoke: async <T>(command: string, args = {}) => {
+      checkArguments(command, args);
+      return await commands[command]!(args) as T;
+    },
     wire: async input => relayWire(undefined, input),
     close() { service.contentsEnded(caller.contents); controller.shutdown(); },
   };

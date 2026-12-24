@@ -12,7 +12,7 @@ import type { LocalEnvelope } from "@zeros/protocol/local-orchestration";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import type { ChatRow } from "../../db/chats";
 import type { EngineProject } from "../../db/projects";
-import { localFollowersOf, localRootOf } from "../../db/local-orchestration";
+import { insertLocalLink, localFollowersOf, localRootOf } from "../../db/local-orchestration";
 import { upsertChatMessagesBulk } from "../../db/messages";
 import type { Workspace } from "../../git/types";
 import { LocalOrchestrationService } from "../service";
@@ -354,6 +354,9 @@ describe("Local CLI visibility", () => {
 
     // Numbered links resolve as references, and a pasted one shares its target.
     expect(ok<{ id: string }>(await call(parent, "link", { target: "zeros-dev://local/w/12?session=s" })).id).toBe("s");
+    expect(code(await call(parent, "workspace.status", { workspace: "zeros-dev://local/w/13" }))).toBe("NOT_FOUND");
+    service.onUserMessagePersisted({ chatId: "p", messageId: "remote", text: "zeros-dev://local/w/13", human: true,
+      allowsLink: id => id === "ws_a" });
     expect(code(await call(parent, "workspace.status", { workspace: "zeros-dev://local/w/13" }))).toBe("NOT_FOUND");
     service.onUserMessagePersisted({ chatId: "p", messageId: "m-num", text: "Look at zeros-dev://local/w/13.", human: true });
     expect(ok<{ workspace: { workspaceId: string } }>(
@@ -1429,5 +1432,245 @@ describe("Local prompts under the workspace task contract", () => {
       expect(code(await send(long, undefined, cancel.signal))).toBe("STALE");
       expect(ports.started).toHaveLength(0);
     });
+  });
+});
+
+describe("rounds between agents without a person", () => {
+  const scope = (chatId: string): LocalCallerScope => ({ executionId: `exec-${chatId}`, chatId, agentId: "claude", surface: "cli" });
+  const minutes = (count: number) => vi.setSystemTime(Date.now() + count * 60_000);
+  const person = (chatId: string) => service.onUserMessagePersisted({ chatId, messageId: "m", text: "Go on", human: true });
+  const end = (chatId: string) => {
+    const { turnId } = ports.live.get(chatId)!.activeTurn!;
+    ports.setLive(chatId, null);
+    service.onTurnTerminal({ chatId, turnId, status: "completed" });
+  };
+  /** One sends to the other in its own turn, which then ends. */
+  const send = async (from: string, to: string, args: object = {}) => {
+    if (!ports.live.get(from)?.activeTurn) ports.setLive(from, `turn-${from}`);
+    return call(scope(from), "message.send", { chat: to, message: "Your turn", ...args });
+  };
+  /** How many go through before Zeros says stop, `apart` minutes from each other. */
+  async function rounds(chats: string[], apart: number, most = 600) {
+    for (let count = 0; count < most; count++) {
+      const [from, to] = [chats[count % chats.length]!, chats[(count + 1) % chats.length]!], sent = await send(from, to);
+      if (!sent.ok) return { count, message: sent.error.message };
+      end(from);
+      minutes(apart);
+    }
+    return { count: most };
+  }
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); person("p"); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("stops quick rounds of two and of three chats, and says what to do", async () => {
+    ports.upsertChat(chat("t", WS_A, { title: "Third tab" }));
+    expect(await rounds(["p", "s"], 0)).toEqual({ count: 20, message: "Zeros stopped this message: agents have handed work on 20 times within a minute without a person. " +
+      "Say what is open and end your turn. It goes on when the person writes." });
+    for (const id of ["p", "s", "t"]) person(id);
+    expect(await rounds(["p", "s", "t"], 0)).toMatchObject({ count: 20 });
+    for (const id of ["p", "s"]) person(id);
+    // Ten seconds each: a few more, as time passes.
+    expect(await rounds(["p", "s"], 1 / 6)).toMatchObject({ count: 23, message: expect.stringContaining("23 times in 3 minutes") });
+  });
+
+  it("lets a night of honest work go on, and ends it at 500", async () => {
+    expect(await rounds(["p", "s"], 3, 400)).toEqual({ count: 400 });
+    person("p");
+    expect(await rounds(["p", "s"], 3)).toMatchObject({ count: 500 });
+  });
+
+  it("goes on when a person writes, also during the turn", async () => {
+    await rounds(["p", "s"], 0);
+    expect(code(await send("p", "s"))).toBe("UNAVAILABLE");
+    person("p");
+    expect((await send("p", "s")).ok).toBe(true);
+  });
+
+  it("goes on when a person writes, though another chat still works for the round before", async () => {
+    ports.upsertChat(chat("t", WS_A, { title: "Third tab" }));
+    await rounds(["p", "s"], 0);
+    minutes(1 / 60);
+    person("p");
+    minutes(1 / 60);
+    // It answers what it was given before the person wrote.
+    expect((await send("s", "p")).ok).toBe(true);
+    expect((await send("p", "s")).ok).toBe(true);
+    // Its running turn answers what comes from the person now.
+    expect((await send("s", "p")).ok).toBe(true);
+    // The rounds after that end as ever, wherever they lead.
+    for (const id of ["p", "s"]) end(id);
+    const more = await rounds(["p", "s", "t"], 0);
+    expect(more.count).toBeLessThanOrEqual(20);
+  });
+
+  it("carries the number on through Zeros' own note", async () => {
+    ports.startOutcome = input => { ports.setLive(input.chatId, input.turnId); return { kind: "accepted", executionId: `exec-${input.chatId}`, turnId: input.turnId }; };
+    let count = 0;
+    for (; count < 100; count++) {
+      if (!(await send("p", "s", { notify: true })).ok) break;
+      end("p");
+      end("s");
+      // The note starts the first chat's next turn.
+      await vi.waitFor(() => expect(ports.live.get("p")?.activeTurn).toBeTruthy());
+    }
+    expect(count).toBe(10);
+  });
+
+  it("gives a turn the higher number of what joins it", async () => {
+    await rounds(["p", "s"], 0, 19);
+    // The third chat's turn is a person's own, until the work of the other two joins it.
+    ports.upsertChat(chat("t", WS_A));
+    person("t");
+    ports.setLive("t", "turn-t");
+    expect((await send("s", "t")).ok).toBe(true);
+    expect(code(await send("t", "p"))).toBe("UNAVAILABLE");
+    // A low number doesn't lower it.
+    person("x");
+    ports.setLive("p", "turn-p");
+    person("p");
+    expect((await send("p", "t")).ok).toBe(true);
+    expect(code(await send("t", "p"))).toBe("UNAVAILABLE");
+  });
+
+  it("counts a new chat and a new workspace with a first message, and makes neither when it refuses", async () => {
+    await rounds(["p", "s"], 0);
+    const [chats, workspaces] = [ports.chats.size, ports.createdWorkspaces.length];
+    expect(code(await call(scope("p"), "chat.create", { message: "Work" }))).toBe("UNAVAILABLE");
+    expect(code(await call(scope("p"), "workspace.create", { repo: "current", chat: { message: "Work" } }))).toBe("UNAVAILABLE");
+    expect([ports.chats.size, ports.createdWorkspaces.length]).toEqual([chats, workspaces]);
+    person("p");
+    const made = ok<{ chatId: string }>(await call(scope("p"), "chat.create", { message: "Work" }));
+    expect(await rounds([made.chatId, "s"], 0)).toMatchObject({ count: 19 });
+  });
+
+  const make = async (from: string) => {
+    if (!ports.live.get(from)?.activeTurn) ports.setLive(from, `turn-${from}`);
+    return call(scope(from), "chat.create", { message: "Work" });
+  };
+  const made = async (from: string) => ok<{ chatId: string }>(await make(from)).chatId;
+  const who = async (chatId: string) => {
+    if (!ports.live.get(chatId)?.activeTurn) ports.setLive(chatId, `turn-${chatId}`);
+    return ok<{ startedBy: { chainId: string } | null; depth: number }>(await call(scope(chatId), "whoami", {}));
+  };
+
+  it("lets agents make chats three below the person's, and says why no further", async () => {
+    const one = await made("p"), next = await made(one), last = await made(next);
+    expect([await who("p"), await who(one), await who(next), await who(last)].map(({ startedBy, depth }) => [startedBy?.chainId ?? null, depth]))
+      .toEqual([[null, 0], ["p", 1], ["p", 2], ["p", 3]]);
+    const [chats, workspaces] = [ports.chats.size, ports.createdWorkspaces.length];
+    for (const refused of [await make(last), await call(scope(last), "workspace.create", { repo: "current", chat: { message: "Work" } })])
+      expect(refused.ok ? "" : refused.error.message).toBe("Zeros didn't make this chat: agents may make chats three below the one where a person wrote, and this chat is the third. " +
+        "Do the work here, or say what is open and end your turn.");
+    expect([ports.chats.size, ports.createdWorkspaces.length]).toEqual([chats, workspaces]);
+    // Messages aren't new chats: up, and down again as often as wanted.
+    for (const [from, to] of [[last, "p"], ["p", last], [last, one], ["p", last]] as const) expect((await send(from, to)).ok, `${from} ${to}`).toBe(true);
+    expect((await who(last)).depth).toBe(3);
+    // It becomes the person's own chat once they write there.
+    person(last);
+    expect(await who(last)).toMatchObject({ startedBy: null, depth: 0 });
+    expect((await make(last)).ok).toBe(true);
+  });
+
+  it("knows the depth after a restart too, and counts no chat that a person made", async () => {
+    const last = await made(await made(await made("p")));
+    service = new LocalOrchestrationService(ports, { isKnownAgent: () => true });
+    expect((await who(last)).depth).toBe(3);
+    expect((await make(last)).ok).toBe(false);
+    ports.upsertChat(chat("side", WS_A));
+    insertLocalLink({ chatId: "side", parentChatId: last });
+    expect((await who("side")).depth).toBe(0);
+  });
+
+  it("lets eight chats of one chain work at once, also when they start together, and no other chain's", async () => {
+    const started = await Promise.all(Array.from({ length: 12 }, () => make("p")));
+    expect(started.filter(result => result.ok)).toHaveLength(8);
+    const refused = started.find(result => !result.ok)!;
+    expect(refused.ok ? "" : [refused.error.code, refused.error.message]).toEqual(["BUSY",
+      "Zeros stopped this message: 8 chats of this work are already working, the most at once. Do the work here, or wait until one has finished and send it again."]);
+    const [first] = started.flatMap(result => result.ok ? [(result.result as { chatId: string }).chatId] : []);
+    // One that works already hears more, and the person's chat hears from it, also when its own turn is over.
+    expect((await send("p", first!)).ok).toBe(true);
+    end("p");
+    expect((await send(first!, "p")).ok).toBe(true);
+    // A place is free once one has finished.
+    end(first!);
+    expect((await make("p")).ok).toBe(true);
+    expect(code(await send("p", first!))).toBe("BUSY");
+    // Another chat of the person's, another chain.
+    person("s");
+    expect((await make("s")).ok).toBe(true);
+  });
+
+  it("holds a place while a workspace is made and until a slow agent has begun, and gives it back", async () => {
+    // Slow to begin: none of them works yet.
+    const begin: Array<() => void> = [];
+    const startTurn = vi.spyOn(ports, "startTurn").mockImplementation(input => new Promise(resolve => {
+      begin.push(() => { ports.setLive(input.chatId, input.turnId); resolve({ kind: "accepted", executionId: `exec-${input.chatId}`, turnId: input.turnId }); });
+    }));
+    ports.setLive("p", "turn-p");
+    const before = ports.createdWorkspaces.length;
+    const all = await Promise.all(Array.from({ length: 12 }, () => call(scope("p"), "workspace.create", { repo: "current", chat: { message: "Work" } })));
+    expect(all.flatMap(result => result.ok ? [] : [result.error.code])).toEqual(Array(4).fill("BUSY"));
+    // None was made for the four that were refused.
+    expect(ports.createdWorkspaces.length - before).toBe(8);
+    await vi.waitFor(() => expect(begin).toHaveLength(8));
+    expect(code(await make("p"))).toBe("BUSY");
+    for (const now of begin) now();
+    await vi.waitFor(() => expect([...ports.live.values()].filter(chat => chat.activeTurn)).toHaveLength(9));
+    expect(code(await make("p"))).toBe("BUSY");
+    startTurn.mockRestore();
+    // One that fails leaves no place taken.
+    ports.startOutcome = () => ({ kind: "failed", message: "Rate limited.", code: "UNAVAILABLE", failureKind: "rate-limited" });
+    person("s");
+    for (let tries = 0; tries < 10; tries++) expect(code(await make("s"))).toBe("UNAVAILABLE");
+  });
+
+  /** Through the tool that agents use, which reads how deep the destination is before it sends. */
+  const byTool = (from: string, to: string) => {
+    if (!ports.live.get(from)?.activeTurn) ports.setLive(from, `turn-${from}`);
+    return service.call(scope(from), { protocol: 1, command: "tools", args: { operation: "message.send", input: { sessionId: to, text: "Your turn" } }, requestId: `tool-${++asked}` });
+  };
+  let asked = 0;
+
+  it("has a chat without a turn since the start in the chain too, and never takes its first message for a person's", async () => {
+    minutes(1);
+    expect((await byTool("p", "s")).ok).toBe(true);
+    expect(await who("s")).toMatchObject({ startedBy: { chainId: "p" }, depth: 0 });
+    for (const id of ["p", "s"]) end(id);
+    person("p");
+    const waiting = Array.from({ length: 30 }, (_, n) => `idle-${n}`);
+    for (const id of waiting) ports.upsertChat(chat(id, WS_A));
+    let sent = 0;
+    for (const id of waiting) {
+      minutes(1 / 60);
+      if (!(await byTool("p", id)).ok) break;
+      end("p");
+      minutes(1 / 60);
+      if (!(await byTool(id, "p")).ok) break;
+      end(id);
+      sent += 2;
+    }
+    expect(sent).toBe(20);
+  });
+
+  it("lets a worker answer the chat that made it, also while eight work", async () => {
+    const lead = await made("p"), workers: string[] = [];
+    for (let n = 0; n < 7; n++) workers.push(await made(lead));
+    // The lead has given out its work and waits for the answers.
+    end(lead);
+    workers.push(await made("p"));
+    expect((await send(workers[0]!, lead)).ok).toBe(true);
+  });
+
+  it("lets agents on this computer send 300 messages within an hour, whoever sends them", async () => {
+    let sent = 0;
+    for (; sent < 400; sent++) if (!(await send("p", "s", sent % 2 ? { delivery: "steer" } : {})).ok) break;
+    expect(sent).toBe(300);
+    minutes(59);
+    const refused = await send("p", "s");
+    expect(refused.ok ? "" : refused.error.message).toBe("Zeros stopped this message: agents on this computer have sent 300 messages within an hour. Say what is open and end your turn. The next one can go out in 1 minute.");
+    minutes(1);
+    expect((await send("p", "s")).ok).toBe(true);
   });
 });

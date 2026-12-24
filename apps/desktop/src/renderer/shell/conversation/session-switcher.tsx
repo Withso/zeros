@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, ChevronRight, Cloud, Columns2, Ellipsis, GitBranchPlus, Laptop, PencilLine, Plus, Rows2, X } from "lucide-react";
+import { Bot, ChevronRight, Columns2, Ellipsis, GitBranchPlus, PencilLine, Plus, Rows2, X } from "lucide-react";
 import { leafIds } from "../../state/chat-panes";
 import { useChatPanesStore } from "../../state/chat-panes-store";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -36,7 +36,8 @@ import { workspaceLabel } from "../workspace-tabs";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useNativeRuntime } from "../../platform/runtime";
 import { OpenInSubmenu } from "./conversation-header";
-import type { WorkspacePlacement } from "./workspace-identity";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
+import { WORKSPACE_PLACEMENTS, type WorkspacePlacement } from "./workspace-identity";
 import { SessionContextMenu } from "./session-context-menu";
 
 export function sessionName(chat: ChatThread): string {
@@ -321,7 +322,7 @@ function Crumb({ chat, leading, identity, rename, children }: {
             data-session-crumb={chat.id}
             {...(identity ? {
               "data-workspace-identity": "",
-              "aria-label": `${name}, ${identity === "cloud" ? "Cloud" : "Local"} workspace`,
+              "aria-label": `${name}, ${WORKSPACE_PLACEMENTS[identity].label} workspace`,
             } : {})}
           >
             {leading}
@@ -380,7 +381,9 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
   const newParent = readOnly || !sessions ? undefined : () => {
     void spawnNewChatTab({ folder, sessions, dispatch }).then((chat) => select(chat.id)).catch(() => {});
   };
-  const Icon = placement === "cloud" ? Cloud : Laptop;
+  const { Icon } = WORKSPACE_PLACEMENTS[placement];
+  // Another computer keeps its chats' names, and takes none from here yet.
+  const canRename = !readOnly && !isRemoteDestinationValue(folder);
   return (
     <nav aria-label="Sessions" className={`${showPlacement ? "-ml-1.5" : ""} flex min-w-0 items-center`} data-session-switcher="">
       {lineage.map((chat, index) => {
@@ -390,7 +393,7 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
             {index > 0 && <ChevronRight className="text-fg3 size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />}
             <Crumb
               chat={chat}
-              rename={!readOnly && chat.id === shownId}
+              rename={canRename && chat.id === shownId}
               identity={index === 0 && showPlacement ? placement : undefined}
               leading={index === 0 && showPlacement
                 ? <Icon className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" data-workspace-placement={placement} />
@@ -431,7 +434,7 @@ export function SessionActionsMenu({ folder, readOnly = false }: { folder: strin
     return active?.folder === folder ? active : undefined;
   });
   // Same gate as the pane menu: host apps cannot open a cloud workspace.
-  const showOpenIn = useNativeRuntime().ready && !isCloudWorkspace(folder);
+  const showOpenIn = useNativeRuntime().ready && !isCloudWorkspace(folder) && !isRemoteDestinationValue(folder);
   if (readOnly) return null;
   return (
     <DropdownMenu>

@@ -6,6 +6,7 @@ import { zerosStateRoot } from "../db/paths";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
 import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
+import { pathFrontCommand, withoutZshFolder } from "../env/shell-path-front";
 import { applyDirenvChanges, DIRENV_BLOCKED_NOTICE, loadDirenv } from "../env/direnv";
 import {
   pruneLauncherScriptEnv,
@@ -27,6 +28,10 @@ setopt HIST_IGNORE_DUPS 2>/dev/null
 setopt HIST_IGNORE_SPACE 2>/dev/null
 `;
 
+/** Zeros' Git folder, where the terminal has one, goes in front once: after the person's files, and never again, so that
+ * what they change later stays. */
+const GIT_FRONT = `[ -z "\${ZEROS_GIT_AUTH_HELPER-}" ] || { ${pathFrontCommand("${ZEROS_GIT_AUTH_HELPER%/*}")}; }`;
+
 const ZEROS_PROMPT_OVERRIDE = `
 unsetopt PROMPT_SP 2>/dev/null
 unsetopt PROMPT_CR 2>/dev/null
@@ -39,6 +44,8 @@ __zeros_prompt_eol_clear() {
 }
 if (( \${+functions[add-zsh-hook]} )); then
   add-zsh-hook precmd __zeros_prompt_eol_clear
+  __zeros_git_front() { add-zsh-hook -d precmd __zeros_git_front; ${GIT_FRONT}; }
+  add-zsh-hook precmd __zeros_git_front
 fi
 `;
 
@@ -116,7 +123,9 @@ export function configureInteractiveShell(shell: string, args: string[], env: Re
   if (/^bash[-.\d]*$/.test(name)) {
     const prompt = env.PROMPT_COMMAND;
     if (!prompt?.endsWith(TERMINAL_PROMPT_MARK_COMMAND)) {
-      env.PROMPT_COMMAND = prompt ? `${prompt}\n${TERMINAL_PROMPT_MARK_COMMAND}` : TERMINAL_PROMPT_MARK_COMMAND;
+      // The variable isn't exported: a shell started in this one has a first prompt of its own.
+      const front = env.ZEROS_GIT_AUTH_HELPER && `[ -n "\${__zeros_git_front-}" ] || { __zeros_git_front=1; ${GIT_FRONT}; }`;
+      env.PROMPT_COMMAND = [prompt, front, TERMINAL_PROMPT_MARK_COMMAND].filter(Boolean).join("\n");
     }
   } else if (/^fish[-.\d]*$/.test(name)) {
     args.push("--init-command", `function __zeros_prompt_mark --on-event fish_prompt; ${TERMINAL_PROMPT_MARK_COMMAND}; end`);
@@ -272,6 +281,7 @@ export function buildPtyEnv(opts?: {
   delete env.ZEROS_WORKSPACE_URL;
   Object.assign(env, workspaceScriptIdentity(opts?.cwd, opts?.workspace), workspaceLinkEnv(opts?.cwd));
   if (opts?.workspaceId) env.ZEROS_WORKSPACE_ID = opts.workspaceId;
+  env = withoutZshFolder(env);
   pruneInheritedZdotdir(env);
   const zdotdir = ensureZerosZdotdir();
   if (zdotdir) env.ZDOTDIR = zdotdir;

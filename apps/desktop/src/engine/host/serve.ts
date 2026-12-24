@@ -1,3 +1,7 @@
+import { getWorkspaceMeta, listWorkspaces, setWorkspaceMeta } from "../git/state";
+import { HostScripts } from "./scripts";
+import { SpaceUnavailable } from "./spaces";
+import { HostCredentialTripwire } from "./credential-sources";
 import type Database from "better-sqlite3";
 import { setChatWorkspaceResolver } from "../db/chats";
 import { getWorkspaceByPath } from "../git/state";
@@ -24,6 +28,15 @@ import { HostRepositories } from "./repositories";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { HostWorkspaceAdmin } from "./workspace-removal";
+import { removePrivateFile } from "./private-file";
+import { HostUpdate } from "./host-update";
+import { keepUpdatesOff } from "./update-files";
+import { runningInstallation } from "./installation";
+import { startUpdater, updaterManages } from "./updater-service";
+import { UPDATE_WAIT } from "./update-record";
+
+/** On a workspace in which somebody isolated has run something. */
+const ISOLATED_RAN = "isolated-ran";
 
 /**
  * The services a host profile runs, chosen explicitly rather than inherited
@@ -60,8 +73,9 @@ export interface HostServeProfile {
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
   port?: HostEnginePort;
-  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "recoverPrompts">>;
+  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "stopScripts" | "recoverPrompts">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
+  update?: Pick<HostUpdate, "stop">;
   /** Present only on an enrolled host. */
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
 }
@@ -77,6 +91,10 @@ export interface HostServeSteps<P extends HostServeProfile, S extends HostServic
    */
   recoverWorkspaceLifecycles(profile: P): Promise<unknown>;
   composeServices(profile: P): S;
+  /** Called before the first thing the host does for anybody. */
+  beforeWork?(profile: P): void;
+  /** Asked once the services exist and before any controller is admitted. A rejection stops the start. */
+  mayAdmit?(): Promise<void>;
   /** Undoes installChatWorkspaceResolver. */
   uninstallChatWorkspaceResolver?(profile: P): void;
   /** How often unanswered prompts are checked for expiry. */
@@ -132,9 +150,11 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
   // Admission stops and accepted work drains before anything the work uses
   // (resolver, databases, Git environment, profile lock) is released.
   const unwind = async () => {
+    services?.update?.stop();
     await services?.directoryRequests?.stop();
     services?.adapter.stopQueuedTurns?.();
     if (transportStarted && services) await services.transport.stop();
+    await services?.adapter.stopScripts?.();
     await services?.port?.stopTurns?.();
     // A controlled edit runs on after the request that raised it: it settles
     // (and is recorded) before its Git, databases or profile are released.
@@ -156,8 +176,10 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     services = steps.composeServices(profile);
     step("reconcile-reservations");
     const reconciliation = await services.adapter.reconcileReservations();
+    steps.beforeWork?.(profile);
     services.adapter.recoverPrompts?.();
     services.directoryRequests?.start();
+    await steps.mayAdmit?.();
     step("admit-controllers");
     transportStarted = true;
     await services.transport.start();
@@ -303,7 +325,9 @@ export function composeHostServices(
   const db = profile.hostDb;
   const repositories = new HostRepositories(db, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots ?? [] }, now);
   const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
+  let directory: HostDirectory | null = null;
   const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
+    directory: () => directory,
     now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
     derived: controllerId => attachment?.derived(controllerId),
     retired: repositoryId => repositories.isRetired(repositoryId),
@@ -316,9 +340,15 @@ export function composeHostServices(
     inUse: controllerId => (sink.transport?.connected(controllerId) ?? 0) > 0 || sink.adapter?.hasTurnFor(controllerId) === true,
   }) : null;
   // Each device's sessions hear what it may do now, and its agents in a retired repository end: nobody could approve or stop them.
-  repositories.onChange = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
-  const directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
-    isolatedTerminal: () => port.terminalIsolation ?? "none" }) : null;
+  repositories.onChange = named => {
+    for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId);
+    // `workspace.access` answers with it, so who has one of its workspaces open asks again.
+    if (named) try {
+      for (const { repositoryId, workspaceId } of bindings.list(options.hostId, options.profileId)) if (repositoryId === named) transport.workspaceChanged(workspaceId);
+    } catch { /* A failed notification cannot undo the owner's choice. */ }
+  };
+  directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
+    isolatedTerminal: forSpace => port.terminalIsolation?.(forSpace) ?? "none", isolatedRan: native => getWorkspaceMeta(native, ISOLATED_RAN) !== null }) : null;
   // Its grants alone would say more than its people may do.
   if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");
   const access = options.access ?? directory ?? undefined;
@@ -327,13 +357,23 @@ export function composeHostServices(
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(
     repositories, event => sink.adapter?.onAgentEvent(event), signer,
   );
+  const detector = access && port instanceof RealHostEnginePort ? port.scriptDetector ?? new HostCredentialTripwire() : undefined;
+  detector?.useRuntime?.(profile.layout.runtimeDir);
+  const installation = runningInstallation();
+  const update = installation ? new HostUpdate({
+    installation, idle: () => !!sink.adapter?.idleForUpdate(), managed: updaterManages(installation.root, profile.layout.root), start: () => startUpdater(installation.root),
+  }) : undefined;
+  const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
   const adapter = sink.adapter = new HostAdapter({
+    update,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
+    scripts,
     ...(access ? { access } : {}),
     github: directory && signer ? new HostGithubAccess({
       signer, deviceKey: id => controllers.deviceKey(id), project: id => repositories.github(id), ask: askGithubAt(directory.origin),
     }) : undefined,
     grant: controllerId => controllers.grant(controllerId),
+    noteMissing: (id, consent) => controllers.noteMissing(id, consent),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
@@ -358,19 +398,51 @@ export function composeHostServices(
       },
     } : {}),
   });
+  if (directory) bindings.onChange = workspaceId => {
+    try {
+      const binding = bindings.get(workspaceId);
+      transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
+    } catch { /* A failed notification cannot undo a committed workspace change. */ }
+  };
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
   // Deferred, so every device a new directory changes is told before any of their turns ends.
   controllers.onChange(controllerId => void Promise.resolve().then(() => adapter.endTurnsWithoutAccess(controllerId)).catch(() => undefined));
+  // The updater runs without this host, so it finds the answer in the profile.
+  const updates = () => {
+    try { keepUpdatesOff(profile.layout.root, directory?.updatesItself === false); }
+    catch { console.error("This host could not save whether it may update by itself. Check its free space and permissions."); }
+  };
+  updates();
+  if (directory) directory.onTaken = updates;
   if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
+  if (spaces && port instanceof RealHostEnginePort) {
+    const changed = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
+    spaces.onState = changed;
+    void spaces.look();
+    spaces.beforeOpen = async native => {
+      // From here on nothing of this workspace runs outside of a space, and what does so already ends first.
+      if (getWorkspaceMeta(native, ISOLATED_RAN) === null) {
+        setWorkspaceMeta(native, ISOLATED_RAN, new Date(now()).toISOString());
+        changed();
+        for (const row of bindings.list(options.hostId, options.profileId)) if (row.nativeWorkspaceId === native) transport.workspaceChanged(row.workspaceId);
+      }
+      await port.endAgentsIn(native);
+      for (let look = 0; scripts?.outsideIn(native) || port.terminalsIn(native, true) || adapter.runsAgentIn(native); look++) {
+        if (look === 100) throw new SpaceUnavailable("Something from before still runs in this workspace. Try again in a moment.");
+        await new Promise(done => setTimeout(done, 100));
+      }
+    };
+    spaces.forgetAllBut(new Set(listWorkspaces().map(row => row.id)));
+  }
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
   }) : null;
-  const enrollment = new HostEnrollments(db, now);
+  const enrollment = new HostEnrollments(db, now, directory);
   enrollment.onChanged = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   return {
-    adapter, transport, controllers, repositories, port, pairings,
+    adapter, transport, controllers, repositories, port, pairings, update,
     directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),
   };
@@ -392,10 +464,14 @@ export function hostServeSteps(options: {
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
   directory?: HostDirectoryOptions;
+  mayAdmit?: () => Promise<void>;
   /** The host's own log of why operations failed (never sent to controllers). */
   diagnostic?: (entry: HostDiagnostic) => void;
 }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
   return {
+    // Until here a new version of Zeros can still be undone, with everything it wrote.
+    beforeWork: profile => { removePrivateFile(profile.layout.root, UPDATE_WAIT); },
+    mayAdmit: options.mayAdmit,
     openProfile: () => {
       const profile = openHostProfile({ root: options.root }, { expectRoot: options.expectRoot });
       let identity: HostIdentity;

@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { shownText } from "../../../../shared/machine-text";
 import { cloudScopedId } from "../../platform/bridge/cloud-workspace-key";
 import {
   decideLocalCommand, isDecidingLocalCommand, notifyLocalCommand, startLocalCommandApprovals, useLocalCommandApprovals, useOpenedLocalCommand,
   type LocalCommandApprovalView, type LocalCommandDecision,
 } from "../../platform/local-commands";
+import { workspaceNumberName } from "../../shared/lib/workspace-name";
 import { cloudWorkspaceDocumentById } from "../../state/cloud-workspace-catalog";
 import { toast } from "../../shared/ui/primitives/elements";
+import { machineName } from "../settings/machine-text";
 import { LocalCommandApprovalCard } from "./local-command-card";
 
 /** The renderer chat id of an approval's chat, once its workspace is in the catalog. */
@@ -31,14 +34,34 @@ function claimChat(chatId: string): () => void {
 function useVisibleChats(): ReadonlyMap<string, number> { useSyncExternalStore(subscribe, snapshot, snapshot); return visibleChats; }
 
 const decide = (approval: LocalCommandApprovalView, decision: LocalCommandDecision) =>
-  void decideLocalCommand(approval.requestId, decision).catch(() => toast.error("Couldn't send your decision to this Mac's request."));
+  void decideLocalCommand(approval.requestId, decision).catch(() => toast.error(approval.machine || approval.target ? `Couldn’t send your decision to ${machineName(approval.macName)}.` : "Couldn't send your decision to this Mac's request."));
 
-function card(approval: LocalCommandApprovalView) {
+/** A workspace as this app's own list names it, where it knows it; Zeros' name and title otherwise. */
+function workspaceNamed(id: string, name: string, title: string | null): { name: string; title: string | null } {
+  const known = cloudWorkspaceDocumentById(id), own = known && (workspaceNumberName(known) ?? known.name);
+  const shown = known?.title ?? (own === undefined || own === name ? title : null);
+  return { name: shownText(own ?? name), title: shown && shownText(shown) };
+}
+const joined = ({ name, title }: { name: string; title: string | null }) => title ? `${name} · ${title}` : name;
+
+/** A paired computer's or another workspace's request is answered as it is shown: nothing hidden, nothing cut. */
+function shownRequest(approval: LocalCommandApprovalView): LocalCommandApprovalView {
+  if (!approval.machine && !approval.target) return approval;
+  const text = (value: string | undefined, key: string) => value === undefined ? {} : { [key]: shownText(value) };
+  const asking = workspaceNamed(approval.workspaceId, approval.workspaceName, approval.workspaceTitle), { target } = approval;
+  return { ...approval, macName: target ? joined(workspaceNamed(target.id, approval.macName, target.title)) : machineName(approval.macName), command: shownText(approval.command, true), workspaceName: asking.name,
+    workspaceTitle: asking.title, chatTitle: shownText(approval.chatTitle), ...text(approval.cwd, "cwd"),
+    ...text(approval.description, "description"), ...text(approval.reason, "reason"), ...text(approval.extendedTimeoutReason, "extendedTimeoutReason") };
+}
+
+function card(raised: LocalCommandApprovalView) {
+  const approval = shownRequest(raised);
   return <LocalCommandApprovalCard key={approval.requestId} deciding={isDecidingLocalCommand(approval.requestId)} onDecide={decision => decide(approval, decision)}
-    request={{ requestId: approval.requestId, macName: approval.macName, workspaceName: approval.workspaceTitle ? `${approval.workspaceName} · ${approval.workspaceTitle}` : approval.workspaceName,
+    request={{ requestId: approval.requestId, macName: approval.macName, workspaceName: joined({ name: approval.workspaceName, title: approval.workspaceTitle }),
       chatTitle: approval.chatTitle || "Untitled chat", command: approval.command, timeoutMs: approval.timeoutMs,
       ...(approval.cwd ? { cwd: approval.cwd } : {}), ...(approval.description ? { description: approval.description } : {}), ...(approval.reason ? { reason: approval.reason } : {}),
-      ...(approval.extendedTimeoutReason ? { extendedTimeoutReason: approval.extendedTimeoutReason } : {}), ...(approval.explicitFrom ? { explicitFrom: approval.explicitFrom } : {}) }} />;
+      ...(approval.extendedTimeoutReason ? { extendedTimeoutReason: approval.extendedTimeoutReason } : {}), ...(approval.explicitFrom ? { explicitFrom: approval.explicitFrom } : {}),
+      ...(approval.machine ? { platform: approval.machine.platform } : {}), ...(approval.target ? { target: approval.target } : {}) }} />;
 }
 
 /** In a chat's dock: this chat's approvals, while the chat is the visible one. */

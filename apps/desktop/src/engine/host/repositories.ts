@@ -58,8 +58,8 @@ type Checkout = { root: string; gitDir: string; gitDev: string; gitIno: string; 
  * retired, never reassigned.
  */
 export class HostRepositories {
-  /** Called after a repository was approved or retired. */
-  onChange?: () => void;
+  /** Called after a repository was approved or retired, or its GitHub repository was named, which is the one given here. */
+  onChange?: (named?: string) => void;
   /** Repositories a permitted controller brings to this host. */
   readonly preparations: HostRepositoryPreparations;
   readonly refs: HostWorkspaceRefs;
@@ -84,6 +84,11 @@ export class HostRepositories {
       else made[row.kind].add(row.name);
     }
     return made;
+  }
+
+  permitsUntracked(controllerId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM host_device_consents
+      WHERE controller_id = ? AND consent = 'untracked-files' AND wording = 1`).get(controllerId);
   }
 
   /** The host profile these approvals belong to. */
@@ -285,7 +290,7 @@ export class HostRepositories {
       SELECT repository_id, ?, ? FROM host_repositories WHERE repository_id = ? AND retired_at IS NULL
       ON CONFLICT(repository_id) DO UPDATE SET project=excluded.project, confirmed_at=excluded.confirmed_at`).run(project, this.now(), repositoryId);
     if (!saved.changes) throw new HostRepositoryError("No such approved repository.");
-    if (!this.db.inTransaction) this.onChange?.();
+    if (!this.db.inTransaction) this.onChange?.(repositoryId);
   }
 
   list(): Array<{ repositoryId: string; github?: string; root: string; retired: boolean; state: RepositoryState }> {

@@ -9,9 +9,11 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 // flag. Rows preserve the workspace's normal open, history and lifecycle actions.
 
 import { useCloudArchiveLine } from "../../state/cloud-retention";
+import { useCloudListPending } from "../../state/cloud-list-pending";
 import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
+import { useRemoteMachines } from "../remote-hosts/remote-workspaces-sync";
 import { DashboardAgentStatusMark, useDashboardAgentStatus } from "./dashboard-agent-status";
 import type { SidebarRowStatus } from "../../shell/sidebar-workspace-row-meta";
 import { workspaceNumberName } from "../../shared/lib/workspace-name";
@@ -189,9 +191,11 @@ const CARD_ACTIONS_CLS = "mt-2 flex min-h-4 items-center gap-2";
 const CARD_END_CLS = "text-fg3 ml-auto flex items-center gap-2 text-3xxs leading-4 tabular-nums";
 
 export function DashboardPage() {
+  const paired = useRemoteMachines().length > 0;
   const { projects } = useOrganizationProjects();
   const chats = useChats();
   const { workspaces: liveWorkspaces, loading } = useLiveWorkspaces();
+  const cloudListPending = useCloudListPending();
   const listedWorkspaces = useFolderWorkspaces(liveWorkspaces, projects);
   const {
     organization: activeOrganization,
@@ -258,7 +262,7 @@ export function DashboardPage() {
     personalCloudApplicability,
   );
   const loadingVisibleWorkspaces =
-    (preferences.archive !== "archived" && loading) ||
+    (preferences.archive !== "archived" && (loading || cloudListPending)) ||
     (includesArchives && (archivesLoading || !archiveCompleteForOwner));
   const [search, setSearch] = useState({ owner, query: "" });
   const query = search.owner === owner ? search.query : "";
@@ -550,6 +554,7 @@ export function DashboardPage() {
       )}
       {count === 0 ? (
         <DashboardEmptyState
+          paired={paired}
           archive={preferences.archive}
           includesArchives={preferences.archive !== "active"}
           archivesComplete={archiveCompleteForOwner}

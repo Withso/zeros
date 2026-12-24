@@ -11,7 +11,7 @@ import type {
 import type { RuntimeClient } from "./ws-client";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./cloud-workspace-key";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
-import { remoteUnavailableError } from "./cloud-runtime-wire";
+import { assertNoRemoteIdentity, remoteUnavailableError } from "./cloud-runtime-wire";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
@@ -129,6 +129,8 @@ export async function workspaceOp(
   timeoutMs = 10_000,
   connectedOnly = false,
 ): Promise<unknown> {
+  // Only this client reaches a paired host: any other would hand the request to the Local engine.
+  if (!(bridge instanceof WorkspaceRuntimeClient)) assertNoRemoteIdentity({ type: "WORKSPACE_REQUEST", op, params });
   // A cloud pull request request: the repository it is for comes from one place.
   if (CLOUD_GITHUB_PR_OPERATIONS.has(op)) {
     const scope = cloudGithubPrRoute(params.workspaceId, op, params);
@@ -917,7 +919,6 @@ async function readTranscriptPage(
 ): Promise<MessageWindowSnapshot> {
   const op = cursor.beforeMsgId === undefined ? "messages.window" : "messages.windowOlder";
   const params = { chatId, limit, ...cursor };
-  if (isRemoteDestinationValue(chatId)) throw remoteUnavailableError();
   const snapshot = (raw: MessageWindowResponse, source?: "worker" | "control-plane") => {
     const page = messageWindowSnapshot(bridge, chatId, raw, source);
     if (op === "messages.window" && (page.source === "worker" || page.source === "control-plane"))
@@ -925,7 +926,10 @@ async function readTranscriptPage(
         raw.messages.length < Math.min(1000, Math.max(1, limit));
     return page;
   };
-  if (!(bridge instanceof WorkspaceRuntimeClient)) return snapshot(await workspaceOp(bridge, op, params, timeoutMs) as MessageWindowResponse);
+  const remote = isRemoteDestinationValue(chatId);
+  // Only this client routes a remote chat to its host.
+  if (remote && !(bridge instanceof WorkspaceRuntimeClient)) throw remoteUnavailableError();
+  if (remote || !(bridge instanceof WorkspaceRuntimeClient)) return snapshot(await workspaceOp(bridge, op, params, timeoutMs) as MessageWindowResponse);
   const result = await readDesktopTranscript(bridge, chatId, limit, cursor, timeoutMs, async options => {
     const reply = await bridge.request({ type: "WORKSPACE_REQUEST", op, params }, options) as WorkspaceResponseLike | WorkspaceErrorLike;
     if (reply.type === "WORKSPACE_ERROR") throw new WorkspaceOpError(reply);
@@ -2215,7 +2219,7 @@ export async function bridgeWorkspaceSetMode(
 
 export async function bridgeWorkspaceArchive(
   bridge: RuntimeClient,
-  args: { workspaceId: string; keepBranch?: boolean; confirmedUnpushedHead?: string; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean },
+  args: { workspaceId: string; keepBranch?: boolean; confirmedUnpushedHead?: string; confirmedSubmodules?: string[]; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean },
 ): Promise<{
   archivedAt: number;
   stashRef: string | null;

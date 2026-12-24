@@ -112,6 +112,7 @@ export const scenarioRegistry = [
   ),
   fresh("simulator-tab", "simulator-tab", "runSimulatorTabSmoke", 900, 760),
   fresh("context-gauge", "context-gauge", "runContextGaugeSmoke"),
+  fresh("remote-chat-dock", "remote-chat-dock", "runRemoteChatDockSmoke", 900, 640),
   fresh("review-checks", "review-checks", "runReviewChecksSmoke", 900, 600),
   fresh("claude-runtime-ui", "claude-runtime-ui", "runClaudeRuntimeUiSmoke", 1280, 950),
   fresh("codex-runtime-ui", "codex-runtime-ui", "runCodexRuntimeUiSmoke", 1280, 950),
@@ -369,6 +370,7 @@ export const scenarioRegistry = [
   fresh("local-commands", "local-commands", "runLocalCommandsSmoke", 900, 700),
   fresh("notify-user", "notify-user", "runNotifyUserSmoke", 900, 700),
   fresh("cloud-workspace-details", "cloud-workspace-details", "runCloudWorkspaceDetailsSmoke", 900, 700),
+  fresh("file-links", "file-links", "runFileLinksSmoke", 900, 700),
   fresh("team-sharing", "team-sharing", "runTeamSharingSmoke", 1200, 800),
   fresh("team-writing", "team-writing", "runTeamWritingSmoke", 1100, 700),
   // Subscription installs a context-wide clock. Keep it last, including in its

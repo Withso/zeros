@@ -16,15 +16,15 @@ import { acquireHostProfileLock, HostProfileBusyError } from "./engine/host/prof
 import { hostProfileLayout } from "./engine/host/profile";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./engine/host/private-file";
 import { sealedKeyStore, SealedKeyStoreError, type SealedKeyStorage, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
+import { atPlace, isPlaceName } from "./cli-place";
 
-const LEASE_NAME = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})-[0-9a-f]{12}$/;
 const PKCS8_ED25519 = Buffer.from("302e020100300506032b657004220420", "hex");
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
 const key43 = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const Approver = z.strictObject({ keyId: z.string().regex(/^[0-9a-f]{64}$/), publicKey: key43, pairingId: z.uuid(),
   workspaceId: z.uuid(), pinnedAt: z.iso.datetime() });
 const MachineRecordSchema = z.strictObject({
-  version: z.literal(1), lease: z.string().regex(LEASE_NAME), publicKey: key43,
+  version: z.literal(1), lease: z.string().refine(isPlaceName), publicKey: key43,
   /** Set once a pairing completed; null while this key has never been paired. */
   machineId: z.uuid().nullable(),
   /** The login (WorkOS session id) the control plane has this machine bound to. A move to a new login names it. */
@@ -42,9 +42,9 @@ export type MachineRead =
   /** The platform store is not ready yet (a locked Keychain, systemd starting); retrying later may work. */
   | { kind: "retry"; message: string };
 
-/** Another zeros command holds this computer's machine identity (a pairing in progress). */
+/** Another zeros command holds this computer's machine identity: a pairing in progress, or `zeros connect` while it serves. */
 export class MachineBusyError extends Error {
-  constructor() { super("Another zeros command is using this computer's machine identity. Let it finish, then retry."); }
+  constructor() { super("Another zeros command is using this computer. If zeros connect is running, stop it there with Ctrl-C, then run this again."); }
 }
 
 const WORDS = { thing: "machine key", aThing: "a machine key", owner: "paired machine", act: "act as this paired machine",
@@ -55,7 +55,7 @@ const keyStore = (lease: string) => sealedKeyStore({
   credential: "zeros-cli-machine-",
   context: "zeros.cli.machine-key.v1",
   field: "machine",
-  binding: z.string().regex(LEASE_NAME),
+  binding: z.string().refine(isPlaceName),
   words: WORDS,
 });
 const recordFile = (lease: string) => lease + ".machine.json";
@@ -71,10 +71,17 @@ function signerOf(seed: Buffer): MachineSigner {
  * `store`: the platform storage of the key seed; tests pass a Linux user-file store.
  */
 export function openMachineStore(home: string, lease: string, store: SealedKeyStoreDeps = {}) {
-  if (!LEASE_NAME.test(lease)) throw new Error("Invalid preview");
+  return machineStoreAt(home, lease, store, true);
+}
+/** Without the lock, which `zeros connect` holds for as long as it serves. */
+export function readMachineIdentity(home: string, lease: string, store: SealedKeyStoreDeps = {}): Promise<MachineRead> {
+  return machineStoreAt(home, lease, store, false).read();
+}
+function machineStoreAt(home: string, lease: string, store: SealedKeyStoreDeps, locked: boolean) {
+  if (!isPlaceName(lease)) throw new Error("Invalid preview");
   const { root, check } = vaultRoot(home);
-  let lock: { release(): void };
-  try { lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, lease + ".machine.lock") }); } catch (error) {
+  let lock: { release(): void } | undefined;
+  if (locked) try { lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, lease + ".machine.lock") }); } catch (error) {
     throw error instanceof HostProfileBusyError ? new MachineBusyError() : error;
   }
   const keys = keyStore(lease);
@@ -88,7 +95,7 @@ export function openMachineStore(home: string, lease: string, store: SealedKeySt
       return parsed.success && parsed.data.lease === lease ? parsed.data : "damaged";
     } catch { return "damaged"; }
   };
-  const forgetHint = `Run zeros machine forget --preview ${lease.replace(/-(?=[0-9a-f]{12}$)/, "/")}, then pair again with a new code.`;
+  const forgetHint = `Run zeros machine forget${atPlace(lease)}, then pair again with a new code.`;
   return {
     root,
     async read(): Promise<MachineRead> {
@@ -146,7 +153,7 @@ export function openMachineStore(home: string, lease: string, store: SealedKeySt
       try { return keys.stored(root, store); } catch { return null; }
     },
     protection: keys.protection,
-    release: () => lock.release(),
+    release: () => lock?.release(),
   };
 }
 export type MachineStore = ReturnType<typeof openMachineStore>;

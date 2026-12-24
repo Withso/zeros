@@ -2,10 +2,11 @@ import { execFile } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
-import { discoverHostCliLogin } from "../host-cli-login";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { antigravityLoginStatus, discoverHostCliLogin } from "../host-cli-login";
 
 vi.mock("node:child_process", { spy: true });
+beforeEach(() => { vi.mocked(execFile).mockClear(); });
 
 function fixture(body: string) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-login-"));
@@ -58,26 +59,32 @@ it.skipIf(process.platform === "win32")("runs an npm launcher with the trusted N
   expect(await discoverHostCliLogin({ ...target, provider: "codex" })).toMatchObject({ status: "signed-in" });
 });
 
-it.skipIf(process.platform === "win32")("checks Antigravity usage only on versions that cannot treat it as a prompt", async () => {
-  const target = fixture(`
-    test "$*" = "usage --json" || exit 3
-    test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 4
-    echo '{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"private","buckets":[]}]}}}'
-  `);
-  const input = { ...target, provider: "antigravity" as const };
-  for (const version of ["1.5.21", "unknown", ""]) {
-    expect(await discoverHostCliLogin({ ...input, version })).toMatchObject({ status: "unavailable" });
+it.skipIf(process.platform === "win32")("finds Antigravity's sign-in where its sessions here would, starting nothing", async () => {
+  const { home } = fixture(""), own = join(home, ".zeros-host", "antigravity", "antigravity-cli"), theirs = join(home, ".gemini", "antigravity-cli");
+  const saved = JSON.stringify({ token: { access_token: "made-up" }, auth_method: "consumer" });
+  for (const dir of [own, theirs]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(theirs, "antigravity-oauth-token"), saved);
+  const keychain = vi.fn(async () => 44), status = (platform: NodeJS.Platform) => antigravityLoginStatus(home, platform, keychain);
+  // The account's own file isn't a session's.
+  expect([await status("linux"), await status("darwin")]).toEqual(["not-configured", "not-configured"]);
+  for (const text of ["", "{", "{}", JSON.stringify({ access_token: "flat" })]) {
+    writeFileSync(join(own, "antigravity-oauth-token"), text);
+    expect(await status("linux")).toBe("not-configured");
   }
-  expect(await discoverHostCliLogin({ ...input, version: "1.5.23" })).toEqual({ provider: "antigravity", status: "signed-in" });
-  expect(execFile).toHaveBeenLastCalledWith(target.executable, ["usage", "--json"],
-    expect.objectContaining({ timeout: 30_000, maxBuffer: 256 * 1024 }), expect.any(Function));
-  for (const [body, status] of [
-    ["echo 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.' >&2; exit 1", "signed-out"],
-    ["echo 'service unavailable' >&2; exit 1", "unverified"],
-    [`echo '{"status":"SUCCESS","num_turns":1}'`, "unverified"],
-  ] as const) {
-    expect(await discoverHostCliLogin({ ...fixture(body), provider: "antigravity", version: "1.5.32" })).toMatchObject({ status });
+  writeFileSync(join(own, "antigravity-oauth-token"), saved);
+  expect(await status("linux")).toBe("configured");
+  expect(keychain).toHaveBeenCalledTimes(1);
+  for (const [code, said] of [[0, "configured"], [44, "configured"], [36, "unverified"], [-1, "unverified"]] as const) {
+    keychain.mockResolvedValueOnce(code);
+    expect([code, await status("darwin")]).toEqual([code, said]);
   }
+  expect(execFile).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform === "win32")("asks a Mac's Keychain only whether Antigravity's entry is there", async () => {
+  vi.mocked(execFile).mockImplementationOnce(((_file: string, _args: string[], _options: object, done: (error: Error | null) => void) => { done(null); }) as never);
+  expect(await antigravityLoginStatus("/nonexistent", "darwin")).toBe("configured");
+  expect(vi.mocked(execFile).mock.lastCall?.slice(0, 2)).toEqual(["/usr/bin/security", ["find-generic-password", "-s", "gemini", "-a", "antigravity"]]);
 });
 
 it.skipIf(process.platform === "win32")("reports saved OpenCode connections without exporting them or claiming a live login", async () => {

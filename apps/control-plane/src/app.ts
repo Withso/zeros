@@ -13,9 +13,9 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
-import { relayIssuer } from "./remote-hosts/relay-issuer.js";
+import { relayIssuer, type RelayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
-import { githubRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
+import { githubRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./remote-hosts/machine-routes.js";
 import type { RemoteMachines } from "./remote-hosts/machines.js";
 import { createAuthMiddleware } from "./auth.js";
@@ -26,6 +26,7 @@ import { createIosPushRoutes } from "./ios-push/routes.js";
 import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
 import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
 import { createDevGithubChooser } from "./cloud/dev-github-chooser.js";
+import { createMachinePassRoute, machinePassAuth } from "./cloud/local-commands/machine-passes.js";
 import { createCloudV2ProxyRoutes, CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./cloud/proxy.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./cloud/routes.js";
 import { createMcpServices } from "./mcp/composition.js";
@@ -424,6 +425,9 @@ export function createApp(
     if (dependencies.remoteGithub) app.route("/", githubRoute(dependencies.remoteGithub));
   }
 
+  const machinePasses = dependencies.cloudV2?.routes.machinePasses;
+  if (machinePasses) app.route("/", createMachinePassRoute(machinePasses));
+
   // Bound anonymous work by Railway's X-Real-IP before body buffering or JWT
   // verification. Invalid/missing IPs share one bucket rather than arbitrary keys.
   // Logs that follow a message have their own buckets, so attaching them
@@ -459,7 +463,8 @@ export function createApp(
   });
 
   // Everything under /v1 requires a verified WorkOS access token.
-  app.use("/v1/*", createAuthMiddleware(config, pool, dependencies.signInVerdicts, dependencies.sessionVerdicts));
+  const signIn = createAuthMiddleware(config, pool, dependencies.signInVerdicts, dependencies.sessionVerdicts);
+  app.use("/v1/*", machinePasses ? machinePassAuth(machinePasses, signIn) : signIn);
 
   // Key the blanket mutation limit by verified user identity, after auth.
   // Sensitive routes retain tighter limits.
@@ -473,6 +478,7 @@ export function createApp(
     app.use(path, feedbackBodyLimit);
   }
 
+  let relay: RelayIssuer | undefined;
   if (config.development && "kind" in config.development && config.development.kind === "preview") {
     const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
     if (keys) {
@@ -483,10 +489,13 @@ export function createApp(
     // A preview's one deployment secret. Its HKDF labels keep these keys apart
     // from the router's HMAC answers, which accept only a hex challenge.
     if (config.previewRouterProof)
-      app.route("/", createRelayIssuerRoutes({ pool, issuer: relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
+      app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
   }
 
-  if (dependencies.remoteMachines) app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines));
+  if (dependencies.remoteMachines) {
+    app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay));
+    if (dependencies.remoteGithub) app.route("/", pullRequestRoute(dependencies.remoteGithub));
+  }
   app.route("/", createFeedbackRoutes(config.feedback));
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
   if (mcp) app.route("/", createMcpRoutes(mcp.store, mcp.oauth));

@@ -1,7 +1,7 @@
 import { HttpError } from "../../authz.js";
 import type { AccountStreamTopicRequest } from "../account-stream-contract.js";
 import type { AccountStreamTopic } from "../account-stream.js";
-import { DEVICE_SOCKET_LIVENESS_FEATURE, LocalDeviceBindingSchema } from "./contract.js";
+import { DEVICE_MAY_HAVE_RUN_FEATURE, DEVICE_SOCKET_LIVENESS_FEATURE, LocalDeviceBindingSchema } from "./contract.js";
 import { DEVICE_HELD_HEARTBEAT_MS } from "./devices.js";
 import { DeviceTopicGate, deviceRetryMs, sleep, transientDeviceFailure } from "./device-gate.js";
 import { endDeviceStream, openDeviceStream, runDeviceStream, stoppedReason, type DeviceStreamStop } from "./device-stream.js";
@@ -115,7 +115,8 @@ export function createDeviceTopic(deps: CloudLocalDeviceRoutes, options: { gate?
       const first = await ready;
       clearTimeout(firstRead);
       if (!first) { controller.abort(); return { ended: outcome?.startsWith("revoked:") ? "revoked" : gaveUp ? "signals_unhealthy" : "unavailable" }; }
-      return { ready: first, ...(options.heartbeat ? { features: [DEVICE_SOCKET_LIVENESS_FEATURE] } : {}),
+      const features = [...(options.heartbeat ? [DEVICE_SOCKET_LIVENESS_FEATURE] : []), ...(deps.requests?.machineTargets ? [DEVICE_MAY_HAVE_RUN_FEATURE] : [])];
+      return { ready: first, ...(features.length ? { features } : {}),
         stop: reason => { ending = reason; controller.abort(); } };
     },
   };

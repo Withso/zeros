@@ -3,6 +3,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "../../../state/remote-destination";
 import { WorkspaceRuntimeClient } from "../../../platform/bridge/workspace-runtime-client";
 import { selectExcludedChatTerminalIds, selectPanelTerminals } from "../terminal-registry-sync";
 
@@ -21,7 +22,7 @@ function harness(client: WorkspaceRuntimeClient, owner: string | null = null) {
     useWorkspaceStore: (select: (state: object) => unknown) => select({ chats: [{ id: "chat", kind: "chat", organizationId: owner }] }),
     useShallow: (select: unknown) => select, useState: () => [null, vi.fn()],
     useEffect: (fn: typeof effect) => { effect = fn; }, getActiveBridge: vi.fn(() => client),
-    WorkspaceRuntimeClient, isCloudWorkspace, selectExcludedChatTerminalIds, selectPanelTerminals,
+    WorkspaceRuntimeClient, isCloudWorkspace, isRemoteDestinationValue, selectExcludedChatTerminalIds, selectPanelTerminals,
     ptyTerminals: vi.fn(async () => []), onPtyTerminalsChanged: vi.fn((fn: () => void) => { changed = fn; return () => {}; }),
     onActiveBridgeConnected: vi.fn(() => () => {}),
   };
@@ -45,6 +46,14 @@ describe("terminal registry ownership", () => {
     await Promise.resolve(); await Promise.resolve(); expect(h.sync).not.toHaveBeenCalled();
     h.changed();
     await vi.waitFor(() => expect(h.sync).toHaveBeenCalledExactlyOnceWith(folder, [], [], "resumed-engine"));
+    cleanup?.(); client.dispose();
+  });
+  it("asks a paired computer for its own terminals, never this one", async () => {
+    const remote = "remote://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/22222222-2222-4222-8222-222222222222";
+    const client = new WorkspaceRuntimeClient({ open: vi.fn(), workspaces: () => [] }), h = harness(client);
+    const cleanup = h.run(remote);
+    await vi.waitFor(() => expect(h.sync).toHaveBeenCalledExactlyOnceWith(remote, [], []));
+    expect(h.context.ptyTerminals).toHaveBeenCalledExactlyOnceWith(remote);
     cleanup?.(); client.dispose();
   });
   it("keeps a hidden retained controller inert for either placement", () => {

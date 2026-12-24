@@ -68,7 +68,7 @@ function peer(root, origin, fixture) {
 }
 
 function relayCheck(client, paired, workspaceId) {
-  return async current => {
+  return Object.assign(async current => {
     try {
       const session = await connect(client, paired.hostId);
       expect(session.bootId).toBe(current.bootId);
@@ -79,7 +79,7 @@ function relayCheck(client, paired, workspaceId) {
       const list = requireSuccess(await session.read("workspace.list"));
       expect(list.result.workspaces.map(row => row.workspaceId)).toEqual([workspaceId]);
     } finally { client.shutdown(); }
-  };
+  }, { controller: client });
 }
 
 async function provision({ work, repo, profile, script, secret, enable, serving, terminal, fixture = windows }) {
@@ -87,7 +87,7 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
   const issuer = relayIssuer(randomBytes(32), "staging");
   await mf.dispose();
   await start("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket,
-    RUN_UNTIL: String(Date.now() + 10 * 60000) });
+    RUN_UNTIL: String(Date.now() + 15 * 60000 - 1000) });
   const origin = "http://127.0.0.1:" + (await mf.ready).port;
   const account = randomUUID(), phrase = random(), access = random();
   mark("account vault");
@@ -112,7 +112,7 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
   const stop = new AbortController();
   mark("relay invitation");
   const host = runRelayHost(["--relay", origin, "--profile", profile, "--preview", lease, "--repository", "web=" + repo,
-    "--grant", "read,edit,create-workspace,terminal", "--terminal"], {
+    "--grant", "read,edit,create-workspace,terminal,run-agent", "--terminal"], {
     account: { home: work, secret: async () => phrase, send },
     secret: async () => secret, signal: stop.signal,
     launch: { file: script, execArgv: ["--no-global-search-paths"] },
@@ -156,6 +156,9 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
         onWaiting(view) { mark("controller confirmed"); confirmed.resolve(view); },
       });
       requireSuccess(paired);
+      // A real run ends after 15 minutes. This one also signs out, signs in and updates on a slow computer.
+      const rooms = await mf.getDurableObjectNamespace("ROOMS");
+      await rooms.get(rooms.idFromName(paired.host.carriers.relay.roomId)).extendRun(60 * 60000);
       await event(approved.promise);
       mark("relay shutdown");
     } finally {
@@ -210,10 +213,10 @@ it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard u
     mark("ready signal");
     writeFileSync(signal + ".ready", summary.label, { flag: "wx" });
     mark("login cycle");
-    await expect.poll(() => existsSync(signal + ".returned"), { timeout: 600000, interval: 1000 }).toBe(true);
+    await expect.poll(() => existsSync(signal + ".returned"), { timeout: 1200000, interval: 1000 }).toBe(true);
     expect(readFileSync(signal + ".returned", "utf8")).toBe("yes");
     await verify(undefined, reconnect);
-    expect(summary.updated && summary.rolledBack).toBe(true);
+    expect(summary.updated && summary.rolledBack && summary.resumed && summary.pressed).toBe(true);
     expect(summary.relay && summary.terminal && summary.service && summary.storage === "dpapi").toBe(true);
     mark("cleanup");
   } finally {
@@ -221,7 +224,7 @@ it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard u
     rmSync(signal + ".ready", { force: true });
     rmSync(signal + ".returned", { force: true });
   }
-}, 1500000);
+}, 2700000);
 
 it.runIf(process.platform === "linux").each([false, true])("serves a loopback terminal with the Windows fixture peer enabled: %s", async fixture => {
   const work = mkdtempSync(join(realpathSync.native("/tmp"), "loop-"));

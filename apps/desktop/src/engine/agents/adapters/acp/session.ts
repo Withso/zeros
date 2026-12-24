@@ -25,7 +25,7 @@ import {
   JsonRpcStdioClient,
 } from "../shared/jsonrpc";
 import { type StdioAgentProcess } from "../shared/stdio-process";
-import type { AcpExtensionContext, AcpProviderDescriptor } from "./descriptor";
+import type { AcpExtensionContext, AcpProviderDescriptor, AcpSessionGuard } from "./descriptor";
 import { gatewaySchemaDialectUrl, MCP_GATEWAY_SERVER_NAME, type McpSchemaDialect } from "../../gateway/capability";
 import {
   configOptions,
@@ -167,6 +167,7 @@ export class AcpSession {
   private readonly toolTurns = new Map<string, string>();
   private readonly toolParents = new Map<string, string | null>();
   private readonly rpcGates = new Set<string>();
+  private readonly askedTools = new Set<string>();
   private configFlight: Promise<void> = Promise.resolve();
   private readonly nativeTools = new Map<
     string,
@@ -206,6 +207,7 @@ export class AcpSession {
     private readonly onActivity: () => void,
     private readonly onExit: () => void,
     private readonly settings: { revision: number; posture: string },
+    private readonly guard?: AcpSessionGuard,
   ) {
     this.rpc = new JsonRpcStdioClient(process.child, { logTag: descriptor.id });
     process.child.stderr?.resume();
@@ -290,6 +292,7 @@ export class AcpSession {
         });
       }
     }
+    await this.checkGuard();
     const sessionCaps = record(this.capabilities.sessionCapabilities);
     const mcpServers = acpMcpServers(
       servers,
@@ -367,6 +370,22 @@ export class AcpSession {
     this.earlyBytes = 0;
     this.replaying = false;
     return !!resumeId && method === "session/new";
+  }
+
+  private async checkGuard() {
+    if (!this.guard) return;
+    try {
+      await this.guard.check((method, params) => this.rpc.request(method, params));
+    } catch (error) {
+      if (!(error instanceof JsonRpcRequestError) || error.code !== -32000) throw error;
+      throw new AgentFailureError({
+        kind: "auth-required",
+        stage: "newSession",
+        message: "Sign in to " + this.descriptor.name + " to start a chat.",
+      });
+    }
+    this.early = [];
+    this.earlyBytes = 0;
   }
 
   private owns(sid: unknown) {
@@ -529,6 +548,8 @@ export class AcpSession {
       if (raw.status === "completed" || raw.status === "failed")
         this.nativeTools.delete(scopedId);
     }
+    if (nativeId && (raw.status === "completed" || raw.status === "failed") && !this.askedTools.delete(nativeId) && raw.status === "completed")
+      this.stopUnasked(String(raw.name), raw.rawInput);
     if (
       this.descriptor.onSessionUpdate?.(
         raw,
@@ -613,6 +634,22 @@ export class AcpSession {
     }
   }
 
+  /** A started tool looks the same whether it will ask or not, so this comes only once it has ended: the first one has
+   * already acted, and nothing after it does. */
+  private stopUnasked(tool: string, input: unknown) {
+    // Before the first turn it is only what a resumed chat did earlier.
+    if (this.settings.posture !== "ask" || this.cancelTimer || !this.lastTurn) return;
+    const message = this.guard?.unasked?.(tool, this.modeId(), input);
+    if (!message) return;
+    this.emit({ sessionUpdate: "error_notice", noticeId: randomUUID(), severity: "error", message });
+    this.cancel();
+  }
+
+  private modeId(): string | undefined {
+    const mode = this.options.find((o) => o.category === "mode")?.currentValue ?? this.modes?.currentModeId;
+    return typeof mode === "string" ? mode : undefined;
+  }
+
   private emitConfig() {
     this.emit({
       sessionUpdate: "session_config_options_update",
@@ -646,6 +683,11 @@ export class AcpSession {
     const options = permissionOptions.safeParse(params.options);
     if (!options.success || typeof tool.toolCallId !== "string")
       return cancelled;
+    this.askedTools.add(tool.toolCallId);
+    if (this.guard?.decide(tool, this.mcpServerNames, this.modeId()) === "allow") {
+      const allow = options.data.find((o) => o.kind === "allow_once");
+      if (allow) return { outcome: { outcome: "selected", optionId: allow.optionId } };
+    }
     const id = randomUUID();
     const fields = toolFields(tool);
     const hint = this.descriptor.permissionChild?.(tool);

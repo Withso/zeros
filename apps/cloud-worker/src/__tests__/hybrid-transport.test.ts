@@ -542,6 +542,13 @@ it("bounds optional timing reports per phase and ignores an older control plane'
   expect(f.requests.filter(request => request.path === "hello")).toHaveLength(1);
   expect(f.requests.find(request => request.path === "timing")).toMatchObject({ body: { phase: "worker_checkout", durationMs: 10 }, authorized: true });
 });
+it("reports a failed turn's closed words once, and nothing else", async () => {
+  const f = await fixture();
+  const failure = { agent: "codex", kind: "protocol-error", step: "prompt_failed", reason: "provider_error", code: "unsupported_effort", status: 400, answered: false } as const;
+  f.transport.reportTurnFailure(failure);
+  f.transport.reportTurnFailure({ ...failure, kind: "Free text of a provider" });
+  await expect.poll(() => f.requests.filter(request => request.path === "turn-failed")).toMatchObject([{ body: failure, authorized: true }]);
+});
 it("ignores an older control plane that rejects a newer timing phase", async () => {
   const f = await fixture();
   let rejected = 0;
@@ -556,7 +563,7 @@ it("ignores an older control plane that rejects a newer timing phase", async () 
 });
 it("advertises outbox support without changing the strict hello body, and rereads credentials on pull", async () => {
   const f = await fixture();
-  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,sync-repositories-v1,file-link-v1,device-commands-v1");
+  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,sync-repositories-v1,file-link-v1,file-link-v2,device-commands-v1,workspace-commands-v1");
   expect(Object.keys(f.requests[0]!.body).sort()).toEqual(["bootId", "protocol", "runtimeSha256"]);
   await f.rotate();
   vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
@@ -577,6 +584,16 @@ it("offers an existing turn context in a header while keeping the strict begin b
     return Response.json({ dispatch: false, state: "cancelled" });
   });
   expect(await f.transport.promptRequest("begin", body, undefined, contextId)).toEqual({ dispatch: false, state: "cancelled" });
+});
+
+it("sends a person's Stop with a header, so that an earlier control plane still takes it", async () => {
+  const f = await fixture(), seen: [string | null, unknown][] = [];
+  vi.mocked(f.fetcher).mockImplementation(async (_url, init) => {
+    seen.push([new Headers(init?.headers).get("x-zeros-stopped-by-person"), JSON.parse(String(init?.body))]);
+    return Response.json({ chatId: "chat", epoch: "1" });
+  });
+  for (const byPerson of [{ byPerson: true }, {}]) await f.transport.promptRequest("stop", { chatId: "chat", throughEpoch: "0", ...byPerson });
+  expect(seen).toEqual([["1", { chatId: "chat", throughEpoch: "0" }], [null, { chatId: "chat", throughEpoch: "0" }]]);
 });
 it("history-batch-v1: a batch takes consecutive sequences and a single frame continues after it", async () => {
   const f = await fixture({ batch: true });

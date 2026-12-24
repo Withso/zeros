@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { workspaceRootPath } from "./workspace-layout.js";
 import type pg from "pg";
 import { offerCloudChatEdits } from "./chat-edits.js";
+import { nextAgentHandOn } from "./agent-hand-ons.js";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
@@ -18,6 +19,7 @@ import type { PromptStatusFields } from "./prompt-status-query.js";
 
 import type { CloudExecutionContexts, PromptExecutionAdmission } from "./execution/store.js";
 import { executionIntentAuthority } from "./execution/authority.js";
+import { workspaceCommandWaits } from "./local-commands/workspace-targets.js";
 import { memberOnHoldSql } from "../organization-seats.js";
 import { assertNoExecutionTransition } from "./execution/activation-state.js";
 import { ExecutionActive } from "./execution/errors.js";
@@ -30,11 +32,11 @@ export type CloudApiPrompt = {
   message: string; model?: string | undefined; effort?: string | undefined; startedAt?: number | undefined;
   mode?: "steer" | undefined; sessionName?: string | undefined;
   createdBySessionId?: string | null | undefined;
-  senderCredential?: { kind: "api_key" | "workspace_token"; credentialId: string; contextId?: string | undefined } | undefined;
+  senderCredential?: { kind: "api_key" | "workspace_token"; credentialId: string; contextId?: string | undefined; workspaceId?: string | undefined } | undefined;
 };
 
 const PENDING = "('queued','inboxed','dispatching','accepted')";
-export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, receipts: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
+export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
 type Limits = typeof CLOUD_V2_PROMPT_LIMITS;
 type ReceiptCache = { userId: string; queueRevision?: number | undefined };
 type Workspace = { id: string; org_id?: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null;
@@ -121,23 +123,23 @@ export class CloudV2PromptOutbox {
   async ensureChat(tx: Tx, id: string, chatId: string) {
     // Stop can arrive before the first send. Bound those empty fence records,
     // too, rather than allowing arbitrary chat IDs to grow a second queue.
-    const current = (await tx.query<{ deleted: boolean; at_capacity: boolean; epoch: string | null; next_sequence: string | null }>(
+    const current = (await tx.query<{ deleted: boolean; at_capacity: boolean; epoch: string | null; next_sequence: string | null; stopped_by_person: boolean | null }>(
       `WITH existing AS MATERIALIZED (
-        SELECT epoch,next_sequence FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2),
+        SELECT epoch,next_sequence,stopped_by_person FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2),
       capacity AS MATERIALIZED (SELECT
         EXISTS (SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$2 AND deleted_at IS NOT NULL) AS deleted,
         CASE WHEN EXISTS (SELECT 1 FROM existing) THEN false ELSE
           (SELECT count(*) >= $3 FROM (SELECT 1 FROM cloud_v2_prompt_chats WHERE workspace_id=$1 LIMIT $3) bounded) END AS at_capacity),
       created AS (INSERT INTO cloud_v2_prompt_chats(workspace_id,chat_id)
         SELECT $1,$2 FROM capacity WHERE NOT deleted AND NOT at_capacity AND NOT EXISTS (SELECT 1 FROM existing)
-        ON CONFLICT DO NOTHING RETURNING epoch,next_sequence)
-      SELECT capacity.deleted,capacity.at_capacity,c.epoch::text,c.next_sequence::text FROM capacity
-      LEFT JOIN (SELECT * FROM existing UNION ALL SELECT * FROM created) c ON true`, [id, chatId, this.limits.receipts])).rows[0]!;
+        ON CONFLICT DO NOTHING RETURNING epoch,next_sequence,stopped_by_person)
+      SELECT capacity.deleted,capacity.at_capacity,c.epoch::text,c.next_sequence::text,c.stopped_by_person FROM capacity
+      LEFT JOIN (SELECT * FROM existing UNION ALL SELECT * FROM created) c ON true`, [id, chatId, this.limits.chats])).rows[0]!;
     if (current.deleted) throw new HttpError(409, "conversation_deleted", "This conversation was deleted");
-    if (current.epoch !== null) return { epoch: current.epoch, next_sequence: current.next_sequence! };
+    if (current.epoch !== null) return { epoch: current.epoch, next_sequence: current.next_sequence!, stopped_by_person: current.stopped_by_person! };
     if (current.at_capacity) throw new HttpError(429, "prompt_outbox_full", "The saved message queue is full");
-    return (await tx.query<{ epoch: string; next_sequence: string }>(
-      "SELECT epoch::text,next_sequence::text FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2", [id, chatId])).rows[0]!;
+    return (await tx.query<{ epoch: string; next_sequence: string; stopped_by_person: boolean }>(
+      "SELECT epoch::text,next_sequence::text,stopped_by_person FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2", [id, chatId])).rows[0]!;
   }
 
   enqueueApi(id: string, userId: string, input: CloudApiPrompt, tx?: Tx, authorize?: (tx: Tx) => Promise<void>, executionAdmission?: PromptExecutionAdmission) {
@@ -204,18 +206,22 @@ export class CloudV2PromptOutbox {
         return { receipt: previous.receipt, replay: true, createdBySessionId: previous.created_by_session_id, steer: previous.payload?.mode === "steer" };
       }
       if (workspace.state === "failed") throw new HttpError(409, "workspace_unavailable", "This cloud workspace is unavailable");
-      const chat = await this.ensureChat(tx, id, payload.chatId);
+      const chat = await this.ensureChat(tx, id, payload.chatId), fromAgent = options?.senderCredential?.kind === "workspace_token";
+      if (fromAgent && chat.stopped_by_person)
+        throw new HttpError(409, "stopped_by_person", "The user stopped that chat. Agents cannot restart it until the user sends a message there.");
+      const handOn = fromAgent ? await nextAgentHandOn(tx, { userId, workspaceId: options.senderCredential!.workspaceId, contextId: options.senderCredential!.contextId,
+        chatId: options.createdBySessionId }, { workspaceId: id, chatId: payload.chatId }) : null;
       // Bound retained bytes as well as pending bytes. Terminal prompt bodies
       // duplicate the transcript and may be compacted; their receipts may not.
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
         WHERE workspace_id=$1 AND payload IS NOT NULL AND terminal_at < clock_timestamp() - interval '7 days'`, [id]);
-      const usage = (await tx.query<{ total: number; pending: number; bytes: number; retained: number }>(`SELECT count(*)::int AS total,
-        count(*) FILTER (WHERE state IN ${PENDING})::int AS pending,
+      // Finished ones without their text are only receipts, and a workspace may have any number of them.
+      const usage = (await tx.query<{ pending: number; bytes: number; retained: number }>(`SELECT count(*) FILTER (WHERE state IN ${PENDING})::int AS pending,
         coalesce(sum(payload_bytes) FILTER (WHERE state IN ${PENDING}),0)::int AS bytes,
         coalesce(sum(payload_bytes),0)::int AS retained
-        FROM cloud_v2_prompt_outbox WHERE workspace_id=$1`, [id])).rows[0]!;
-      if (usage.total >= this.limits.receipts || usage.pending >= this.limits.pending || usage.bytes + bytes > this.limits.bytes)
-        throw new HttpError(429, "prompt_outbox_full", "The saved message queue is full. Wait for messages to finish or delete old chats");
+        FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND (state IN ${PENDING} OR (payload IS NOT NULL AND terminal_at IS NOT NULL))`, [id])).rows[0]!;
+      if (usage.pending >= this.limits.pending || usage.bytes + bytes > this.limits.bytes)
+        throw new HttpError(429, "prompt_outbox_full", "The saved message queue is full. Wait for messages to finish");
       if (usage.retained + bytes > this.limits.bytes * 2) await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
         WHERE workspace_id=$1 AND terminal_at IS NOT NULL AND payload IS NOT NULL`, [id]);
       const sequence = (BigInt(chat.next_sequence) + 1n).toString();
@@ -260,7 +266,20 @@ export class CloudV2PromptOutbox {
         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
           CASE WHEN NOT EXISTS (SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$3) THEN $14 ELSE NULL END, $15,
           device_id,registration_id,generation,$18,$19,$20,$21,$23 FROM sender RETURNING workspace_id),
-      advanced AS (UPDATE cloud_v2_prompt_chats SET next_sequence=$5 WHERE workspace_id=$1 AND chat_id=$3
+      advanced AS (UPDATE cloud_v2_prompt_chats SET next_sequence=$5,stopped_by_person=stopped_by_person AND $26::boolean,
+        -- Between two numbers the one with the later person counts: what an agent still sends for the round before must not
+        -- undo what a person has just written. Of the same person's, a turn that a message joins keeps the higher one.
+        (agent_hand_ons,person_wrote_at,chain_workspace_id,chain_chat_id)=(SELECT CASE WHEN later THEN agent_hand_ons+1 WHEN keeps THEN agent_hand_ons ELSE coalesce($27::int,0) END,
+          CASE WHEN later OR keeps THEN person_wrote_at ELSE coalesce($28::timestamptz,clock_timestamp()) END,
+          CASE WHEN later OR keeps THEN chain_workspace_id ELSE $29::uuid END,CASE WHEN later OR keeps THEN chain_chat_id ELSE $30 END
+          FROM (SELECT $27::int IS NOT NULL AND coalesce(person_wrote_at>$28::timestamptz,false) AS later,
+            $27::int IS NOT NULL AND coalesce(person_wrote_at=$28::timestamptz,false) AND agent_hand_ons>=$27 AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox o
+              WHERE o.workspace_id=$1 AND o.chat_id=$3 AND o.state IN ${PENDING}) AS keeps) joined),
+        -- Who made it, and how deep, stay with the chat. One in which a person writes is theirs from then on.
+        (agent_depth,maker_workspace_id,maker_chat_id)=(SELECT CASE WHEN $27::int IS NULL THEN 0 WHEN made THEN agent_depth ELSE $31::smallint END,
+          CASE WHEN made THEN maker_workspace_id ELSE $32::uuid END,CASE WHEN made THEN maker_chat_id ELSE $33 END
+          FROM (SELECT EXISTS (SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$3) AS made) known)
+        WHERE workspace_id=$1 AND chat_id=$3
         AND EXISTS (SELECT 1 FROM inserted) RETURNING workspace_id),
       discovered AS (INSERT INTO cloud_v2_chats(workspace_id,chat_id,row,created_by_session_id)
         SELECT $1,$3,$13,$15 FROM advanced ON CONFLICT DO NOTHING),
@@ -283,7 +302,9 @@ export class CloudV2PromptOutbox {
         options?.device?.deviceId ?? null, options?.device?.registrationId ?? null,
         authority?.authentication?.sessionId ?? null, options?.senderCredential?.kind ?? null, options?.senderCredential?.credentialId ?? null,
         options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null,
-        authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true]);
+        authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null,
+        handOn?.chain?.workspaceId ?? null, handOn?.chain?.chatId ?? null, handOn?.depth ?? 0,
+        handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);
       await options?.authorize?.(tx);
       return { receipt, replay: false, createdBySessionId: options?.createdBySessionId ?? null, steer: payload.mode === "steer" };
@@ -358,29 +379,36 @@ export class CloudV2PromptOutbox {
       return { epoch: chat.epoch ?? "0", items: rows.map(status), nextAfter: last && BigInt(last) < BigInt(chat.next_sequence ?? "0") ? last : null, queueRevision };
   }
 
-  async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser): Promise<{ chatId: string; epoch: string }> {
+  /** `by`: an agent's own stop leaves the chat open to agents, and isn't shown as the person's. */
+  async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser, by: "person" | "agent" = "person"): Promise<{ chatId: string; epoch: string }> {
     return withSystemTx(this.pool, async tx => {
       await this.owned(tx, id, userId, true);
       if (authority?.authentication && !await securityStreamAuthority(tx, authority))
         throw new HttpError(401, "session_revoked", "Authentication is no longer current");
-      return this.stopChat(tx, id, chatId, throughEpoch, "user");
+      return this.stopChat(tx, id, chatId, throughEpoch, by === "person" ? "user" : null);
     });
   }
 
-  async stopWorker(token: string, bootId: string, input: { chatId: string; throughEpoch: string }): Promise<{ chatId: string; epoch: string }> {
+  /** `byPerson`: the person's Stop reached the machine; it also stops chats by itself. */
+  async stopWorker(token: string, bootId: string, input: { chatId: string; throughEpoch: string }, byPerson = false): Promise<{ chatId: string; epoch: string }> {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx, token, bootId);
-      return this.stopChat(tx, workspace.id, input.chatId, input.throughEpoch);
+      return this.stopChat(tx, workspace.id, input.chatId, input.throughEpoch, byPerson ? "user" : null);
     });
   }
 
-  /** cause: recorded on what this Stop cancels first; a Stop the worker relays names none. */
+  /** cause: recorded on what this Stop cancels first. A person's also closes the chat to agents. */
   async stopChat(tx: Tx, id: string, chatId: string, throughEpoch: string, cause: "user" | null = null): Promise<{ chatId: string; epoch: string }> {
       const chat = await this.ensureChat(tx, id, chatId);
       if (BigInt(throughEpoch) > BigInt(chat.epoch)) throw new HttpError(409, "prompt_epoch_changed", "Conversation delivery changed");
-      if (throughEpoch !== chat.epoch) return { chatId, epoch: chat.epoch };
+      if (throughEpoch !== chat.epoch) {
+        // Another stop came first. Unless something was sent since, the person's still counts.
+        if (cause === "user") await tx.query(`UPDATE cloud_v2_prompt_chats SET stopped_by_person=true WHERE workspace_id=$1 AND chat_id=$2 AND NOT stopped_by_person
+          AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2 AND epoch>$3)`, [id, chatId, throughEpoch]);
+        return { chatId, epoch: chat.epoch };
+      }
       const epoch = (BigInt(chat.epoch) + 1n).toString();
-      await tx.query("UPDATE cloud_v2_prompt_chats SET epoch=$3 WHERE workspace_id=$1 AND chat_id=$2", [id, chatId, epoch]);
+      await tx.query("UPDATE cloud_v2_prompt_chats SET epoch=$3,stopped_by_person=stopped_by_person OR $4 WHERE workspace_id=$1 AND chat_id=$2", [id, chatId, epoch, cause === "user"]);
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET cancel_requested=true,
         state=CASE WHEN state IN ('queued','inboxed') THEN 'cancelled' ELSE state END,
         terminal_at=CASE WHEN state IN ('queued','inboxed') THEN clock_timestamp() ELSE terminal_at END,
@@ -395,7 +423,7 @@ export class CloudV2PromptOutbox {
    * `settle`: also report `settled`, true when this read found nothing and nothing it read can become deliverable without a
    * prompt notification: a held list (no lease expiry), a running workspace with no handoff or recovery hold, and no
    * unacknowledged chat edit (a due one is offered again after 30 s, without a notification). */
-  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits?: "new" | "due"; settle?: boolean },
+  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits?: "new" | "due"; settle?: boolean; commands?: boolean },
     session?: (tx: Tx) => Promise<void>): Promise<CloudV2PromptPullReply & { settled?: boolean }> {
     return withSystemTx(this.pool, async tx => {
       await session?.(tx);
@@ -445,7 +473,8 @@ export class CloudV2PromptOutbox {
       const chatEdits = options?.chatEdits ? await offerCloudChatEdits(tx, id, bootId, mode) : undefined;
       const settled = !!options?.settle && held !== undefined && !reply.prompts.length && !reply.stops.length && !chatEdits?.length &&
         !(options.chatEdits && (await tx.query("SELECT 1 FROM cloud_v2_chat_edits WHERE workspace_id=$1 AND version>acknowledged_version LIMIT 1", [id])).rowCount);
-      return { ...reply, ...(chatEdits ? { chatEdits } : {}), ...(settled ? { settled } : {}) };
+      const commands = options?.commands === true && await workspaceCommandWaits(tx, id);
+      return { ...reply, ...(chatEdits ? { chatEdits } : {}), ...(commands ? { commands } : {}), ...(settled ? { settled } : {}) };
     });
   }
 

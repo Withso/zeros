@@ -11,6 +11,7 @@ import {
   paletteWorkspacesForOwner,
   selectPaletteEntries,
   settingsPaletteEntries,
+  unopenedMachineWorkspaces,
   workspacePaletteEntries,
 } from "../command-palette-model";
 import type { GitShortcut } from "../pr/git-shortcuts";
@@ -227,6 +228,33 @@ describe("supported command availability", () => {
     expect(ids).toContain("action:new-chat");
     expect(ids).not.toContain("action:new-terminal-agent");
     expect(ids).not.toContain("action:feedback");
+  });
+
+  it("names another computer's workspace by that computer, and offers only what works there", async () => {
+    const { publishRemoteProject, forgetRemoteProject } = await import("../../state/remote-workspace-catalog");
+    const path = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const remote = workspace(path, { path, repoRoot: path, repoSlug: path, branch: "zeros/w-1", title: "Fix the export" });
+    publishRemoteProject(path, "web");
+    const [entry] = workspacePaletteEntries([remote], [], "active", undefined, { computerOf: () => "Studio" });
+    expect(entry).toMatchObject({ label: "Fix the export", icon: "remote", workspace: { projectName: "web", placement: "Studio" } });
+    expect(JSON.stringify([entry.detail, entry.keywords])).not.toMatch(/remote:|This Mac|Local/);
+    expect(workspacePaletteEntries([remote], [], "active")[0]!.detail).toContain("Another computer");
+    forgetRemoteProject(path);
+    const input = { ...capabilityInput, workspace: remote, folder: path, native: true, activeChat: true, gitShortcuts: new Set<GitShortcut>(["show-uncommitted"]) };
+    const ids = actionPaletteEntries(paletteCapabilities(input)).map((row) => row.id);
+    for (const id of ["new-chat", "files", "changes", "new-terminal", "copy-chat", "git-show-uncommitted"]) expect(ids).toContain(`action:${id}`);
+    for (const id of ["browser", "reveal-folder", "archive-workspace", "review-changes", "git-create-pr", "copy-workspace-path", "open-default-app"]) expect(ids).not.toContain(`action:${id}`);
+  });
+
+  it("finds what the sidebar lists on another computer before it was ever opened, once", () => {
+    const key = (last: string) => `remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-22222222222${last}`;
+    const row = (last: string, label: string) => ({ key: key(last), label, updatedAt: 5, repository: { key: "h:web", name: "web" } });
+    const opened = workspace(key("1"), { path: key("1"), repoRoot: key("1"), repoSlug: key("1"), title: "Opened" });
+    const found = unopenedMachineWorkspaces([row("1", "Opened"), row("2", "Fix the export")], [opened]);
+    expect(found.map(({ workspace }) => workspace.id)).toEqual([key("2")]);
+    const [entry] = workspacePaletteEntries(found.map(({ workspace }) => workspace), [], "active", undefined, { computerOf: () => "Studio", repositoryOf: ({ id }) => found.find(({ workspace }) => workspace.id === id)?.repository });
+    expect(entry).toMatchObject({ label: "Fix the export", workspace: { projectName: "web", placement: "Studio" }, timestamp: 5 });
+    expect(entry!.keywords).toContain("web");
   });
 
   it("offers the next chat that needs you for Local and cloud, on any page", () => {

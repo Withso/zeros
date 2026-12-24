@@ -269,6 +269,9 @@ interface ToastApi {
   warning: (message: React.ReactNode, opts?: ToastOptions) => string | number;
   info: (message: React.ReactNode, opts?: ToastOptions) => string | number;
   dismiss: (id?: string | number) => void;
+  /** Whether a toast with this id is up and can be replaced. One already
+   *  leaving the screen takes its replacement with it. */
+  isShown: (id: string | number) => boolean;
 }
 
 const baseToast = ((message: React.ReactNode, opts?: ToastOptions) =>
@@ -287,6 +290,7 @@ baseToast.dismiss = (id) => {
   }
   sonnerToast.dismiss(id);
 };
+baseToast.isShown = (id) => toastOverlayIntents.has(id);
 
 export const toast: ToastApi = baseToast;
 
@@ -351,6 +355,8 @@ export function Toaster() {
       offset={TOAST_OFFSET_PX}
       gap={10}
       visibleToasts={3}
+      // Its stylesheet brings the system's font.
+      className="!font-sans"
       // We render custom JSX; suppress sonner's default chrome so our
       // card is the ONLY visual.
       toastOptions={{

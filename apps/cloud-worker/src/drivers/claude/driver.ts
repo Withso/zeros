@@ -28,7 +28,7 @@ import { answerMcpElicitation, buildMcpElicitationQuestion, mcpElicitationAuditI
 import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
 import { WorkspaceError } from "../../workspace/scope";
 
-export const CLAUDE_VERSION = "0.3.353";
+export const CLAUDE_VERSION = "0.3.356";
 interface NativeQuery extends AsyncIterable<unknown> {
   interrupt(): Promise<unknown>; setModel(model: string): Promise<void>; close(): void;
   applyFlagSettings: Query["applyFlagSettings"];

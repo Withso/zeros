@@ -10,6 +10,7 @@ import { CloudAgentProviderSchema } from "@zeros/protocol/agent-providers";
 import { controlPlaneFetch } from "../features/update/control-plane-fetch";
 import { getOrganizationStoreGeneration } from "../features/team/team-store";
 import { accountCloudOrganizations } from "../features/team/cloud-owner";
+import { catalogMembershipKey } from "../state/cloud-catalog-events";
 import {
   CONTROL_PLANE_URL,
   ControlPlaneError,
@@ -21,10 +22,11 @@ import { recordOrganizationSharing } from "./team-sharing-state";
 import { reportWorkspaceReadOnly } from "./team-sharing-registry";
 import { CloudWorkspaceReadOnlyError } from "./cloud-workspace-read-only";
 import { changeCloudV2Workspace, cloudV2Document, createCloudV2WorkspaceReply, getCloudV2Workspace, getCloudV2WorkspaceByNumber, listCloudV2Workspaces, setCloudV2WorkspaceKeep } from "./cloud-v2";
-import { getTeamStoreState } from "../features/team/team-store";
+import { getActiveOrganizationIdSnapshot, getTeamStoreState } from "../features/team/team-store";
 import { CloudResponseBodyError, isFetchNetworkError, parseRetryAfter, retryableCloudStatus } from "./cloud-request-retry";
 
 async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024, raw = false): Promise<unknown> {
+  if (response.status === 204) return null;
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Cloud returned an empty response");
   const decoder = new TextDecoder();
@@ -196,25 +198,35 @@ export interface CloudWorkspaceCatalogSnapshot {
   catalogVersion: number | null;
   /** A capped or dependency-incomplete observation cannot prove omission. */
   complete?: boolean;
+  /** Whose lists this read holds, also those without a workspace. */
+  organizationIds?: readonly string[];
 }
-export async function listCloudWorkspaceCatalogSnapshot(organizationId?: string): Promise<CloudWorkspaceCatalogSnapshot> {
+/** Every organization's list, or one's. The organization on screen is asked for first and handed to `first` at once; all
+ * others follow at the same time. */
+export async function listCloudWorkspaceCatalogSnapshot(organizationId?: string,
+  first?: (snapshot: CloudWorkspaceCatalogSnapshot) => void): Promise<CloudWorkspaceCatalogSnapshot> {
   const me = getTeamStoreState().me;
   const generation = getOrganizationStoreGeneration();
   if (organizationId === undefined && !me) throw new Error("Cloud organization memberships have not loaded");
   const organizations = organizationId !== undefined ? [organizationId]
     : accountCloudOrganizations(me).map(org => org.id);
-  const workspaces: CloudWorkspaceDocument[] = [];
-  let complete = true;
-  for (const id of organizations) {
+  const read = async (id: string): Promise<CloudWorkspaceCatalogSnapshot> => {
     const page = await listCloudV2Workspaces(id);
-    if (generation !== getOrganizationStoreGeneration() || organizationId === undefined && me !== getTeamStoreState().me)
+    // Every read of the account is a new object, often several right after a sign-in. Only what it says can end this list.
+    if (generation !== getOrganizationStoreGeneration() ||
+        organizationId === undefined && catalogMembershipKey(me) !== catalogMembershipKey(getTeamStoreState().me))
       throw new Error("Cloud organization memberships changed while loading");
     // Keep omitted rows on incomplete reads, including creator-only replies after shared rows were confirmed.
-    if (!page.complete || recordOrganizationSharing(id, page.teamSharing).keepShared) complete = false;
+    const complete = page.complete && !recordOrganizationSharing(id, page.teamSharing).keepShared;
     recordOrganizationRetention(id, page.retention);
-    workspaces.push(...page.workspaces.map(cloudV2Document));
-  }
-  return { workspaces, catalogVersion: null, complete };
+    return { workspaces: page.workspaces.map(cloudV2Document), catalogVersion: null, complete, organizationIds: [id] };
+  };
+  const onScreen = organizationId === undefined ? getActiveOrganizationIdSnapshot() : null;
+  const ahead = onScreen !== null && organizations.includes(onScreen) ? await read(onScreen) : null;
+  if (ahead) first?.(ahead);
+  const lists = await Promise.all(organizations.map(id => ahead && id === onScreen ? ahead : read(id)));
+  return { workspaces: lists.flatMap(list => list.workspaces), catalogVersion: null,
+    complete: lists.every(list => list.complete), organizationIds: organizations };
 }
 
 export async function setCloudWorkspaceKeep(target: CloudWorkspaceTarget, keep: boolean): Promise<CloudWorkspaceDocument> {

@@ -33,9 +33,9 @@ export async function loadChangesTurns(
   try {
     return await readChangesTurns(workspaceId);
   } catch (error) {
-    // An optional history read the cloud worker refuses is absent, not a
+    // An optional history read the cloud worker or a paired host refuses is absent, not a
     // failure to load the changes beside it.
-    if ((error as { code?: unknown } | null)?.code === "CLOUD_V2_UNSUPPORTED") return [];
+    if (["CLOUD_V2_UNSUPPORTED", "REMOTE_UNSUPPORTED"].includes((error as { code?: string } | null)?.code ?? "")) return [];
     throw error;
   }
 }

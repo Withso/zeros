@@ -1,8 +1,16 @@
+import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+import { AgentFailureError } from "../agents/types";
+import { JsonRpcClosedError, JsonRpcRequestError } from "../agents/adapters/shared/jsonrpc";
+import { STDERR_TAIL } from "../agents/adapters/shared/constants";
 import { gitActorEnvironment } from "../git/host-git-environment";
+import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { PUBLISH_SERVER, PUBLISH_TOOL, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import type {
   AgentSessionConfigOption, ContentBlock, InitializeResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
   RequestPermissionResponse, SessionModeState, SessionNotification, StopReason,
@@ -16,11 +24,18 @@ import type { HostAgentEvent, HostAnswerResponse } from "./adapter";
 import type { HostAgentRuntime } from "./agent-inventory";
 import { remoteToolUpdate } from "./agent-updates";
 import { HOST_TRIPWIRE_TEXT, type TripwireStream } from "./credential-tripwire";
-import { verifiedExecutable } from "./pinned-executable";
+import { zerosDataDir } from "../db/paths";
+import { verifiedRuntime, type HostAgentFiles } from "./installed-files";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
-import { permissionText } from "./permission-text";
-import { HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { bounded, hostPathProjector, permissionText } from "./permission-text";
+import { SessionCommands } from "./session-commands";
+import { type SessionCommand, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { savedCursorLogin } from "./host-cli-login";
+import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
+import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
+import { antigravityHostFolder } from "./agent-settings";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
+import { OPENCODE_HOST_QUESTIONS_ENV } from "../agents/adapters/opencode/permission-defaults";
 
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
 
@@ -44,11 +59,12 @@ const modeChoosable = (provider: HostSessionProvider, modeId: string): boolean =
  * OPENCODE_CONFIG_PROJECT_DISABLE and OPENCODE_DISABLE_PROJECT_CONFIG, so both
  * are set, over any value in the account's environment. The checkout's
  * AGENTS.md, which then doesn't load, is read by the host and given to
- * OpenCode as instructions. Updates stay off: the host runs its pinned copy.
+ * OpenCode as instructions. Every tool asks but reading and searching inside
+ * the checkout. Updates stay off: the host runs its pinned copy.
  */
 const OPENCODE_HOST_ENV = {
   OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1",
-  [OPENCODE_CHECKOUT_INSTRUCTIONS_ENV]: "1",
+  [OPENCODE_CHECKOUT_INSTRUCTIONS_ENV]: "1", [OPENCODE_HOST_QUESTIONS_ENV]: "1",
 } as const;
 
 /**
@@ -56,14 +72,17 @@ const OPENCODE_HOST_ENV = {
  * model. `env`, the variable its Local adapter reads it from when the session
  * opens, listed by the adapter's account-level metadata; `option`, the
  * session's own ACP model option, listed by the sessions it opens.
- * `planExit`: its prompt to leave planning.
+ * `planExit`: its prompt to leave planning. `errorsEnd`: what it notes as an
+ * error ends the turn, and nothing else says why.
  */
 const PROVIDER_SESSIONS: Record<HostSessionProvider, {
-  model: { env: string } | "option"; planExit?: (request: RequestPermissionRequest) => boolean; env?: Readonly<Record<string, string>>;
+  model: { env: string } | "option"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; env?: Readonly<Record<string, string>>;
 }> = {
   claude: { model: { env: "ANTHROPIC_MODEL" }, planExit: request => request.toolCall?.title === "ExitPlanMode" },
   codex: { model: { env: "OPENAI_MODEL" } },
   opencode: { model: "option", env: OPENCODE_HOST_ENV },
+  antigravity: { model: "option", errorsEnd: true },
+  cursor: { model: { env: "CURSOR_MODEL" }, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
 };
 
 /** The model option a session reports, flattened by its adapter: its choices and the one it runs on. */
@@ -82,6 +101,9 @@ export type HostSessionOpen = {
 
 /** The parts of the Local agent gateway a host's sessions use. */
 export interface HostSessionGateway {
+  compactContext?(agentId: string, sessionId: string): Promise<void>;
+  stopBackgroundTask?(agentId: string, sessionId: string, taskId: string): Promise<void>;
+  readBackgroundTaskOutput?(agentId: string, sessionId: string, taskId: string): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
   newSession(agentId: string, opts: HostSessionOpen):
     Promise<{ sessionId: string; providerBinding?: ProviderBinding; modes?: SessionModeState; configOptions?: AgentSessionConfigOption[] }>;
   /** Resumes the provider's own session a binding names, as a new execution. */
@@ -140,6 +162,11 @@ export interface HostSessionEvents {
   onSessionUpdate(agentId: string, notification: SessionNotification): void;
   onPermissionRequest(agentId: string, permissionId: string, request: RequestPermissionRequest): void;
   onQuestionRequest(agentId: string, questionId: string, request: QuestionRequest): void;
+  /** A session's process ended without being asked to. */
+  onAgentExit(agentId: string, code: number | null, signal: string | null, sessionId?: string | null): void;
+  /** Whether an agent here may ask for a pull request, and its call, which waits until that ended. */
+  publishing(): boolean;
+  onPublishRequest(sessionId: string, ask: PublishAsk, signal: AbortSignal): Promise<PublishOutcome>;
 }
 
 /** Turns running at once on the host, and for one controller. A chat runs one. */
@@ -198,6 +225,8 @@ const TOOL_STATUSES_MAX = 1024;
 /** A reply longer than this, in UTF-8 bytes, ends its turn. */
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
+/** The most of an agent's own error a turn says. */
+const FAILURE_TEXT = 2_000;
 export const HOST_OVERFLOW_TEXT = "The agent sent activity faster than the host could deliver it, so the turn was stopped.";
 
 /** What the sessions need of the credential tripwire (safeguard 3). */
@@ -213,6 +242,11 @@ export interface HostSessionTripwire {
   /** The host profile's private runtime folder: scratch for reading login files, and where the admin token is. */
   useRuntime?(folder: string): void;
 }
+
+/** Whether a provider asks for the host's own tool. A host's sessions have no other server that could use the name. */
+const isPublishTool = ({ mcpTool, toolCall }: RequestPermissionRequest) => mcpTool
+  ? mcpTool.server === PUBLISH_SERVER && mcpTool.tool === PUBLISH_TOOL
+  : [`mcp__${PUBLISH_SERVER}__${PUBLISH_TOOL}`, `${PUBLISH_SERVER}_${PUBLISH_TOOL}`].includes(toolCall.title ?? "");
 
 type TextKind = "agent_message_chunk" | "agent_thought_chunk";
 /** Reply or thinking text not yet published, kept with the message it belongs to. */
@@ -263,14 +297,21 @@ interface Turn {
   tripped: boolean;
   /** Set when more updates waited than the host may hold: the turn ends as failed, after what waited. */
   overflowed: boolean;
+  /** Why the provider ended the turn, in its adapter's words. */
+  notice?: string;
+  /** Whether the agent has replied, and how its process ended when it did so during the turn. */
+  replied?: boolean;
+  exit?: { sessionId?: string; code: number | null };
 }
 
 function sameRuntime(pinned: HostAgentRuntime, current: HostAgentRuntime | undefined): boolean {
   return !!current && pinned.executable === current.executable && pinned.sha256 === current.sha256 &&
-    pinned.interpreter?.executable === current.interpreter?.executable && pinned.interpreter?.sha256 === current.interpreter?.sha256;
+    pinned.interpreter?.executable === current.interpreter?.executable && pinned.interpreter?.sha256 === current.interpreter?.sha256 &&
+    pinned.files?.sha256 === current.files?.sha256;
 }
 
 type OpenSession = {
+  commands: SessionCommands;
   gitActor?: HostGitActor | null;
   runtime: HostAgentRuntime;
   provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string;
@@ -347,17 +388,23 @@ export class HostAgentSessions {
 
   /** The gateway's events, for the host to pass when it creates the gateway. */
   readonly events: HostSessionEvents = {
-    onSessionUpdate: (_agentId, notification) => this.onUpdate(notification),
+    onSessionUpdate: (agentId, notification) => this.onUpdate(agentId, notification),
     onPermissionRequest: (_agentId, permissionId, request) => this.onPermission(permissionId, request),
     onQuestionRequest: (_agentId, questionId, request) => this.onQuestion(questionId, request),
+    onAgentExit: (_agentId, code, _signal, sessionId) => { if (sessionId) this.onExit(sessionId, code); },
+    publishing: () => this.publishing(),
+    onPublishRequest: (sessionId, ask, signal) => this.onPublish(sessionId, ask, signal),
   };
+  /** Set by the host that serves this port, once it can publish for a person. */
+  publishing: () => boolean = () => false;
+  private readonly publishes = new Map<string, { turnId: string; end(outcome: PublishOutcome): void }>();
 
   /** The gateway is created with the first turn, so a host whose controllers never run an agent starts none. */
   constructor(
     private readonly createGateway: (events: HostSessionEvents) => HostSessionGateway,
     private readonly runtime: (provider: HostSessionProvider) => HostAgentRuntime | undefined,
     private readonly emit: (event: HostAgentEvent) => void,
-    private readonly verify: (file: { executable: string; sha256: string }) => void = file => { verifiedExecutable(file); },
+    private readonly verify: (file: { executable: string; sha256: string; files?: HostAgentFiles }) => void = verifiedRuntime,
     private readonly home: string = homedir(),
     private readonly tripwire?: HostSessionTripwire,
     private readonly bindings?: HostSessionBindings,
@@ -375,7 +422,7 @@ export class HostAgentSessions {
     const { chatId, turnId, provider } = input;
     const controllerId = input.sender?.controllerId ?? input.controllerId;
     if (input.controllerId && input.controllerId !== controllerId) return false;
-    if (this.stopped || this.turns.has(chatId) || this.turns.size >= HOST_SESSION_LIMITS.host) return false;
+    if (this.stopped || this.turns.has(chatId) || this.sessions.get(chatId)?.commands.compacting || this.turns.size >= HOST_SESSION_LIMITS.host) return false;
     if (controllerId && [...this.turns.values()].filter(turn => turn.controllerId === controllerId).length >= HOST_SESSION_LIMITS.controller)
       return false;
     const selected = this.runtime(provider);
@@ -394,6 +441,7 @@ export class HostAgentSessions {
       if (this.turns.get(chatId) === turn) this.turns.delete(chatId);
       if (turn.sessionId && this.bySession.get(turn.sessionId) === turn) this.bySession.delete(turn.sessionId);
       for (const [id, pending] of this.pending) if (pending.turnId === turnId) this.pending.delete(id);
+      for (const [id, asked] of this.publishes) if (asked.turnId === turnId) this.endPublish(id, { state: "cancelled" });
     });
     return true;
   }
@@ -512,11 +560,24 @@ export class HostAgentSessions {
     return this.gateway.answerQuestion(providerRequestId, questionAnswer(pending.request, response.text), pending.request.nativeRequestId);
   }
 
-  /** Cancels every turn and ends every session; nothing starts afterwards. */
-  get activeForUpdate(): boolean {
-    return this.turns.size > 0;
+  async command(native: string, provider: HostSessionProvider, controllerId: string, command: SessionCommand, authorize: () => boolean) {
+    const { chatId } = command.params;
+    const session = this.sessions.get(chatId);
+    if (!session || session.nativeWorkspaceId !== native || session.provider !== provider || provider === "opencode" || !this.gateway) return null;
+    const current = () => !this.stopped && this.sessions.get(chatId) === session && sameRuntime(session.runtime, this.runtime(provider)) && authorized(authorize);
+    return session.commands.run(this.gateway, provider, session.sessionId, controllerId, command, !this.turns.has(chatId), current, this.tripwire);
   }
 
+  /** Whether a turn of this agent runs. */
+  runs(provider: HostSessionProvider): boolean {
+    return [...this.turns.values()].some(turn => turn.provider === provider);
+  }
+
+  get activeForUpdate(): boolean {
+    return this.turns.size > 0 || [...this.sessions.values()].some(session => session.commands.compacting);
+  }
+
+  /** Cancels every turn and ends every session; nothing starts afterwards. */
   async stop(): Promise<void> {
     this.stopped = true;
     const turns = [...this.turns.values()];
@@ -541,6 +602,14 @@ export class HostAgentSessions {
     this.tripwire?.zero();
   }
 
+  /** Ends the open sessions of a workspace's chats, with whatever they left running. A running turn ends by its own check. */
+  async endIn(native: string): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway) return;
+    await Promise.all([...this.sessions].filter(([chatId, session]) => session.nativeWorkspaceId === native && !this.turns.has(chatId))
+      .map(([chatId, session]) => { this.sessions.delete(chatId); return this.retireIdle(gateway, chatId, session); }));
+  }
+
   private allowed(turn: Turn): boolean {
     if (turn.abort.signal.aborted) return false;
     if (authorized(turn.authorize)) return true;
@@ -559,6 +628,7 @@ export class HostAgentSessions {
     const budget = setTimeout(() => turn.abort.abort(), HOST_TURN_BUDGET_MS);
     let complete = false;
     let failed = false;
+    let reason = HOST_FAILED_TURN_TEXT;
     try {
       // The logins as they are now: a sign-in since the last turn counts from this one.
       this.tripwire?.refresh(true);
@@ -580,14 +650,18 @@ export class HostAgentSessions {
         return;
       }
       turn.sessionId = sessionId;
+      // One of the session before, which this turn has replaced, says nothing about this one.
+      if (turn.exit?.sessionId !== sessionId) turn.exit = undefined;
       this.bySession.set(sessionId, turn);
+      this.sessions.get(turn.chatId)?.commands.begin({ controllerId: turn.controllerId, turnId: turn.turnId, authorize: input.authorize });
       const prompt = gateway.prompt(turn.provider, sessionId, [{ type: "text", text: input.prompt }], turn.turnId);
       // A provider that outlives its grace period settles after the turn has ended.
       prompt.catch(() => undefined);
       const response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
       complete = response?.stopReason === "end_turn" && allowed();
-    } catch {
+    } catch (error) {
       failed = !signal.aborted;
+      if (failed) reason = await this.failureText(turn, error);
     } finally {
       turn.finished = true;
       clearInterval(monitor);
@@ -602,12 +676,52 @@ export class HostAgentSessions {
         this.releaseHeld(turn);
         this.flushAll(turn);
         if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
-        else if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_FAILED_TURN_TEXT });
+        else if (turn.notice || failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: turn.notice ?? reason });
       }
-      const stopReason = turn.tripped || failed || turn.overflowed ? "failed" : complete ? "end_turn" : "cancelled";
+      const stopReason = turn.tripped || failed || turn.overflowed || turn.notice ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
-      if (turn.sessionId && !turn.tripped) this.keepIdle(turn.chatId, turn.sessionId);
+      const session = this.sessions.get(turn.chatId);
+      if (turn.exit && session && this.gateway) void this.letGo(this.gateway, turn.chatId, session);
+      else if (turn.sessionId && !turn.tripped) this.keepIdle(turn.chatId, turn.sessionId);
     }
+  }
+
+  /**
+   * What the turn says about its failure: that the agent's process ended, or
+   * the agent's own error, checked as its other text is. Anything else, a check
+   * of the host's own included, has the fixed text. A session whose process
+   * ended is let go first, so the chat's next turn resumes it in a new one.
+   */
+  private async failureText(turn: Turn, error: unknown): Promise<string> {
+    const failure = error instanceof AgentFailureError ? error.failure : undefined;
+    if (failure?.exit) turn.exit = { code: failure.exit.code };
+    if (turn.exit || error instanceof JsonRpcClosedError) {
+      const session = this.sessions.get(turn.chatId);
+      // The process may still be ending: its exit is reported before the session's end is.
+      if (session && this.gateway) await this.letGo(this.gateway, turn.chatId, session);
+      const code = turn.exit?.code;
+      return `${AGENT_PROVIDERS[turn.provider].name} stopped before it ${turn.replied ? "finished" : "answered"}${typeof code === "number" ? ` (code ${code})` : ""}.`;
+    }
+    // Without the name of the request it answers, which means nothing to a person.
+    const own = failure?.message ?? (error instanceof JsonRpcRequestError ? error.message.slice(error.method.length + 2) : "");
+    const said = own.split(STDERR_TAIL)[0]!;
+    const shown = bounded(hostPathProjector({ checkout: turn.cwd, home: this.home })(sanitizeProviderDisplayText(said)), FAILURE_TEXT);
+    const match = this.matches([said, shown]);
+    if (match) this.trip(turn, match);
+    return shown || HOST_FAILED_TURN_TEXT;
+  }
+
+  private letGo(gateway: HostSessionGateway, chatId: string, session: OpenSession): Promise<void> {
+    this.sessions.delete(chatId);
+    return this.retireIdle(gateway, chatId, session).catch(() => undefined);
+  }
+
+  private onExit(sessionId: string, code: number | null): void {
+    const running = this.bySession.get(sessionId), chatId = running?.chatId ?? this.routes.get(sessionId)?.chatId;
+    if (!chatId) return;
+    const turn = running ?? this.turns.get(chatId), session = this.sessions.get(chatId);
+    if (turn && !turn.finished) turn.exit = { sessionId, code };
+    else if (session?.sessionId === sessionId && this.gateway) void this.letGo(this.gateway, chatId, session);
   }
 
   /**
@@ -662,6 +776,7 @@ export class HostAgentSessions {
     session.idle = setTimeout(() => {
       // A turn that started meanwhile, and any prompt it has open, keeps its session.
       if (this.turns.has(chatId) || this.sessions.get(chatId) !== session || !this.gateway) return;
+      if (session.commands.compacting) return this.keepIdle(chatId, sessionId);
       this.sessions.delete(chatId);
       void this.retireIdle(this.gateway, chatId, session).catch(() => undefined);
     }, HOST_IDLE_SESSION_MS);
@@ -934,15 +1049,24 @@ export class HostAgentSessions {
     if (runtime.interpreter) this.verify(runtime.interpreter);
     const model = PROVIDER_SESSIONS[turn.provider].model;
     const created: string[] = [];
+    // The turn's own signal ends with it. The session, and what it was opened with, stays for the chat's next turns.
+    const opening = new AbortController(), stopOpening = () => opening.abort();
     const open: HostSessionOpen = {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
+        // Empty when nobody is signed in, so that no key of the account's environment is used instead.
+        // Its transcripts of the chat stay in Zeros' own data; its sign-in is found without this.
+        ...(turn.provider === "cursor" && { CURSOR_API_KEY: savedCursorLogin(this.home).apiKey ?? "", CURSOR_DATA_DIR: join(zerosDataDir(), "provider-state", "cursor-data") }),
+        ...(turn.provider === "antigravity" && { [ANTIGRAVITY_HOST_DIR_ENV]: antigravityHostFolder(this.home) }),
+        // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
+        ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),
         ...gitActorEnvironment(input.gitActor),
+        ...(input.gitActor !== undefined && withoutOwnGitLogin()),
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
         ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
       },
-      admissionSignal: turn.abort.signal,
+      admissionSignal: opening.signal,
       onExecutionCreated: executionId => {
         // The gateway checks admission again here, after its own async preparation.
         if (!this.allowed(turn)) return;
@@ -958,6 +1082,8 @@ export class HostAgentSessions {
     let options: AgentSessionConfigOption[] | undefined;
     let fresh = false;
     let resumeFailed = false;
+    if (turn.abort.signal.aborted) opening.abort();
+    turn.abort.signal.addEventListener("abort", stopOpening, { once: true });
     try {
       if (binding) {
         this.requireAccess(turn);
@@ -986,7 +1112,7 @@ export class HostAgentSessions {
     } catch (error) {
       for (const id of created) this.routes.delete(id);
       throw error;
-    }
+    } finally { turn.abort.signal.removeEventListener("abort", stopOpening); }
     for (const id of created) if (id !== sessionId) this.routes.delete(id);
     // Named before the provider could report activity, which is now this chat's.
     this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider });
@@ -996,6 +1122,7 @@ export class HostAgentSessions {
     // Only a new session reports its default: a resumed one reports the model it was given.
     if (model === "option" && fresh && bound) this.keepSessionDefault(turn.chatId, bound.resumeId, reported?.current ?? null);
     const session: OpenSession = {
+      commands: new SessionCommands(),
       provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor,
       // What the provider reports it runs on and in; else what it was opened with.
       modelId: reported?.current ?? choice.modelId,
@@ -1175,7 +1302,7 @@ export class HostAgentSessions {
   private endIdleBeyond(gateway: HostSessionGateway, keep: number): void {
     for (const [chatId, session] of this.sessions) {
       if (this.sessions.size <= keep) return;
-      if (this.turns.has(chatId)) continue;
+      if (this.turns.has(chatId) || session.commands.compacting) continue;
       this.sessions.delete(chatId);
       void this.retireIdle(gateway, chatId, session).catch(() => undefined);
     }
@@ -1217,7 +1344,7 @@ export class HostAgentSessions {
     return turn && !turn.abort.signal.aborted && (!turnId || turnId === turn.turnId) ? turn : undefined;
   }
 
-  private onUpdate({ sessionId, turnId, update }: SessionNotification): void {
+  private onUpdate(agentId: string, { sessionId, turnId, update }: SessionNotification): void {
     // A provider can emit binding and mode updates before load or create returns.
     if (update.sessionUpdate === "provider_binding_update" || update.sessionUpdate === "provider_binding_detached" ||
         update.sessionUpdate === "current_mode_update") {
@@ -1237,11 +1364,23 @@ export class HostAgentSessions {
     // The mode a session runs in, whichever turn is running: one a person may not choose is undone.
     if (update.sessionUpdate === "current_mode_update" && !this.keepMode(sessionId, update.currentModeId)) return;
     const turn = this.activeTurn(sessionId, turnId);
+    if (update.sessionUpdate === "background_tasks_update") {
+      const route = this.routes.get(sessionId);
+      const session = route && this.sessions.get(route.chatId);
+      if (session?.sessionId === sessionId && agentId === session.provider) session.commands.observe(update.tasks, turn?.turnId, turnId);
+      return;
+    }
     if (!turn) return;
     if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
       this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
         update.parentToolId ?? undefined);
+      return;
+    }
+    if (update.sessionUpdate === "error_notice" && update.severity === "error" && PROVIDER_SESSIONS[turn.provider].errorsEnd) {
+      const match = this.matches([update.message]);
+      if (match) this.trip(turn, match);
+      else turn.notice ??= update.message;
       return;
     }
     // A tool still running shows less of its output: its completion shows it all.
@@ -1281,6 +1420,7 @@ export class HostAgentSessions {
       turn.abort.abort();
       return;
     }
+    if (kind === "agent_message_chunk" && !parentToolId) turn.replied = true;
     const key = { kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}) };
     if (!this.tripwire) this.buffer(turn, { ...key, text });
     else {
@@ -1300,10 +1440,46 @@ export class HostAgentSessions {
     }
   }
 
+  /** One request at a time in a turn. It ends with the turn, or when the agent gives up its call. */
+  private onPublish(sessionId: string, ask: PublishAsk, signal: AbortSignal): Promise<PublishOutcome> {
+    const turn = this.activeTurn(sessionId);
+    if (!turn || signal.aborted || [...this.publishes.values()].some(({ turnId }) => turnId === turn.turnId)) return Promise.resolve({ state: "cancelled" });
+    const match = this.matches([ask.title, ask.body]);
+    if (match) {
+      this.trip(turn, match);
+      return Promise.resolve({ state: "cancelled" });
+    }
+    this.releaseHeld(turn);
+    this.flushAll(turn);
+    const id = randomUUID(), over = AbortSignal.any([signal, turn.abort.signal]);
+    return new Promise(resolve => {
+      const give = () => this.endPublish(id, { state: "cancelled" });
+      over.addEventListener("abort", give, { once: true });
+      this.publishes.set(id, { turnId: turn.turnId, end: outcome => { over.removeEventListener("abort", give); resolve(outcome); } });
+      this.publish(turn, { kind: "publish", turnId: turn.turnId, providerRequestId: id, ask });
+    });
+  }
+
+  /** False: nobody waits for it any more. */
+  endPublish(id: string, outcome: PublishOutcome): boolean {
+    const asked = this.publishes.get(id);
+    this.publishes.delete(id);
+    asked?.end(outcome);
+    return !!asked;
+  }
+
+  publishWaits(id: string): boolean { return this.publishes.has(id); }
+
   private onPermission(permissionId: string, request: RequestPermissionRequest): void {
     // Already decided by the provider's own rules: nothing to ask.
     if (request.autoResolution) return;
     const turn = this.activeTurn(request.sessionId);
+    if (turn && isPublishTool(request)) {
+      // The tool itself asks the person, with the words that will be on GitHub.
+      const optionId = remoteDecisionOption(request.options, "allow");
+      this.gateway?.answerPermission(permissionId, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
+      return;
+    }
     if (!turn) {
       this.gateway?.answerPermission(permissionId, { outcome: { outcome: "cancelled" } });
       return;

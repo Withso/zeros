@@ -3,19 +3,21 @@ import { OPEN_CODE_SELECTED_MODELS_ENV, openCodeKeyId } from "@zeros/protocol/op
 import type { AcpCredentialSnapshot } from "@zeros/protocol/provider-auth";
 import { z } from "zod";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "./checkout-instructions";
+import { OPENCODE_HOST_QUESTIONS_ENV } from "./permission-defaults";
 
 const configObject = z.record(z.string(), z.unknown());
 
-/** `instructions`: a file OpenCode reads as instructions, after any the account's own inline configuration names. */
+/** `ownPlugins` load after the account's own, in this order. `instructions`: a file OpenCode reads as instructions, after any the account's own inline configuration names. */
 export function openCodeLaunchEnvironment(
   merged: Readonly<Record<string, string>>,
-  permissionPlugin: string,
+  ownPlugins: readonly string[],
   instructions?: string,
 ): Record<string, string> {
   const env = { ...merged };
   const model = env.ZEROS_OPENCODE_MODEL;
   delete env.ZEROS_OPENCODE_MODEL;
   delete env[OPENCODE_CHECKOUT_INSTRUCTIONS_ENV];
+  delete env[OPENCODE_HOST_QUESTIONS_ENV];
   delete env[OPEN_CODE_SELECTED_MODELS_ENV];
   let config: Record<string, unknown> = {};
   if (env.OPENCODE_CONFIG_CONTENT) {
@@ -26,7 +28,7 @@ export function openCodeLaunchEnvironment(
   }
   const plugins = config.plugins ?? [];
   if (!Array.isArray(plugins)) throw new Error("OpenCode's plugins configuration must be a list.");
-  config.plugins = [...plugins.filter(plugin => plugin !== permissionPlugin), permissionPlugin];
+  config.plugins = [...plugins.filter(plugin => !ownPlugins.includes(plugin)), ...ownPlugins];
   if (instructions) {
     const named = config.instructions ?? [];
     if (!Array.isArray(named)) throw new Error("OpenCode's instructions configuration must be a list.");

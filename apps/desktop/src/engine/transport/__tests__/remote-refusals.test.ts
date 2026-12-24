@@ -50,7 +50,8 @@ describe("what each session's version is shown", () => {
   });
 
   it("refuses a provider sign-in to a session without agent sessions, and leaves its result out of the agents it lists", () => {
-    for (const operation of ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL"]) {
+    for (const operation of ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL",
+      "AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_BACKGROUND_TASK_OUTPUT"]) {
       expect(operationForSession({ operation }, false), operation).toEqual({ ok: false, reason: "not-available" });
       expect(operationForSession({ operation }, true), operation).toBeNull();
     }
@@ -59,6 +60,10 @@ describe("what each session's version is shown", () => {
     for (const operation of ["repository.prepare", "repository.cancelPrepare"]) {
       expect(operationForSession({ operation }, true), operation).toEqual({ ok: false, reason: "not-available" });
       expect(operationForSession({ operation }, false, true), operation).toBeNull();
+    }
+    for (const operation of ["hostAgents.list", "hostAgents.signInLink", "hostAgents.allow"]) {
+      expect(operationForSession({ operation }, false, true), operation).toEqual({ ok: false, reason: "not-available" });
+      expect(operationForSession({ operation }, true), operation).toBeNull();
     }
 
     const row = { provider: "codex", signIn: "signed-in", allowed: true, unavailable: [] };

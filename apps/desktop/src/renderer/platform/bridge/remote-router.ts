@@ -8,16 +8,47 @@
  */
 export type RemoteWireRecord = Record<string, unknown>;
 
+export interface RemoteTerminalPort {
+  /** Answers as `PTY_CREATED`; output and the end come as `PTY_DATA` and `PTY_EXIT` frames. */
+  create(sessionId: string, cwd: string, size: { cols: number; rows: number }): Promise<RemoteWireRecord>;
+  write(sessionId: string, data: string): void;
+  resize(sessionId: string, size: { cols: number; rows: number }): void;
+  kill(sessionId: string): void;
+  /** One that ends for good, so a one-time view may show it. */
+  isSignIn(sessionId: string): boolean;
+  /** A view of it is shown, until the returned function is called. */
+  watch(sessionId: string): () => void;
+}
+
 export interface RemoteRouter {
+  readonly terminals: RemoteTerminalPort;
   /** Whether the request names a remote host anywhere in its envelope. */
   claims(message: RemoteWireRecord): boolean;
   request(message: RemoteWireRecord): Promise<RemoteWireRecord>;
+  /** Whether the host this value names can be asked now. */
+  connected(value: unknown): boolean;
+  /** Differs whenever that host's connection or grant has. */
+  accessKey(value: unknown): string;
 }
 
+/** With a frame, something on a host changed; without one, a host's connection or grant did. */
+export type RemoteRouterListener = (frame?: RemoteWireRecord) => void;
+
 let router: RemoteRouter | null = null;
+const listeners = new Set<RemoteRouterListener>();
 
 export function setRemoteRouter(next: RemoteRouter | null): void {
   router = next;
+  notifyRemoteRouter();
+}
+
+export function onRemoteRouterChange(listener: RemoteRouterListener): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function notifyRemoteRouter(frame?: RemoteWireRecord): void {
+  for (const listener of [...listeners]) listener(frame);
 }
 
 export function remoteRouter(): RemoteRouter | null {

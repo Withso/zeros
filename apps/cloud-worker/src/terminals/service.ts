@@ -81,7 +81,7 @@ interface Session extends PtyTerminalInfo {
 }
 /** What a restorable shell leaves for the next worker on this disk. */
 interface TerminalRecord { version: 1; sessionId: string; cwd: string; cols: number; rows: number; screen: string; savedAt: number }
-const withoutApi = (values: Readonly<Record<string, string>> = {}): Record<string, string> => {
+export const withoutApi = (values: Readonly<Record<string, string>> = {}): Record<string, string> => {
   const { ZEROS_API_URL: _url, ZEROS_API_TOKEN: _token, ...rest } = values;
   return rest;
 };

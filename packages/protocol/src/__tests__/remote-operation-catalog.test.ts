@@ -41,7 +41,9 @@ describe("operation catalogue", () => {
     const known = new Set([...REMOTE_BASE_OPERATIONS, ...REMOTE_EXCLUDED_OPERATIONS, ...Object.keys(REMOTE_GIT_CHANGE_PARAMS)]);
     expect(Object.keys(REMOTE_OPERATIONS).filter(name => !known.has(name)).sort()).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_COMPACT", "AGENT_RESUME_QUEUE", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE",
-      "chats.createChild", "chats.queue", "workspace.access", "workspace.createFromBranch", "workspace.reassign", "workspace.share",
+      "chats.createChild", "chats.history", "chats.historyChanges", "chats.queue", "git.setTarget", "git.target", "mcp.gateway.status", "mcp.resolveComposed", "workspace.access", "workspace.createFromBranch",
+      "workspace.reassign", "workspace.rerunSetup", "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share",
+      "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of [...known, ...Object.keys(REMOTE_OPERATION_REVISIONS)])
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -56,6 +58,12 @@ describe("operation catalogue", () => {
 });
 
 describe("destructive Git params", () => {
+  it("only cleans a staged addition on its own", () => {
+    const one = { ...accepted["git.clean"], staged: true };
+    expect(REMOTE_GIT_CHANGE_PARAMS["git.clean"].safeParse(one).success).toBe(true);
+    expect(REMOTE_GIT_CHANGE_PARAMS["git.clean"].safeParse({ ...one, paths: ["a", "b"], expectedDigests: [digest, digest] }).success).toBe(false);
+  });
+
   it.each(Object.entries(accepted))("%s takes exactly what the person saw", (operation, params) => {
     const schema = REMOTE_GIT_CHANGE_PARAMS[operation as keyof typeof accepted];
     expect(schema.safeParse(params).success).toBe(true);

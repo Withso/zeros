@@ -1,9 +1,10 @@
-// Keeps the computer awake while an engine serves, on external power only. The
+// Keeps the computer awake until released, on external power only. The
 // display may still sleep. Each platform's helper ends with this process, even
 // after a crash: caffeinate watches its PID, the others read a pipe from it.
 import { spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { createPrivateDirectory } from "./env/private-directory";
 
 export interface PowerAssertion {
   release(): void;
@@ -65,8 +66,14 @@ export function holdPower(log: (line: string) => void = console.warn, deps: Deps
   const windows = process.env.SystemRoot;
   if (platform === "win32" && windows && /^[a-z]:\\Windows$/i.test(windows)) {
     const bin = path.win32.join(windows, "System32");
+    // PowerShell needs a folder for what it compiles from the text above.
+    let temp: string;
+    try { temp = createPrivateDirectory("zeros-power-"); } catch {
+      log(UNAVAILABLE);
+      return { release() {} };
+    }
     return hold(path.win32.join(bin, "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-NoLogo", "-Command", WINDOWS],
-      { SystemRoot: windows, WINDIR: windows, PATH: bin, TEMP: process.env.TEMP, TMP: process.env.TMP }, () => log(UNAVAILABLE));
+      { SystemRoot: windows, WINDIR: windows, PATH: bin, TEMP: temp, TMP: temp }, () => log(UNAVAILABLE));
   }
   log(UNAVAILABLE);
   return { release() {} };

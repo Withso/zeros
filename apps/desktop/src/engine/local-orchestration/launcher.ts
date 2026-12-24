@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, chmod, lstat, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createRunDirectory } from "../env/private-directory";
 import { engineCliInvocation, type EngineCliInvocation, type EngineCliRuntime } from "../cli-invocation";
 
 export type LocalCliInvocation = EngineCliInvocation;
@@ -49,6 +50,22 @@ async function privateDirectory(directory: string): Promise<void> {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   if (!(await lstat(directory)).isDirectory()) throw new Error("Local CLI directory must not be a symlink.");
   await chmod(directory, 0o700);
+}
+
+/** Agents get the folder on their PATH, and many build scripts can't take one with a space, such as an app named
+ * "Zeros Alpha" has. Then a small starter in Zeros' short folder stands in for the command there. Where that can't be
+ * made, the folder with the space is better than no command. */
+export async function localCliPathDirectory(options: LocalCliBinOptions): Promise<string> {
+  const directory = await ensureLocalCliBinDir(options);
+  if (process.platform === "win32" || !/\s/.test(directory)) return directory;
+  try {
+    const short = createRunDirectory("zeros-cli-");
+    await writeFile(path.join(short, "zeros"), `#!/bin/sh\nexec ${shellQuote(path.join(directory, "zeros"))} "$@"\n`, { flag: "wx", mode: 0o700 });
+    return short;
+  } catch (error) {
+    console.warn("[Zeros] No short folder for the zeros command:", error instanceof Error ? error.message : "failed");
+    return directory;
+  }
 }
 
 /** This returns a PATH directory, not a credential. Tokens stay in the admitted

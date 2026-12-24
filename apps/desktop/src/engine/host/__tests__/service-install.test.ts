@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ServiceSpec } from "../service-definition";
+import { installedServices } from "../service-inventory";
 import { installService, lingering, serviceState, startService, systemdUserProblem, uninstallService, type ServiceInstallDeps } from "../service-install";
 
 const label = "build.zeros.host.2b7e1f0c-6a4d-4c51-9a0e-3f8d2b6c1e7a";
@@ -116,6 +117,22 @@ describe("installing a per-user service", () => {
     expect((data as Buffer).subarray(2).toString("utf16le")).toContain("<UserId>HOST\\u</UserId>");
     expect(f.removed).toEqual([file]);
     expect(f.calls).toEqual([`schtasks.exe /Create /TN ${label} /XML ${file} /F`, `schtasks.exe /Run /TN ${label}`]);
+  });
+
+  it("starts every task without a window where the program for it lies beside Node, and reads it back as before", () => {
+    const install = "C:\\Users\\a b\\.local-zeros\\install", node = `${install}\\node.exe`, launcher = `${install}\\zeros.cjs`;
+    const host: ServiceSpec = { ...spec, program: node, args: ["--no-global-search-paths", launcher, "host", "service", "run", "--profile", "C:\\h x\\"], workingDirectory: "C:\\h x", logDirectory: "C:\\h x\\logs" };
+    const updater: ServiceSpec = { ...host, args: ["--no-global-search-paths", launcher, "update", "--automatic"], nightly: { hour: 3, minute: 5 } };
+    for (const made of [host, updater]) for (const present of [true, false]) {
+      const f = fake("win32", {}, { SystemRoot: "C:\\Windows" });
+      installService(made, { ...f.deps, exists: file => present && file === `${install}\\zeros-start.exe` });
+      const text = ([...f.files.values()][0] as Buffer).subarray(2).toString("utf16le");
+      const [command, args] = [/<Command>(.*)<\/Command>/, /<Arguments>(.*)<\/Arguments>/].map(part => part.exec(text)![1]!.replaceAll("&quot;", "\""));
+      expect(command).toBe(`"${install}\\${present ? "zeros-start" : "node"}.exe"`);
+      expect(args!.endsWith(" --detached")).toBe(present);
+      expect(installedServices("build.zeros.", { platform: "win32", run: () => ({ status: 0, stdout: `${label}\t${command}\t${args}\r\n` }) }))
+        .toEqual([{ label, argv: [node, ...made.args] }]);
+    }
   });
 
   it("removes what it installed, and reports when nothing was", () => {

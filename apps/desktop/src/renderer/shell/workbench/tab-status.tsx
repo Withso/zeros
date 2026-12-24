@@ -36,6 +36,8 @@ import type { WorkbenchTab, WorkbenchTabType } from "./tab-model";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { useRemoteComputerOffline } from "../../features/remote-hosts/remote-computer-expired";
+import { CHANGES_OFFLINE, FILE_OFFLINE, FILES_OFFLINE, PANEL_OFFLINE } from "../../features/remote-hosts/remote-chat-words";
 import {
   BrowserFrameStatusCard,
   BrowserNoticeHostContext,
@@ -206,6 +208,7 @@ export function WorkbenchTabFrame({
     visible,
   } = useWorkbenchAvailability(folder, active);
   const usesRuntime = workbenchTabUsesWorkspaceRuntime(tab);
+  const offline = useRemoteComputerOffline(usesRuntime ? folder : null);
   const availabilityStatus = usesRuntime ? workspaceStatus : null;
   useLayoutEffect(() => {
     if (visible && !cloud) return registerWorkbenchFrameVisibility(folder);
@@ -240,7 +243,8 @@ export function WorkbenchTabFrame({
   // existing connection toast. Keep a cold tab's quiet fallback, without
   // directing users to a Retry button that this frame no longer displays.
   const emptyStatus = status ?? (availabilityStatus && { ...availabilityStatus, action: undefined });
-  const blocked = emptyStatus !== null && !snapshot.hasContent;
+  // Another computer is offline: what was read stays, and a tab with nothing to show says so in its one line.
+  const blocked = (emptyStatus !== null || offline) && !snapshot.hasContent;
   // A Browser tab has no top banner: its status is one of its bottom cards,
   // and a tab with nothing to show says it in the page area instead.
   const browser = tab.type === "browser";
@@ -318,7 +322,9 @@ export function WorkbenchTabFrame({
             <div className="absolute inset-0 flex min-h-0 flex-col">
               <WorkbenchEmptyStateContent
                 type={tab.type}
-                message={cloud && !status
+                message={offline
+                  ? tab.type === "files" ? tab.filePath ? FILE_OFFLINE : FILES_OFFLINE : tab.type === "changes" ? CHANGES_OFFLINE : PANEL_OFFLINE
+                  : cloud && !status
                   ? describeCloudNotReady(tab.type, !!tab.filePath)
                   : describeWorkbenchEmptyState(
                     tab.type,

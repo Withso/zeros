@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { AgentModelMenu } from "../agent-model-menu";
 
 let unmount: (() => void) | null = null;
@@ -29,4 +29,19 @@ it("says a waking workspace's agents are coming instead of claiming there are no
 
 it("still says there are no connected agents once the registry has answered empty", () => {
   expect(openMenu(false)).toContain("No connected agents.");
+});
+
+it.each([false, true])("offers another computer's agents, and to edit them only to someone who may: %s", mayManage => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Element.prototype.scrollIntoView ??= () => {};
+  const root = createRoot(document.body.appendChild(document.createElement("div"))), manage = vi.fn(), openChange = vi.fn();
+  unmount = () => root.unmount();
+  act(() => root.render(createElement(AgentModelMenu, {
+    offered: [{ id: "claude", name: "Claude", reason: "Not signed in there", models: [{ value: "", label: "Default model" }] }], value: null, open: true,
+    onOpenChange: openChange, onSelect: () => {}, onConfigure: () => {}, ...(mayManage && { onManageOffered: manage }), children: createElement("button", { type: "button" }, "Model"),
+  })));
+  const edit = [...document.querySelectorAll("button")].find(button => button.textContent === "Edit");
+  expect(!!edit).toBe(mayManage);
+  act(() => edit?.click());
+  expect([manage.mock.calls.length, openChange.mock.calls]).toEqual(mayManage ? [1, [[false]]] : [0, []]);
 });

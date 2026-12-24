@@ -13,6 +13,8 @@ import { useSyncExternalStore } from "react";
 import { getActiveTeamId, subscribeActiveTeam } from "../features/team/active-team";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "../state/remote-destination";
+import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { useWorkspaceStore, type WorkspaceState } from "../state/store";
 import { onConversationRatioCommit, requestConversationRatio } from "./conversation/pane-sizing";
@@ -46,7 +48,7 @@ import {
   type SidebarHistoryNavigator,
   type SidebarHistoryScope,
 } from "./sidebar-navigation-history";
-import { registerShellTabsActions } from "./shell-tabs-actions";
+import { registerShellTabsActions, type ReopenTabs } from "./shell-tabs-actions";
 import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 import { SHELL_TABS_STORAGE_PREFIX } from "./shell-tabs-storage";
 import { requestWorkbenchLayout } from "./workbench/workbench-visibility-controller";
@@ -79,9 +81,26 @@ function load(key: string): ShellTabsState {
   }
 }
 
-function save(): void {
+/** Strips left with another computer's workspaces open. Those are never
+ * saved, so an organization switch keeps the strip here and drops the tabs
+ * the window no longer holds. */
+const left = new Map<string, ShellTabsState>();
+const remoteFolder = ({ destination }: ShellTab): string | null =>
+  destination.kind === "workspace" && isRemoteDestinationValue(destination.folder) ? destination.folder : null;
+
+function returnTo(key: string): ShellTabsState {
+  const kept = left.get(key);
+  if (!kept) return load(key);
+  const tabs = kept.tabs.filter((tab) => {
+    const folder = remoteFolder(tab);
+    return !folder || !!remoteProjectForFolder(folder);
+  });
+  return { tabs, activeId: tabs.some((tab) => tab.id === kept.activeId) ? kept.activeId : tabs.at(-1)?.id ?? null };
+}
+
+function save(key = organizationKey, strip = state): void {
   try {
-    localStorage.setItem(SHELL_TABS_STORAGE_PREFIX + organizationKey, serializeShellTabs(state));
+    localStorage.setItem(SHELL_TABS_STORAGE_PREFIX + key, serializeShellTabs(strip));
   } catch {
     /* persistence is best-effort */
   }
@@ -149,8 +168,10 @@ function followOrganization(): void {
   }, 0);
   lastWorkspaceTabId = null;
   lastWorkspaceDestination = null;
+  if (state.tabs.some(remoteFolder)) left.set(organizationKey, state);
+  else left.delete(organizationKey);
   organizationKey = next;
-  state = load(next);
+  state = returnTo(next);
   pendingOpenId = null;
   for (const listener of [...listeners]) listener();
   applyLayout(activeShellTab(state));
@@ -405,20 +426,46 @@ export function moveShellTabTo(id: string, index: number): void {
 }
 
 /** Archiving a workspace closes its tabs. Returns an undo that puts them back
- * (it does not reopen them on screen). */
-function closeTabsForWorkspace(folder: string): (() => void) | null {
+ * into the strip they came from. */
+function closeTabsForWorkspace(folder: string): ReopenTabs | null {
+  const key = organizationKey;
   const result = closeWorkspaceTabs(state, workspaceRootOf(folder) ?? folder);
   if (result.removed.length === 0) return null;
-  const wasActive = result.removed.some((entry) => entry.tab.id === state.activeId);
+  const front = result.removed.find((entry) => entry.tab.id === state.activeId)?.tab ?? null;
   publish(result.state);
-  if (wasActive) {
+  // The tab the app opens in an emptied strip only stands in for the closed one.
+  let standIn: ShellTab | undefined;
+  if (state.tabs.length === 0) {
+    const stop = subscribe(() => {
+      stop();
+      standIn = state.tabs[0];
+    });
+  }
+  if (front) {
     const next = activeShellTab(state);
     if (next) {
       applyLayout(next);
       open(next.destination);
     }
   }
-  return () => publish(restoreShellTabs(state, result.removed));
+  return (show) => {
+    if (key !== organizationKey) {
+      const strip = restoreShellTabs(returnTo(key), result.removed);
+      if (left.has(key)) left.set(key, strip);
+      save(key, strip);
+      // Opened here, it would take the place of a tab of the organization on screen.
+      return;
+    }
+    if (show && front) {
+      const [only] = state.tabs;
+      const stoodIn = state.tabs.length === 1 && only.id === standIn?.id && sameTabDestination(only.destination, standIn.destination);
+      publish({ ...restoreShellTabs(stoodIn ? EMPTY_SHELL_TABS : state, result.removed), activeId: front.id });
+      applyLayout(front);
+    } else {
+      publish(restoreShellTabs(state, result.removed));
+    }
+    if (show) openWorkspace(show);
+  };
 }
 
 function leaveSettings(): boolean {

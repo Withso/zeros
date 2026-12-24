@@ -85,6 +85,11 @@ const RECENT_SNAPSHOT_MS = 5_000;
 // PREVIOUS account discards its result instead of re-emitting account A's
 // organizations after the store was cleared for account B.
 let generation = 0;
+/** Until this account was read once it is asked again soon, also behind other windows. After a start at login the network
+ *  can come later, and what needs the account waits for it: above all reaching this Mac from another computer. */
+const FIRST_READ_WAITS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+let firstReads = 0;
+let firstRead: ReturnType<typeof setTimeout> | undefined;
 let personalOwnershipIds: readonly string[] | null = null;
 let personalSnapshot = PERSONAL_ORGANIZATION;
 
@@ -154,6 +159,15 @@ export function restoreOrganizationPresentation(): void {
   if (activeId === null || activeId === PERSONAL_ORGANIZATION_ID || selected)
     setActiveOrganizationSelection(activeId, selected?.isPersonal ?? (activeId === null || activeId === PERSONAL_ORGANIZATION_ID));
   emit({ ...state, presentation: { organizations, teams: organizations } });
+}
+
+/** The organization that Zeros put on screen at an account's first sign-in on this computer, while nobody chose one yet. */
+let unchosen: string | null = null;
+export const organizationUnchosen = (): boolean => unchosen !== null && unchosen === getActiveTeamId();
+export function endUnchosenOrganization(): void {
+  if (unchosen === null) return;
+  unchosen = null;
+  emit({ ...state });
 }
 
 function activeOrganization(
@@ -259,6 +273,7 @@ export function acceptOrganizationSnapshot(
     getActiveTeamId() === (home?.id ?? PERSONAL_ORGANIZATION_ID)
   ) {
     recordOrganizationHierarchySeen(me.user.id);
+    if (current === null) unchosen = getActiveTeamId();
   }
   setSetting(HAS_TEAMS_KEY, organizations.length > 0);
   setCurrentSidebarResourceSummaryHint(
@@ -268,6 +283,7 @@ export function acceptOrganizationSnapshot(
   emit({ me, presentation: null, status: "ready", error: null });
   persistPresentation();
   confirmed = { me, generation, at: performance.now() };
+  firstReadOver();
   const arrivals = recordOrganizationArrivals(me);
   const active = getActiveTeamId();
   acknowledgeOrganizations(me.user.id, arrivals.filter(organization => organization.id === active).map(organization => organization.id));
@@ -285,6 +301,27 @@ export async function recentOrganizationSnapshot(storeGeneration: number): Promi
     performance.now() - confirmed.at <= RECENT_SNAPSHOT_MS ? confirmed.me : undefined;
 }
 
+function firstReadFailed(error: unknown): void {
+  // Without a network main has no live token either, which reads as signed out.
+  const final = error instanceof ControlPlaneError && error.code !== "signed_out" && error.status < 500 && error.status !== 429;
+  if (state.me || final || !getAccountPresentationOwner()) return;
+  firstRead = setTimeout(() => void refreshTeams(), FIRST_READ_WAITS_MS[Math.min(firstReads++, FIRST_READ_WAITS_MS.length - 1)]);
+}
+
+function firstReadOver(): void {
+  clearTimeout(firstRead);
+  firstRead = undefined;
+  // The courier of the organization's settings missed it too.
+  if (firstReads && state.me) requestTeamResync();
+  firstReads = 0;
+}
+
+if (typeof window !== "undefined") window.addEventListener("online", () => {
+  if (state.me) return;
+  firstReads = Math.min(firstReads, 1);
+  if (firstRead) void refreshTeams();
+});
+
 /** Fetch `/v1/me` (single-flight) and reconcile the active organization.
  *  Errors land in `state.error` AND reject-free: callers just re-render. */
 export function refreshTeams(): Promise<Me | null> {
@@ -292,6 +329,8 @@ export function refreshTeams(): Promise<Me | null> {
   if (!CONTROL_PLANE_URL) return Promise.resolve(null);
   if (inflight) return inflight;
   const gen = generation;
+  clearTimeout(firstRead);
+  firstRead = undefined;
   emit({ ...state, status: "loading" });
   const run = (async () => {
     try {
@@ -328,6 +367,7 @@ export function refreshTeams(): Promise<Me | null> {
           : "Couldn't reach the organization service";
       // Keep the last-known organizations (stale beats blank); surface error.
       emit({ ...state, status: "error", error: message });
+      firstReadFailed(err);
       return null;
     }
   })().finally(() => {
@@ -348,6 +388,7 @@ export function clearTeamStore(
   generation += 1;
   inflight = null;
   confirmed = null;
+  unchosen = null;
   presentationOwner = null;
   const previousId = getActiveTeamId();
   const previousHint = getActiveOrganizationIsPersonalHint();
@@ -357,6 +398,7 @@ export function clearTeamStore(
     clearActiveOrganizationSelectionHint();
   }
   emit({ me: null, presentation: null, status: "idle", error: null });
+  firstReadOver();
   // Clearing can be a no-op for the active-selection publisher. Re-kick the
   // courier explicitly so it captures this generation and clears/refetches.
   const selectionPublished =

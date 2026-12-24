@@ -1,11 +1,13 @@
+import { installedDevProfile } from "../../../shared/installed-dev-profile";
 import { githubDialog } from "../../remote-hosts/github-dialog";
 import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
-import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
-import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/protocol/remote-host";
+import { localDevicesAt } from "../../remote-hosts/local-attachment";
+import { localProfileRoot } from "../../remote-hosts/local-carrier";
+import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
+import { app, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
-import { getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
+import { emitEvent, getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
   getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired, onMainSignOutFailed,
 } from "./auth-session";
@@ -13,16 +15,18 @@ import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
+import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
-import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
-import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
+import {
+  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
+} from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
-import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carrier";
+import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
 import {
-  readSshIdentity, SSH_HOST_PATTERN, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
+  readSshIdentity, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
 } from "../../remote-hosts/ssh-enrollment";
 
 /**
@@ -51,9 +55,12 @@ let service: RemoteHostsService;
 
 /** Events go to the owner's document and nowhere else: not broadcast, not buffered for a later window. */
 function sendToOwner(owner: RemoteHostsOwner, event: RemoteHostsEvent): void {
+  sendOwnerEvent(owner, { name: REMOTE_HOSTS_EVENT, payload: event });
+}
+
+function sendOwnerEvent(owner: RemoteHostsOwner, envelope: ZerosEventEnvelope): void {
   const contents = getMainWindow()?.webContents;
   if (!contents || contents.isDestroyed() || contents.id !== owner.contents || (documents.get(owner.contents) ?? 0) !== owner.document) return;
-  const envelope: ZerosEventEnvelope = { name: REMOTE_HOSTS_EVENT, payload: event };
   contents.send(IPC_EVENT_CHANNEL, envelope);
 }
 
@@ -82,8 +89,22 @@ const registrations = new DeviceRegistrations({
   identity: signedInIdentity, request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
 });
 
+let noticeSink: RemoteNoticeSink | null = null;
+/** Where alerts are shown, once the app has a notification center. */
+export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
+const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
+
 service = new RemoteHostsService({
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, ...systemSsh,
+  consent: process.platform === "darwin" ? {
+    devices: localDevicesAt(),
+    unlocked: () => !!signedInIdentity() && ["active", "idle"].includes(powerMonitor.getSystemIdleState(1)),
+    async watch(host, signal, ask) {
+      const profile = localProfileRoot(host.profileId);
+      if (profile) await watchDeviceConsent(profile, host, signal, ask);
+    },
+    present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
+  } : undefined,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, ...systemSsh,
 });
 
 let authWired = false;
@@ -99,6 +120,7 @@ function wireAuth(): void {
   onMainAuthSessionChanged(() => {
     entitlements.invalidate();
     service.accountChanged();
+    if (ownMac && !sameIdentityOf(signedInIdentity(), ownMac.owner)) void endOwnMac(true);
   });
   onMainAuthSessionRetired(retired => {
     const identity = { account: retired.accountId, session: retired.sessionId };
@@ -111,6 +133,7 @@ function wireAuth(): void {
     signingOut = identity();
     entitlements.invalidate();
     service.signingOut();
+    await endOwnMac(true);
   });
   onMainSignOutFailed(() => {
     // That same session is still held: the block ends, and the next enable reads its role afresh.
@@ -129,6 +152,11 @@ let authorizationChanges = 0;
  */
 let authorizationRetryDelaysMs: readonly number[] = [2_000, 10_000, 30_000];
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** This Mac woke, was unlocked or has its network back. */
+export function remoteHostsReachable(): void {
+  service.reconnect();
+}
 
 /**
  * The account's authorization may have changed (`account.authorization_changed`,
@@ -262,63 +290,6 @@ function callerOf(event: IpcMainInvokeEvent): RemoteHostsCaller {
   return { contents: sender.id, document: documents.get(sender.id) ?? 0, appWindow };
 }
 
-const uuid = z.uuid().refine(value => value === value.toLowerCase());
-const operationNames = Object.keys(HOST_OPERATION_PARAMS) as [keyof typeof HOST_OPERATION_PARAMS, ...Array<keyof typeof HOST_OPERATION_PARAMS>];
-const readNames = Object.keys(HOST_READ_PARAMS) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
-
-const FeatureArgs = z.object({ enabled: z.boolean() }).strict();
-const NoArgs = z.union([z.undefined(), z.object({}).strict()]);
-const HostArgs = z.object({ hostId: uuid }).strict();
-// Parameters are required and checked with the host's own schema: nothing is defaulted, so null never becomes {}.
-const OperateArgs = z.object({
-  hostId: uuid, operation: z.enum(operationNames), destination: RemoteDestinationSchema, params: z.unknown(),
-}).strict().superRefine((args, context) => {
-  if (args.destination.kind !== remoteOperationDestination(args.operation)) context.addIssue({ code: "custom", message: "destination" });
-  if (!HOST_OPERATION_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
-});
-const ReadArgs = z.object({
-  hostId: uuid, operation: z.enum(readNames), destination: RemoteDestinationSchema.optional(), params: z.record(z.string(), z.unknown()),
-}).strict().superRefine((args, context) => {
-  const listed = args.operation === "workspace.list" || args.operation === "agents.list";
-  if (listed ? args.destination !== undefined : args.destination?.kind !== "workspace") context.addIssue({ code: "custom", message: "destination" });
-  if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
-});
-const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
-const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
-
-// Add a Mac. Every SSH value reaches OpenSSH as one argument or one config value: nothing that could read as an option or a second value.
-const sshHost = z.string().min(1).max(255).regex(SSH_HOST_PATTERN);
-const sshPort = z.number().int().min(1).max(65_535);
-const sshUser = z.string().min(1).max(64).regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/);
-const publicKeyFile = z.string().min(5).max(1024).refine(value => value.startsWith("/") && value.endsWith(".pub") && !/[\0\n\r]/.test(value));
-const SshPinArgs = z.object({ algorithm: z.enum(SSH_PIN_ALGORITHMS), key: z.string().max(256) }).strict()
-  .refine(pin => sshHostKeyValid(pin.algorithm, pin.key));
-const SshPairArgs = z.object({
-  ssh: z.object({ user: sshUser, host: sshHost, port: sshPort, identityFile: publicKeyFile }).strict(),
-  sshPin: SshPinArgs,
-  // Printable text only: it is shown on the host's pairing review.
-  controllerName: z.string().trim().min(1).max(64).refine(value => [...value].every(char => char >= " " && char !== "\u007f")),
-}).strict();
-const PairingArgs = z.object({ pairingId: uuid }).strict();
-const PairingAnswerArgs = z.object({ pairingId: uuid, go: z.boolean() }).strict();
-const pairingAlias = z.string().regex(/^zeros-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-const PairArgs = z.union([
-  SshPairArgs,
-  z.strictObject({ carrier: z.literal("local"), profileId: uuid, controllerName: SshPairArgs.shape.controllerName }),
-  z.strictObject({ carrier: z.literal("local"), discover: z.literal(true), controllerName: SshPairArgs.shape.controllerName }),
-  z.strictObject({
-    carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName,
-    invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),
-    label: z.string().trim().min(1).max(253).refine(value => !/\p{Cc}/u.test(value)),
-    pendingAlias: pairingAlias.optional(),
-  }),
-  z.strictObject({ carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName, resume: pairingAlias }),
-]);
-const RecoverArgs = z.object({ alias: pairingAlias, controllerId: uuid }).strict();
-const AbandonArgs = z.object({ alias: pairingAlias }).strict();
-const ScanArgs = z.object({ host: sshHost, port: sshPort }).strict();
-const IdentityArgs = z.object({ identityFile: publicKeyFile }).strict();
-
 function parsed<T>(schema: z.ZodType<T>, args: unknown): T {
   const result = schema.safeParse(args);
   if (!result.success) throw new Error("Invalid remote host request");
@@ -330,7 +301,12 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   const caller = callerOf(event);
   // Numbered on arrival: a gate-off or another request from the app window while this one waits supersedes it.
   const request = service.request(caller);
-  if (!enabled) return service.setEnabled(caller, false, request);
+  if (!enabled) {
+    const admitted = service.hosts(caller).enabled;
+    const result = service.setEnabled(caller, false, request);
+    if (admitted) await endOwnMac(false);
+    return result;
+  }
   const current = identity();
   const navigation = navigations.get(caller.contents) ?? 0;
   // Turning on may need the account session's one entitlement read (shared with every caller); the sender is checked again after it.
@@ -339,8 +315,123 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   if (after.document !== caller.document || after.appWindow !== caller.appWindow || (navigations.get(caller.contents) ?? 0) !== navigation) {
     return { enabled: false, reason: "not-authorized" };
   }
-  return service.setEnabled(after, true, request);
+  const result = service.setEnabled(after, true, request);
+  if (result.enabled && current && macOrigin() && !ownMac) void forMac(current).catch(() => undefined);
+  if (result.enabled && current && service.authorizer === entitlements) machinesOf(current);
+  // A page that asked before now was told nothing.
+  if (result.enabled && macOrigin()) emitEvent("mac-access-changed", {});
+  return result;
 };
+declare const __ZEROS_INTERNAL_RELAY_TARGET__: { account?: { origin: string } } | undefined;
+function macOrigin() {
+  return installedDevProfile() && typeof __ZEROS_INTERNAL_RELAY_TARGET__ === "object" &&
+    service.authorizer === entitlements ? __ZEROS_INTERNAL_RELAY_TARGET__?.account?.origin : undefined;
+}
+
+type OwnMac = Awaited<ReturnType<typeof import("../../remote-hosts/mac-desktop").macDesktop>>;
+let ownMac: { owner: RemoteHostsIdentity; mac: Promise<OwnMac> } | undefined;
+/** `kept`: the account's next sign-in here finds remote access as it was. */
+async function endOwnMac(kept: boolean) {
+  const closing = ownMac;
+  if (!closing) return;
+  ownMac = undefined;
+  try {
+    const { access: mac } = await closing.mac;
+    await (kept ? mac.suspend() : mac.disable());
+  } catch { /* The profile may already be closed. */ }
+}
+
+function forMac(owner: RemoteHostsIdentity) {
+  const origin = macOrigin();
+  if (!origin || !sameIdentityOf(signedInIdentity(), owner)) throw new Error("Unavailable");
+  if (!ownMac) {
+    const current = () => ownMac?.owner === owner && sameIdentityOf(signedInIdentity(), owner) && entitlements.entitled(owner);
+    // This Mac also serves with its window closed. Then nobody else reads the role again after it may have changed.
+    const settled = async () => {
+      await service.checked();
+      if (sameIdentityOf(signedInIdentity(), owner)) await entitlements.ensure(owner);
+    };
+    const mac = import("../../remote-hosts/mac-desktop").then(module => module.macDesktop({
+      owner, current, settled, origin, base: controlPlaneBaseUrl(), changed: () => emitEvent("mac-access-changed", {}), devicesChanged: () => emitEvent("mac-devices-changed", {}),
+      request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
+    }));
+    ownMac = { owner, mac };
+    // Asked for again: the next time it may be readable.
+    mac.catch(() => { if (ownMac?.mac === mac) ownMac = undefined; });
+  }
+  return ownMac.mac;
+}
+
+/** Whoever asks about this Mac's own remote access, and whether they still may. */
+function macAsked(event: Parameters<CommandHandler>[1]) {
+  const caller = callerOf(event), owner = signedInIdentity(), window = getMainWindow();
+  if (!macOrigin() || !owner || !window) return null;
+  const current = () => {
+    const view = service.hosts(caller);
+    return caller.appWindow && window === getMainWindow() && !window.isDestroyed() && !navigating.has(caller.contents) &&
+      documents.get(caller.contents) === caller.document && view.enabled && !view.revalidating &&
+      sameIdentityOf(signedInIdentity(), owner) && entitlements.entitled(owner);
+  };
+  // Main can be reading this account's role again just now, also when the person answers the question: that read decides.
+  const allowed = async () => {
+    await service.checked();
+    return current();
+  };
+  return { owner, window, allowed };
+}
+
+export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
+  const request = parsed(MacArgs, args), asked = macAsked(event);
+  if (!asked || !await asked.allowed()) return null;
+  const { owner, window, allowed } = asked;
+  const { access: mac, hostId } = await forMac(owner);
+  const view = () => ({ ...mac.view(), hostId: hostId() });
+  if (!await allowed()) return null;
+  if (request.action === "outcome") {
+    const refused = await mac.outcome();
+    return await allowed() ? refused : null;
+  }
+  if (request.action === "enable") {
+    const { askForMac } = await import("../../remote-hosts/mac-access");
+    const refused = await mac.enable(async () => await askForMac(window) && await allowed());
+    if (refused) return await allowed() ? { ...view(), refused } : null;
+  } else if (request.action === "read") await mac.tried();
+  else if (request.action === "disable") {
+    await mac.disable();
+    emitEvent("mac-devices-changed", {});
+  } else if (request.action === "select") await mac.select(request.selection);
+  return await allowed() ? view() : null;
+};
+
+let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines } | undefined;
+function machinesOf(owner: RemoteHostsIdentity) {
+  if (!ownMachines || !sameIdentityOf(ownMachines.owner, owner)) {
+    const send = machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch });
+    ownMachines = { owner, machines: new OwnMachines({
+      account: owner.account, folder: app.getPath("userData"),
+      relay: typeof __ZEROS_INTERNAL_RELAY_TARGET__ === "object" ? __ZEROS_INTERNAL_RELAY_TARGET__?.account?.origin : undefined,
+      request: async (...request) => {
+        const held = () => { if (!sameIdentityOf(signedInIdentity(), owner)) throw new Error("signed out"); };
+        held();
+        const reply = await send(...request);
+        held();
+        return reply;
+      },
+    }) };
+    ownMachines.machines.resume();
+  }
+  return ownMachines.machines;
+}
+
+/** Ends one of the person's own computers for all their devices. */
+export const remoteHostsRemoveMachine: CommandHandler = async (args, event) => {
+  const { machineId } = parsed(RemoveMachineArgs, args), caller = callerOf(event), owner = signedInIdentity();
+  await service.checked();
+  const { enabled } = service.hosts(caller);
+  if (!caller.appWindow || !enabled || !owner || service.authorizer !== entitlements || !entitlements.entitled(owner)) return false;
+  return machinesOf(owner).remove(machineId);
+};
+
 export const remoteHostsList: CommandHandler = (args, event) => {
   parsed(NoArgs, args);
   return service.hosts(callerOf(event));
@@ -348,6 +439,14 @@ export const remoteHostsList: CommandHandler = (args, event) => {
 export const remoteHostsConnect: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);
   return service.connect(callerOf(event), hostId);
+};
+export const remoteHostsDisconnect: CommandHandler = (args, event) => {
+  const { hostId } = parsed(HostArgs, args);
+  return service.disconnect(callerOf(event), hostId);
+};
+export const remoteHostsWatch: CommandHandler = (args, event) => {
+  const { hostIds } = parsed(WatchArgs, args);
+  return service.watch(callerOf(event), hostIds);
 };
 function githubQuestion(caller: RemoteHostsCaller) {
   const window = getMainWindow();
@@ -365,12 +464,34 @@ export const remoteHostsOperate: CommandHandler = (args, event) => {
     operation === "git.push" || operation === "git.fetch" ? githubQuestion(caller) : undefined);
 };
 export const remoteHostsRead: CommandHandler = (args, event) => {
+  const catalog = CatalogArgs.safeParse(args);
+  if (catalog.success) return service.read(callerOf(event), catalog.data.hostId, catalog.data.operation, undefined, {});
   const { hostId, operation, destination, params } = parsed(ReadArgs, args);
   return service.read(callerOf(event), hostId, operation, destination, params);
 };
+export const remoteHostsOpenWorkspace: CommandHandler = (args, event) => {
+  const { hostId, workspaceId } = parsed(WorkspaceArgs, args);
+  return service.openWorkspace(callerOf(event), hostId, workspaceId);
+};
+export const remoteHostsPrompts: CommandHandler = (args, event) => {
+  const { action, ...chat } = parsed(PromptsArgs, args);
+  return service.devicePrompts(callerOf(event), chat, action);
+};
+export const remoteHostsHistory: CommandHandler = (args, event) => {
+  const action = parsed(HistoryArgs, args), caller = callerOf(event);
+  if (action.do === "keep") return service.keepHistory(caller, action.on);
+  if (action.do === "clear") return service.clearHistory(caller);
+  if (action.do === "state") return service.historyState(caller);
+  if (action.do === "workspaces") return service.savedWorkspaces(caller);
+  if (action.do === "names") return service.saveWorkspaces(caller, action.hostId, action.workspaces);
+  if (action.do === "list") return service.savedChats(caller);
+  const { do: kind, hostId, workspaceId, chatId } = action, chat = { hostId, workspaceId, chatId };
+  return kind === "read" ? service.savedHistory(caller, chat) : service.saveHistory(caller, chat, action, action.page, action.names);
+};
 export const remoteHostsAnswer: CommandHandler = (args, event) => {
   const { hostId, answer, response } = parsed(AnswerArgs, args);
-  return service.answer(callerOf(event), hostId, answer, response);
+  const caller = callerOf(event);
+  return service.answer(caller, hostId, answer, response, githubQuestion(caller));
 };
 export const remoteHostsPending: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);
@@ -388,6 +509,24 @@ export const remoteHostsSshScan: CommandHandler = (args, event) => {
 export const remoteHostsPair: CommandHandler = (args, event) => {
   const request = parsed(PairArgs, args);
   return service.startPairing(callerOf(event), request);
+};
+async function appDevices(event: Parameters<CommandHandler>[1], remove?: string) {
+  const asked = macAsked(event);
+  if (!asked || !await asked.allowed()) throw new Error("Unavailable");
+  const devices = await (await forMac(asked.owner)).devices(remove);
+  if (!await asked.allowed()) throw new Error("Unavailable");
+  return devices;
+}
+export const remoteHostsLocalDevices: CommandHandler = async (args, event) => {
+  const request = parsed(LocalDevicesArgs, args), caller = callerOf(event);
+  const removal = request && "remove" in request ? request : undefined, change = request && "consent" in request ? request : undefined;
+  const app = appDevices(event, removal?.key);
+  const [separate, own] = await Promise.all([service.localDevices(caller, change), removal ? app : app.catch(() => [])]);
+  return [...separate, ...own];
+};
+export const remoteHostsConsentAnswer: CommandHandler = (args, event) => {
+  const { id, allowed } = parsed(ConsentAnswerArgs, args);
+  return service.answerConsent(callerOf(event), id, allowed);
 };
 export const remoteHostsPairAnswer: CommandHandler = (args, event) => {
   const { pairingId, go } = parsed(PairingAnswerArgs, args);
@@ -410,8 +549,8 @@ export const remoteHostsPairAbandon: CommandHandler = (args, event) => {
   return service.abandonPairing(callerOf(event), alias);
 };
 export const remoteHostsForget: CommandHandler = (args, event) => {
-  const { hostId } = parsed(HostArgs, args);
-  return service.forget(callerOf(event), hostId);
+  const { hostId, pairing } = parsed(ForgetArgs, args);
+  return service.forget(callerOf(event), hostId, pairing);
 };
 
 export const remoteHostsResync: CommandHandler = (args, event) => {

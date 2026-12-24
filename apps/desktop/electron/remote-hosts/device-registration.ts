@@ -1,4 +1,4 @@
-import { RemoteMachineListSchema } from "@zeros/protocol/remote-machines";
+import { RemoteMachineListSchema, type RemoteMachine } from "@zeros/protocol/remote-machines";
 import type { PairedHost } from "./paired-hosts";
 import type { RemoteHostsIdentity } from "./service";
 
@@ -7,12 +7,17 @@ const ROOT = "/v1/remote-hosts/machines";
 const RETRY_MS = [5_000, 30_000, 120_000, 300_000];
 /** An hour of trying. After that the next Connect starts again. */
 const TRIES = 16;
+/** Somebody who lost their access waits for the word that they were added again. An hour as well. */
+const AGAIN_MS = [5_000, 30_000, 60_000], AGAIN_TRIES = 60;
 
 export type RegisteredHost = Pick<PairedHost, "hostId" | "profileId" | "hostKey" | "controllerKey">;
 /** The pairing's own key signs for this account and computer. Null once the pairing ended or its key can't be read. */
 export type ProveDevice = (input: { accountId: string; machineId: string; at: number }) => Promise<string | null>;
 /** One request as the session main holds now. It rejects when signed out or when Zeros can't be reached. */
 export type MachineRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<{ status: number; code?: string; data: unknown }>;
+
+/** By computer, as Zeros lists them for one person. */
+export interface Standing { gone: string[]; confirmed: string[]; projects: Record<string, string[]> }
 
 export interface DeviceRegistrationDeps {
   request: MachineRequest;
@@ -23,12 +28,13 @@ export interface DeviceRegistrationDeps {
 }
 
 /**
- * `listed`: Zeros names this device for that computer, and the host hears it
- * within seconds. `refused`: this pairing's key can never be listed again, so
- * the device must be paired anew. `later`: nothing is known yet.
+ * `listed`: Zeros names this device for that computer under this sign-in, and
+ * the host hears it within seconds. `held`: it did so already, and could not be
+ * told of this sign-in. `refused`: this pairing's key can never be listed again,
+ * so the device must be paired anew. `later`: nothing is known yet.
  */
-type Outcome = "listed" | "refused" | "later";
-type Run = { stop: AbortController; first: Promise<Outcome> };
+type Outcome = "listed" | "held" | "refused" | "later";
+type Run = { stop: AbortController; first: Promise<Outcome>; last: Promise<Outcome> };
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
@@ -46,7 +52,7 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => 
  */
 export class DeviceRegistrations {
   private readonly runs = new Map<string, Run>();
-  private readonly settled = new Map<string, Exclude<Outcome, "later">>();
+  private readonly settled = new Map<string, "listed" | "refused">();
 
   constructor(private readonly deps: DeviceRegistrationDeps) {}
 
@@ -54,17 +60,34 @@ export class DeviceRegistrations {
   start(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice): Promise<Outcome> {
     const key = keyOf(owner, host), known = this.settled.get(key);
     if (known) return Promise.resolve(known);
-    const running = this.runs.get(key);
-    if (running) return running.first;
+    return (this.runs.get(key) ?? this.run(key, host, owner, prove)).first;
+  }
+
+  /**
+   * Asks from the first try, whatever was said before, and answers with what came of it, up to an hour later. For
+   * somebody an administrator took off that computer: `refused` says that they are on it again, since Zeros answers
+   * only its people but never takes back a removed key.
+   */
+  again(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice): Promise<Outcome> {
+    const key = keyOf(owner, host);
+    this.runs.get(key)?.stop.abort();
+    this.settled.delete(key);
+    return this.run(key, host, owner, prove, AGAIN_MS, AGAIN_TRIES).last;
+  }
+
+  private run(key: string, host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, waits = RETRY_MS, most = TRIES): Run {
     const stop = new AbortController();
     let answered!: (outcome: Outcome) => void;
-    const run: Run = { stop, first: new Promise(resolve => { answered = resolve; }) };
-    this.runs.set(key, run);
-    void this.keepTrying(host, owner, prove, stop.signal, answered).then(outcome => {
+    const first = new Promise<Outcome>(resolve => { answered = resolve; });
+    const last = this.keepTrying(host, owner, prove, stop.signal, answered, waits, most).then(outcome => {
       if (this.runs.get(key) === run) this.runs.delete(key);
-      if (outcome !== "later" && !stop.signal.aborted) this.settled.set(key, outcome);
+      if (stop.signal.aborted) return "later" as const;
+      if (outcome === "listed" || outcome === "refused") this.settled.set(key, outcome);
+      return outcome;
     });
-    return run.first;
+    const run: Run = { stop, first, last };
+    this.runs.set(key, run);
+    return run;
   }
 
   /** The owner forgot this host: its key is of no more use there. Best effort, since the host ends the access itself. */
@@ -77,6 +100,26 @@ export class DeviceRegistrations {
     }).catch(() => undefined);
   }
 
+  /** The organization an enrolled computer belongs to, as Zeros lists it for this person. */
+  async organizationOf(host: RegisteredHost, owner: RemoteHostsIdentity): Promise<string | undefined> {
+    return (await this.machineOf(host, owner))?.organizationId ?? undefined;
+  }
+
+  /**
+   * What Zeros lists for this person now. `confirmed`: with this pairing's own
+   * key. An administrator is given every computer of the organization, also one
+   * that removed them, so the row alone proves nothing. `projects`: theirs on an
+   * organization's computer, left out where Zeros didn't say. Undefined: no answer.
+   */
+  async standing(hosts: readonly RegisteredHost[], owner: RemoteHostsIdentity): Promise<Standing | undefined> {
+    const machines = await this.machines(owner, "?projects=1"), rowOf = (host: RegisteredHost) => machines?.find(row => same(row, host));
+    return machines && {
+      gone: hosts.filter(host => !rowOf(host)).map(host => host.hostId),
+      confirmed: hosts.filter(host => rowOf(host)?.devices?.includes(host.controllerKey)).map(host => host.hostId),
+      projects: Object.fromEntries(hosts.flatMap(host => { const projects = rowOf(host)?.projects; return projects ? [[host.hostId, projects]] : []; })),
+    };
+  }
+
   /** Signed out, another account, or the feature is off. */
   stop(): void {
     for (const run of this.runs.values()) run.stop.abort();
@@ -84,10 +127,10 @@ export class DeviceRegistrations {
     this.settled.clear();
   }
 
-  private async keepTrying(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, answered: (outcome: Outcome) => void): Promise<Outcome> {
+  private async keepTrying(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, answered: (outcome: Outcome) => void, waits: readonly number[], most: number): Promise<Outcome> {
     let outcome: Outcome = "later";
-    for (let tries = 0; tries < TRIES && outcome === "later" && !signal.aborted && this.holds(owner); tries++) {
-      if (tries) await (this.deps.wait ?? pause)(RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]!, signal);
+    for (let tries = 0; tries < most && outcome === "later" && !signal.aborted && this.holds(owner); tries++) {
+      if (tries) await (this.deps.wait ?? pause)(waits[Math.min(tries, waits.length) - 1]!, signal);
       if (!signal.aborted) outcome = await this.once(host, owner, prove, signal).catch(() => "later" as const);
       answered(outcome);
     }
@@ -99,9 +142,13 @@ export class DeviceRegistrations {
     const machine = await this.machineOf(host, owner);
     // Not enrolled as far as this person can see, or they are not one of its people yet.
     if (!machine?.devices) return "later";
-    if (machine.devices.includes(host.controllerKey)) return "listed";
-    const { machineId } = machine, at = (this.deps.now ?? Date.now)();
-    const signature = await prove({ accountId: owner.account, machineId, at });
+    const answer = await this.register(host, machine.machineId, owner, prove, signal).catch(() => "later" as const);
+    return answer === "later" && machine.devices.includes(host.controllerKey) ? "held" : answer;
+  }
+
+  /** Also a key Zeros names already: signing this sign-in out from another device then takes it off. */
+  private async register(host: RegisteredHost, machineId: string, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal): Promise<Outcome> {
+    const at = (this.deps.now ?? Date.now)(), signature = await prove({ accountId: owner.account, machineId, at });
     if (!signature || signal.aborted) return "later";
     const reply = await this.ask(owner, "POST", `${ROOT}/${machineId}/devices`, { deviceKey: host.controllerKey, at, signature });
     if (reply.status === 204) return "listed";
@@ -109,11 +156,12 @@ export class DeviceRegistrations {
   }
 
   private async machineOf(host: RegisteredHost, owner: RemoteHostsIdentity) {
-    const reply = await this.ask(owner, "GET", ROOT);
-    if (reply.status !== 200) return undefined;
-    // The key the person checked when they paired, not only an id anyone could enroll under.
-    return RemoteMachineListSchema.parse(reply.data).machines.find(row =>
-      row.hostId === host.hostId && row.profileId === host.profileId && row.hostKey === host.hostKey);
+    return (await this.machines(owner))?.find(row => same(row, host));
+  }
+
+  private async machines(owner: RemoteHostsIdentity, asking = "") {
+    const reply = await this.ask(owner, "GET", ROOT + asking);
+    return reply.status === 200 ? RemoteMachineListSchema.parse(reply.data).machines : undefined;
   }
 
   /** Never as anyone but `owner`: main's session can change while a request waits for its token. */
@@ -129,6 +177,9 @@ export class DeviceRegistrations {
     return now?.account === owner.account && now.session === owner.session;
   }
 }
+
+/** The key the person checked when they paired, not only an id anyone could enroll under. */
+const same = (row: RemoteMachine, host: RegisteredHost) => row.hostId === host.hostId && row.profileId === host.profileId && row.hostKey === host.hostKey;
 
 const keyOf = (owner: RemoteHostsIdentity, host: RegisteredHost) => JSON.stringify([owner.account, owner.session, host.hostId, host.controllerKey]);
 

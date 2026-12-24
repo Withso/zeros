@@ -35,7 +35,7 @@ import {
   type WireRecord,
 } from "./cloud-runtime-wire";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
-import { remoteRouter } from "./remote-router";
+import { onRemoteRouterChange, remoteRouter } from "./remote-router";
 
 type Message = Partial<BridgeMessage> & { type: string };
 const MAX_CLOUD_CONNECTIONS = 16;
@@ -468,11 +468,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private readonly localLists = new Map<string, LocalListEntry>();
   private readonly cloudRepositorySlugs = new Set<string>();
   private sawCloudCatalog = false;
+  private readonly stopRemote: () => void;
   private readonly stopLocalStatus: () => void;
   private readonly stopLocalChanges: () => void;
 
   constructor(private readonly routing: WorkspaceRuntimeOptions) {
     super({ kind: "local" });
+    this.stopRemote = onRemoteRouterChange(frame => { if (frame && typeof frame.type === "string") this.emit(frame.type, frame); });
     this.stopLocalStatus = super.onStatusChange(() => { this.localEpoch++; this.retireLocalScopes(); });
     // Only transport events invalidate Local lists; renderer publications must not invalidate themselves.
     this.stopLocalChanges = super.on("DB_CHANGED", message => {
@@ -819,7 +821,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   workspaceAccessKey(cwd: string): string {
-    if (isRemoteDestinationValue(cwd)) throw remoteUnavailableError();
+    if (isRemoteDestinationValue(cwd)) return JSON.stringify(["remote", remoteRouter()?.accessKey(cwd) ?? null]);
     const target = parseCloudWorkspaceKey(cwd);
     if (!target) return runtimeExecutionKey(this.executionIdentity);
     const owner = this.routing.wakeOwner?.(target);
@@ -1215,7 +1217,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   statusForWorkspace(folder?: string | null): ConnectionStatus {
-    if (isRemoteDestinationValue(folder)) return "disconnected";
+    if (isRemoteDestinationValue(folder)) return remoteRouter()?.connected(folder) ? "connected" : "disconnected";
     const target = parseCloudWorkspaceKey(folder);
     if (!target) return this.status;
     const key = cloudWorkspaceKey(target);
@@ -1293,7 +1295,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   onWorkspaceStatusChange(folder: string, listener: () => void): () => void {
-    if (isRemoteDestinationValue(folder)) return () => {};
+    if (isRemoteDestinationValue(folder)) return onRemoteRouterChange(frame => { if (!frame) listener(); });
     const target = parseCloudWorkspaceKey(folder);
     if (!target) return this.onStatusChange(listener);
     const key = cloudWorkspaceKey(target);
@@ -2323,6 +2325,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     for (const entry of this.historyRetries.values()) clearTimeout(entry.timer);
     this.historyRetries.clear();
     this.stopCloudAccess?.();
+    this.stopRemote();
     this.stopLocalStatus();
     this.stopLocalChanges();
     this.clearCloudConnections();

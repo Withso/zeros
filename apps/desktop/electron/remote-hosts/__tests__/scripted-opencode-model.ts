@@ -17,8 +17,12 @@ export type ModelStep = typeof MODEL_STEPS[number];
 export const promptFor = (step: ModelStep) => `Run local check ${step}`;
 export const EDITED = "README.md";
 
+interface Scripted { command: string; lines: number; tool?: { name: string; arguments: object }; onTool?(content: unknown): void }
+
 /** Serves the model and gives the OpenCode of this home its configuration and synthetic credential. */
-export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string }) {
+export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string },
+  /** In the order asked, or by the newest message: then no step can use up another's answer. */
+  commands?: Scripted[] | ((message: string) => Scripted)) {
   const windows = process.platform === "win32";
   const marker = randomUUID();
   const seen = {
@@ -32,25 +36,47 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
     ? `cmd.exe /d /c ">${EDITED} echo ${marker}-${n}"`
     : `printf %s ${marker}-${n} > ${EDITED}`;
   const resultOf = (n: number) => `${marker}-${n}${windows ? "\r\n" : ""}`;
+  let lines = 0;
+  let onTool: ((content: unknown) => void) | undefined;
   const model = createServer(async (req, res) => {
     if (!req.url?.endsWith("/chat/completions")) return void res.writeHead(404).end();
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    const body = JSON.parse(Buffer.concat(chunks).toString()) as { model?: string; tools?: unknown[]; messages: Array<{ role: string }> };
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { model?: string; tools?: unknown[]; messages: Array<{ role: string; content?: unknown }> };
     seen.modelSelected &&= body.model === (body.tools?.length ? seen.expectedModel : "qwenlocal");
     seen.accountSelected &&= req.headers.authorization === "Bearer local-only";
     const send = (delta: object, finish: string | null = null) =>
       res.write(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "qwenlocal",
         choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
     res.writeHead(200, { "content-type": "text/event-stream" });
+    const stream = async () => {
+      for (let n = 0; n < lines; n++) {
+        send({ role: "assistant", content: "line-" + n + " " + ".".repeat(128) + "\n" });
+        if (n % 8 === 7) await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      lines = 0;
+    };
     if (body.tools?.length && body.messages.at(-1)?.role !== "tool") {
       const messages = JSON.stringify(body.messages.filter(message => message.role === "user"));
       seen.context.push(MODEL_STEPS.filter(step => messages.includes(promptFor(step))));
-      const command = commandFor(seen.context.length);
+      const scripted = typeof commands === "function" ? commands(JSON.stringify(body.messages.filter(message => message.role === "user").at(-1)?.content)) : commands?.shift();
+      const command = commands ? scripted?.command : commandFor(seen.context.length);
+      lines = scripted?.lines ?? 0;
+      onTool = scripted?.onTool;
+      if (!command && !scripted?.tool) {
+        if (lines) { await stream(); send({}, "stop"); }
+        return void res.end('data: [DONE]\n\n');
+      }
       send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${seen.context.length}`, type: "function",
-        function: { name: "shell", arguments: JSON.stringify({ command, description: "Write local proof" }) } }] });
+        function: scripted?.tool ? { name: scripted.tool.name, arguments: JSON.stringify(scripted.tool.arguments) }
+          : { name: "shell", arguments: JSON.stringify({ command, description: "Write local proof" }) } }] });
       send({}, "tool_calls");
     } else {
+      if (body.tools?.length && body.messages.at(-1)?.role === "tool") {
+        onTool?.(body.messages.at(-1)?.content);
+        onTool = undefined;
+      }
+      if (lines && body.tools?.length) await stream();
       send({ role: "assistant", content: body.tools?.length ? "Finished" : "Title" });
       send({}, "stop");
     }

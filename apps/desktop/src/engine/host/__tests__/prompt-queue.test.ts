@@ -51,6 +51,23 @@ describe("host prompt queue", () => {
     expect(again.starts).toEqual(["takeover", "next"]);
   });
 
+  it("holds the next owner send when the Mac stops a remotely started turn, even across restart", () => {
+    const { queue, store, starts } = boot();
+    const first = prompt("running"), waiting = prompt("waiting");
+    queue.send(first);
+    queue.send(waiting);
+    queue.ownerAction(first.chatId, "stop", sender("a", "mac"));
+    queue.finish(first);
+    expect(starts).toEqual(["running"]);
+    const again = boot(store);
+    expect(again.starts).toEqual([]);
+    expect(again.queue.view(waiting).paused).toMatchObject({ reason: "stopped" });
+    again.queue.ownerAction(first.chatId, "send", sender("a", "mac"));
+    expect(again.queue.view(waiting).paused).toBeNull();
+    again.queue.recheck();
+    expect(again.starts).toEqual(["waiting"]);
+  });
+
   it("resumes in order on another sender's send or an explicit resume", () => {
     for (const resume of [true, false]) {
       const { queue, starts } = boot();

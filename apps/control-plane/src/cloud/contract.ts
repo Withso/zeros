@@ -95,6 +95,16 @@ export const CloudV2CheckoutFailureSchema = z.object({
     "auth_failed", "remote_unreachable", "timeout", "cancelled", "output_limit", "spawn_failed", "invalid_state", "unknown"]),
 }).strict();
 export type CloudV2CheckoutFailure = z.infer<typeof CloudV2CheckoutFailureSchema>;
+const failureWord = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+/** One failed turn for the control plane's log: closed words, and the provider's own code and HTTP status. Never its text,
+ * a chat or a person. An older control plane answers 404, which changes nothing. */
+export const CloudV2TurnFailureSchema = z.object({
+  agent: z.enum(["claude", "codex", "cursor"]), kind: failureWord, step: failureWord, reason: failureWord, cloud: failureWord.optional(),
+  code: z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/).optional(), status: z.number().int().min(100).max(599).optional(),
+  /** Whether the agent had written, thought or used a tool in this turn. */
+  answered: z.boolean(),
+}).strict();
+export type CloudV2TurnFailure = z.infer<typeof CloudV2TurnFailureSchema>;
 /** R2: the worker holds who may act from authority freshness instead of renewing each context. */
 export const MESSAGE_AUTHORITY_FEATURE = "message-authority-v1";
 export const HISTORY_DIGEST_DELETIONS_FEATURE = "history-digest-deletions-v1";
@@ -287,6 +297,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     localCommands: z.literal(1).optional(),
     localCommandReason: z.literal(1).optional(),
     deviceCommands: z.literal(1).optional(),
+    workspaceCommands: z.literal(1).optional(),
     notifyUser: z.literal(1).optional(),
     actingUser: z.literal(1).optional(),
     agentLogins: cloudV2AgentRecord(z.literal(true)).optional(),
@@ -493,6 +504,8 @@ const epochMs = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const contextApi = z.object({ url: z.url({ protocol: /^https$/ }).max(2048), token: z.string().regex(/^zw2x_[A-Za-z0-9_-]{43}$/) }).strict();
 export const SHARED_TURN_FOLLOW_UPS_FEATURE = "shared-turn-follow-ups-v1";
 export const SHARED_TURN_CONTEXT_HEADER = "x-zeros-turn-context";
+/** On a machine's Stop that a person asked for: it also stops chats by itself. A header, because an earlier control plane refuses an unknown field. */
+export const STOPPED_BY_PERSON_HEADER = "x-zeros-stopped-by-person";
 /** The dispatch's person, generation and user message (the parent message for a steer). */
 export const CloudV2ActorSchema = z.object({ userId: z.uuid(), generation: CloudV2GenerationSchema, userMessageId: CloudV2PromptIdSchema }).strict();
 /** prompts/begin reply: the legacy shape, or an activated dispatch with its actor and context. */

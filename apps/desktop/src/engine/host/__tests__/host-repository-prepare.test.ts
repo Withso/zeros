@@ -113,6 +113,27 @@ describeDirectHost("preparing a repository on an empty host", () => {
     expect(gitWorktrees(path.join(folder, repositoryId))).toHaveLength(1);
   });
 
+  it("clones a second checkout only on request and replays its receipt without a third", async () => {
+    const source = fileUrl(remote("org/web"));
+    const { connect } = await serve();
+    const a = await connect([source]);
+    const first = (await prepare(a, source)).result!.repositoryId as string;
+    const original = path.join(folder, first, "mine.txt");
+    fs.writeFileSync(original, "my changes");
+    expect(await prepare(a, source, { cloneAgain: true, repositoryId: first })).toEqual({ ok: false, reason: "invalid-params" });
+    const sent = prepareRequest(a.principal, source, { cloneAgain: true });
+    const answer = await a.client.call("operate", sent, 20_000) as Answer;
+    expect(answer).toMatchObject({ ok: true, result: { state: "ready", origin: "cloned", capabilities: PREPARED } });
+    const second = answer.result!.repositoryId as string;
+    expect(second).not.toBe(first);
+    expect(await a.client.call("operate", sent, 20_000)).toEqual({ ...answer, replayed: true });
+    expect(await prepare(a, source)).toMatchObject({ result: { state: "choose" } });
+    expect(left().sort()).toEqual([first, second].sort());
+    expect(fs.readFileSync(original, "utf8")).toBe("my changes");
+    expect(git(path.join(folder, second), "status", "--porcelain")).toBe("");
+    expect(git(path.join(folder, second), "remote", "get-url", "origin")).toBe(source);
+  });
+
   it("is offered only to a controller given the permission, on a host whose owner chose a folder", async () => {
     const source = fileUrl(remote("org/web"));
     const { running, repositories, connect } = await serve({ folder: null });
@@ -129,7 +150,7 @@ describeDirectHost("preparing a repository on an empty host", () => {
     expect(await prepare(plain, source)).toEqual({ ok: false, reason: "not-available" });
     // Past the session's own check, the adapter refuses it before any receipt.
     const { request, params } = prepareRequest(plain.principal, source);
-    expect(await running.services.adapter.operate(plain.principal, request, params)).toEqual({ ok: false, started: false, reason: "capability-not-granted" });
+    expect(await running.services.adapter.operate(plain.principal, request, params)).toEqual({ ok: false, reason: "capability-not-granted", started: false });
     expect(running.profile.hostDb.prepare("SELECT COUNT(*) AS n FROM remote_receipts").get()).toEqual({ n: 0 });
     expect(left()).toEqual([]);
   });
@@ -187,7 +208,7 @@ describeDirectHost("preparing a repository on an empty host", () => {
       member: (_controller, repositoryId) => repositoryId === "elsewhere" ? undefined
         : { accountId: "account", projectId: "project", otherWorkspaces: false, trustedMachine: true, capabilities: PREPARED },
       refusal: () => null, sharing: () => undefined,
-      launchFacts: () => ({ machine: kind, person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
+      launchFacts: () => ({ machine: kind, person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false }),
     };
     const steps = hostServeSteps({ root: profile });
     const running = await serveHost({ ...steps, composeServices: opened => composeHostServices(opened, { ...opened.identity, access }) });
@@ -200,11 +221,12 @@ describeDirectHost("preparing a repository on an empty host", () => {
     }
     const { controllerId } = controllers.issue({ repositories: { web: PREPARED, elsewhere: PREPARED }, preparation: { sources: [fileUrl(remotes)], capabilities: PREPARED } });
     const principal = { ...running.profile.identity, controllerId, grantEpoch: 1 };
-    const operate = (address: string) => {
-      const { request, params } = prepareRequest(principal, address);
+    const operate = (address: string, extra: object = {}) => {
+      const { request, params } = prepareRequest(principal, address, extra);
       return adapter.operate(principal, request, params);
     };
     expect(await operate(source)).toEqual({ ok: true, result: { state: "ready", repositoryId: "web", origin: "existing", capabilities: PREPARED } });
+    expect(await operate(source, { cloneAgain: true })).toEqual(failure("repository-source-not-allowed"));
     expect(await operate(other)).toEqual(failure("repository-source-not-allowed"));
     expect(left()).toEqual([]);
   });

@@ -1,5 +1,5 @@
-import { expect, it, vi } from "vitest";
-import { stopProcessDomain } from "../host-boundary";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { signalProcessDomain, stopProcessDomain } from "../host-boundary";
 
 /** A process domain that is gone once the signals in `endsOn` reach it; each signal in `refuses` fails first. */
 function domain(endsOn: NodeJS.Signals[], refuses: NodeJS.Signals[] = []) {
@@ -45,4 +45,19 @@ it.each(["linux", "darwin"] as const)("on %s, a signal that fails still ends the
   const tree = domain(["SIGKILL"], ["SIGTERM"]);
   await expect(stopProcessDomain(1, tree, platform)).rejects.toThrow("forcefully");
   expect(tree.sent).toEqual(["SIGTERM"]);
+});
+
+it("on macOS, takes a refused signal for a group that has just ended, and lets the wait decide", async () => {
+  const refuse = (code: string) => {
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error(`kill ${code}`), { code }); });
+    onTestFinished(() => spy.mockRestore());
+  };
+  refuse("EPERM");
+  await expect(signalProcessDomain(7, "SIGTERM", "darwin")).resolves.toBeUndefined();
+  await expect(signalProcessDomain(7, "SIGTERM", "linux")).rejects.toThrow("kill EPERM");
+  // One that is still there after being forced fails as before.
+  const stays = { exists: () => true, signal: (signal: NodeJS.Signals) => signalProcessDomain(7, signal, "darwin"), gone: async () => false };
+  await expect(stopProcessDomain(7, stays, "darwin")).rejects.toThrow("Host process domain 7 survived SIGKILL");
+  refuse("EINVAL");
+  await expect(signalProcessDomain(7, "SIGTERM", "darwin")).rejects.toThrow("kill EINVAL");
 });

@@ -38,7 +38,6 @@ import { randomUUID } from "node:crypto";
 import { openLocalFile, openLocalDirectory } from "../local-orchestration/filesystem";
 import { openBoundedDirectorySync } from "../files/bounded-read-sync";
 import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-temporary";
-import * as os from "node:os";
 import * as nodePath from "node:path";
 
 import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
@@ -517,9 +516,7 @@ async function streamArchivePatchToApply(
   archivedHead: string,
   applyArgs: string[],
 ): Promise<boolean> {
-  const tmp = await createGitTemporaryDirectory(
-    nodePath.join(os.tmpdir(), "zeros-archive-patch-"),
-  );
+  const tmp = await createGitTemporaryDirectory("zeros-archive-patch-");
   const patchPath = nodePath.join(tmp, "archive.patch");
   try {
     await runGit(
@@ -750,7 +747,7 @@ async function restoreTurnPath(cwd: string, path: string, revision: string | nul
   let scratch: string | undefined;
   try {
     if (revision) {
-      scratch = await createGitTemporaryDirectory(nodePath.join(os.tmpdir(), "zeros-turn-restore-"));
+      scratch = await createGitTemporaryDirectory("zeros-turn-restore-");
       const env = { GIT_INDEX_FILE: nodePath.join(scratch, "index") };
       const checkout = nodePath.join(scratch, "worktree");
       await fs.mkdir(checkout);
@@ -953,7 +950,7 @@ async function mergeText(
   base: string,
   theirs: string,
 ): Promise<{ merged: string; conflict: boolean }> {
-  const tmp = await createGitTemporaryDirectory(nodePath.join(os.tmpdir(), "zeros-merge-"));
+  const tmp = await createGitTemporaryDirectory("zeros-merge-");
   try {
     const o = nodePath.join(tmp, "ours");
     const b = nodePath.join(tmp, "base");

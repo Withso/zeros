@@ -54,7 +54,7 @@ import { githubAuthenticationError } from "./credentials/github-failure";
 import { GithubCredentialRecovery } from "./credentials/github-recovery";
 import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
-import { Terminals, type TerminalPeople } from "./terminals/service";
+import { Terminals, type TerminalPeople, withoutApi } from "./terminals/service";
 import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_READ_REFUSED_CODE, DirectGithubPrReadParamsSchema, isDirectGithubFrame, isDirectReadFrame } from "@zeros/protocol/cloud-v2-reads";
 import { readDirectGithubPr } from "./github/direct-pr-read.js";
@@ -83,13 +83,16 @@ import { EnvironmentSeedError, reloadSeededEnvironment, seedEnvironment } from "
 import { NoFollowRefusal } from "./sharing/no-follow";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { WorkspaceApiEnvironment } from "./credentials/workspace-api";
+import { runCommand } from "./local-commands/runner";
+import { WorkspaceCommands } from "./local-commands/workspace-commands";
+import { workerChildEnvironment } from "./drivers/shared/agent-environment";
 import { RuntimeQuiescence, type RuntimeCensus } from "./runtime-quiescence";
 import { RuntimeUpdate } from "./runtime-update";
 import { RecoveryQuiesce } from "./recovery-quiesce";
 import { openRecoveryTurnHold, releaseRecoveryTurnHold } from "./recovery-turn-hold";
 import type { RuntimePermit } from "./runtime-permit";
 import { ExecutionContexts } from "./sharing/execution-contexts";
-import { FILE_LINK_READ_OP, FILE_LINK_REFUSED, FILE_LINK_WRITE_OP, FileLinkReadParamsSchema, FileLinkWriteParamsSchema, type FileLinkRole } from "@zeros/protocol/cloud-v2-file-links";
+import { FILE_LINK_LIST_OP, FILE_LINK_READ_OP, FILE_LINK_REFUSED, FILE_LINK_WRITE_OP, FileLinkListParamsSchema, FileLinkReadParamsSchema, FileLinkWriteParamsSchema, type FileLinkRole } from "@zeros/protocol/cloud-v2-file-links";
 import { FileLinkFiles } from "./workspace/file-links";
 
 const ENVIRONMENT_POLL_MIN_MS = 1000;
@@ -152,7 +155,7 @@ interface Client extends AppClient { rejected: boolean; passive?: boolean; devic
   /** The control plane's own id for this client (inbound bridge): what its terminal and client leases name; id is the carrier's local routing id. */
   authorityId?: string;
   /** file-link-v1: a link client (inbound bridge, verified grant); like passive, never activity and never in the census. */
-  link?: { id: string; role: FileLinkRole; paths: ReadonlySet<string>; repository?: SyncRepositoryClaim; reads: number; writes: number } }
+  link?: { id: string; role: FileLinkRole; paths: ReadonlySet<string>; folders: ReadonlySet<string>; each: boolean; repository?: SyncRepositoryClaim; reads: number; writes: number } }
 
 const TERMINAL_CLIENT_TYPES: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES);
 const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]`
@@ -265,6 +268,9 @@ export class CloudWorker {
   private localCommandsEnabled = false;
   private localCommandReason = false;
   private deviceCommands = false;
+  private workspaceCommandTargets = false;
+  /** Commands an agent in another workspace may run here. */
+  private workspaceCommands?: WorkspaceCommands;
   private notifyUserEnabled = false;
   private notifyUserService?: NotifyUserService;
   private readonly github: GithubBroker;
@@ -648,7 +654,7 @@ export class CloudWorker {
     await this.environmentMutation?.catch(() => {});
     await this.stopCheckout();
     await this.promptInbox?.dispose();
-    await this.terminals?.dispose();
+    await Promise.all([this.terminals?.dispose(), this.workspaceCommands?.dispose()]);
     this.sync?.dispose();
     await this.workspace?.dispose();
     await Promise.allSettled([...this.repositories.values()].map(entry => entry.dispose()));
@@ -759,7 +765,7 @@ export class CloudWorker {
       const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
-        ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), reads: 0, writes: 0,
+        ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), folders: new Set(message.link.folders), each: message.link.v === 2, reads: 0, writes: 0,
           ...(message.link.repository ? { repository: message.link.repository } : {}) } } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
@@ -1020,6 +1026,7 @@ export class CloudWorker {
     this.localCommandsEnabled = config.localCommands === 1;
     this.localCommandReason = config.localCommandReason === 1;
     this.deviceCommands = config.deviceCommands === 1;
+    this.workspaceCommandTargets = config.workspaceCommands === 1;
     this.notifyUserEnabled = config.notifyUser === 1;
     const planReviewChanged = this.planReviewAvailable !== (config.agentInteractions === 1);
     this.planReviewAvailable = config.agentInteractions === 1;
@@ -1099,6 +1106,7 @@ export class CloudWorker {
         inbox.onRecovery = hint => recovery.requested(hint);
         if (recovery.frozen) inbox.pause("recovery");
       }
+      inbox.onCommands = () => this.workspaceCommands?.hint();
       if (this.turnsHeld) inbox.pause("setup");
       inbox.start();
     } else if (this.promptInbox) { await this.promptInbox.dispose(); this.promptInbox = undefined; }
@@ -1132,7 +1140,7 @@ export class CloudWorker {
   private async initialize(scope: WorkspaceScope, config: WorkerConfig, timing?: StartupTimingObserver): Promise<boolean> {
     if (this.disposed || this.stopping) return false;
     let refresh: CheckoutRefresh | undefined, store: SessionStore | undefined, workspace: WorkspaceService | undefined;
-    let mcp: McpGateway | undefined, agents: Agents | undefined, terminals: Terminals | undefined, history: HistoryMirror | undefined, setup: WorkspaceSetup | undefined;
+    let mcp: McpGateway | undefined, agents: Agents | undefined, terminals: Terminals | undefined, commands: WorkspaceCommands | undefined, history: HistoryMirror | undefined, setup: WorkspaceSetup | undefined;
     let reviews: WorkerCodeReview | undefined;
     // Opened beside the checkout; cleanup below waits for them on any failure.
     let storeOpening: Promise<SessionStore> | undefined, reviewConfiguring: Promise<void> | undefined;
@@ -1302,7 +1310,7 @@ export class CloudWorker {
             ...(this.deviceCommands && this.options.transport.localCommandTargets ? { targets: (signal: AbortSignal) => {
               const contextId = agents!.activeTurn(input.nativeExecutionId)?.contextId;
               return this.options.transport.localCommandTargets!({ chatId: input.conversationId, ...(contextId ? { contextId } : {}) }, signal);
-            } } : {}) } } : {}),
+            }, workspaces: this.workspaceCommandTargets } : {}) } } : {}),
           ...(this.notifyUserEnabled && this.notifyUserService ? { notifyUser: { notify: (request, signal) => this.notifyUserService!.notify(input.executionId, request, signal) } } : {}),
           ...(reviews!.enabled ? { review: reviews!.tools(input) } : {}) })), application, !!this.options.runtimeResume, workspaceApi,
         config.botParent ? { directory: parentDirectory, mcp: this.workspaceMcp,
@@ -1313,14 +1321,19 @@ export class CloudWorker {
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
         publish: (executionId, update) => agents!.attention(executionId, update),
         ...(this.options.transport.notifyUser ? { deliver: (request, signal) => this.options.transport.notifyUser!(request, signal) } : {}) });
-      terminals = new Terminals(rootScope, { currentGitEnvironment, currentApplicationEnvironment: cwd => {
+      const applicationAt = (cwd: string) => {
         if (this.acting) return application.variables;
         const repository = [...repositories.values()].find(entry => {
           const path = relative(entry.checkoutRoot, cwd);
           return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
         });
         return repository?.application.variables ?? application.variables;
-      },
+      };
+      if (this.options.transport.workspaceCommand && !config.botParent) commands = new WorkspaceCommands({ call: this.options.transport.workspaceCommand,
+        admit: () => this.runtimeGate.admit(), changed: () => { this.runtimeGate.activity(); void this.reportIdle(); },
+        run: async (command, signal) => runCommand(command, { signal, env: workerChildEnvironment(process.env, currentGitEnvironment(), applicationAt(command.cwd), this.acting ? withoutApi(workspaceApi.variables()) : workspaceApi.variables()),
+          redact: text => [...repositories.values()].reduce((value, entry) => entry.application.text(value), application.text(text)) }) });
+      terminals = new Terminals(rootScope, { currentGitEnvironment, currentApplicationEnvironment: applicationAt,
         zerosEnvironment: () => workspaceApi.variables(), redact: text => application.text(text),
         ...(config.actingUser === 1 && this.contexts ? { people: this.terminalPeople(this.contexts, application) } : {}),
         ...(this.options.log ? { log: this.options.log } : {}),
@@ -1386,12 +1399,12 @@ export class CloudWorker {
       for (const entry of this.repositories.values()) void entry.dispose();
       this.repositories = repositories;
       this.syncRepositories = syncServicesOf(scope, sync, repositories);
-      this.store = store; this.workspace = workspace; this.mcp = mcp; this.agents = agents; agents.setExecutionContexts(this.contexts, this.personal, this.options.log);
+      this.store = store; this.workspace = workspace; this.mcp = mcp; this.agents = agents; agents.setExecutionContexts(this.contexts, this.personal, this.options.log, this.options.transport.reportTurnFailure?.bind(this.options.transport));
       agents.commitIdentity = (contextId, identity) => this.contextGit(contextId, identity); this.reviews = reviews;
       agents.turnsHeld = () => this.turnsHeld;
       const transport = this.options.transport;
       if (transport.mcpAlwaysAllow) agents.mcpAlwaysAllow = request => transport.mcpAlwaysAllow!(request);
-      this.terminals = terminals; this.application = application; this.workspaceApi = workspaceApi; this.chats = chats; this.history = history; this.setup = setup; this.checkoutRefresh = refresh;
+      this.terminals = terminals; this.workspaceCommands = commands; this.application = application; this.workspaceApi = workspaceApi; this.chats = chats; this.history = history; this.setup = setup; this.checkoutRefresh = refresh;
       this.unsubscribers.push(...unsubscribers); this.scope = scope; published = true;
       recordStartupTiming("worker_services", servicesStarted, timing);
       if (this.options.memoryWatchdog && process.platform === "linux" && process.getuid) this.startWatchdog(this.options.memoryWatchdog.runtimeRoots, process.getuid());
@@ -1757,7 +1770,7 @@ export class CloudWorker {
     if (!sameRepository(entry.identity, wanted)) throw repositoryChanged();
     return entry.service;
   }
-  /** file-link-v1: a link client's one request. Only its role's operations on exactly its grant's paths; anything else
+  /** file-link-v1: a link client's one request. Only its role's operations on exactly its grant's paths or folders; anything else
    * answers FILE_LINK_REFUSED. Never activity: no admission, no checkout touch for reads, no mutation count. Errors are
    * closed codes with fixed copy, never a path or content. */
   private async linkRequest(client: Client, frame: NonNullable<ReturnType<typeof safeParseClientBridgeMessage>>): Promise<void> {
@@ -1766,12 +1779,15 @@ export class CloudWorker {
       client.send(createMessage({ type: "WORKSPACE_ERROR", source: "engine", requestId: frame.id, op: frame.op, code, message }));
     const read = frame.op === FILE_LINK_READ_OP ? FileLinkReadParamsSchema.safeParse(frame.params ?? {}) : undefined;
     const write = frame.op === FILE_LINK_WRITE_OP && link.role === "destination" ? FileLinkWriteParamsSchema.safeParse(frame.params ?? {}) : undefined;
-    const paths = read?.success ? read.data.paths : write?.success ? [write.data.path] : undefined;
-    if (!paths || paths.some(path => !link.paths.has(path))) return void await fail(FILE_LINK_REFUSED, "This file link may not do that.");
+    const list = frame.op === FILE_LINK_LIST_OP && link.role === "source" ? FileLinkListParamsSchema.safeParse(frame.params ?? {}) : undefined;
+    const start = read?.success && "start" in read.data;
+    const paths = read?.success ? start && (link.role !== "source" || !link.each) ? undefined : read.data.paths : write?.success ? [write.data.path] : undefined;
+    if (list?.success ? !link.folders.has(list.data.folder) : !paths || paths.some(path => !link.paths.has(path))) return void await fail(FILE_LINK_REFUSED, "This file link may not do that.");
     try {
       const { files, refresh } = this.linkCheckout(link);
       let result: unknown;
-      if (read?.success) { result = await files.read(read.data); link.reads++; }
+      if (list?.success) { result = await files.list(list.data.folder); link.reads++; }
+      else if (read?.success) { result = "start" in read.data ? await files.started(read.data.paths) : await files.read(read.data, link.each); link.reads++; }
       else {
         // As every checkout write: no automatic fast-forward moves the checkout from under it. Not activity.
         await refresh?.touch(); this.assertCheckoutActive();
@@ -1790,8 +1806,12 @@ export class CloudWorker {
     this.syncOf(link.repository);
     const scope = this.scope!, position = link.repository?.position ?? 0, entry = scope.repositories[position]!;
     const root = resolve(entry.checkoutPath);
-    const refresh = position === 0 ? this.checkoutRefresh : this.repositories.get(entry.repository.toLowerCase())?.refresh;
-    return { files: new FileLinkFiles(root, commandRunner(root, {})), ...(refresh ? { refresh } : {}) };
+    const runtime = position === 0 ? { service: this.workspace, refresh: this.checkoutRefresh } : this.repositories.get(entry.repository.toLowerCase()), refresh = runtime?.refresh;
+    const began = async () => {
+      if (!runtime?.service) throw new WorkspaceError("SYNC_REPOSITORY_UNAVAILABLE", "This repository is not available in the workspace right now.");
+      return runtime.service.git.start();
+    };
+    return { files: new FileLinkFiles(root, commandRunner(root, {}), began), ...(refresh ? { refresh } : {}) };
   }
 
   /** R1 push-not-poll: one pushed sample stream per watching client (bounded), stopped by watch:false, close or dispose. */
@@ -1909,7 +1929,7 @@ export class CloudWorker {
     await this.workspace?.stopAttachmentTransfers();
     await this.promptInbox?.dispose();
     await agentsClosing;
-    await this.terminals?.dispose();
+    await Promise.all([this.terminals?.dispose(), this.workspaceCommands?.dispose()]);
     if (archive && !this.parentBinding) {
       const approved = this.archiveConfirmation;
       this.archiveConfirmation = undefined;
@@ -1927,7 +1947,7 @@ export class CloudWorker {
     catch { this.options.onError?.("transport"); return false; }
   }
   private get busy(): boolean {
-    return Boolean(this.agents?.busy || this.setup?.busy || [...this.repositories.values()].some(entry => entry.setup?.busy));
+    return Boolean(this.agents?.busy || this.setup?.busy || this.workspaceCommands?.busy || [...this.repositories.values()].some(entry => entry.setup?.busy));
   }
   get runtimeCensus(): RuntimeCensus {
     return {
@@ -1942,7 +1962,7 @@ export class CloudWorker {
       prompts: this.promptInbox?.runtimeBusy ?? false,
       attachments: this.workspace?.uploading ?? null,
       storage: this.store && this.history ? this.store.runtimeBusy || this.history.runtimeBusy : null,
-      tools: this.mcp ? this.mcp.runtimeBusy || this.workspaceMcp.runtimeBusy || (this.options.transport.localCommandsPending ?? 0) > 0 : null,
+      tools: this.mcp ? this.mcp.runtimeBusy || this.workspaceMcp.runtimeBusy || !!this.workspaceCommands?.busy || (this.options.transport.localCommandsPending ?? 0) > 0 : null,
     };
   }
   private async reconfigureMcp(config: WorkerConfig): Promise<void> {

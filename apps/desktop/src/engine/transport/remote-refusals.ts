@@ -29,7 +29,20 @@ function earlierStopReason(stopReason: string): "end_turn" | "cancelled" {
   return stopReason === "end_turn" ? "end_turn" : "cancelled";
 }
 
-export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean, authority = false): RemoteHostEvent | null {
+/** A request as an app that can't sign for a pull request knows it. The host refuses its Allow. */
+function requestForSession<T extends object>(request: T, publishes: boolean): T {
+  if (publishes || !("publish" in request)) return request;
+  const { publish: _publish, ...earlier } = request;
+  return earlier as T;
+}
+export function requestsForSession(result: HostResult, publishes: boolean): HostResult {
+  const requests = result.ok && (result.result as { requests?: unknown }).requests;
+  return result.ok && Array.isArray(requests)
+    ? { ...result, result: { ...result.result as object, requests: (requests as object[]).map(request => requestForSession(request, publishes)) } } : result;
+}
+
+export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean, authority = false, publishes = false): RemoteHostEvent | null {
+  if (event.kind === "permission") return requestForSession(event, publishes);
   if (!authority && (event.kind === "message" || event.kind === "queue")) return null;
   if (!agentSessions) {
     if (event.kind === "update") {
@@ -75,6 +88,7 @@ const operationOf = (request: unknown) => (request as { operation?: unknown } | 
 /** Operations and reads only a session that speaks agent sessions may send. */
 const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set([
   "AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL",
+  "AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_BACKGROUND_TASK_OUTPUT",
 ]);
 
 /** The refusal a session gets for an operation or read it doesn't speak, before the host sees it; null to go ahead. */
@@ -82,8 +96,9 @@ export function operationForSession(request: unknown, agentSessions: boolean, re
   const operation = operationOf(request);
   if (!authority && ["AGENT_UNQUEUE", "AGENT_RESUME_QUEUE", "AGENT_STEER", "chats.queue", "workspace.share", "workspace.access"].includes(String(operation)))
     return { ok: false, reason: "not-available" };
-  const spoken = (agentSessions || !AGENT_SESSION_OPERATIONS.has(operation)) &&
-    (repositoryPreparation || typeof operation !== "string" || !remoteHostOperationPermission(operation));
+  const permission = typeof operation === "string" ? remoteHostOperationPermission(operation) : undefined;
+  const spoken = (agentSessions || (!AGENT_SESSION_OPERATIONS.has(operation) && permission !== "manage-agents")) &&
+    (repositoryPreparation || permission !== "prepare-repository");
   return spoken ? null : { ok: false, reason: "not-available" };
 }
 

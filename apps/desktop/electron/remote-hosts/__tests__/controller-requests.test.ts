@@ -1,3 +1,7 @@
+import { closeZerosDb, setZerosDbPathForTesting } from "../../../src/engine/db";
+import { upsertChatMessagesBulk } from "../../../src/engine/db/messages";
+import { StoredChatHistory } from "../../../src/engine/host/stored-history";
+import { CredentialTripwire } from "../../../src/engine/host/credential-tripwire";
 // What the controller sends and accepts, checked against review 11: a
 // request leaves only in a shape the host admits, a reply settles only what
 // was asked, a replay restores the prompts still waiting, and the cursor
@@ -5,7 +9,9 @@
 
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { acquireExclusiveLock } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { createWorkspaceStorage } from "../workspace-storage";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
@@ -87,29 +93,27 @@ async function startTurn(session: RemoteHostSession) {
 /** Counts the frames the controller sends, by type, and lets a test replace the result of the next request of a type. */
 function scripted(gate?: DropGate) {
   const sent: Record<string, number> = {};
-  const state: { type: string | null; id: string | null; replace: ((result: Frame) => Frame) | null } = { type: null, id: null, replace: null };
+  const frames: Frame[] = [];
+  const pending: Array<{ type: string; id: string | null; replace: (result: Frame) => Frame }> = [];
   const script: CarrierScript = {
     outbound: frame => {
       const type = String(frame.type);
       sent[type] = (sent[type] ?? 0) + 1;
-      if (state.type === type && state.id === null) state.id = String(frame.id);
+      frames.push(frame);
+      const next = pending.find(entry => entry.type === type && entry.id === null);
+      if (next) next.id = String(frame.id);
     },
     inbound: frame => {
-      if (frame.type !== "result" || state.id === null || frame.id !== state.id || !state.replace) return "pass";
-      const replaced = { ...frame, result: state.replace(frame.result as Frame) };
-      state.type = state.id = null;
-      state.replace = null;
-      return [replaced];
+      const at = frame.type === "result" ? pending.findIndex(entry => entry.id !== null && entry.id === frame.id) : -1;
+      return at < 0 ? "pass" : [{ ...frame, result: pending.splice(at, 1)[0]!.replace(frame.result as Frame) }];
     },
   };
   return {
-    sent,
+    sent, frames,
     carrier: socketCarrier(() => harnesses.at(-1)!.socketPath, gate, script),
-    /** The next request of this type gets `replace` applied to its result. */
+    /** The next request of this type, not yet spoken for, gets `replace` applied to its result. */
     replaceNext(type: string, replace: (result: Frame) => Frame) {
-      state.type = type;
-      state.id = null;
-      state.replace = replace;
+      pending.push({ type, id: null, replace });
     },
   };
 }
@@ -142,10 +146,10 @@ describe("a request leaves only in a shape the host admits", () => {
       [session.operate("AGENT_PROMPT", ws, { chatId, prompt: "x", extra: true }), "invalid-params", "extra key"],
       [session.operate("AGENT_PROMPT", ws, { chatId, prompt: "é".repeat(60_000) }), "invalid-params", "prompt over 100,000 UTF-8 bytes"],
       [session.operate("workspace.create", repo, { baseBranch: "../main" }), "invalid-params", "branch outside refs"],
-      [session.operate("workspace.create", repo, { agentId: "cursor" }), "invalid-params", "agent the host does not run"],
+      [session.operate("workspace.create", repo, { agentId: "another-agent" }), "invalid-params", "agent the host does not run"],
       [session.operate("chats.upsert", ws, { chat: { chatId: chatId.toUpperCase() } }), "invalid-params", "uppercase chat id"],
       [session.read("messages.window", ws, { chatId, limit: 500 }), "invalid-params", "window too large"],
-      [session.read("git.diff", ws, { path: "../README.md" }), "invalid-params", "diff params"],
+      [session.read("git.diff", ws, { path: "../README.md" }), "invalid-params", "diff of a path outside the workspace"],
       [session.read("workspace.list", undefined, { all: true }), "invalid-params", "list params"],
     ];
     for (const [work, reason, what] of cases) expect(await work, what).toEqual({ ok: false, reason });
@@ -234,6 +238,49 @@ describe("a structured refusal reaches the controller", () => {
 });
 
 describe("a reply settles only what was asked", () => {
+  it("accepts a skipped output prefix only for an explicit truncation, never a stale cursor", async () => {
+    const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: [...FULL, "edit", "terminal"] });
+    const session = await connected(c);
+    const { workspaceId } = await workspace(session);
+    const operationId = randomUUID();
+    const log = (cursor: number, truncated: boolean) => ({ operationId, cursor, nextCursor: cursor + 2, more: false, truncated, log: "ok" });
+    const ask = () => session.read("workspace.runLog", workspaceDestination(workspaceId), { actionId: "run", operationId, cursor: 5 });
+    s.replaceNext("read", () => ({ ok: true, result: log(7, true) }));
+    expect(await ask()).toEqual({ ok: true, result: log(7, true) });
+    s.replaceNext("read", () => ({ ok: true, result: log(0, false) }));
+    expect(await ask()).toEqual({ ok: false, reason: "invalid-response" });
+  });
+
+  it.each(["PTY_LIST", "PTY_RESIZE"] as const)("refuses an answer to %s about another terminal", async operation => {
+    const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: [...FULL, "edit", "terminal"] });
+    const session = await connected(c);
+    const { workspaceId } = await workspace(session), destination = workspaceDestination(workspaceId);
+    const terminalId = randomUUID(), other = randomUUID();
+    if (operation === "PTY_LIST") {
+      s.replaceNext("read", () => ({ ok: true, result: { terminalId: other, output: "theirs", next: 6, gap: false } }));
+      expect(await session.read("PTY_LIST", destination, { terminalId })).toEqual({ ok: false, reason: "invalid-response" });
+    } else {
+      s.replaceNext("operate", () => ({ ok: true, result: { terminalId: other } }));
+      expect(await session.operate("PTY_RESIZE", destination, { terminalId, cols: 80, rows: 24 })).toMatchObject({ ok: false, reason: "uncertain" });
+    }
+    expect(session.closed).toBe(true);
+  });
+
+  it("rejects setup output in a status-only answer", async () => {
+    const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const { workspaceId } = await workspace(session);
+    const operationId = randomUUID();
+    const latest = { state: "passed", operationId, mayStop: false };
+    const output = { operationId, cursor: 0, nextCursor: 2, more: false, truncated: false, log: "ok" };
+    s.replaceNext("read", () => ({ ok: true, result: { hasCommand: true, latest, output } }));
+    expect(await session.read("workspace.setupInfo", workspaceDestination(workspaceId), { statusOnly: true }))
+      .toEqual({ ok: false, reason: "invalid-response" });
+  });
+
   it("refuses a well-formed reply about another workspace or chat, and learns nothing from it", async () => {
     const h = await deviceHarness();
     const s = scripted();
@@ -658,8 +705,32 @@ describe("account-bound queued delivery", () => {
     const result = { state, turnId: state === "running" ? randomUUID() : null };
     s.replaceNext("status", () => ({ ok: true, result }));
     expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toEqual({ ok: true, result });
-    expect(await queue.list(scope)).toEqual([]);
+    expect(await queue.list(scope)).toEqual(state === "queued" ? [{ ...draft, state: "waiting", receiptHeld: true }] : []);
     expect(await queue.failedDrafts(scope)).toEqual(state === "dropped" ? [draft] : []);
+  });
+
+  it("sends the next prompt behind one the host queued, with its own mode and model, and follows both by their ids", async () => {
+    const { s, session, scope, draft, queue } = await queued();
+    const next = { operationId: randomUUID(), text: "then this", modeId: "plan", modelId: null };
+    const answer = (type: string, result: unknown) => s.replaceNext(type, () => ({ ok: true, result }));
+    await queue.putUnsent(scope, draft);
+    await queue.putUnsent(scope, next);
+    for (const ahead of [0, 1]) {
+      answer("operate", { state: "queued", ahead });
+      expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: true });
+    }
+    const prompts = s.frames.filter(frame => frame.type === "operate").slice(-2);
+    expect(prompts).toMatchObject([{ request: { operationId: draft.operationId } }, { request: { operationId: next.operationId } }]);
+    expect(prompts.map(frame => frame.params)).toEqual([{ chatId: scope.chatId, prompt: draft.text },
+      { chatId: scope.chatId, prompt: next.text, modeId: "plan", modelId: null }]);
+    expect((await queue.list(scope)).map(item => item.state)).toEqual(["waiting", "waiting"]);
+    expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: false, reason: "unknown-operation" });
+    answer("status", { state: "running", turnId: randomUUID() });
+    answer("status", { state: "unconfirmed", operationId: next.operationId });
+    expect(await session.followQueuedPrompts(queue, scope, () => scope)).toEqual({ ok: true });
+    expect(await queue.list(scope)).toEqual([]);
+    // The host no longer knows it, so it never ran: the person has the text back.
+    expect(await queue.failedDrafts(scope)).toEqual([{ operationId: next.operationId, text: next.text }]);
   });
 
   async function queued() {
@@ -807,7 +878,7 @@ describe("account-bound queued delivery", () => {
     const back = createWorkspaceStorage(c.profile.root, c.sealing).queue;
     expect(await back.list(scope)).toEqual([{ ...later, state: "unsent" }]);
     expect(await back.failedDrafts(scope)).toEqual([draft]);
-    expect(await back.failedDrafts({ ...scope, grantEpoch: 2 })).toEqual([]);
+    expect(await back.failedDrafts({ ...scope, grantEpoch: 2 })).toEqual([draft]);
     expect(await back.dismissFailedDraft(scope, draft.operationId)).toBe(true);
     expect(await queue.failedDrafts(scope)).toEqual([]);
   });
@@ -826,6 +897,69 @@ describe("account-bound queued delivery", () => {
     expect(await session.deliverQueuedPrompt(raced, scope, () => scope)).toMatchObject({ ok: false, reason: "superseded" });
     expect(s.sent.operate).toBe(count);
     expect(await other.list(scope)).toEqual([{ ...edited, state: "unsent" }]);
+  });
+
+  it.each(["unsent", "accepted"] as const)("follows a %s prompt through a changed grant without sending it twice", async state => {
+    const { h, s, c, session, scope, draft, queue } = await queued();
+    const next = { operationId: randomUUID(), text: "next" };
+    const count = s.sent.operate!;
+    await queue.putUnsent(scope, draft);
+    await queue.putUnsent(scope, next);
+    if (state === "accepted") {
+      s.replaceNext("operate", () => ({ ok: false, reason: "outcome-unknown" }));
+      expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: false });
+    }
+    h.controllers.regrant(scope.deviceId, { repositories: { web: FULL } });
+    await session.ended;
+    const back = await connected(c);
+    await back.read("workspace.list");
+    const changed = { ...scope, grantEpoch: back.principal.grantEpoch, accessRevision: "r2" };
+    expect(changed.grantEpoch).toBe(scope.grantEpoch + 1);
+    if (state === "accepted") {
+      // The earlier receipt is readable only under the access it was accepted with.
+      for (const retry of [undefined, draft.operationId])
+        expect(await back.deliverQueuedPrompt(queue, changed, () => changed, retry)).toMatchObject({ ok: false });
+      expect(await queue.dismissUncertain(changed, draft.operationId)).toBe(true);
+    } else expect(await back.deliverQueuedPrompt(queue, changed, () => changed)).toMatchObject({ ok: true });
+    expect(s.sent.operate).toBe(count + 1);
+    expect(await back.deliverQueuedPrompt(queue, changed, () => changed)).toMatchObject({ ok: true });
+    expect(await queue.list(changed)).toEqual([]);
+    const said = h.db.prepare("SELECT body FROM host_transcript WHERE chat_id = ? AND kind = 'user'").all(scope.chatId);
+    expect(said.map(row => (row as { body: string }).body).sort()).toEqual([next.text, draft.text].sort());
+  });
+
+  it.each(["forgotten", "revoked"] as const)("clears a %s host's saved history and keeps its unsent prompts", async how => {
+    const { h, c, session, scope, draft, queue } = await queued();
+    const { cache } = createWorkspaceStorage(c.profile.root, c.sealing);
+    cache.keep(true);
+    const other = { ...scope, hostId: randomUUID() };
+    const page = { method: "history" as const, messages: [{ id: "m1", role: "agent" as const, text: "answer" }], before: null };
+    for (const target of [scope, { ...scope, accessRevision: "r2" }, other]) await cache.store(target, page);
+    await queue.putUnsent(scope, draft);
+    if (how === "revoked") {
+      h.controllers.revoke(scope.deviceId);
+      await session.ended;
+    } else c.controller.forget(HOST);
+    await until(() => (c.controller.status(HOST).reading?.state ?? "") === (how === "revoked" ? "access-revoked" : "not-set-up"), "the lost access");
+    expect(await cache.read(scope)).toBeNull();
+    expect(await cache.read({ ...scope, accessRevision: "r2" })).toBeNull();
+    expect(await cache.read(other)).toEqual(page);
+    expect(await queue.list(scope)).toEqual([{ ...draft, state: "unsent" }]);
+  });
+
+  it("clears again on the next pairing change when saved history could not be cleared", async () => {
+    const { c, scope } = await queued();
+    const { cache } = createWorkspaceStorage(c.profile.root, c.sealing);
+    cache.keep(true);
+    await cache.store(scope, { method: "history", messages: [], before: null });
+    const lock = acquireExclusiveLock({
+      file: join(c.profile.root, "workspace-history.lock"), record: { kind: "zeros.workspace.storage.v1" }, classify: () => "live",
+    });
+    c.controller.forget(HOST);
+    expect(await cache.read(scope)).not.toBeNull();
+    lock();
+    c.controller.abandonPairing("none");
+    expect(await cache.read(scope)).toBeNull();
   });
 
   it("delivers a full host prompt without cutting a multibyte character", async () => {
@@ -877,5 +1011,112 @@ describe("account-bound queued delivery", () => {
     expect(await restored.list(scope)).toEqual([]);
     expect(h.db.prepare("SELECT state FROM remote_receipts WHERE operation_id = ?").get(draft.operationId))
       .toEqual({ state: "succeeded" });
+  });
+});
+
+it("streams stored history only to the connection that read the chat, stopping after a move", async () => {
+  const h = await deviceHarness();
+  setZerosDbPathForTesting(join(h.dir, "local.db"));
+  try {
+    const c = await testController(socketCarrier(() => h.socketPath));
+    const older = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: FULL });
+    await pairWithHarness(h, older, { web: FULL });
+    const events: RemoteHostEventView[] = [], other: RemoteHostEventView[] = [];
+    const stream = await connected(c, { announce: ["operation-catalog"], onEvent: event => events.push(event) });
+    const previous = await connected(older, { onEvent: event => other.push(event) });
+    const { workspaceId, chatId } = await workspace(stream);
+    const dest = workspaceDestination(workspaceId);
+    const available = () => h.adapter.operationCatalog().operations.find(entry => entry.operation === "chats.history");
+    expect(available()).toMatchObject({ state: "unavailable", reason: "not-on-this-placement" });
+    let visible = true;
+    Object.assign(h.port, { openHistory: (notify: (event: RemoteHostEventView) => void) => new StoredChatHistory({
+      tripwire: new CredentialTripwire(), notify,
+      resolve: (native, chat) => visible && chat === chatId && h.port.chats.get(chat)?.native === native ?
+        { localId: "existing", checkout: "/project", home: "/home/user" } : null,
+    }) });
+    expect(available()).toMatchObject({ state: "available", revision: 1 });
+    const save = (text: string) => upsertChatMessagesBulk("existing", [{ kind: "text", msgId: "one", createdAt: 1,
+      payload: JSON.stringify({ kind: "text", id: "one", role: "agent", text, createdAt: 1 }) }]);
+    save("existing message");
+    const page = await stream.read("chats.history", dest, { chatId, limit: 20 });
+    expect(page).toMatchObject({ ok: true, result: { chatId, rows: [{ msgId: "one", message: { text: "existing message" } }] } });
+    const since = (page.result as { cursor: string }).cursor;
+    save("changed on the Mac");
+    await until(() => events.some(event => event.kind === "history"), "the history change");
+    expect(await stream.read("chats.historyChanges", dest, { chatId, since })).toMatchObject({
+      ok: true, result: { rows: [{ msgId: "one", message: { text: "changed on the Mac" } }], more: false },
+    });
+    expect(await stream.read("chats.history", dest, { chatId, limit: 20, beforeMsgId: "missing" }))
+      .toMatchObject({ ok: true, result: { chatId, reset: true } });
+    visible = false;
+    save("now private");
+    await settle(1150);
+    expect(events.filter(event => event.kind === "history")).toHaveLength(1);
+    expect(other.some(event => event.kind === "history")).toBe(false);
+    expect((await previous.read("workspace.list")).ok).toBe(true);
+    expect((await stream.read("chats.historyChanges", dest, { chatId, since })).ok).toBe(false);
+  } finally {
+    closeZerosDb();
+    setZerosDbPathForTesting(null);
+  }
+});
+
+describe("more requests at once than a host allows on one connection", () => {
+  async function busy(options: ConnectOptions = {}, timeoutMs?: number) {
+    const h = await deviceHarness();
+    const sent: Frame[] = [], held = { on: false };
+    const open = socketCarrier(() => h.socketPath, { dropNext: false }, {
+      outbound: frame => { sent.push(frame); },
+      inbound: () => held.on ? [] : "pass",
+    });
+    const c = await testController(open, timeoutMs === undefined ? {} : { timeoutMs });
+    await pairWithHarness(h, c, { web: [...FULL, "read"] });
+    const session = await connected(c, options);
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const destination = workspaceDestination(workspaceId), chatId = randomUUID();
+    await session.operate("chats.upsert", destination, { chat: { chatId } });
+    const asked = (operation: string) => sent.filter(frame => (frame.request as { operation?: string } | undefined)?.operation === operation).length;
+    return { c, session, held, destination, chatId, asked };
+  }
+
+  it("answers all of them, and keeps the connection", async () => {
+    const { session, asked } = await busy();
+    const before = asked("workspace.list");
+    const answers = await Promise.all(Array.from({ length: 60 }, () => session.read("workspace.list")));
+    expect(answers.filter(answer => !answer.ok)).toEqual([]);
+    expect(asked("workspace.list") - before).toBe(60);
+    expect(session.closed).toBe(false);
+  });
+
+  it("sends Stop past the ones that wait", async () => {
+    const { session, held, destination, chatId, asked } = await busy();
+    held.on = true;
+    const reads = Array.from({ length: 40 }, () => session.read("workspace.get", destination));
+    await until(() => asked("workspace.get") > 0, "the first reads");
+    const stopped = session.operate("AGENT_CANCEL", destination, { chatId, turnId: randomUUID() });
+    await until(() => asked("AGENT_CANCEL") === 1, "Stop");
+    expect(asked("workspace.get")).toBeLessThan(40);
+    session.close();
+    await Promise.all([...reads, stopped]);
+  });
+
+  it("says a change that still waited never started, when the connection ends or this person is being checked again", async () => {
+    for (const [how, reason] of [["ends", "not-connected"], ["checked", "revalidating"]] as const) {
+      let may = true;
+      const { c, session, held, destination, asked } = await busy({ mayDispatch: () => may }, 1_000);
+      const upserts = asked("chats.upsert");
+      held.on = true;
+      const reads = Array.from({ length: 24 }, () => session.read("workspace.get", destination));
+      const change = session.operate("chats.upsert", destination, { chat: { chatId: randomUUID() } });
+      await until(() => c.controller.uncertainSends(HOST).length === 1, "the change to wait");
+      // While the person is being checked, the reads run out of time and make room.
+      if (how === "checked") may = false;
+      else session.close();
+      expect(await change, how).toMatchObject({ ok: false, started: false, reason });
+      expect(c.controller.uncertainSends(HOST), how).toEqual([]);
+      expect(asked("chats.upsert"), how).toBe(upserts);
+      await Promise.all(reads);
+    }
   });
 });

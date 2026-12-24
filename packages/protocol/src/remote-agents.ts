@@ -59,8 +59,10 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * `authority`: people, sharing, senders and the durable queue (remote-authority.ts). On a host someone enrolled, a session
  * without it is refused with `update-required`.
  * `operation-catalog`: the session may read which operations the host supports (remote-operation-catalog.ts).
+ * `publish-requests`: a permission request may carry the pull request it is about (`RemotePublishRequestSchema` in
+ * remote-github.ts), and Allow then carries what the device signed for it.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
@@ -273,6 +275,8 @@ export type RemoteAgentRow = z.infer<typeof RemoteAgentRowSchema>;
  */
 export const RemoteAgentSetModeResultSchema = z.object({ modeId: RemoteAgentModeIdSchema, appliesTo: z.literal('next-turn') }).strict();
 export const RemoteAgentSetModelResultSchema = z.object({ modelId: nativeId.nullable(), appliesTo: z.literal('next-turn') }).strict();
+/** A chat's saved mode and model. Null: the host's default, the first permission mode or the provider's own model. */
+export const RemoteAgentChoiceSchema = z.strictObject({ modeId: RemoteAgentModeIdSchema.nullable(), modelId: nativeId.nullable() });
 
 /** `refresh` asks the host to check again rather than answer from its cache; `models` adds model lists. */
 export const RemoteAgentsListParamsSchema = z.object({ refresh: z.boolean().optional(), models: z.boolean().optional() }).strict();
@@ -420,6 +424,7 @@ const toolContent = z.discriminatedUnion('type', [
 ]);
 /** One item of a provider's plan or to-do list, as Local shows it on the tool call that set it. */
 const todo = z.object({ content: z.string().max(1024), status: z.enum(['pending', 'in_progress', 'completed']) }).strict();
+export { todo as RemoteTodoSchema, toolContent as RemoteToolContentSchema, location as RemoteToolLocationSchema };
 export const REMOTE_AGENT_TODOS_MAX = 64;
 const toolFields = {
   kind: RemoteToolKindSchema.optional(),

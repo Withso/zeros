@@ -15,7 +15,8 @@ const native = vi.hoisted(() => ({
   signOut: [] as Array<() => Promise<void>>,
   signOutFailed: [] as Array<() => void>,
 }));
-vi.mock("../../events", () => ({ getMainWindow: () => native.window, IPC_EVENT_CHANNEL: "zeros:event" }));
+vi.mock("electron", async () => { const os = await import("node:os"); return { app: { getPath: () => os.tmpdir() } }; });
+vi.mock("../../events", () => ({ getMainWindow: () => native.window, emitEvent: () => {}, IPC_EVENT_CHANNEL: "zeros:event" }));
 vi.mock("../auth-session", () => ({
   getSessionUserForMain: () => native.user,
   onMainAuthSessionChanged: (listener: () => void) => native.changed.push(listener),
@@ -26,16 +27,17 @@ vi.mock("../auth-session", () => ({
 }));
 
 import {
-  installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsFeature,
-  remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsRead, setRemoteHostsServiceForTests,
-  remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
+  installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsDisconnect, remoteHostsFeature, remoteHostsHistory,
+  remoteHostsForTests, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPending, remoteHostsWatch, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
+  remoteHostsLocalDevices, remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
 } from "../remote-hosts";
+import { REMOTE_HOSTS_ARGS } from "../remote-hosts-args";
 import { testHostKey } from "../../../remote-hosts/__tests__/ssh-keys";
 import { RemoteHostsService } from "../../../remote-hosts/service";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
-import { fakePairedHost } from "../../../remote-hosts/__tests__/fake-host";
+import { fakePairedHost, fakeOverdue, fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
 
 const HOST = "00000000-0000-4000-8000-000000000001";
 const WORKSPACE = "00000000-0000-4000-8000-000000000002";
@@ -80,9 +82,10 @@ function fixtureController() {
     status: () => ({ paired: true, connected: true, reading: null }),
     connect: async () => {
       state.connects += 1;
-      return { ok: true, session: { closed: false, close: () => {}, ended: new Promise(() => {}), pending: async () => ({ ok: true, result: { requests: [] } }) } };
+      return { ok: true, session: { closed: false, close: () => {}, watch: () => {}, ended: new Promise(() => {}), pending: async () => ({ ok: true, result: { requests: [] } }) } };
     },
     shutdown: () => {},
+    noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
   } as unknown as RemoteHostController;
   return { state, controller };
 }
@@ -169,6 +172,8 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsFeature, { enabled: "yes" }],
       [remoteHostsFeature, { enabled: true, extra: 1 }],
       [remoteHostsList, { hostId: HOST }],
+      [remoteHostsMacAccess, { action: "enable", approved: true }],
+      [remoteHostsMacAccess, { action: "select", selection: ["local"] }],
       [remoteHostsConnect, { hostId: "studio.local" }],
       [remoteHostsConnect, { hostId: "0000000A-0000-4000-8000-00000000000B" }],
       [remoteHostsPending, {}],
@@ -182,6 +187,23 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsRead, { hostId: HOST, operation: "workspace.list", destination, params: {} }],
       [remoteHostsRead, { hostId: HOST, operation: "messages.window", destination, params: { chatId: CHAT, limit: 1_000 } }],
       [remoteHostsRead, { hostId: HOST, operation: "messages.window", destination, params: {} }],
+      ...[
+        { do: "send" }, { do: "list", operationId: CHAT }, { do: "cancel" }, { do: "retry", operationId: "../x" },
+        { do: "save", operationId: CHAT }, { do: "save", operationId: CHAT, text: "" }, { do: "save", operationId: CHAT, text: "go", modeId: "any" },
+        { do: "save", operationId: CHAT, text: "go", sender: { accountId: CHAT } },
+      ].map((action): [typeof remoteHostsRead, unknown] => [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action }]),
+      [remoteHostsDisconnect, { hostId: "studio" }],
+      [remoteHostsDisconnect, { hostId: HOST, forget: true }],
+      [remoteHostsPrompts, { hostId: HOST, workspaceId: "/etc", chatId: CHAT, action: { do: "list" } }],
+      ...[
+        { do: "keep" }, { do: "keep", on: "yes" }, { do: "clear", hostId: HOST }, { do: "read", hostId: HOST, workspaceId: "../x", chatId: CHAT },
+        { do: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, path: "/etc" },
+        { do: "save", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, accessRevision: "1", bindingGeneration: 1 },
+        { do: "save", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, accessRevision: "1", bindingGeneration: 0, page: { rows: [], hasOlder: false } },
+      ].map((args): [typeof remoteHostsRead, unknown] => [remoteHostsHistory, args]),
+      [remoteHostsLocalDevices, { hostId: HOST }],
+      [remoteHostsLocalDevices, { controllerId: HOST, consent: "full-terminal", allowed: true }],
+      [remoteHostsLocalDevices, { key: "a".repeat(64), consent: "untracked-files", allowed: true, account: "owner" }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: null }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: { prompt: 5 } }],
@@ -198,6 +220,9 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsAnswer, { hostId: HOST, answer, response: { decision: "maybe" } }],
       [remoteHostsAnswer, { hostId: HOST, answer, response: null }],
       [remoteHostsAnswer, { hostId: HOST, answer, response: { decision: "allow" }, cwd: "/" }],
+      // A prompt with a file is refused whole, never sent without it.
+      [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action: { do: "save", operationId: CHAT, text: "look", attachments: [{ path: "a.png" }] } }],
+      [remoteHostsOperate, { hostId: HOST, operation: "AGENT_PROMPT", destination, params: { chatId: CHAT, prompt: "look", attachments: [{ path: "a.png" }] } }],
     ];
     for (const [handler, args] of invalid)
       await expect(async () => handler(args as Record<string, unknown>, from(app)), JSON.stringify(args)).rejects.toThrow("Invalid remote host request");
@@ -206,10 +231,49 @@ describe("remote_hosts_* arguments", () => {
     expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
   });
 
+  it("has the rule for every command where the rehearsals find it", async () => {
+    const { listCommandNames } = await import("../../router");
+    const { checkArguments } = await import("../../../remote-hosts/__tests__/fixtures/main-arguments");
+    expect(Object.keys(REMOTE_HOSTS_ARGS).sort()).toEqual(listCommandNames().filter(name => name.startsWith("remote_hosts_")).sort());
+    expect(() => checkArguments("remote_hosts_consent_answer", { id: HOST, allowed: true })).not.toThrow();
+    expect(() => checkArguments("remote_hosts_consent_answer", { id: HOST })).toThrow("Invalid remote host request");
+    expect(() => checkArguments("remote_hosts_new", {})).toThrow("no entry");
+  });
+
+  it("lets a window name the project of a fetch or push, and never the intent only main may sign", async () => {
+    const sha = "a".repeat(40), intent = { payload: "{}", deviceKey: "k", signature: "s" };
+    const ask = (operation: string, params: object) => remoteHostsOperate({ hostId: HOST, operation, destination, params }, from(app));
+    // Push fetches first when it does not know GitHub's side, and Pull always does.
+    for (const [operation, params] of [["git.fetch", { project: "acme/web" }], ["git.fetch", {}],
+      ["git.push", { project: "acme/web", expectedHead: sha, expectedRemote: null }]] as const)
+      expect(await ask(operation, params), operation).toMatchObject({ ok: false, reason: "feature-off" });
+    for (const params of [{ project: "acme/web", intent }, { intent }, { project: "https://git.example/acme/web" }, { project: "acme/web", force: true }])
+      await expect(async () => ask("git.fetch", params), JSON.stringify(params)).rejects.toThrow("Invalid remote host request");
+  });
+
   it("accepts inventory only as a host read, with admission still required", async () => {
     const read = { hostId: HOST, operation: "agents.list", params: { refresh: true, models: true } };
     expect(await remoteHostsRead(read, from(app))).toEqual({ ok: false, reason: "feature-off" });
     await expect(async () => remoteHostsRead({ ...read, destination }, from(app))).rejects.toThrow("Invalid remote host request");
+  });
+
+  it("asks a host what it supports only of the host itself, with admission still required", async () => {
+    const read = { hostId: HOST, operation: "session.operations", params: {} };
+    expect(await remoteHostsRead(read, from(app))).toEqual({ ok: false, reason: "feature-off" });
+    for (const other of [{ ...read, destination }, { ...read, params: { all: true } }, { ...read, hostId: "x" }])
+      await expect(async () => remoteHostsRead(other, from(app))).rejects.toThrow("Invalid remote host request");
+  });
+
+  it("accepts a computer's agents only on the host itself, as reads and as changes", async () => {
+    const hostId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", here = { kind: "host", hostId }, there = { kind: "workspace", hostId, workspaceId: hostId };
+    const read = REMOTE_HOSTS_ARGS.remote_hosts_read!, operate = REMOTE_HOSTS_ARGS.remote_hosts_operate!;
+    expect(read.safeParse({ hostId, operation: "hostAgents.list", destination: here, params: {} }).success).toBe(true);
+    expect(operate.safeParse({ hostId, operation: "hostAgents.allow", destination: here, params: { provider: "codex", allowed: false } }).success).toBe(true);
+    for (const destination of [there, undefined]) {
+      expect(read.safeParse({ hostId, operation: "hostAgents.list", destination, params: {} }).success).toBe(false);
+      expect(operate.safeParse({ hostId, operation: "hostAgents.allow", destination, params: { provider: "codex", allowed: false } }).success).toBe(false);
+    }
+    expect(read.safeParse({ hostId, operation: "agents.signIn", destination: here, params: { signInId: hostId } }).success).toBe(false);
   });
 
   it("accepts preparing a repository only on the host itself, with admission still required", async () => {
@@ -223,6 +287,9 @@ describe("remote_hosts_* arguments", () => {
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
     expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: true });
     expect(await remoteHostsPending({ hostId: HOST }, from(app))).toEqual({ ok: true, result: { requests: [] } });
+    expect(await remoteHostsWatch({ hostIds: [HOST] }, from(app))).toEqual({ ok: true });
+    expect(await remoteHostsWatch({ hostIds: [HOST] }, from(contents()))).toEqual({ ok: false, reason: "not-authorized" });
+    expect(() => remoteHostsWatch({ hostIds: ["studio"] }, from(app))).toThrow("Invalid remote host request");
   });
 });
 
@@ -674,6 +741,7 @@ describe("remote_hosts_* Add a Mac", () => {
       },
       forget: (hostId: string) => void calls.forgot.push(hostId),
       shutdown: () => {},
+      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     setRemoteHostsServiceForTests(new RemoteHostsService({
       controller: () => controller,

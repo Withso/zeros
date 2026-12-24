@@ -11,7 +11,7 @@ import { z } from 'zod';
 export const REMOTE_OPERATION_CATALOG_READ = 'session.operations';
 
 const distinct = (values: readonly unknown[]) => new Set(values).size === values.length;
-export const RemoteOperationNameSchema = z.string().max(64).regex(/^[A-Za-z][A-Za-z_]*(?:\.[A-Za-z]+)?$/);
+export const RemoteOperationNameSchema = z.string().max(64).regex(/^(?:[A-Za-z][A-Za-z_]*(?:\.[A-Za-z]+)?|mcp\.gateway\.status)$/);
 
 /**
  * Why an operation can't run here, decided before a receipt or an effect.
@@ -44,6 +44,8 @@ export type OperationCatalog = z.infer<typeof OperationCatalogSchema>;
 
 /** Revisions above 1. The revision goes no further than the check before sending: no request, and so no receipt digest, carries it. */
 export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object.freeze({
+  /** `cloneAgain` asks for a separate checkout even when the host has a match. */
+  'repository.prepare': 2,
   /** `includeUntracked`. */
   'git.merge': 2,
   /** Rebase, cherry-pick and revert as well as merge. */
@@ -52,16 +54,26 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.abort': 2,
   /** `modeId` and `modelId`, so a waiting message keeps the ones it was sent with. */
   AGENT_PROMPT: 2,
+  /** `before`: the messages this device sent the chat before Stop that may still be on their way. */
+  AGENT_CANCEL: 2,
   /** `includeTargets`: without the commit it names, a branch or tag can't be deleted or renamed. */
   'git.branches': 2,
   'git.tagList': 2,
+  /** `installs`: whether Zeros can install an agent there, how far it is and how the last one ended. */
+  'hostAgents.list': 2,
   /** `intent`, on an enrolled host. */
   'git.fetch': 2,
   'git.push': 2,
   /** `path`: one file's change, so a large file never hides another. */
   'git.diff': 2,
-  /** `offset` and `limit`. */
-  'git.status': 2,
+  /** `offset` and `limit`; `includeUntracked`, only for a device its owner allowed them. */
+  'git.status': 3,
+  /** `staged` removes a reviewed addition from the index and the worktree together. */
+  'git.clean': 2,
+  /** `includeChoice`: the chat's mode and model, which an earlier app can't parse. */
+  'chats.queue': 2,
+  /** `candidates`: who the workspace's owner could share it with. */
+  'workspace.access': 2,
 });
 
 /** What every host offers from before the catalogue. Closed: a later operation is only ever announced. */
@@ -129,8 +141,7 @@ export const REMOTE_GIT_CHANGE_PARAMS = {
   'git.discard': z.strictObject(files(digest.nullable())).refine(paired),
   /** `expectedSource` is the commit the content comes from, never a name that can move. */
   'git.restore': z.strictObject({ ...files(digest.nullable()), expectedSource: oid, staged: z.boolean().optional() }).refine(paired),
-  /** Untracked files only, so each one was there to be seen. */
-  'git.clean': z.strictObject(files(digest)).refine(paired),
+  'git.clean': z.strictObject({ ...files(digest), staged: z.literal(true).optional() }).refine(paired).refine(input => !input.staged || input.paths.length === 1),
   'git.reset': z.strictObject({ mode: z.enum(['soft', 'mixed']), ...history.shape }),
   'git.rebase': history,
   'git.revert': history,

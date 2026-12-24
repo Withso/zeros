@@ -1,3 +1,4 @@
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { CodexPermissionModeId, RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { hostProjectRoots } from "../shared/host-project-roots";
@@ -43,10 +44,12 @@ export function codexHostProfile(modeId: CodexPermissionModeId): string {
  * stays read-only even when it lies in a writable temp folder, as Codex keeps
  * a writable root's own `.git`.
  */
-export function codexHostSandboxArgs(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform): string[] {
+export function codexHostSandboxArgs(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform,
+  fixed: { values: Record<string, string>; home: string } | null = null): string[] {
   const windows = platform === "win32";
   const projects = hostProjectRoots(cwd);
-  const hidden = denied.map(entry => [entry, "none"] as const);
+  const none = (opened: readonly string[]) => outermost(denied, opened, windows).map(entry => [entry, "none"] as const);
+  const hidden = none(throughLinks(cwd));
   const writable = [[":workspace_roots", "write"], [":tmpdir", "write"], ...(windows ? [] : [["/tmp", "write"] as const]),
     ...projects.map(root => [path.join(root, ".git"), "read"] as const)] as const;
   // Codex 0.175.0 takes only absolute paths, so Windows names the root `:root`, its special path for it.
@@ -58,10 +61,40 @@ export function codexHostSandboxArgs(denied: readonly string[], cwd: string, pla
   return [
     ...profile(CODEX_HOST_PROFILES.ask, [...hidden, ...writable], true),
     ...profile(CODEX_HOST_PROFILES.sandboxed, [...hidden, ...writable], false),
-    ...profile(CODEX_HOST_PROFILES.readOnly, hidden, false),
+    // Only a profile that may write opens the checkout again.
+    ...profile(CODEX_HOST_PROFILES.readOnly, none([]), false),
     "-c", `default_permissions=${JSON.stringify(CODEX_HOST_PROFILES.readOnly)}`,
     "-c", `projects=${table(projects.map(root => [root, '{trust_level="untrusted"}'] as const), false)}`,
+    ...(fixed ? fixedForCommands(fixed.values, fixed.home) : []),
   ];
+}
+
+const throughLinks = (folder: string) => { try { return [folder, realpathSync.native(folder)]; } catch { return [folder]; } };
+
+/**
+ * Codex 0.179.0 covers each hidden path on Linux, and can't put a cover into a folder it has covered: every command then
+ * fails. What lies in a hidden folder is hidden with it, so only that folder is named. Except in the checkout, where it is
+ * `opened` again inside such a folder: what is hidden in there stays named.
+ */
+function outermost(denied: readonly string[], opened: readonly string[], windows: boolean): string[] {
+  const { relative, isAbsolute, sep } = windows ? path.win32 : path.posix;
+  const inside = (entry: string, folder: string) => {
+    const at = relative(folder, entry);
+    return at !== "" && at !== ".." && !at.startsWith(".." + sep) && !isAbsolute(at);
+  };
+  return denied.filter(entry => !denied.some(folder => inside(entry, folder) && !opened.some(root => inside(root, folder) && inside(entry, root))));
+}
+
+/**
+ * Variables every command must have, whatever this account's own Codex settings say: they can drop variables, and a
+ * login shell can set them again. What those settings keep from commands stays kept. A list of the only names a command
+ * may have is applied last and would drop these too, so Codex's own short list of harmless names stands in for it.
+ */
+function fixedForCommands(values: Record<string, string>, home: string): string[] {
+  let onlyNamed = false;
+  try { onlyNamed = /\binclude_only\b/.test(readFileSync(path.join(home, "config.toml"), "utf8")); } catch { /* No settings. */ }
+  return ["-c", `shell_environment_policy.set=${table(Object.entries(values))}`, "-c", "shell_environment_policy.experimental_use_profile=false", "-c", "allow_login_shell=false",
+    ...(onlyNamed ? ["-c", 'shell_environment_policy.inherit="core"', "-c", "shell_environment_policy.include_only=[]"] : [])];
 }
 
 /** A TOML inline table; JSON string escapes are valid TOML basic strings. A key given twice keeps its first value. */

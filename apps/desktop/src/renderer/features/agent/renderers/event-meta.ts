@@ -7,6 +7,7 @@ import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { designToolLabel } from "./design-tool-presentation";
 import { visualizationLabel } from "./visualization-result";
 import { workspaceToolMeta } from "./workspace-tool-presentation";
+import { pullRequestMeta } from "./pull-request-presentation";
 import { thoughtPreview } from "./thought-preview";
 import { mcpErrorLine, mcpToolCall, type McpToolCall } from "./mcp-tool-presentation";
 import { ChromeIcon } from "@/renderer/shared/ui/chrome-icon";
@@ -86,6 +87,8 @@ export interface EventMeta {
   filePath?: string;
   /** Tag glyph kind when `targetFile` — file vs folder. */
   targetKind?: "file" | "folder";
+  /** A page the row leads to, beside its label. */
+  link?: { url: string; text: string };
   /** Optional trailing meta — line count, +/- diff numbers, duration
    *  hint, etc. Renders in mono font, muted, tabular. */
   trailing?: string;
@@ -228,6 +231,9 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
       ? permissionModeLabel(input.provider, input.toModeId) : null;
     return { Icon: ArrowLeftRight, label: mode ? `Switched to ${mode}` : tool.title, expandable: false };
   }
+
+  const pullRequest = pullRequestMeta(tool);
+  if (pullRequest) return pullRequest;
 
   const wait = nativeAgentWait(tool);
   if (wait) return { Icon: Hourglass, label: wait.label, expandable: !!wait.result };

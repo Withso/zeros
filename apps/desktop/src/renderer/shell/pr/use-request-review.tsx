@@ -1,6 +1,8 @@
 import { useCallback } from "react";
 import { ScanSearch } from "lucide-react";
 import type { Workspace } from "../../platform/git";
+import { REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { useActiveChatId, useWorkspaceStore } from "../../state/store";
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import { Button } from "../../shared/ui";
@@ -31,9 +33,11 @@ export function useRequestReview(workspace: Workspace | null, enabled = true): {
   const chat = useWorkspaceStore((state) => state.chats.find((candidate) => candidate.id === chatId));
   const ready = !!workspace && !!chat && !chat.archived && chat.kind !== "terminal" && !!chat.agentId &&
     folderIsWithinRoot(chat.folder, workspace.path);
-  const disabledReason = working ? AGENT_WORKING_REASON : !ready ? NO_CHAT_REASON : claimed ? "Another action is running" : null;
+  const elsewhere = isRemoteDestinationValue(workspace?.path);
+  const disabledReason = elsewhere ? REMOTE_UNSUPPORTED_MESSAGE : working ? AGENT_WORKING_REASON : !ready ? NO_CHAT_REASON : claimed ? "Another action is running" : null;
 
   const request = useCallback(() => {
+    if (elsewhere) return false;
     if (!workspace || !chat?.agentId) {
       toast.error("Couldn't start a review", { description: NO_CHAT_REASON });
       return false;
@@ -50,7 +54,7 @@ export function useRequestReview(workspace: Workspace | null, enabled = true): {
     });
     if (!sent) releaseWorkspaceGitAction(owner);
     return sent;
-  }, [workspace, chat?.agentId, working, send, instructions]);
+  }, [elsewhere, workspace, chat?.agentId, working, send, instructions]);
 
   return { request, disabledReason };
 }

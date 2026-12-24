@@ -2,18 +2,19 @@
 // platform's service manager. Internal builds only. The supervisor
 // (`host service run`) starts `host start --stored-unlock` as a child, which
 // loads the stored unlock key itself; the supervisor never handles the key.
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { readHostIdentity } from "./host-db";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
-import { HostProfileBusyError } from "./profile-lock";
+import { acquireHostProfileLock, HostProfileBusyError, type HostProfileOwnership } from "./profile-lock";
+import { HostUpdatingError } from "./update-gate";
 import { assertServiceSpec, hostServiceLabel, hostServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
 import {
-  installService, lingering, serviceState, startService, uninstallService, type ServiceInstallDeps,
+  installService, lingering, opensWindow, serviceState, startService, uninstallService, type ServiceInstallDeps,
 } from "./service-install";
 import { clearServiceMarker, readServiceMarker, serviceStopReason } from "./service-marker";
 import {
@@ -21,6 +22,9 @@ import {
   type SupervisorOwner, type SupervisorRunDeps,
 } from "./service-runner";
 import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
+import type { ServiceInventoryDeps } from "./service-inventory";
+import { installUpdater, removeUnusedUpdater, updaterSpec } from "./updater-service";
+import { canonicalHostPath, hostProfileLayout } from "./profile";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { checkedProfileRoot } from "./unlock-cli";
 import { removeHostUnlock, storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
@@ -44,6 +48,7 @@ const Config = z.strictObject({
 type Config = z.infer<typeof Config>;
 
 export interface ServiceCliDeps {
+  inventory?: ServiceInventoryDeps;
   io?: { out(line: string): void; err(line: string): void };
   install?: ServiceInstallDeps;
   store?: HostUnlockStoreDeps;
@@ -103,6 +108,12 @@ function openHeld(root: string): OpenHostProfile {
   return openHostProfile({ root }, { expectRoot: lstatSync(root, { bigint: true }) });
 }
 
+/** The installation a launcher belongs to, when `zeros update` manages it. */
+function managedInstallation(launcher: string): string | null {
+  const root = path.dirname(launcher);
+  try { return path.basename(launcher) === "zeros.cjs" && readdirSync(root).some(name => /^build-[1-9]\d*$/.test(name)) ? root : null; } catch { return null; }
+}
+
 const defaultStopHost = async (root: string) => {
   try {
     const result = await callHostAdmin(root, { op: "stop" });
@@ -158,7 +169,7 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
       }
       let profile: OpenHostProfile;
       try { profile = openHeld(root); } catch (error) {
-        err(error instanceof HostProfileBusyError ? "This host is running. Stop it first, then rerun this command." : "Host service unavailable. Check the profile.");
+        err(error instanceof HostUpdatingError ? error.message : error instanceof HostProfileBusyError ? "This host is running. Stop it first, then rerun this command." : "Host service unavailable. Check the profile.");
         return 1;
       }
       let config: Config;
@@ -177,7 +188,14 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
       } finally { profile.release(); }
       installService(hostServiceSpec(root, config), deps.install);
       out("Host service enabled. It starts this host now and whenever you sign in.");
-      if ((deps.install?.platform ?? process.platform) === "win32")
+      const installation = managedInstallation(launcher);
+      if (installation) {
+        try {
+          installUpdater(updaterSpec(installation, node, path.join(root, "logs")), deps.install);
+          out("The updater is set up too. It runs when you sign in and once at night, and ends by itself.");
+        } catch { err("Automatic updates could not be set up. The host works without them. Run host service enable again to retry."); }
+      }
+      if (opensWindow(hostServiceSpec(root, config), deps.install))
         out("At each sign-in a console window opens for a moment while the service starts in the background.");
       if ((deps.install?.platform ?? process.platform) === "linux") {
         out(lingering(deps.install)
@@ -258,18 +276,22 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
     // disable: remove the definition, stop gracefully, then the key and settings.
     uninstallService(label, deps.install);
     await stopSupervisor(root, deps);
-    let profile: OpenHostProfile | undefined;
-    for (let attempt = 0; !profile; attempt++) {
-      try { profile = openHeld(root); } catch (error) {
+    // Only the lock: its owner can disable it during an update too, when no command opens the databases.
+    const layout = hostProfileLayout(canonicalHostPath(root));
+    let held: HostProfileOwnership | undefined;
+    for (let attempt = 0; !held; attempt++) {
+      try { held = acquireHostProfileLock(layout); } catch (error) {
         if (!(error instanceof HostProfileBusyError) || attempt >= 60) throw error;
         await new Promise(resolve => setTimeout(resolve, 500));
       }
     }
     try {
-      removeHostUnlock(profile, deps.store);
+      removeHostUnlock({ layout }, deps.store);
       removePrivateFile(root, SERVICE_CONFIG_FILE);
       clearServiceMarker(root);
-    } finally { profile.release(); }
+    } finally { held.release(); }
+    const installation = managedInstallation(config.launcher);
+    if (installation) removeUnusedUpdater(installation, deps.install, deps.inventory);
     out("Host service disabled. The stored unlock key was removed; starting this host needs the phrase again.");
     return 0;
   } catch (error) {

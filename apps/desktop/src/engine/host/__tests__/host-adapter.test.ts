@@ -1,5 +1,5 @@
 import { remoteGithubSigned } from "@zeros/protocol/remote-github";
-import { HostGithubAccess } from "../github-access";
+import { HostGithubAccess, pullRequestDigest } from "../github-access";
 import { generateDeviceKey } from "../device-keys";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -276,13 +276,19 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_UNQUEUE", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
-      "agents.list", "agents.signIn", "chats.list", "chats.queue", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
-      "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
-      "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
-      "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
-      "git.unstage", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare",
-      "workspace.access", "workspace.create", "workspace.get", "workspace.list", "workspace.reassign", "workspace.share",
+      "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
+      "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
+      "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
+      "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
+      "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
+      "git.discard", "git.discardHunk", "git.fetch", "git.hasChanges", "git.listAllBranches", "git.log", "git.merge", "git.push", "git.rebase",
+      "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
+      "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
+      "git.unstageHunk", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
+      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
+      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
+      "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -538,7 +544,7 @@ describe("host adapter", () => {
     const cases: Array<[string, RemoteDestination, unknown]> = [
       ["workspace.create", repo(), { repoRoot: "/Users/me/web" }],
       ["workspace.create", repo(), { baseBranch: "--upload-pack=x" }],
-      ["workspace.create", repo(), { agentId: "cursor" }],
+      ["workspace.create", repo(), { agentId: "another-agent" }],
       ["chats.upsert", ws(workspaceId), { chat: { chatId: randomUUID(), folder: "/Users/me/web" } }],
       ["chats.upsert", ws(workspaceId), { chat: { chatId: randomUUID().toUpperCase() } }],
       ["AGENT_PROMPT", ws(workspaceId), { chatId: randomUUID(), prompt: "hi", workspaceId: "ws_abc123-web" }],
@@ -2356,7 +2362,7 @@ describe("account-bound host access", () => {
       member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, accountId: "Arun", trustedMachine: true, projectId: "p", capabilities: COMMAND } : member,
       sharing: () => access(),
       launchFacts: id => ({ machine: "organization", person: { trusted: directory.member(id, "web")!.trustedMachine, fullTerminal: false },
-        fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
+        fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false }),
     };
     return { ...setup(grants, undefined, undefined, directory), member, directory, refusals, access };
   }
@@ -2475,6 +2481,46 @@ describe("account-bound host access", () => {
   });
 });
 
+it.each(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK"])("never repeats %s after a crash between dispatch and settlement", async operation => {
+  const host = setup();
+  const workspaceId = await createWorkspace(host);
+  const chatId = await createChat(host, workspaceId);
+  const params = { chatId, turnId: randomUUID(), ...(operation === "AGENT_COMPACT" ? {} : { taskId: "job" }) };
+  const sessionCommand = vi.fn(async () => ({ ...params, ...(operation === "AGENT_COMPACT" ? { started: true } : { stopped: true }) }));
+  Object.assign(host.port, { sessionCommand });
+  const send = request(operation, ws(workspaceId), params);
+  expect(await host.adapter.operate(me, send.input, params)).toMatchObject({ ok: false });
+  expect(sessionCommand).not.toHaveBeenCalled();
+  host.grants[ME] = grantFor(ME, { web: [...ALL, "edit", "terminal"] });
+  const next = request(operation, ws(workspaceId), params);
+  vi.spyOn(host.ledger, "settle").mockImplementationOnce(() => { throw new Error("cut"); });
+  await expect(host.adapter.operate(me, next.input, params)).rejects.toThrow("cut");
+  expect(sessionCommand).toHaveBeenCalledTimes(1);
+  const restarted = setup(host.grants, host);
+  expect(await restarted.adapter.operate(me, next.input, params)).toMatchObject({ ok: false, reason: "outcome-unknown" });
+  expect(sessionCommand).toHaveBeenCalledTimes(1);
+});
+
+it("drops pending background output on revocation and never reads for a foreign chat", async () => {
+  const host = setup();
+  const workspaceId = await createWorkspace(host);
+  const chatId = await createChat(host, workspaceId);
+  const params = { chatId, turnId: randomUUID(), taskId: "job" };
+  const read = (id = chatId) => host.adapter.read(me, { operation: "AGENT_BACKGROUND_TASK_OUTPUT",
+    destination: ws(workspaceId), principal: me, params: { ...params, chatId: id } });
+  const sessionCommand = vi.fn(async () => {
+    host.grants[ME] = undefined;
+    return { ...params, output: "late", totalBytes: 4, truncated: false };
+  });
+  Object.assign(host.port, { sessionCommand });
+  expect(await read()).toMatchObject({ ok: false });
+  host.grants[ME] = grantFor(ME, { web: [...ALL, "edit", "terminal"] });
+  expect(await read(randomUUID())).toMatchObject({ ok: false });
+  expect(sessionCommand).not.toHaveBeenCalled();
+  expect(await read()).toMatchObject({ ok: false });
+  expect(sessionCommand).toHaveBeenCalledTimes(1);
+});
+
 describe("shared host turns", () => {
   const second = { ...me, controllerId: uuid(5), grantEpoch: 3 };
   const teammate = { ...me, controllerId: uuid(6) };
@@ -2495,7 +2541,7 @@ describe("shared host turns", () => {
           trustedMachine: true, capabilities: COMMAND };
       },
       refusal: () => null,
-      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
+      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false }),
       sharing: () => ({ projectId: uuid(11), owner: ownerId, visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } }),
     };
     const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true, github);
@@ -2528,6 +2574,129 @@ describe("shared host turns", () => {
     return { ...host, accounts, directory, workspaceId, chatId, destination, first, result, turnId,
       run, send, stop, steer, start, prompts, finish, answer };
   }
+
+  it.each(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_BACKGROUND_TASK_OUTPUT"])(
+    "uses Run agent for enrolled agent commands without an interactive terminal (%s)", async operation => {
+      const host = await sharedChat();
+      host.finish();
+      await flush();
+      const params = { chatId: host.chatId, turnId: host.turnId, ...(operation === "AGENT_COMPACT" ? {} : { taskId: "job" }) };
+      const result = operation === "AGENT_COMPACT" ? { ...params, started: true } :
+        operation === "AGENT_STOP_BACKGROUND_TASK" ? { ...params, stopped: true } : { ...params, output: "ok", totalBytes: 2, truncated: false };
+      const command = vi.fn(async (_native, _id, _command, authorize) => authorize() ? result : null);
+      Object.assign(host.port, { sessionCommand: command });
+      const send = () => operation === "AGENT_BACKGROUND_TASK_OUTPUT"
+        ? host.adapter.read(me, { principal: me, operation, destination: host.destination, params })
+        : host.run(request(operation, host.destination, params));
+      expect(await send()).toMatchObject({ ok: true, result });
+      const member = host.directory.member;
+      for (const missing of ["read", "edit", "terminal", "run-agent"]) {
+        host.directory.member = (id, repo) => ({ ...member(id, repo)!, capabilities: COMMAND.filter(capability => capability !== missing) });
+        expect((await send()).ok, missing).toBe(false);
+      }
+      expect(command).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([false, true])("starts the waiting message immediately after compaction, failure=%s", async failure => {
+    const host = await sharedChat(undefined, false);
+    host.finish();
+    await flush();
+    const gate = deferred();
+    const params = { chatId: host.chatId, turnId: host.turnId };
+    let compacting = false;
+    Object.assign(host.port, { sessionCommand: async () => {
+      compacting = true;
+      await gate.promise;
+      compacting = false;
+      if (failure) throw new Error("interrupted");
+      return { ...params, started: true };
+    } });
+    const compact = host.run(request("AGENT_COMPACT", host.destination, params));
+    await flush();
+    expect(compacting).toBe(true);
+    host.start.mockResolvedValueOnce(false);
+    await host.run(host.send(me, "after"));
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+    gate.release();
+    expect((await compact).ok).toBe(!failure);
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+    expect(host.port.provider.invocations).toBe(2);
+  });
+
+  it.each([true, false])("holds a message sent before Stop that the host was still checking, enrolled=%s", async enrolled => {
+    const host = await sharedChat(undefined, enrolled);
+    const checking = deferred();
+    Object.assign(host.port, { agentAvailable: () => checking.promise.then(() => true) });
+    const next = host.run(host.send(me, "next"));
+    await flush();
+    expect(await host.stop(me, host.turnId)).toMatchObject({ ok: true, result: { cancelled: true } });
+    await flush();
+    checking.release();
+    expect(await next).toMatchObject({ ok: true, result: { state: "queued", ahead: 0 } });
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+    const queue = await host.adapter.read(me, { principal: me, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId } });
+    expect(queue).toMatchObject({ ok: true, result: { waiting: [{ text: "next" }], paused: { reason: "stopped" } } });
+    expect(await host.run(request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }))).toMatchObject({ ok: true, result: { resumed: true } });
+    await flush();
+    expect(host.prompts()).toEqual(["first", "next"]);
+  });
+
+  it.each([
+    [true, "cancelled"], [false, "cancelled"], [true, "over"],
+  ] as const)("holds a message that Stop overtook on its way here, enrolled=%s, its turn %s", async (enrolled, turn) => {
+    const host = await sharedChat(undefined, enrolled);
+    const late = host.send(me, "late");
+    if (turn === "over") host.finish();
+    await flush();
+    const stop = request("AGENT_CANCEL", host.destination, { chatId: host.chatId, turnId: host.turnId, before: [late.input.operationId] });
+    expect(await host.run(stop)).toMatchObject({ ok: true, result: { cancelled: turn === "cancelled" } });
+    await flush();
+    expect(await host.run(late)).toMatchObject({ ok: true, result: { state: "queued", ahead: 0 } });
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+    const queue = await host.adapter.read(me, { principal: me, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId } });
+    expect(queue).toMatchObject({ ok: true, result: { waiting: [{ text: "late" }], paused: { reason: "stopped", by: { controllerId: me.controllerId } } } });
+    expect(await host.run(request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }))).toMatchObject({ ok: true, result: { resumed: true } });
+    await flush();
+    expect(host.prompts()).toEqual(["first", "late"]);
+  });
+
+  it("holds nobody else's message for a Stop that names it, and nothing once somebody goes on", async () => {
+    const host = await sharedChat();
+    const hers = host.send(other, "hers"), late = host.send(me, "late");
+    await host.run(request("AGENT_CANCEL", host.destination, { chatId: host.chatId, turnId: host.turnId, before: [hers.input.operationId, late.input.operationId] }));
+    await flush();
+    const started = await host.run(hers) as { result: { state: string; turnId: string } };
+    expect(started.result.state).toBe("started");
+    expect(await host.run(late)).toMatchObject({ ok: true, result: { state: "queued" } });
+    await flush();
+    host.finish(started.result.turnId);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "hers", "late"]);
+  });
+
+  it("goes on with a message sent after Stop, and then with one from before it", async () => {
+    const host = await sharedChat();
+    const checks = [deferred(), deferred()], waits = [...checks];
+    Object.assign(host.port, { agentAvailable: () => waits.shift()!.promise.then(() => true) });
+    const before = host.run(host.send(me, "before"));
+    await flush();
+    await host.stop(me, host.turnId);
+    const after = host.run(host.send(me, "after"));
+    await flush();
+    checks[1]!.release();
+    const started = await after as { result: { state: string; turnId: string } };
+    expect(started.result.state).toBe("started");
+    checks[0]!.release();
+    expect(await before).toMatchObject({ ok: true, result: { state: "queued", ahead: 0 } });
+    host.finish(started.result.turnId);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "after", "before"]);
+  });
 
   it.each([true, false])("pauses before Stop and keeps follow-ups behind the stopper's send, enrolled=%s", async enrolled => {
     const host = await sharedChat(undefined, enrolled);
@@ -2744,6 +2913,33 @@ describe("shared host turns", () => {
     return RemoteChatQueueSchema.parse(reply.result);
   };
 
+  it("tells a chat's mode and model only to an app that asks, and has every device read them again after a change", async () => {
+    const host = await sharedChat();
+    const saved: { modeId: string | null; modelId: string | null } = { modeId: null, modelId: null };
+    const ask = async (params: object) => {
+      const reply = await host.adapter.read(other, { principal: other, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId, ...params } });
+      return reply.ok ? RemoteChatQueueSchema.parse(reply.result).choice : reply.reason;
+    };
+    Object.assign(host.port, { chatChoice: () => ({ ...saved }) });
+    expect(await ask({ includeChoice: true })).toBeUndefined();
+    Object.assign(host.port, {
+      chatProvider: () => "claude",
+      setChatMode: async (_native: string, _chat: string, modeId: string) => { saved.modeId = modeId; return "saved" as const; },
+    });
+    expect(await ask({ includeChoice: true })).toEqual({ modeId: null, modelId: null });
+    expect(await ask({})).toBeUndefined();
+    expect(await ask({ includeChoice: false })).toBe("invalid-params");
+    const told = () => host.events.filter(({ event }) => event.kind === "queue").length;
+    const before = told();
+    expect(await host.run(request("AGENT_SET_MODE", host.destination, { chatId: host.chatId, modeId: "plan" }))).toMatchObject({ ok: true });
+    expect(told()).toBe(before + 1);
+    expect(await ask({ includeChoice: true })).toEqual({ modeId: "plan", modelId: null });
+    await host.run(host.send(other, "waiting"));
+    await host.stop(me, host.turnId);
+    await host.run(request("AGENT_SET_MODE", host.destination, { chatId: host.chatId, modeId: "default" }));
+    expect(host.events.flatMap(({ event }) => event.kind === "queue" ? [event.paused?.reason ?? null] : []).slice(-2)).toEqual(["stopped", "stopped"]);
+  });
+
   it("returns the named Stop and bounded queue in order and announces pause and resume", async () => {
     const host = await sharedChat();
     host.db.prepare("INSERT INTO host_people VALUES (?, ?)").run(senderId, "First");
@@ -2876,6 +3072,151 @@ describe("shared host turns", () => {
     expect([secret, signature, payload].some(value => shown.includes(value) || saved.includes(value))).toBe(false);
   });
 
+  describe("an agent's pull request", () => {
+    const project = "test/web", CAPABILITIES: RemoteGrant["repositories"][string] = [...COMMAND, "commit-local", "push-publish"];
+    const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 4, base: "main", added: [] as string[], leftOut: [] as string[] };
+    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean } = {}) {
+      const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [];
+      const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null, refuses: false };
+      const ask = vi.fn(async ({ payload }: { payload: string }) => {
+        const { intent, pullRequest } = JSON.parse(payload), { use } = JSON.parse(intent.payload);
+        return Buffer.from(JSON.stringify(use === "push" ? { state: "token", token: randomUUID(), expiresInMs: 60_000 }
+          : state.github === "pull-request" ? { state: "pull-request", number: 12, url: "https://github.com/test/web/pull/12", existing: !pullRequest } : { state: "refused", reason: state.github }));
+      });
+      const github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => device.publicKey, project: () => change.project === undefined ? project : change.project, ask });
+      const host = await sharedChat(undefined, true, github), original = host.directory.member, capabilities = change.capabilities ?? CAPABILITIES;
+      for (const id of [ME, OTHER]) host.grants[id] = grantFor(id, { web: capabilities }, { epoch: host.grants[id]!.epoch });
+      host.directory.member = (id, repository) => { const member = original(id, repository); return member && { ...member, capabilities, git: { name: "Sender", githubUserId: "42", email: "sender@example.invalid" } }; };
+      const commit = vi.fn(async (_native: string, _repository: string, _message: string, _seen: object, authorize: () => boolean) => authorize() ? state.commit : null);
+      Object.assign(host.directory, { seesNewFiles: change.sees ?? (() => true) });
+      Object.assign(host.port, { publishFacts: async () => ({ ...facts, ...change.facts }), publishWaits: () => state.waits, commitEverything: commit,
+        endPublish: (_id: string, outcome: unknown) => { ended.push(outcome); return true; },
+        changeCheckout: async (_: string, __: string, { params }: { params: { expectedHead: string; expectedRemote: string | null } }, current: () => boolean) => {
+          if (!current()) return null;
+          pushes.push(params.expectedRemote);
+          const same = params.expectedRemote === state.remote && !state.refuses;
+          return { project, branch: "zeros/" + host.workspaceId, sha: same ? params.expectedHead : state.remote, state: same ? "published" : "conflict" };
+        } });
+      host.adapter.onAgentEvent({ kind: "publish", turnId: host.turnId, providerRequestId: "call-1", ask: { title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false } });
+      await flush();
+      const card = host.events.map(({ event }) => event).find(event => event.kind === "permission" && event.publish) as Extract<RemoteHostEvent, { kind: "permission" }> | undefined;
+      const sign = (use: "push" | "pull-request", signed = card!.publish!.pullRequest, signer = device) => {
+        const payload = JSON.stringify({ format: 1, hostId: HOST, profileId: PROFILE, operationId: randomUUID(), use, project, at: NOW, ...(use === "pull-request" && { pullRequest: pullRequestDigest(signed) }) });
+        return { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) };
+      };
+      const respond = async (response: object, principal = me) => {
+        const result = await host.adapter.answer(principal, { principal, response, answer: { destination: { hostId: HOST, workspaceId: host.workspaceId }, turnId: host.turnId, kind: "permission", requestId: card!.requestId, resolverEpoch: 1 } });
+        await flush();
+        return result;
+      };
+      return { ...host, state, ended, pushes, commit, ask, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
+    }
+
+    it("shows its person what would be on GitHub, then commits, pushes and opens it with their word", async () => {
+      const f = await asked(), pull = { head: "zeros/" + f.workspaceId, base: "main", title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false };
+      expect(f.card).toMatchObject({ publish: { project, pullRequest: pull, files: { committed: 4, added: { count: 0, names: [] }, leftOut: { count: 0, names: [] } } }, title: `Open pull request: Fix the login\nCommit 4 files and push to test/web\nInto main\nCloses #7.\nWith tests.` });
+      expect([f.commit.mock.calls.length, f.ask.mock.calls.length]).toEqual([0, 0]);
+      expect(await f.allow()).toEqual({ ok: true, result: { answered: true } });
+      await vi.waitFor(() => expect(f.ended).toEqual([{ state: "opened", number: 12, url: "https://github.com/test/web/pull/12", existing: false }]));
+      expect(f.commit.mock.calls[0]!.slice(2, 4)).toEqual(["Fix the login", facts]);
+      expect(f.pushes).toEqual([null]);
+      expect(JSON.parse(f.ask.mock.calls[1]![0].payload).pullRequest).toEqual(pull);
+      expect(JSON.stringify([f.events, f.diagnostics])).not.toContain("signature");
+    });
+
+    it("pushes again onto a branch that was published before", async () => {
+      const f = await asked();
+      f.state.remote = "d".repeat(40);
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toMatchObject([{ state: "opened" }]));
+      expect(f.pushes).toEqual([null, "d".repeat(40)]);
+    });
+
+    it("keeps the request, and does nothing, without the word for exactly these words", async () => {
+      const f = await asked(), pull = f.card!.publish!.pullRequest, push = f.sign("push"), pullRequest = f.sign("pull-request");
+      const other = generateDeviceKey().signer;
+      for (const publish of [undefined, { push, pullRequest: f.sign("pull-request", { ...pull, title: "Fix the log-in" }) }, { push, pullRequest: push }, { push: pullRequest, pullRequest },
+        { push: f.sign("push", pull, other), pullRequest }]) expect(await f.respond({ decision: "allow", ...(publish && { publish }) })).toEqual({ ok: false, reason: "publish-refused" });
+      expect([f.commit.mock.calls.length, f.ask.mock.calls.length, f.ended]).toEqual([0, 0, []]);
+      expect(await f.allow()).toMatchObject({ ok: true });
+    });
+
+    it("lets only the turn's person press, and a no reaches the agent", async () => {
+      const f = await asked();
+      expect(await f.respond({ decision: "deny" }, other)).toMatchObject({ ok: false, reason: "not-turn-owner" });
+      expect(f.ended).toEqual([]);
+      expect(await f.respond({ decision: "deny" })).toMatchObject({ ok: true });
+      expect([f.ended, f.commit.mock.calls.length]).toEqual([[{ state: "declined" }], 0]);
+    });
+
+    it.each([
+      ["the workspace changed since", { commit: { state: "changed" } }, { state: "stopped", reason: "changed" }, 0],
+      ["Git refuses the commit", { commit: { state: "commit-refused", why: "Git LFS." } }, { state: "stopped", reason: "commit-refused", why: "Git LFS." }, 0],
+      ["GitHub has other commits", { remote: "e".repeat(40), refuses: true }, { state: "stopped", reason: "conflict", done: "committed" }, 1],
+      ["GitHub has nothing to open", { github: "pull-request-empty" }, { state: "stopped", reason: "pull-request-empty", done: "pushed" }, 2],
+      ["the person isn't connected any more", { github: "github-app-required" }, { state: "stopped", reason: "github-app-required", done: "pushed" }, 2],
+    ])("says why it stopped when %s", async (_, change, outcome, asks) => {
+      const f = await asked();
+      Object.assign(f.state, change);
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toEqual([outcome]));
+      expect(f.ask).toHaveBeenCalledTimes(asks);
+    });
+
+    it("sends new files only for someone who may see them, asked again before the commit", async () => {
+      const added = ["src/a.ts", ".github/b.yml", "c", "d"];
+      const refused = await asked({ facts: { added }, sees: () => false });
+      expect([refused.card, refused.ended]).toEqual([undefined, [{ state: "stopped", reason: "untracked-files-not-granted" }]]);
+      let sees = true;
+      const f = await asked({ facts: { added, leftOut: [".env"] }, sees: () => sees });
+      expect(f.card!.publish!.files).toEqual({ committed: 4, added: { count: 4, names: added.slice(0, 3) }, leftOut: { count: 1, names: [".env"] } });
+      sees = false;
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toEqual([{ state: "stopped", reason: "untracked-files-not-granted" }]));
+      expect([f.pushes, f.ask.mock.calls.length]).toEqual([[], 0]);
+      const own = await asked({ facts: { leftOut: [".env"] }, sees: () => false });
+      await own.allow();
+      await vi.waitFor(() => expect(own.ended).toMatchObject([{ state: "opened", leftOut: ".env" }]));
+    });
+
+    it("asks nobody while a merge isn't finished", async () => {
+      const f = await asked({ facts: { blocked: "operation-in-progress" } });
+      expect([f.card, f.ended]).toEqual([undefined, [{ state: "stopped", reason: "operation-in-progress" }]]);
+    });
+
+    it("goes no further once the person lost the right to push", async () => {
+      const f = await asked();
+      f.commit.mockImplementationOnce(async () => { f.grants[ME] = grantFor(ME, { web: ALL }, { epoch: f.grants[ME]!.epoch }); return f.state.commit; });
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toHaveLength(1));
+      expect([f.pushes, f.ask.mock.calls.length]).toEqual([[], 0]);
+    });
+
+    it.each([["may not push", { capabilities: ALL }, "capability-not-granted"], ["has no GitHub project here", { project: null }, "github-not-set"]] as const)(
+      "asks nobody when the person %s", async (_, change, reason) => {
+        const f = await asked(change);
+        expect([f.card, f.ended]).toEqual([undefined, [{ state: "stopped", reason }]]);
+      });
+
+    it("tells the agent that nobody answered, and lets its turn go on", async () => {
+      const f = await asked(), stopped = vi.spyOn(f.port, "cancelTurn");
+      // The fixture's own request would end the turn when it runs out.
+      f.events.filter(({ event }) => event.kind === "permission" && !event.publish).forEach(({ event }) => Reflect.get(f.adapter, "pending").delete((event as { requestId: string }).requestId));
+      clock.now += 30 * 60_000;
+      await f.adapter.expirePending();
+      expect(f.ended).toEqual([{ state: "no-answer" }]);
+      expect((await f.allow()).ok).toBe(false);
+      expect([f.commit.mock.calls.length, stopped.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it("does nothing for an agent that gave up its call", async () => {
+      const f = await asked();
+      f.state.waits = false;
+      expect(await f.allow()).toEqual({ ok: false, reason: "wrong-request" });
+      expect(f.commit).not.toHaveBeenCalled();
+    });
+  });
+
   it("never uses a host launch credential for an unsigned push on an enrolled host", async () => {
     const host = await sharedChat();
     const capabilities: RemoteGrant["repositories"][string] = [...ALL, "push-publish"];
@@ -2895,6 +3236,104 @@ describe("shared host turns", () => {
     const prompt = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "read", signature: "invalid" });
     expect(await host.run(prompt)).toMatchObject({ ok: false, reason: "invalid-params" });
     expect(host.ledger.get(prompt.input.operationId)).toBeUndefined();
+  });
+
+  it.each(["stop", "end", "another Local turn"] as const)("queues behind Local and respects its first claim and Stop (%s)", async action => {
+    const host = await sharedChat();
+    host.finish();
+    await flush();
+    let busy = true;
+    let notify!: (chatId: string, event: "stop" | "end" | "send") => void;
+    const detach = vi.fn();
+    const owner: NonNullable<HostEnginePort["macOwner"]> = {
+      accountId: senderId, current: () => true, busy: () => busy,
+      observe: listener => { notify = listener; return detach; },
+    };
+    Object.assign(host.port, { macOwner: owner });
+    host.directory.machine = { kind: "personal", id: senderId };
+    host.directory.member = () => ({ accountId: senderId, projectId: null, trustedMachine: true,
+      otherWorkspaces: true, capabilities: COMMAND });
+    host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: null },
+      visibility: "private", sharedWith: [] });
+    host.adapter.recoverPrompts();
+    const result = await host.run(host.send(me, "waiting"));
+    expect(result).toMatchObject({ ok: true, result: { state: "queued" } });
+    expect(host.prompts()).toEqual(["first"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      if (action === "stop") notify(host.chatId, "stop");
+      busy = false;
+      notify(host.chatId, "end");
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(host.prompts()).toEqual(["first"]);
+      if (action === "another Local turn") busy = true;
+      await vi.advanceTimersByTimeAsync(1);
+      if (action !== "end") {
+        expect(host.prompts()).toEqual(["first"]);
+        if (action === "stop") {
+          expect(host.events.some(({ event }) => event.kind === "queue" && event.paused?.reason === "stopped")).toBe(true);
+          const resume = request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId });
+          expect(await host.run(resume)).toMatchObject({ ok: true, result: { resumed: true } });
+        } else {
+          busy = false;
+          notify(host.chatId, "end");
+          await vi.advanceTimersByTimeAsync(2000);
+        }
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.prompts()).toEqual(["first", "waiting"]);
+      host.adapter.stopQueuedTurns();
+      expect(detach).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("restricts the app engine to the personal owner's chat operations even with an overbroad device grant", async () => {
+    const host = await sharedChat();
+    host.finish();
+    await flush();
+    let selected = true;
+    Object.assign(host.port, { macOwner: { accountId: senderId, current: () => selected, busy: () => false }, requiresCommandAccess: true,
+      chatChoice: () => ({ modeId: "plan", modelId: null }) });
+    const launch = host.send(me, "hello");
+    expect(await host.run(launch)).toMatchObject({ ok: false });
+    const capabilities: typeof ALL = [...COMMAND, "commit-local", "push-publish"];
+    host.directory.machine = { kind: "personal", id: senderId };
+    host.directory.member = controllerId => ({ accountId: controllerId === ME ? senderId : ownerId, projectId: null,
+      trustedMachine: true, otherWorkspaces: true, capabilities });
+    host.directory.launchFacts = () => ({ machine: "personal", person: { trusted: true, fullTerminal: false },
+      fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false });
+    host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: null }, visibility: "private", sharedWith: [] });
+    host.grants[ME] = grantFor(ME, { web: capabilities });
+    for (const operation of ["PTY_CREATE", "checkout.write", "git.push", "git.commit", "workspace.share", "AGENT_SIGN_IN",
+      "AGENT_SET_MODE", "workspace.create", "repository.prepare"]) {
+      const change = request(operation, host.destination, {});
+      expect(await host.run(change), operation).toMatchObject({ ok: false, reason: "not-available" });
+      expect(host.ledger.get(change.input.operationId)).toBeUndefined();
+      expect(host.adapter.operationCatalog().operations.find(row => row.operation === operation))
+        .toMatchObject({ state: "unavailable", reason: "not-on-this-placement" });
+    }
+    expect(await host.adapter.read(me, { principal: me, operation: "PTY_LIST", destination: host.destination, params: {} }))
+      .toMatchObject({ ok: false, reason: "not-available" });
+    host.grants[ME] = grantFor(ME, { web: ["read", "run-agent"] });
+    expect((await host.run(host.send(other, "other"))).ok).toBe(false);
+    const prompt = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "personal", modeId: "default" });
+    expect((await host.run(prompt)).ok).toBe(true);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "personal"]);
+    expect(host.start.mock.calls[1]?.[0]).toMatchObject({ choice: { modeId: "plan" } });
+    const chats = () => host.adapter.read(me, { principal: me, operation: "chats.list", destination: host.destination, params: {} });
+    expect((await chats()).ok).toBe(true);
+    const list = host.port.listChats.bind(host.port);
+    host.port.listChats = async id => {
+      const rows = await list(id);
+      selected = false;
+      return rows;
+    };
+    expect(await chats()).toMatchObject({ ok: false, reason: "unknown-workspace" });
+    expect(host.adapter.eventAllowed(me, { hostId: HOST, profileId: PROFILE, repositoryId: "web", kind: "transcript" }, host.workspaceId)).toBe(false);
+    const allowed = host.adapter.operationCatalog().operations.filter(row => row.state === "available").map(row => row.operation);
+    expect(allowed.sort()).toEqual(["AGENT_CANCEL", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_UNQUEUE", "chats.list",
+      "chats.queue", "chats.upsert", "git.diff", "workspace.access", "workspace.get", "workspace.list"]);
   });
 
   it("keeps checkout authorship for an enrolled personal computer's commits, merges and agents without GitHub", async () => {

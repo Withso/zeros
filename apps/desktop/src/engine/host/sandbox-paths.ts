@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { developmentContainers } from "../db/local-development-paths.cjs";
-import { providerCredentialSources } from "./credential-sources";
+import { gitCredentialSources, providerCredentialSources } from "./credential-sources";
 
 /** The folder names a Zeros desktop, Local or host install uses, as the profile isolation check reads them. */
 const ZEROS_NAMED = /^\.?(com\.)?zeros/i;
@@ -51,8 +51,9 @@ export function hostSandboxDenied(
     ...named(home, /^\.zeros/i),
     ...[containers.appData, containers.cache, containers.logs].flatMap(dir => named(dir, ZEROS_NAMED)),
     ...(env.ZEROS_DATA_DIR ? [env.ZEROS_DATA_DIR] : []),
-    ...providerCredentialSources(env, home).flatMap(source => source.watch),
     ...HOME_CREDENTIALS.map(file => path.join(home, file)),
+    ...providerCredentialSources(env, home).flatMap(source => source.watch),
+    ...gitCredentialSources(env, home, platform).flatMap(source => source.watch),
     ...(sshEntries === null ? [ssh] : sshEntries.filter(name => !SSH_PUBLIC.test(name)).map(name => path.join(ssh, name))),
   ];
   const shared = new Set([home, ...[path.join(home, ".config"), path.join(home, ".local"), path.join(home, ".local", "share"),

@@ -1,18 +1,18 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { spawn as spawnPty } from "node-pty";
+import { spawnPty } from "./host-pty";
 import type {
   RemoteAgentSignIn, RemoteAgentSignInOutcome, RemoteAgentSignInState, RemoteAgentsList,
 } from "@zeros/protocol/remote-agents";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
-import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
+import { knowsOpenCode } from "./agent-releases";
 import { HOST_LOGIN_COMMANDS } from "./agent-cli";
 import type { HostSignInTarget } from "./agent-inventory";
 import { HOST_LINK_SIGN_INS, type LinkCeremony, type LinkDriver } from "./agent-link-sign-in";
-import { verifiedExecutable } from "./pinned-executable";
+import { verifiedRuntime } from "./installed-files";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import type { HostLinkSignInProvider, HostSignInProvider } from "./operation-params";
 import { HostTerminals, type HostTerminalScope, type IsolatedShell } from "./terminals";
@@ -81,14 +81,13 @@ export const HOST_SIGN_IN_REFUSALS: Readonly<Partial<Record<HostSignInProvider, 
  * here, and signs in to the account a session uses. Null on Windows, which
  * needs the native terminal helper.
  */
-export function hostSignInEnvironment(target: Pick<HostSignInTarget, "path" | "homes">, browser: string,
-  platform: NodeJS.Platform = process.platform, ambient: NodeJS.ProcessEnv = process.env): Record<string, string> | null {
+export function hostSignInEnvironment(target: Pick<HostSignInTarget, "path" | "homes">, browser: string, directory: string,
+  platform: NodeJS.Platform = process.platform): Record<string, string> | null {
   if (platform === "win32" || !isAbsolute(browser)) return null;
   return {
-    ...target.homes, PATH: target.path,
-    ...(ambient.TMPDIR && isAbsolute(ambient.TMPDIR) ? { TMPDIR: ambient.TMPDIR } : {}),
+    ...target.homes, PATH: target.path, TMPDIR: directory,
     TERM: "xterm-256color", LANG: "C", BROWSER: browser,
-    DISABLE_AUTOUPDATER: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
+    DISABLE_AUTOUPDATER: "1", DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
   };
 }
 
@@ -100,11 +99,11 @@ export function hostSignInEnvironment(target: Pick<HostSignInTarget, "path" | "h
 async function signInFolder(target: HostSignInTarget, platform: NodeJS.Platform, exists?: (file: string) => boolean):
   Promise<{ directory: string; env: Record<string, string>; cleanup(): Promise<void> } | null> {
   if (platform === "win32") return null;
-  const directory = await mkdtemp(join(await realpath(tmpdir()), "zeros-sign-in-"));
+  const directory = createPrivateDirectory("sign-in-");
   const cleanup = () => rm(directory, { recursive: true, force: true, maxRetries: 4 });
   let env: Record<string, string> | null;
   try {
-    env = hostSignInEnvironment(target, await noBrowserProgram(directory, exists), platform);
+    env = hostSignInEnvironment(target, await noBrowserProgram(directory, exists), directory, platform);
   } catch (error) {
     await cleanup().catch(() => undefined);
     throw error;
@@ -164,13 +163,13 @@ export async function prepareHostSignIn(provider: HostSignInProvider, target: Ho
   Promise<HostSignIn | "unsupported" | null> {
   const { runtime } = target;
   if (runtime.provider !== provider) return null;
-  if (provider === "opencode" && runtime.version !== openCodeRuntime.version) return "unsupported";
+  if (provider === "opencode" && !knowsOpenCode(runtime.version)) return "unsupported";
   if (runtime.windowsStore && !await (options.windowsStorage ?? inspectWindowsManagedFile)(runtime.windowsStore, runtime.executable)
     .then(() => true, () => false)) return null;
   const folder = await signInFolder(target, options.platform ?? process.platform, options.exists);
   if (!folder) return null;
   const { directory, env, cleanup } = folder;
-  const verify = options.verify ?? (file => { verifiedExecutable(file); });
+  const verify = options.verify ?? verifiedRuntime;
   const spawn = options.spawn ?? ptySpawn;
   const args = [...HOST_SIGN_IN_ARGS[provider]];
   const observed: Observed = { started: false, refused: false };
@@ -236,6 +235,10 @@ const ISSUED_LIMIT = 4096;
 /** Link sign-ins this host still answers for after they end, so their controller reads how. */
 const ENDED_LINK_LIMIT = 64;
 
+/** `over` settles once its login has exited and been checked. `cancelled`: its controller ended it, and may start the next. */
+type Running = { owner: string; over: Promise<void>; release(): void; terminalId?: string; linkId?: string; cancelled?: true };
+/** A login that was stopped ends sooner than this. */
+const STOPPED_WAIT_MS = 5_000;
 type LinkSignIn = { id: string; owner: string; expiresAt: number; state: RemoteAgentSignInState; stop(): void };
 
 /**
@@ -251,7 +254,7 @@ type LinkSignIn = { id: string; owner: string; expiresAt: number; state: RemoteA
 export class HostSignIns {
   private readonly terminals = new HostTerminals(() => { throw new Error("terminal-unavailable"); });
   /** The sign-in running for each provider, a terminal's or a link's: one at a time, whichever way. */
-  private readonly running = new Map<HostSignInProvider | HostLinkSignInProvider, { owner: string; terminalId?: string; linkId?: string }>();
+  private readonly running = new Map<HostSignInProvider | HostLinkSignInProvider, Running>();
   /** Each sign-in terminal this host issued, with when it ended. */
   private readonly issued = new Map<string, Promise<void>>();
   private stopped = false;
@@ -281,10 +284,11 @@ export class HostSignIns {
     Promise<{ terminalId: string } | "busy" | "unsupported" | null> {
     const owner = ownerOf(scope);
     const current = this.running.get(provider);
-    if (current) return current.owner === owner && current.terminalId && this.terminals.has(current.terminalId) ? { terminalId: current.terminalId } : "busy";
-    const entry: { owner: string; terminalId?: string; linkId?: string } = { owner };
-    this.running.set(provider, entry);
-    const release = () => { if (this.running.get(provider) === entry) this.running.delete(provider); };
+    if (current) {
+      if (current.owner === owner && current.terminalId && this.terminals.has(current.terminalId)) return { terminalId: current.terminalId };
+      return await this.stoppedOne(current, owner) ? this.open(scope, provider, size, authorized) : "busy";
+    }
+    const entry = this.enter(provider, owner), { release } = entry;
     let prepared: Awaited<ReturnType<typeof prepareHostSignIn>> = null;
     try {
       await this.inventory.list({ forLaunch: true });
@@ -339,12 +343,11 @@ export class HostSignIns {
     const current = this.running.get(provider);
     if (current) {
       const link = current.linkId ? this.links.get(current.linkId) : undefined;
-      return link && current.owner === owner && link.state.state !== "ended" ? { signInId: link.id, expiresAt: link.expiresAt } : "busy";
+      if (link && current.owner === owner && (link.state.state === "starting" || link.state.state === "waiting")) return { signInId: link.id, expiresAt: link.expiresAt };
+      return await this.stoppedOne(current, owner) ? this.openLink(scope, provider, authorized) : "busy";
     }
     if (this.stopped) return null;
-    const entry: { owner: string; linkId?: string } = { owner };
-    this.running.set(provider, entry);
-    const release = () => { if (this.running.get(provider) === entry) this.running.delete(provider); };
+    const entry = this.enter(provider, owner), { release } = entry;
     let folder: Awaited<ReturnType<typeof signInFolder>> = null;
     let ceremony: LinkCeremony | null = null;
     try {
@@ -353,7 +356,7 @@ export class HostSignIns {
       const target = found?.runtime.provider === provider ? found : undefined;
       if (target && authorized() && !this.stopped) folder = await signInFolder(target, this.platform, this.options.exists);
       if (target && folder && authorized() && !this.stopped) {
-        const verify = this.options.verify ?? (file => { verifiedExecutable(file); });
+        const verify = this.options.verify ?? verifiedRuntime;
         ceremony = (this.options.links?.[provider] ?? HOST_LINK_SIGN_INS[provider])({ target, directory: folder.directory, env: folder.env, verify });
       }
     } catch {
@@ -402,6 +405,26 @@ export class HostSignIns {
     return { signInId: link.id, expiresAt };
   }
 
+  private enter(provider: HostSignInProvider | HostLinkSignInProvider, owner: string): Running {
+    let settle!: () => void;
+    const entry: Running = { owner, over: new Promise(resolve => { settle = resolve; }), release: () => {
+      if (this.running.get(provider) === entry) this.running.delete(provider);
+      settle();
+    } };
+    this.running.set(provider, entry);
+    return entry;
+  }
+
+  /** Whether `entry` was this owner's own and is now over. One that runs is not waited for, one still starting is: its dialog was closed before it had an id. */
+  private async stoppedOne(entry: Running, owner: string): Promise<boolean> {
+    const link = entry.linkId && this.links.get(entry.linkId)?.state.state;
+    if (entry.owner !== owner || (entry.terminalId ? this.terminals.has(entry.terminalId) : link === "starting" || link === "waiting")) return false;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([entry.over.then(() => true), new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), STOPPED_WAIT_MS); })]);
+    } finally { clearTimeout(timer); }
+  }
+
   /** Keeps a link sign-in, dropping the oldest ended ones past the limit. */
   private remember(link: LinkSignIn): void {
     this.links.set(link.id, link);
@@ -419,8 +442,28 @@ export class HostSignIns {
   cancelLink(scope: HostTerminalScope, signInId: string): boolean {
     const link = this.links.get(signInId);
     if (!link || link.owner !== ownerOf(scope) || (link.state.state !== "starting" && link.state.state !== "waiting")) return false;
+    // Its code is dropped at once, so pressing Sign in again never shows it.
+    link.state = { state: "checking" };
+    this.cancelled(({ linkId }) => linkId === signInId);
     link.stop();
     return true;
+  }
+
+  private cancelled(which: (entry: Running) => boolean): void {
+    for (const entry of this.running.values()) if (which(entry)) entry.cancelled = true;
+  }
+
+  /** Windows runs no sign-in from another device yet. */
+  get available(): boolean {
+    return this.platform !== "win32";
+  }
+
+  /** The sign-in running for `provider`: by its id for the scope that started it, for any other only that it runs. */
+  runningFor(scope: HostTerminalScope, provider: HostSignInProvider | HostLinkSignInProvider): { signInId: string } | { terminalId: string } | "another" | null {
+    const entry = this.running.get(provider);
+    if (!entry || entry.cancelled) return null;
+    if (entry.owner !== ownerOf(scope)) return "another";
+    return entry.linkId ? { signInId: entry.linkId } : entry.terminalId ? { terminalId: entry.terminalId } : null;
   }
 
   private async finish(provider: HostSignInProvider, signIn: HostSignIn, controllerId: string) {
@@ -457,7 +500,9 @@ export class HostSignIns {
   }
 
   control(scope: HostTerminalScope, command: Exclude<TerminalChange, { operation: "PTY_CREATE" }>) {
-    return this.terminals.control(scope, command);
+    const answer = this.terminals.control(scope, command);
+    if (command.operation === "PTY_KILL") this.cancelled(({ terminalId }) => terminalId === command.params.terminalId);
+    return answer;
   }
 
   get activeForUpdate(): boolean {

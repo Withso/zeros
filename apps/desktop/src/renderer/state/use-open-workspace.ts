@@ -17,6 +17,7 @@ import { resolveWorkspacePresentationKind } from "./workspace-resolution";
 import { pendingWorkspaceMode, usePendingWorkspacesStore } from "./pending-workspaces";
 import type { WorkspaceListFilter } from "./workspace-list-filter";
 import { workspaceIsReadOnly } from "./workspace-history";
+import { isRemoteDestinationValue } from "./remote-destination";
 import { cloudFolderIsReader } from "./cloud-workspace-creators";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { getActiveBridge } from "../platform/bridge/active-bridge";
@@ -54,10 +55,11 @@ export function useOpenWorkspace(): (
     (workspace: WorkspaceNavigationTarget, options?: OpenWorkspaceOptions) => {
       requestNavigationFocus();
       // A teammate's workspace this account only reads opens like history: no
-      // warm-up, wake or new chat. So does one whose archive is in flight.
+      // warm-up, wake or new chat. So does one whose archive is in flight, and one
+      // on a paired computer.
       const historyOnly = workspaceIsReadOnly(workspace) ||
         (workspace.id !== undefined && workspace.id in usePendingWorkspacesStore.getState().archiveIntents) ||
-        cloudFolderIsReader(workspace.path);
+        cloudFolderIsReader(workspace.path) || isRemoteDestinationValue(workspace.path);
       const presentationKind = resolveWorkspacePresentationKind({
         confirmedKind: workspace.kind,
         requestedKind: pendingWorkspaceMode(workspace.id),

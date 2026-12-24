@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { answerChallenge, introduce } from "@zeros/protocol/relay/admission";
 import { randomToken, relayContext } from "@zeros/protocol/relay/credentials";
 import { beginRelay } from "@zeros/protocol/relay/noise";
@@ -25,7 +25,7 @@ const passOf = (answer: { pass: Pass } | { current: true }) => {
   return answer.pass;
 };
 
-function fixture() {
+function fixture(directory?: NonNullable<ConstructorParameters<typeof HostControllers>[2]>["directory"]) {
   const folder = mkdtempSync(path.join(os.tmpdir(), "relay-"));
   const file = path.join(folder, "host.db");
   const clock = { time: Date.now() };
@@ -46,7 +46,7 @@ function fixture() {
   const start = () => {
     const bootId = randomUUID();
     const db = openHostStateDb(file, { bootId, now });
-    const controllers = new HostControllers(db, id, { now });
+    const controllers = new HostControllers(db, id, { now, directory });
     const auth = new HostRelayAdmission({
       enabled: true, db, controllers, signer: host, invitationKey, host: { ...pin, bootId }, broker, roomId: room.roomId, now,
     });
@@ -112,7 +112,7 @@ function fixture() {
   };
   const admit = (pass: Pass, key: ReturnType<typeof device>, controllerId: string) =>
     connect(pass).request(key, { mode: "admit", controllerId });
-  return { current, requestPair, restart, invite, connect, pair, admit, broker, revoked, promoted, clock, book };
+  return { id, current, requestPair, restart, invite, connect, pair, admit, broker, revoked, promoted, clock, book };
 }
 
 it("emits no identity for an invitation pass alone, SSH hello or a proof from another tunnel", async () => {
@@ -172,6 +172,34 @@ it("preserves only the claim and deadline across restart, requires a new confirm
   expect(() => requestPair(inv, key)).toThrow("no-challenge");
   await current.auth.flush();
   expect(revoked).toContain(inv.pass.passId);
+});
+
+it("does not deliver project names lost while a Relay reply was in flight in the same grant epoch", async () => {
+  let listed = true;
+  const machine = randomUUID();
+  const { current, invite, requestPair, admit, broker } = fixture(() => ({
+    acceptsOrganization: id => id === machine, organizationProjects: (): Record<string, "read"[]> => listed ? { web: ["read"] } : {}, offersFullTerminal: () => listed || undefined,
+  }));
+  const key = device();
+  const grant = current.controllers.register({ repositories: {}, organizationMachine: machine, takesEmptyGrant: true,
+    deviceKey: key.publicKey, displayName: "Mac" });
+  const c = requestPair(await invite("reentry"), key);
+  const issue = broker.issue;
+  broker.issue = async (...args) => { listed = false; return issue(...args); };
+  const result = await c.authenticate();
+  result.current();
+  const body = c.verify(result.reply);
+  if (body.type !== "pair-verdict") throw Error("no verdict");
+  expect(body.grant).toEqual({ grantEpoch: 1, repositories: {} });
+  expect(current.controllers.list()[0]).toMatchObject({ organizationProjects: true });
+  expect(current.controllers.list()[0]).not.toHaveProperty("offersFullTerminal");
+  listed = true;
+  // Its person's level includes a full terminal, which the owner of the computer is then asked about.
+  expect(current.controllers.list()[0]).toMatchObject({ offersFullTerminal: true });
+  broker.issue = issue;
+  const next = await admit(body.session, key, grant.controllerId).authenticate();
+  listed = false;
+  expect(() => next.current()).toThrow();
 });
 
 it("resumes a registered SSH device, renews via reentry without a session and refuses a different key", async () => {
@@ -522,4 +550,78 @@ it("registers a device with no repository only when it said it takes that, and l
   expect(newer.request.verify(reply)).toMatchObject({ type: "pair-verdict", controllerId, grant: { grantEpoch: 1, repositories: {} } });
   expect(JSON.stringify(reply)).not.toContain("git.example");
   expect(current.controllers.grant(controllerId)).toMatchObject({ repositories: {}, preparation });
+});
+
+it.skipIf(process.platform === "win32")("selects the app explicitly alongside a separate host and takes only the signed code", async () => {
+  const { claimProfile } = await import("../../profile-owner");
+  const running = await import("../direct-registration");
+  const services = await import("../service-inventory");
+  const { HostAdminChannel } = await import("../admin-channel");
+  const { inviteRelayDevice } = await import("../relay-host");
+  const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "app-")));
+  vi.stubEnv("HOME", home);
+  const data = path.join(home, "Library", "Application Support", "com.zeros.dev._installed.zeros-installed-abcdef");
+  const profile = path.join(data, "remote");
+  const root = running.macAdminRoot(profile), runtimeDir = path.join(root, "runtime");
+  expect(Buffer.byteLength(path.join(profile, "runtime", "admin", "admin.sock"))).toBeGreaterThan(103);
+  expect(Buffer.byteLength(path.join(runtimeDir, "admin", "admin.sock"))).toBeLessThanOrEqual(103);
+  const { current, invite, pair, id } = fixture();
+  const owner = claimProfile(data, "service");
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  const cleanup = running.prepareMacAdmin(profile);
+  const auth = current.auth;
+  const status = vi.fn(() => { throw Error("No desktop access"); });
+  const channel = new HostAdminChannel({ profileRoot: root, runtimeDir, macProjects: () => ["notes"], status,
+    admin: { relay: { invite, inviting: auth.inviting.bind(auth), review: auth.review.bind(auth),
+      approve: auth.approve.bind(auth), refuse: auth.cancel.bind(auth) } } as unknown as import("../admin").HostAdmin });
+  onTestFinished(async () => {
+    await channel.stop();
+    cleanup();
+    expect(existsSync(root)).toBe(false);
+    owner.release();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    rmSync(home, { recursive: true, force: true });
+  });
+  await channel.start();
+  const unregister = running.registerMacHost(data, id, path.join(data, "remote"));
+  onTestFinished(unregister);
+  vi.spyOn(services, "installedServices").mockReturnValue([]);
+  const separate = vi.spyOn(running, "runningDirectHosts").mockReturnValue([
+    { profileId: randomUUID(), profileRoot: path.join(home, "another"), writerBootId: randomUUID(), version: 1 },
+  ]);
+  const events: string[] = [];
+  let pairing: Promise<Awaited<ReturnType<typeof pair>>> | undefined;
+  const prompt = vi.fn(async () => (await pairing!).confirm.code);
+  const io = { prompt, err: (line: string) => events.push(line), out: (line: string) => {
+    events.push("invitation");
+    pairing = pair(JSON.parse(line).invitation, device()).then(result => {
+      result.decide(result.confirm.frame);
+      return result;
+    });
+  } };
+  expect(await inviteRelayDevice(["--app", "--profile", root], io)).toBe(2);
+  events.length = 0;
+  expect(await inviteRelayDevice([], io)).toBe(1);
+  expect(events[0]).toContain("--app");
+  expect(events).not.toContain("invitation");
+  events.length = 0;
+  const { runHostCli } = await import("../cli");
+  const installed = await import("../../../../shared/installed-dev-profile");
+  vi.spyOn(installed, "installedDevProfile").mockReturnValueOnce(false).mockReturnValue(true);
+  expect(await runHostCli(["invite", "--app"], { io, prompt })).toBe(2);
+  expect(events).not.toContain("invitation");
+  events.length = 0;
+  expect(await runHostCli(["invite", "--app"], { io, prompt })).toBe(0);
+  expect(events[0]).toContain("Zeros app");
+  expect(events[1]).toBe("invitation");
+  expect(status).not.toHaveBeenCalled();
+  expect(prompt).toHaveBeenCalledOnce();
+  expect(current.controllers.list().map(grant => grant.repositories)).toEqual([{ notes: ["read", "run-agent"] }]);
+  (await pairing!).close();
+  separate.mockReturnValue([]);
+  owner.release();
+  expect(running.runningMacHosts()).toEqual([]);
+  expect(await inviteRelayDevice(["--app"], io)).toBe(1);
+  expect(events.filter(event => event === "invitation")).toHaveLength(1);
 });

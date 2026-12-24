@@ -1,9 +1,10 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
-import { RemoteGithubAccess, githubRoute } from "./github-access.js";
+import { RemoteGithubAccess, githubRoute, pullRequestRoute } from "./github-access.js";
 import { remoteGithubSigned } from "./github-contract.js";
 
 const pair = () => {
@@ -32,10 +33,10 @@ beforeAll(async () => {
 });
 afterAll(() => pool.end());
 
-function request(use = "push", change = {}, signer = device, outer = host) {
+function request(use = "push", change = {}, signer = device, outer = host, pullRequest?: object) {
   const text = JSON.stringify({ format: 1, hostId, profileId, operationId: id(), use, project: "owner/web", at: Date.now(), ...change });
   const intent = { payload: text, deviceKey: device.key, signature: sign(null, remoteGithubSigned("intent", text), signer.privateKey).toString("base64url") };
-  const payload = JSON.stringify({ format: 1, hostId, profileId, intent });
+  const payload = JSON.stringify({ format: 1, hostId, profileId, intent, ...(pullRequest && { pullRequest }) });
   return JSON.stringify({ payload, keyId: createHash("sha256").update(host.key).digest("base64url").slice(0,16),
     signature: sign(null, remoteGithubSigned("request", payload), outer.privateKey).toString("base64url") });
 }
@@ -255,4 +256,160 @@ test("keeps a repository's name in no table and no log, whatever became of the r
   expect(kept.some(row => row.includes(machine))).toBe(true);
   for (const word of ["planted", Buffer.from("planted").toString("hex"), Buffer.from("planted-").toString("base64").slice(0, 8)])
     expect(kept.filter(row => row.includes(word))).toEqual([]);
+});
+
+const asked = { head: "zeros/" + id(), base: "main", title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false };
+const digest = (pull: typeof asked) => createHash("sha256").update(JSON.stringify({ base: pull.base, body: pull.body, draft: pull.draft, head: pull.head, title: pull.title })).digest("base64url");
+const pull = (sent: object = asked, signedFor = asked) => request("pull-request", { pullRequest: digest(signedFor) }, device, host, sent);
+
+function github(f: ReturnType<typeof setup>, answers: { found?: number[]; create?: () => Response }) {
+  const sent: { method: string; url: string; body?: unknown; token: string | null }[] = [], found = [...answers.found ?? []];
+  const own = Reflect.get(f.restart(), "fetcher") as typeof fetch;
+  const fetcher: typeof fetch = async (url, init) => {
+    if (!String(url).includes("/pulls")) return own(url, init);
+    sent.push({ method: init?.method ?? "GET", url: String(url), ...(init?.body && { body: JSON.parse(String(init.body)) }), token: new Headers(init?.headers).get("authorization") });
+    if (init?.method === "POST") return answers.create!();
+    const number = found.shift();
+    return Response.json(number ? [{ number }] : []);
+  };
+  const access = new RemoteGithubAccess(pool, keys, config, f.source, fetcher);
+  return { sent, send: async (body: string) => githubRoute(access).request("/v1/remote-hosts/github-access", { method: "POST", body }) };
+}
+
+test("opens a pull request with exactly the words the device signed, and keeps the right to itself", async () => {
+  const f = setup(), g = github(f, { create: () => Response.json({ number: 12, html_url: "https://elsewhere.test" }, { status: 201 }) });
+  f.state.revoked = true;
+  const body = pull(), reply = await g.send(body);
+  expect(await reply.json()).toEqual({ state: "pull-request", number: 12, url: "https://github.com/owner/web/pull/12", existing: false });
+  expect(g.sent.map(({ method, body }) => [method, body])).toEqual([["GET", undefined], ["POST", asked]]);
+  expect(g.sent.every(({ token }) => token === "Bearer " + f.scoped)).toBe(true);
+  expect(f.calls).toEqual([{ target: "owner", repositories: ["web"], permissions: { metadata: "read", contents: "read", pull_requests: "write" } }]);
+  // The scoped token is over at once, and the same press opens nothing twice.
+  expect(f.state.attempts).toBe(1);
+  expect((await g.send(body)).status).toBe(409);
+  expect(g.sent).toHaveLength(2);
+});
+
+test("gives a host nothing when it changes a word after the press", async () => {
+  const f = setup(), g = github(f, {});
+  for (const change of [{ title: "Another title" }, { body: "" }, { base: "release" }, { head: "zeros/" + id() }, { draft: true }])
+    expect((await g.send(pull({ ...asked, ...change }))).status).toBe(403);
+  expect((await g.send(request("pull-request", { pullRequest: digest(asked) }))).status).toBe(403);
+  expect((await g.send(request("push", {}, device, host, asked))).status).toBe(403);
+  expect([g.sent, f.calls]).toEqual([[], []]);
+});
+
+test.each([
+  ["finds the one this branch already has", { found: [7] }, { state: "pull-request", number: 7, url: "https://github.com/owner/web/pull/7", existing: true }, 1],
+  ["finds the one somebody opened meanwhile", { found: [0, 8], create: () => Response.json({ errors: [{ message: "A pull request already exists for owner:x." }] }, { status: 422 }) },
+    { state: "pull-request", number: 8, url: "https://github.com/owner/web/pull/8", existing: true }, 3],
+  ["finds its own after GitHub's answer was lost", { found: [0, 9], create: () => { throw new Error("socket"); } },
+    { state: "pull-request", number: 9, url: "https://github.com/owner/web/pull/9", existing: false }, 3],
+  ["says that there is nothing to open", { create: () => Response.json({ errors: [{ message: "No commits between main and zeros/x" }] }, { status: 422 }) }, { state: "refused", reason: "pull-request-empty" }, 2],
+  ["says that GitHub refused it", { create: () => Response.json({ message: "Validation Failed" }, { status: 422 }) }, { state: "refused", reason: "pull-request-refused" }, 3],
+] as const)("%s", async (_, answers, expected, asks) => {
+  const f = setup(), g = github(f, answers as never);
+  expect(await (await g.send(pull())).json()).toEqual(expected);
+  expect(g.sent).toHaveLength(asks);
+});
+
+test("logs why GitHub refused, without a name or a word of theirs", async () => {
+  const f = setup(), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const said = async (answer: unknown, project = "owner/web") => {
+      warn.mockClear();
+      const g = github(setup(project), { create: () => Response.json(answer, { status: 422 }) }), body = request("pull-request", { pullRequest: digest(asked), project }, device, host, asked);
+      expect(await (await g.send(body)).json()).toEqual({ state: "refused", reason: "pull-request-refused" });
+      expect(warn).toHaveBeenCalledOnce();
+      return String(warn.mock.calls[0]).replace("[remote-machines] pull_request_refused: ", "");
+    };
+    expect(await said({ message: "Validation Failed", errors: [{ resource: "PullRequest", field: "head", code: "invalid" }, { field: "base", code: "invalid" }] })).toBe("head invalid; base invalid");
+    expect(await said({ message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: "not all refs are readable" }] })).toBe("custom not all refs are readable");
+    expect(await said({ message: "Validation Failed", errors: [{ code: "custom", message: `Can't merge Some-Owner:${asked.head} into MAIN of some-owner/a.b, not axb\n${asked.title}: ${asked.body}` }] }, "some-owner/a.b"))
+      .toBe("custom Can't merge …:… into … of …, not axb …: …");
+    expect(await said({ message: "Validation Failed", errors: ["x".repeat(900)] })).toBe("x".repeat(200));
+    expect(await said({ message: "Validation Failed" })).toBe("Validation Failed");
+    expect(await said("no")).toBe("no reason");
+    f.state.scopedStatus = 422;
+    warn.mockClear();
+    expect(await (await github(f, {}).send(pull())).json()).toEqual({ state: "refused", reason: "pull-request-refused" });
+    expect(warn).toHaveBeenCalledOnce();
+  } finally { warn.mockRestore(); }
+});
+
+test("never reads an outage as a refusal", async () => {
+  const f = setup(), g = github(f, { create: () => new Response(null, { status: 502 }) });
+  expect((await g.send(pull())).status).toBe(503);
+});
+
+test("says so when the GitHub App may not open pull requests", async () => {
+  const f = setup(), g = github(f, {});
+  f.state.scopedStatus = 422;
+  expect(await (await g.send(pull())).json()).toEqual({ state: "refused", reason: "pull-request-refused" });
+  expect(g.sent).toEqual([]);
+});
+
+const branch = "zeros/" + id(), row = (number: number, change = {}) => ({ number, title: "Secret plan", body: "Not for Zeros", state: "open", draft: false, merged_at: null, head: { repo: { full_name: "Owner/Web" } }, ...change });
+const office = { machine: id(), hostId: id() };
+/** The organization's own computer, whatever the tests above made of theirs. */
+const makeOffice = async () => {
+  const made = await pool.query(`INSERT INTO remote_machines(id,org_id,host_id,profile_id,host_key,name,offline_history,max_age_ms)
+    VALUES ($1,$2,$3,$4,$5,'Office','prohibited',900000) ON CONFLICT DO NOTHING`, [office.machine,org,office.hostId,id(),pair().key]);
+  if (made.rowCount) await pool.query("INSERT INTO remote_machine_people(machine_id,user_id,org_id) VALUES ($1,$2,$3)", [office.machine,user,org]);
+};
+/** A signed-in person looks, and GitHub answers with `rows`. */
+function look(rows: unknown, options: { status?: number; as?: string; connected?: boolean; error?: Error } = {}) {
+  const asked: { url: string; token: string | null }[] = [], connections: unknown[] = [];
+  const access = new RemoteGithubAccess(pool, keys, config, async (...who) => {
+    connections.push(who);
+    if (options.error) throw options.error;
+    return options.connected === false ? null : { accessToken: "own-token", assertCurrent: async () => {} };
+  }, async (url, init) => {
+    asked.push({ url: String(url), token: new Headers(init?.headers).get("authorization") });
+    return Response.json(rows, { status: options.status ?? 200 });
+  });
+  const app = new Hono();
+  app.use("*", async (c, next) => { (c as { set(name: string, value: unknown): void }).set("user", { id: options.as ?? user }); await next(); });
+  app.route("/", pullRequestRoute(access));
+  return { asked, connections, send: (change = {}) => app.request("/v1/remote-hosts/pull-request", { method: "POST", body: JSON.stringify({ hostId: office.hostId, project: "owner/web", head: branch, ...change }) }) };
+}
+
+test.each([
+  ["the open one before a newer closed one", [row(9, { state: "closed" }), row(7)], { number: 7, state: "open" }],
+  ["a draft", [row(7, { draft: true })], { number: 7, state: "draft" }],
+  ["the newest, when none is open", [row(9, { state: "closed", merged_at: "2026-12-23T00:00:00Z" }), row(7, { state: "closed" })], { number: 9, state: "merged" }],
+  ["a closed one", [row(7, { state: "closed" })], { number: 7, state: "closed" }],
+  ["none, when only a fork has that branch", [row(7, { head: { repo: { full_name: "owner/web-fork" } } }), row(6, { head: { repo: null } })], null],
+  ["none", [], null],
+])("shows a person %s, as that person and without its words", async (_, rows, expected) => {
+  await makeOffice();
+  const f = look(rows), reply = await f.send();
+  expect(await reply.json()).toEqual({ pullRequest: expected });
+  expect(reply.headers.get("cache-control")).toBe("no-store");
+  expect(f.connections).toEqual([[user, org]]);
+  expect(f.asked).toEqual([{ token: "Bearer own-token",
+    url: "https://api.github.test/repos/owner/web/pulls?state=all&head=owner%3A" + encodeURIComponent(branch) + "&sort=created&direction=desc&per_page=30" }]);
+});
+
+test("asks GitHub nothing for somebody who may not use that computer now", async () => {
+  await makeOffice();
+  const stranger = id(), left = id();
+  for (const person of [stranger, left]) await pool.query("INSERT INTO users(id,email) VALUES ($1,$2)", [person, person + "@example.test"]);
+  await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'member')", [org, left]);
+  await pool.query("INSERT INTO remote_machine_people(machine_id,user_id,org_id) VALUES ($1,$2,$3)", [office.machine, left, org]);
+  expect((await look([], { as: left }).send()).status).toBe(200);
+  await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org, left]);
+  for (const [as, change] of [[stranger, {}], [left, {}], [user, { hostId: id() }]] as const) {
+    const f = look([], { as });
+    expect((await f.send(change)).status).toBe(404);
+    expect([f.asked, f.connections]).toEqual([[], []]);
+  }
+  for (const change of [{ head: "main" }, { project: "owner" }, { title: "x" }]) expect((await look([]).send(change)).status).toBe(400);
+});
+
+test("keeps GitHub's refusal apart from an outage, and neither reads as this person's own sign-in", async () => {
+  await makeOffice();
+  for (const [options, status] of [[{ connected: false }, 409], [{ status: 404 }, 409], [{ status: 401 }, 409], [{ status: 502 }, 503],
+    [{ error: new HttpError(409, "github_authorization_expired", "x") }, 409], [{ error: new HttpError(503, "github_unavailable", "x") }, 503], [{ error: new Error("socket") }, 503]] as const)
+    expect((await look({}, options).send()).status, JSON.stringify(options)).toBe(status);
 });

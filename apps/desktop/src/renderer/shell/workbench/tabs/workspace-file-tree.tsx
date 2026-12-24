@@ -369,6 +369,8 @@ interface WorkspaceFileTreeProps {
   className?: string;
   /** Shown only for a confirmed empty workspace, never a filtered empty tree. */
   emptyWorkspaceState?: React.ReactNode;
+  /** Shown only while the workspace's files were never read. */
+  unreadState?: React.ReactNode;
 }
 
 /** Imperative search bridge for hosts that place their filter in shared chrome
@@ -420,6 +422,7 @@ const WorkspaceFileTreeForScope = React.forwardRef<
     paddingTop = TREE_CONTENT_PAD_TOP,
     className,
     emptyWorkspaceState,
+    unreadState,
   },
   ref,
 ) {
@@ -902,6 +905,7 @@ const WorkspaceFileTreeForScope = React.forwardRef<
           />
         )}
       />
+      {unreadState && cwd && listing === EMPTY_FILE_LISTING && <div className="absolute inset-0">{unreadState}</div>}
       {emptyWorkspaceState &&
         cwd &&
         listing !== EMPTY_FILE_LISTING &&
@@ -994,7 +998,7 @@ function TreeMenu({
             Download
           </ContextMenuItem>
         )}
-        <FileItemMenuItems cwd={owner} path={path} onCopyPath={onCopyPath} itemClassName={TREE_MENU_ITEM_CLASS} />
+        <FileItemMenuItems cwd={owner} path={path} folder={!isFile} onCopyPath={onCopyPath} itemClassName={TREE_MENU_ITEM_CLASS} />
       </ContextMenuContent>
     </ContextMenu>
   );

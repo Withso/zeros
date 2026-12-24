@@ -28,16 +28,22 @@ const lines = () => { const out: string[] = []; return { out, write: (line: stri
 
 it("parses each verb strictly, and refuses anything else with the usage", async () => {
   expect(parseFileLinkArgs(["create", "--from", A.toUpperCase(), "--to", B, "--to-repository", "api", "docs/plan.md", "notes.md", "--preview", LEASE]))
-    .toEqual({ lease: LEASE, command: { verb: "create", from: { workspaceId: A }, to: { workspaceId: B, folder: "api" }, paths: ["docs/plan.md", "notes.md"] } });
+    .toEqual({ lease: LEASE, command: { verb: "create", from: { workspaceId: A }, to: { workspaceId: B, folder: "api" }, paths: ["docs/plan.md", "notes.md"], folders: [] } });
+  expect(parseFileLinkArgs(["create", "--from", A, "--to", B, "--folder", "src/(shop)", "--folder", "docs/", "--preview", LEASE])!.command)
+    .toEqual({ verb: "create", from: { workspaceId: A }, to: { workspaceId: B }, paths: [], folders: ["src/(shop)", "docs"] });
   expect(parseFileLinkArgs(["list", "--preview", LEASE])).toEqual({ lease: LEASE, command: { verb: "list" } });
   expect(parseFileLinkArgs(["pause", LINK, "--preview", LEASE])).toEqual({ lease: LEASE, command: { verb: "pause", id: LINK } });
   expect(parseFileLinkArgs(["paths", LINK, "--add", "a.md", "--add", "b.md", "--remove", "c.md", "--preview", LEASE]))
-    .toEqual({ lease: LEASE, command: { verb: "paths", id: LINK, add: ["a.md", "b.md"], remove: ["c.md"] } });
+    .toEqual({ lease: LEASE, command: { verb: "paths", id: LINK, add: ["a.md", "b.md"], remove: ["c.md"], addFolders: [], removeFolders: [] } });
+  expect(parseFileLinkArgs(["paths", LINK, "--add-folder", "docs", "--remove-folder", "src", "--preview", LEASE])!.command)
+    .toEqual({ verb: "paths", id: LINK, add: [], remove: [], addFolders: ["docs"], removeFolders: ["src"] });
   for (const args of [[], ["list"], ["list", "--preview", "zd-1"], ["list", "extra", "--preview", LEASE], ["status", "--preview", LEASE],
     ["status", "not-a-uuid", "--preview", LEASE], ["create", "--from", A, "--to", B, "--preview", LEASE],
     ["create", "--from", A, "--to", B, "../up.md", "--preview", LEASE], ["create", "--from", A, "--to", B, ".env", "--preview", LEASE],
     ["create", "--from", A, "--from", B, "--to", B, "a.md", "--preview", LEASE], ["create", "--from", A, "--to", B, "a.md", "a.md", "--preview", LEASE],
-    ["paths", LINK, "--preview", LEASE], ["paths", LINK, "--add", "x/.git/config", "--preview", LEASE], ["pause", LINK, "--add", "a.md", "--preview", LEASE],
+    ["paths", LINK, "--preview", LEASE], ["create", "--from", A, "--to", B, "--folder", ".git", "--preview", LEASE],
+    ["create", "--from", A, "--to", B, "--folder", "docs", "--folder", "docs", "--preview", LEASE], ["paths", LINK, "--add-folder", "a\u001bb", "--preview", LEASE],
+    ["paths", LINK, "--folder", "docs", "--preview", LEASE], ["paths", LINK, "--add", "x/.git/config", "--preview", LEASE], ["pause", LINK, "--add", "a.md", "--preview", LEASE],
     ["list", "--force", "--preview", LEASE], ["copy", "--preview", LEASE]])
     expect(parseFileLinkArgs(args), args.join(" ")).toBeNull();
   const printed = lines();
@@ -49,7 +55,7 @@ it("creates a link, naming a repository of several by its folder, and shows it",
   const { login, calls } = account([{ status: 201, data: view() }], { repositories: [
     { position: 0, repository: "example/web", repositoryId: "42", folder: "web" }, { position: 1, repository: "example/api", repositoryId: "43", folder: "api" }] });
   const printed = lines();
-  expect(await runFileLinkCommand(login, { verb: "create", from: { workspaceId: A }, to: { workspaceId: B, folder: "api" }, paths: ["docs/plan.md", "notes.md"] },
+  expect(await runFileLinkCommand(login, { verb: "create", from: { workspaceId: A }, to: { workspaceId: B, folder: "api" }, paths: ["docs/plan.md", "notes.md"], folders: [] },
     printed.write)).toBe(0);
   expect(calls).toEqual([{ method: "GET", path: `/v1/cloud-v2/workspaces/${B}/sync/repositories` },
     { method: "POST", path: "/v1/cloud-v2/file-links", body: { source: { workspaceId: A },
@@ -62,11 +68,11 @@ it("refuses a repository folder that is not there, or one named for a workspace 
   const several = account([], { repositories: [{ position: 0, repository: "example/web", repositoryId: "42", folder: "web" },
     { position: 1, repository: "example/new", repositoryId: null, folder: null }] });
   const printed = lines();
-  expect(await runFileLinkCommand(several.login, { verb: "create", from: { workspaceId: A, folder: "api" }, to: { workspaceId: B }, paths: ["a.md"] },
+  expect(await runFileLinkCommand(several.login, { verb: "create", from: { workspaceId: A, folder: "api" }, to: { workspaceId: B }, paths: ["a.md"], folders: [] },
     printed.write)).toBe(1);
   expect(printed.out).toEqual(["That workspace has no such repository."]);
   const single = account([]);
-  expect(await runFileLinkCommand(single.login, { verb: "create", from: { workspaceId: A, folder: "web" }, to: { workspaceId: B }, paths: ["a.md"] },
+  expect(await runFileLinkCommand(single.login, { verb: "create", from: { workspaceId: A, folder: "web" }, to: { workspaceId: B }, paths: ["a.md"], folders: [] },
     printed.write)).toBe(1);
   expect(printed.out.at(-1)).toBe("That workspace has one repository. Leave out its folder.");
   expect([...several.calls, ...single.calls].every(call => call.method === "GET")).toBe(true);
@@ -79,7 +85,7 @@ it("pauses, resumes, changes paths, removes and lists, through exactly the link'
   expect(await runFileLinkCommand(login, { verb: "pause", id: LINK }, printed.write)).toBe(0);
   expect(printed.out[0]).toBe(`${LINK} paused`);
   await runFileLinkCommand(login, { verb: "resume", id: LINK }, printed.write);
-  await runFileLinkCommand(login, { verb: "paths", id: LINK, add: ["c.md"], remove: [] }, printed.write);
+  await runFileLinkCommand(login, { verb: "paths", id: LINK, add: ["c.md"], remove: [], addFolders: [], removeFolders: [] }, printed.write);
   await runFileLinkCommand(login, { verb: "remove", id: LINK }, printed.write);
   expect(printed.out.at(-1)).toBe("File link removed. Files already copied stay as they are.");
   await runFileLinkCommand(login, { verb: "list" }, printed.write);
@@ -88,6 +94,24 @@ it("pauses, resumes, changes paths, removes and lists, through exactly the link'
   expect(calls).toEqual([{ method: "POST", path: `/v1/cloud-v2/file-links/${LINK}/pause` }, { method: "POST", path: `/v1/cloud-v2/file-links/${LINK}/resume` },
     { method: "POST", path: `/v1/cloud-v2/file-links/${LINK}/paths`, body: { add: ["c.md"] } }, { method: "DELETE", path: `/v1/cloud-v2/file-links/${LINK}` },
     { method: "GET", path: "/v1/cloud-v2/file-links" }, { method: "GET", path: `/v1/cloud-v2/file-links/${LINK}` }]);
+});
+
+it("links folders and shows what isn't copied, with the reason", async () => {
+  const status = { ...view(), waitingEnd: null, paths: undefined, files: [{ path: "[id].tsx", status: "confirmed", reason: null }, { path: "notes.md", status: "skipped", reason: "conflict" }],
+    folders: [{ path: "docs", files: 12, pending: 0, reason: null }, { path: "large", files: 0, pending: 0, reason: "too_many_files" }, { path: "new", files: 1, pending: 1, reason: null }],
+    skipped: [{ path: "docs/image.png", reason: "not_text" }, { path: "docs/away", reason: "symbolic_link" }] };
+  delete (status as { paths?: unknown }).paths;
+  const { login, calls } = account([{ status: 201, data: status }, { status: 200, data: { links: [status] } }, { status: 200, data: status }]), printed = lines();
+  expect(await runFileLinkCommand(login, { verb: "create", from: { workspaceId: A }, to: { workspaceId: B }, paths: [], folders: ["docs"] }, printed.write)).toBe(0);
+  expect(calls[0]!.body).toEqual({ source: { workspaceId: A }, destination: { workspaceId: B }, folders: ["docs"] });
+  const shown = [`${LINK} copying`, `  from ${A}`, `  to   ${B} (api)`, "  copied  [id].tsx", "  skipped notes.md (changed at the destination)", "  copied  docs/ (12 files)",
+    "  skipped large/ (more than 500 files)", "  pending new/ (0 of 1 file)", "  skipped docs/image.png (not a text file)", "  skipped docs/away (a symbolic link)",
+    "  last copied 2026-12-20T10:00:00.000Z"];
+  expect(printed.out).toEqual(shown);
+  await runFileLinkCommand(login, { verb: "list" }, printed.write);
+  expect(printed.out.slice(shown.length)).toEqual(shown);
+  await runFileLinkCommand(login, { verb: "paths", id: LINK, add: [], remove: [], addFolders: ["src"], removeFolders: ["docs"] }, printed.write);
+  expect(calls.at(-1)!.body).toEqual({ addFolders: ["src"], removeFolders: ["docs"] });
 });
 
 it("says why a link waits or stopped, and why the control plane refused, in fixed words", async () => {

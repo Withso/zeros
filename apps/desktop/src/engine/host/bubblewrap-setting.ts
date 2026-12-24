@@ -58,11 +58,13 @@ export async function verifiedBubblewrap({ executable, sha256 }: Omit<Setting, "
   }
 }
 
-const unavailable = () => { throw new Error("terminal-unavailable"); };
+const unavailable = (): never => { throw new Error("terminal-unavailable"); };
 
 export interface LinuxBubblewrap {
   /** Called with the profile lock held, so no set or clear can follow; gives what terminals run. */
   confirm(): () => string;
+  /** What they would run, without the lock and without the check. Throws when the setting can't be used. */
+  executable(): string;
 }
 
 /** Starts the one isolation check, whose failure only the owner reads. */
@@ -88,9 +90,14 @@ export async function linuxBubblewrap(root: string, report: (line: string) => vo
         report(reason);
         return unavailable;
       },
+      executable() {
+        report(reason);
+        return unavailable();
+      },
     };
   }
   return {
+    executable: binary,
     confirm() {
       let held: Setting | null;
       try { held = readSetting(root); } catch {

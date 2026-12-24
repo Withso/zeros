@@ -90,8 +90,14 @@ describe("Antigravity tool enrichment", () => {
     const direct = { sessionUpdate: "tool_call_update", name: "mcp_fixture-http_who_am_i", kind: "other", status: "failed" };
     markAntigravityMcpCall(direct, servers);
     expect(mcpToolIdentity({ toolKind: direct.kind, title: (direct as { title?: string }).title })).toEqual({ server: "fixture-http", tool: "who_am_i" });
+    // Antigravity 1.6 calls each by one tool.
+    const named = { sessionUpdate: "tool_call_update", name: "call_mcp_tool", kind: "execute", title: "MCP Tool Linear__list_issues", status: "failed", rawInput: { ServerName: "zeros-gateway", ToolName: "Linear__list_issues", Arguments: { team: "ZER" } } };
+    markAntigravityMcpCall(named, servers);
+    expect(named).toMatchObject({ kind: "mcp", title: "mcp__zeros-gateway__Linear__list_issues", rawInput: { team: "ZER" } });
     // A name no server of this chat has, and other tools, stay as they are.
     for (const update of [
+      { sessionUpdate: "tool_call", name: "call_mcp_tool", kind: "execute", title: "MCP Tool x", rawInput: { ServerName: "other", ToolName: "x", Arguments: {} } },
+      { sessionUpdate: "tool_call", name: "call_mcp_tool", kind: "execute", title: "MCP Tool", rawInput: { ServerName: "fixture" } },
       { sessionUpdate: "tool_call", name: "mcp_other_tool", kind: "other", title: "Run mcp_other_tool" },
       { sessionUpdate: "tool_call", name: "read_file", kind: "read", title: "Read notes.md" },
       { sessionUpdate: "agent_message_chunk", name: "mcp_fixture_x" },

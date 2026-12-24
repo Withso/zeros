@@ -5,11 +5,11 @@ import type { NotifyUserDelivery } from "./notify-user/service";
 import { randomInt, randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import type { LocalCommandInput, LocalCommandTarget } from "@zeros/protocol/local-commands";
-import { requestLocalCommand, requestLocalCommandTargets } from "./local-commands/client";
+import type { CommandTarget, LocalCommandInput } from "@zeros/protocol/local-commands";
+import { requestLocalCommand, requestLocalCommandTargets, type LocalCommandCall } from "./local-commands/client";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
-  CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent } from "@zeros/protocol/cloud-v2-relay";
+  CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent, type CloudV2TurnFailure, CloudV2TurnFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { InboundBridge, type SyncContexts, type SyncLayout } from "./inbound-bridge";
 import { readWorkerToken, WORKER_TOKEN_FILE } from "./worker-token";
 import type { PromptOperation, Transport, TransportHandlers } from "./transport";
@@ -20,7 +20,7 @@ import { CloudGithubUnavailableReasonSchema, type CloudGithubUnavailableReason }
 import { GITHUB_HTTP_TIMEOUT_MS } from "./credentials/github-failure";
 import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, CloudV2SetupStatusSchema, CloudV2RepositorySetupStatusSchema, EnvironmentReloadReplySchema, type CloudEnvironmentReport, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
 import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdateReplySchema, type CloudRecoveryReply, type CloudRecoveryRequest, type CloudRuntimeUpdateRequest, type CloudRuntimeUpdateReply } from "@zeros/protocol/cloud-v2-relay";
-import { CloudV2CheckoutFailureSchema, PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER, type CloudV2CheckoutFailure } from "@zeros/protocol/cloud-v2-relay";
+import { CloudV2CheckoutFailureSchema, PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER, STOPPED_BY_PERSON_HEADER, type CloudV2CheckoutFailure } from "@zeros/protocol/cloud-v2-relay";
 import { joinBasePath } from "./base-url";
 import { equalJitter } from "./retry-jitter";
 
@@ -311,10 +311,11 @@ export class HybridTransport implements Transport {
         this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
     } finally { this.localCommandsInFlight--; }
   }
-  localCommandTargets(request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly LocalCommandTarget[]> {
+  localCommandTargets(request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly CommandTarget[]> {
     return requestLocalCommandTargets((method, path, body, timeoutMs, callSignal) =>
       this.request(path, method === "POST" ? body ?? {} : undefined, callSignal, timeoutMs), request, signal);
   }
+  readonly workspaceCommand: LocalCommandCall = (method, path, body, timeoutMs, signal) => this.request(path, method === "POST" ? body ?? {} : undefined, signal, timeoutMs);
   async retireLocalCommandSender(request: { chatId: string; executionId: string }): Promise<void> {
     await this.request("local-commands/retire-sender", request, undefined, 5_000);
   }
@@ -343,6 +344,10 @@ export class HybridTransport implements Transport {
       const pullMs = Math.min(CLOUD_V2_PROMPT_PUSH_POLL_MS, typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.max(0, waitMs) : CLOUD_V2_PROMPT_POLL_MS) + 10_000;
       // begin (with its lease) runs several transactions: on a saturated database a 10 s deadline turned into a retry
       // that cost them all again (Alpha load, 2026-11-17). A retry is still safe; it is just rarer.
+      if (operation === "stop") {
+        const { byPerson, ...stop } = body as { byPerson?: boolean };
+        return await this.request("prompts/stop", stop, lifetime, 10_000, undefined, false, byPerson ? { [STOPPED_BY_PERSON_HEADER]: "1" } : undefined);
+      }
       return await this.request(`prompts/${operation}`, body, lifetime, operation === "pull" ? pullMs : operation === "begin" ? BEGIN_TIMEOUT_MS : 10_000,
         operation === "begin" ? reuseContextId : undefined);
     }
@@ -539,6 +544,12 @@ export class HybridTransport implements Transport {
       throw error;
     }
     this.options.onStatus?.("stopped");
+  }
+  /** One small request, no retries or recovery side effects, like a timing. */
+  reportTurnFailure(failure: CloudV2TurnFailure): void {
+    const parsed = CloudV2TurnFailureSchema.safeParse(failure);
+    if (this.stopped || !this.registered || !parsed.success) return;
+    void this.request("turn-failed", parsed.data, undefined, 2000).catch(() => {});
   }
   reportTiming(record: CloudV2WorkerTiming): void {
     if (this.stopped || !this.registered || this.reportedTimings.has(record.phase)) return;
@@ -823,7 +834,7 @@ export class HybridTransport implements Transport {
     this.retry = setTimeout(() => { this.retry = undefined; this.recover(); }, delay);
     this.retry.unref();
   }
-  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000, reuseContextId?: string, gzip = false): Promise<Record<string, unknown>> {
+  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000, reuseContextId?: string, gzip = false, headers?: Record<string, string>): Promise<Record<string, unknown>> {
     const deadline = Date.now() + timeoutMs;
     if (this.stopped) throw new Error("Worker stopped.");
     const controller = new AbortController(); this.requests.add(controller);
@@ -848,7 +859,7 @@ export class HybridTransport implements Transport {
       // Past the shared ratio the control plane would refuse it (413): this one batch goes plain, gzip stays on.
       const encoded = compressed && Buffer.byteLength(payload!) <= compressed.byteLength * CLOUD_V2_HISTORY_GZIP_MAX_RATIO ? compressed : payload;
       const response = await (this.options.fetch ?? fetch)(joinBasePath(this.options.apiUrl, `/v2/cloud/worker/${path}`), {
-        method: payload === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeros-Worker-Boot": this.bootId,
+        method: payload === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeros-Worker-Boot": this.bootId, ...headers,
           ...(encoded instanceof Uint8Array ? { "Content-Encoding": "gzip" } : {}),
           // An HTTP header is ignored by older control planes; adding a JSON
           // field would break their strict hello schema before configuration.

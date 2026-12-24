@@ -121,26 +121,12 @@ describe("CI and Preflight job parity", () => {
   const ci = workflow("ci.yml");
   const preflight = workflow("preflight.yml");
 
-  it.each(["ci.yml", "preflight.yml"])(
+  // A mutable runner alias can advance to an OS the pinned Playwright cannot install its system packages on. Playwright says so itself.
+  const refuses = (platform: string) => spawnSync(process.execPath, [createRequire(import.meta.url).resolve("@playwright/test/cli"), "install-deps", "--dry-run", "chromium"],
+    { encoding: "utf8", env: { ...process.env, PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: platform } }).output.join("").includes("Cannot install dependencies for");
+  it.runIf(process.platform === "linux").each(["ci.yml", "preflight.yml"])(
     "uses a Playwright-supported pinned Ubuntu image for browser jobs in %s",
     (file) => {
-      const require = createRequire(import.meta.url);
-      const testRequire = createRequire(
-        require.resolve("@playwright/test/package.json"),
-      );
-      const playwrightRequire = createRequire(
-        testRequire.resolve("playwright/package.json"),
-      );
-      const core = path.dirname(
-        playwrightRequire.resolve("playwright-core/package.json"),
-      );
-      // Match the installed, lockfile-pinned Playwright dependency inventory.
-      // A mutable runner alias can advance to an OS this release cannot install.
-      const { deps } = require(
-        path.join(core, "lib/server/registry/nativeDeps.js"),
-      ) as {
-        deps: Record<string, { chromium?: string[] }>;
-      };
       const jobs = Object.entries(workflow(file).jobs).filter(
         ([, job]) =>
           typeof job["runs-on"] === "string" &&
@@ -150,13 +136,9 @@ describe("CI and Preflight job parity", () => {
           ),
       );
       expect(jobs.length).toBeGreaterThan(0);
-      for (const [id, job] of jobs) {
-        const platform = `${String(job["runs-on"]).replace("ubuntu-", "ubuntu")}-x64`;
-        expect(
-          deps[platform]?.chromium,
-          `${file}/${id}: ${String(job["runs-on"])} must be supported by the pinned Playwright`,
-        ).toBeDefined();
-      }
+      expect(refuses("ubuntu99.04-x64")).toBe(true);
+      for (const image of new Set(jobs.map(([, job]) => String(job["runs-on"]))))
+        expect(refuses(`${image.replace("ubuntu-", "ubuntu")}-x64`), `${file}: ${image} must be supported by the pinned Playwright`).toBe(false);
     },
   );
 
@@ -222,8 +204,13 @@ describe("CI and Preflight job parity", () => {
           .map((step) => step.name),
       ).toEqual(["Code + Design authoring contracts"]);
       expect(
+        steps
+          .filter((step) => step.if === "matrix.part == 3")
+          .map((step) => step.name),
+      ).toEqual(["Codex's own sandbox on a Linux computer (remote hosts)"]);
+      expect(
         steps.every(
-          (step) => !step.if || /^matrix\.part == [12]$/.test(step.if),
+          (step) => !step.if || /^matrix\.part == [123]$/.test(step.if),
         ),
       ).toBe(true);
       const suite = shared.find((step) => step.name === "Run vitest suite")!;

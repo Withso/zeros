@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type {
-  RemoteAuthorityRefusal, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
+  RemoteAuthorityRefusal, RemoteShareCandidates, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
 } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal, RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { decideLaunch, sharedWith, type HostLaunch, type LaunchDecision, type LaunchFacts, type WorkspaceSharing } from "./launch-decision";
@@ -15,7 +15,7 @@ export interface HostMember {
   capabilities: readonly RemoteCapability[];
 }
 /** Null `device`: assigned on the machine, for a workspace made before it was enrolled. */
-export type HostWorkspaceSharing = WorkspaceSharing & { creator: { accountId: string; device: string | null } };
+export type HostWorkspaceSharing = WorkspaceSharing & { creator: { accountId: string; device: string | null }; nativeWorkspaceId?: string };
 
 /**
  * Who may do what here now, on a host someone enrolled. Never take these
@@ -28,8 +28,12 @@ export interface HostAccessDirectory {
   machine: { kind: "personal" | "organization"; id: string } | null;
   member(controllerId: string, repositoryId: string): HostMember | undefined;
   view?(controllerId: string, binding: RemoteWorkspaceBinding, capabilities: RemoteCapability[]): RemoteWorkspaceAccess;
+  /** Null for anyone but the workspace's owner. */
+  candidates?(controllerId: string, binding: RemoteWorkspaceBinding): RemoteShareCandidates | null;
   share?(controllerId: string, binding: RemoteWorkspaceBinding, change: z.infer<typeof RemoteWorkspaceShareParamsSchema>): RemoteAuthorityRefusal | null;
   reassign?(controllerId: string, binding: RemoteWorkspaceBinding, change: z.infer<typeof RemoteWorkspaceReassignParamsSchema>): RemoteAuthorityRefusal | null;
+  /** Whether this device sees the workspace's new files, which Git doesn't track yet: its owner's always do. */
+  seesNewFiles?(controllerId: string, binding: RemoteWorkspaceBinding): boolean;
   /** Both only for a workspace this device's person may see now. */
   accessRevision?(controllerId: string, binding: RemoteWorkspaceBinding): string;
   summary?(controllerId: string, binding: RemoteWorkspaceBinding): z.infer<typeof RemoteWorkspaceAccessSummarySchema>;

@@ -1,7 +1,7 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 
 export const ticketLife = 10 * 60_000;
-export type Environment = "dev" | "staging" | "production";
+export type Environment = "dev" | "staging" | "alpha" | "production";
 export type Reservation = {
   owner: string;
   roomId: string;

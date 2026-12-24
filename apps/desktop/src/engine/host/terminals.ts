@@ -11,6 +11,9 @@ export interface IsolatedPty {
 }
 export type IsolatedShell = (directory: string, size: { cols: number; rows: number }, authorized: () => boolean) => IsolatedPty;
 export interface HostTerminalScope {
+  fullTerminal?: true;
+  /** Whose closed space it opens in. */
+  space?: string;
   controllerId: string;
   grantEpoch: number;
   workspaceId: string;
@@ -36,9 +39,15 @@ export class HostTerminals {
   private readonly sessions = new Map<string, Active>();
   private readonly draining = new Set<Promise<void>>();
   /** Each shell's folder until its process exits, closed or not. */
-  private readonly running = new Map<Promise<void>, string>();
+  private readonly running = new Map<Promise<void>, { directory: string; space: boolean }>();
   private stopped = false;
-  constructor(private readonly spawn: IsolatedShell) {}
+  constructor(private readonly spawn?: IsolatedShell) {}
+
+  get hasIsolatedShell() { return !!this.spawn; }
+
+  recheck() {
+    for (const session of this.sessions.values()) session.live();
+  }
 
   /**
    * `options.spawn` starts something other than this registry's shell (a
@@ -46,7 +55,7 @@ export class HostTerminals {
    * runs once its process has.
    */
   async open(scope: HostTerminalScope, directory: string, size: { cols: number; rows: number }, authorized: () => boolean,
-    options: { spawn?: IsolatedShell; lifetimeMs?: number; exited?: () => void } = {}) {
+    options: { spawn?: IsolatedShell; lifetimeMs?: number; exited?: () => void; readyMs?: number } = {}) {
     if (this.stopped || this.draining.size >= 4 || !authorized()) {
       options.exited?.();
       throw unavailable();
@@ -54,7 +63,9 @@ export class HostTerminals {
     const terminalId = randomUUID();
     let pty: IsolatedPty;
     try {
-      pty = (options.spawn ?? this.spawn)(directory, size, authorized);
+      const spawn = options.spawn ?? this.spawn;
+      if (!spawn) throw unavailable();
+      pty = spawn(directory, size, authorized);
     } catch {
       options.exited?.();
       throw unavailable();
@@ -62,7 +73,7 @@ export class HostTerminals {
     let finish!: () => void;
     const ended = new Promise<void>(resolve => { finish = resolve; });
     this.draining.add(ended);
-    this.running.set(ended, directory);
+    this.running.set(ended, { directory, space: scope.space !== undefined });
     const deadline = performance.now() + Math.min(options.lifetimeMs ?? 30 * 60_000, 30 * 60_000);
     const monitor = setInterval(() => session.live(), 1000);
     monitor.unref();
@@ -103,7 +114,7 @@ export class HostTerminals {
     try {
       if (pty.ready) {
         await Promise.race([pty.ready, ended, new Promise<never>((_, reject) => {
-          timeout = setTimeout(() => reject(unavailable()), 5000);
+          timeout = setTimeout(() => reject(unavailable()), options.readyMs ?? 5000);
         })]);
       }
       if (!session.live()) throw unavailable();
@@ -154,9 +165,9 @@ export class HostTerminals {
     return this.sessions.has(terminalId);
   }
 
-  /** A shell started in this folder has not exited yet. */
-  usesDirectory(directory: string): boolean {
-    return [...this.running.values()].includes(directory);
+  /** A shell started in this folder has not exited yet. `outsideOnly`: one that isn't in a closed space. */
+  usesDirectory(directory: string, outsideOnly = false): boolean {
+    return [...this.running.values()].some(shell => shell.directory === directory && !(outsideOnly && shell.space));
   }
 
   get activeForUpdate(): boolean {

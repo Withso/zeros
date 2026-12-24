@@ -13,8 +13,8 @@ import { cloudPrCheckAnnotations, cloudPrCheckLog, cloudPrDiscover, cloudPrRevie
 import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
 import {
-  remoteHostsAnswer, remoteHostsConnect, remoteHostsFeature, remoteHostsForget, remoteHostsList, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsRead, remoteHostsSshIdentity, remoteHostsSshScan,
-  remoteHostsResync, remoteHostsUncertain, remoteHostsUncertainDismiss, remoteHostsUncertainRetry, remoteHostsUncertainStatus,
+  remoteHostsAnswer, remoteHostsConnect, remoteHostsConsentAnswer, remoteHostsLocalDevices, remoteHostsDisconnect, remoteHostsFeature, remoteHostsForget, remoteHostsHistory, remoteHostsList, remoteHostsMacAccess, remoteHostsOpenWorkspace, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsRemoveMachine, remoteHostsSshIdentity, remoteHostsSshScan,
+  remoteHostsResync, remoteHostsUncertain, remoteHostsUncertainDismiss, remoteHostsUncertainRetry, remoteHostsUncertainStatus, remoteHostsWatch,
 } from "./remote-hosts";
 import { cursorSubscription } from "./cursor-subscription";
 import { providerSubscription } from "./provider-subscription";
@@ -269,20 +269,29 @@ export function registerAllCommands(): void {
   // Remote workspaces (internal feature, enforced in main)
   setCommand("remote_hosts_feature", remoteHostsFeature);
   setCommand("remote_hosts_list", remoteHostsList);
+  setCommand("remote_hosts_mac_access", remoteHostsMacAccess);
   setCommand("remote_hosts_connect", remoteHostsConnect);
+  setCommand("remote_hosts_disconnect", remoteHostsDisconnect);
+  setCommand("remote_hosts_watch", remoteHostsWatch);
   setCommand("remote_hosts_operate", remoteHostsOperate);
   setCommand("remote_hosts_read", remoteHostsRead);
+  setCommand("remote_hosts_open_workspace", remoteHostsOpenWorkspace);
+  setCommand("remote_hosts_prompts", remoteHostsPrompts);
+  setCommand("remote_hosts_history", remoteHostsHistory);
   setCommand("remote_hosts_answer", remoteHostsAnswer);
   setCommand("remote_hosts_pending", remoteHostsPending);
   setCommand("remote_hosts_ssh_identity", remoteHostsSshIdentity);
   setCommand("remote_hosts_ssh_scan", remoteHostsSshScan);
   setCommand("remote_hosts_pair", remoteHostsPair);
+  setCommand("remote_hosts_local_devices", remoteHostsLocalDevices);
+  setCommand("remote_hosts_consent_answer", remoteHostsConsentAnswer);
   setCommand("remote_hosts_pair_answer", remoteHostsPairAnswer);
   setCommand("remote_hosts_pair_cancel", remoteHostsPairCancel);
   setCommand("remote_hosts_pairings", remoteHostsPairings);
   setCommand("remote_hosts_pair_recover", remoteHostsPairRecover);
   setCommand("remote_hosts_pair_abandon", remoteHostsPairAbandon);
   setCommand("remote_hosts_forget", remoteHostsForget);
+  setCommand("remote_hosts_remove_machine", remoteHostsRemoveMachine);
   setCommand("remote_hosts_resync", remoteHostsResync);
   setCommand("remote_hosts_uncertain", remoteHostsUncertain);
   setCommand("remote_hosts_uncertain_status", remoteHostsUncertainStatus);

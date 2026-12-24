@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, constants, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
-import { ensureLocalCliBinDir, localCliInvocation, localCliLauncher } from "../launcher";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ensureLocalCliBinDir, localCliInvocation, localCliLauncher, localCliPathDirectory } from "../launcher";
 
 const roots: string[] = [];
 function temporary(): string {
@@ -30,6 +30,7 @@ async function readLauncher(filename: string): Promise<string> {
   }
 }
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -67,6 +68,33 @@ describe("Local CLI launcher", () => {
     const dataDir = path.join(root, "data");
     expect(await ensureLocalCliBinDir({ dataDir, execPath: path.join(root, "Resources", "zeros-engine") })).toBe(bin);
     expect(readdirSync(root)).toEqual(["Resources"]);
+  });
+
+  it.skipIf(process.platform === "win32")("gives agents a PATH folder without a space, whatever the app's name", async () => {
+    const root = temporary(), plain = path.join(root, "Zeros.app", "Resources"), spaced = path.join(root, "Zeros Alpha's.app", "Resources");
+    vi.stubEnv("HOME", root);
+    for (const resources of [plain, spaced]) fakeRuntime(path.join(resources, "bin", "zeros"));
+    const options = (resources: string) => ({ dataDir: path.join(root, "data"), execPath: path.join(resources, "zeros-engine") });
+    expect(await localCliPathDirectory(options(plain))).toBe(path.join(plain, "bin"));
+    const directory = await localCliPathDirectory(options(spaced));
+    expect(directory).not.toMatch(/\s/);
+    expect(path.basename(path.dirname(directory))).toBe(".zeros-run");
+    // As a Makefile with SHELL := env PATH=$(PATH) /bin/sh has it.
+    const result = spawnSync("/bin/sh", ["-c", "env PATH=$PATH zeros local 'two words' '$HOME'"], { env: { PATH: `${directory}:/usr/bin:/bin` }, encoding: "utf8" });
+    expect(result.stdout, result.stderr).toBe("<local>\n<two words>\n<$HOME>\n");
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the command where Zeros' short folder can't be used, and also below a long home", async () => {
+    const root = temporary(), resources = path.join(root, "Zeros Alpha.app", "Resources"), long = path.join(root, "h".repeat(120));
+    fakeRuntime(path.join(resources, "bin", "zeros"));
+    const options = { dataDir: path.join(root, "data"), execPath: path.join(resources, "zeros-engine") };
+    mkdirSync(long);
+    vi.stubEnv("HOME", long);
+    expect(path.dirname(await localCliPathDirectory(options))).toBe(path.join(realpathSync(long), ".zeros-run"));
+    // Open to others.
+    chmodSync(path.join(long, ".zeros-run"), 0o755);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(await localCliPathDirectory(options)).toBe(path.join(resources, "bin"));
   });
 
   it("generates a private directory and atomically replaces an exact-runtime launcher", async () => {

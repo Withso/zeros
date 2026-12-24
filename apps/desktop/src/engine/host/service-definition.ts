@@ -22,6 +22,8 @@ export interface ServiceSpec {
    * their mounts; elsewhere the supervisor waits for the folder to appear.
    */
   mounts?: readonly string[];
+  /** Runs once at sign-in or boot and once a night at this time, and ends by itself. Otherwise it is kept running. */
+  nightly?: { hour: number; minute: number };
 }
 
 /** A control character could end a line of a definition and start another. */
@@ -46,6 +48,8 @@ export function assertServiceSpec(spec: ServiceSpec, platform: NodeJS.Platform =
   for (const value of [spec.program, spec.workingDirectory, spec.logDirectory]) {
     if (!plain(value) || !abs(value)) throw new Error("Invalid service definition.");
   }
+  if (spec.nightly && !(Number.isInteger(spec.nightly.hour) && spec.nightly.hour >= 0 && spec.nightly.hour < 24 &&
+      Number.isInteger(spec.nightly.minute) && spec.nightly.minute >= 0 && spec.nightly.minute < 60)) throw new Error("Invalid service definition.");
   if (!spec.args.every(plain) || !(spec.mounts ?? []).every(value => plain(value) && abs(value))) throw new Error("Invalid service definition.");
 }
 
@@ -69,13 +73,18 @@ ${[spec.program, ...spec.args].map(arg => "    " + string(arg)).join("\n")}
   </array>
   <key>WorkingDirectory</key>${string(spec.workingDirectory)}
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key>
+${spec.nightly ? `  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>${spec.nightly.hour}</integer>
+    <key>Minute</key><integer>${spec.nightly.minute}</integer>
+  </dict>
+` : `  <key>KeepAlive</key>
   <dict>
     <key>SuccessfulExit</key><false/>
   </dict>
   <key>ThrottleInterval</key><integer>30</integer>
   <key>ExitTimeOut</key><integer>45</integer>
-  <key>StandardOutPath</key>${string("/dev/null")}
+`}  <key>StandardOutPath</key>${string("/dev/null")}
   <key>StandardErrorPath</key>${string(path.posix.join(spec.logDirectory, "launchd-stderr.log"))}
 </dict>
 </plist>
@@ -89,6 +98,23 @@ const systemdArg = (value: string) => `"${systemdText(value).replaceAll("\\", "\
 const systemdPath = (value: string) => value.replaceAll("%", "%%");
 /** One path of a space-separated list setting, quoted. */
 const systemdPathArg = (value: string) => `"${systemdPath(value).replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`;
+
+const two = (value: number) => String(value).padStart(2, "0");
+/** `~/.config/systemd/user/<label>.timer`. Persistent runs a night that the computer slept through at its next chance. */
+export function systemdTimer({ description, nightly }: ServiceSpec): string {
+  if (!nightly) throw new Error("Invalid service definition.");
+  return `[Unit]
+Description=${systemdText(description)}
+
+[Timer]
+OnStartupSec=60
+OnCalendar=*-*-* ${two(nightly.hour)}:${two(nightly.minute)}:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+`;
+}
 
 /**
  * `~/.config/systemd/user/<label>.service`. A permanent exit is never
@@ -104,10 +130,10 @@ ${(spec.mounts ?? []).map(folder => `RequiresMountsFor=${systemdPathArg(folder)}
 StartLimitBurst=10
 
 [Service]
-Type=exec
+Type=${spec.nightly ? "oneshot" : "exec"}
 WorkingDirectory=${systemdPath(spec.workingDirectory)}
 ExecStart=${[spec.program, ...spec.args].map(systemdArg).join(" ")}
-Restart=on-failure
+${spec.nightly ? "TimeoutStartSec=infinity\n" : `Restart=on-failure
 RestartSec=30
 RestartPreventExitStatus=${PERMANENT_SERVICE_EXITS.join(" ")}
 KillMode=mixed
@@ -115,7 +141,7 @@ TimeoutStopSec=45
 
 [Install]
 WantedBy=default.target
-`;
+`}`;
 }
 
 /** One argument as the Microsoft C runtime parses a command line back into argv. */
@@ -130,6 +156,19 @@ export function windowsArg(value: string): string {
   }
   return out + "\\".repeat(slashes * 2) + "\"";
 }
+
+/** Beside the Node of an installation on Windows: starts that Node without a window, and ends (windows-start.cs). */
+export const WINDOWS_START = "zeros-start.exe";
+
+/** A task shows the window of a program that has a console. Where the installation has the program for it, none opens; an older one keeps its start. */
+export function withoutWindow(spec: ServiceSpec, exists: (file: string) => boolean): ServiceSpec {
+  const start = path.win32.join(path.win32.dirname(spec.program), WINDOWS_START);
+  return path.win32.basename(spec.program).toLowerCase() === "node.exe" && exists(start) ? { ...spec, program: start, args: [...spec.args, "--detached"] } : spec;
+}
+
+/** What such a task runs in the end, as a task of an older installation names it. */
+export const withoutStart = (argv: string[]): string[] => path.win32.basename(argv[0] ?? "").toLowerCase() === WINDOWS_START && argv.at(-1) === "--detached"
+  ? [path.win32.join(path.win32.dirname(argv[0]!), "node.exe"), ...argv.slice(1, -1)] : argv;
 
 /**
  * A logon task for `user` (`DOMAIN\name`): limited rights and the logged-on
@@ -150,7 +189,14 @@ export function windowsTaskXml(spec: ServiceSpec, user: string): string {
       <Enabled>true</Enabled>
       <UserId>${xml(user)}</UserId>
     </LogonTrigger>
-  </Triggers>
+${spec.nightly ? `    <CalendarTrigger>
+      <Enabled>true</Enabled>
+      <StartBoundary>2026-01-01T${two(spec.nightly.hour)}:${two(spec.nightly.minute)}:00</StartBoundary>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+` : ""}  </Triggers>
   <Principals>
     <Principal id="Author">
       <UserId>${xml(user)}</UserId>

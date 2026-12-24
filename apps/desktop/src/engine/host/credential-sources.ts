@@ -1,13 +1,16 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { execFile } from "node:child_process";
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { copyFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
 import type Database from "better-sqlite3";
 import { isSecretEnvName } from "../settings/env-names";
+import { antigravityHostTokenFile } from "../agents/adapters/antigravity/host";
 import { hostAdminPaths } from "./admin-channel";
+import { antigravityHostFolder } from "./agent-settings";
 import { CredentialTripwire, secretValueOf, TRIPWIRE_WINDOW } from "./credential-tripwire";
 import { SECURITY_PATH } from "./platform-secrets";
 
@@ -93,6 +96,16 @@ function jsonFileSecrets(path: string, wanted: (key: string) => boolean): Source
 }
 
 const secretNamed = (key: string) => isSecretEnvName(key);
+
+/** The secrets of a login kept as JSON, or its whole text when it isn't JSON. */
+function loginSecrets(text: string): string[] {
+  try {
+    return jsonSecrets(JSON.parse(text), secretNamed);
+  } catch {
+    return text.length >= TRIPWIRE_WINDOW ? [text] : [];
+  }
+}
+
 /** OpenCode names its secrets `key`, `access`, `refresh` and `token` (2.4.4, and its older auth.json). */
 const openCodeSecret = (key: string) => key === "key" || key === "access" || key === "refresh" || key === "token";
 
@@ -214,10 +227,11 @@ async function copiedDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch
 }
 
 /**
- * Where the host account's Claude, Codex and OpenCode logins live, as the
- * pinned versions read them: Claude Code 2.1.341 (`.credentials.json`, and an
- * API key in `.claude.json`), Codex 0.175.0 (`auth.json`) and OpenCode 2.4.4
- * (its database, and a leftover `auth.json` it would import).
+ * Where the host account's provider logins live, as the pinned versions read
+ * them: Claude Code 2.1.341 (`.credentials.json`, and an API key in
+ * `.claude.json`), Codex 0.175.0 (`auth.json`), OpenCode 2.4.4 (its database,
+ * and a leftover `auth.json` it would import), Cursor, Antigravity 1.5.23 and
+ * the Gemini CLI 0.74.1 (`oauth_creds.json`, or its encrypted file).
  */
 export function providerCredentialSources(
   env: NodeJS.ProcessEnv = process.env, home: string = homedir(), open: ReadOnlySqlite = readOnlySqlite,
@@ -232,6 +246,11 @@ export function providerCredentialSources(
   const legacy = join(openCodeData, "auth.json");
   // Where `Cursor.auth.login` saves the key it mints (SDK 1.5.6, on every platform), and the only file it writes.
   const cursorAuth = join(home, ".cursor", "sdk", "auth.json");
+  // Where SDK 1.6.1 says Cursor's own command line keeps its sign-in.
+  const cursorCli = [join(env.XDG_CONFIG_HOME || join(home, ".config"), "cursor", "auth.json"), join(home, ".cursor", "auth.json"),
+    ...(env.APPDATA ? [join(env.APPDATA, "Cursor", "auth.json")] : [])];
+  const antigravity = [join(home, ".gemini"), antigravityHostFolder(home)].map(antigravityHostTokenFile);
+  const gemini = ["oauth_creds.json", "gemini-credentials.json"].map(file => join(env.GEMINI_CLI_HOME || home, ".gemini", file));
   return [
     { name: "Claude credentials file", watch: [join(claudeDir, ".credentials.json")],
       read: () => jsonFileSecrets(join(claudeDir, ".credentials.json"), secretNamed) },
@@ -241,6 +260,46 @@ export function providerCredentialSources(
     ...(openCodeDb ? [{ name: "OpenCode credential database", watch: [openCodeDb, `${openCodeDb}-wal`], read: (scratch: string) => openCodeDatabaseSecrets(openCodeDb, open, scratch) }] : []),
     { name: "OpenCode auth.json", watch: [legacy], read: () => jsonFileSecrets(legacy, openCodeSecret) },
     { name: "Cursor SDK auth.json", watch: [cursorAuth], read: () => jsonFileSecrets(cursorAuth, key => key === "apiKey") },
+    { name: "Cursor sign-in", watch: cursorCli, read: () => everySecret(cursorCli.map(file => jsonFileSecrets(file, secretNamed))) },
+    { name: "Antigravity sign-in", watch: antigravity, read: () => everySecret(antigravity.map(file => textFileSecrets(file, text => loginSecrets(text.trim())))) },
+    { name: "Gemini CLI sign-in", watch: gemini, read: () => everySecret(gemini.map(file => textFileSecrets(file, text => loginSecrets(text.trim())))) },
+  ];
+}
+
+/** What several files hold together: none of it while one can't be read. */
+function everySecret(found: SourceValues[]): SourceValues {
+  if (found.includes(null)) return null;
+  return found.includes(TOO_LARGE) ? TOO_LARGE : found.flatMap(values => values as string[]);
+}
+
+/** What `found` picks out of a text file; [] when it doesn't exist, null when it can't be read now. */
+function textFileSecrets(path: string, found: (text: string) => string[]): SourceValues {
+  try {
+    const text = smallFileText(path);
+    return text === TOO_LARGE ? TOO_LARGE : found(text).filter(value => value.length >= TRIPWIRE_WINDOW);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+  }
+}
+
+const matches = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map(match => match[1]!);
+const passwordIn = (address: string) => {
+  try { return [decodeURIComponent(new URL(address).password)]; } catch { return []; }
+};
+
+/** Where `gh` and Git keep this account's logins in files. One in the system's key store isn't covered. */
+export function gitCredentialSources(env: NodeJS.ProcessEnv = process.env, home: string = homedir(), platform: NodeJS.Platform = process.platform): CredentialSource[] {
+  const config = env.XDG_CONFIG_HOME || join(home, ".config");
+  const gh = join(env.GH_CONFIG_DIR || (platform === "win32" && !env.XDG_CONFIG_HOME && env.APPDATA ? join(env.APPDATA, "GitHub CLI") : join(config, "gh")), "hosts.yml");
+  const source = (name: string, file: string, found: (text: string) => string[]) => ({ name, watch: [file], read: () => textFileSecrets(file, found) });
+  const addresses = (text: string) => text.split(/\r?\n/).flatMap(passwordIn);
+  const passwords = (text: string) => matches(text, /(?:^|\s)password\s+"?([^\s"]+)/g);
+  return [
+    source("GitHub CLI login", gh, text => matches(text, /^\s*oauth_token:\s*["']?([^\s"']+)/gm)),
+    source(".git-credentials", join(home, ".git-credentials"), addresses),
+    source("Git credentials file", join(config, "git", "credentials"), addresses),
+    source(".netrc", join(home, ".netrc"), passwords),
+    ...(platform === "win32" ? [source("_netrc", join(home, "_netrc"), passwords)] : []),
   ];
 }
 
@@ -252,7 +311,7 @@ export type KeychainRead = (service: string) => Promise<string | null>;
 
 export const readKeychainItem: KeychainRead = service => new Promise(done => {
   execFile(SECURITY_PATH, ["find-generic-password", "-s", service, "-w"],
-    { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, timeout: 30_000, maxBuffer: MAX_FILE_BYTES }, (error, stdout) =>
+    { env: { HOME: homedir(), PATH: "/usr/bin:/bin", LC_ALL: "C" }, timeout: 30_000, maxBuffer: MAX_FILE_BYTES }, (error, stdout) =>
       done(error ? null : String(stdout).trim()));
 });
 
@@ -266,11 +325,7 @@ export function claudeKeychainSource(read: KeychainRead = readKeychainItem): Cre
   return { name: "Claude login in the macOS Keychain", watch: [], read: async () => {
     const text = await read(CLAUDE_KEYCHAIN_SERVICE);
     if (!text) return [];
-    try {
-      return jsonSecrets(JSON.parse(text), secretNamed);
-    } catch {
-      return text.length >= TRIPWIRE_WINDOW ? [text] : [];
-    }
+    return loginSecrets(text);
   } };
 }
 
@@ -328,7 +383,7 @@ function digestOf(watch: string[]): string | null {
 
 /**
  * The tripwire a host's sessions use: the host's own secrets, registered by
- * its launch path, plus the host account's provider logins and environment.
+ * its launch path, plus the host account's provider, Git and GitHub logins and environment.
  * Logins are read again at every turn start and, during a turn, when one of
  * their files changes (checked at most every five seconds).
  */
@@ -339,11 +394,12 @@ export class HostCredentialTripwire extends CredentialTripwire {
   private readonly logins: CredentialSource[];
   private checkedAt = -Infinity;
   private scratch: string | undefined;
+  private own: string | undefined;
   /** Sources being read off the event loop; a source isn't read again until its read settles. */
   private readonly reading = new Map<string, Promise<void>>();
 
   constructor(
-    providerSources: CredentialSource[] = providerCredentialSources(),
+    sources: CredentialSource[] = [...providerCredentialSources(), ...gitCredentialSources()],
     env: NodeJS.ProcessEnv = process.env,
     log: (line: string) => void = line => console.error(line),
     platform: NodeJS.Platform = process.platform,
@@ -351,7 +407,7 @@ export class HostCredentialTripwire extends CredentialTripwire {
     keychain: KeychainRead = readKeychainItem,
   ) {
     super(log);
-    this.logins = [...providerSources, ...(platform === "darwin" ? [claudeKeychainSource(keychain)] : [])];
+    this.logins = [...sources, ...(platform === "darwin" ? [claudeKeychainSource(keychain)] : [])];
     for (const { name, value } of environmentSecrets(env)) this.add(name, value);
   }
 
@@ -376,7 +432,7 @@ export class HostCredentialTripwire extends CredentialTripwire {
 
   /**
    * The host profile's runtime folder: where a source copies a file to read
-   * it (until set, the system's temporary folder), and where this run's admin
+   * it (until set, a private one of its own), and where this run's admin
    * channel token is, which is covered from then on. Copies a stopped host
    * left there are removed first.
    */
@@ -409,7 +465,7 @@ export class HostCredentialTripwire extends CredentialTripwire {
       // forced check also compares what the files hold.
       const digest = digestOf(source.watch);
       if (unchanged && digest !== null && this.digests.get(source.name) === digest) continue;
-      const values = source.read(this.scratch ?? tmpdir());
+      const values = source.read(this.scratch ?? (this.own ??= createPrivateDirectory("logins-")));
       if (!(values instanceof Promise)) {
         this.apply(source.name, current, digest, values);
         continue;

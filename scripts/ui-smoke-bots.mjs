@@ -135,7 +135,10 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       const selected = radios.find((radio) => radio.getAttribute("aria-checked") === "true");
       const stage = el.querySelector("[data-bots-creator-stage] canvas");
       return {
-        tiles: radios.map((radio) => [radio.dataset.value, radio.querySelector("canvas")?.dataset.pose]),
+        tiles: radios.map((radio) => {
+          const canvas = radio.querySelector("canvas"), box = canvas?.getBoundingClientRect();
+          return [radio.dataset.value, canvas?.dataset.pose, !!box && radio.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))];
+        }),
         selected: selected?.dataset.value, selectedPose: selected?.querySelector("canvas")?.dataset.pose,
         follow: stage?.dataset.follow, previewPose: stage?.dataset.pose,
       };
@@ -164,12 +167,12 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       expect(covered / samples).toBeGreaterThan(0.9);
       return changed.size;
     };
-    // The gallery opens with all six states: thinking and done in every dozen tiles, one sleeping and one blocked plush, never needs you.
+    // The gallery opens with all six states: thinking and done wherever it is in view, one sleeping and one blocked plush, never needs you.
     const special = ["thinking", "done"];
     const openingTiles = (await sample()).tiles, opening = openingTiles.map(([, pose]) => pose);
     expect(new Set(opening)).toEqual(new Set(["idle", "working", ...special, "sleeping", "failed"]));
-    for (const state of special) expect(opening.slice(0, 12)).toContain(state);
-    for (const state of special) expect(opening.slice(19)).toContain(state);
+    // Which tiles show them is chance, but some tile in view always does.
+    for (const state of special) expect(openingTiles.filter(([, , inView]) => inView).map(([, pose]) => pose)).toContain(state);
     for (const rest of ["sleeping", "failed"]) {
       expect(openingTiles.filter(([, pose]) => pose === rest)).toHaveLength(1);
       expect(openingTiles.filter(([type, pose]) => pose === rest && cogs.has(type))).toEqual([]);

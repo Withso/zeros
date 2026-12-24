@@ -1,0 +1,337 @@
+import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteWorkspaceKey, type RemoteDestination, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+import { terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
+import { notifyRemoteRouter, type RemoteTerminalPort, type RemoteWireRecord } from "./remote-router";
+import type { RemoteHostAgents, TerminalAgent } from "./remote-host-agents";
+import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
+
+type Size = { cols: number; rows: number };
+type Change = { ok: boolean; reason?: string; result?: unknown };
+type Page = { terminalId: string; output: string; next: number; gap: boolean };
+interface Host {
+  terminal(key: string, params: TerminalQuery): Promise<Page | { terminals: { terminalId: string }[] }>;
+  operate(destination: RemoteDestination, operation: string, params: Record<string, unknown>): Promise<Change>;
+  connected(value: unknown): boolean;
+  readonly hostAgents: Pick<RemoteHostAgents, "connected" | "openTerminal" | "write" | "resize" | "cancel" | "output" | "runs">;
+}
+
+const WRITE_CHARS = 8192;
+const FAST_MS = 50;
+const IDLE_MS = 1_000;
+/** The host ends a shell once its controller may no longer use it. */
+const ACCESS_ENDED = new Set(["capability-not-granted", "expired", "revoked", "unknown-workspace"]);
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+interface Session {
+  readonly id: string;
+  readonly target: RemoteWorkspaceTarget;
+  /** A sign-in on the computer itself, whose target names no workspace. */
+  readonly signsIn?: TerminalAgent;
+  /** The host's own name for the shell. Undefined before it opens and once it ended. */
+  terminalId?: string;
+  next: number;
+  ended: boolean;
+  closed: boolean;
+  opening?: Promise<RemoteWireRecord>;
+  /** Sent one at a time: two writes in flight could arrive the other way round. */
+  waiting: ({ data: string } | { size: Size })[];
+  sending: boolean;
+  reading: boolean;
+  delay: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const clamp = (value: number, max: number) => Math.min(Math.max(Math.floor(value) || 0, 2), max);
+const bounded = ({ cols, rows }: Size): Size => ({ cols: clamp(cols, 500), rows: clamp(rows, 200) });
+const nameOf = (terminal: Pick<Session, "id">) => parseRemoteScopedId(terminal.id)!.id;
+
+/**
+ * Shells on paired computers, for the ordinary terminal views. The host names
+ * a shell and keeps its latest output, so a view asks for what follows the
+ * last it showed, and only while it is shown.
+ */
+export class RemoteTerminals implements RemoteTerminalPort {
+  private readonly sessions = new Map<string, Session>();
+  private readonly shown = new Map<string, number>();
+  private readonly signIns = new Map<string, { provider: TerminalAgent; failed(error: unknown): void }>();
+
+  constructor(private readonly host: Host) {}
+
+  /** Names a sign-in on the computer itself, for a terminal view to open; `failed` hears why it didn't start. Killing it ends the sign-in. */
+  signIn(hostId: string, provider: TerminalAgent, failed: (error: unknown) => void): { sessionId: string; cwd: string } {
+    const target = { hostId, workspaceId: crypto.randomUUID() }, sessionId = remoteScopedId(target, "sign-in");
+    this.signIns.set(sessionId, { provider, failed });
+    return { sessionId, cwd: remoteWorkspaceKey(target) };
+  }
+
+  isSignIn(sessionId: string): boolean {
+    return this.signIns.has(sessionId);
+  }
+
+  /** Opens a shell, or shows again the one this session already has. */
+  create(sessionId: string, cwd: string, size: Size): Promise<RemoteWireRecord> {
+    const target = this.target(sessionId);
+    if (cwd !== remoteWorkspaceKey(target) || parseRemoteWorkspaceKey(cwd)?.relativePath !== "") throw remoteUnavailableError();
+    let session = this.sessions.get(sessionId);
+    if (!session) {
+      const signsIn = this.signIns.get(sessionId)?.provider;
+      session = { id: sessionId, target, ...(signsIn && { signsIn }), next: 0, ended: false, closed: false, waiting: [], sending: false, reading: false, delay: FAST_MS };
+      const name = nameOf(session);
+      if (UUID.test(name)) session.terminalId = name;
+      this.sessions.set(sessionId, session);
+    }
+    const opened = session;
+    return opened.opening ??= this.open(opened, bounded(size)).catch(error => {
+      this.signIns.get(sessionId)?.failed(error);
+      throw error;
+    }).finally(() => {
+      opened.opening = undefined;
+      if (opened.closed) return;
+      void this.send(opened);
+      this.schedule(opened, FAST_MS);
+    });
+  }
+
+  private async open(session: Session, size: Size): Promise<RemoteWireRecord> {
+    clearTimeout(session.timer);
+    const created = { type: "PTY_CREATED", sessionId: session.id, pid: 0, cwd: remoteWorkspaceKey(session.target), ...size };
+    if (session.terminalId) {
+      const replay = await this.replay(session);
+      if (replay !== null) {
+        session.waiting.push({ size });
+        return { ...created, reattached: true, replay };
+      }
+    }
+    session.terminalId = undefined;
+    session.waiting = [];
+    const { terminalId } = terminalResults.PTY_CREATE.parse(await this.change(session, { operation: "PTY_CREATE", params: size }));
+    Object.assign(session, { terminalId, next: 0, ended: false, delay: FAST_MS });
+    // Its tab was closed while it opened.
+    if (session.closed) void this.end(session, terminalId);
+    return created;
+  }
+
+  /** All the host still holds, or null once the shell is gone. */
+  private async replay(session: Session): Promise<string | null> {
+    const terminalId = session.terminalId!;
+    try {
+      let replay = "", after = 0;
+      for (;;) {
+        const page = await this.page(session, terminalId, after);
+        replay = page.gap && after > 0 ? page.output : replay + page.output;
+        after = page.next;
+        if (!page.output) break;
+      }
+      session.next = after;
+      return replay;
+    } catch (error) {
+      if (await this.gone(session, terminalId)) return null;
+      throw error;
+    }
+  }
+
+  write(sessionId: string, data: string): void {
+    const session = this.live(sessionId);
+    const last = session.waiting.at(-1);
+    if (last && "data" in last) last.data += data;
+    else session.waiting.push({ data });
+    void this.send(session);
+  }
+
+  resize(sessionId: string, size: Size): void {
+    const session = this.live(sessionId);
+    if ("size" in (session.waiting.at(-1) ?? {})) session.waiting.pop();
+    session.waiting.push({ size: bounded(size) });
+    void this.send(session);
+  }
+
+  kill(sessionId: string): void {
+    this.target(sessionId);
+    const session = this.sessions.get(sessionId);
+    const name = parseRemoteScopedId(sessionId)!.id;
+    const terminalId = session ? session.terminalId : UUID.test(name) ? name : undefined;
+    if (session) this.drop(session);
+    this.signIns.delete(sessionId);
+    if (terminalId) void this.end(session ?? { id: sessionId, target: this.target(sessionId) }, terminalId);
+  }
+
+  watch(sessionId: string): () => void {
+    this.shown.set(sessionId, (this.shown.get(sessionId) ?? 0) + 1);
+    this.wake(sessionId);
+    let watching = true;
+    return () => {
+      if (!watching) return;
+      watching = false;
+      const left = this.shown.get(sessionId)! - 1;
+      if (left) this.shown.set(sessionId, left);
+      else this.shown.delete(sessionId);
+    };
+  }
+
+  /** The names the views know a workspace's shells by. One that ended stays until its tab is closed. */
+  async named(target: RemoteWorkspaceTarget, terminalIds: readonly string[]): Promise<{ sessionId: string; exited?: true }[]> {
+    const here = () => [...this.sessions.values()].filter(({ target: { hostId, workspaceId } }) => hostId === target.hostId && workspaceId === target.workspaceId);
+    // One listed before its own create answered would otherwise look like another shell.
+    await Promise.allSettled(here().map(session => session.opening));
+    const known = here();
+    const names = new Set(known.map(session => session.terminalId));
+    return [
+      ...known.map(({ id, ended }) => ended ? { sessionId: id, exited: true as const } : { sessionId: id }),
+      ...terminalIds.filter(id => !names.has(id)).map(id => ({ sessionId: remoteScopedId(target, id) })),
+    ];
+  }
+
+  /** The host's connection or grant changed. */
+  accessChanged(hostId: string, listed: boolean, workspaceId?: string): void {
+    for (const session of [...this.sessions.values()]) {
+      if (session.target.hostId !== hostId || (workspaceId !== undefined && session.target.workspaceId !== workspaceId)) continue;
+      if (listed) this.wake(session.id);
+      else this.drop(session);
+    }
+  }
+
+  close(): void {
+    for (const session of [...this.sessions.values()]) this.drop(session);
+    this.shown.clear();
+    this.signIns.clear();
+  }
+
+  private target(sessionId: string): RemoteWorkspaceTarget {
+    let parsed: ReturnType<typeof parseRemoteScopedId>;
+    try {
+      parsed = parseRemoteScopedId(sessionId);
+    } catch {
+      throw remoteUnavailableError();
+    }
+    if (!parsed) throw remoteUnavailableError();
+    return { hostId: parsed.hostId, workspaceId: parsed.workspaceId };
+  }
+
+  private live(sessionId: string): Session {
+    this.target(sessionId);
+    const session = this.sessions.get(sessionId);
+    if (!session?.terminalId && !session?.opening) throw remoteUnavailableError();
+    return session;
+  }
+
+  private drop(session: Session): void {
+    session.closed = true;
+    session.waiting = [];
+    clearTimeout(session.timer);
+    if (this.sessions.get(session.id) === session) this.sessions.delete(session.id);
+  }
+
+  private async page(session: Session, terminalId: string, after: number): Promise<Page> {
+    return session.signsIn ? this.host.hostAgents.output(session.target.hostId, terminalId, after)
+      : await this.host.terminal(remoteWorkspaceKey(session.target), { terminalId, after }) as Page;
+  }
+
+  private async change(session: Pick<Session, "target" | "signsIn">, change: TerminalChange): Promise<unknown> {
+    if (session.signsIn) return this.changeSignIn(session.target.hostId, session.signsIn, change);
+    const { operation, params } = change;
+    const { ok, reason, result } = await this.host.operate({ kind: "workspace", ...session.target }, operation, params);
+    if (ok) return result;
+    if (reason === "unsupported") throw remoteUnsupportedError(operation);
+    throw new RemoteRefusedError(reason ?? "refused");
+  }
+
+  private changeSignIn(hostId: string, provider: TerminalAgent, { operation, params }: TerminalChange): Promise<unknown> {
+    const { hostAgents } = this.host;
+    switch (operation) {
+      case "PTY_CREATE": return hostAgents.openTerminal(hostId, provider, params);
+      case "PTY_WRITE": return hostAgents.write(hostId, params.terminalId, params.data);
+      case "PTY_RESIZE": return hostAgents.resize(hostId, params.terminalId, params);
+      case "PTY_KILL": return hostAgents.cancel(hostId, params);
+    }
+  }
+
+  private async end(session: Pick<Session, "id" | "target" | "signsIn">, terminalId: string): Promise<void> {
+    await this.change(session, { operation: "PTY_KILL", params: { terminalId } }).catch(() => { /* It ended, or the host ends it with the connection. */ });
+  }
+
+  private async send(session: Session): Promise<void> {
+    if (session.sending || session.opening) return;
+    session.sending = true;
+    try {
+      while (session.terminalId && !session.closed && session.waiting.length) {
+        const { terminalId } = session;
+        const next = session.waiting[0]!;
+        if ("size" in next) {
+          session.waiting.shift();
+          await this.change(session, { operation: "PTY_RESIZE", params: { terminalId, ...next.size } });
+          continue;
+        }
+        const data = firstPart(next.data);
+        next.data = next.data.slice(data.length);
+        if (!next.data) session.waiting.shift();
+        await this.change(session, { operation: "PTY_WRITE", params: { terminalId, data: data.replace(/[\uD800-\uDFFF]/gu, "\uFFFD") } });
+        this.wake(session.id);
+      }
+    } catch {
+      // It may have run, so it isn't sent again, and what was typed after it would mean something else without it.
+      session.waiting = [];
+      this.wake(session.id);
+    } finally {
+      session.sending = false;
+    }
+  }
+
+  private wake(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    session.delay = FAST_MS;
+    this.schedule(session, 0);
+  }
+
+  private schedule(session: Session, delay: number): void {
+    clearTimeout(session.timer);
+    if (!session.reading && this.readable(session)) session.timer = setTimeout(() => void this.read(session), delay);
+  }
+
+  private readable(session: Session): boolean {
+    return !!session.terminalId && !session.opening && !session.closed && this.shown.has(session.id) &&
+      (session.signsIn ? this.host.hostAgents.connected(session.target.hostId) : this.host.connected(session.id));
+  }
+
+  private async read(session: Session): Promise<void> {
+    if (session.reading || !this.readable(session)) return;
+    const terminalId = session.terminalId!;
+    session.reading = true;
+    try {
+      const page = await this.page(session, terminalId, session.next);
+      if (session.terminalId !== terminalId || session.closed || session.opening) return;
+      session.next = page.next;
+      if (page.output) {
+        session.delay = FAST_MS;
+        // What came before is lost, so the screen starts over.
+        notifyRemoteRouter({ type: "PTY_DATA", sessionId: session.id, data: page.gap ? `\x1bc${page.output}` : page.output });
+      }
+    } catch {
+      session.delay = IDLE_MS;
+      if (await this.gone(session, terminalId) && session.terminalId === terminalId && !session.closed && !session.opening) {
+        Object.assign(session, { ended: true, terminalId: undefined, waiting: [] });
+        notifyRemoteRouter({ type: "PTY_EXIT", sessionId: session.id, exitCode: null, signal: null });
+      }
+    } finally {
+      session.reading = false;
+      this.schedule(session, session.delay);
+      session.delay = Math.min(session.delay * 2, IDLE_MS);
+    }
+  }
+
+  /** Whether a shell that could not be read has ended. A lost connection says nothing about it. */
+  private async gone(session: Session, terminalId: string): Promise<boolean> {
+    try {
+      if (session.signsIn) return !await this.host.hostAgents.runs(session.target.hostId, terminalId);
+      const listed = await this.host.terminal(remoteWorkspaceKey(session.target), {});
+      return "terminals" in listed && !listed.terminals.some(row => row.terminalId === terminalId);
+    } catch (error) {
+      return error instanceof RemoteRefusedError && ACCESS_ENDED.has(error.reason);
+    }
+  }
+}
+
+/** At most one write, never half of a character. */
+function firstPart(data: string): string {
+  const last = data.charCodeAt(WRITE_CHARS - 1);
+  return data.slice(0, data.length > WRITE_CHARS && last >= 0xd800 && last <= 0xdbff ? WRITE_CHARS - 1 : WRITE_CHARS);
+}

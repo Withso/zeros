@@ -37,6 +37,7 @@
 // settings deep links (settings-page redirects them here).
 
 import { ArchiveLineText } from "../dashboard/archive-line";
+import { workspaceTitles } from "../dashboard/dashboard-model";
 import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../team/organization-capabilities";
@@ -367,29 +368,14 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
   const chats = useChats();
   const openWorkspace = useOpenWorkspace();
 
-  // Title join — same derivation as the Dashboard's row builder: the
-  // most-recently-updated chat in the worktree folder names the row.
   const groups = useMemo(() => {
-    const titleByFolder = new Map<
-      string,
-      { title: string; updatedAt: number }
-    >();
-    for (const c of chats) {
-      const title = (c.title ?? "").trim();
-      if (!c.folder || !title || title === "Untitled") continue;
-      const prev = titleByFolder.get(c.folder);
-      const updatedAt = c.updatedAt ?? 0;
-      if (!prev || updatedAt > prev.updatedAt)
-        titleByFolder.set(c.folder, { title, updatedAt });
-    }
+    const titleOf = workspaceTitles(chats);
     const rows = [...workspaces, ...(showArchived ? history : [])]
       .map((w): ListRow => {
         const branch = branchDisplayName(w.branch);
         return {
           workspace: w,
-          title: isLocalMainWorkspace(w)
-            ? branch
-            : titleByFolder.get(w.path)?.title || branch,
+          title: titleOf(w),
           branch,
           ts: w.lastActiveAt ?? w.createdAt,
         };

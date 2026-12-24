@@ -20,6 +20,8 @@ export async function olderRelease(checkout: string) {
         export { RemoteCreateFlow } from "./apps/desktop/src/renderer/features/remote-hosts/remote-create";
         export { testController, socketCarrier, pairWithHarness } from "./apps/desktop/electron/remote-hosts/__tests__/controller-fixtures";
         export { startHarness } from "./apps/desktop/src/engine/transport/__tests__/remote-host-fixtures";
+        export { runInternalHost } from "./apps/desktop/src/engine/host/internal-launch";
+        export { runRelayHost } from "./apps/desktop/src/engine/host/relay-host";
         export { openHostStateDb } from "./apps/desktop/src/engine/host/host-db";` },
       outfile, bundle: true, platform: "node", format: "esm", logLevel: "silent", external: ["better-sqlite3", "vitest", "electron", "node-pty"],
       nodePaths: [path.join(here, "node_modules"), path.join(here, "packages/protocol/node_modules")],
@@ -33,7 +35,8 @@ export async function olderRelease(checkout: string) {
       } }],
     });
     return await import(/* @vite-ignore */ pathToFileURL(outfile).href) as typeof import("./controller-fixtures") &
-      Pick<typeof import("../../../src/engine/transport/__tests__/remote-host-fixtures"), "startHarness"> & Pick<typeof import("../../../src/engine/host/host-db"), "openHostStateDb"> & {
+      Pick<typeof import("../../../src/engine/transport/__tests__/remote-host-fixtures"), "startHarness"> & Pick<typeof import("../../../src/engine/host/host-db"), "openHostStateDb"> &
+      Pick<typeof import("../../../src/engine/host/internal-launch"), "runInternalHost"> & Pick<typeof import("../../../src/engine/host/relay-host"), "runRelayHost"> & {
         RemoteCreateFlow: new (ops: object, input: object) => { run(): Promise<unknown> };
       };
   } finally { fs.rmSync(out, { recursive: true, force: true }); }

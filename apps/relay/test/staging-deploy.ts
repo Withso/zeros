@@ -238,7 +238,8 @@ export async function runStage(
 export async function accountReady(origin: string, wait = delay) {
   stagingTarget(origin);
   const live = origin.startsWith("https:");
-  const end = performance.now() + (live ? 45000 : 20000);
+  // Not every edge answers with the new version within a minute.
+  const end = performance.now() + (live ? 100000 : 20000);
   let consecutive = 0;
   do {
     const results = await Promise.all(

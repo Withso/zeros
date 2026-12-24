@@ -12,7 +12,7 @@ import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/intera
 import { randomUUID } from "node:crypto";
 import { cloudModeId, cloudPermissionMode, cloudSessionModes, type CloudPermissionMode, type AttentionUpdate, type BackgroundTasksUpdate, type InitializeResponse, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import { createMessage, type AgentCompactMessage, type AgentLoadSessionMessage, type AgentNewSessionMessage, type AgentPromptMessage, type AgentSteerMessage, type BridgeAgentFailure, type BridgeMessage, type SteerOutcome } from "@zeros/protocol/messages";
-import { cloudFailureMessage, type CloudMcpFailure, type CloudV2Actor, type CloudV2Agent, type CloudV2ContextReason, type CloudV2TurnLease, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
+import { cloudFailureMessage, type CloudV2TurnFailure, type CloudMcpFailure, type CloudV2Actor, type CloudV2Agent, type CloudV2ContextReason, type CloudV2TurnLease, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import type { Driver, CodexCatalog } from "./drivers/driver";
 import { agentTiming, type TimingObserver, type TimingSpan } from "./agent-timings";
@@ -33,7 +33,7 @@ import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-t
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { authoredPathsFromMessages, backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
-import { providerAvailability, providerFailure } from "./provider-failure";
+import { nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { parseEnv } from "node:util";
 import type { WorkspaceApiEnvironment } from "./credentials/workspace-api";
@@ -83,6 +83,8 @@ interface Runtime {
   waiters: Map<string, Waiter[]>;
   turnTiming?: TimingSpan;
   turnFailureNotice?: BridgeAgentFailure;
+  /** The agent wrote, thought or used a tool in the running turn. */
+  answered?: boolean;
   outboxSteering?: Promise<void>;
   checkpointTurnId?: string;
   backgroundCheckpointTurnId?: string;
@@ -115,7 +117,7 @@ export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string;
 type OutboxDispatch = (entry: InboxEntry, reuseContextId?: string) => Promise<boolean | OutboxAssignment>;
 const contextCode = (error: unknown) => error && typeof error === "object" && "contextCode" in error ? error.contextCode : undefined;
 
-const VERSIONS = { codex: "0.179.0", claude: "0.3.353", cursor: "1.6.1" };
+const VERSIONS = { codex: "0.179.0", claude: "0.3.356", cursor: "1.6.1" };
 const NAMES = { codex: "Codex", claude: "Claude", cursor: "Cursor" };
 const MODEL_ENV = { codex: "OPENAI_MODEL", claude: "ANTHROPIC_MODEL", cursor: "CURSOR_MODEL" };
 const initialized = (agentId: CloudV2Agent): InitializeResponse => ({
@@ -158,7 +160,7 @@ export class Agents {
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
   private personal?: PersonalEnvironments;
-  private outboxStop?: (chatId: string, throughEpoch: string) => Promise<string>;
+  private outboxStop?: (chatId: string, throughEpoch: string, byPerson: boolean) => Promise<string>;
   private readonly chatMutations = new Map<string, Promise<unknown>>();
   private readonly mutationEpochs = new Map<string, number>();
   private readonly outboxOpenings = new Map<string, Promise<void>>();
@@ -354,7 +356,9 @@ export class Agents {
   }
 
   /** Team sharing slice B: where an activated turn's lease comes from. */
-  setExecutionContexts(contexts?: ExecutionContexts, personal?: PersonalEnvironments, log?: (line: string) => void): void { this.contexts = contexts; this.personal = personal; this.log = log; }
+  setExecutionContexts(contexts?: ExecutionContexts, personal?: PersonalEnvironments, log?: (line: string) => void,
+    onTurnFailure?: (failure: CloudV2TurnFailure) => void): void { this.contexts = contexts; this.personal = personal; this.log = log; this.onTurnFailure = onTurnFailure; }
+  private onTurnFailure?: (failure: CloudV2TurnFailure) => void;
   /** Worker journal: closed classes and codes only. */
   private log?: (line: string) => void;
   /** An activated workspace: every turn runs as the person the control plane names, never as the config's login. */
@@ -362,7 +366,7 @@ export class Agents {
   /** Between an activated chat's turns no driver exists; selections apply at the next open. */
   private idle(route: Runtime): boolean { return this.acting && !route.context; }
 
-  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: (chatId: string, throughEpoch: string) => Promise<string>): void {
+  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: (chatId: string, throughEpoch: string, byPerson: boolean) => Promise<string>): void {
     this.outboxDispatch = dispatch; this.outboxStop = stop;
   }
 
@@ -441,7 +445,7 @@ export class Agents {
       try {
         await this.store.stop(chatId);
         if (this.outboxStop) {
-          const epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId));
+          const epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId), false);
           await this.store.stopOutbox(chatId, epoch);
         }
       } finally {
@@ -561,12 +565,13 @@ export class Agents {
     } else this.pump(route);
   }
 
-  async stopOutbox(chatId: string, epoch: string): Promise<void> {
+  /** `epoch`: the number the control plane gave this Stop. Null when it no longer accepts this process: all it holds ends, unnumbered. */
+  async stopOutbox(chatId: string, epoch: string | null): Promise<void> {
     const route = this.chats.get(chatId), active = route?.active;
-    const freshEpoch = BigInt(this.store.deliveryEpoch(chatId)) < BigInt(epoch);
+    const freshEpoch = epoch === null || BigInt(this.store.deliveryEpoch(chatId)) < BigInt(epoch);
     if (freshEpoch) this.cancelWaitingOpens(chatId);
     const interrupt = !!route && (active ? (active.outbox
-      ? BigInt(active.outbox.epoch) < BigInt(epoch)
+      ? epoch === null || BigInt(active.outbox.epoch) < BigInt(epoch)
       : active.cancelRequested || freshEpoch) : this.hasBackgroundOrPending(route) && freshEpoch);
     const running = !!route?.nativeRunning;
     if (!interrupt || !route) {
@@ -595,12 +600,7 @@ export class Agents {
   }
 
   async fenceOutbox(): Promise<void> {
-    const epochs = new Map<string, bigint>();
-    for (const { chatId, entry } of this.store.outboxEntries()) {
-      const epoch = BigInt(entry.outbox!.epoch) + 1n;
-      if (epoch > (epochs.get(chatId) ?? -1n)) epochs.set(chatId, epoch);
-    }
-    await Promise.all([...epochs].map(([chatId, epoch]) => this.stopOutbox(chatId, epoch.toString())));
+    await Promise.all([...new Set(this.store.outboxEntries().map(({ chatId }) => chatId))].map(chatId => this.stopOutbox(chatId, null)));
   }
 
   async handle(client: AppClient, message: BridgeMessage): Promise<void> {
@@ -781,7 +781,7 @@ export class Agents {
           if (route && (route.agentId !== message.agentId || (message.chatId && route.chatId !== message.chatId))) throw new WorkspaceError("session-expired", "The execution does not belong to this conversation.");
           // Closing a view is not Stop in a shared headless workspace. The
           // explicit userStop flag also covers Stop before creation replied.
-          if (route && message.userStop) await this.closeChat(route.chatId);
+          if (route && message.userStop) await this.closeChat(route.chatId, false, true);
           else if (!id && !route && message.chatId && message.userStop && this.store.metadata(message.chatId)?.chat?.agentId === message.agentId) {
             this.cancelWaitingOpens(message.chatId);
             await this.store.stop(message.chatId);
@@ -804,12 +804,12 @@ export class Agents {
   }
 
   /** Shutdown keeps each chat's execution for the next worker to re-adopt. */
-  async closeChat(chatId: string, shutdown = false): Promise<void> {
+  async closeChat(chatId: string, shutdown = false, byPerson = false): Promise<void> {
     this.cancelWaitingOpens(chatId);
     const route = this.chats.get(chatId);
     if (!route) return;
     const tools = this.retireWorkspaceTools(route);
-    if (!shutdown && this.outboxStop) await this.stop(route);
+    if (!shutdown && this.outboxStop) await this.stop(route, INPUT_CANCELLED, false, byPerson);
     await this.retire(route, shutdown ? INPUT_STOPPED : INPUT_CANCELLED);
     if (!shutdown) await this.store.retireExecution(chatId, route.id);
     if (this.store.metadata(chatId)?.chat) await this.store.stop(chatId, () => this.chats.get(chatId) === route, shutdown);
@@ -1089,10 +1089,13 @@ export class Agents {
           active.outbox.accepted = true;
           void this.store.acceptOutbox(route.chatId, active.requestId).catch(() => this.stop(route));
         }
+        let noticeCode: string | undefined;
+        if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(notification.update.sessionUpdate)) route.answered = true;
         if (notification.update.sessionUpdate === "error_notice" && notification.update.severity === "error" && !notification.update.recoverable) {
           const update = notification.update;
           const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud }, "prompt", update.turnFailure?.kind ?? update.failureKind);
-          const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.providerCode ?? failure.kind;
+          noticeCode = failure.providerCode;
+          const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.cloud ? failure.kind : failure.providerCode ?? failure.kind;
           notification.update = { ...update, message: sanitizeProviderDisplayText(failure.message) || "The turn failed.", code, failureKind: failure.kind,
             ...(failure.cloud ? { cloud: failure.cloud } : {}),
             ...(active && !update.parentToolId && !update.turnFailure ? { turnFailure: { turnId: active.userMessageId, kind: failure.kind } } : {}) };
@@ -1106,8 +1109,9 @@ export class Agents {
         }
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
             !notification.update.recoverable && notification.update.severity === "error" &&
-            (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = providerFailure(route.agentId,
-              { code: notification.update.code, cloud: notification.update.cloud }, "prompt", notification.update.failureKind);
+            (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = {
+          ...providerFailure(route.agentId, { code: notification.update.code, message: notification.update.message, cloud: notification.update.cloud }, "prompt", notification.update.failureKind),
+          ...(noticeCode ? { providerCode: noticeCode } : {}) };
         let backgroundTurnId: string | undefined;
         if (notification.update.sessionUpdate === "workflow_progress_update") {
           route.workflowRunning = notification.update.workflows.some(workflow => workflow.status === "running");
@@ -1554,14 +1558,14 @@ export class Agents {
         if (!entry) break;
         route.turnTiming = agentTiming(route.agentId, route.chatId, "turn", this.onTiming, route.waiters.get(entry.requestId)?.[0]?.receivedAt);
         route.idleInputStop = false; route.blockedInputTools = undefined;
-        route.active = entry; route.turnFailureNotice = undefined; this.activity(); this.markUsed(route);
+        route.active = entry; route.turnFailureNotice = undefined; route.answered = false; this.activity(); this.markUsed(route);
         if (!entry.outbox) {
           await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
           await this.turnState(route, entry, "running");
         }
         let response: PromptResponse | undefined, failure: BridgeAgentFailure | undefined, failedUsage: PromptResponse["usage"];
-        let failedAt: TurnFailureDiagnostics | undefined;
-        // Activated: the step a failed turn stopped at, for one journal line (closed classes only).
+        let failedAt: TurnFailureDiagnostics | undefined, failedClass: ClosedFailure | undefined, native: NativeFailure | undefined, reason = "provider_error";
+        // The step a failed turn stopped at, for one journal line (closed classes only).
         let stage: TurnFailureClass | undefined;
         // Activated: the context begin created for this turn, retired below if the turn settles without running in it.
         let begun: string | undefined;
@@ -1612,10 +1616,10 @@ export class Agents {
             }
           }
           if (!response) {
-            if (acting) stage = "driver_failed";
+            stage = "driver_failed";
             if (!reusedContext) await this.ensureDriver(route);
             route.turnTiming.mark("driver_ready");
-            if (acting) stage = "prompt_failed";
+            stage = "prompt_failed";
           }
           if (response) { /* settled before any driver */ }
           else if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
@@ -1734,8 +1738,10 @@ export class Agents {
           if (typeof raw === "string") this.providerLogs.get(route)?.(`[${route.agentId}] ${redactLogSecrets(raw)}`);
           // Where a driver says the native turn failed (closed classes), for the notice and the journal.
           failedAt = turnFailureOf(error);
-          const where = failedAt ? ` ${turnFailureFields(failedAt)}` : "";
-          if (stage || failedAt) this.log?.(failureLine("turn", classOf(error) ?? new ClosedFailure(stage ?? "prompt_failed", errorCode(error))) + where);
+          failedClass = classOf(error) ?? new ClosedFailure(stage ?? "prompt_failed", errorCode(error));
+          native = nativeFailure(route.agentId, error);
+          // A fault of ours says so, with its kind: nobody should look for it at the provider.
+          if (programError(error)) reason = `own_${/^[A-Za-z]{1,40}$/.test(error.name) ? error.name.toLowerCase() : "error"}`;
         }
         finally {
           route.nativeRunning = false;
@@ -1752,6 +1758,16 @@ export class Agents {
           await Promise.all([...route.steers.values()]);
           await route.outboxSteering;
           failure = route.turnFailureNotice ?? failure;
+          if (failure && !entry.cancelRequested && response?.stopReason !== "cancelled") {
+            // One line for each failed turn, of closed words only: the agent's own text never enters this machine's log.
+            const code = failedAt?.code ?? native?.code ?? failure.providerCode, status = failedAt?.status ?? native?.status;
+            const step = failedClass ?? new ClosedFailure("reported_by_agent"), cloud = failure.cloud?.source === "provider" ? failure.cloud.reason : undefined;
+            const at = { ...(failedAt ?? { reason: route.turnFailureNotice ? "provider_error" : reason }), ...(code ? { code } : {}), ...(status !== undefined ? { status } : {}) };
+            this.log?.([failureLine("turn", step), `agent=${route.agentId}`, `kind=${failure.kind}`, cloud && `cloud=${cloud}`, turnFailureFields(at),
+              `answer=${route.answered ? "after" : "before"}`].filter(Boolean).join(" "));
+            this.onTurnFailure?.({ agent: route.agentId, kind: failure.kind, step: step.failure, reason: at.reason, ...(cloud ? { cloud } : {}),
+              ...(code ?? step.code ? { code: code ?? step.code } : {}), ...(status !== undefined ? { status } : {}), answered: !!route.answered });
+          }
           const error = failure ? sanitizeProviderDisplayText(failure.message) || "The turn failed." : undefined;
           const notice: SessionNotification | undefined = failure && !route.turnFailureNotice && !entry.cancelRequested && response?.stopReason !== "cancelled"
             ? { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `failure:${entry.userMessageId}`,
@@ -1771,9 +1787,12 @@ export class Agents {
               route.context === context && !route.active && !route.pumping && !route.closed && this.hasBackgroundOrPending(route) &&
               this.store.hasQueued(route.chatId, entry => !!entry.outbox && !entry.cancelRequested && !this.canReuseTurnContext(route, entry)));
           }
+          const ended = receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" || receipt.state === "interrupted" ? "failed" : "completed";
+          // The driver calls the turn it had to end cancelled; nobody stopped it.
+          const stopReason = receipt.state === "interrupted" ? null : receipt.response?.stopReason ?? null;
           const recordedPrompt = this.config.botParent ? undefined : await this.turns.finish(route.chatId, entry.userMessageId, {
-            status: receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" ? "failed" : "completed",
-            stopReason: receipt.response?.stopReason ?? null,
+            status: ended,
+            stopReason,
             // Rides turnSummary on the mirrored prompt row; the control plane totals it per workspace.
             ...(receipt.response?.usage ? { usage: receipt.response.usage } : failedUsage ? { usage: failedUsage } : {}),
             ...(() => {
@@ -1785,7 +1804,7 @@ export class Agents {
           await this.publishRecordedTurn(route, recordedPrompt);
           if (notice && receipt.state === "failed") await this.update(route, notice);
           route.turnTiming?.mark("turn_done"); route.turnTiming = undefined;
-          await this.turnState(route, entry, receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" ? "failed" : "completed", receipt.response?.stopReason);
+          await this.turnState(route, entry, ended, stopReason ?? undefined);
           for (const waiter of route.waiters.get(entry.requestId) ?? []) await this.receipt(route, receipt, waiter);
           route.waiters.delete(entry.requestId); route.active = undefined; this.activity();
         })();
@@ -1826,10 +1845,10 @@ export class Agents {
     }
   }
 
-  private async cancel(route: Runtime, reason: string, stopBackground = false): Promise<"succeeded" | "failed" | "cancelled"> {
+  private async cancel(route: Runtime, reason: string, byPerson = false): Promise<"succeeded" | "failed" | "cancelled"> {
     const pumping = route.pumping;
     const running = !!route.nativeRunning || this.hasBackground(route);
-    await this.stop(route, reason, stopBackground);
+    await this.stop(route, reason, byPerson, byPerson);
     // Preparation is fenced by stopping/paused; no native turn was admitted.
     // A live turn, however, must retire and persist before its Stop is confirmed.
     if (running) { await pumping; await route.events; }
@@ -1838,7 +1857,8 @@ export class Agents {
       : receipt?.state === "failed" || receipt?.state === "interrupted" ? "failed" : "cancelled";
   }
 
-  private async stop(route: Runtime, reason = INPUT_CANCELLED, stopBackground = false): Promise<void> {
+  /** Only a person's Stop closes the chat to other agents, not one the machine makes by itself. */
+  private async stop(route: Runtime, reason = INPUT_CANCELLED, stopBackground = false, byPerson = false): Promise<void> {
     this.cancelWaitingOpens(route.chatId);
     route.stopping++; route.stopInFlight = (route.stopInFlight ?? 0) + 1;
     if (route.active) route.active.cancelRequested = true;
@@ -1854,7 +1874,7 @@ export class Agents {
       const preservePlan = reason === INPUT_TIMEOUT && this.store.hasParkedPlan(route.chatId);
       await this.store.stop(route.chatId, () => !route.closed && this.chats.get(route.chatId) === route, preservePlan);
       if (this.outboxStop && !preservePlan) {
-        const epoch = await this.outboxStop(route.chatId, this.store.deliveryEpoch(route.chatId));
+        const epoch = await this.outboxStop(route.chatId, this.store.deliveryEpoch(route.chatId), byPerson);
         await this.store.stopOutbox(route.chatId, epoch);
       }
       await interrupted;

@@ -12,6 +12,8 @@ import { openHostStateDb } from "../../../src/engine/host/host-db";
 import { HostDirectory } from "../../../src/engine/host/host-directory";
 import { HostRepositories } from "../../../src/engine/host/repositories";
 import * as current from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import type { ConnectOptions } from "../controller";
+import { APP_SESSION_CAPABILITIES } from "../service";
 import * as app from "./controller-fixtures";
 import { olderRelease } from "./older-release";
 
@@ -26,17 +28,17 @@ type App = Pick<typeof app, "testController" | "socketCarrier" | "pairWithHarnes
 type Host = Awaited<ReturnType<typeof current.startHarness>>;
 
 /** Pairs, connects and works as a person does: the same steps, whichever side is older. */
-async function pairAndConnect(of: App, host: Host, capabilities = ALL) {
+async function pairAndConnect(of: App, host: Host, capabilities = ALL, announce?: ConnectOptions["announce"]) {
   const sent: Array<Record<string, unknown>> = [];
   const c = await of.testController(of.socketCarrier(() => host.socketPath, { dropNext: false }, { outbound(frame) { sent.push(frame); } }));
   cleanups.push(() => c.controller.shutdown());
   const paired = await of.pairWithHarness(host, c, { web: capabilities });
   const events: Array<Record<string, unknown>> = [];
-  const outcome = await c.controller.connect(paired.hostId, { onEvent: event => events.push(event as Record<string, unknown>) });
+  const outcome = await c.controller.connect(paired.hostId, { ...(announce && { announce }), onEvent: event => events.push(event as Record<string, unknown>) });
   return { c, sent, events, paired, outcome };
 }
-async function work(of: App, host: Host) {
-  const { c, sent, events, paired, outcome } = await pairAndConnect(of, host);
+async function work(of: App, host: Host, announce?: ConnectOptions["announce"]) {
+  const { c, sent, events, paired, outcome } = await pairAndConnect(of, host, ALL, announce);
   if (!outcome.ok) throw new Error(JSON.stringify(outcome));
   const { session } = outcome, chatId = randomUUID();
   const must = async (call: Promise<{ ok: boolean; result?: unknown }>) => { const reply = await call; expect(reply).toMatchObject({ ok: true }); return reply.result as Record<string, string>; };
@@ -117,7 +119,7 @@ describe.runIf(checkout)("beside an older release", () => {
   it("its host serves this app as before, which sends it nothing new", async () => {
     const older = await olderRelease(checkout!);
     const host = await older.startHarness(folder(), { device: {} });
-    const { sent } = await work(app, stopping(host));
+    const { sent } = await work(app, stopping(host), APP_SESSION_CAPABILITIES);
     const known = new Set(["read", "operate", "status", "answer", "resume", "snapshot", "pending", "introduce", "hello", "pair-request", "pair-confirm"]);
     expect(sent.map(frame => frame.type).filter(type => !known.has(String(type)))).toEqual([]);
     expect(JSON.stringify(sent)).not.toMatch(/"(?:workspace\.(?:access|share|reassign)|chats\.queue|AGENT_(?:UNQUEUE|RESUME_QUEUE)|intent)"/);

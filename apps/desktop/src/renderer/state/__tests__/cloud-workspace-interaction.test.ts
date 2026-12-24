@@ -16,12 +16,13 @@ beforeAll(async () => {
     "features/auth/auth-token": `export const getAuthAccessToken = async () => null;`,
     "features/auth/auth-store": `export const getSession = async () => null; export const getStoredAuthUser = () => null;
       export const onAuthStateChange = () => () => {}; export const onStoredIdentityChange = () => () => {};`,
-    "features/team/team-store": `export const getTeamStoreState = () => ({ me: null }); export const subscribeOrganizationSnapshots = () => () => {};`,
+    "features/team/team-store": `export const getTeamStoreState = () => ({ me: null }); export const getActiveOrganizationIdSnapshot = () => null; export const subscribeOrganizationSnapshots = () => () => {};`,
     "features/team/cloud-workspace-account-access": `export const hasCloudWorkspaceAccountAccess = () => window.cloudWake.access;`,
     "features/team/control-plane": `export class ControlPlaneError extends Error {}`,
     "platform/cloud-capability": `export const cloudWorkspaceCapability = async () => ({ enabled: true });`,
     "state/use-projects": `export const notifyProjectsChanged = () => {}; export const notifyWorkspacesChanged = () => {};
       export const pruneCloudWorkspaceCollections = () => {};`,
+    "state/first-organization": `export const watchFirstOrganization = () => () => {};`,
     "state/pending-workspaces": `export const clearWorkspaceSettling = () => {};`,
     "features/agent/sessions-store": `export const useSessionsStore = { getState: () => ({ removeSession: () => {} }) };`,
     "state/cloud-workspace-warmup": `export const warmCloudWorkspaceDestination = async () => {};`,
@@ -47,7 +48,7 @@ beforeAll(async () => {
       export const cloudWorkspaceCatalogConfirmed = () => true;
       export const subscribeCloudWorkspaceRefresh = () => () => {};
       export const cloudCatalogNeedsFastRefresh = () => false;
-      export const refreshCloudWorkspaceCatalog = async () => {};
+      export const refreshCloudWorkspaceCatalog = async () => {}; export const setCloudWorkspaceListsRead = () => {}; export const setCloudWorkspaceListsFailed = () => {};
       export const refreshCloudWorkspaceStreamSnapshot = async () => ({ complete: true });
       export const isCloudWorkspaceLifecyclePending = d => ["stopping", "waking"].includes(d?.status);
       export const manageCloudWorkspace = async () => {}; export const refreshCloudWorkspace = async () => {};`,

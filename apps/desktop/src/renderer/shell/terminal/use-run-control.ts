@@ -16,6 +16,9 @@
 // to the live engine PTY. A repeat start of a live action just refocuses it.
 // Starting reveals the action in its current tab or bottom-panel placement.
 
+import { isRemoteDestinationValue } from "../../state/remote-destination";
+import { triggerGitRefresh } from "../use-git-refresh-key";
+import { useRemoteRuns } from "./remote-run";
 import { useCallback, useMemo } from "react";
 import {
   filterRunActionsForPlatform,
@@ -59,6 +62,7 @@ export interface RunControl {
   /** Platform-eligible actions, normalized (exactly one isDefault). Empty =
    *  the repo defines no run actions → the Run sub-tab shows its "Add run
    *  action" state. */
+  remote?: import("../../platform/bridge/remote-panel-scripts").RemoteRuns;
   actions: RunAction[];
   /** True once `actions` reflects RESOLVED settings on a runnable surface —
    *  false while settings are still loading (or there's no chat/workspace),
@@ -81,25 +85,30 @@ export interface RunControl {
 export function useRunControl(
   folderKey: string,
   chatCwd: string | undefined,
+  visible = true,
+  selected?: string,
 ): RunControl {
   const { workspace: activeWs } = useActiveWorkspace();
+  const paired = isRemoteDestinationValue(folderKey) || isRemoteDestinationValue(activeWs?.id);
+  const remote = useRemoteRuns(paired && visible && activeWs?.id === folderKey ? folderKey : null, selected);
   // Resolve from the checkout so private workspace overrides compose with
   // live repository defaults, matching the engine command selection.
   const { resolved, error: actionsError } = useResolvedSettings(
-    activeWs?.path || activeWs?.repoRoot || folderKey || undefined,
+    activeWs?.path || activeWs?.repoRoot || folderKey || undefined, undefined, !paired,
   );
   // Gated on a real chat folder — a chatless surface has no runnable workspace.
   const actions = useMemo(
     () =>
+      paired ? (remote?.value?.available ?? []).map(({ actionId, name, oneShot }) => ({ id: actionId, name, oneShot, command: "" } as RunAction)) :
       chatCwd && activeWs
         ? filterRunActionsForPlatform(
             readRunActions(resolved),
             isCloudWorkspace(folderKey) ? "linux" : currentRunPlatform(),
           )
         : [],
-    [chatCwd, activeWs, resolved, folderKey],
+    [chatCwd, activeWs, resolved, folderKey, paired, remote],
   );
-  const actionsReady = !!chatCwd && !!activeWs && resolved != null;
+  const actionsReady = paired ? !!remote?.value : !!chatCwd && !!activeWs && resolved != null;
   const defaultAction = useMemo(
     () => actions.find((a) => a.isDefault) ?? actions[0] ?? null,
     [actions],
@@ -125,6 +134,7 @@ export function useRunControl(
         ? actions.find((a) => a.id === actionId)
         : defaultAction;
       if (!action || !folderKey || !workspaceId) return;
+      if (remote?.value?.blocked) return void toast.error(remote.value.blocked);
       const sessionId = runSessionId(folderKey, action.id);
       // Publish navigation at click time. The engine response only attaches
       // its exact session, so a later tab/workspace selection always wins.
@@ -160,6 +170,7 @@ export function useRunControl(
           // replay, and render an instantly-"(exited)" blank pane — immediately
           // after the user pressed Stop.
           if (res.cancelled) return;
+          if (paired) { triggerGitRefresh(folderKey); return; }
           recordLastRunAction(workspaceId, action.id);
           // An EXITED session is force-dropped first so the recreate re-mounts
           // and reattaches to the fresh engine PTY (closeSession would refuse
@@ -194,7 +205,7 @@ export function useRunControl(
       folderKey,
       workspaceId,
       repoRoot,
-      forceCloseSession,
+      forceCloseSession, paired, remote,
       createSession,
     ],
   );
@@ -203,6 +214,13 @@ export function useRunControl(
     (actionId: string) => {
       if (!folderKey) return;
       const sessionId = runSessionId(folderKey, actionId);
+      if (paired) {
+        const latest = remote?.value?.available.find(action => action.actionId === actionId)?.latest;
+        if (!latest?.mayStop) return;
+        void workspaceStopRun({ workspaceId, sessionId, actionId, operationId: latest.operationId })
+          .catch(error => toast.error(String(error))).finally(() => triggerGitRefresh(folderKey));
+        return;
+      }
       // Cleared by the next status read that no longer shows the run live
       // (useRunStatuses): a cloud kill answers before the VM reports the exit.
       setRunPending(sessionId, "stopping");
@@ -213,13 +231,14 @@ export function useRunControl(
         );
       });
     },
-    [folderKey, workspaceId],
+    [folderKey, workspaceId, remote, paired],
   );
 
   return {
     actions,
     actionsReady,
-    actionsError,
+    actionsError: paired ? remote?.error ?? null : actionsError,
+    remote: remote?.value,
     defaultAction,
     runIdFor,
     startRun,

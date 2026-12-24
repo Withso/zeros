@@ -32,6 +32,8 @@ import { pickAgentForNewChat } from "../features/settings/default-agent";
 import { newChatBornDefaults } from "../features/agent/new-chat-defaults";
 import { newChatId } from "./chat-id";
 import type { ChatThread } from "./store";
+import { isRemoteDestinationValue } from "./remote-destination";
+import { newRemoteChat } from "./remote-new-chats";
 import { isSideChat } from "../features/agent/side-chat-seeds";
 import { useWorkspaceDispatch, useWorkspaceStore } from "./workspace-store";
 
@@ -87,10 +89,11 @@ export async function spawnNewChatTab(args: {
   const { folder, dispatch } = args;
   // Team sharing: a teammate's workspace gets no new chats from this account.
   if (cloudFolderIsReader(folder)) throw new Error("This workspace is read only.");
+  const remote = isRemoteDestinationValue(folder);
   // Never put tab creation behind a native registry read. A cold cache creates
   // an agentless tab synchronously; AutoBindAgent fills it on first render.
-  const chat = bornChatThread(cachedDefaultAgent(folder), folder);
-  dispatch({ type: "ADD_CHAT", chat, recordWorkspaceActivity: true });
+  const chat = remote ? newRemoteChat(folder) : bornChatThread(cachedDefaultAgent(folder), folder);
+  dispatch({ type: "ADD_CHAT", chat, recordWorkspaceActivity: !remote });
   return chat;
 }
 
@@ -171,14 +174,15 @@ export async function spawnDefaultChatForWorkspace(args: {
     // A native registry read is server state and must never sit on the click
     // path. Cold cache is represented by a null binding; AutoBindAgent resolves
     // it after the Untitled tab is already visible.
-    const agent = cachedDefaultAgent(folder);
+    const remote = isRemoteDestinationValue(folder);
+    const agent = remote ? null : cachedDefaultAgent(folder);
     // Born with the user's unified new-chat defaults (Settings → Models):
     // the global default model (or this family's product fallback), its exact
     // remembered effort/Fast pair, and the plan posture. Shared with the
     // "+" → Chat and ⌘T paths so they
     // can never drift. With no agent resolved, generic defaults apply and
     // AutoBindAgent fills the binding on first render.
-    const chat = bornChatThread(agent, folder);
+    const chat = remote ? newRemoteChat(folder) : bornChatThread(agent, folder);
     dispatch({ type: "ADD_CHAT", chat });
     return true;
   } finally {

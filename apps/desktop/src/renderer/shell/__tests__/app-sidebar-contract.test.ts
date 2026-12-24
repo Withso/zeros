@@ -56,7 +56,7 @@ describe("app shell navigation", () => {
   it("replaces the top bar with one always-mounted sidebar, absent on Home and Customize", () => {
     // Bots fills the column with its own list in its own slot, as Settings does with its nav.
     expect(SHELL).toContain(
-      "<AppSidebar hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />",
+      "<SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />",
     );
     expect(SHELL).toContain("<BotsSidebarSlot active={botsActive} />");
     expect(SHELL).toContain("sidebarNavActive={settingsActive}");
@@ -356,8 +356,10 @@ describe("sidebar collapse and geometry", () => {
   it("opens Create beside the sidebar with no repositories or nothing chosen", () => {
     expect(SHELL).toContain('const nothingSelected = activePage === "workspace" && !activeWorkspaceFolder;');
     expect(SHELL).toMatch(
-      /const opensCreate =\s*\(showWelcome && \(activePage === "dashboard" \|\| activePage === "workspace"\)\) \|\|\s*nothingSelected;/,
+      /const nothingToShow =\s*\(showWelcome && \(activePage === "dashboard" \|\| activePage === "workspace"\)\) \|\|\s*nothingSelected;/,
     );
+    // Not before the organization's Cloud list was read.
+    expect(SHELL).toContain("const opensCreate = nothingToShow && !cloudListPending;");
     expect(SHELL).toContain('activePage === "create" || opensCreate');
     // The full-window welcome is gone; Create's start banners replace it.
     expect(SHELL).not.toContain("NoProjectsView");

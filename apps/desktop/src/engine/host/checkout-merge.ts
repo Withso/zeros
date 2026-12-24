@@ -1,6 +1,7 @@
 import { lstatSync, type Stats } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { hasGitAuthor } from "./git-author";
 import { checkoutPath, CheckoutRefused, CheckoutUncertain, MAX_ENTRIES, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { assertDesignCommitMetadata } from "../git/design-checkpoint";
 import { GitError } from "../git/errors";
@@ -13,17 +14,17 @@ import { pathspecBatches } from "./checkout-pathspecs";
 type Params<K extends CheckoutWrite["operation"]> = Extract<CheckoutWrite, { operation: K }>["params"];
 type Env = { GIT_INDEX_FILE: string };
 
-const PSEUDO_REFS = { merge: "MERGE_HEAD", rebase: "REBASE_HEAD", "cherry-pick": "CHERRY_PICK_HEAD", revert: "REVERT_HEAD" } as const;
+export const PSEUDO_REFS = { merge: "MERGE_HEAD", rebase: "REBASE_HEAD", "cherry-pick": "CHERRY_PICK_HEAD", revert: "REVERT_HEAD" } as const;
 
 const read = async (root: string, args: string[], env?: Env) =>
   (await runGitRead(root, args, { timeoutMs: 15_000, maxBufferBytes: 16 * 1024 * 1024, env })).stdout;
 
-async function resolve(root: string, name: string): Promise<string | null> {
+export async function resolve(root: string, name: string): Promise<string | null> {
   try { return (await read(root, ["rev-parse", "--verify", "--quiet", name + "^{commit}"])).trim() || null; }
   catch { return null; }
 }
 
-async function ancestor(root: string, older: string, newer: string): Promise<boolean> {
+export async function ancestor(root: string, older: string, newer: string): Promise<boolean> {
   try {
     await read(root, ["merge-base", "--is-ancestor", older, newer]);
     return true;
@@ -60,9 +61,14 @@ export async function listFiles(root: string, options: string[], names: string[]
 // target adds even with --no-overwrite-ignore (Git 2.50 ort). Tracked changes were refused first. On a case-insensitive
 // checkout (core.ignorecase) an added path can find a tracked file or folder under another case, as a case-only rename
 // does, so names compare case-insensitively.
-async function untrackedInTheWay(root: string, target: string) {
-  const added = (await read(root, ["diff-tree", "-r", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", target, "--"]))
-    .split("\0").filter(Boolean);
+export async function untrackedInTheWay(root: string, target: string, options: { replayRange?: string; resetIndex?: boolean } = {}) {
+  const additions = ["--name-only", "-z", "--no-renames", "--diff-filter=A"];
+  const direct = options.resetIndex
+    ? await read(root, ["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=D", target, "--"])
+    : await read(root, ["diff-tree", "-r", ...additions, "HEAD", target, "--"]);
+  // A replay can create and then delete a file absent at both endpoints.
+  const replay = options.replayRange ? await read(root, ["log", "--format=", "--no-show-signature", "--no-notes", ...additions, options.replayRange, "--"]) : "";
+  const added = new Set((direct + replay).split("\0").filter(Boolean));
   const icase = await read(root, ["config", "--bool", "core.ignorecase"]).then(value => value.trim() === "true", () => false);
   const fold = (name: string) => icase ? name.toLowerCase() : name;
   // Each prefix is examined once, however many added files share it: this runs on the host's event loop.
@@ -94,14 +100,6 @@ async function untrackedInTheWay(root: string, target: string) {
   return { total: all.length, paths, truncated: paths.length < all.length };
 }
 
-async function identity(root: string): Promise<boolean> {
-  try {
-    await runGit(root, ["var", "GIT_AUTHOR_IDENT"], { timeoutMs: 5_000 });
-    await runGit(root, ["var", "GIT_COMMITTER_IDENT"], { timeoutMs: 5_000 });
-    return true;
-  } catch { return false; }
-}
-
 /**
  * Merges the fetched published branch into HEAD. Null when an expectation no
  * longer holds or nothing changed. Untracked files block it only where it
@@ -123,7 +121,7 @@ export async function mergeIncoming(root: string, incoming: string, params: Para
   if (untracked.total) return params.includeUntracked
     ? { state: "untracked" as const, sha: expectedHead, paths: untracked.paths, truncated: untracked.truncated }
     : { state: "dirty" as const, sha: expectedHead };
-  if (!fastForward && !await identity(root)) throw new CheckoutRefused("git-identity-missing");
+  if (!fastForward && !await hasGitAuthor(root)) throw new CheckoutRefused("git-identity-missing");
   const before = await gitIndexFingerprint(root);
   const worktree = await read(root, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]);
   const args = fastForward ? ["merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", expectedTarget]
@@ -166,6 +164,20 @@ async function mergeMessage(root: string, target: string) {
   } catch { return fallback; }
 }
 
+export async function hasConflictMarkers(root: string, env?: Env) {
+  try {
+    await runGitRead(root, ["diff", "--cached", "--check", "--no-color", "--no-ext-diff", "--no-textconv", "--"],
+      { env: { ...env, LC_ALL: "C" }, timeoutMs: 15_000 });
+    return false;
+  } catch (error) {
+    // Git honors conflict-marker-size. Exit 2 also covers unrelated whitespace warnings.
+    if (!(error instanceof GitError) || error.context?.exitCode !== 2) throw error;
+    const output = (error.cause as { stdout?: string })?.stdout;
+    if (!output) throw error;
+    return output.includes("leftover conflict marker");
+  }
+}
+
 /**
  * Records the merge from a copy of the index, so the commit holds exactly the
  * index the controller reviewed. HEAD moves only from the commit it was on.
@@ -186,8 +198,9 @@ export async function concludeMerge(root: string, params: Params<"git.continue">
     // As a Local continue: a merge commits Code and Design together, so its Design registrations must stay consistent.
     const staged = (await read(root, ["diff-index", "--cached", "--name-only", "-z", "--no-renames", head, "--"], snapshot.env))
       .split("\0").filter(Boolean);
+    if (await hasConflictMarkers(root, snapshot.env)) return null;
     await assertDesignCommitMetadata(root, snapshot.env, staged);
-    if (!await identity(root)) throw new CheckoutRefused("git-identity-missing");
+    if (!await hasGitAuthor(root)) throw new CheckoutRefused("git-identity-missing");
     const tree = (await runGit(root, ["write-tree"], { env: snapshot.env, timeoutMs: 30_000 })).stdout.trim();
     const message = await mergeMessage(root, params.expectedTarget);
     const commit = (await runGit(root, ["commit-tree", tree, "-p", head, "-p", params.expectedTarget, "-m", message],
@@ -201,14 +214,4 @@ export async function concludeMerge(root: string, params: Params<"git.continue">
   } finally {
     await rm(snapshot.directory, { recursive: true, force: true }).catch(() => {});
   }
-}
-
-export async function abortInProgress(root: string, params: Params<"git.abort">, beforeSpawn: () => void) {
-  const progress = await operationInProgress(root);
-  if (progress?.kind !== params.kind || progress.target !== params.expectedTarget) return null;
-  if (await gitIndexFingerprint(root) !== params.expectedIndexFingerprint) return null;
-  await runGit(root, [params.kind, "--abort"], { beforeSpawn, timeoutMs: 60_000 });
-  const head = await resolve(root, "HEAD");
-  if (!head || await getInProgressState(root)) throw new CheckoutUncertain();
-  return { state: "aborted" as const, kind: params.kind, sha: head };
 }

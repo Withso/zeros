@@ -83,6 +83,9 @@ export interface RendererContext {
   /** Optional questions do not park the running agent or suppress activity.
    * Legacy callers can omit this and retain the blocking-question default. */
   hasBlockingQuestion?: boolean;
+  /** The chat's computer can't be reached: what ran there last stays, but nothing
+   * may turn, count or say that it works. */
+  offline?: boolean;
   /** Submit handler that pairs with pendingPermission. Calls back
    *  through the bridge to AGENT_PERMISSION_RESPONSE; clears the
    *  pendingPermission slot on the store. */

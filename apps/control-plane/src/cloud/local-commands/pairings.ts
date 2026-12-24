@@ -6,10 +6,12 @@ import { withSystemTx, type Tx } from "../../db.js";
 import { sql } from "../../sql-fragment.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
 import type { LocalDeviceBinding } from "./contract.js";
-import { localUserAuthority, notFound, type CloudLocalDevices } from "./devices.js";
-import { DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, deviceApproverProofMessage, devicePairingCommitmentMessage, formatDevicePairingCode,
+import { DEVICE_ONLINE, DEVICE_REACHABLE, localUserAuthority, notFound, type CloudLocalDevices } from "./devices.js";
+import { DEVICE_MACHINE_LIMITS, DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, deviceApproverProofMessage, devicePairingCommitmentMessage, formatDevicePairingCode,
   normalizeDevicePairingCode, type DevicePairingConfirmRequest, type DevicePairingIssueRequest, type DevicePairingNonceRequest, type DevicePairingRedeemRequest,
   type DevicePairingState } from "./machine-contract.js";
+import { machineLinkLive } from "./machine-links.js";
+import { deviceSignInLive } from "./machine-sign-in.js";
 import { ed25519Verified, insertMachine, proven, requireMachineExecutor } from "./machines.js";
 
 const machineProofInvalid = () => new HttpError(403, "machine_proof_invalid", "This machine's key did not sign the request");
@@ -27,7 +29,7 @@ type PairingRow = { id: string; user_id: string; workspace_id: string; chat_id: 
   machine_ref: string | null; device_confirmed_at: Date | null; app_confirmed_at: Date | null; app_signature: string | null; failed_redeems: number;
   approver_key: string; approver_device_id: string; workspace_name: string;
   approver_commitment: string | null; machine_nonce: string | null; approver_nonce: string | null };
-const SELECT_PAIRING = `SELECT p.*,p.expires_at>clock_timestamp() AS live,k.public_key AS approver_key,k.device_id AS approver_device_id,w.name AS workspace_name
+const SELECT_PAIRING = `SELECT p.*,p.expires_at>clock_timestamp() AS live,k.public_key AS approver_key,k.device_id AS approver_device_id,coalesce('w-'||w.number||coalesce(' · '||nullif(btrim(w.title),''),''),w.name) AS workspace_name
   FROM cloud_v2_device_pairings p JOIN cloud_v2_approver_keys k ON k.user_id=p.user_id AND k.key_id=p.approver_key_id
   JOIN cloud_v2_workspaces w ON w.id=p.workspace_id`;
 const open = (row: PairingRow) => row.state === "pending" || row.state === "redeemed";
@@ -178,6 +180,66 @@ export class CloudDevicePairings {
       await localUserAuthority(tx, user, true);
       return this.deviceView(await this.redeemed(tx, user, pairingId, false));
     }, { consistentRead: true });
+  }
+
+  aboutForDevice(user: AuthedUser, pairingId: string): Promise<{ account: string; organization: string }> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user, true);
+      const row = await this.redeemed(tx, user, pairingId, false);
+      if (stateOf(row) !== "redeemed") throw notFound();
+      return (await tx.query<{ account: string; organization: string }>(`SELECT u.email AS account,o.name AS organization
+        FROM users u,cloud_v2_workspaces w JOIN organizations o ON o.id=w.org_id WHERE u.id=$1 AND w.id=$2`, [user.id, row.workspace_id])).rows[0]!;
+    }, { consistentRead: true });
+  }
+
+  /** The paired computers this workspace may ask for commands. `others`: also the person's paired computers it may not, which `connect` changes. */
+  machines(user: AuthedUser, workspaceId: string, others = false) {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user);
+      await ownWorkspace(tx, workspaceId, user.id);
+      const { rows } = await tx.query<{ id: string; name: string; platform: "darwin" | "linux" | "win32"; reachable: boolean; expires_at: Date | null }>(
+        `SELECT mm.id,mm.name,mm.platform,CASE WHEN ml.machine_id IS NOT NULL THEN greatest(ml.connected_at,ml.last_used_at)+interval '12 hours' END AS expires_at,
+          CASE WHEN ml.machine_id IS NOT NULL THEN coalesce(${DEVICE_REACHABLE},false) ELSE ${DEVICE_ONLINE} END AS reachable
+        FROM cloud_v2_device_machines mm
+        LEFT JOIN cloud_v2_machine_links ml ON ml.workspace_id=$1 AND ml.user_id=mm.user_id AND ml.machine_id=mm.id AND ${machineLinkLive("ml")}
+        LEFT JOIN local_command_devices d ON d.user_id=mm.user_id AND d.machine_ref=mm.id AND d.provider_session_id=mm.provider_session_id AND d.revoked_at IS NULL
+        WHERE mm.user_id=$2 AND mm.revoked_at IS NULL AND ($4 OR ml.machine_id IS NOT NULL)
+        ORDER BY ml.machine_id IS NULL,mm.name,mm.id LIMIT $3`, [workspaceId, user.id, DEVICE_MACHINE_LIMITS.listed, others]);
+      return { machines: rows.map(row => ({ machineId: row.id, name: row.name, platform: row.platform, reachable: row.reachable,
+        ...(row.expires_at && { expiresAt: row.expires_at.toISOString() }), ...(others && { connected: row.expires_at !== null }) })) };
+    }, { consistentRead: true });
+  }
+
+  /** Connects a computer already paired with this person to one of their own workspaces for 12 hours, without a code. Every
+   * command still asks: the computer trusts the app's key, not this. Only a sign-in of the person elsewhere may ask, so a
+   * computer can't prolong its own access, and an offline one is refused, so no access waits for it. */
+  connect(user: AuthedUser, workspaceId: string, machineId: string): Promise<{ expiresAt: string }> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user);
+      await ownWorkspace(tx, workspaceId, user.id);
+      const found = (await tx.query<{ online: boolean; device_id: string }>(`SELECT d.device_id,${DEVICE_ONLINE} AS online FROM cloud_v2_device_machines mm
+        JOIN local_command_devices d ON d.user_id=mm.user_id AND d.machine_ref=mm.id AND d.provider_session_id=mm.provider_session_id AND d.revoked_at IS NULL
+        JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=mm.provider_session_id AND s.user_id=mm.user_id AND ${deviceSignInLive("s", "d")}
+        WHERE mm.user_id=$1 AND mm.id=$2 AND mm.revoked_at IS NULL AND mm.provider_session_id IS DISTINCT FROM $3
+        FOR UPDATE OF mm`, [user.id, machineId, user.authentication.sessionId])).rows[0];
+      if (!found) throw notFound();
+      if (!found.online) throw new HttpError(409, "machine_offline", "This machine is offline");
+      const { rows } = await tx.query<{ expires_at: Date }>(`INSERT INTO cloud_v2_machine_links(workspace_id,user_id,machine_id) VALUES($1,$2,$3)
+        ON CONFLICT (workspace_id,user_id,machine_id) DO UPDATE SET connected_at=clock_timestamp(),last_used_at=clock_timestamp(),disconnected_at=NULL
+        RETURNING greatest(connected_at,last_used_at)+interval '12 hours' AS expires_at`, [workspaceId, user.id, machineId]);
+      await tx.query("SELECT pg_notify('zeros_local_commands',json_build_object('userId',$1::uuid,'deviceId',$2::uuid)::text)", [user.id, found.device_id]);
+      return { expiresAt: rows[0]!.expires_at.toISOString() };
+    });
+  }
+
+  /** Ends one computer's link here, also after the person lost the workspace. Its other workspaces keep theirs. */
+  disconnect(user: AuthedUser, workspaceId: string, machineId: string): Promise<void> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user);
+      const { rowCount } = await tx.query(`UPDATE cloud_v2_machine_links SET disconnected_at=coalesce(disconnected_at,clock_timestamp())
+        WHERE workspace_id=$1 AND user_id=$2 AND machine_id=$3`, [workspaceId, user.id, machineId]);
+      if (!rowCount) throw notFound();
+    });
   }
 
   readForApp(user: AuthedUser, workspaceId: string, pairingId: string) {

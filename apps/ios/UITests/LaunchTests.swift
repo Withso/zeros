@@ -482,7 +482,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Edit plan"].exists)
         let approve = app.buttons["Approve and build"]
         XCTAssertTrue(approve.isEnabled)
-        try auditNamingIssues(app)
+        // As with the approval below: the chat still settles at its end when the card appears, and it opens with text under the bar.
+        waitUntilStill(card)
+        try auditNamingIssues(app, textUnderBar: true)
         approve.tap()
         XCTAssertTrue(app.staticTexts["Approved the plan"].waitForExistence(timeout: 10))
     }
@@ -507,7 +509,7 @@ final class LaunchTests: XCTestCase {
         // On a slow runner the chat is still settling at its end when the card appears; an audit taken then fails
         // Contrast on whatever text is sliding under the View PR chip and the card's quieter lines.
         waitUntilStill(approval)
-        try auditNamingIssues(app)
+        try auditNamingIssues(app, textUnderBar: true)
         app.buttons["Allow once"].tap()
         XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
         // The question comes with the provider's pick already chosen, so it can be sent at once.
@@ -762,8 +764,12 @@ final class LaunchTests: XCTestCase {
     /// `decorativeGlyphs` is a screen whose agent tiles and ticks are images hidden from VoiceOver, which the contrast
     /// guideline leaves out; the audit reports their thin strokes with no element, while every text there measures
     /// at least 6:1 (secondary text is 160 grey on the 20 grey canvas, 7:1).
+    /// `textUnderBar` is a screen that opens with a card's text scrolled under the bar: iOS draws a second, blurred copy of
+    /// it behind the clock, and at some scroll positions the audit reads that copy as text with no element (the videos of
+    /// runs 51212385219 and 51257232486 show the question there).
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null,
-                                              insetSheet: CGRect = .null, decorativeGlyphs: Bool = false) throws {
+                                              insetSheet: CGRect = .null, decorativeGlyphs: Bool = false,
+                                              textUnderBar: Bool = false) throws {
         let bar = app.navigationBars.firstMatch
         // Each read once: on a loaded runner every read is a snapshot of the whole screen, and one has timed out.
         let barBottom = bar.exists ? bar.frame.maxY : nil
@@ -781,7 +787,7 @@ final class LaunchTests: XCTestCase {
                issue.detailedDescription.contains("TUIPredictionViewCell") { return true }
             guard let element = issue.element else {
                 switch issue.auditType {
-                case .elementDetection: return !insetSheet.isNull
+                case .elementDetection: return !insetSheet.isNull || textUnderBar
                 case .contrast: return decorativeGlyphs
                 default: return false
                 }

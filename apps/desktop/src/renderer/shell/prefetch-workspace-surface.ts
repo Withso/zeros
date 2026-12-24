@@ -25,6 +25,7 @@ import { resolveReviewProvider } from "./pr/review-provider";
 import { parseRemote } from "./pr/github-url";
 import { warmDesignWorkspaceSnapshot } from "@/renderer/features/design-workspace/state/design-workspace-cache";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "../state/remote-destination";
 import { warmCloudWorkspaceDestination } from "../state/cloud-workspace-warmup";
 
 /** Complete identity needed to navigate before an authoritative workspace list
@@ -46,7 +47,8 @@ export function prefetchWorkspaceSurface(
     void warmCloudWorkspaceDestination(folder, true).catch(() => {});
     return;
   }
-  if (workspaceIsReadOnly(workspace)) return;
+  // Its panels read when they show: each read here would cross the network.
+  if (workspaceIsReadOnly(workspace) || isRemoteDestinationValue(folder)) return;
   warmWorkspaceFiles(folder);
   // Both halves of the Files tree or neither: an ignored listing that lands
   // after the tracked one splices `.env`/`node_modules/` into the middle of the

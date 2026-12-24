@@ -707,6 +707,17 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
     expect(readmes(b.moved, b.checkout)).toEqual({ [b.moved]: "changed in place\n", [b.checkout]: "sibling change\n" });
   });
 
+  it("does not adopt the branch of another registered worktree moved onto the checkout path", async () => {
+    const b = await bound();
+    const original = getWorkspaceById(b.native)!.branch;
+    git(b.w.repo, "worktree", "move", b.checkout, b.moved);
+    git(b.w.repo, "worktree", "move", b.sibling, b.checkout);
+    git(b.checkout, "switch", "-qc", "other-worktree");
+    const restarted = new RealHostEnginePort(b.w.repositories, () => {});
+    expect(await restarted.diff(b.native, "a", LIMITS)).toBeNull();
+    expect(getWorkspaceById(b.native)?.branch).toBe(original);
+  });
+
   it("neither diffs nor edits a bound checkout replaced by an ordinary clone", async () => {
     const b = await bound();
     fs.renameSync(b.checkout, b.moved);
@@ -1894,11 +1905,11 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       async dispose() {},
     };
     const factory: HostGatewayFactory = ({ events }) => { state.events = events; return gateway; };
-    return { state, factory };
+    return { state, factory, gateway };
   }
 
   async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {}), fake = fakeGateway(), rows: RemoteAgentRow[] = [],
-    agent = { provider: "claude", version: "2.1.341" }) {
+    agent = { provider: "claude", version: "2.1.341" }, terminals?: HostTerminals) {
     host?.release();
     host = null;
     // The pinned runtime: checked against its digest before each session opens.
@@ -1913,7 +1924,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
       composeServices: profile => composeHostServices(profile, {
         hostId: HOST, profileId: PROFILE,
-        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, undefined, undefined, undefined, inventory, { gateway: fake.factory, tripwire }),
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, terminals, undefined, undefined, inventory, { gateway: fake.factory, tripwire }),
       }),
     });
     // A restarted host keeps the approval it had.
@@ -1961,6 +1972,177 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     }
   });
 
+  it("keeps a live session's commands with the sender and its original managed worktree", async () => {
+    const { running, fake } = await served(world());
+    try {
+      const connect = async () => {
+        const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+        const client = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+        expect(await client.client.call("read", { request: { principal: client.principal, operation: "session.capabilities",
+          params: { announce: ["agent-sessions"] } } })).toMatchObject({ ok: true, result: { accepted: ["agent-sessions"] } });
+        await client.client.call("snapshot", {});
+        return client;
+      };
+      const a = await connect();
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const b = await connect();
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "work" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      const task = { chatId, turnId, taskId: "job" };
+      const output = { output: "tail", totalBytes: 4, truncated: false };
+      fake.gateway.readBackgroundTaskOutput = vi.fn(async () => ({ taskId: task.taskId, ...output }));
+      fake.gateway.stopBackgroundTask = vi.fn(async () => {});
+      fake.gateway.compactContext = vi.fn(async () => {});
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", update: { sessionUpdate: "background_tasks_update",
+        tasks: [{ taskId: task.taskId, startedAt: 1, updatedAt: 1, name: "job" }], waiting: false } });
+      const read = () => a.read("AGENT_BACKGROUND_TASK_OUTPUT", workspaceId, task);
+      expect(await b.read("AGENT_BACKGROUND_TASK_OUTPUT", workspaceId, task)).toMatchObject({ ok: false });
+      await expect(b.operate("AGENT_STOP_BACKGROUND_TASK", destination, task)).rejects.toThrow();
+      expect(await read()).toEqual({ ok: true, result: { ...task, ...output } });
+      const root = fake.state.opened[0]!.cwd;
+      const link = path.join(root, ".git");
+      fs.renameSync(link, link + ".held");
+      try {
+        expect(await read()).toMatchObject({ ok: false });
+        await expect(a.operate("AGENT_STOP_BACKGROUND_TASK", destination, task)).rejects.toThrow();
+      } finally {
+        fs.renameSync(link + ".held", link);
+      }
+      expect(fake.gateway.readBackgroundTaskOutput).toHaveBeenCalledExactlyOnceWith("claude", "session-1", task.taskId);
+      expect(await a.operate("AGENT_STOP_BACKGROUND_TASK", destination, task)).toEqual({ ...task, stopped: true });
+      expect(fake.gateway.stopBackgroundTask).toHaveBeenCalledExactlyOnceWith("claude", "session-1", task.taskId);
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
+      await expect(b.operate("AGENT_COMPACT", destination, { chatId, turnId })).rejects.toThrow();
+      expect(await a.operate("AGENT_COMPACT", destination, { chatId, turnId })).toEqual({ chatId, turnId, started: true });
+      expect(fake.gateway.compactContext).toHaveBeenCalledExactlyOnceWith("claude", "session-1");
+      await Promise.all([a.client.close(), b.client.close()]);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it.each(["continue", "create", "rename", "switch", "owner", "detach"])("keeps the turn and terminal through Git %s on the same worktree", async change => {
+    const w = world();
+    let end!: () => void;
+    const terminals = new HostTerminals(() => ({ write() {}, resize() {}, kill() { end(); }, onData() {}, onExit(fn) { end = fn; } }));
+    const { running, fake } = await served(w, undefined, undefined, undefined, undefined, terminals);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": [...AGENT, "commit-local"] } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      await a.client.call("snapshot", {});
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const db = hostDbOf(running);
+      const native = new HostWorkspaceBindings(db).get(workspaceId)!.nativeWorkspaceId;
+      const { path: cwd, branch } = getWorkspaceById(native)!;
+      const owner = (name: string) => db.prepare("SELECT workspace_id FROM host_workspace_refs WHERE repository_id=? AND kind='branch' AND name=?")
+        .pluck().get("repo-1", name);
+      if (change === "continue") {
+        fs.writeFileSync(path.join(cwd, "README.md"), "ours");
+        git(cwd, "commit", "-qam", "ours");
+        fs.writeFileSync(path.join(w.repo, "README.md"), "theirs");
+        git(w.repo, "commit", "-qam", "theirs");
+        expect(() => git(cwd, "rebase", git(w.repo, "rev-parse", "HEAD"))).toThrow();
+      }
+      if (change === "owner") git(w.repo, "branch", "existing");
+      if (change === "switch") await a.operate("git.createBranch", destination, { name: "mine", expectedHead: git(cwd, "rev-parse", "HEAD") });
+      const terminal = await a.operate("PTY_CREATE", destination, { cols: 80, rows: 24 });
+      const start = async () => {
+        fake.state.finish.clear();
+        const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "work" });
+        await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+        return async () => {
+          fake.state.finish.get("session-1")!("end_turn");
+          const done = await a.client.waitFor(frame => {
+            if (frame.type !== "event") return false;
+            const event = (frame as unknown as EventFrame).event;
+            return event.kind === "done" && event.turnId === turnId;
+          });
+          expect(done).toMatchObject({ event: { turnId, stopReason: "end_turn" } });
+        };
+      };
+      const finish = await start();
+      switch (change) {
+        case "continue":
+          fs.writeFileSync(path.join(cwd, "README.md"), "resolution");
+          git(cwd, "add", "README.md");
+          git(cwd, "-c", "core.editor=true", "rebase", "--continue");
+          break;
+        case "create": git(cwd, "switch", "-qc", "feature"); break;
+        case "rename": git(cwd, "branch", "-m", "better-name"); break;
+        case "switch": git(cwd, "switch", "-q", "mine"); break;
+        case "owner": git(cwd, "switch", "-q", "existing"); break;
+        case "detach": git(cwd, "checkout", "-q", "--detach"); break;
+      }
+      await finish();
+      expect(await a.read("PTY_LIST", workspaceId)).toMatchObject({ ok: true, result: { terminals: [terminal] } });
+      expect(await a.read("git.status", workspaceId)).toMatchObject({ ok: true, result: { files: [] } });
+      expect(await a.read("checkout.read", workspaceId, { path: "README.md" })).toMatchObject({ ok: true });
+      const active = git(cwd, "branch", "--show-current");
+      expect(await a.read("workspace.get", workspaceId)).toMatchObject({ ok: true, result: { branch: active } });
+      if (active) {
+        expect(getWorkspaceById(native)?.branch).toBe(active);
+        expect(owner(active)).toBe(change === "owner" ? undefined : workspaceId);
+      }
+      if (change === "rename") expect(owner(branch)).toBeUndefined();
+      if (change === "create") {
+        git(cwd, "branch", "-m", "renamed-again");
+        expect(await a.read("workspace.get", workspaceId)).toMatchObject({ ok: true, result: { branch: "renamed-again" } });
+        expect(owner(active)).toBeUndefined();
+        expect(owner("renamed-again")).toBe(workspaceId);
+      }
+      await (await start())();
+      expect(fake.state.cancels).toBe(0);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it.each(["terminal", "agent"])("allows rebase helpers (%s) only on the managed branch", async helper => {
+    const w = world();
+    let end!: () => void;
+    const spawn = vi.fn(() => ({ write() {}, resize() {}, kill() { end(); }, onData() {}, onExit(fn: () => void) { end = fn; } }));
+    const { running, fake } = await served(w, undefined, undefined, undefined, undefined, new HostTerminals(spawn));
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      await a.client.call("snapshot", {});
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const cwd = getWorkspaceById(native)!.path;
+      fs.writeFileSync(path.join(cwd, "README.md"), "ours");
+      git(cwd, "commit", "-qam", "ours");
+      fs.writeFileSync(path.join(w.repo, "README.md"), "theirs");
+      git(w.repo, "commit", "-qam", "theirs");
+      expect(() => git(cwd, "rebase", git(w.repo, "rev-parse", "HEAD"))).toThrow();
+      const file = path.join(git(cwd, "rev-parse", "--absolute-git-dir"), "rebase-merge", "head-name");
+      const name = fs.readFileSync(file);
+      const start = () => helper === "agent" ? a.operate("AGENT_PROMPT", destination, { chatId, prompt: "resolve" })
+        : a.operate("PTY_CREATE", destination, { cols: 80, rows: 24 });
+      fs.writeFileSync(file, "refs/heads/main\n");
+      await expect(start()).rejects.toThrow();
+      fs.writeFileSync(file, name);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(fake.state.opened).toHaveLength(0);
+      await start();
+      if (helper === "agent") await vi.waitFor(() => expect(fake.state.opened[0]?.cwd).toBe(cwd));
+      else expect(spawn).toHaveBeenCalledWith(cwd, expect.anything(), expect.any(Function));
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
   it("refuses a new prompt when Claude is missing or disallowed before saving it to the host queue", async () => {
     const { running, inventory } = await served(world());
     try {
@@ -1993,7 +2175,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       // A new chat names its provider; a saved one keeps it.
       expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID() } })))
         .toMatchObject({ ok: false });
-      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID(), agentId: "cursor" } })))
+      expect(await a.client.call("operate", operation(a.principal, "chats.upsert", destination, { chat: { chatId: randomUUID(), agentId: "another-agent" } })))
         .toEqual({ ok: false, reason: "invalid-params" });
       const chatId = randomUUID();
       expect(await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } })).toMatchObject({ chat: { agentId: "claude" } });
@@ -2236,7 +2418,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       // Its model is never a variable, and no mode is asked of it.
       expect(fake.state.opened).toEqual([{
         agentId: "opencode", cwd: getWorkspaceById(native)!.path, workspaceId: native, cliBinary: first.runtime.executable,
-        env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1" },
+        env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1" },
       }]);
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/unlisted" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODEL", { modelId: "opencode/hy4-flash-free" }))

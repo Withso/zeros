@@ -124,6 +124,12 @@
   --prompt-fold-fade-bottom: 2rem;
 }
 
+/* xterm paints this layer black behind its rows. In a centred dialog on a 1x
+ * screen it shows as a thin grey line above and below them. */
+.xterm .xterm-viewport {
+  background-color: transparent !important;
+}
+
 /* xterm.js (terminal) renders its OWN scrollbar as real DOM nodes
  * (`.xterm-scrollable-element > .scrollbar > .slider`), NOT a
  * `::-webkit-scrollbar` pseudo — so every rule above is powerless against it.

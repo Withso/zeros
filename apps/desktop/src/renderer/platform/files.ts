@@ -12,7 +12,7 @@ import {
 import { resolveBridgeWorkspaceIdForCwd, resolveExactBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
 import { isKnownProjectRoot } from "../state/projects-store";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
-import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
+import { refuseRemoteFile, refuseRemoteValues, routesToRemote } from "./bridge/cloud-runtime-wire";
 
 export type ReadFileKind = "text" | "image" | "video" | "binary" | "too-large" | "error";
 
@@ -92,8 +92,7 @@ export async function readWorkspaceFile(
   options?: { includeVideo?: boolean; streamMedia?: boolean },
 ): Promise<ReadFileResult | null> {
   if (!cwd || !relPath) return null;
-  // A remote workspace is never a native folder on this machine.
-  refuseRemoteFile(cwd, relPath);
+  const remote = routesToRemote(cwd, relPath);
   const readOverBridge = (bridge: ReturnType<typeof requireBridge>, workspaceId: string) =>
     options?.streamMedia
       ? bridgeFileRead(bridge, workspaceId, relPath, options.includeVideo, true)
@@ -105,7 +104,7 @@ export async function readWorkspaceFile(
     return readOverBridge(bridge, workspaceId);
   };
   // Registered primary checkouts use the engine's trusted-root path, not Electron's worktree allowlist.
-  if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
+  if (remote || isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     return fromBridge("read the repository file");
   }
   if (!isNativeRuntime()) {
@@ -205,9 +204,8 @@ export async function readWorkspaceImageThumbnail(
   maxDimension: 64 | 128 | 256 | 512 | 1024 | 1536 = 256,
 ): Promise<ReadImageThumbnailResult | null> {
   if (!cwd || !relPath) return null;
-  // A remote workspace is never a native folder on this machine.
-  refuseRemoteFile(cwd, relPath);
-  if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
+  const remote = routesToRemote(cwd, relPath);
+  if (remote || isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     return fileReadAsThumbnail(await readWorkspaceFile(cwd, relPath));
   }
   if (!isNativeRuntime()) return null;
@@ -259,9 +257,13 @@ export async function writeWorkspaceFile(
   },
 ): Promise<WriteFileResult | null> {
   if (!cwd || !relPath) return null;
-  // A remote workspace is never a native folder on this machine.
-  refuseRemoteFile(cwd, relPath);
   const expectedContent = options?.expectedContent;
+  if (expectedContent !== undefined && routesToRemote(cwd, relPath)) {
+    return bridgeFileWrite(requireBridge("save the file"), cwd, relPath, content, expectedContent)
+      .catch((error: unknown) => ({ kind: "error" as const, path: relPath, bytes: 0,
+        error: error instanceof Error ? error.message : "The other computer didn’t confirm the save." }));
+  }
+  refuseRemoteFile(cwd, relPath);
   if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     const { bridge, workspaceId } = await resolveBridgeFileTarget(
       cwd,

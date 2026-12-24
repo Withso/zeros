@@ -326,8 +326,18 @@ it.skipIf(process.platform === "win32")("supervises one mirror, reports it conne
       expect(m.lines.pop()).toMatch(new RegExp(`^Stopped at .*: This mirror was disconnected.*; remove its service with ${disable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
     }
     if (code === SERVICE_EXIT.needsSignIn) {
+      const signedOut = "This computer is signed out. Run zeros login --preview zd-1/0123456789ab, then zeros connect with a new folder.";
+      expect(log).toContain("stop reason: " + signedOut);
       expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
-      expect(m.lines.pop()).toMatch(/: The CLI login's session ended\. Run zeros login --preview zd-1\/0123456789ab, then zeros mirror service start --cloud /);
+      expect(m.lines.pop()).toMatch(new RegExp(`^Stopped at .*: ${signedOut.replaceAll(".", "\\.")}$`));
+      // A sign-in that ran out leaves what the next one needs for this folder.
+      for (const kept of ["kept", "sealed"]) {
+        const file = join(m.home, ".zeros-cli-dev", `zd-1-0123456789ab.${kept}`);
+        writeFileSync(file, "", { mode: 0o600 });
+        expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
+        expect(m.lines.pop()).toMatch(/: This computer's sign-in ran out\. Run zeros login --preview zd-1\/0123456789ab, then zeros mirror service start --cloud /);
+        rmSync(file);
+      }
     }
   }
   expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);

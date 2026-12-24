@@ -26,6 +26,36 @@ export interface PersistedMessage {
   createdAt: number;
 }
 
+type Changes = (rows: readonly PersistedMessage[] | null) => void;
+let observers: Map<string, Set<Changes>> | undefined;
+
+/** A null change invalidates positions (clear, edit-and-resend or undo). No payloads are retained here. */
+export function observeStoredMessages(chatId: string, changed: Changes): () => void {
+  observers ??= new Map();
+  const listeners = observers.get(chatId) ?? new Set<Changes>();
+  observers.set(chatId, listeners);
+  listeners.add(changed);
+  return () => {
+    listeners.delete(changed);
+    if (!listeners.size && observers?.get(chatId) === listeners) observers.delete(chatId);
+    if (!observers?.size) observers = undefined;
+  };
+}
+
+function notifyStored(chatId: string, rows: readonly PersistedMessage[] | null) {
+  observers?.get(chatId)?.forEach(changed => {
+    try { changed(rows); } catch { /* An observer cannot fail a Local write. */ }
+  });
+}
+
+/** A stored message reads differently to who follows its chat, though nothing in it was written. */
+export function storedMessageChanged(chatId: string, msgId: string): void {
+  if (!observers?.has(chatId)) return;
+  const row = openZerosDb().prepare("SELECT msg_id AS msgId, kind, payload, created_at AS createdAt FROM chat_messages WHERE chat_id = ? AND msg_id = ?")
+    .get(chatId, msgId) as PersistedMessage | undefined;
+  if (row) notifyStored(chatId, [row]);
+}
+
 interface MsgDbRow {
   msg_id: string;
   ord: number;
@@ -110,6 +140,7 @@ export function upsertChatMessage(chatId: string, m: PersistedMessage): void {
   // Buffered streaming rows are older than this write: keep their order.
   flushStreamingChatMessages(chatId);
   writeChatMessage(chatId, m);
+  if (observers) notifyStored(chatId, [m]);
 }
 
 function writeChatMessage(chatId: string, m: PersistedMessage, skipUnchanged = false): void {
@@ -166,6 +197,7 @@ function writeChatMessages(chatId: string, messages: PersistedMessage[], skipUnc
     for (const m of items) if (m?.msgId) writeChatMessage(chatId, m, skipUnchanged);
   });
   tx(messages);
+  if (observers) notifyStored(chatId, messages);
 }
 
 // ── Streaming write coalescing ──────────────────────────────
@@ -531,6 +563,7 @@ export function clearChatMessages(chatId: string): number {
     if (changes > 0) recordTombstone("msgreset", chatId);
   });
   tx();
+  if (observers && changes) notifyStored(chatId, null);
   return changes;
 }
 
@@ -559,6 +592,7 @@ export function truncateChatMessagesFrom(
     if (changes > 0) recordTombstone("msgreset", chatId);
   });
   tx();
+  if (observers && changes) notifyStored(chatId, null);
   return changes;
 }
 
@@ -683,6 +717,7 @@ export function reinsertChatMessages(
     }
   });
   tx(rows);
+  if (observers) notifyStored(chatId, null);
 }
 
 export interface MessageSearchHit {

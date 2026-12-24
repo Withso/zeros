@@ -1,16 +1,18 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { execFileSync, spawn as spawnCommand } from "node:child_process";
-import { lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { lstatSync, rmSync, writeFileSync } from "node:fs";
 import type { WorkspaceCommand } from "./text-turns";
 import { boundedCommand, checkout, readyShell } from "./workspace-shell";
 import { isAbsolute, join } from "node:path";
-import { spawn } from "node-pty";
+import { spawnPty } from "./host-pty";
 import type { IsolatedShell } from "./terminals";
 import { userNamespaceFilter } from "./linux-userns-filter";
 
 // A new session has no controlling terminal on the host. The inner PTY
 // therefore needs a resize signal when the outer terminal's size changes.
-// This constant helper runs inside the sandbox in isolated Python mode.
+// This constant helper runs inside the sandbox in isolated Python mode, and
+// ends with it. It is forked twice because util-linux script never exits, and
+// keeps a processor busy, while it has a child besides the shell.
 const bootstrap = `
 import os, signal, sys, time
 st = os.stat(".")
@@ -18,14 +20,17 @@ if str(st.st_dev) + ":" + str(st.st_ino) != sys.argv[1]:
     sys.exit(1)
 parent = os.getpid()
 size = os.get_terminal_size(0)
-if os.fork() == 0:
-    while os.getppid() == parent:
+helper = os.fork()
+if helper == 0:
+    if os.fork():
+        os._exit(0)
+    while True:
         time.sleep(0.15)
         changed = os.get_terminal_size(0)
         if changed != size:
             os.kill(parent, signal.SIGWINCH)
             size = changed
-    os._exit(0)
+os.waitpid(helper, 0)
 os.execl("/usr/bin/script", "script", "-qefc", "printf ZEROS_READY; exec /bin/bash --noprofile --norc -i", "/dev/null")
 `;
 
@@ -95,7 +100,7 @@ export function linuxWorkspaceShell(bwrap: string | (() => string)): IsolatedShe
     const identity = checkout(root);
     if (!authorized()) throw new Error("terminal-access-changed");
     const [program, args] = sandboxed(executable);
-    const pty = spawn(program, [
+    const pty = spawnPty(program, [
       ...args,
       "/usr/bin/python3", "-I", "-S", "-c", bootstrap, identity,
     ], { cwd: root, env: { PATH: "/usr/bin:/bin" }, cols, rows });
@@ -157,11 +162,11 @@ export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<
   try { bwrap = bubblewrap(); }
   catch { return unavailable("the configured Bubblewrap changed since the host verified it. Restart the host."); }
   let folder: string;
-  try { folder = mkdtempSync(join(realpathSync(tmpdir()), "zeros-terminal-probe-")); }
-  catch { return unavailable("the host couldn't create a private temporary folder to check Bubblewrap. Check the temporary folder, then restart the host."); }
+  try { folder = createPrivateDirectory("terminal-probe-"); }
+  catch { return unavailable("the host couldn't create a private folder to check Bubblewrap. Check free space in this profile, then restart the host."); }
   try {
     try { writeFileSync(join(folder, ".git"), ""); }
-    catch { return unavailable("the host couldn't prepare a private folder to check Bubblewrap. Check free space in the temporary folder, then restart the host."); }
+    catch { return unavailable("the host couldn't prepare a private folder to check Bubblewrap. Check free space in this profile, then restart the host."); }
     const launched = await run(bwrap, folder);
     if (launched.code === 0 && launched.stdout === "ZEROS_READY") return null;
     if (launched.missing) return unavailable(`Bubblewrap isn't installed at ${bwrap}. Install Bubblewrap there, such as your distribution's bubblewrap package, then restart the host.`);
@@ -176,6 +181,6 @@ export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<
   } catch {
     return unavailable(`the host couldn't check Bubblewrap at ${bwrap}. Restart the host to check again.`);
   } finally {
-    try { rmSync(folder, { recursive: true, force: true }); } catch { /* the temporary folder's own cleanup removes it */ }
+    try { rmSync(folder, { recursive: true, force: true }); } catch { /* a later engine removes it */ }
   }
 }

@@ -1,3 +1,4 @@
+import { PERMISSION_RESPONSE_TIMEOUT_MS } from "./agents/adapters/shared/constants";
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } from "@zeros/protocol/context-usage";
@@ -143,10 +144,12 @@ import {
 import {
   createLocalEnginePorts,
   isLocalOrchestrationReceiver,
+  localOwnerClaim,
+  type OwnerClaim,
   type LocalEnginePorts,
 } from "./local-orchestration/engine-ports";
 import type { LocalMessagePresentation } from "./local-orchestration/types";
-import { ensureLocalCliBinDir } from "./local-orchestration/launcher";
+import { localCliPathDirectory } from "./local-orchestration/launcher";
 import { LocalDropbox } from "./local-orchestration/dropbox";
 import {
   LocalCapabilityRegistry,
@@ -407,12 +410,15 @@ interface TurnSnapshotContext {
 }
 
 interface PendingLocalPermission {
+  turnId: string | null;
+  expiresAt: number;
   agentId: string;
   request: RequestPermissionRequest;
 }
 
 /** Local renderer reloads preserve agent work; re-adoption uses this engine-owned record. */
 interface ActivePromptContext {
+  ownerSettled?: OwnerClaim["settled"];
   sessionId: string;
   agentId: string;
   chatId: string | null;
@@ -926,6 +932,7 @@ export class ZerosEngine {
   private readonly independent: boolean;
   private readonly ownerBootId?: string;
   private desktopWrite?: (line: string) => void;
+  private stateChanged?: (state: { attached: boolean; working: boolean }) => void;
   private desktopAdmission?: AbortController;
   private transports: Transport[] = [];
   private readonly router: MessageRouter;
@@ -1067,7 +1074,7 @@ export class ZerosEngine {
   private readonly pendingPermissionRequests = new Map<string, PendingLocalPermission>();
   private readonly pendingQuestionRequests = new Map<
     string,
-    { agentId: string; request: QuestionRequest }
+    { agentId: string; request: QuestionRequest; turnId: string | null }
   >();
   /** Zeros Local CLI: agents in Local chats start, message and follow other
    * Local chats (local-orchestration/). Null on a cloud worker. */
@@ -1812,8 +1819,10 @@ export class ZerosEngine {
     this.activityHeartbeat = new EngineActivityHeartbeat({
       instance: this.local.instanceNonce,
       stopWhenIdle: true,
-      publish: (frame) =>
-        this.publishPrivateHostControl(`${JSON.stringify(frame)}\n`),
+      publish: (frame) => {
+        this.publishPrivateHostControl(`${JSON.stringify(frame)}\n`);
+        this.reportState();
+      },
       activeTurns: () => this.activeAgentExecutionCount(),
     });
 
@@ -2183,6 +2192,8 @@ export class ZerosEngine {
           this.sessionUpdateBatcher.flush(sessionId);
           this.touchActivePrompt(sessionId);
           this.pendingPermissionRequests.set(permissionId, {
+            turnId: this.activePromptContexts.get(sessionId)?.turnId ?? null,
+            expiresAt: Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
             agentId,
             request,
           });
@@ -2243,7 +2254,7 @@ export class ZerosEngine {
           const sessionId = request.sessionId;
           this.sessionUpdateBatcher.flush(sessionId);
           this.touchActivePrompt(sessionId);
-          this.pendingQuestionRequests.set(questionId, { agentId, request });
+          this.pendingQuestionRequests.set(questionId, { agentId, request, turnId: this.activePromptContexts.get(sessionId)?.turnId ?? null });
           const owner = this.router.ownerOf(sessionId);
           if (owner) this.questionOwner.set(questionId, owner);
           this.routeSessionScoped(
@@ -2647,8 +2658,10 @@ export class ZerosEngine {
 
   /** Reachable only over the authenticated profile channel, never via a
    * renderer message. The engine and its turns outlive the desktop lease. */
-  desktopEndpoint() {
+  desktopEndpoint(ownMac?: (message: unknown, write: (line: string) => void, ports: LocalEnginePorts) => void,
+    stateChanged?: (state: { attached: boolean; working: boolean }) => void) {
     if (!this.independent || !this.running) throw new Error("No independent engine is ready.");
+    this.stateChanged = stateChanged;
     return {
       port: this.actualPort,
       instance: this.local.instanceNonce,
@@ -2681,12 +2694,20 @@ export class ZerosEngine {
           clearDesktopCredentials();
           detachGithubCredential();
           setAgentControlAvailability({ zerosBrowser: false, computerUse: false, simulators: false, localOrchestration: false });
+          this.reportState();
         };
+        this.reportState();
         try { write(engineLocalAuthorityControlLine(this.localToken)); }
         catch (error) { detach(); throw error; }
         return {
           accept: line => {
             if (this.desktopWrite !== write) return;
+            if (this.running && ownMac && this.localOrchestration && line.startsWith('{"type":"host.mac')) {
+              const message = JSON.parse(line);
+              if (["host.macAccess", "host.macAnswer", "host.macDevices"].includes(message.type))
+                ownMac(message, write, this.localOrchestration.ports);
+              return;
+            }
             if (this.running) this.handleHostControlLine(line);
             else this.vaultConfirmation.accept(JSON.parse(line));
           },
@@ -2694,6 +2715,16 @@ export class ZerosEngine {
         };
       },
     };
+  }
+
+  private reportState(): void {
+    this.stateChanged?.({ attached: !!this.desktopWrite, working: this.agentsWorking() });
+  }
+
+  /** Unlike a turn that waits for its person and has nothing running in the background. */
+  private agentsWorking(): boolean {
+    return [...this.activeAgentExecutions()].some(id => !this.hasPendingAgentInteraction(id) ||
+      !!this.sessionLoadResponses.get(id)?.backgroundTasks?.tasks.length);
   }
 
   /** No turn, request, terminal, setup or build would be lost by stopping now. */
@@ -3009,7 +3040,7 @@ export class ZerosEngine {
     // The same launcher serves `zeros computer` and `zeros browser`, which
     // agent control admits beyond the Local Personal owner.
     try {
-      this.localCliBinDir = await ensureLocalCliBinDir({ dataDir: zerosDataDir() });
+      this.localCliBinDir = await localCliPathDirectory({ dataDir: zerosDataDir() });
     } catch (error) {
       console.warn(
         `[Zeros] Local CLI launcher unavailable: ${error instanceof Error ? error.message : String(error)}`,
@@ -5562,6 +5593,25 @@ export class ZerosEngine {
             return;
           }
           const reservation = admission?.kind === "reserved" ? admission : undefined;
+          // A busy chat or deferred restart leaves the message in the host queue.
+          // Commit the claim only once Local can accept it, before writing the user row.
+          const owner = localOwnerClaim(client);
+          if (owner) {
+            let admitted = false;
+            try {
+              admitted = this.sessionChat.get(msg.sessionId) === owner.chatId && msg.userMessageId === owner.turnId &&
+                owner.claim.current() && owner.claim.dispatch();
+            } finally {
+              if (!admitted) reservation?.release();
+            }
+            if (!admitted) {
+              client.send(createMessage({
+                type: "AGENT_PROMPT_FAILED", source: "engine", requestId: msg.id, agentId: msg.agentId,
+                sessionId: msg.sessionId, executionId: msg.sessionId, error: "This message is no longer ready to send.",
+              }));
+              return;
+            }
+          }
           this.sessionUpdateBatcher.flush(msg.sessionId);
           this.router.setOwner(msg.sessionId, client.id);
           const promptReceivedAt = Date.now();
@@ -5585,6 +5635,7 @@ export class ZerosEngine {
             ),
             lastActivityAt: promptReceivedAt,
           };
+          if (owner) activePrompt.ownerSettled = owner.claim.settled;
           this.activePromptContexts.set(msg.sessionId, activePrompt);
           // Snapshotting and prompt preparation are already accepted work.
           // Protect them before the first await, not only provider dispatch.
@@ -6142,7 +6193,7 @@ export class ZerosEngine {
           // Stop pressed while the provider was still starting: the user's
           // Stop, exactly as AGENT_CANCEL records it for a running turn.
           if (msg.userStop === true && msg.chatId && !isLocalOrchestrationReceiver(client)) {
-            this.localOrchestration?.service.onHumanStop(msg.chatId);
+            this.localStopChat(msg.chatId);
           }
           const candidateExecutionIds = new Set<string>();
           if (requestedExecutionId) {
@@ -8985,6 +9036,7 @@ export class ZerosEngine {
       const code = isGitError(err) || err instanceof CodeReviewError ? err.code : "WORKSPACE_OP_FAILED";
       const archive = op === "workspace.archive" && isGitError(err) ? err.context : undefined;
       const unpushedHead = archive?.unpushedHead;
+      const unsavedSubmodules = archive?.unsavedSubmodules;
       const githubHttpsOffer = isGitError(err) ? err.context?.githubHttpsOffer : undefined;
       client.send(
         createMessage({
@@ -8998,6 +9050,8 @@ export class ZerosEngine {
           ...(archive?.archiveInUse === true ? { context: { archiveInUse: true as const } } :
             typeof unpushedHead === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(unpushedHead)
               ? { context: { unpushedHead } }
+              : Array.isArray(unsavedSubmodules) && unsavedSubmodules.every(name => typeof name === "string")
+              ? { context: { unsavedSubmodules: unsavedSubmodules as string[] } }
               : typeof githubHttpsOffer === "string" && /^[0-9a-f-]{36}$/.test(githubHttpsOffer)
                 ? { context: { githubHttpsOffer } } : {}),
         }),
@@ -9251,6 +9305,8 @@ export class ZerosEngine {
       currentModeId: (executionId) =>
         this.sessionLoadResponses.get(executionId)?.modes?.currentModeId ?? null,
       chatForExecution: (executionId) => this.sessionChat.get(executionId) ?? null,
+      activeChatIds: () => Array.from(this.activePromptContexts.values()).flatMap(prompt => prompt.chatId ? [prompt.chatId] : []),
+      ownerStopped: chatId => this.localOrchestration?.service.onHumanStop(chatId),
       pendingPermissions: () => this.pendingPermissionRequests.entries(),
       pendingQuestions: () => this.pendingQuestionRequests.entries(),
       // Same bookkeeping as AGENT_PERMISSION_RESPONSE / AGENT_QUESTION_RESPONSE
@@ -9260,7 +9316,7 @@ export class ZerosEngine {
         if (!pending || pending.request.sessionId !== executionId) return false;
         this.permissionOwner.delete(permissionId);
         this.pendingPermissionRequests.delete(permissionId);
-        this.localCardAnswerers.set(permissionId, answeredBy);
+        if (answeredBy) this.localCardAnswerers.set(permissionId, answeredBy);
         const handled = this.agents.answerPermission(permissionId, response);
         if (handled) this.answeredLocalPlanRequests.add(pending.request);
         if (!handled) this.localCardAnswerers.delete(permissionId);
@@ -9271,7 +9327,7 @@ export class ZerosEngine {
         if (!pending || pending.request.sessionId !== executionId) return false;
         this.questionOwner.delete(questionId);
         this.pendingQuestionRequests.delete(questionId);
-        this.localCardAnswerers.set(questionId, answeredBy);
+        if (answeredBy) this.localCardAnswerers.set(questionId, answeredBy);
         const handled = this.agents.answerQuestion(questionId, response, nativeRequestId);
         if (!handled) this.localCardAnswerers.delete(questionId);
         return handled;
@@ -9386,21 +9442,27 @@ export class ZerosEngine {
     const local = this.localOrchestration;
     const chatId = this.sessionChat.get(executionId);
     if (!local || !chatId) return;
+    const owner = localOwnerClaim(client);
+    if (!isLocalOrchestrationReceiver(client)) local.ports.ownerQueue?.(chatId, "send");
     local.service.onUserMessagePersisted({
       chatId,
       messageId,
       // Replay and attachment expansion are provider context, not a share
       // written by the human. Match the displayed message we just persisted.
       text: bubble?.displayText ?? prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"),
-      // A Local CLI delivery is an agent's message; anything else is a person
-      // on one of their devices.
-      human: !isLocalOrchestrationReceiver(client),
+      human: !isLocalOrchestrationReceiver(client) || !!owner,
+      allowsLink: owner ? owner.claim.allowsLink ?? (() => false) : undefined,
     });
   }
 
   private localHumanStop(executionId: string): void {
     const chatId = this.sessionChat.get(executionId);
-    if (chatId) this.localOrchestration?.service.onHumanStop(chatId);
+    if (chatId) this.localStopChat(chatId);
+  }
+
+  private localStopChat(chatId: string) {
+    this.localOrchestration?.ports.ownerQueue?.(chatId, "stop");
+    this.localOrchestration?.service.onHumanStop(chatId);
   }
 
   /** The settle event's answerer when a Local CLI agent answered the card. */
@@ -9411,6 +9473,7 @@ export class ZerosEngine {
   }
 
   private localChatChanged(executionId: string): void {
+    this.localOrchestration?.ports.ownerActivity?.();
     const chatId = this.sessionChat.get(executionId);
     if (chatId) this.localOrchestration?.service.onChatChanged(chatId);
   }
@@ -9425,6 +9488,7 @@ export class ZerosEngine {
   }): void {
     const local = this.localOrchestration;
     if (!local) return;
+    local.ports.ownerActivity?.();
     local.service.onCardOpened({ ...card, chatId: this.sessionChat.get(card.executionId) ?? null });
   }
 
@@ -9433,14 +9497,25 @@ export class ZerosEngine {
     state: "running" | "completed" | "failed" | "cancelled",
   ): void {
     if (state === "running") this.terminalPromptContexts.delete(prompt);
-    else this.terminalPromptContexts.add(prompt);
+    else {
+      this.terminalPromptContexts.add(prompt);
+      const settle = prompt.ownerSettled;
+      if (settle) {
+        delete prompt.ownerSettled;
+        setImmediate(() => {
+          try { settle(state); } catch { /* A stopped host reconciles the durable turn on restart. */ }
+        });
+      }
+    }
     const local = this.localOrchestration;
     const chatId = prompt.chatId;
     if (!local || !chatId) return;
+    local.ports.ownerActivity?.();
     if (state === "running") {
       local.service.onChatChanged(chatId);
       return;
     }
+    local.ports.ownerQueue?.(chatId, "end");
     // After the prompt handler has released the turn, so a note for a
     // follower that just went idle can start its next turn.
     setImmediate(() =>

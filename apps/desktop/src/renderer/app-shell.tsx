@@ -62,6 +62,7 @@ import { useFavoritesSync } from "./features/agent/connected-agent-models";
 import { useAgentsSnapshot } from "./features/agent/agents-cache";
 import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
+import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
@@ -97,6 +98,9 @@ import { BrowserSessionNoticeController } from "./features/browser/browser-sessi
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { QuitConfirmController } from "./features/settings/quit-confirm-setting";
 import { AppSidebar } from "./shell/app-sidebar";
+import { useMachineWorkspaceList } from "./features/remote-hosts/machine-workspaces";
+import { RemoteComputerExpired, useRemoteComputerExpired } from "./features/remote-hosts/remote-computer-expired";
+import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspace";
 import { toggleSidebarCollapsed, useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
 import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
@@ -111,6 +115,7 @@ import { useWorkspacePrSync } from "./shell/pr/use-workspace-pr-sync";
 import { useMergedArchiveCoordinator } from "./shell/pr/merged-archive";
 import { useProjectCapabilitiesRefresh } from "./shell/use-project-capabilities-refresh";
 import { useEditHistoryMenu } from "./shell/use-edit-history-menu";
+import { isRemoteDestinationValue } from "./state/remote-destination";
 import { workspaceIsReadOnly } from "./state/workspace-history";
 import { useCloudFolderIsReader } from "./state/cloud-workspace-creators";
 import {
@@ -122,6 +127,7 @@ import { DispatcherPage } from "./shell/dispatcher/dispatcher-modal";
 import { useActiveWorkspace } from "./state/use-active-workspace";
 import { LocalLinkNavigation } from "./shell/local-link-navigation";
 import { useProjects } from "./state/use-projects";
+import { useCloudListPending } from "./state/cloud-list-pending";
 import { SettingsPage } from "./features/settings/settings-page";
 import { DashboardPage } from "./features/dashboard/dashboard-page";
 import { CustomizePage } from "./features/agent-extensions/customize-page";
@@ -177,6 +183,7 @@ import { toast, Toaster } from "./shared/ui/primitives/elements";
 import { archivedSyncCleanupMessage, keepArchivedSyncFiles, removeArchivedSyncFiles, watchArchivedSyncCleanups } from "./platform/workspace-sync";
 import { Button } from "./shared/ui/primitives/button";
 import { ReassignDialogHost } from "./features/team/reassign-dialog";
+import { LinkFilesDialogHost } from "./shell/file-links/link-files-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
 import { useInstantViewSwitch } from "./shared/ui/use-instant-view-switch";
 import {
@@ -458,7 +465,7 @@ function ChatsPersistence() {
             chats: reconciled.chats,
             confirmedCloudWorkspaces: snapshot.confirmedCloudWorkspaces ?? [],
             confirmedLocalChats: snapshot.confirmedLocalChats,
-            activeChatId: activeStillExists
+            activeChatId: activeStillExists || isRemoteDestinationValue(before.lastWorkspaceFolder)
               ? before.activeChatId
               : resolveBootActiveChatId(reconciled.chats, before.activeChatId, {
                   lastWorkspaceFolder: before.lastWorkspaceFolder,
@@ -916,6 +923,7 @@ function MainShellBody({
   // A teammate's workspace this account only reads has no tools either.
   const activeReader = useCloudFolderIsReader(activeWorkspace?.path ?? activeWorkspaceFolder);
   // Team sharing 3A: this person lost access while the workspace was open; its chats and tools give way.
+  const expiredComputer = useRemoteComputerExpired(activeWorkspaceFolder);
   const activeAccessEnded = useWorkspaceAccessEnded(activeWorkspace?.path ?? activeWorkspaceFolder);
   const historyOnly = workspaceIsReadOnly(activeWorkspace) || activeReader;
   const workspaceToolsAvailable = !workspaceLoading && !historyOnly;
@@ -946,11 +954,18 @@ function MainShellBody({
   // beside the sidebar (its start banners add the first repository); so does
   // the workspace page with nothing chosen. Routing only: the saved page is
   // unchanged, so adding a repository or opening a workspace returns to it.
-  const showWelcome = projects.length === 0;
+  // Work on another computer needs no project on this Mac.
+  const showWelcome = projects.length === 0 && !isRemoteDestinationValue(activeWorkspaceFolder);
   const nothingSelected = activePage === "workspace" && !activeWorkspaceFolder;
-  const opensCreate =
+  const nothingToShow =
     (showWelcome && (activePage === "dashboard" || activePage === "workspace")) ||
     nothingSelected;
+  // Not before the Cloud list of the organization on screen was read: until
+  // then its repositories are unknown, and the page's own quiet placeholder stays.
+  const cloudListPending = useCloudListPending();
+  const opensCreate = nothingToShow && !cloudListPending;
+  const workspacePending =
+    activePage === "workspace" && (workspaceLoading || (nothingToShow && cloudListPending));
   // The Home sub-pages share one shell beside the app sidebar. "repo" is the
   // per-repo page (workspaces + settings) reached from a repository's settings
   // action; "customize" is agent capabilities (MCP now) scoped User / per-repo.
@@ -1006,6 +1021,7 @@ function MainShellBody({
   }, [activePage]);
   const renderWorkspaceShell =
     !workspaceLoading &&
+    !workspacePending &&
     !showWelcome &&
     (workspaceShellRetainedRef.current || activePage === "workspace");
   // Settings fills the sidebar column with its own section nav.
@@ -1033,7 +1049,7 @@ function MainShellBody({
           hides it. */}
       <ShellFrame
         sidebar={<>
-          <AppSidebar hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />
+          <SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />
           <BotsSidebarSlot active={botsActive} />
         </>}
         sidebarNavActive={settingsActive}
@@ -1041,7 +1057,7 @@ function MainShellBody({
         tabStrip={<ShellTabStrip />}
       >
         <div className="text-fg1 relative flex min-h-0 min-w-0 flex-1 overflow-hidden font-sans text-sm antialiased">
-          {activePage === "workspace" && workspaceLoading && (
+          {workspacePending && (
             <div className="flex-1" aria-label="Loading workspace" aria-busy="true" />
           )}
           {/* Every workspace uses the same conversation tree. Read-only
@@ -1059,7 +1075,7 @@ function MainShellBody({
               aria-hidden={isHome}
             >
               <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                {activeAccessEnded ? (
+                {expiredComputer ? <RemoteComputerExpired name={expiredComputer} /> : activeAccessEnded ? (
                   <TeamSharingAccessEnded name={activeWorkspace?.title?.trim() || "this workspace"} />
                 ) : <WorkspaceErrorBoundary
                   workspaceKey={activeWorkspace?.id ?? activeWorkspaceFolder ?? null}
@@ -1203,6 +1219,12 @@ function MainShellBody({
       </ShellFrame>
     </div>
   );
+}
+
+const openFromSidebar = (key: string) => { void openRemoteWorkspace(key); };
+/** Its own component, so a computer's list never renders the shell again. */
+function SidebarWithMachines({ hidden, activeFolder }: { hidden: boolean; activeFolder: string | null | undefined }) {
+  return <AppSidebar hidden={hidden} remote={useMachineWorkspaceList(activeFolder ?? undefined, openFromSidebar)} />;
 }
 
 /** Everything below the auth/appearance gate: the native bridge and the app.
@@ -1358,6 +1380,7 @@ export function AppShell() {
         <Toaster />
         {/* Team sharing 3B: one Reassign dialog, opened from a row, the details or a no-Creator refusal. */}
         <ReassignDialogHost />
+        <LinkFilesDialogHost />
         <GithubAppNotifications />
         {/* Above the gate so a main-process-staged update can notify on the
             login screen too. Main owns checking/downloading even with no
@@ -1366,6 +1389,7 @@ export function AppShell() {
         <UpdateNotifications />
         <ReleaseCandidatesSync />
         <RemoteWorkspacesSync />
+        <RemoteAttention />
         <KeepAwakeController />
         <QuitConfirmController />
         <InviteDeepLinkHandler />

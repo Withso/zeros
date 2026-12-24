@@ -147,6 +147,36 @@ describe("removing a retired workspace's checkout", () => {
     expect(fs.readFileSync(path.join(w.repo, "README.md"), "utf8")).toBe("one\n");
   }, windowsTimeout(240_000));
 
+  it.each(["fetched", "with Git data of its own", "with a commit that exists only there"])("refuses a checkout whose submodule may hold unsaved work: %s", async kind => {
+    const w = await hostWithWorkspace();
+    const { run, err } = cli(w.root), library = path.join(w.t, "library"), sub = path.join(w.checkout, "sub");
+    fs.mkdirSync(library);
+    git(library, "init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(library, "file"), "one\n");
+    git(library, "add", "file");
+    git(library, "commit", "-q", "-m", "one");
+    git(w.checkout, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "sub");
+    git(w.checkout, "commit", "-q", "-m", "submodule");
+    if (kind === "with Git data of its own") {
+      const data = git(sub, "rev-parse", "--absolute-git-dir");
+      fs.rmSync(path.join(sub, ".git"));
+      fs.cpSync(data, path.join(sub, ".git"), { recursive: true });
+      git(w.checkout, "config", "--file", path.join(sub, ".git", "config"), "--unset", "core.worktree");
+    }
+    if (kind.startsWith("with a commit")) {
+      git(sub, "commit", "-q", "--allow-empty", "-m", "only here");
+      git(w.checkout, "add", "sub");
+      git(w.checkout, "commit", "-q", "-m", "names it");
+    } else fs.writeFileSync(path.join(sub, "notes"), "unsaved\n");
+    expect(await run("retire", w.binding.workspaceId, "--generation", "1")).toBe(0);
+    const remove = ["remove", w.binding.workspaceId, "--generation", "1"];
+    expect(await run(...remove)).toBe(1);
+    expect(err.at(-1)).toContain("uncommitted or untracked changes");
+    expect(fs.existsSync(sub)).toBe(true);
+    expect(await run(...remove, "--discard-changes")).toBe(0);
+    expect(fs.existsSync(w.checkout)).toBe(false);
+  }, windowsTimeout(240_000));
+
   it("deletes the branch only when another branch, tag or remote-tracking ref holds its commits", async () => {
     const w = await hostWithWorkspace();
     const { run, out, err } = cli(w.root);

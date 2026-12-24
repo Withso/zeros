@@ -92,6 +92,8 @@ export type AuthedUser = {
     clientKind: AuthClientKind | "legacy";
     authTime: number | null;
     tokenExpiresAt: number | null;
+    /** Set only for a paired machine's pass, which is no sign-in: it opens that machine's command routes alone. */
+    machinePass?: { machineId: string; sha256: Buffer };
   };
   /** Read from Postgres on each request, never token claims, so staff access
    * can be revoked without waiting for token expiry. */

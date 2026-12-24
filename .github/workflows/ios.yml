@@ -16,8 +16,8 @@ jobs:
   simulator:
     runs-on: macos-26
     # The UI tests alone take 25-30 minutes on a slow runner, and both
-    # release builds still follow them, so 45 minutes cut finished runs short.
-    timeout-minutes: 60
+    # release builds still follow them, so 60 minutes cut finished runs short.
+    timeout-minutes: 80
     defaults:
       run:
         working-directory: apps/ios
@@ -39,7 +39,10 @@ jobs:
             [.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][]? | select(.name == "iPhone 17")]
             | if length == 1 then .[0].udid else error("Expected one available iPhone 17 on iOS 26.5") end')
           settings=(-project ZerosApp.xcodeproj -destination "platform=iOS Simulator,id=$device" -derivedDataPath DerivedData)
-          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" -parallel-testing-enabled NO -resultBundlePath TestResults.xcresult
+          # Started before the build, which takes minutes: a simulator that had only just started lost every tap for five of them.
+          xcrun simctl boot "$device"
+          # A failed test runs once more, as the click tests do. Apple's audit now and then names text that is right, or gives up; a real fault fails twice.
+          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 -resultBundlePath TestResults.xcresult
           xcodebuild build "${settings[@]}" -scheme "Zeros Alpha" -configuration Release-Alpha
           ditto -c -k --keepParent DerivedData/Build/Products/Release-Alpha-iphonesimulator/Zeros.app ZerosAlpha-Simulator.zip
           xcodebuild build "${settings[@]}" -scheme Zeros -configuration Release-Production

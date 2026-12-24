@@ -5,9 +5,13 @@ import {
 } from "@zeros/protocol/remote-machines";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { VerifiedCliAccount } from "../../cli-account";
+import type { HostDirectory } from "./host-directory";
 import { HostDirectoryStore } from "./directory-store";
-import { withImmediate, type HostIdentity } from "./host-db";
+import { hostDeviceSigner, type HostKeyStore } from "./device-key-store";
+import { readHostIdentity, withImmediate, type HostIdentity } from "./host-db";
 import { canEdit, mayReceive } from "./launch-decision";
+import { askDirectoryAt, DIRECTORY_PROBLEM_TEXT, type AskDirectory, type DirectoryProblem } from "./directory-requests";
+import { NamedRoom, nameRoom } from "./named-room";
 
 /** A reason written for the person at the terminal. */
 export class EnrollmentError extends Error {}
@@ -20,13 +24,15 @@ export interface EnrollmentView {
   /** From the directory it holds. Null until the first one. */
   kind: "personal" | "organization" | null;
   revision: number | null;
+  directoryExpired?: true;
   repositories: Array<{ repositoryId: string; projectId: string | null }>;
 }
 export interface EditableWorkspace { workspaceId: string; repositoryId: string }
 /** Null `owner`: made before this host was enrolled. `here`: still one of its people. Never a title, branch or path. */
 export interface OwnedWorkspace extends EditableWorkspace { owner: { accountId: string; name: string | null; here: boolean } | null }
 /** `trusted`: whoever had it last is trusted here, so what they left needs no second look. */
-export interface Assigned { name: string; trusted: boolean }
+/** `isolated`: only a closed space keeps them apart here, and that shows them the whole folder. */
+export interface Assigned { name: string; trusted: boolean; isolated?: true }
 
 /** The enrollment as `host.db` records it, for a host that is running or not. */
 export class HostEnrollments {
@@ -34,7 +40,8 @@ export class HostEnrollments {
   onChanged: () => void = () => undefined;
   private readonly store: HostDirectoryStore;
 
-  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {
+  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now,
+    private readonly directory?: Pick<HostDirectory, "expired"> | null) {
     this.store = new HostDirectoryStore(db);
   }
 
@@ -44,6 +51,7 @@ export class HostEnrollments {
     const placed = this.store.placed();
     return {
       machineId: held.machineId, origin: held.origin, kind: held.directory?.machine.kind ?? null, revision: held.directory?.revision ?? null,
+      ...(this.directory?.expired && { directoryExpired: true }),
       repositories: this.approved().map(repositoryId => ({ repositoryId, projectId: placed.get(repositoryId) ?? null })),
     };
   }
@@ -108,7 +116,8 @@ export class HostEnrollments {
       this.db.prepare("DELETE FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?").run(workspaceId, accountId);
     });
     this.onChanged();
-    return { name: person.name, trusted: workspace.owner?.accountId === accountId || before?.trusted === true };
+    return { name: person.name, trusted: workspace.owner?.accountId === accountId || before?.trusted === true,
+      ...(!person.trusted && person.projects.some(row => row.projectId === project && row.capabilities.includes("terminal")) && { isolated: true as const }) };
   }
 
   private enrolledHost() {
@@ -185,4 +194,51 @@ async function ask(account: EnrollmentAccount, method: Method, path: string, bod
   if (reply.status >= 200 && reply.status < 300) return reply.data;
   if (reply.status === 404 && !reply.code) throw new EnrollmentError("This Zeros server does not enroll computers.");
   throw new EnrollmentError((reply.code && REFUSED[reply.code]) ?? "Zeros did not confirm that. Try again.");
+}
+
+/** How this computer tells Zeros its Relay room, and hears whether it was removed. Null: nobody enrolled it. */
+export function enrolledRoom(db: Database.Database, keys: HostKeyStore, room: { roomId: string; slot: string } | null, signal: AbortSignal) {
+  const enrolled = new HostDirectoryStore(db).read(), identity = readHostIdentity(db);
+  if (!enrolled || !identity) return null;
+  const signer = hostDeviceSigner(db, keys);
+  return { machine: { hostId: identity.hostId, profileId: identity.profileId }, name: () => nameRoom({ origin: enrolled.origin, identity, signer, room, signal }) };
+}
+
+/** The questions of a host that runs by itself: it also hears there that its owner removed the computer. */
+export class EnrolledHost {
+  private named?: NamedRoom;
+  private people?: HostDirectoryStore;
+  private send?: AskDirectory;
+  private letIn: boolean | null = null;
+
+  constructor(private readonly deps: { say(line: string): void; removed(): void; signal: AbortSignal }) {}
+
+  readonly directory = {
+    problem: (reason: DirectoryProblem) => {
+      this.deps.say(DIRECTORY_PROBLEM_TEXT[reason]);
+      if (reason === "refused") void this.tell();
+    },
+    ask: (...[question, signal]: Parameters<AskDirectory>) => {
+      // The answer before this one is saved by now.
+      const before = this.letIn;
+      this.letIn = this.listed();
+      if (this.letIn === false && before !== false) void this.tell();
+      return (this.send ??= askDirectoryAt(this.people!.read()!.origin))(question, signal);
+    },
+  };
+
+  /** With this start's Relay room, or none. Undefined: a room nobody can name. */
+  open(db: Database.Database, keys: HostKeyStore, room: { roomId: string; slot: string } | null | undefined) {
+    const { signal, removed } = this.deps;
+    this.people = new HostDirectoryStore(db);
+    if (room === undefined) return;
+    const own = enrolledRoom(db, keys, room, signal);
+    if (!own) return;
+    this.letIn = this.listed();
+    this.named = new NamedRoom({ signal, name: own.name, removed });
+  }
+
+  async tell() { return this.named?.tell(); }
+
+  private listed() { return this.people?.read()?.directory?.members.some(member => member.devices.length > 0) ?? null; }
 }

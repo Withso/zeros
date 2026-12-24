@@ -141,8 +141,9 @@ number instead of repeating them.
     clocks at events while counting scheduled work, not only requests. Inject
     stubs and clocks through the channel production reads, and assert that the
     race window was open and the fixture's own mutation succeeded, so a test
-    cannot pass vacuously. Test budgets are separate from production
-    deadlines.
+    cannot pass vacuously. A test that something did not happen first shows,
+    in the same place, that it can happen. Test budgets are separate from
+    production deadlines.
     Cases: `fixed-sleep-lock-contention`, `job-queue-lost-hint-timing`,
     `dev-database-teardown-drain`, `baseline-ingress-fixture-clock`,
     `retention-pagination-test-budget`.

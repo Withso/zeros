@@ -1,7 +1,9 @@
+import { RemotePublishRequestSchema } from "@zeros/protocol/remote-github";
 import { z } from "zod";
 import {
   RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteSenderSchema, RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
+import { RemoteHistoryEventSchema } from "@zeros/protocol/remote-history";
 import {
   RemoteAgentUpdateSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
@@ -43,11 +45,11 @@ const OrderSchema = z.object({ bootId: uuid, sequence: count }).strict();
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
-  z.object({ ...prompt, kind: z.literal("permission"), title: z.string() }).strict(),
+  z.object({ ...prompt, kind: z.literal("permission"), title: z.string(), publish: RemotePublishRequestSchema.optional() }).strict(),
   z.object({ ...prompt, kind: z.literal("question"), prompt: z.string() }).strict(),
 ]);
 const HostEventSchema = z.discriminatedUnion("kind", [
-  RemoteMessageEventSchema, RemoteQueueEventSchema,
+  RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
@@ -102,6 +104,9 @@ export interface RemoteLiveTurn {
   done: RemoteStopReason | null;
 }
 
+/** What an agent does on another computer. `approval` and `input` wait for this person. */
+export type RemoteActivity = "working" | "approval" | "input" | null;
+
 export interface RemoteHostContent {
   /** The stream this content was last advanced on. */
   stream: string;
@@ -129,6 +134,17 @@ export type RemoteStreamOutcome =
 
 const byId = <T, K extends keyof T>(rows: readonly T[], key: K) =>
   Object.fromEntries(rows.map(row => [row[key] as unknown as string, row])) as Record<string, T>;
+
+/** What is left once the host said who may see these workspaces changed. One that is still seen is read again. */
+export function withoutWorkspaces(content: RemoteHostContent, changed: readonly string[], removed: readonly string[]): RemoteHostContent {
+  const moved = new Set([...changed, ...removed]), gone = new Set(removed);
+  const keep = <T extends { workspaceId: string }>(rows: Readonly<Record<string, T>>, left: ReadonlySet<string>) =>
+    Object.fromEntries(Object.entries(rows).filter(([, row]) => !left.has(row.workspaceId)));
+  return {
+    ...content, workspaces: keep(content.workspaces, gone), prompts: keep(content.prompts, gone), live: keep(content.live, gone),
+    transcripts: keep(content.transcripts, moved), transcriptsTruncated: content.transcriptsTruncated || changed.length > 0,
+  };
+}
 
 /**
  * Applies one stream message to a host's content. Pure: returns the next
@@ -170,7 +186,7 @@ export function applyRemoteStream(
   if (data.seq > content.nextSeq) return { content, outcome: { kind: "resync", reason: "gap" } };
   const next = { ...content, nextSeq: content.nextSeq + 1, order: data.order };
   const event = data.event;
-  if (event.kind === "message" || event.kind === "queue") return { content: next, outcome: { kind: "applied" } };
+  if (event.kind === "message" || event.kind === "queue" || event.kind === "history") return { content: next, outcome: { kind: "applied" } };
   const turn: RemoteLiveTurn = content.live[event.turnId] ?? { workspaceId: event.workspaceId, chatId: event.chatId, text: "", refusals: [], done: null };
   if (turn.workspaceId !== event.workspaceId || turn.chatId !== event.chatId)
     return { content, outcome: { kind: "resync", reason: "invalid" } };
@@ -210,4 +226,29 @@ export function applyRemoteStream(
     }
   }
   return { content: next, outcome: { kind: "applied" } };
+}
+
+/** The turn of a chat that runs, by the events since this connection began, else by the snapshot it began with. */
+export function runningTurn(content: RemoteHostContent | null, chatId: string): string | null {
+  const live = Object.entries(content?.live ?? {}).filter(([, turn]) => turn.chatId === chatId).at(-1);
+  if (live) return live[1].done === null ? live[0] : null;
+  const last = content?.transcripts[chatId]?.entries.at(-1);
+  // A host that starts again ends what a crash cut with a gap. In a running turn, one is always followed by what came after it.
+  return last && last.kind !== "done" && last.kind !== "gap" ? last.turnId : null;
+}
+
+/** Of all chats in a workspace. What waits for this person comes first, as in a Local workspace. */
+export function workspaceActivity(content: RemoteHostContent, workspaceId: string): RemoteActivity {
+  const asks = Object.values(content.prompts).filter(prompt => prompt.workspaceId === workspaceId);
+  if (asks.some(prompt => prompt.kind === "question")) return "input";
+  if (asks.length) return "approval";
+  const chats = new Set<string>();
+  for (const { workspaceId: of, chatId } of Object.values(content.live)) if (of === workspaceId) chats.add(chatId);
+  for (const [chatId, { workspaceId: of }] of Object.entries(content.transcripts)) if (of === workspaceId) chats.add(chatId);
+  return [...chats].some(chatId => runningTurn(content, chatId) !== null) ? "working" : null;
+}
+
+export function hostBusy(content: RemoteHostContent): boolean {
+  const rows = [content.prompts, content.live, content.transcripts].flatMap(of => Object.values<{ workspaceId: string }>(of));
+  return [...new Set(rows.map(row => row.workspaceId))].some(workspaceId => workspaceActivity(content, workspaceId) !== null);
 }

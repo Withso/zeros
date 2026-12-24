@@ -15,6 +15,7 @@ const ORDER: Record<State, number> = { prompted: 0, approved: 1, running: 2, don
  * approved or started is never run again after a crash or restart. It holds
  * request ids and states only, never commands or output. */
 export class LocalCommandJournal {
+  private saving: Promise<void> = Promise.resolve();
   private constructor(private readonly path: string, private readonly entries: Map<string, Entry>, private readonly now: () => number) {}
 
   static async open(root: string, accountId: string, now: () => number = Date.now): Promise<LocalCommandJournal> {
@@ -78,7 +79,13 @@ export class LocalCommandJournal {
       ? [{ requestId, outcome: "interrupted" as const, state: entry.state }] : []);
   }
 
-  private async save(): Promise<void> {
+  /** Once every write begun so far is over, also a failed one. */
+  async settled(): Promise<void> { await this.saving.catch(() => {}); }
+
+  /** One at a time: each writes the whole file, so an earlier one that ended last would take a later step back. */
+  private save(): Promise<void> { return this.saving = this.saving.catch(() => {}).then(() => this.write()); }
+
+  private async write(): Promise<void> {
     const cutoff = this.now() - KEEP_MS;
     for (const [id, entry] of this.entries) if (entry.state === "done" && entry.at < cutoff) this.entries.delete(id);
     if (this.entries.size > MAX_ENTRIES) {

@@ -13,26 +13,37 @@ import { homedir, hostname } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  DEVICE_MACHINE_LIMITS, DeviceMachinesReplySchema, DevicePairingDeviceViewSchema, deviceApproverProofMessage, devicePairingCommitmentMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
+  DevicePairingAboutSchema, DevicePairingDeviceViewSchema, deviceApproverProofMessage, devicePairingCommitmentMessage, deviceMachineProofMessage, devicePairingComparisonCode, normalizeDevicePairingCode,
 } from "@zeros/protocol/device-commands";
-import { runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
+import { CliLoginEnded, CliLoginPending, previewCalls, runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "./cli-account";
 import { APPROVER_USAGE, runDevApprover } from "./cli-dev-approver";
-import { alwaysAllowFile } from "./cli-device-approvals";
+import { builtPlace, isPlace, wordsHere } from "./cli-place";
+import { alwaysAllowed, alwaysAllowFile } from "./cli-device-approvals";
 import { vaultRoot } from "./cli-vault";
-import { machineRuntime, serveMachineCommands, shownText, type ApprovalTerminal, type CommandAccount, type ServeDeps } from "./cli-device-commands";
-import { MachineBusyError, openMachineStore, type MachineRecord, type MachineSigner, type MachineStore } from "./cli-machine-store";
+import { alwaysAllowText, machineRuntime, removedInZeros, REMOVED_IN_ZEROS, serveMachineCommands, type ApprovalTerminal, type CommandAccount, type ServeDeps } from "./cli-device-commands";
+import { shownText } from "../shared/machine-text";
+import type { MachineIdentity } from "./cli-machine-pass";
+import { keptServing, openPassAccount } from "./cli-pass-account";
+import { MachineBusyError, openMachineStore, readMachineIdentity, type MachineRecord, type MachineSigner, type MachineStore } from "./cli-machine-store";
 import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
 
-const PREVIEW = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-export const MACHINE_USAGE = [
-  "Usage: zeros connect zc-<code> --preview zd-<id>/<lease> [--name <name>]",
-  "       zeros connect --preview zd-<id>/<lease> [--name <name>]   (serve commands on this paired computer)",
-  "       zeros machine status --preview zd-<id>/<lease>",
-  "       zeros machine forget --preview zd-<id>/<lease> [--local-only]",
-  "       zeros machine always-allow off --preview zd-<id>/<lease>",
+export const MACHINE_USAGE = wordsHere([
+  "Usage: zeros connect zc-<code> [--name <name>]",
+  "       zeros connect [--name <name>]   (serve commands on this paired computer; pairing with a code goes on to it)",
+  "       zeros machine status",
+  "       zeros machine forget [--local-only]",
+  "       zeros machine always-allow off",
   ...APPROVER_USAGE,
-].join("\n");
+  "Add --preview zd-<id>/<lease> for another preview than your last zeros login.",
+].join("\n"));
+const CONNECT_USAGE = wordsHere([
+  "Usage: zeros connect                                             Run commands for your Cloud chats here. Asks for a code first if needed.",
+  "       zeros connect zc-<code>                                   Pair this computer with a Cloud chat first.",
+  "       zeros connect --cloud <workspace-id> --folder <folder>    Copy a Cloud workspace's files to this computer.",
+  "       zeros connect <comparison-code> --profile <folder>        Approve a device for a host on this computer.",
+  "Add --preview zd-<id>/<lease> for another preview than your last zeros login.",
+].join("\n"));
 
 /** The login's paired-machine access (cli-account.ts). */
 export type MachineAccount = Pick<VerifiedCliAccount, "accountId" | "sessionId" | "deviceRequest">
@@ -40,12 +51,10 @@ export type MachineAccount = Pick<VerifiedCliAccount, "accountId" | "sessionId" 
 export type DeviceCliDeps = CliAccountDependencies & {
   /** Asks the person at this terminal; absent without one. */
   prompt?: (question: string) => Promise<string>;
-  /** Platform storage of the machine key; tests pass a Linux user-file store. */
-  machineStore?: SealedKeyStoreDeps;
   /** Platform storage of the Dev approver's key; tests pass a Linux user-file store. */
   approverStore?: SealedKeyStoreDeps;
   /** Opens the CLI login and runs `step` with it (cli-account.ts); tests pass a fake. */
-  account?: (preview: string, step: (account: MachineAccount) => Promise<number>) => Promise<number>;
+  account?: (preview: string, step: (account: MachineAccount) => Promise<number>, signedOut?: () => Promise<number | null>) => Promise<number>;
   platform?: NodeJS.Platform;
   computerName?: () => string;
   pollMs?: number;
@@ -106,45 +115,62 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
     if (index >= 0) rest.splice(index, 1);
     return index >= 0;
   };
+  if (command === "connect" && rest.length === 1 && rest[0] === "--help") { out(CONNECT_USAGE); return 0; }
   const preview = take("--preview");
-  if (!preview || !PREVIEW.test(preview)) { out(MACHINE_USAGE); return 2; }
+  if (preview === undefined) out("No preview yet. Run zeros login --preview zd-<id>/<lease> first.");
+  if (!preview || !isPlace(preview)) { out(MACHINE_USAGE); return 2; }
   const lease = preview.replace("/", "-"), home = deps.home ?? homedir();
-  const account = deps.account ?? ((value, step) => runCliAccount(["whoami", "--preview", value], deps, step));
+  const account = deps.account ?? ((value, step, signedOut) =>
+    runCliAccount(["whoami", "--preview", value], deps, step, signedOut ? { signedOut } : {}));
   const open = () => {
     try { return openMachineStore(home, lease, deps.machineStore); } catch (error) {
       if (error instanceof MachineBusyError) { out(error.message); return null; }
       throw error;
     }
   };
+  const ask = () => deps.prompt ?? (process.stdin.isTTY && process.stdout.isTTY ? terminalPrompt : undefined);
+  /** Read without its lock and before any sign-in; a store that can't be read is serve's to explain. */
+  const unpaired = async () => {
+    const state = await readMachineIdentity(home, lease, deps.machineStore);
+    return state.kind === "none" || state.kind === "ready" && !state.record.machineId;
+  };
+  /** Pairs this computer, then serves it. */
+  const pairing = async (code: string, name: string | undefined, prompt: (question: string) => Promise<string>) => {
+    if (!normalizeDevicePairingCode(code)) { out(REDEEM_REFUSED.invalid_request!); return 1; }
+    const platform = deps.platform ?? process.platform;
+    if (platform !== "darwin" && platform !== "linux" && platform !== "win32") { out("Pairing needs macOS, Linux or Windows."); return 1; }
+    return account(preview, async login => {
+      const store = open();
+      if (!store) return 1;
+      let refused: number;
+      try { refused = await pair(login, store, lease, code, machineName(name ?? (deps.computerName ?? hostname)(), platform), platform, prompt, deps); }
+      finally { store.release(); }
+      // On the login that paired it: its phrase is asked once.
+      return refused || serve(deps, preview, lease, name, open, (_preview, step) => step(login), out);
+    });
+  };
   try {
     // Without a code, a paired computer serves its commands.
     if (command === "connect" && (rest.length === 0 || rest.length === 2 && rest[0] === "--name")) {
       const name = take("--name");
       if (name === "") { out(MACHINE_USAGE); return 2; }
+      const prompt = ask();
+      if (prompt && await unpaired()) return await pairing((await prompt("Paste the code from your Cloud chat: ")).trim(), name, prompt);
       return await serve(deps, preview, lease, name, open, account, out);
     }
     if (command === "connect") {
       const name = take("--name");
-      const code = rest.length === 1 ? normalizeDevicePairingCode(rest[0]!) : null;
-      if (!code || name === "") { out(MACHINE_USAGE); return 2; }
-      const prompt = deps.prompt ?? (process.stdin.isTTY && process.stdout.isTTY ? terminalPrompt : undefined);
+      if (rest.length !== 1 || !normalizeDevicePairingCode(rest[0]!) || name === "") { out(MACHINE_USAGE); return 2; }
+      const prompt = ask();
       if (!prompt) { out("Pairing needs a person at this terminal to compare codes. Run zeros connect in an interactive terminal."); return 2; }
-      const platform = deps.platform ?? process.platform;
-      if (platform !== "darwin" && platform !== "linux" && platform !== "win32") { out("Pairing needs macOS, Linux or Windows."); return 1; }
-      return await account(preview, async login => {
-        const store = open();
-        if (!store) return 1;
-        try {
-          return await pair(login, store, rest[0]!, machineName(name ?? (deps.computerName ?? hostname)(), platform), platform, prompt, deps);
-        } finally { store.release(); }
-      });
+      return await pairing(rest[0]!, name, prompt);
     }
     if (command === "machine" && rest[0] === "status" && rest.length === 1) {
       const store = open();
       if (!store) return 1;
       try {
         const state = await store.read();
-        if (state.kind === "none") { out("This computer isn't paired in this preview."); return 0; }
+        if (state.kind === "none") { out(`This computer isn't paired${builtPlace ? "" : " in this preview"}.`); return 0; }
         if (state.kind !== "ready") { out(state.message); return 1; }
         const { record } = state;
         out(record.machineId ? `Paired machine ${record.machineId}.` : "This computer has a machine key but no completed pairing.");
@@ -152,7 +178,8 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
         for (const approver of record.approvers)
           out(`Approves commands: Zeros app key ${fingerprint(approver.publicKey)}, pinned ${approver.pinnedAt} for workspace ${approver.workspaceId}.`);
         const always = alwaysAllowFile(store.root, lease, { platform: deps.platform ?? process.platform }).read(record.machineId);
-        out(always ? `Always allow is on (since ${always.enabledAt}, from ${always.via === "app" ? "the Zeros app" : "this terminal"}): commands from its paired workspaces run without asking. zeros machine always-allow off turns it off.`
+        const allowed = alwaysAllowed(always, record);
+        out(allowed.length ? `${alwaysAllowText(allowed.length)} Last changed ${always!.enabledAt}, from ${always!.via === "app" ? "the Zeros app" : "this terminal"}. zeros machine always-allow off turns it off.`
           : "Always allow is off: each command is approved here or in the Zeros app.");
         out("zeros logout keeps this pairing. The next zeros login moves it to the new login.");
         return 0;
@@ -160,7 +187,7 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
     }
     // The Dev approver (cli-dev-approver.ts): the Zeros app's approver role for live checks, Dev previews only.
     if (command === "machine" && rest[0] === "approver") {
-      const prompt = deps.prompt ?? (process.stdin.isTTY && process.stdout.isTTY ? terminalPrompt : undefined);
+      const prompt = ask();
       return await account(preview, login => runDevApprover(rest.slice(1), preview, lease, login, { out, home,
         ...(prompt && { prompt }), ...(deps.approverStore && { approverStore: deps.approverStore }),
         ...(deps.computerName && { computerName: deps.computerName }), ...(deps.pollMs !== undefined && { pollMs: deps.pollMs }),
@@ -181,7 +208,7 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
       if (rest.length) { out(MACHINE_USAGE); return 2; }
       const forget = (store: MachineStore) => {
         alwaysAllowFile(store.root, lease).disable();
-        out(store.forget() ? "Removed this computer's machine key and pairing record." : "This computer had no machine identity in this preview.");
+        out(store.forget() ? "Removed this computer's machine key and pairing record." : `This computer had no machine identity${builtPlace ? "" : " in this preview"}.`);
         return 0;
       };
       const local = async () => {
@@ -216,7 +243,7 @@ export async function runMachineCli(args: readonly string[], deps: DeviceCliDeps
       });
     }
   } catch (error) {
-    out(error instanceof SealedKeyStoreError ? error.message : "The machine command failed. Check the preview and retry.");
+    out(error instanceof SealedKeyStoreError ? error.message : `The machine command failed. Check ${builtPlace ? "your connection" : "the preview"} and retry.`);
     return 1;
   }
   out(MACHINE_USAGE);
@@ -228,6 +255,8 @@ function rawTerminal(): ApprovalTerminal {
   return {
     write: text => { process.stdout.write(text); },
     keys(listener) {
+      // A closed terminal window fails every later read and write; serving still ends in order.
+      for (const stream of [process.stdin, process.stdout]) stream.on("error", () => {});
       process.stdin.setRawMode(true); process.stdin.setEncoding("utf8"); process.stdin.resume();
       process.stdin.on("data", listener);
       return () => { process.stdin.off("data", listener); process.stdin.setRawMode(false); process.stdin.pause(); };
@@ -242,42 +271,57 @@ async function serve(deps: DeviceCliDeps, preview: string, lease: string, name: 
   if (platform !== "darwin" && platform !== "linux" && platform !== "win32") { out("Serving commands needs macOS, Linux or Windows."); return 1; }
   // Without a terminal, only an approver (the Zeros app) and Always allow decide; serving says which at its start.
   const terminal = deps.serve?.terminal === null ? undefined : deps.serve?.terminal ?? (process.stdin.isTTY && process.stdout.isTTY ? rawTerminal() : undefined);
-  return account(preview, async login => {
+  const now = deps.now ?? Date.now;
+  /** `login`: absent when no CLI login is left here. Null: this computer isn't paired, so only a new login helps. */
+  const served = async (login?: MachineAccount): Promise<number | null> => {
     const store = open();
     if (!store) return 1;
     try {
       const state = await store.read();
       if (state.kind === "none" || state.kind === "ready" && !state.record.machineId) {
-        out("This computer isn't paired in this preview. Pair it from a Cloud chat with zeros connect zc-<code> first.");
+        if (!login) return null;
+        out(`This computer isn't paired${builtPlace ? "" : " in this preview"}. Pair it from a Cloud chat with zeros connect zc-<code> first.`);
         return 1;
       }
       if (state.kind !== "ready") { out(state.message); return 1; }
-      const identity: { record: MachineRecord; signer: MachineSigner } = state;
-      if (identity.record.boundSessionId !== login.sessionId) {
+      const identity: MachineIdentity = state;
+      if (login && identity.record.boundSessionId !== login.sessionId) {
         const moved = await rebind(login, identity, out);
-        if (moved === "gone") { out("This computer's pairing was removed in Zeros. Pair it again from a Cloud chat with a new code."); return 1; }
+        if (moved === "gone") { out(REMOVED_IN_ZEROS); return 1; }
         if (moved !== "moved") return 1;
         store.save(identity.record);
       }
-      if (!login.deviceEvents) { out("This CLI can't serve commands. Update Zeros and retry."); return 1; }
+      const calls = previewCalls(preview, deps);
+      if (login && !login.deviceEvents || !calls) { out("This CLI can't serve commands. Update Zeros and retry."); return 1; }
+      const passes = (skew = 0) => openPassAccount(calls, identity, out, now, skew);
+      let serving: CommandAccount;
+      if (login) {
+        const signedIn = { ...(login as CommandAccount), serverNow: () => login.serverNow?.() ?? now() };
+        serving = keptServing(signedIn, () => passes(signedIn.serverNow() - now()));
+      } else try { serving = await passes(); } catch (error) {
+        if (!(error instanceof CliLoginEnded || error instanceof CliLoginPending)) throw error;
+        out(error.message);
+        return 1;
+      }
       let interrupt!: () => void;
       const stopped = deps.serve?.stopped ?? new Promise<void>(resolve => { interrupt = resolve; });
       const stop = deps.serve?.interrupt ?? (() => interrupt());
       const onSignal = () => stop();
-      process.once("SIGINT", onSignal); process.once("SIGTERM", onSignal);
+      process.once("SIGINT", onSignal); process.once("SIGTERM", onSignal); process.once("SIGHUP", onSignal);
       try {
-        return await serveMachineCommands(login as CommandAccount, identity, { out, ...(terminal ? { terminal } : {}), platform, vault: store.root, lease,
+        return await serveMachineCommands(serving, identity, { out, ...(terminal ? { terminal } : {}), platform, vault: store.root, lease,
           stopped, interrupt: stop, saveRecord: record => store.save(record),
           ...(name === undefined ? { name: machineName((deps.computerName ?? hostname)(), platform) } : { name: machineName(name, platform) }),
           ...(deps.serve?.run ? { run: deps.serve.run } : {}), ...(deps.serve?.journal ? { journal: deps.serve.journal } : {}),
           ...(deps.serve?.sleep ? { sleep: deps.serve.sleep } : {}), ...(deps.serve?.clock ? { clock: deps.serve.clock } : {}),
           ...(deps.serve?.localNow ? { localNow: deps.serve.localNow } : {}), ...(deps.serve?.alwaysAllow ? { alwaysAllow: deps.serve.alwaysAllow } : {}) });
-      } finally { process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal); }
+      } finally { process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal); process.off("SIGHUP", onSignal); }
     } finally { store.release(); }
-  });
+  };
+  return account(preview, async login => await served(login) ?? 1, () => served());
 }
 
-async function pair(login: MachineAccount, store: MachineStore, typed: string, name: string, platform: "darwin" | "linux" | "win32",
+async function pair(login: MachineAccount, store: MachineStore, lease: string, typed: string, name: string, platform: "darwin" | "linux" | "win32",
   prompt: (question: string) => Promise<string>, deps: DeviceCliDeps): Promise<number> {
   const out = deps.out ?? console.log, wait = deps.wait ?? sleep, pollMs = deps.pollMs ?? 2_000;
   const { shell, label } = machineRuntime[platform];
@@ -369,6 +413,14 @@ async function pair(login: MachineAccount, store: MachineStore, typed: string, n
   const comparison = devicePairingComparisonCode({ sha256 }, { pairingId, approverKey, machineKey, approverNonce, machineNonce });
   out(`Comparison code: ${comparison}`);
   out("The Zeros app shows a code for this pairing. Pair only if it is the same code, and you asked for it.");
+  const about = await login.deviceRequest("GET", `${path}/about`).catch(() => undefined);
+  const named = about?.status === 200 ? DevicePairingAboutSchema.safeParse(about.data).data : undefined;
+  if (named) out(`Account:       ${shown(named.account)}\nOrganization:  ${shown(named.organization)}`);
+  out(`Workspace:     ${shown(view.workspace.name)}`);
+  // Always allow never comes with a pairing: only this workspace's own, from an earlier one, counts.
+  const always = alwaysAllowed(alwaysAllowFile(store.root, lease, { platform }).read(machineId), identity.record).some(entry => entry.workspaceId === view.workspace.id);
+  out("After you say yes, agents in this workspace can ask to run commands here. "
+    + (always ? "Always allow is on for it, so they run without asking." : "You approve each one."));
   let answer: string;
   try { answer = (await prompt("Type yes if the codes match: ")).trim(); } catch { answer = ""; }
   if (answer !== "yes") { await cancel(); out("Pairing cancelled. Nothing was paired."); return 1; }
@@ -388,6 +440,7 @@ async function pair(login: MachineAccount, store: MachineStore, typed: string, n
     out("The app's confirmation didn't verify, so this computer pinned nothing. Ask for a new code and pair again.");
     return 1;
   }
+  // One app has one key for all its workspaces, so one entry each: a full list never drops another app that may still answer.
   const approvers = identity.record.approvers.filter(entry => entry.keyId !== keyId(approverKey));
   identity.record = { ...identity.record, machineId: paired, boundSessionId: login.sessionId,
     approvers: [...approvers, { keyId: keyId(approverKey), publicKey: approverKey, pairingId, workspaceId: view.workspace.id,
@@ -422,12 +475,4 @@ async function rebind(login: MachineAccount, identity: { record: MachineRecord; 
     ? "Zeros has this computer's pairing under another login or key than the one recorded here. Run zeros machine forget, then pair again."
     : "Zeros couldn't move this computer's pairing to the current login. Retry shortly.");
   return "refused";
-}
-
-/** True only when Zeros listed all of this account's machines and `machineId` is not among them. */
-async function removedInZeros(login: MachineAccount, machineId: string): Promise<boolean> {
-  const listed = await login.deviceRequest("GET", "/v1/cloud-v2/machines");
-  const machines = listed.status === 200 ? DeviceMachinesReplySchema.safeParse(listed.data) : undefined;
-  return machines?.success === true && machines.data.machines.length < DEVICE_MACHINE_LIMITS.listed
-    && !machines.data.machines.some(machine => machine.machineId === machineId);
 }

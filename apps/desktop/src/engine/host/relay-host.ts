@@ -1,19 +1,23 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { createCipheriv, createDecipheriv, createPrivateKey, hkdfSync, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { createPrivateKey, randomUUID } from "node:crypto";
+import { lstatSync, unlinkSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { z } from "zod";
-import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
-import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
-import { registerDevRoom, RelayConnector, RelayRefusedError } from "../../../electron/remote-hosts/relay-connector";
-import { relayEndpoint, relayHeaders, type TestRelayTarget } from "../../../electron/remote-hosts/relay-target";
-import { CliLoginEnded, CliLoginPending, runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "../../cli-account";
+import { readRoom, ROOM_FILE, roomCipher, writeRoom } from "./relay-room-store";
+import { issuerPost } from "./issuer-post";
+import { provisionRoom, Refused, roomKnown, signedRequest, type Room } from "./relay-room";
+export { Refused };
+import { RemoteCapabilitySchema, type RemoteCapability } from "@zeros/protocol/remote-host";
+import { randomToken } from "@zeros/protocol/relay/credentials";
+import { RelayConnector, RelayRefusedError } from "../../../electron/remote-hosts/relay-connector";
+import { relayEndpoint, type TestRelayTarget } from "../../../electron/remote-hosts/relay-target";
+import { CliLoginEnded, CliLoginPending, runCliAccount, type CliAccountDependencies } from "../../cli-account";
 import { hiddenLine } from "../../cli-vault";
 import { RelayChildLink } from "../transport/relay-child";
+import { inviteMachine, RELAY_INVITE_USAGE } from "./machine-invite";
 import { OWN_WORKSPACES_NOTICE } from "./approval-args";
-import { deviceSigner, generateDeviceKey } from "./device-keys";
+import { deviceSigner } from "./device-keys";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { normalizeCode } from "./cli";
 import { deviceKeyFingerprint } from "./device-key-fingerprint";
@@ -25,42 +29,34 @@ import {
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
 import { protectedHostKeys } from "./protected-host";
-import { recordEnrolledAccount } from "./desktop-attachment";
+import { enrolledAccount, recordEnrolledAccount } from "./desktop-attachment";
+import { enrolledRoom } from "./enrollment";
+import { MACHINE_REMOVED } from "./named-room";
 import { clockSkew, RelayRetry, type RelayAttempt } from "./relay-retry";
 import { parseAllowedSource } from "./repository-source";
 import { SERVICE_EXIT } from "./service-exit";
+import { askFullTerminal } from "./full-terminal";
 import { openHostProfile } from "./start";
+import { fileProblem } from "./file-problem";
+import { HostUpdatingError } from "./update-gate";
+import { waitForUpdate } from "./update-wait";
 import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
 import type { HostUnlockStoreDeps } from "./unlock-store";
+import { isPlace, wordsHere } from "../../cli-place";
 
 declare const __ZEROS_HOST_PACKAGE__: boolean;
 
-export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
+export const RELAY_HOST_USAGE = wordsHere("Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
   "[--repository <id>=<folder>]... [--prepare <address>]... [--prepare-folder <folder>] [--grant <capability,...>] " +
-  "[--own-workspaces] [--terminal] [--stored-unlock]";
-export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]";
-export const RELAY_INVITE_USAGE = "Expected host invite --reentry --profile <folder>";
+  "[--own-workspaces] [--terminal] [--stored-unlock]");
+export const RELAY_REMOVE_USAGE = wordsHere("Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]");
+export { RELAY_INVITE_USAGE };
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
 export const RELAY_ROOM_GONE_EXIT = SERVICE_EXIT.relayRoomGone;
-const ROOM_FILE = "relay-room";
 const repositoryId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
-const lease = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
-const room = z.strictObject({
-  version: z.literal(1), origin: z.string().max(256), roomId: encoded(16), slot: encoded(16),
-  key: z.string().min(1).max(512), registered: z.boolean(),
-  /** Relay no longer knew the room: registering it again must not mistake the old binding for this one. */
-  expired: z.literal(true).optional(),
-});
-type Room = z.infer<typeof room>;
-const reservation = z.strictObject({
-  status: z.literal("issued"),
-  reservation: z.strictObject({ owner: encoded(32), roomId: encoded(16), roomKey: encoded(32), slot: encoded(16), issuedAt: z.int().positive() }),
-});
-const signedRequest = z.strictObject({ request: z.strictObject({ body: z.string().max(1024), proof: z.string().length(86) }) });
-const ticketReply = z.strictObject({ ticket: z.string().max(1024), expiresAt: z.int().positive() });
-const ROOM_GONE = "This host's Relay room expired after a long time offline, or was removed. " +
+const ROOM_GONE = wordsHere("This host's Relay room expired after a long time offline, or was removed. " +
   "Start the host again with --preview <slot>/<lease> to register the same room. Then let each device paired before " +
-  "then back in with host invite --reentry --profile <folder>.";
+  "then back in with host invite --reentry --profile <folder>.");
 /** relay-routes.ts ends an unclaimed invitation after ten minutes. */
 const INVITATION_LIFE = 10 * 60_000;
 type Offer = {
@@ -84,7 +80,7 @@ export type RelayHostDeps = {
 };
 type Options = {
   target: TestRelayTarget; origin: string; root: string; lease?: string; terminal: boolean; storedUnlock: boolean;
-  repositories: Map<string, string>; grant: string[]; ownWorkspaces?: true;
+  repositories: Map<string, string>; grant: RemoteCapability[]; ownWorkspaces?: true;
   /** Addresses a paired device may bring repositories from, and where they go. */
   prepare: string[]; prepareFolder?: string;
 };
@@ -94,11 +90,6 @@ type Options = {
  * lock, which also keeps that build from being replaced while the child runs.
  */
 const ownProgram = () => typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__ ? __filename : process.argv[1]!;
-/** A refusal the owner reads, with the exit code a service manager acts on. */
-export class Refused extends Error {
-  constructor(message: string, readonly exit: number = SERVICE_EXIT.failed) { super(message); }
-}
-
 function parse(args: readonly string[]): Options | null {
   const seen = new Set<string>();
   const options: Partial<Options> = { terminal: false, storedUnlock: false, repositories: new Map(), grant: ["read"], prepare: [] };
@@ -120,12 +111,12 @@ function parse(args: readonly string[]): Options | null {
     seen.add(flag);
     if (flag === "--relay") options.origin = value;
     else if (flag === "--profile" && isAbsolute(value)) options.root = value;
-    else if (flag === "--preview" && lease.test(value)) options.lease = value;
+    else if (flag === "--preview" && isPlace(value)) options.lease = value;
     else if (flag === "--prepare" && options.prepare!.length < 32 && parseAllowedSource(value)) options.prepare!.push(value);
     else if (flag === "--prepare-folder" && isAbsolute(value)) options.prepareFolder = value;
     else if (flag === "--grant") {
-      const grant = value.split(",");
-      if (new Set(grant).size !== grant.length || !grant.every(c => RemoteCapabilitySchema.safeParse(c).success) ||
+      const grant = value.split(",").filter((name): name is RemoteCapability => RemoteCapabilitySchema.safeParse(name).success);
+      if (new Set(grant).size !== grant.length || grant.length !== value.split(",").length ||
           (grant.includes("run-agent") && !grant.includes("read"))) return null;
       options.grant = grant;
     } else if (flag === "--repository") {
@@ -143,48 +134,6 @@ function parse(args: readonly string[]): Options | null {
   options.target = { account: { origin: options.origin } };
   try { relayEndpoint(options.target); } catch { return null; }
   return options as Options;
-}
-
-// The saved room is sealed with the profile's unlock key, so only the owner's
-// phrase can restart its connection or provision it again.
-function roomCipher(unlock: Buffer, profileId: string) {
-  return Buffer.from(hkdfSync("sha256", unlock, "zeros.host.relay-room.v1", profileId, 32));
-}
-
-function readRoom(root: string, key: Buffer, profileId: string): Room | null {
-  const file = join(root, ROOM_FILE);
-  let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-  let sealed: Buffer;
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > 4096) throw new Error();
-    sealed = readFileSync(fd);
-  } finally { closeSync(fd); }
-  const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12));
-  decipher.setAAD(Buffer.from("zeros.host.relay-room.v1\0" + profileId));
-  decipher.setAuthTag(sealed.subarray(12, 28));
-  return room.parse(JSON.parse(Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString()));
-}
-
-function writeRoom(root: string, key: Buffer, profileId: string, value: Room) {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(Buffer.from("zeros.host.relay-room.v1\0" + profileId));
-  const body = Buffer.concat([cipher.update(JSON.stringify(room.parse(value))), cipher.final()]);
-  const temp = join(root, "." + ROOM_FILE + "." + randomUUID() + ".tmp");
-  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  try {
-    writeFileSync(fd, Buffer.concat([iv, cipher.getAuthTag(), body]));
-    fsyncSync(fd);
-  } finally { closeSync(fd); }
-  try { renameSync(temp, join(root, ROOM_FILE)); } catch (error) {
-    try { unlinkSync(temp); } catch { /* the rename failed first */ }
-    throw error;
-  }
 }
 
 /**
@@ -232,6 +181,7 @@ export async function unlocked(options: Pick<Options, "root" | "storedUnlock">, 
   try { return await unlockProfile(options.root, source); } catch (error) {
     if (error instanceof Refused) throw error;
     // Another run holding the profile lets go of it again; a service retries later.
+    if (error instanceof HostUpdatingError) throw new Refused(error.message, SERVICE_EXIT.retryLater);
     if (error instanceof HostProfileBusyError) throw new Refused("This host is already running. Stop it first.", SERVICE_EXIT.retryLater);
     // Unattended, a missing folder may be a disk not mounted yet, and a profile it refuses needs the owner.
     throw new Refused(error instanceof HostProfileRealPathError ? error.message
@@ -258,73 +208,12 @@ export function failed(error: unknown, err: (line: string) => void, otherwise: s
     err("The Zeros login could not be renewed yet. Retry later.");
     return SERVICE_EXIT.retryLater;
   }
-  err(otherwise);
+  if (error instanceof HostUpdatingError) {
+    err(error.message);
+    return SERVICE_EXIT.retryLater;
+  }
+  err(fileProblem(error) ?? otherwise);
   return SERVICE_EXIT.failed;
-}
-
-function issuerPost(origin: string, path: "/issuer/reserve" | "/issuer/remove", signed: { body: string; proof: string }) {
-  return fetch(origin + path, {
-    method: "POST", redirect: "error", body: signed.body, signal: AbortSignal.timeout(10_000),
-    headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": signed.proof },
-  });
-}
-
-/**
- * Whether Relay knows the room at all, whoever holds it. The probe carries
- * only the room ID: Relay answers 410 for an unknown room and refuses the
- * missing proof of a known one.
- */
-async function roomKnown(target: TestRelayTarget, roomId: string) {
-  const probe = Buffer.from(JSON.stringify({ roomId })).toString("base64url");
-  const response = await fetch(relayEndpoint(target).origin + "/certificate", {
-    redirect: "error", signal: AbortSignal.timeout(10_000),
-    headers: relayHeaders(target, "/certificate", { Authorization: "Bearer " + probe }),
-  });
-  await response.body?.cancel().catch(() => {});
-  return !(response.status === 410 && response.headers.get("x-relay-notice") === "room-unknown");
-}
-
-/** Reserves with the issuer's signature, then has the issuer ticket what the Relay reserved. */
-async function provision(account: VerifiedCliAccount, options: Options, saved: Room | null, save: (value: Room) => void) {
-  const { origin } = relayEndpoint(options.target);
-  const key = saved ? createPrivateKey({ key: Buffer.from(saved.key, "base64url"), format: "der", type: "pkcs8" })
-    : generateDeviceKey().privateKey;
-  const signer = deviceSigner(key);
-  const roomId = saved?.roomId ?? randomToken(16);
-  const relay = async (action: "reserve" | "ticket", input: unknown) => {
-    const reply = await account.relay(action, input);
-    if (reply.status === 403) throw new Refused("This Zeros login cannot reserve a Relay room.", SERVICE_EXIT.needsAttention);
-    if (reply.status !== 200) throw new Refused("Zeros did not issue a Relay room. Retry later.", SERVICE_EXIT.retryLater);
-    return reply.data;
-  };
-  const { request } = signedRequest.parse(await relay("reserve", { roomId, roomKey: signer.publicKey }));
-  const response = await issuerPost(origin, "/issuer/reserve", request);
-  if (response.status !== 200) {
-    await response.body?.cancel().catch(() => {});
-    throw new Refused("Relay did not reserve a room.");
-  }
-  const reserved = await response.json() as { status?: unknown };
-  if (saved && reserved.status === "conflict") {
-    // After expiry the conflict is the old binding, which Relay erases within minutes.
-    if (saved.expired) throw new Refused("Relay is still removing this host's expired room. Retry in a few minutes.", SERVICE_EXIT.retryLater);
-    // Otherwise an earlier run registered it before it could record that.
-    return { ...saved, registered: true };
-  }
-  if (reserved.status === "room-limit") throw new Refused("This account already has three Relay rooms.", SERVICE_EXIT.needsAttention);
-  if (reserved.status === "ticket-limit") throw new Refused("Too many Relay reservations this hour. Retry later.", SERVICE_EXIT.retryLater);
-  const { reservation: r } = reservation.parse(reserved);
-  if (r.roomId !== roomId || r.roomKey !== signer.publicKey) throw new Refused("Relay reserved a different room.");
-  const record: Room = {
-    version: 1, origin: options.origin, roomId, slot: r.slot,
-    key: key.export({ format: "der", type: "pkcs8" }).toString("base64url"), registered: false,
-  };
-  // Saved before registration: a crash after it still holds the key that owns the room.
-  save(record);
-  recordEnrolledAccount(options.root, account.accountId);
-  const { ticket } = ticketReply.parse(await relay("ticket", { roomId, roomKey: signer.publicKey, slot: r.slot, issuedAt: r.issuedAt }));
-  await registerDevRoom({ enabled: true, ...options.target, roomId, slot: r.slot, roomKey: signer, token: randomToken(32),
-    runtimeDir: "", signal: AbortSignal.timeout(15_000) }, ticket);
-  return { ...record, registered: true };
 }
 
 /** The host's own reason, written for its owner. */
@@ -407,6 +296,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
   let roomKey: Buffer | undefined;
   let child: ChildProcess | undefined;
   try {
+    if (!await waitForUpdate(options.root, { say: err, signal: stop.signal })) return SERVICE_EXIT.stopped;
     const opened = await unlocked(options, deps);
     unlock = opened.unlock;
     const { profileId } = opened;
@@ -418,24 +308,38 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
       if (!saved?.registered) {
         if (saved?.expired && (!options.lease || options.storedUnlock)) throw new Refused(ROOM_GONE, RELAY_ROOM_GONE_EXIT);
         if (!options.lease) {
-          throw new Refused("To reserve a Relay room, add --preview <slot>/<lease> and sign in with zeros login.", SERVICE_EXIT.needsAttention);
+          throw new Refused(wordsHere("To reserve a Relay room, add --preview <slot>/<lease> and sign in with zeros login."), SERVICE_EXIT.needsAttention);
         }
         // Reserving signs in with the CLI login, which asks for its own phrase.
         if (options.storedUnlock) {
-          throw new Refused("This host has no Relay room yet. Start it once in a terminal with --preview <slot>/<lease> " +
-            "to reserve one; --stored-unlock never asks for a phrase.", SERVICE_EXIT.needsAttention);
+          throw new Refused(wordsHere("This host has no Relay room yet. Start it once in a terminal with --preview <slot>/<lease> " +
+            "to reserve one; --stored-unlock never asks for a phrase."), SERVICE_EXIT.needsAttention);
         }
         const prior = saved;
+        const { store, invitationKey } = protectedHostKeys(opened.profile.hostDb, unlock, "resume");
+        invitationKey.fill(0);
+        const enrolled = enrolledRoom(opened.profile.hostDb, store, prior && !prior.expired ? prior : null, stop.signal);
+        const named = await enrolled?.name();
+        if (named === "removed") throw new Refused(MACHINE_REMOVED, SERVICE_EXIT.ended);
+        const machine = named === "kept" ? { machine: enrolled!.machine } : {};
         const save = (value: Room) => writeRoom(options.root, roomKey!, profileId, value);
         let provisioned: Room | undefined;
         const code = await runCliAccount(["whoami", "--preview", options.lease], { ...deps.account, out: line => err(line) }, async account => {
-          provisioned = await provision(account, options, prior, save);
+          if (prior && !prior.expired) {
+            const owner = enrolledAccount(options.root);
+            if (owner && owner !== account.accountId)
+              throw new Refused("Sign in with the account that reserved this host's Relay room.", SERVICE_EXIT.needsAttention);
+          }
+          provisioned = await provisionRoom((action, input) => account.relay(action, action === "remove" ? input : { ...input as object, ...machine }), options.target, prior, record => {
+            save(record);
+            recordEnrolledAccount(options.root, account.accountId);
+          }, stop.signal);
           return 0;
         });
         if (code !== 0 || !provisioned) return 1;
-        save(provisioned);
+        if (provisioned.registered) save(provisioned);
         saved = provisioned;
-        out(prior?.expired ? "Registered this host's Relay room again." : "Reserved a Relay room for this host.");
+        if (saved.registered) out(prior?.expired ? "Registered this host's Relay room again." : "Reserved a Relay room for this host.");
       }
     } finally { opened.release(); }
     const signer = deviceSigner(createPrivateKey({ key: Buffer.from(saved.key, "base64url"), format: "der", type: "pkcs8" }));
@@ -450,7 +354,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const admin = childAdmin(child);
     const link = new RelayChildLink(child);
     const started = await admin.send("start", { mode: "resume", root: options.root, unlock, token, environment,
-      roomId: saved.roomId, roomKey: signer.publicKey, terminal: options.terminal,
+      roomId: saved.roomId, slot: saved.slot, roomKey: signer.publicKey, terminal: options.terminal,
       ...(options.ownWorkspaces && { ownWorkspaces: true }) });
     unlock.fill(0);
     unlock = undefined;
@@ -466,7 +370,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
         : "The clone folder can't be used. It must exist, belong to this account alone and be outside the host profile.");
     }
     const pairs = options.repositories.size > 0 || options.prepare.length > 0;
-    let connected = false, gone = false;
+    let connected = false, gone = false, unconfirmed = false;
     const room = { enabled: true, ...options.target, roomId: saved.roomId, slot: saved.slot, roomKey: signer, token,
       link, runtimeDir: "", signal: stop.signal };
     const record = saved;
@@ -479,6 +383,10 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
         try {
           connector = await RelayConnector.connect(room);
           await admin.send("publish");
+          if (!record.registered) {
+            writeRoom(options.root, roomKey!, profileId, { ...record, registered: true });
+            record.registered = true;
+          }
           connected = true;
           attempt = { kind: "connected" };
           if (!announced) out(`Host ${hostId} is online through Relay.` +
@@ -491,6 +399,19 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
           connector?.stop();
           if (error instanceof RelayRefusedError) attempt = { kind: "refused", status: error.status, notice: error.notice };
           if (error instanceof RelayRefusedError && error.status === 410 && error.notice === "room-unknown") {
+            if (!record.registered) {
+              err(wordsHere("Relay has not confirmed this reservation. Retry with --preview <slot>/<lease>."));
+              unconfirmed = true;
+              stop.abort();
+              break;
+            }
+            // Whoever removed this computer also freed its room. The child ends by itself then.
+            const said = await admin.send("removed").catch(() => null);
+            if (!said) await Promise.race([admin.exited, sleep(6000)]);
+            if (said?.removed || child!.exitCode === SERVICE_EXIT.ended) {
+              stop.abort();
+              break;
+            }
             // The room expired or was removed. The child holds the profile while this is written.
             // If the write fails, the next start meets the same answer and stops here again.
             try { writeRoom(options.root, roomKey!, profileId, { ...record, registered: false, expired: true }); } catch { /* as above */ }
@@ -557,6 +478,14 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
             return;
           }
           out("Approved device " + String(approved.controllerId) + ".");
+          await askFullTerminal({
+            device: `"${offer.name}"`, capabilities: options.grant, enrolled: approved.enrolled === true, out,
+            ask: async question => {
+              out(question);
+              return await Promise.race([reader.next(), stopped]);
+            },
+            allow: () => admin.send("full-terminal", { controllerId: approved.controllerId }).then(() => true),
+          });
           return;
         } catch (error) {
           // Refused below, as a mismatched code must be.
@@ -596,7 +525,9 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     await admin.exited;
     clearTimeout(kill);
     link.close();
+    if (unconfirmed) return SERVICE_EXIT.retryLater;
     if (gone) return RELAY_ROOM_GONE_EXIT;
+    if (child.exitCode === SERVICE_EXIT.ended) throw new Refused(MACHINE_REMOVED, SERVICE_EXIT.ended);
     return child.exitCode === 0 ? 0 : 1;
   } catch (error) {
     if (child && child.exitCode === null) child.kill();
@@ -615,9 +546,10 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
  * the room was registered again. It cannot pair a new device, so the host asks
  * no one to approve it.
  */
-export async function inviteRelayDevice(args: readonly string[], deps: Pick<RelayHostDeps, "out" | "err"> = {}): Promise<number> {
+export async function inviteRelayDevice(args: readonly string[], deps: Pick<RelayHostDeps, "out" | "err"> & { prompt?: (question: string) => Promise<string> } = {}): Promise<number> {
   const out = deps.out ?? console.log, err = deps.err ?? console.error;
-  const at = args.indexOf("--profile"), root = args[at + 1];
+  const at = args.indexOf("--profile"), root = at < 0 ? undefined : args[at + 1];
+  if (!args.includes("--reentry")) return inviteMachine(args, { out, err, prompt: deps.prompt });
   if (args.length !== 3 || !args.includes("--reentry") || at < 0 || !root || !isAbsolute(root)) { err(RELAY_INVITE_USAGE); return 2; }
   try {
     const reply = await callHostAdmin(root, { op: "relay.invite", mode: "reentry" });

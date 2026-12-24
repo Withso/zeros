@@ -147,6 +147,36 @@ it("coalesces long blur and visibility returns, preserves hidden hints and retri
   } finally { stop(); }
 });
 
+it("lets nobody wait for a list that couldn't be read, but for one that is read again at once", async () => {
+  const w = await readyWindow(), other = "22222222-2222-4222-8222-222222222222";
+  const { cloudWorkspacesListed } = await import("../cloud-workspace-catalog");
+  const { acceptOrganizationSnapshot } = await import("../../features/team/team-store");
+  const organization = { id: other, name: "Fixture", slug: "fixture", logo: null, role: "member" as const, isPersonal: false, defaultTeamId: null,
+    workspaceCapabilities: { local: false, cloud: true }, teamCapabilities: { multiple: false as const, canCreate: false as const } };
+  const account = (organizations: (typeof organization)[]) => acceptOrganizationSnapshot({
+    user: { id: "account-a", email: "a@example.test", displayName: null, staffRole: null }, organizations, teams: organizations });
+  try {
+    let fail!: (error: Error) => void;
+    harness.list.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    w.hint();
+    await vi.advanceTimersByTimeAsync(1000);
+    // The account changed while it was read: that read ends, and the next one follows at once.
+    account([organization]);
+    fail(new Error("Cloud organization memberships changed while loading"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cloudWorkspacesListed(other)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(harness.list).toHaveBeenCalledTimes(2);
+    fail(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cloudWorkspacesListed(other)).toBe(true);
+    // The next one, which doesn't bring the wait back while it runs.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(harness.list).toHaveBeenCalledTimes(3);
+    expect(cloudWorkspacesListed(other)).toBe(true);
+  } finally { w.stop(); }
+});
+
 it("owes one focus catch-up when a pre-return list is in flight", async () => {
   const w = await readyWindow();
   let release!: () => void;

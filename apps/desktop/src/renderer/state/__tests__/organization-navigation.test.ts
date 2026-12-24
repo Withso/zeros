@@ -9,7 +9,10 @@ import type { CloudWorkspaceDocument } from "../../platform/cloud-workspace-cont
 import type { Workspace } from "../../platform/git";
 import { cloudScopedId, cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 
-const io = vi.hoisted(() => ({ backend: "https://api.example.test", rows: [] as Workspace[] }));
+const io = vi.hoisted(() => ({ backend: "https://api.example.test", rows: [] as Workspace[], remote: [] as { key: string; organizationId: string | null | undefined }[] }));
+vi.mock("../../platform/bridge/remote-host-bridge", async original => ({
+  ...await original<typeof import("../../platform/bridge/remote-host-bridge")>(), activeRemoteHostBridge: () => ({ rows: { view: () => io.remote } }),
+}));
 vi.mock("../../features/team/control-plane", async original => ({
   ...await original<typeof import("../../features/team/control-plane")>(), get CONTROL_PLANE_URL() { return io.backend; },
 }));
@@ -277,4 +280,35 @@ it("bounds organization memory by row count and bytes, retaining the newest sele
   expect(m.cache.getOrganizationDestination("owner-159")?.folder.endsWith("/159")).toBe(true);
   expect(m.cache.getOrganizationDestination("owner-0")).toBeNull();
   expect(storage.get("zeros-organization-destinations:v1")!.length * 2).toBeLessThanOrEqual(512 * 1024);
+});
+
+it("returns to another computer's workspace, saves nothing of it, and only while it is open here", async () => {
+  const m = await setup();
+  const { publishRemoteProject, forgetRemoteProject } = await import("../remote-workspace-catalog");
+  const key = (host: string) => `remote://${host.repeat(8)}-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222`;
+  const mine = key("a"), teams = key("b");
+  io.remote = [{ key: mine, organizationId: null }, { key: teams, organizationId: orgA }];
+  publishRemoteProject(mine, "web"); publishRemoteProject(teams, "web");
+  m.open(personal, "/repo/local-work", "local-chat");
+  m.open(personal, mine, null);
+  m.open(orgA, teams, null);
+  m.switchTo(personal);
+  expect(m.state()).toMatchObject({ page: "workspace", folder: mine });
+  m.switchTo(orgA);
+  expect(m.state()).toMatchObject({ page: "workspace", folder: teams });
+  // An organization that isn't its computer's never gets it.
+  m.switchTo(orgB);
+  expect(m.state().page).toBe("dashboard");
+  m.open(orgB, teams, null);
+  m.switchTo(personal); m.switchTo(orgB);
+  expect(m.state().page).toBe("dashboard");
+  expect(JSON.stringify([...storage])).not.toContain("remote://");
+  // Forgotten, or no longer allowed: Home, not a place that can't open.
+  forgetRemoteProject(teams);
+  m.switchTo(orgA);
+  expect(m.state().page).toBe("dashboard");
+  // The Local place it was opened after is the last one again.
+  m.switchTo(personal); m.dispatch({ type: "OPEN_WORKSPACE", folder: "/repo/local-work", repoRoot: "/repo", chatId: "local-chat" });
+  m.switchTo(orgA); m.switchTo(personal);
+  expect(m.state()).toEqual({ page: "workspace", folder: "/repo/local-work", chatId: "local-chat" });
 });

@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, vi } from "vitest";
-import { agentCli, managedOpenCode } from "../../../src/engine/host/agent-cli";
+import { managedOpenCode } from "../../../src/engine/host/__tests__/managed-opencode";
+import { agentCli } from "../../../src/engine/host/agent-cli";
 import { openCodeHostRuntime as openCodeRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
 import type { RemoteHostPrompt } from "../controller";
 import type { RemoteHostsCaller, RemoteHostsEvent, RemoteHostsService } from "../service";
@@ -29,7 +30,7 @@ async function installArchive(home: string, archive: string) {
   }
 }
 
-export async function installOpenCode(fixture: Fixture, binary: string | { archive: string }) {
+export async function installOpenCode(fixture: Fixture, binary: string | { archive: string }, commands?: Parameters<typeof scriptedOpenCodeModel>[1]) {
   const { folder, profile } = fixture;
   const bin = join(folder, ".local", "bin");
   mkdirSync(bin, { recursive: true, mode: 0o700 });
@@ -45,7 +46,7 @@ export async function installOpenCode(fixture: Fixture, binary: string | { archi
 
   const path = EDITED;
   const steps = MODEL_STEPS;
-  const { seen, commandFor, resultOf, close } = await scriptedOpenCodeModel({ folder, profile, executable });
+  const { seen, commandFor, resultOf, close } = await scriptedOpenCodeModel({ folder, profile, executable }, commands);
   const approved = resultOf(steps.indexOf("allow") + 1);
 
   const chatId = randomUUID();

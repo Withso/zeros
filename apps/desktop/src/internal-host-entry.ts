@@ -1,16 +1,19 @@
 import { runCliAccount } from "./cli-account";
 import { runCloudCli } from "./cli-cloud";
 import { runMachineCli } from "./cli-device";
+import { machineCommand, withLastPreview } from "./cli-last-preview";
 import { runFileLinkCli } from "./cli-file-link";
 import { agentCli, hostDoctor } from "./engine/host/agent-cli";
 import { appEngineCli } from "./engine/host/app-engine";
 import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
 import { enrollmentCommand, runEnrollment } from "./engine/host/enrollment-cli";
+import { fileProblem } from "./engine/host/file-problem";
 import { runInternalHost } from "./engine/host/internal-launch";
 import { runInstalledRelay } from "./engine/host/installed-relay";
 import { manageMirrorService } from "./engine/host/mirror-service";
 import { inviteRelayDevice, removeRelayRoom, runRelayHost } from "./engine/host/relay-host";
+import { wordsHere } from "./cli-place";
 
 async function main(args: string[]) {
   const [action, ...options] = args;
@@ -29,13 +32,15 @@ async function main(args: string[]) {
   if (action === "mirror" && options[0] === "service") return manageMirrorService(options.slice(1));
   if (action === "link") return runFileLinkCli(options);
   if (action === "login" || action === "logout" || action === "whoami") return runCliAccount(args);
-  if (action === "machine" || (action === "connect" && (/^zc-/i.test(options[0] ?? "") || options[0] === "--preview"))) return runMachineCli(args);
+  if (machineCommand(args)) return runMachineCli(args);
   if ((action === "connect" || action === "disconnect") && options[0] === "--cloud") return runCloudCli(args);
   if (action === "connect" || action === "devices" || action === "disconnect") return runDeviceCli(args);
-  console.error("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, machine, agents or host.\n" +
-    "To pair this computer from a Cloud chat, use connect zc-<code> --preview <slot>/<lease>, then connect --preview <slot>/<lease> serves its commands; host pair <code> --profile <folder> approves a device.\n" +
+  console.error(wordsHere("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, machine, agents or host.\n" +
+    "zeros login --preview <slot>/<lease> names the preview once; later commands use it unless they name another.\n" +
+    "To pair this computer from a Cloud chat, use connect zc-<code>, then connect serves its commands; host pair <code> --profile <folder> approves a device.\n" +
     "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal] [--stored-unlock].\n" +
     "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.\n" +
+    "To pair another Mac, run host invite on the serving computer. Choose --app for this Mac’s app or --profile <folder> for a separate host.\n" +
     "After its room was registered again, host invite --reentry --profile <folder> lets a paired device back in.\n" +
     "To say who may use a host, use host enroll --personal|--organization <id> --preview <slot>/<lease> --profile <folder>, then host people and host projects; host release undoes it.\n" +
     "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.\n" +
@@ -43,11 +48,11 @@ async function main(args: string[]) {
     "For Linux terminals with a private Bubblewrap, use host bubblewrap set|status|clear --profile <folder>.\n" +
     "To keep a Cloud mirror running across sign-ins and reboots, use mirror service enable|status|start|stop|disable --cloud <id> --folder <folder>.\n" +
     "To check, start or stop the engine of the Zeros app on this Mac, use engine status|start|stop.\n" +
-    "To copy files between your own Cloud workspaces on the server, use link create|list|status|pause|resume|paths|remove --preview <slot>/<lease>.");
+    "To copy files between your own Cloud workspaces on the server, use link create|list|status|pause|resume|paths|remove --preview <slot>/<lease>."));
   return action === "--help" ? 0 : 2;
 }
 
-void main(process.argv.slice(2)).then(code => { process.exitCode = code; }, () => {
-  console.error("Internal host command failed.");
+void withLastPreview(process.argv.slice(2), main).then(code => { process.exitCode = code; }, error => {
+  console.error(fileProblem(error) ?? "Internal host command failed.");
   process.exitCode = 1;
 });

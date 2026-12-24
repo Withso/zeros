@@ -86,13 +86,13 @@ describe("provider sign-in commands", () => {
 
   it.skipIf(process.platform === "win32")("passes the session's provider homes and PATH, and no display, browser or provider key of the host", () => {
     const env = hostSignInEnvironment({ path: "/usr/local/bin:/usr/bin:/bin", homes: { HOME: "/home/person", CODEX_HOME: "/home/person/.codex-work" } },
-      "/usr/bin/true", process.platform, { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", ANTHROPIC_API_KEY: "ambient", OPENAI_API_KEY: "ambient", TMPDIR: "/private/tmp" });
-    expect(env).toMatchObject({ HOME: "/home/person", CODEX_HOME: "/home/person/.codex-work", PATH: "/usr/local/bin:/usr/bin:/bin", TMPDIR: "/private/tmp" });
+      "/usr/bin/true", "/profile/data/private/sign-in-1-x");
+    expect(env).toMatchObject({ HOME: "/home/person", CODEX_HOME: "/home/person/.codex-work", PATH: "/usr/local/bin:/usr/bin:/bin", TMPDIR: "/profile/data/private/sign-in-1-x" });
     for (const name of ["DISPLAY", "WAYLAND_DISPLAY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) expect(env).not.toHaveProperty(name);
     // A provider that would open a browser runs a program that does nothing instead.
     expect(env!.BROWSER).toBe("/usr/bin/true");
-    expect(hostSignInEnvironment({ path: "", homes: {} }, "/usr/bin/true", "win32")).toBeNull();
-    expect(hostSignInEnvironment({ path: "", homes: {} }, "true", "linux")).toBeNull();
+    expect(hostSignInEnvironment({ path: "", homes: {} }, "/usr/bin/true", "/x", "win32")).toBeNull();
+    expect(hostSignInEnvironment({ path: "", homes: {} }, "true", "/x", "linux")).toBeNull();
   });
 
   it.skipIf(process.platform === "win32")("always sets BROWSER for a sign-in on macOS and Linux, to a program that does nothing", async () => {
@@ -212,6 +212,22 @@ describe("host sign-ins", () => {
     expect(() => registry.list(ME, { terminalId })).toThrow("terminal-unavailable");
     await vi.waitFor(() => expect(recorded).toEqual([{ provider: "codex", outcome: "signed-in" }]));
     expect(await registry.open(OTHER, "codex", SIZE, () => true)).toEqual({ terminalId: expect.any(String) });
+    await registry.stop();
+  });
+
+  it("opens a new terminal for the same controller while the one it closed is still ending", async () => {
+    const { registry, started, recorded } = signIns();
+    const { terminalId } = await registry.open(ME, "codex", SIZE, () => true) as { terminalId: string };
+    let leave!: () => void;
+    started[0]!.kill = () => { leave = () => started[0]!.exit(-1); };
+    registry.control(ME, { operation: "PTY_KILL", params: { terminalId } });
+    expect(registry.runningFor(ME, "codex")).toBeNull();
+    const next = registry.open(ME, "codex", SIZE, () => true);
+    expect(await registry.open(OTHER, "codex", SIZE, () => true)).toBe("busy");
+    expect(started).toHaveLength(1);
+    leave();
+    expect(await next).toEqual({ terminalId: expect.not.stringMatching(terminalId) });
+    expect([started.length, recorded.length]).toEqual([2, 1]);
     await registry.stop();
   });
 

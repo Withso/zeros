@@ -35,11 +35,14 @@ import {
   useLiveWorkspaces,
   useProjects,
 } from "../../state/use-projects";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { readOnlyWorkspaceForFolder } from "../../state/workspace-history";
 import { useCloudNoCreatorLookup, useCloudReaderLookup } from "../../state/cloud-workspace-creators";
 import { TeamSharingReadOnlyBar } from "../team-sharing-read-only-bar";
 import { NoCreatorBar } from "../no-creator-bar";
 import { WorkspaceHistoryBar } from "../workspace-history-bar";
+import { RemoteChatDock } from "../../features/remote-hosts/remote-chat-dock";
+import { useInternalFeatureActive } from "../../features/settings/internal-features";
 
 const MAX_RETAINED_CHAT_VIEWS = 12;
 const NO_CHATS: readonly string[] = [];
@@ -48,6 +51,7 @@ export function ChatDeck({
   workspace = null,
 }: { workspace?: Workspace | null } = {}) {
   const sessions = useAgentSessions();
+  const remoteActive = useInternalFeatureActive("remoteWorkspaces");
   const allChats = useWorkspaceStore(
     useShallow((state) =>
       state.chats.filter((chat) => chat.kind !== "terminal"),
@@ -182,7 +186,9 @@ export function ChatDeck({
         if (!chat) return null;
         const historyWorkspace = historyOwners.get(chat.id);
         const reader = !historyWorkspace && isReaderFolder(chat.folder);
-        const readOnly = !!historyWorkspace || reader;
+        const remote = isRemoteDestinationValue(chat.folder);
+        // A chat on a paired host has its own dock: its messages go through this device's queue for that host.
+        const readOnly = !!historyWorkspace || reader || remote;
         const layoutFolder = historyWorkspace?.path ?? chat.folder;
         const layout = layoutsByFolder[layoutFolder] ?? DEFAULT_PANE_LAYOUT;
         const paneId = paneForChat(layout, chat.id);
@@ -247,6 +253,8 @@ export function ChatDeck({
                   <NoCreatorBar folder={chat.folder} surfaceActive={isActive} />
                 ) : reader ? (
                   <TeamSharingReadOnlyBar folder={chat.folder} surfaceActive={isActive} />
+                ) : remote && remoteActive ? (
+                  <RemoteChatDock key={chat.id} chat={chat} surfaceActive={isActive} />
                 ) : null
               }
             />

@@ -1,13 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { symlinkSync, chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, symlinkSync, chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveAcpRuntime } from "../../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../../agents/adapters/opencode/runtime";
 import { HostAgentInventory } from "../agent-inventory";
-import { agentCli, hostDoctor, trustedExecutable } from "../agent-cli";
+import { agentCli, hostDoctor, searchExecutable, standardExecutableDirs, trustedExecutable } from "../agent-cli";
+import { hostAgentRulesFile, readForbiddenAgents } from "../agent-settings";
+import * as pins from "../agent-releases";
+import * as logins from "../host-cli-login";
 import { groupWriteIsPrivate, type PrivateGroupSource } from "../private-group";
 
 function harness() {
@@ -19,6 +22,61 @@ function harness() {
   const options = { home, out: (s: string) => lines.push(s), interactive: true };
   return { options, bin, lines };
 }
+
+describe.skipIf(process.platform === "win32")("Claude Code and Codex installed by Zeros", () => {
+  /** A Claude whose sign-in its own file decides, as one version's program. */
+  const program = (version: string, reads = true) => `#!/bin/sh
+case "$1" in
+  --version) echo "${version} (Claude Code)";;
+  auth) if [ "$2" = login ]; then echo "$DISABLE_UPDATES" > "$HOME/updates"; elif ${reads ? '[ -e "$HOME/signed-in" ]' : "false"}; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; exit 1; fi;;
+esac
+`;
+  function prepare(body: string) {
+    const { options, bin, lines } = harness(), { home } = options, [release] = pins.agentReleases("claude");
+    onTestFinished(() => { execFileSync("chmod", ["-R", "u+rwX", home]); });
+    const pinned = { ...release!, bytes: Buffer.byteLength(body), digest: ["sha256", createHash("sha256").update(body).digest("hex")] as const, executableSha256: createHash("sha256").update(body).digest("hex"),
+      macosTeamId: undefined }; // A Mac would check the maker's signature, which this script has none of.
+    const releases = vi.spyOn(pins, "agentReleases").mockImplementation(provider => provider === "claude" ? [pinned] : []);
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body));
+    onTestFinished(() => { fetch.mockRestore(); releases.mockRestore(); });
+    const own = (version: string) => { writeFileSync(join(bin, "claude"), program(version), { mode: 0o700 }); return join(bin, "claude"); };
+    return { home, options, lines, fetch, own, version: pinned.version, install: () => agentCli(["install", "claude"], options) };
+  }
+  const { version } = pins.agentReleases("claude")[0]!;
+
+  it("installs its own beside one that is too old, signs in with it, and keeps it from updating itself", async () => {
+    const { home, options, lines, own, install } = prepare(program(version));
+    const theirs = own("0.9.0"), before = readFileSync(theirs, "utf8");
+    expect(await install()).toBe(0);
+    expect(lines).toEqual([`Claude ${version} installed. Run zeros agents login claude to sign in.`]);
+    expect(await agentCli(["login", "claude"], options)).toBe(0);
+    expect([readFileSync(join(home, "updates"), "utf8").trim(), readFileSync(theirs, "utf8")]).toEqual(["1", before]);
+  });
+
+  it("leaves one alone that this host can run, also when the owner chose it", async () => {
+    const { options, lines, own, install, fetch } = prepare(program(version));
+    const theirs = own("9.0.0");
+    expect(await install()).toBe(0);
+    expect(await agentCli(["use", "claude", theirs], options)).toBe(0);
+    expect(await install()).toBe(0);
+    expect(lines.filter(line => line.includes("already available"))).toHaveLength(2);
+    own("0.9.0");
+    expect(await install()).toBe(1);
+    expect(lines.at(-1)).toContain("zeros agents use claude --clear");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the old one when the new one no longer reads its sign-in", async () => {
+    const { home, lines, own, install, fetch } = prepare(program(version, false));
+    own("0.9.0");
+    writeFileSync(join(home, "signed-in"), "");
+    expect(await install()).toBe(1);
+    expect(lines).toEqual(["The new version did not start here. What was installed before stays."]);
+    rmSync(join(home, "signed-in"));
+    expect(await install()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
 
 const target = openCodeRuntime.targets[process.platform + "-" + process.arch];
 
@@ -36,11 +94,12 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     writeFileSync(join(home, "package", "bin", "opencode"), source);
     const tar = execFileSync("tar", ["-czf", "-", target!.executablePath], { cwd: home });
     const original = target!.integrity;
-    const executableSha256 = target!.executableSha256;
+    const { executableSha256, archiveBytes } = target!;
+    target!.archiveBytes = tar.length;
     target!.executableSha256 = createHash("sha256").update(source).digest("hex");
     target!.integrity = "sha512-" + createHash("sha512").update(tar).digest("base64");
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Uint8Array(tar)));
-    onTestFinished(() => { target!.integrity = original; target!.executableSha256 = executableSha256; fetch.mockRestore(); });
+    onTestFinished(() => { target!.integrity = original; target!.executableSha256 = executableSha256; target!.archiveBytes = archiveBytes; fetch.mockRestore(); });
     const install = () => agentCli(["install", "opencode"], options);
     const file = join(home, ".zeros-host", "agent-runtimes", "opencode", version, process.platform + "-" + process.arch, target!.executablePath);
     return { home, options, bin, lines, source, fetch, install, file };
@@ -77,18 +136,32 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("refuses changed managed bytes before install, status or login even when the version still matches", async () => {
+  it("refuses changed managed bytes before status or login even when the version still matches, and install replaces them", async () => {
     const { options, home, fetch, install, source, file } = prepare();
     expect(await install()).toBe(0);
     const marker = join(home, "probed");
     chmodSync(file, 0o700);
     writeFileSync(file, source.replace("#!/bin/sh", `#!/bin/sh\ntouch "${marker}"`));
     chmodSync(file, 0o555);
-    expect(await install()).toBe(1);
     expect(await agentCli(["status", "opencode"], options)).toBe(1);
     expect(await agentCli(["login", "opencode"], options)).toBe(1);
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await install()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(readFileSync(file, "utf8")).toBe(source);
+    expect(await agentCli(["login", "opencode"], options)).toBe(0);
     expect(() => statSync(marker)).toThrow();
+  });
+
+  it("turns an agent off and on for every device, and refuses rules someone else could have written", async () => {
+    const { options, home } = prepare();
+    expect(await agentCli(["disallow", "codex"], options)).toBe(0);
+    expect(await agentCli(["disallow", "claude"], options)).toBe(0);
+    expect(await agentCli(["allow", "codex"], options)).toBe(0);
+    expect(await readForbiddenAgents(home)).toEqual(["claude"]);
+    expect(await agentCli(["disallow", "everything"], options)).toBe(2);
+    chmodSync(hostAgentRulesFile(home), 0o666);
+    await expect(agentCli(["allow", "claude"], options)).rejects.toThrow("not private");
   });
 
   it("does not switch to another CLI when an existing managed installation loses execute permission", async () => {
@@ -97,7 +170,6 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     const other = join(bin, "opencode");
     writeFileSync(other, source, { mode: 0o700 });
     chmodSync(file, 0o444);
-    expect(await install()).toBe(1);
     expect(await agentCli(["login", "opencode"], options)).toBe(1);
     const inventory = new HostAgentInventory({ home, searchPath: async () => "", signIn: async () => "configured",
       search: async name => ({ filename: name === "opencode" ? other : null, untrusted: false }), managed: () => undefined });
@@ -153,8 +225,8 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("refuses an existing redirected runtime without executing it", async () => {
-    const { home, fetch, install } = prepare();
+  it("replaces an existing redirected runtime without executing it or touching what it led to", async () => {
+    const { home, fetch, install, options, source, file } = prepare();
     const marker = join(home, "ran");
     const root = join(home, ".zeros-host", "agent-runtimes", "opencode", openCodeRuntime.version, process.platform + "-" + process.arch);
     mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -162,8 +234,11 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     writeFileSync(installed, '#!/bin/sh\ntouch "' + marker + '"\necho ' + openCodeRuntime.version);
     chmodSync(installed, 0o700);
     symlinkSync(join(home, "package"), join(root, "package"));
-    expect(await install()).toBe(1);
-    expect(fetch).not.toHaveBeenCalled();
+    const led = readFileSync(installed, "utf8");
+    expect(await agentCli(["login", "opencode"], options)).toBe(1);
+    expect(await install()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect([realpathSync(file), readFileSync(file, "utf8"), readFileSync(installed, "utf8")]).toEqual([file, source, led]);
     expect(() => statSync(marker)).toThrow();
   });
 
@@ -186,16 +261,18 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("rejects a script with an untrusted interpreter before status, install or login", async () => {
+  it("rejects a script with an untrusted interpreter before status or login, and installs its own beside it", async () => {
     const { home, bin, install, options } = prepare();
     const interpreter = join(home, "helper");
     const marker = join(home, "ran");
     writeFileSync(interpreter, '#!/bin/sh\ntouch "' + marker + '"\necho ' + openCodeRuntime.version);
     chmodSync(interpreter, 0o777);
     writeFileSync(join(bin, "opencode"), "#!" + interpreter + "\n", { mode: 0o700 });
-    expect(await install()).toBe(1);
     expect(await agentCli(["login", "opencode"], options)).toBe(1);
     expect(await agentCli(["status", "opencode"], options)).toBe(1);
+    expect(await install()).toBe(0);
+    expect(await agentCli(["login", "opencode"], options)).toBe(0);
+    expect(readFileSync(join(bin, "opencode"), "utf8")).toBe("#!" + interpreter + "\n");
     expect(() => statSync(marker)).toThrow();
   });
 
@@ -241,6 +318,28 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
   });
 });
 
+it("tells the sign-in that Cursor's chats use, whether or not the Cursor CLI is there", async () => {
+  const { options, lines } = harness(), folder = join(options.home, ".cursor", "sdk"), login = { version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "key_synthetic-test-only", createdAtMs: 1 };
+  expect(await agentCli(["status", "cursor"], options)).toBe(0);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(join(folder, "auth.json"), JSON.stringify(login), { mode: 0o600 });
+  expect(await agentCli(["status", "cursor"], options)).toBe(0);
+  expect(lines).toEqual(["cursor not-configured", "cursor configured"]);
+});
+
+it.skipIf(process.platform === "win32")("signs in to the Cursor CLI where there is one, and says where to sign in where there is none", async () => {
+  const { options, bin, lines } = harness();
+  // Programs are also looked for outside the made-up home. Where this computer has that one, its real sign-in is never started.
+  if (!(await searchExecutable("cursor-agent", standardExecutableDirs(options.home, "cursor-agent"))).filename) {
+    expect(await agentCli(["login", "cursor"], options)).toBe(1);
+    expect(lines.splice(0)).toEqual(["Sign in to Cursor from Zeros."]);
+  }
+  // The made-up home comes first in the search.
+  writeFileSync(join(bin, "cursor-agent"), '#!/bin/sh\necho "$@" > "$HOME/asked"\n', { mode: 0o700 });
+  expect(await agentCli(["login", "cursor"], options)).toBe(0);
+  expect([lines, readFileSync(join(options.home, "asked"), "utf8").trim()]).toEqual([["This signs in to Cursor CLI only. The Zeros SDK connection is separate."], "login"]);
+});
+
 it("reports host prerequisites without installing or starting anything", async () => {
   const { options, lines } = harness();
   expect(await hostDoctor(["--json"], options)).toBe(0);
@@ -271,9 +370,30 @@ it.skipIf(process.platform === "win32")("leaves the Antigravity install unchange
     test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 3
     test "$1" = "--version" && { echo "1.5.23"; exit 0; }
     echo "$*" > "$HOME/argv"
+    echo "$DBUS_SESSION_BUS_ADDRESS" > "$HOME/bus"
   `, { mode: 0o700 });
+  vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fixture/own-bus");
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const own = join(options.home, ".zeros-host", "antigravity");
+  const saved = vi.spyOn(logins, "antigravityLoginStatus").mockResolvedValue("not-configured");
+  onTestFinished(() => saved.mockRestore());
   expect(await agentCli(["login", "antigravity"], options)).toBe(0);
-  expect(readFileSync(join(options.home, "argv"), "utf8").trim()).toBe("acp --login");
+  expect(readFileSync(join(options.home, "argv"), "utf8").trim()).toBe(`acp --login --gemini-dir ${own}`);
+  // On Linux the sign-in goes into that folder, never into the person's key store.
+  expect(readFileSync(join(options.home, "bus"), "utf8").trim()).toBe(process.platform === "linux" ? "unix:path=/nonexistent/zeros" : "");
+});
+
+it.skipIf(process.platform === "win32")("never replaces the Antigravity sign-in a Mac shares with the account", async () => {
+  const { options, bin, lines } = harness();
+  writeFileSync(join(bin, "agy"), '#!/bin/sh\ntest "$1" = "--version" && { echo "1.5.23"; exit 0; }\ntouch "$HOME/ran"', { mode: 0o700 });
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin"), saved = vi.spyOn(logins, "antigravityLoginStatus");
+  onTestFinished(() => { platform.mockRestore(); saved.mockRestore(); });
+  for (const [status, code, said] of [["configured", 0, "already signed in"], ["unverified", 1, "Sign in with agy."]] as const) {
+    saved.mockResolvedValueOnce(status);
+    expect(await agentCli(["login", "antigravity"], options)).toBe(code);
+    expect(lines.at(-1)).toContain(said);
+  }
+  expect(existsSync(join(options.home, "ran"))).toBe(false);
 });
 
 it.skipIf(process.platform === "win32")("signs in to OpenCode without starting its background service", async () => {

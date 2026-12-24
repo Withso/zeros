@@ -1,0 +1,261 @@
+import { hostname } from "node:os";
+import { isAbsolute, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
+import { RemoteCapabilitySchema, type RemoteGrant } from "@zeros/protocol/remote-host";
+import { RemoteDeviceNameSchema, REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
+import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
+import { askFullTerminal } from "./full-terminal";
+import { callHostAdmin } from "./admin-channel";
+import { normalizeCode } from "./cli";
+import { MAC_REFUSALS } from "../../../shared/mac-access";
+import { macAdminRoot, refusedMacHost, runningDirectHosts, runningMacHosts } from "./direct-registration";
+import { readPrivateFile, writePrivateFile } from "./private-file";
+import { canonicalHostPath } from "./profile";
+import { hostServiceLabel } from "./service-definition";
+import { installedServices, serviceCommand } from "./service-inventory";
+
+type Prompt = (question: string) => Promise<string>;
+type IO = { out(line: string): void; err(line: string): void; prompt?: Prompt };
+export const RELAY_INVITE_USAGE = "Expected host invite [--app | --profile <folder>] or host invite --reentry --profile <folder>";
+const chooseProfile = "Choose the Zeros app with zeros host invite --app or a separate host with zeros host invite --profile <absolute-folder>.";
+const directoryExpired = "This computer hasn't reached Zeros for too long. Reconnect it and try again.";
+/** A host that has only just started has its first answer from Zeros a few seconds later. */
+const FIRST_ANSWER_MS = 15_000, SAY_SO_MS = 2_000;
+const lastChoice = "invite-choices.json";
+const choices = z.strictObject({
+  profileId: z.uuid(), repositories: z.array(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/)).min(1),
+  capabilities: z.array(RemoteCapabilitySchema).min(1),
+});
+
+type App = ReturnType<typeof runningMacHosts>[number];
+type Target = { root: string; profileId?: string; app?: App };
+class NotReachable extends Error {}
+
+function onlyHost(appOnly: boolean): Target {
+  const apps = runningMacHosts(), refused = refusedMacHost();
+  if (appOnly && !apps.length && refused) throw new NotReachable(MAC_REFUSALS[refused]);
+  if (apps.length > 1 || (appOnly && !apps.length)) throw Error();
+  const app = apps[0];
+  if (appOnly && app) return { root: macAdminRoot(app.profileRoot), app };
+  const profiles = new Map<string, string>();
+  const add = (id: string, root?: string) => {
+    if (!root || !isAbsolute(root) || resolve(root) !== root || !z.uuid().safeParse(id).success ||
+        (profiles.has(id) && profiles.get(id) !== root)) throw Error();
+    profiles.set(id, root);
+  };
+  const prefix = hostServiceLabel("");
+  for (const service of installedServices(prefix))
+    add(service.label.slice(prefix.length), serviceCommand(service, ["host"], ["--profile"])?.selector[1]);
+  if (process.platform !== "win32") for (const live of runningDirectHosts()) add(live.profileId, live.profileRoot);
+  if (app && !profiles.size) return { root: macAdminRoot(app.profileRoot), app };
+  if (!profiles.size && refused) throw new NotReachable(MAC_REFUSALS[refused]);
+  if (app || profiles.size !== 1) throw Error();
+  const [profileId, root] = profiles.entries().next().value!;
+  return { profileId, root };
+}
+
+/** The app only just switched on isn't reachable for its first seconds. Any other reason, or none, ends the wait. */
+async function reachableApp(waiting: () => void) {
+  for (const from = performance.now(); refusedMacHost() === "other" && !runningMacHosts().length;) {
+    const waited = performance.now() - from;
+    if (waited >= FIRST_ANSWER_MS) return;
+    if (waited >= SAY_SO_MS) {
+      waiting();
+      waiting = () => {};
+    }
+    await sleep(500);
+  }
+}
+
+async function permissions(root: string, profileId: string, enrolled: boolean, ask: Prompt) {
+  const result = await callHostAdmin(root, { op: "repositories.list" });
+  if (!result.ok || !("repositories" in result)) return;
+  const names = result.repositories.filter(r => !r.retired && r.state === "approved").map(r => r.repositoryId);
+  if (!names.length) return;
+  let last: z.infer<typeof choices> | undefined;
+  try {
+    const row = choices.parse(JSON.parse(readPrivateFile(root, lastChoice, 16384) ?? "null"));
+    if (row.profileId === profileId && row.repositories.every(id => names.includes(id))) last = row;
+  } catch { /* A suggestion is optional and never grants anything. */ }
+  const choose = async (question: string, previous?: string[]) => {
+    const value = (await ask(question + (previous ? " Last: " + previous.join(", ") + " (= to repeat)" : "") + " ")).trim();
+    return value === "=" && previous ? previous : [...new Set(value.split(/[\s,]+/).filter(Boolean))];
+  };
+  const repositories = await choose("Which repositories? (" + names.join(", ") + ")", last?.repositories);
+  if (!repositories.length || !repositories.every(id => names.includes(id))) return;
+  const capabilities = await choose("What may this device do? (" + RemoteCapabilitySchema.options.join(", ") + ")", last?.capabilities);
+  const parsed = choices.safeParse({ profileId, repositories, capabilities });
+  if (!parsed.success || (capabilities.includes("run-agent") && (!capabilities.includes("read") ||
+      (enrolled && (!capabilities.includes("edit") || !capabilities.includes("terminal")))))) return;
+  return parsed.data;
+}
+
+async function inviteTarget({ root, profileId, app }: Target) {
+  if (app) {
+    const live = runningMacHosts().find(row => row.profileRoot === app.profileRoot);
+    if (live?.writerBootId !== app.writerBootId || live.profileId !== app.profileId || live.hostId !== app.hostId) return;
+    return { profileId: app.profileId, hostId: app.hostId, bootId: app.writerBootId };
+  }
+  const state = await callHostAdmin(root, { op: "status" });
+  if (state.ok && "status" in state && state.status.services.relay && (!profileId || state.status.profileId === profileId))
+    return state.status;
+}
+
+async function enrollment(root: string, signal: AbortSignal, waiting?: () => void) {
+  for (const from = performance.now();;) {
+    const result = await callHostAdmin(root, { op: "enrollment.show" });
+    if (!result.ok || !("enrollment" in result)) return undefined;
+    if (result.enrollment?.kind !== null) return result.enrollment;
+    const waited = performance.now() - from;
+    if (!waiting || waited >= FIRST_ANSWER_MS) return undefined;
+    if (waited >= SAY_SO_MS) {
+      waiting();
+      waiting = () => {};
+    }
+    await sleep(500, undefined, { signal });
+  }
+}
+
+/** The device names itself to Zeros right after it was approved, and the next list has it. */
+const NAMED_MS = 10_000;
+async function offersFullTerminal(root: string, controllerId: string, signal: AbortSignal): Promise<boolean> {
+  for (const from = performance.now(); performance.now() - from < NAMED_MS; await sleep(500, undefined, { signal })) {
+    const result = await callHostAdmin(root, { op: "grants.list" });
+    const grant = result.ok && "grants" in result ? result.grants.find(row => row.controllerId === controllerId) : undefined;
+    if (!grant) return false;
+    if (grant.offersFullTerminal !== undefined) return grant.offersFullTerminal;
+  }
+  return false;
+}
+
+export async function inviteMachine(args: readonly string[], { out, err, prompt }: IO): Promise<number> {
+  const appOnly = args.length === 1 && args[0] === "--app";
+  const requested = args.length === 2 && args[0] === "--profile" && args[1] && isAbsolute(args[1]) ? args[1] : undefined;
+  if ((args.length && !requested && !appOnly) || (!prompt && (!process.stdin.isTTY || !process.stdout.isTTY))) {
+    err(RELAY_INVITE_USAGE);
+    return 2;
+  }
+  const fail = (message: string) => { err(message); return 1; };
+  const waiting = () => err("Waiting for Zeros…");
+  let target: Target;
+  try {
+    if (appOnly) await reachableApp(waiting);
+    target = requested ? { root: canonicalHostPath(requested) } : onlyHost(appOnly);
+  } catch (error) { return fail(error instanceof NotReachable ? error.message : chooseProfile); }
+  const { root, app } = target;
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  const terminal = prompt ? undefined : createInterface({ input: process.stdin, output: process.stderr });
+  const ask = (signal: AbortSignal): Prompt => async question => {
+    signal.throwIfAborted();
+    if (!prompt) return terminal!.question(question, { signal });
+    let cancel!: () => void;
+    const ended = new Promise<never>((_, reject) => { cancel = () => reject(new Error()); });
+    signal.addEventListener("abort", cancel, { once: true });
+    try { return await Promise.race([ended, prompt(question)]); }
+    finally { signal.removeEventListener("abort", cancel); }
+  };
+  terminal?.on("close", cancel);
+  terminal?.on("SIGINT", cancel);
+  process.once("SIGINT", cancel);
+  let invitationId: string | undefined;
+  const expiresAt = Date.now() + 600_000;
+  const timer = setTimeout(cancel, 600_000);
+  try {
+    const state = await inviteTarget(target);
+    if (!state) return fail(chooseProfile);
+    const { profileId, hostId, bootId } = state;
+    err(app ? "Using the Zeros app on this Mac." : `Using the separate host ${profileId}.`);
+    const before = app ? null : await enrollment(root, stop.signal, waiting);
+    if (before === undefined) return fail("This computer needs to reach Zeros before you can invite a device.");
+    if (before?.directoryExpired) return fail(directoryExpired);
+    const issued = await callHostAdmin(root, { op: "relay.invite", mode: "pair" });
+    if (!issued.ok || !("invitation" in issued)) return fail("The host could not issue an invitation.");
+    const invitation = RelayInvitationSchema.parse(issued.invitation);
+    if (invitation.mode !== "pair" || invitation.profileId !== profileId || invitation.hostId !== hostId) return fail(chooseProfile);
+    invitationId = invitation.invitationId;
+    stop.signal.throwIfAborted();
+    out(JSON.stringify({ name: RemoteDeviceNameSchema.parse(hostname().slice(0, 64)), expiresAt, invitation }));
+    while (!stop.signal.aborted) {
+      const review = await callHostAdmin(root, { op: "relay.review", invitationId });
+      if (!review.ok || !("offer" in review)) break;
+      const offer = review.offer;
+      if (!offer || offer.invitationId !== invitationId || offer.state !== "connected" || !offer.confirmed) {
+        await sleep(500, undefined, { signal: stop.signal });
+        continue;
+      }
+      const org = before?.kind === "organization";
+      err(`Pairing request from "${offer.name}".`);
+      if (!org && !app) err(REMOTE_READ_SCOPE_NOTICE);
+
+      const watch = new AbortController();
+      const signal = AbortSignal.any([watch.signal, stop.signal]);
+      const monitor = async () => {
+        while (!signal.aborted) {
+          await sleep(500, undefined, { signal });
+          const current = await callHostAdmin(root, { op: "relay.review", invitationId: offer.invitationId });
+          if (signal.aborted) return;
+          if (!current.ok || !("offer" in current)) return cancel();
+          if (current.offer?.state !== "connected" || current.offer.pairingId !== offer.pairingId) return watch.abort();
+        }
+      };
+      void monitor().catch(() => { if (!signal.aborted) cancel(); });
+      let selected: z.infer<typeof choices> | undefined;
+      let code: string;
+      try {
+        const question = ask(signal);
+        selected = org || app ? undefined : await permissions(root, profileId, !!before, question);
+        if (!org && !app && !selected) return fail("Pairing refused. Choose approved repositories and valid permissions.");
+        code = normalizeCode(await question("Type the code from the Mac (Enter to refuse): "));
+      } catch (error) {
+        if (watch.signal.aborted) continue;
+        throw error;
+      } finally { watch.abort(); }
+      if (stop.signal.aborted || code.length !== 6) break;
+      const repositories: RemoteGrant["repositories"] = selected
+        ? Object.fromEntries(selected.repositories.map(id => [id, selected.capabilities])) : {};
+      const current = await inviteTarget(target);
+      const after = app ? null : await enrollment(root, stop.signal);
+      if (after === undefined || current?.bootId !== bootId || before?.machineId !== after?.machineId ||
+          before?.kind !== after?.kind || stop.signal.aborted) break;
+      if (after?.directoryExpired) return fail(directoryExpired);
+      invitationId = undefined;
+      const result = await callHostAdmin(root, {
+        op: "relay.approve", pairingId: offer.pairingId, code, repositories,
+        ...(org && { organizationMachine: before!.machineId }),
+      });
+      if (!result.ok && result.reason === "not-confirmed") {
+        invitationId = offer.invitationId;
+        continue;
+      }
+      if (!result.ok && result.reason === "outdated-controller") return fail("Update Zeros on that Mac.");
+      if (!result.ok || !("paired" in result)) return fail("Pairing refused. Check the code and try again.");
+      if (selected) {
+        try { writePrivateFile(root, lastChoice, JSON.stringify(selected), { exclusive: false }); }
+        catch { err("Could not save the choices for next time."); }
+      }
+      err("Device approved.");
+      if (app) return 0;
+      const { controllerId } = result.paired;
+      await askFullTerminal({
+        device: `"${offer.name}"`, enrolled: !!before,
+        // On an organization's computer nothing was chosen here: its list of people says who this is, and what they may do.
+        // The device is approved by now, so an end of the wait only leaves the question out.
+        capabilities: selected?.capabilities ?? (org && await offersFullTerminal(root, controllerId, stop.signal).catch(() => false) ? ["terminal"] : []),
+        ask: question => ask(stop.signal)(question).catch(() => null), out: err,
+        allow: async () => (await callHostAdmin(root, { op: "grants.full-terminal", controllerId, allowed: true })).ok,
+      });
+      return 0;
+    }
+    return fail("Pairing cancelled or expired.");
+  } catch {
+    return fail(stop.signal.aborted ? "Pairing cancelled or expired." : "Check that the Relay host is online and try again.");
+  } finally {
+    clearTimeout(timer);
+    process.off("SIGINT", cancel);
+    terminal?.close();
+    if (invitationId) await callHostAdmin(root, { op: "relay.refuse", invitationId }).catch(() => {});
+  }
+}

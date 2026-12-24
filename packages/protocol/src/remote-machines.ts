@@ -18,9 +18,12 @@ const label = z.string().regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,100}$/u).refine(v
 export const REMOTE_MACHINE_CONTEXTS = Object.freeze({
   host: 'zeros.remote.machine.v1/host',
   device: 'zeros.remote.machine.v1/device',
+  room: 'zeros.remote.machine.v1/room',
 });
 /** A proof older or newer than this, by the control plane's clock, is refused. */
 export const REMOTE_MACHINE_PROOF_MS = 10 * 60_000;
+/** Computers one person can have enrolled as their own at the same time. */
+export const REMOTE_PERSONAL_MACHINE_LIMIT = 20;
 
 /** What the host's own key signs when `accountId` enrolls it. `organizationId` null: as that person's own machine. */
 export const remoteMachineHostProof = (value: { accountId: string; organizationId: string | null; hostId: string; profileId: string; at: number }): string =>
@@ -32,6 +35,21 @@ export const remoteMachineDeviceProof = (value: { accountId: string; machineId: 
 export const RemoteMachineEnrollSchema = z.strictObject({
   organizationId: uuid.nullable(), hostId: uuid, profileId: uuid, hostKey: RemoteDeviceKeySchema, name: label, at, signature,
 });
+const relayId = z.string().regex(/^[A-Za-z0-9_-]{21}[AQgw]$/);
+/**
+ * What a personal host says of its Relay room, signed under the `room` context
+ * and sent without a person's sign-in. Null: it has none. A host learns from
+ * the refusal that its owner removed it.
+ */
+export const RemoteMachineRoomSchema = z.strictObject({
+  hostId: uuid, profileId: uuid, room: z.strictObject({ roomId: relayId, slot: relayId }).nullable(), at,
+});
+/** Removes the person's own computer. `freed`: Relay no longer has its room. */
+export const RemoteMachineReleaseSchema = z.strictObject({ freed: z.literal(true).optional() });
+/** For Relay, from whoever removed the computer, within half a minute. Null: it has no room there. */
+export const RemoteMachineReleasedSchema = z.strictObject({
+  removal: z.strictObject({ body: z.string().max(1024), proof: signature }).nullable(),
+});
 /** `trust`: the key this host pins, and follows from there. */
 export const RemoteMachineEnrolledSchema = z.strictObject({
   machineId: uuid, trust: z.strictObject({ sequence: z.int().positive(), key: RemoteDeviceKeySchema }),
@@ -39,13 +57,15 @@ export const RemoteMachineEnrolledSchema = z.strictObject({
 export const RemoteMachineDeviceSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema, at, signature });
 export const RemoteMachineDeviceRemovalSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema });
 
-/** Only what is named changes. A personal machine has a name and nothing else to set. */
-export const RemoteMachineSettingsSchema = z.strictObject({
-  name: label.optional(), trustedPeople: z.boolean().optional(), offlineHistory: z.enum(['allowed', 'prohibited']).optional(),
+const rules = {
+  trustedPeople: z.boolean().optional(), offlineHistory: z.enum(['allowed', 'prohibited']).optional(), automaticUpdates: z.boolean().optional(),
   maxAgeMs: z.int().min(REMOTE_DIRECTORY_MIN_AGE_MS).max(REMOTE_DIRECTORY_MAX_AGE_MS).optional(),
-}).refine(value => Object.keys(value).length > 0, 'Name something to change');
+};
+/** Only what is named changes, and nothing when `expected` names a rule that has since changed. A personal machine has a name and nothing else to set. */
+export const RemoteMachineSettingsSchema = z.strictObject({ name: label.optional(), ...rules, expected: z.strictObject(rules).optional() })
+  .refine(({ expected: _, ...change }) => Object.keys(change).length > 0, 'Name something to change');
 
-export const RemoteMachinePersonSchema = z.strictObject({
+const person = {
   trusted: z.boolean(), fullTerminal: z.boolean(),
   projects: z.array(z.strictObject({
     projectId: uuid,
@@ -53,7 +73,16 @@ export const RemoteMachinePersonSchema = z.strictObject({
       .refine(names => new Set(names).size === names.length && (!names.includes('run-agent') || names.includes('read')), 'Run agent needs Read'),
     otherWorkspaces: z.boolean(), workspaceLimit: z.int().nonnegative().max(1000).nullable(),
   })).max(200).refine(rows => new Set(rows.map(row => row.projectId)).size === rows.length, 'A project is named twice'),
-}).refine(value => value.trusted || !value.fullTerminal, 'A full terminal needs trust');
+};
+/**
+ * Who a person is on this machine from now on. `expected` is what the caller
+ * was looking at, null for someone not yet among its people: refused when that
+ * has changed. `allowTrust` also turns `trustedPeople` on.
+ */
+export const RemoteMachinePersonSchema = z.strictObject({
+  ...person, allowTrust: z.literal(true).optional(), expected: z.strictObject(person).nullable().optional(),
+}).refine(value => value.trusted || !value.fullTerminal, 'A full terminal needs trust')
+  .refine(value => value.trusted || !value.allowTrust, 'Only someone trusted needs trust allowed');
 
 /** A project of the machine's organization, for repositories on its machines. It starts nothing in the cloud. */
 export const RemoteMachineProjectSchema = z.strictObject({ name: label });
@@ -65,6 +94,8 @@ export const RemoteMachineSchema = z.strictObject({
   administer: z.boolean(),
   /** This person's own devices there. Null: they administer it without being one of its people. */
   devices: z.array(RemoteDeviceKeySchema).max(20).nullable(),
+  /** This person's own projects on an organization's machine, whatever they administer. Only in an answer to `?projects=1`. */
+  projects: z.array(uuid).max(200).optional(),
 });
 export type RemoteMachine = z.infer<typeof RemoteMachineSchema>;
 export const RemoteMachineListSchema = z.strictObject({ machines: z.array(RemoteMachineSchema).max(1000) });
@@ -73,10 +104,11 @@ export const RemoteMachineDetailSchema = z.strictObject({
   machine: RemoteMachineSchema,
   settings: z.strictObject({
     trustedPeople: z.boolean(), offlineHistory: z.enum(['allowed', 'prohibited']), maxAgeMs: z.int().positive().nullable(),
+    automaticUpdates: z.boolean().optional(),
   }),
   people: z.array(z.strictObject({
     accountId: uuid, name: z.string().max(200), trusted: z.boolean(), fullTerminal: z.boolean(), devices: z.int().nonnegative(),
-    projects: RemoteMachinePersonSchema.shape.projects,
+    projects: person.projects,
   })).max(200),
   /** Whom and what the organization has to choose from, the first of each by name. Null on a personal machine. */
   organization: z.strictObject({

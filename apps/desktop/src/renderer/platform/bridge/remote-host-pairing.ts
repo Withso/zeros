@@ -16,28 +16,8 @@ import { remoteUnavailableError } from "./remote-unavailable";
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const time = z.number().nonnegative().finite();
 const fingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/_-]{1,64}$/);
-const GrantSchema = z.object({ repositories: z.record(z.string(), z.array(z.string())), expiresAt: time.optional() }).strict();
 const sshFingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/);
 const label = z.string().min(1).max(256);
-/** A paired host as main shows it: names and fingerprints only, never a key, path, alias or SSH user. */
-const DirectHostSchema = z.object({
-  hostId: uuid,
-  name: label,
-  hostKeyFingerprint: fingerprint,
-  sshKeyFingerprint: sshFingerprint,
-  lastSeen: time.nullable(),
-  repositoryLabels: z.record(z.string(), label),
-  connected: z.boolean(),
-  state: z.string().nullable(),
-  retryAt: time.optional(),
-  grant: GrantSchema,
-  /** This pairing, opaque (a digest): never the alias itself. */
-  pairing: z.string().regex(/^[0-9a-f]{32}$/),
-}).strict();
-const HostSchema = z.union([
-  DirectHostSchema,
-  DirectHostSchema.extend({ carrier: z.enum(["relay", "local"]), sshKeyFingerprint: z.null() }),
-]);
 const CodeSchema = z.object({
   code: z.string().min(1).max(32),
   hostId: uuid,
@@ -50,7 +30,8 @@ const ProgressSchema = z.discriminatedUnion("step", [
   z.object({ step: z.literal("connecting") }).strict(),
   z.object({ step: z.literal("confirm-code"), code: CodeSchema }).strict(),
   z.object({ step: z.literal("waiting"), code: CodeSchema }).strict(),
-  z.object({ step: z.literal("approved"), host: HostSchema }).strict(),
+  // The window reads the rest from its list of hosts. A field it does not know must not lose the outcome.
+  z.object({ step: z.literal("approved"), host: z.object({ hostId: uuid }) }).strict(),
   z.object({ step: z.literal("failed"), reason: z.string(), state: z.string().optional(), pending: z.string().optional() }).strict(),
 ]);
 const PairingMessageSchema = z.object({ kind: z.literal("pairing"), pairingId: uuid, progress: ProgressSchema }).strict();
@@ -104,7 +85,7 @@ export interface RemotePairingCommands {
   pairings(): Promise<CallResult>;
   recover(alias: string, controllerId: string): Promise<CallResult>;
   abandon(alias: string): Promise<CallResult>;
-  forget(hostId: string): Promise<CallResult>;
+  forget(hostId: string, pairing?: string): Promise<CallResult>;
 }
 
 /** Main refused, or could not do it. */
@@ -298,8 +279,8 @@ export class RemotePairingClient {
     await this.refresh();
   }
 
-  async forget(hostId: string): Promise<void> {
-    await this.call(() => this.deps.commands.forget(hostId));
+  async forget(hostId: string, pairing?: string): Promise<void> {
+    await this.call(() => this.deps.commands.forget(hostId, pairing));
   }
 
   /** Clears an ended pairing from the screens once the owner has seen its outcome. */

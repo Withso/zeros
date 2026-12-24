@@ -1,4 +1,6 @@
 import type Database from "better-sqlite3";
+import { z } from "zod";
+import type { HostDirectory } from "./host-directory";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   RemoteGrantSchema,
@@ -10,6 +12,9 @@ import {
 } from "@zeros/protocol/remote-host";
 import { RemoteDeviceKeySchema, RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
+import { personalAccess, personalProjects, type PersonalProjectChoice } from "./personal-projects";
+import { personalHost } from "./clone-key";
+import { FULL_TERMINAL_WORDING } from "./full-terminal";
 import { coversSource, parseAllowedSource } from "./repository-source";
 
 /**
@@ -56,6 +61,7 @@ export interface ControllerAuthority {
 }
 
 export interface DeviceApproval {
+  organizationMachine?: string;
   repositories: RemoteGrant["repositories"];
   /** Lets the device bring repositories to this host, from these sources only. */
   preparation?: RemotePreparation;
@@ -73,8 +79,9 @@ export interface DeviceRegistration extends DeviceApproval {
 }
 
 export type WorkspaceScope = "repository" | "created";
+export type DeviceConsent = "full-terminal" | "untracked-files";
 /** `prepared`: the repositories it may use only because it brought them. */
-export type ListedController = RemoteGrant & { ownWorkspaces?: true; prepared?: string[] };
+export type ListedController = RemoteGrant & { wanted?: DeviceConsent; ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true; untrackedFiles?: true; deviceName?: string; organizationProjects?: true; /** Whether its person may have a full terminal once the owner here allows it. Absent while the list names nobody for it. */ offersFullTerminal?: boolean; allPersonalProjects?: RemoteGrant["repositories"][string] };
 
 export interface IssuedController {
   controllerId: string;
@@ -111,7 +118,15 @@ function credentialHash(hostId: string, profileId: string, controllerId: string,
 /** Compared against when no controller matches, so an unknown id costs the same as a wrong secret. */
 const DECOY = createHash("sha256").update("zeros.remote.controller-credential.decoy").digest();
 
+// A paired organization device starts with no repository or preparation. Earlier
+// hosts reject that shape. Releasing the directory first revokes every device.
+const directoryGrant = z.strictObject(RemoteGrantSchema.shape);
+type OrganizationDirectory = () => Pick<HostDirectory, "acceptsOrganization" | "organizationProjects"> & Partial<Pick<HostDirectory, "offersFullTerminal">> | null;
+
 export class HostControllers implements ControllerAuthority {
+  private readonly directory?: OrganizationDirectory;
+  private readonly macProjects?: (controllerId: string) => readonly string[];
+  private readonly wanted = new Map<string, DeviceConsent>();
   private readonly listeners = new Set<(controllerId: string) => void>();
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -125,6 +140,9 @@ export class HostControllers implements ControllerAuthority {
     private readonly identity: { hostId: string; profileId: string },
     deps: {
       now?: () => number; newId?: () => string; newSecret?: () => string;
+      directory?: OrganizationDirectory;
+      /** Only the app engine can supply its owner's live project selection. */
+      macProjects?: (controllerId: string) => readonly string[];
       /** Whether a repository is approved and not retired; a grant may only name such repositories. */
       repositoryActive?: (repositoryId: string) => boolean;
       /** Whether the owner retired a repository for good, whatever grants still name it. */
@@ -133,6 +151,8 @@ export class HostControllers implements ControllerAuthority {
       derived?: (controllerId: string) => RemoteGrant["repositories"] | undefined;
     } = {},
   ) {
+    this.directory = deps.directory;
+    this.macProjects = deps.macProjects;
     this.derived = deps.derived ?? (() => undefined);
     this.retired = deps.retired ?? (() => false);
     this.repositoryActive = deps.repositoryActive ?? (() => true);
@@ -174,10 +194,16 @@ export class HostControllers implements ControllerAuthority {
     if (!RemoteDeviceNameSchema.safeParse(input.displayName).success) throw new HostControllerError("That is not a device name.");
     if (input.takesEmptyGrant === false && !Object.keys(input.repositories).length) throw new OutdatedControllerError(input.displayName);
     const controllerId = this.newId();
+    const organization = input.organizationMachine;
+    if (this.macProjects && (organization !== undefined || input.preparation || Object.values(input.repositories).some(caps =>
+      caps.length !== 2 || !caps.includes("read") || !caps.includes("run-agent"))))
+      throw new HostControllerError("A paired Mac can only read and run agents in the selected personal projects.");
+    if (organization !== undefined && (input.takesEmptyGrant !== true || input.preparation || Object.keys(input.repositories).length ||
+      !this.directory?.()?.acceptsOrganization(organization))) throw new HostControllerError("This organization approval is no longer available.");
     const grant = this.checked({
       ...this.identity, controllerId, epoch: 1, repositories: input.repositories, preparation: input.preparation, issuedAt: this.now(),
       ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-    });
+    }, organization !== undefined || (this.macProjects !== undefined && input.takesEmptyGrant === true));
     withImmediate(this.db, () => {
       if (this.db.prepare("SELECT 1 FROM host_controllers WHERE device_key = ?").get(input.deviceKey))
         throw new HostControllerError("That device key is already registered. Re-pairing needs a fresh device key.");
@@ -239,6 +265,8 @@ export class HostControllers implements ControllerAuthority {
    */
   allowPreparation(controllerId: string, input: RemotePreparation): RemoteGrant {
     const current = this.changeable(controllerId);
+    if (!current.preparation && !Object.keys(current.repositories).length)
+      throw new HostControllerError("This device follows its organization's projects, and nothing is cloned on an organization's computer.");
     const preparation = this.checkedPreparation(input);
     if (current.preparation && sameTerms(current.preparation, preparation)) return this.record(controllerId)!;
     this.changePreparation(current, preparation);
@@ -259,6 +287,36 @@ export class HostControllers implements ControllerAuthority {
     return this.record(controllerId);
   }
 
+  /** The host owner's own yes to a full terminal for this device, or its end. On an organization's computer the directory must allow it too. */
+  setFullTerminal(controllerId: string, allowed: boolean): void {
+    this.setConsent(controllerId, "full-terminal", allowed);
+  }
+
+  setUntrackedFiles(controllerId: string, allowed: boolean): void {
+    this.setConsent(controllerId, "untracked-files", allowed);
+  }
+
+  noteMissing(controllerId: string, consent: DeviceConsent): void {
+    if (!this.deviceKey(controllerId) || this.wanted.get(controllerId) === consent) return;
+    if (this.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = ? AND wording = 1").get(controllerId, consent)) return;
+    this.wanted.set(controllerId, consent);
+  }
+
+  private setConsent(controllerId: string, consent: DeviceConsent, allowed: boolean): void {
+    const current = this.changeable(controllerId);
+    if (allowed) {
+      this.unexpired(current);
+      if (!this.deviceKey(controllerId)) throw new HostControllerError("Choose a paired device.");
+      if (consent === "full-terminal" && !this.db.prepare("SELECT 1 FROM host_directory").get())
+        throw new HostControllerError("This host is not enrolled, so its devices have no full terminal.");
+      this.db.prepare(`INSERT INTO host_device_consents (controller_id, consent, wording, accepted_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT (controller_id, consent) DO UPDATE SET wording = excluded.wording, accepted_at = excluded.accepted_at`)
+        .run(controllerId, consent, consent === "full-terminal" ? FULL_TERMINAL_WORDING : 1, this.now());
+    } else this.db.prepare("DELETE FROM host_device_consents WHERE controller_id = ? AND consent = ?").run(controllerId, consent);
+    if (this.wanted.get(controllerId) === consent) this.wanted.delete(controllerId);
+    this.changed(controllerId);
+  }
+
   private changePreparation(current: RemoteGrant, preparation: RemotePreparation | null): void {
     const { controllerId } = current;
     withImmediate(this.db, () => {
@@ -277,6 +335,18 @@ export class HostControllers implements ControllerAuthority {
       }
     });
     this.changed(controllerId);
+  }
+
+  personalProjects(controllerId: string, choice?: PersonalProjectChoice) {
+    const apply = () => {
+      const grant = this.changeable(controllerId);
+      this.unexpired(grant);
+      return personalProjects(this.db, grant, this.deviceKey(controllerId) ?? null, this.workspaceScope(controllerId) === "created", this.now(), choice);
+    };
+    if (choice === undefined) return apply();
+    const view = withImmediate(this.db, apply);
+    this.changed(controllerId);
+    return view;
   }
 
   /** The unrevoked grant as its owner gave it, without derived access. */
@@ -310,15 +380,22 @@ export class HostControllers implements ControllerAuthority {
   }
 
   /** Admin only. Every controller this profile admitted, revoked ones included. */
-  list(): ListedController[] {
+  list(includeNames = false): ListedController[] {
     const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? ORDER BY issued_at, controller_id")
       .all(this.identity.hostId, this.identity.profileId) as Row[];
+    const permitted = this.db.prepare("SELECT controller_id FROM host_device_consents WHERE consent = ? AND wording = ?").pluck();
+    const full = new Set(permitted.all("full-terminal", FULL_TERMINAL_WORDING));
+    const untracked = new Set(permitted.all("untracked-files", 1));
     return rows.flatMap<ListedController>(row => {
-      const grant = this.fromRow(row);
+      const grant = this.fromRow(row, "list");
       if (!grant) return [];
       const prepared = this.preparedBy(row);
       return {
         ...grant, ...(row.workspace_scope === "created" ? { ownWorkspaces: true as const } : {}), ...(prepared.length ? { prepared } : {}),
+        ...(row.revoked_at === null && this.wanted.has(row.controller_id) && { wanted: this.wanted.get(row.controller_id) }),
+        ...(includeNames && row.display_name && { deviceName: row.display_name }),
+        ...(untracked.has(row.controller_id) ? { untrackedFiles: true as const } : {}),
+        ...(full.has(row.controller_id) ? { fullTerminal: true as const } : {}),
       };
     });
   }
@@ -341,9 +418,12 @@ export class HostControllers implements ControllerAuthority {
 
   activeControllerIds(): string[] {
     const now = this.now();
-    return this.list()
-      .filter(grant => grant.revokedAt === undefined && remoteGrantStanding(grant, principalOf(grant), now).ok)
-      .map(grant => grant.controllerId);
+    const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? AND revoked_at IS NULL ORDER BY issued_at, controller_id")
+      .all(this.identity.hostId, this.identity.profileId) as Row[];
+    return rows.flatMap(row => {
+      const grant = this.fromRow(row, false);
+      return grant && remoteGrantStanding(grant, principalOf(grant), now).ok ? [grant.controllerId] : [];
+    });
   }
 
   authenticate(controllerId: string, secret: string): RemoteGrant | undefined {
@@ -403,7 +483,7 @@ export class HostControllers implements ControllerAuthority {
     return Object.fromEntries(this.preparedBy(row).map(id => [id, preparation.capabilities]));
   }
 
-  private fromRow(row: Row, derived = true): RemoteGrant | undefined {
+  private fromRow(row: Row, derived: boolean | "list" = true): ListedController | undefined {
     let repositories: RemoteGrant["repositories"];
     let preparation: RemotePreparation | undefined;
     try {
@@ -412,17 +492,40 @@ export class HostControllers implements ControllerAuthority {
     } catch {
       return undefined;
     }
-    if (derived) {
+    const paired = repositories;
+    const mac = this.macProjects;
+    const organization = !mac && row.credential_kind === "device" && row.repositories === "{}" && row.preparation === null;
+    if (mac && derived) {
+      if (row.credential_kind !== "device" || !row.device_key || preparation) return undefined;
+      const selected = row.revoked_at === null && (row.expires_at === null || row.expires_at > this.now())
+        ? mac(row.controller_id) : [];
+      repositories = Object.fromEntries(selected.map(id => [id, ["read", "run-agent"]]));
+    } else if (organization) {
+      if (derived && row.revoked_at === null && (row.expires_at === null || row.expires_at > this.now()))
+        repositories = this.directory?.()?.organizationProjects(row.controller_id) ?? {};
+    } else if (derived) {
       if (preparation) repositories = { ...repositories, ...this.preparedAccess(row, preparation) };
       repositories = { ...repositories, ...this.derived(row.controller_id) };
     }
-    const parsed = RemoteGrantSchema.safeParse({
+    const parsed = (organization || mac ? directoryGrant : RemoteGrantSchema).safeParse({
       hostId: row.host_id, profileId: row.profile_id, controllerId: row.controller_id, epoch: row.grant_epoch,
       repositories, ...(preparation ? { preparation } : {}), issuedAt: row.issued_at,
       ...(row.expires_at === null ? {} : { expiresAt: row.expires_at }),
       ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
     });
     if (!parsed.success) return undefined;
+    if (!organization && !mac && derived && row.device_key && row.revoked_at === null && (row.expires_at === null || row.expires_at > this.now())) {
+      const extra = personalAccess(this.db, { ...parsed.data, repositories: paired }, row.device_key);
+      if (extra) {
+        parsed.data.repositories = { ...extra.repositories, ...parsed.data.repositories };
+        if (derived === "list") Object.assign(parsed.data, { allPersonalProjects: extra.capabilities });
+      }
+    }
+    if (organization && derived === "list" && row.revoked_at === null) {
+      const offersFullTerminal = this.directory?.()?.offersFullTerminal?.(row.controller_id);
+      return { ...parsed.data, organizationProjects: true, ...(offersFullTerminal !== undefined && { offersFullTerminal }) };
+    }
+    if (organization) return parsed.data;
     // Retiring a repository is final and ends everyone's access. The stored grant keeps naming it, under the same
     // epoch, and stands even when it names nothing else.
     return derived ? { ...parsed.data, repositories: Object.fromEntries(Object.entries(parsed.data.repositories).filter(([id]) => !this.retired(id))) } : parsed.data;
@@ -437,9 +540,9 @@ export class HostControllers implements ControllerAuthority {
       throw new HostControllerError("That grant expired while it was being approved. Choose a lifetime that ends in the future.");
   }
 
-  private checked(grant: Record<string, unknown>): RemoteGrant {
+  private checked(grant: Record<string, unknown>, allowEmpty = false): RemoteGrant {
     const clean = Object.fromEntries(Object.entries(grant).filter(([, value]) => value !== undefined));
-    const parsed = RemoteGrantSchema.safeParse(clean);
+    const parsed = (allowEmpty ? directoryGrant : RemoteGrantSchema).safeParse(clean);
     if (!parsed.success) throw new HostControllerError("That grant is not valid: name at least one repository, each with at least one capability.");
     // A grant that has already lapsed would be recorded and reported as
     // approved while admitting nothing; refuse it before anything is written.
@@ -462,11 +565,14 @@ export class HostControllers implements ControllerAuthority {
     const parsed = RemotePreparationSchema.safeParse(input);
     if (!parsed.success) throw new HostControllerError("Name 1 to 32 addresses, and at least one capability for what is brought from them.");
     const preparation = parsed.data;
-    const refused = preparation.sources.findIndex(source => !parseAllowedSource(source));
+    const refused = preparation.sources.findIndex(source => {
+      const address = parseAllowedSource(source);
+      return !address || (address.kind === "ssh" && !personalHost(this.db));
+    });
     // Never repeated back: it can hold a credential.
     if (refused >= 0)
       throw new HostControllerError(`Address ${refused + 1} is not one repositories can be brought from. ` +
-        "Use https://<server>/<path> or file:///<folder>, with no sign-in in it.");
+        "Use HTTPS or a file URL, or grant an SSH address on an enrolled personal machine.");
     if (!preparation.capabilities.includes("create-workspace"))
       throw new HostControllerError("Bringing repositories needs create-workspace among the capabilities it gives.");
     if (preparation.capabilities.includes("run-agent") && !preparation.capabilities.includes("read"))

@@ -12,6 +12,7 @@ import { turnIdentitySchema } from "@zeros/protocol/changes-history";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { isRemoteDestinationValue, parseRemoteScopedId } from "@zeros/protocol/remote-host";
 import { isRemoteUnavailableError, remoteUnavailableError } from "./remote-unavailable";
+import { remoteRouter } from "./remote-router";
 
 export type WireRecord = Record<string, unknown>;
 export interface CloudRuntimeScope extends CloudWorkspaceTarget {
@@ -158,6 +159,14 @@ export function fileNameNamesRemote(value: unknown): boolean {
  * a remote destination. */
 export function refuseRemoteFile(cwd: unknown, ...fileNames: unknown[]): void {
   if (namesRemote(cwd) || fileNames.some(fileNameNamesRemote)) throw remoteUnavailableError();
+}
+
+/** Whether a read of this workspace goes to a paired host. True means the bridge
+ * and never a native call: the folder isn't on this computer. */
+export function routesToRemote(cwd: unknown, ...fileNames: unknown[]): boolean {
+  const routed = isRemoteDestinationValue(cwd) && remoteRouter() !== null && !fileNames.some(fileNameNamesRemote);
+  if (!routed) refuseRemoteFile(cwd, ...fileNames);
+  return routed;
 }
 
 /** Refuses the whole envelope when any identity in it names a remote host. */

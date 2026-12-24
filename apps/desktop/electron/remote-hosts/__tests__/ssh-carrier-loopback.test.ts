@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { openHostProfile } from "../../../src/engine/host/start";
+import { callHostAdmin } from "../../../src/engine/host/admin-channel";
+import { enroll, permissions, result } from "./shared-host-cases";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -9,7 +13,7 @@ import { openSshCarrier, recordSshHostPin, sshCarrierArgs, sshConfigPath, type S
 import { holdLoopbackSshd, loopbackSshdAvailability, startLoopbackSshd, tcpListeners, type LoopbackSshd } from "./loopback-sshd";
 import { RemoteChallengeSchema } from "@zeros/protocol/remote-pairing";
 import { admitThrough, introduce, reviewOnHost, runCarrierJourney, startServedHost, waitConfirmed, type OpenCarrier } from "./journey";
-import type { RemoteHostSession } from "../controller";
+import type { RemoteHostEventView, RemoteHostSession } from "../controller";
 import { testController } from "./controller-fixtures";
 import { testHostKey } from "./ssh-keys";
 
@@ -25,7 +29,7 @@ function running(pid: number): boolean {
 }
 /** Set by the designated Linux CI lane: there, a run that can't reach real OpenSSH fails instead of skipping. */
 const REQUIRED = process.env.ZEROS_REQUIRE_LOOPBACK_SSHD === "1";
-const REAL_SCENARIOS = 6;
+const REAL_SCENARIOS = 7;
 let ran = 0;
 const FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
 const saved = process.env[FLAG];
@@ -115,6 +119,88 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     expect(fs.readdirSync(s.controller).filter(name => name.startsWith("zeros-ssh-"))).toEqual([]);
     ran += 1;
   }, 240_000);
+
+  it("applies the signed directory and GitHub consent on an enrolled host through OpenSSH", async () => {
+    const { host, sshd, target } = await setup("none");
+    const { profile, identity: { hostId, profileId } } = host;
+    const before = await startServedHost(profile);
+    cleanups.push(before.end);
+    async function pair() {
+      const accountId = randomUUID();
+      const c = await testController(ssh => openSshCarrier(ssh, {
+        sshPath: sshd.ssh, agentSocket: sshd.agentSocket, sessionDirectory: c.profile.sshRuns,
+      }), { account: accountId, timeoutMs: 30_000 });
+      cleanups.push(async () => { c.controller.shutdown(); });
+      let code = "";
+      const pairing = c.controller.pair({
+        ssh: { user: sshd.user, host: "127.0.0.1", port: sshd.port, identityFile: target.identityFile },
+        sshPin: sshd.hostKey, controllerName: "Desktop",
+        confirmCode: async view => { code = view.code; return true; },
+      });
+      await Promise.race([waitConfirmed(profile), pairing.then(reply => {
+        if (!reply.ok) throw new Error("SSH pairing refused: " + reply.reason + " " + reply.reading?.state);
+      })]);
+      expect(await reviewOnHost(profile, [code, permissions.join(" "), "yes"])).toBe(0);
+      expect((await pairing).ok).toBe(true);
+      const { controllerKey, hostKey } = c.store.get(hostId)!;
+      const events: RemoteHostEventView[] = [];
+      return { accountId, controllerKey, hostKey, events, async connect() {
+        const reply = await c.controller.connect(hostId, {
+          announce: ["authority", "agent-sessions", "grant-updates"], onEvent: event => events.push(event),
+        });
+        if (!reply.ok) throw new Error("SSH admission failed: " + reply.reading.state);
+        return reply.session;
+      } };
+    }
+    const owner = await pair(), guest = await pair();
+    await before.end();
+    const opened = openHostProfile({ root: profile });
+    const plane = await enroll(opened.hostDb, { hostId, profileId, hostKey: owner.hostKey }, [owner, guest])
+      .finally(() => opened.release());
+    plane.publish({ members: plane.facts.members.map(member => member.accountId !== guest.accountId ? member : {
+      ...member, projects: member.projects.map(p => ({ ...p, capabilities: p.capabilities.filter(c => c !== "commit-local") })),
+    }) });
+    const served = await startServedHost(profile);
+    cleanups.push(served.end);
+    await expect.poll(() => plane.asked.some(q => q.after === plane.facts.revision), { timeout: 10_000 }).toBe(true);
+    const project = "example/web";
+    expect((await callHostAdmin(profile, { op: "repositories.github", repositoryId: "web", project })).ok).toBe(true);
+    const first = await owner.connect(), second = await guest.connect();
+    const { workspaceId } = result<{ workspaceId: string }>(await first.operate("workspace.create",
+      { hostId, kind: "repository", repositoryId: "web" }, {}));
+    const dest = { hostId, kind: "workspace" as const, workspaceId };
+    expect(await second.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [] } });
+    expect(await second.read("workspace.get", dest)).toMatchObject({ ok: false, reason: "unknown-workspace" });
+    const ask = vi.fn(async () => false);
+    const refused = await first.operate("git.push", dest, { project, expectedHead: "a".repeat(40), expectedRemote: null }, ask);
+    expect(refused).toMatchObject({ ok: false, reason: "github-declined", operationId: expect.any(String) });
+    expect(ask).toHaveBeenCalledWith(expect.any(String), expect.any(String), project);
+    expect(plane.github).toHaveLength(0);
+    const chatId = randomUUID();
+    result(await first.operate("chats.upsert", dest, { chat: { chatId, agentId: "fixture" } }));
+    result(await first.operate("workspace.share", dest, { visibility: "shared", accounts: [guest.accountId], expectedRevision: 1 }));
+    expect(await second.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId }] } });
+    const { indexFingerprint } = result<{ indexFingerprint: string }>(await second.read("git.status", dest));
+    expect(await second.operate("git.commit", dest, { message: "denied", expectedIndexFingerprint: indexFingerprint }))
+      .toMatchObject({ ok: false, reason: "capability-not-granted", started: false });
+    const { turnId } = result<{ turnId: string }>(await second.operate("AGENT_PROMPT", dest, { chatId, prompt: "edit" }));
+    await expect.poll(() => guest.events.some(e => e.kind === "permission" && e.turnId === turnId)).toBe(true);
+    const permission = guest.events.find(e => e.kind === "permission" && e.turnId === turnId);
+    if (permission?.kind !== "permission") throw new Error("Missing the running turn's permission");
+    plane.publish({ members: plane.facts.members.filter(m => m.accountId !== guest.accountId) });
+    await expect.poll(() => owner.events.some(e => e.kind === "done" && e.turnId === turnId && e.stopReason === "cancelled"),
+      { timeout: 10_000 }).toBe(true);
+    expect((await second.answer({ destination: { hostId, workspaceId }, kind: "permission", turnId,
+      requestId: permission.requestId, resolverEpoch: permission.resolverEpoch }, { decision: "allow" })).ok).toBe(false);
+    expect((await second.read("workspace.get", dest)).ok).toBe(false);
+    expect((await first.read("workspace.get", dest)).ok).toBe(true);
+    await served.end();
+    const checked = openHostProfile({ root: profile });
+    try {
+      expect(checked.hostDb.prepare("SELECT 1 FROM remote_receipts WHERE operation_id = ?").get(refused.operationId)).toBeUndefined();
+    } finally { checked.release(); }
+    ran += 1;
+  }, 120_000);
 
   it("runs the controller client end to end through real OpenSSH: pairing, work, replay, Host not running, resync and Forget", async () => {
     const s = await setup("none");

@@ -7,6 +7,7 @@ import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-cli
 import { cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { requestCloudWorkspaceOpen, subscribeCloudWorkspaceOpens } from "./cloud-workspace-open-intent";
+import { watchFirstOrganization } from "./first-organization";
 import { startAccountStream } from "./cloud-account-stream";
 import type { AccountStreamLiveSnapshot, AccountStreamState } from "../../../shared/cloud-account-stream";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
@@ -23,6 +24,8 @@ import {
   refreshCloudWorkspace,
   refreshCloudWorkspaceCatalog,
   refreshCloudWorkspaceStreamSnapshot,
+  setCloudWorkspaceListsFailed,
+  setCloudWorkspaceListsRead,
   subscribeCloudWorkspaces,
   subscribeCloudWorkspaceRows,
 } from "./cloud-workspace-catalog";
@@ -159,6 +162,8 @@ function ActiveCloudWorkspaceLifecycle() {
           timer = alive ? window.setTimeout(refresh, CATALOG_HINT_COALESCE_MS) : undefined;
           return;
         }
+        // Not when it is read again at once, as after a change of the account during the read.
+        if (alive) setCloudWorkspaceListsFailed(failed);
         schedule();
       });
       return flight;
@@ -186,6 +191,7 @@ function ActiveCloudWorkspaceLifecycle() {
     };
     const offAuth = onAuthStateChange(session => { authVersion++; install(session); });
     const offIdentity = onStoredIdentityChange(() => { authVersion++; install(null); });
+    const offFirst = watchFirstOrganization();
     let memberships = catalogMembershipKey(getTeamStoreState().me);
     const offOrganizations = subscribeOrganizationSnapshots(() => {
       const next = catalogMembershipKey(getTeamStoreState().me);
@@ -227,15 +233,16 @@ function ActiveCloudWorkspaceLifecycle() {
     void cloudWorkspaceCapability().then(capability => {
       if (!alive) return;
       enabled = capability.enabled;
+      setCloudWorkspaceListsRead(enabled);
       refresh();
-    }).catch(() => {});
+    }).catch(() => { if (alive) setCloudWorkspaceListsRead(false); });
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("blur", blur);
     window.addEventListener("focus", focus);
     return () => {
       alive = false;
       if (timer !== undefined) window.clearTimeout(timer);
-      offSchedule(); offRows(); offAuth(); offIdentity(); offOrganizations(); catalogEvents.stop(); stopAccountStream();
+      offSchedule(); offRows(); offAuth(); offIdentity(); offOrganizations(); offFirst(); catalogEvents.stop(); stopAccountStream();
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("blur", blur);
       window.removeEventListener("focus", focus);

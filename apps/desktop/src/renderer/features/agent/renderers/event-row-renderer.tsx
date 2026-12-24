@@ -1,8 +1,7 @@
 import { ToolResourceLink } from "./tool-resource-link";
 import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-resource";
-import { localCommandCall, localCommandReason, workspaceToolMeta } from "./workspace-tool-presentation";
-import { useLocalCommandApprovals } from "../../../platform/local-commands";
-import { parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
+import { localCommandCall, localCommandReason } from "./workspace-tool-presentation";
+import { useLocalCommandMeta } from "./use-local-command-meta";
 import { CLAUDE_AUTO_UNCHECKED_CODE } from "@zeros/protocol/claude-auto-mode";
 import { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_SIGN_IN_WAIT_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
@@ -145,7 +144,7 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
     // row from event-meta, so a settled transcript never shimmers.
     if (
       isTransientConnectionNotice(message) &&
-      ctx.isStreaming &&
+      ctx.isStreaming && !ctx.offline &&
       ctx.lastMessageId === message.id
     ) {
       return <ReconnectingNoticeRow message={message} settled={<EventRowRenderer message={message} ctx={{ ...ctx, isStreaming: false }} />} />;
@@ -212,25 +211,14 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
       }
     }
     const detail = renderDetail(message, ctx);
-    const localCommand = message.kind === "tool" ? localCommandCall(message as AgentToolMessage) : null;
-    if (localCommand) return <LocalCommandEventRow tool={message as AgentToolMessage} command={localCommand.command} ctx={ctx} detail={detail} />;
+    if (message.kind === "tool" && localCommandCall(message as AgentToolMessage))
+      return <LocalCommandEventRow tool={message as AgentToolMessage} ctx={ctx} detail={detail} />;
     return <EventRow message={message} ctx={ctx} detail={detail} />;
   },
 );
 
-/** RunLocalCommand. "Waiting for approval on <Mac>" only while main really holds
- * a pending approval for this chat (and this command, when known); with Always
- * allow on there is none, so a pending call is just the running row. The reason,
- * as Conductor shows it, is a muted line above. */
-function LocalCommandEventRow({ tool, command, ctx, detail }: {
-  tool: AgentToolMessage; command: string | undefined; ctx: RendererContext; detail: React.ReactNode;
-}) {
-  const approvals = useLocalCommandApprovals();
-  const pending = tool.status === "pending" || tool.status === "in_progress";
-  const chat = pending ? parseCloudScopedId(ctx.chatId) : null;
-  const approval = chat ? approvals.find(item => item.workspaceId.toLowerCase() === chat.workspaceId && item.chatId === chat.id &&
-    (command === undefined || item.command === command)) : undefined;
-  const meta = workspaceToolMeta(tool, approval ? { waitingOn: approval.macName } : {}) ?? undefined;
+function LocalCommandEventRow({ tool, ctx, detail }: { tool: AgentToolMessage; ctx: RendererContext; detail: React.ReactNode }) {
+  const meta = useLocalCommandMeta(tool, ctx.chatId, !ctx.isStreaming && !ctx.transcriptReadOnly) ?? undefined;
   const reason = localCommandReason(tool);
   const row = <EventRow message={tool} ctx={ctx} detail={detail} meta={meta} />;
   return reason ? (

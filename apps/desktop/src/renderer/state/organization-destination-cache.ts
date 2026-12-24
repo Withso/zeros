@@ -1,6 +1,7 @@
 import { accountPresentationGeneration, getAccountPresentationOwner } from "../platform/account-presentation-cache";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { readPreferenceCache, writePreferenceCache } from "../platform/personal-preferences";
+import { isRemoteDestinationValue } from "./remote-destination";
 
 const KEY = "zeros-organization-destinations:v1";
 const MAX_ENTRIES = 128;
@@ -49,7 +50,12 @@ function write(entries: Map<string, OrganizationDestination>): void {
   if (!writePreferenceCache(KEY, raw)) writePreferenceCache(KEY, null);
 }
 
+/** Another computer's workspaces are never saved: remembered only while the app runs. */
+const remote = new Map<string, OrganizationDestination>();
+
 export function getOrganizationDestination(organizationId: string): OrganizationDestination | null {
+  const open = remote.get(organizationId);
+  if (open) return open;
   const row = read().get(organizationId);
   return row && (!isCloudWorkspace(row.folder) || row.owner === getAccountPresentationOwner()) ? row : null;
 }
@@ -61,8 +67,10 @@ export function rememberOrganizationDestination(
   generation = accountPresentationGeneration(),
 ): void {
   if (generation !== accountPresentationGeneration() || !validString(organizationId)) return;
+  if (isRemoteDestinationValue(folder)) return void remote.set(organizationId, { folder, chatId, owner: null });
   const row = { folder, chatId, owner: isCloudWorkspace(folder) ? getAccountPresentationOwner() : null };
   if (!validDestination(organizationId, row)) return;
+  remote.delete(organizationId);
   const entries = read();
   const previous = entries.get(organizationId);
   if (previous?.folder === folder && previous.chatId === chatId && previous.owner === row.owner) return;
@@ -83,6 +91,7 @@ export function adoptOrganizationDestination(from: string, to: string): void {
 export function pruneOrganizationDestinations(
   removed: (destination: OrganizationDestination, organizationId: string) => boolean,
 ): void {
+  for (const [organizationId, destination] of remote) if (removed(destination, organizationId)) remote.delete(organizationId);
   const entries = read();
   let changed = false;
   for (const [organizationId, destination] of entries) if (removed(destination, organizationId)) {

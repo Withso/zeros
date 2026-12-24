@@ -12,6 +12,8 @@ export interface DashboardEmptyStateProps {
   archiveError: Error | null;
   query: string;
   repoFilter: string | null;
+  /** Another computer is paired. Its workspaces aren't listed here, so none here doesn't mean there are none. */
+  paired?: boolean;
   refreshArchives: () => void;
   /** The sidebar's Create action; absent where no create flow is mounted. */
   onCreate?: () => void;
@@ -28,6 +30,7 @@ export function DashboardEmptyState({
   archiveError,
   query,
   repoFilter,
+  paired = false,
   refreshArchives,
   onCreate,
   onClearFilters,
@@ -55,7 +58,7 @@ export function DashboardEmptyState({
         strokeWidth={1.5}
         aria-hidden="true"
       />
-      <p className="text-fg2 text-xs">
+      {(!paired || archiveError || filtered || archive === "archived") && <p className="text-fg2 text-xs">
         {archiveError
           ? "Couldn't load archived workspaces"
           : filtered
@@ -63,7 +66,7 @@ export function DashboardEmptyState({
             : archive === "archived"
               ? "No archived workspaces"
               : "No workspaces yet"}
-      </p>
+      </p>}
       {archiveError && (
         <Button
           variant="secondary"

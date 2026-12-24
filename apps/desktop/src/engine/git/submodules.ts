@@ -19,8 +19,16 @@ import path from "node:path";
 
 import { resolveRepoGit } from "../settings/repo-git";
 import { GitError } from "./errors";
-import { classifyGitTransportError, runGit } from "./git-exec";
+import { classifyGitTransportError, runGit, runGitRead } from "./git-exec";
+import { foreignSubmodules } from "./git-programs";
 import { getWorkspaceById } from "./state";
+
+/** The submodules of a checkout that Zeros doesn't look into, because their Git data lies somewhere else. They may hold
+ * unsaved work: ask, or refuse, before the checkout goes. */
+export async function unseenSubmodules(checkout: string): Promise<string[]> {
+  const { stdout } = await runGitRead(checkout, ["ls-files", "--stage", "-z"], { timeoutMs: 30_000, maxBufferBytes: 256 * 1024 * 1024 });
+  return foreignSubmodules(checkout, stdout);
+}
 
 export interface SubmoduleLimits {
   /** Top-level submodules are depth 1. */

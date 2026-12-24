@@ -15,7 +15,7 @@ import type { RemoteHostBridge, RemoteHostView } from "../../platform/bridge/rem
 import { remoteDraftKey, type RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
 import { remoteUncertainCard, type RemoteUncertainAction } from "./remote-uncertain-sends";
 
-export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string; started?: false };
+export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string; started?: false; error?: { code: string } };
 
 export interface RemoteCreateOps {
   /** Only offline fixture callers omit the admitted host and its inventory. */
@@ -55,6 +55,8 @@ export interface RemoteCreateInput {
   chatId: string;
   prompt: string;
   agentId?: RemoteAgentProvider;
+  /** Only the workspace, for somebody who may run no agent there. */
+  empty?: true;
   baseBranch?: string;
   title?: string;
 }
@@ -107,7 +109,7 @@ export function classifySend(result: RemoteCallResult): RemoteCreateStep {
   // Refused before it left (no id), or refused by the host before any receipt.
   if (result.started === false || result.operationId === undefined || NOT_STARTED.has(reason)) return { status: "failed", reason };
   // A failure the host recorded carries its error.
-  if (reason === "failed" && (result as { error?: unknown }).error !== undefined) return { status: "failed", reason };
+  if (reason === "failed" && result.error) return { status: "failed", reason: result.error.code };
   if (reason === "uncertain") return { status: "uncertain", operationId: result.operationId, evidence: "sent" };
   if (reason === "outcome-unknown") return { status: "uncertain", operationId: result.operationId, evidence: "unknown" };
   return { status: "uncertain", operationId: result.operationId, evidence: "may-have-run" };
@@ -128,7 +130,7 @@ export class RemoteCreateFlow {
       turnId: null,
       steps: Object.freeze({
         workspace: Object.freeze({ status: "todo" as const }),
-        chat: Object.freeze({ status: "todo" as const }),
+        chat: Object.freeze(input.empty ? { status: "done" as const, operationId: null } : { status: "todo" as const }),
         // Without text there is nothing to send: the agent waits in the new chat.
         prompt: Object.freeze(input.prompt.trim() ? { status: "todo" as const } : { status: "done" as const, operationId: null }),
       }),
@@ -157,6 +159,7 @@ export class RemoteCreateFlow {
    */
   recover(): Promise<RemoteCreateState> {
     return this.exclusive(async () => {
+      if (this.state.phase === "waiting") this.enter("running");
       for (const name of REMOTE_CREATE_STEPS) {
         const step = this.state.steps[name];
         if (step.status !== "uncertain") continue;
@@ -194,6 +197,7 @@ export class RemoteCreateFlow {
     return this.exclusive(async () => {
       const step = this.state.steps[name];
       if (step.status !== "uncertain" || !this.stepActions(name).includes("retry") || !this.live()) return this.snapshot();
+      this.enter("running");
       const reply = await this.call(() => this.send(name, step.operationId));
       // A retry refused here (no id: revalidating, not connected, expired) never left: the step keeps its id and evidence.
       if (reply !== null && (reply.ok || reply.operationId !== undefined)) this.applySend(name, reply);
@@ -215,7 +219,24 @@ export class RemoteCreateFlow {
       const step = this.state.steps.prompt;
       if (step.status !== "uncertain" || step.operationId !== acknowledged) return this.snapshot();
       if (!this.stepActions("prompt").includes("send-as-new") || this.state.workspaceId === null || !this.live()) return this.snapshot();
+      this.enter("running");
       this.set("prompt", { status: "todo" });
+      return this.advance();
+    });
+  }
+
+  /**
+   * Goes on after a refused chat or prompt: the host said it did not happen,
+   * and the workspace is already there. A refused workspace is another
+   * create, which the person starts anew.
+   */
+  again(change: Partial<Pick<RemoteCreateInput, "agentId" | "title">> = {}): Promise<RemoteCreateState> {
+    return this.exclusive(async () => {
+      if (this.state.workspaceId === null || !this.live()) return this.snapshot();
+      // The refused chat never came to be, so the next one may be another agent's.
+      if (this.state.steps.chat.status === "failed") this.state = Object.freeze({ ...this.state, input: Object.freeze({ ...this.state.input, ...change }) });
+      this.enter("running");
+      for (const name of ["chat", "prompt"] as const) if (this.state.steps[name].status === "failed") this.set(name, { status: "todo" });
       return this.advance();
     });
   }
@@ -262,26 +283,26 @@ export class RemoteCreateFlow {
       const step = this.state.steps[name];
       if (step.status === "done") continue;
       if (step.status === "confirmed") {
-        if (this.waitsOn(index)) return this.finish("unreadable");
+        if (this.waitsOn(index)) return this.enter("unreadable");
         continue;
       }
-      if (step.status === "uncertain") return this.finish("waiting");
-      if (step.status === "interrupted") return this.finish("interrupted");
-      if (step.status === "failed") return this.finish("failed");
+      if (step.status === "uncertain") return this.enter("waiting");
+      if (step.status === "interrupted") return this.enter("interrupted");
+      if (step.status === "failed") return this.enter("failed");
       const result = await this.call(() => this.send(name));
       if (result === null) {
         if (this.live()) this.set(name, { status: "interrupted" });
-        return this.finish("interrupted");
+        return this.enter("interrupted");
       }
       this.applySend(name, result);
       const after = this.state.steps[name];
       if (after.status === "confirmed") {
-        if (this.waitsOn(index)) return this.finish("unreadable");
+        if (this.waitsOn(index)) return this.enter("unreadable");
         continue;
       }
-      if (after.status !== "done") return this.finish(after.status === "failed" ? "failed" : "waiting");
+      if (after.status !== "done") return this.enter(after.status === "failed" ? "failed" : "waiting");
     }
-    return this.finish("done");
+    return this.enter("done");
   }
 
   /** Whether a step after this confirmed one still has to go: it may not until this one's result is read. */
@@ -294,18 +315,20 @@ export class RemoteCreateFlow {
     const host = this.ops.host?.(hostId);
     if (!host?.connected || host.hostId !== hostId || !this.pairing || host.pairing !== this.pairing) return false;
     const caps = host.grant.repositories[repositoryId];
-    return Array.isArray(caps) && REMOTE_AGENT_CAPABILITIES.every(cap => caps.includes(cap));
+    return Array.isArray(caps) && (this.state.input.empty ? caps.includes("create-workspace") : REMOTE_AGENT_CAPABILITIES.every(cap => caps.includes(cap)));
   }
 
   private async send(name: RemoteCreateStepName, retryId?: string): Promise<RemoteCallResult> {
-    const { hostId, repositoryId, chatId, prompt, baseBranch, title, agentId } = this.state.input;
-    const fixture = agentId === undefined && !this.ops.agents && !this.ops.host;
+    const { hostId, repositoryId, chatId, prompt, baseBranch, title, agentId, empty } = this.state.input;
+    const fixture = agentId === undefined && !empty && !this.ops.agents && !this.ops.host;
     if (!fixture) {
       const unavailable = { ok: false, reason: "agent-unavailable" };
-      if (!agentId || !this.ops.agents || !this.admitted()) return unavailable;
-      if (name === "workspace") {
+      if (empty) {
+        if (!this.admitted()) return { ok: false, reason: "not-available" };
+      } else if (!agentId || !this.ops.agents || !this.admitted()) return unavailable;
+      if (name === "workspace" && !empty) {
         // The host's allowed flag includes session support. A login alone cannot make a provider selectable.
-        const list = await this.ops.agents(hostId, { refresh: true }).catch(() => null);
+        const list = await this.ops.agents!(hostId, { refresh: true }).catch(() => null);
         const row = list?.agents.find(agent => agent.provider === agentId);
         if (!row?.allowed || !row.runtime?.supported || row.unavailable.length ||
             (row.signIn !== "signed-in" && row.signIn !== "configured") || !this.live() || !this.admitted()) return unavailable;
@@ -315,7 +338,7 @@ export class RemoteCreateFlow {
     if (name === "workspace") {
       // The prompt goes in its own step, so it is never folded into the create.
       return this.ops.operate({ kind: "repository", hostId, repositoryId }, "workspace.create", {
-        agentId: agentId ?? FIXTURE_AGENT,
+        ...(!empty && { agentId: agentId ?? FIXTURE_AGENT }),
         ...(baseBranch ? { baseBranch } : {}),
       });
     }
@@ -401,7 +424,7 @@ export class RemoteCreateFlow {
     this.emit();
   }
 
-  private finish(phase: RemoteCreatePhase): RemoteCreateState {
+  private enter(phase: RemoteCreatePhase): RemoteCreateState {
     if (this.live()) {
       this.state = Object.freeze({ ...this.state, phase });
       this.emit();
@@ -446,6 +469,12 @@ export class RemoteCreates {
     for (const { flow, scope: owner } of this.flows.values())
       if (remoteDraftKey(owner) === key && HOLDING.has(flow.snapshot().phase)) return flow;
     return undefined;
+  }
+
+  /** The latest create for this scope, settled or not. */
+  latest(scope: RemoteDraftScope): RemoteCreateFlow | undefined {
+    const key = remoteDraftKey(scope);
+    return [...this.flows.values()].find(entry => remoteDraftKey(entry.scope) === key)?.flow;
   }
 
   /** The person gave up on this scope's create: it sends nothing more and the scope is free. */

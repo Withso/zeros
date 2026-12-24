@@ -9,10 +9,12 @@ import { RealHostEnginePort } from "./engine-port";
 import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { HostSignIns } from "./agent-sign-in";
-import { DIRECTORY_PROBLEM_TEXT } from "./directory-requests";
+import { EnrolledHost } from "./enrollment";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxBubblewrap, manageBubblewrap } from "./bubblewrap-setting";
+import { manageSpaces, profileSpaces } from "./spaces-setting";
+import { MachineRemovedError } from "./named-room";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceShell } from "./mac-workspace-shell";
 import { assertHostProfileIsolated, assertHostProfilePathsSafe, assertHostRealPath, assertNoDesktopOverlap, HostProfileRealPathError,
@@ -25,6 +27,9 @@ import { openHostProfile } from "./start";
 import { HostTerminals } from "./terminals";
 import { manageUnlockKey, offerToStoreUnlock, storedStartExit, storedUnlockFor, unlockExitCode, visibleLine } from "./unlock-cli";
 import { hostUnlockKey, type HostUnlockStoreDeps } from "./unlock-store";
+import { fileProblem } from "./file-problem";
+import { HostUpdatingError } from "./update-gate";
+import { waitForUpdate } from "./update-wait";
 import { createPrivateWindowsProfile } from "./windows-profile";
 import { HostWorkspaceAdmin, type WorkspaceRemovalOutcome } from "./workspace-removal";
 
@@ -150,7 +155,7 @@ async function manageWorkspaces(args: readonly string[], deps: Options): Promise
     if (!lstatSync(hostStateDbFile(layout)).isFile() || !lstatSync(hostLedgerMarkerFile(layout)).isFile()) throw new Error();
     answer = await askRunningHost(command) ?? await answerOffline(command);
   } catch (error) {
-    err(error instanceof HostProfileRealPathError ? error.message : error instanceof HostProfileBusyError
+    err(error instanceof HostProfileRealPathError || error instanceof HostUpdatingError ? error.message : error instanceof HostProfileBusyError
       ? "Another host process holds this profile without an admin channel, such as an older Relay host. Stop it, then rerun this command."
       : error instanceof HostAdminChannelError
         ? "The running host did not accept this command. Update it, or stop it and rerun this command."
@@ -185,6 +190,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
   if (action === "workspaces") return manageWorkspaces(args.slice(1), deps);
   if (action === "unlock-key") return manageUnlockKey(args.slice(1), { ...deps, store: deps.unlockStore });
   if (action === "service") return manageHostService(args.slice(1), { io: deps.io, store: deps.unlockStore });
+  if (action === "spaces") return manageSpaces(args.slice(1), deps.io ?? { out: console.log, err: console.error });
   if (action === "bubblewrap") return manageBubblewrap(args.slice(1), { io: deps.io });
   if (action !== "init" && action !== "start") return runHostCli(args, deps);
   const err = deps.io?.err ?? console.error;
@@ -196,6 +202,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
     return 2;
   }
   let held: Buffer | undefined;
+  const over = new AbortController();
   try {
     const layout = hostProfileLayout(root);
     assertHostProfileIsolated(layout);
@@ -227,6 +234,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       err("Direct SSH hosting requires macOS or Linux.");
       return stored ? SERVICE_EXIT.usage : 1;
     }
+    if (!await waitForUpdate(root, { say: err })) return SERVICE_EXIT.stopped;
     // Before the unlock: a host that can't run agents says so, and asks for nothing.
     const sessions = hostSessions();
     const identity = lstatSync(root, { bigint: true });
@@ -250,43 +258,57 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       if (phrase.length < 12 || phrase.length > 1024) throw new Error();
       unlockFor = profileId => hostUnlockKey(phrase, profileId);
     }
+    let endRemoved!: () => void;
+    const removed = new Promise<void>(resolve => { endRemoved = resolve; });
+    const enrolled = new EnrolledHost({ signal: over.signal, say: err, removed: endRemoved });
     // Confirmed once the host holds its profile; only its owner reads why terminals can't start.
     const bubblewrap = terminal && process.platform === "linux" ? await linuxBubblewrap(root, err, deps.bubblewrap) : undefined;
     return await runHostCli(args.slice(0, 3), {
       ...deps,
+      removed,
       // Another start can take the profile between reading the key and serving.
       ...(stored && { busyExit: SERVICE_EXIT.retryLater }),
       launch: {
         expectRoot: identity,
-        directory: { problem: reason => err(DIRECTORY_PROBLEM_TEXT[reason]) },
+        directory: enrolled.directory,
         deviceAdmission(_, db) {
           const id = readHostIdentity(db);
           if (!id) throw new Error();
           const unlock = unlockFor(id.profileId);
           try {
-            const keys = protectedHostKeys(db, unlock, "resume");
-            sessions.tripwire.addHostKeys({ unlock, store: keys.store });
-            keys.invitationKey.fill(0);
-            return { store: keys.store };
+            const { store, invitationKey } = protectedHostKeys(db, unlock, "resume");
+            sessions.tripwire.addHostKeys({ unlock, store });
+            invitationKey.fill(0);
+            enrolled.open(db, store, null);
+            return { store };
           } finally { unlock.fill(0); }
         },
+        // A personal computer's list never expires, so one removed while it was off would let its old devices in.
+        async mayAdmit() { if (await enrolled.tell() === "removed") throw new MachineRemovedError(); },
         createPort(repos, emit) {
-          const shell = terminal && (process.platform === "darwin" ? macWorkspaceShell()
-            : bubblewrap ? linuxWorkspaceShell(bubblewrap.confirm()) : undefined);
+          const binary = terminal ? bubblewrap?.confirm() : undefined;
+          const shell = terminal && (process.platform === "darwin" ? macWorkspaceShell() : binary ? linuxWorkspaceShell(binary) : undefined);
           if (terminal && !shell) throw new Error();
           const agents = hostAgentInventory(hostPrivateRoots(repos));
-          return new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
-            undefined, undefined, agents, sessions, new HostSignIns(agents));
+          const port = new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
+            undefined, undefined, agents, sessions, new HostSignIns(agents), binary && profileSpaces(root, binary));
+          port.keepAgentsCurrent();
+          return port;
         },
       },
     });
   } catch (error) {
+    if (error instanceof HostUpdatingError) {
+      err(error.message);
+      return stored ? SERVICE_EXIT.retryLater : 1;
+    }
     err(error instanceof HostProfileRealPathError || error instanceof HostPackageIncompleteError ||
       (stored && error instanceof HostProfileBusyError) ? error.message
-      : "Host unavailable. Check the private profile, platform and unlock phrase.");
+      : fileProblem(error) ?? "Host unavailable. Check the private profile, platform and unlock phrase.");
     // Unattended, only a failure that can clear on its own is worth restarting.
     return stored ? storedStartExit(root, error) : 1;
   } finally {
+    over.abort();
     held?.fill(0);
   }
 }

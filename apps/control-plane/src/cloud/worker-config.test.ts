@@ -142,6 +142,9 @@ it("keeps device pairing off until a deployment enables it, and refuses ambiguou
   expect(loadConfig(base).cloudV2?.deviceCommands).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_DEVICE_COMMANDS: "on" }).cloudV2?.deviceCommands).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_COMMANDS: "true" })).toThrow("CLOUD_V2_DEVICE_COMMANDS must be off or on");
+  expect(loadConfig(base).cloudV2?.workspaceCommands).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_WORKSPACE_COMMANDS: "on" }).cloudV2?.workspaceCommands).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_WORKSPACE_COMMANDS: "1" })).toThrow("CLOUD_V2_WORKSPACE_COMMANDS must be off or on");
 });
 it("keeps file links off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");

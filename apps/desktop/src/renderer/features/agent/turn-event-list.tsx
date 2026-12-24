@@ -137,7 +137,7 @@ export const TurnEventList = memo(function TurnEventList({
   // running/paused runs, so nothing settled can linger in this row.
   const awaitingUserInput =
     (ctx.hasBlockingQuestion ?? ctx.pendingQuestionToolCallIds.size > 0) || !!ctx.pendingPermission;
-  const tail = tailIndicators({ live, showActivity, awaitingUserInput });
+  const tail = tailIndicators({ live, showActivity, awaitingUserInput: awaitingUserInput || !!ctx.offline });
   const showShimmer = tail.shimmer && surfaceActive;
   // The turn's own element: the wait's clock runs only while it is visible in a foreground window.
   const root = useRef<HTMLDivElement>(null);
@@ -199,7 +199,7 @@ export const TurnEventList = memo(function TurnEventList({
           sequence={sequence}
           ctx={turnCtx}
           live={live}
-          tailLive={live && showActivity}
+          tailLive={live && showActivity && !ctx.offline}
           loaderVisible={tail.shimmer}
           workflowRow={workflowRow ? <WorkflowActivity {...workflowRow} /> : null}
           shimmer={showShimmer ? {
@@ -370,7 +370,7 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
             label={waitingLabel}
             subject={waitingLabel ? { key: "cloud-computer-wait", label: waitingLabel }
               : subject.kind === "tool" || subject.kind === "thinking" || subject.kind === "status"
-              ? { key: loaderLineKey(subject), label: <LoaderLineLabel subject={subject}
+              ? { key: loaderLineKey(subject), label: <LoaderLineLabel subject={subject} chatId={ctx.chatId}
                 source={ctx.attachmentImagesActive !== false ? ctx.liveTextSource : undefined} /> }
               : null}
           />

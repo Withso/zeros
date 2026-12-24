@@ -5,6 +5,7 @@
 // the gate goes off, connects only on an explicit Connect, and keeps nothing
 // a host sends for a second read.
 
+import { randomUUID } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -15,7 +16,7 @@ import {
 } from "../service";
 import type { ConnectOptions, RemoteHostController, RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type TestController } from "./controller-fixtures";
-import { fakePairedHost } from "./fake-host";
+import { fakePairedHost, fakeOverdue, fakeReconnects } from "./fake-host";
 
 type Frame = Record<string, unknown>;
 
@@ -250,6 +251,46 @@ describe("paired transcript delivery", () => {
   });
 });
 
+describe("opening a workspace for the window's panels", () => {
+  it("names the host's binding, this pairing and this grant, with and without a chat", async () => {
+    const { service, c } = await connectedService();
+    const workspaceId = await workspace(service);
+    const [host] = c.controller.paired();
+    const scope = {
+      placement: "remote", accountId: A.account, owner: "personal", ownerId: A.account, projectId: "web", repositoryId: "web",
+      hostId: HOST, workspaceId, chatId: workspaceId, pairingId: host!.pairingAlias, profileId: host!.profileId,
+      deviceId: host!.controllerId, grantEpoch: host!.grant.grantEpoch, bindingGeneration: 1, accessRevision: `grant-${host!.grant.grantEpoch}`,
+    };
+    const opened = { ok: true, result: { scope, workspace: expect.objectContaining({ workspaceId, repository: expect.objectContaining({ repositoryId: "web" }) }) } };
+    expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toEqual(opened);
+    await service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: uuid(313) } });
+    const again = await service.openWorkspace(OWNER, HOST, workspaceId);
+    expect(again).toEqual(opened);
+    expect((again.result as { workspace: object }).workspace).not.toHaveProperty("promptTarget");
+  });
+
+  it("refuses an unknown workspace, a host that is not connected and another window", async () => {
+    const { service } = await connectedService();
+    const workspaceId = await workspace(service);
+    expect(await service.openWorkspace(OWNER, HOST, uuid(999))).toMatchObject({ ok: false });
+    expect(await service.openWorkspace(RELOADED, HOST, workspaceId)).toMatchObject({ ok: false });
+    service.setEnabled(OWNER, false);
+    expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toEqual({ ok: false, reason: "feature-off" });
+  });
+
+  it("hands out no scope once the session it was read on was replaced", async () => {
+    const { service, h } = await connectedService();
+    const workspaceId = await workspace(service);
+    const gate = h.port.holdGets();
+    const opening = service.openWorkspace(OWNER, HOST, workspaceId);
+    await gate.entered;
+    const resync = service.resync(OWNER, HOST);
+    gate.release();
+    expect(await opening).toMatchObject({ ok: false });
+    expect(await resync).toMatchObject({ ok: true });
+  });
+});
+
 describe("main-process draft attachments", () => {
   async function open(options: SetupOptions = {}) {
     const c = await connectedService(options);
@@ -265,7 +306,7 @@ describe("main-process draft attachments", () => {
     const drafts = await c.service.openPromptQueue(OWNER, current);
     if (!drafts) throw new Error("missing chat attachment");
     const draft = { operationId: uuid(412), text: "message for this binding" };
-    expect(await drafts.putUnsent(draft)).toBe(true);
+    expect(await drafts.putUnsent(draft)).toEqual({ ok: true });
     return { ...c, current, view, drafts, draft };
   }
 
@@ -326,7 +367,7 @@ describe("main-process draft attachments", () => {
     await until(() => seal.mock.calls.length > 0, "draft update to reach sealing");
     expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
     release();
-    expect(await editing).toEqual(action === "edit" ? false : expect.objectContaining({ ok: false }));
+    expect(await editing).toMatchObject({ ok: false });
     const next = await service.openPromptQueue(OWNER, current);
     expect(await next?.list()).toEqual([{ ...draft, state: "unsent" }]);
     expect(h.port.turns.size).toBe(0);
@@ -470,17 +511,21 @@ describe("main-process draft attachments", () => {
     expect((await service.pending(OWNER, HOST)).ok).toBe(true);
   });
 
-  it("keeps drafts with the verified binding and retires the previous connection on a fresh sync", async () => {
-    const { service, h, drafts, view, current } = await open();
+  it("holds a draft written for the previous binding after a fresh sync until it is saved again", async () => {
+    const { service, h, drafts, draft, view, current } = await open();
     const old = h.bindings.get(view.workspaceId)!;
     h.bindings.remap(view.workspaceId, old.generation, { repositoryId: view.repositoryId, nativeWorkspaceId: old.nativeWorkspaceId });
     expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
     const next = await service.openPromptQueue(OWNER, current);
     if (!next) throw new Error("missing new binding");
-    expect(await next.list()).toEqual([]);
+    expect(await next.list()).toEqual([{ ...draft, state: "unsent", held: "workspace-changed" }]);
+    expect(await next.deliver()).toMatchObject({ ok: false, reason: "binding-changed" });
     expect(await drafts.list()).toBeNull();
     expect(await drafts.deliver()).toMatchObject({ ok: false });
     expect(h.port.turns.size).toBe(0);
+    expect(await next.putUnsent(draft)).toEqual({ ok: true });
+    expect(await next.deliver()).toMatchObject({ ok: true });
+    expect(h.port.turns.size).toBe(1);
   });
 
   it("reconciles the original receipt after the document closes before the reply arrives", async () => {
@@ -491,15 +536,16 @@ describe("main-process draft attachments", () => {
     service.contentsEnded(OWNER.contents);
     await send;
     hold.type = null;
+    // The next connection counts its request ids from the start.
+    hold.ids.clear();
     carrier.release();
     expect(await drafts.list()).toBeNull();
     expect(service.setEnabled(RELOADED, true)).toMatchObject({ enabled: true });
     expect(await service.connect(RELOADED, HOST)).toMatchObject({ ok: true });
     const next = await service.openPromptQueue(RELOADED, current);
     if (!next) throw new Error("missing reopened queue");
-    expect(await next.list()).toMatchObject([{ ...draft, state: "uncertain" }]);
-    expect(await next.deliver()).toMatchObject({ ok: true, result: { state: "succeeded" } });
-    expect(await next.list()).toEqual([]);
+    await expect.poll(() => next.list()).toEqual([]);
+    expect(await next.failedDrafts()).toEqual([]);
     expect(sent.filter(f => f.type === "operate" && (f.request as Frame).operationId === draft.operationId)).toHaveLength(1);
     expect(h.port.turns.size).toBe(1);
   });
@@ -509,12 +555,22 @@ describe("main-process draft attachments", () => {
     h.controllers.revoke(host.controllerId);
     await until(() => c.controller.status(HOST).reading?.state === "access-revoked", "the controller revocation");
     expect(await drafts.list()).toBeNull();
-    expect(await drafts.putUnsent(draft)).toBe(false);
+    expect(await drafts.putUnsent(draft)).toEqual({ ok: false, reason: "superseded" });
     expect(await drafts.deliver()).toMatchObject({ ok: false });
     await h.transport.stop();
     expect(await service.connect(OWNER, HOST)).toMatchObject({ ok: false });
     expect(await drafts.list()).toBeNull();
     expect(h.port.turns.size).toBe(0);
+  });
+
+  it("tells the window why a draft was not saved", async () => {
+    const { c, drafts } = await open();
+    const add = (text: string) => drafts.putUnsent({ operationId: randomUUID(), text });
+    let last = await add("x".repeat(90_000));
+    for (let i = 0; i < 20 && last.ok; i++) last = await add("x".repeat(90_000));
+    expect(last).toEqual({ ok: false, reason: "full" });
+    vi.spyOn(c.sealing, "available").mockResolvedValue(false);
+    expect(await add("short")).toEqual({ ok: false, reason: "storage-locked" });
   });
 
   it("withdraws draft access during revalidation and on account change", async () => {
@@ -728,7 +784,7 @@ describe("main owns admission", () => {
 
   it("drops host events and sync for an owner whose account changed before main announced it, and then ends the admission", async () => {
     let options: ConnectOptions = {};
-    const session = { close: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
+    const session = { close: () => {}, watch: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
     let shutdowns = 0;
     const controller = {
       paired: () => [fakePairedHost(HOST, { web: [...FULL] })],
@@ -739,6 +795,7 @@ describe("main owns admission", () => {
         return { ok: true, session };
       },
       shutdown: () => void (shutdowns += 1),
+      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     const emitted: RemoteHostsEvent[] = [];
     let identity: RemoteHostsIdentity = A;
@@ -769,7 +826,7 @@ describe("main owns admission", () => {
       hosts: [{
         hostId: HOST, name: expect.any(String), hostKeyFingerprint: expect.stringMatching(/^SHA256:/),
         sshKeyFingerprint: expect.stringMatching(/^SHA256:/), lastSeen: expect.any(Number), repositoryLabels: {},
-        connected: false, state: null, grant: { repositories: { web: [...FULL] } },
+        connected: false, state: null, savesHistory: true, grant: { repositories: { web: [...FULL] } },
         pairing: expect.stringMatching(/^[0-9a-f]{32}$/),
       }],
     });
@@ -854,7 +911,7 @@ describe("gate-off cancels admission in progress", () => {
   it("drops events a session still delivers after the gate went off, even one that never closed", async () => {
     // A session whose close does not stop it: only the service's own check stands between it and the window.
     let options: ConnectOptions = {};
-    const session = { close: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
+    const session = { close: () => {}, watch: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
     const controller = {
       paired: () => [fakePairedHost(HOST, { web: [...FULL] })],
       repositoryLabels: () => ({}),
@@ -864,6 +921,7 @@ describe("gate-off cancels admission in progress", () => {
         return { ok: true, session };
       },
       shutdown: () => {},
+      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     const emitted: RemoteHostsEvent[] = [];
     const service = new RemoteHostsService({
@@ -919,16 +977,17 @@ describe("an authorization change being revalidated", () => {
     const pending = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
     await hold.entered;
     expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toEqual({ ok: true, result: { workspaces: [] } });
+    const listed = reads(sent, "workspace.list");
     const token = service.suspend()!;
     hold.release();
     await until(() => c.controller.uncertainSends(HOST).length === 0, "the create receipt");
-    expect(reads(sent, "workspace.list")).toBe(1);
+    expect(reads(sent, "workspace.list")).toBe(listed);
     if (!allowed) entitled.delete(A.account);
     service.resume(token);
     const reply = await pending;
     if (!allowed) {
       expect(reply).toEqual({ ok: false, reason: "feature-off" });
-      expect(reads(sent, "workspace.list")).toBe(1);
+      expect(reads(sent, "workspace.list")).toBe(listed);
       return;
     }
     expect(reply.ok).toBe(true);
@@ -1025,7 +1084,7 @@ describe("an authorization change being revalidated", () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => (release = resolve));
     let closed = 0;
-    const session = { close: () => void (closed += 1), closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
+    const session = { close: () => void (closed += 1), watch: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
     const controller = {
       paired: () => [fakePairedHost(HOST, { web: [...FULL] })],
       repositoryLabels: () => ({}),
@@ -1035,6 +1094,7 @@ describe("an authorization change being revalidated", () => {
         return { ok: true, session };
       },
       shutdown: () => {},
+      noAccess: fakeReconnects(), addedAgain: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
     const service = new RemoteHostsService({ controller: () => controller, authorizer: entitling(A.account), identity: () => A, emit: () => {} });
     service.setEnabled(OWNER, true);
@@ -1164,17 +1224,18 @@ describe("an authorization change being revalidated", () => {
     expect(c.controller.status(HOST).connected).toBe(true);
   });
 
-  it("signs nothing for a challenge held across a revalidation, and sends no catch-up for a held snapshot", async () => {
-    for (const held of ["challenge", "snapshot"] as const) {
+  it("signs nothing for a challenge held across a revalidation, and sends no catch-up for a held snapshot or replay", async () => {
+    for (const held of ["challenge", "snapshot", "resume"] as const) {
       const { service, c, sent, hold, carrier, events } = await setup();
       expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
-      if (held === "snapshot") {
+      if (held !== "challenge") {
         // A lost connection first, so that this one follows a session that worked.
         expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
         const first = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
         first.session.close();
         await until(() => !c.controller.status(HOST).connected, "the first session to end");
-        hold.type = "snapshot";
+        if (held === "snapshot") c.controller.requireSnapshot(HOST);
+        hold.type = held;
       } else {
         hold.inbound = "challenge";
       }
@@ -1376,7 +1437,7 @@ describe("connection lifecycle", () => {
     expect(sent).toEqual([]);
   });
 
-  it("publishes the verified state when a session ends, and the next call needs a new Connect", async () => {
+  it("publishes the verified state when a session ends, and refuses calls until it is connected again", async () => {
     const { service, c, events, opened } = await connectedService();
     expect(service.hosts(OWNER).hosts[0]!.connected).toBe(true);
     const session = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
@@ -1388,7 +1449,7 @@ describe("connection lifecycle", () => {
       hosts: [expect.objectContaining({ hostId: HOST, connected: false, state: expect.any(String) })],
     });
     expect(await service.pending(OWNER, HOST)).toEqual({ ok: false, reason: "not-connected" });
-    expect(opened()).toBe(1);
+    // It comes back by itself: this Connect joins that try.
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
     expect(opened()).toBe(2);
   });
@@ -1558,5 +1619,114 @@ describe("connection lifecycle", () => {
     // Once the session's run has ended nothing more can arrive from it.
     await session.ended;
     expect(events().slice(before)).toEqual([]);
+  });
+});
+
+describe("connecting again by itself", () => {
+  const listed = (service: RemoteHostsService) => service.hosts(OWNER).hosts[0]!.reconnects === true;
+  /** The app closed and opened again: a new admission over the same folders. */
+  const restart = (service: RemoteHostsService) => {
+    service.setEnabled(OWNER, false);
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+  };
+
+  it("connects what the person left connected, and nothing they only paired", async () => {
+    const { service, opened } = await setup();
+    service.setEnabled(OWNER, true);
+    restart(service);
+    await settle(20);
+    expect([opened(), listed(service)]).toEqual([0, false]);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(listed(service)).toBe(true);
+    restart(service);
+    await until(() => service.hosts(OWNER).hosts[0]!.connected, "the connection the app made by itself");
+    expect(opened()).toBe(2);
+  });
+
+  it("stops at Disconnect, which keeps the pairing, until the next Connect", async () => {
+    const { service, opened, events, c } = await connectedService();
+    const session = sessionOf(service);
+    expect(service.disconnect(SECOND, HOST)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(session.closed).toBe(false);
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+    await session.ended;
+    expect(events().at(-1)).toMatchObject({ kind: "hosts", hosts: [{ hostId: HOST, connected: false, state: null }] });
+    expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toEqual({ ok: false, reason: "not-connected" });
+    expect(c.controller.paired()).toHaveLength(1);
+    restart(service);
+    await settle(20);
+    expect([opened(), listed(service)]).toEqual([1, false]);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(listed(service)).toBe(true);
+  });
+
+  it("ends a connection still being made, and hands out none", async () => {
+    for (const held of ["challenge", "snapshot"] as const) {
+      const { service, hold, carrier, events, c } = await setup();
+      service.setEnabled(OWNER, true);
+      if (held === "challenge") hold.inbound = "challenge";
+      else hold.type = "snapshot";
+      const attempt = service.connect(OWNER, HOST);
+      await until(() => hold.held, `the held ${held}`);
+      expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+      expect(await attempt).toEqual({ ok: false, reason: "not-connected" });
+      hold.inbound = null;
+      hold.type = null;
+      hold.ids.clear();
+      carrier.release();
+      expect(events().filter(event => event.kind === "sync")).toEqual([]);
+      expect([c.controller.status(HOST).connected, listed(service)]).toEqual([false, false]);
+      expect(service.hosts(OWNER).hosts[0]!.state).toBeNull();
+      expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    }
+  });
+
+  it("does not take a fresh snapshot for the window after a Disconnect", async () => {
+    const { service, opened } = await connectedService();
+    const again = service.resync(OWNER, HOST);
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+    expect(await again).toEqual({ ok: false, reason: "not-connected" });
+    expect(opened()).toBe(1);
+  });
+
+  it("stops for a computer that turned the person away, while connected or when tried", async () => {
+    const live = await connectedService();
+    live.h.controllers.revoke(live.host.controllerId);
+    await until(() => !listed(live.service), "the end of the access");
+    expect(live.service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false, state: "access-revoked" });
+
+    const away = await connectedService();
+    away.service.setEnabled(OWNER, false);
+    away.h.controllers.revoke(away.host.controllerId);
+    away.service.setEnabled(OWNER, true);
+    await until(() => !listed(away.service), "the refusal");
+    restart(away.service);
+    await settle(20);
+    expect(away.opened()).toBe(2);
+  });
+
+  it("keeps one that is only switched off, which can still be told to stop", async () => {
+    const { service, h, opened } = await connectedService();
+    await h.transport.stop();
+    await until(() => opened() === 2 && !service.hosts(OWNER).hosts[0]!.connected, "the try after the drop");
+    restart(service);
+    await until(() => opened() === 3, "the try at the start");
+    await settle(20);
+    expect([opened(), listed(service)]).toEqual([3, true]);
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+    restart(service);
+    await settle(20);
+    expect([opened(), listed(service)]).toEqual([3, false]);
+  });
+
+  it("says when a Disconnect could not be kept, and still ends the connection", async () => {
+    const { service, c } = await connectedService();
+    const { set } = c.controller.reconnects;
+    c.controller.reconnects.set = () => { throw new Error("disk full"); };
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: false, reason: "unavailable" });
+    expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false, reconnects: true });
+    c.controller.reconnects.set = set;
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+    expect(listed(service)).toBe(false);
   });
 });

@@ -15,7 +15,7 @@ import { SyncRootError } from "../electron/workspace-sync/engine-errors";
 import { PROJECT_INDEX, ProjectIndexSchema, type ProjectIndex } from "../electron/workspace-sync/project-index";
 import type { SyncProblem } from "../electron/workspace-sync/paths";
 import { runCloudCopy, type CopyOptions } from "./cli-cloud-copy";
-import { CliLoginEnded, CliLoginPending, loginEndingNotice, runCliAccount, type VerifiedCliAccount } from "./cli-account";
+import { CliLoginEnded, CliLoginPending, LOGIN_EXPIRED, loginEndingNotice, runCliAccount, type VerifiedCliAccount } from "./cli-account";
 import { mirrorRunLock as vaultMirrorLock } from "./cli-vault";
 import {
   assertHostProfileIsolated, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout,
@@ -24,14 +24,15 @@ import { matchRecordedFolder, persistentIdentityOf, systemIdentityPlatform } fro
 import { HostProfileBusyError } from "./engine/host/profile-lock";
 import { SERVICE_EXIT } from "./engine/host/service-exit";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "./engine/host/windows-profile";
+import { atPlace, builtPlace, wordsHere } from "./cli-place";
 
 const binding = z.strictObject({ deviceId: z.uuid(), registrationId: z.uuid(), instanceId: z.uuid() });
-const usage = [
+const usage = wordsHere([
   "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> [--once] [--remember|--resume] [--stored-unlock]",
   "zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <absolute-folder> --service [--stored-unlock]",
   "zeros connect --cloud <source-id> --preview <slot>/<lease> --to-cloud <destination-id> --file <relative-text-path> [--file <path> ...] [--once]",
   "zeros disconnect --cloud <workspace-id> --preview <slot>/<lease> [--stored-unlock]",
-].join("\n");
+].join("\n"));
 /** `renewMs`: how often an open sync socket renews its grant (30 seconds; shorter in tests). */
 /** `stdin`: the supervisor's pipe for STOP_ON_STDIN_CLOSE (process.stdin; a stream in tests). */
 type Dependencies = CopyOptions & Partial<Pick<DirectDeps, "dial" | "renewMs">> & { signal?: AbortSignal; stdin?: NodeJS.ReadableStream };
@@ -241,6 +242,13 @@ function resumeFolder(folder: string, saved: unknown) {
 
 type Persistence = "--remember" | "--resume" | undefined;
 
+/** The id Zeros gives this sign-in's mirror of the workspace (CloudLocalDevices.mirrorId); a record with another one is
+ * of an earlier sign-in. */
+function mirrorDeviceId(account: Pick<VerifiedCliAccount, "accountId" | "sessionId">, workspaceId: string) {
+  const hex = createHash("sha256").update(JSON.stringify(["zeros.cli-mirror.v1", account.accountId, account.sessionId, workspaceId.toLowerCase()])).digest("hex");
+  return [hex.slice(0, 8), hex.slice(8, 12), "4" + hex.slice(13, 16), "8" + hex.slice(17, 20), hex.slice(20, 32)].join("-");
+}
+
 /** A mirror's sealed record, and the lock its run holds, are named by the CLI login's account, the workspace and the
  * folder. */
 const mirrorKey = (accountId: string, workspaceId: string, folder: string) =>
@@ -261,9 +269,13 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   const path = "/v1/cloud-v2/workspaces/" + workspaceId + "/sync/";
   const out = deps.out ?? console.log;
   const now = deps.now ?? Date.now;
+  const resumable = () => { try { return !!(persistence || service) && !!storage?.read(); } catch { return false; } };
+  const loginEnded = (error: CliLoginEnded, next = "") => new LoginEnded(!folder || error.message !== LOGIN_EXPIRED ? error.message + next
+    : "This computer's sign-in ran out. Run zeros login" + (service ? resumable() ? ", then start this mirror's service again." : ", then zeros connect with a new folder to go on copying."
+      : ` to go on copying. Then run this command again with ${resumable() ? "--resume" : "a new folder"}.`));
   const end = async (requestId?: string) => {
     const response = await account.post(path + "device/disconnect", requestId ? { requestId } : {}).catch((error: unknown) => {
-      if (error instanceof CliLoginEnded) throw new LoginEnded(error.message + " Then run zeros disconnect --cloud for this workspace.");
+      if (error instanceof CliLoginEnded) throw loginEnded(error, " Then run zeros disconnect --cloud for this workspace.");
       return null;
     });
     return response?.status === 204;
@@ -361,7 +373,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       const enrolled = await account.post(path + "device", { platform: process.platform, requestId: attempt,
         ...(proof && { takeover: { registrationId: proof.registrationId, instanceId: proof.instanceId } }), ...(relink && { relink: true }) })
         .catch((error: unknown) => {
-          if (error instanceof CliLoginEnded) throw new LoginEnded(error.message);
+          if (error instanceof CliLoginEnded) throw loginEnded(error);
           if (relink || error instanceof CliLoginPending) throw new RetryablePull();
           throw error;
         });
@@ -371,7 +383,9 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         record({});
         if (relink && enrolled.status === 409) {
           ended = true;
-          throw endedBy("This mirror was disconnected or replaced by another zeros connect.");
+          throw endedBy(proof && proof.deviceId !== mirrorDeviceId(account, workspaceId)
+            ? "This mirror can't go on after the new sign-in. Run zeros connect with a new folder and --service, stop it, then enable its service."
+            : "This mirror was disconnected or replaced by another zeros connect.");
         }
       }
       // A Zeros that is briefly unavailable, or busy, is waited out as it asks; only the device limit is not.
@@ -380,7 +394,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       if (enrolled.status === 409 && enrolled.code === "device_registration_changed")
         throw endedBy("Cloud mirror enrollment changed. Run the same command again.");
       if (enrolled.status === 409)
-        throw endedBy(`Another mirror of this workspace may be running with this CLI login. Stop it, or run zeros disconnect --cloud ${workspaceId} --preview ${preview} first.`);
+        throw endedBy(`Another mirror of this workspace may be running with this CLI login. Stop it, or run zeros disconnect --cloud ${workspaceId}${atPlace(preview)} first.`);
       // A full device list frees up only when the person disconnects something.
       if (enrolled.status === 429 && enrolled.code === "local_commands_limited")
         throw attention("This account already has 20 connected devices and mirrors. Disconnect ones you no longer use, in the Zeros app or with zeros disconnect --cloud, then try again.");
@@ -418,7 +432,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       const response = await send({
         [headers.deviceId]: deviceId, [headers.registrationId]: registrationId, [headers.instanceId]: instanceId,
       }).catch((error: unknown) => {
-        if (error instanceof CliLoginEnded) throw new LoginEnded(error.message);
+        if (error instanceof CliLoginEnded) throw loginEnded(error);
         if (error instanceof CliLoginPending) throw new RetryablePull();
         const code = (error as { cause?: { code?: string } })?.cause?.code;
         if (error instanceof Error && error.name === "TimeoutError" ||
@@ -825,7 +839,7 @@ export async function runCloudCli(args: readonly string[], deps: Dependencies = 
       { service, storedUnlock, waitForZeros: command === "connect" && !options.includes("--once") });
   } catch (caught) {
     const error = folder && denied(caught, folder) || caught;
-    out(error instanceof MirrorError ? error.message : "Cloud mirror unavailable. Check access, the destination and the Dev preview.");
+    out(error instanceof MirrorError ? error.message : `Cloud mirror unavailable. Check access${builtPlace ? " and the destination" : ", the destination and the Dev preview"}.`);
     if (!service) return 1;
     if (error instanceof MirrorError) return error.exit;
     return error instanceof TypeError || (error as Error | null)?.name === "TimeoutError" ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed;

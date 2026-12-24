@@ -201,6 +201,71 @@ database("approving a paired machine's commands from the app (CLOUD_V2_DEVICE_CO
     expect((await read()).revoked.sort()).toEqual([s.approver.keyId, live.keyId].sort());
   });
 
+  it("asks only the apps whose key the machine pinned, and another app's answer blocks nothing", async () => {
+    const s = await setup(), id = await s.command(), nonce = challenge();
+    await s.onDevice(id, "received", { challenge: nonce });
+    // The person's second Mac: signed in, with a key of its own, but never part of pairing this machine.
+    const second = await f.register(), secondKey = ed25519(), other = { ...second.headers, "x-test-session": f.owner.authentication.sessionId };
+    await pool.query("INSERT INTO cloud_v2_approver_keys(user_id,key_id,public_key,device_id) VALUES($1,$2,$3,$4)",
+      [f.owner.id, secondKey.keyId, secondKey.publicKey, second.device.deviceId]);
+    const listed = async (from: Record<string, string>) => ((await (await f.call("/v1/cloud-v2/device-approvals", "GET", undefined, from)).json()) as
+      { approvals: Array<{ requestId: string }> }).approvals.map(view => view.requestId);
+    expect.soft(await listed(other)).toEqual([]);
+    expect.soft((await s.decide(id, s.statement(id, nonce, {}, secondKey), other)).status).toBe(403);
+    expect.soft(await stored(id)).toMatchObject({ approval_decision: null });
+    // Asked for by name, it learns where the command waits and nothing it would run.
+    const named = { ...other, "x-zeros-client-features": "approvals-elsewhere-v1" };
+    const reply = await (await f.call("/v1/cloud-v2/device-approvals", "GET", undefined, named)).text();
+    expect.soft(JSON.parse(reply)).toEqual({ approvals: [], elsewhere: [{ requestId: id, workspaceId: f.workspaceId, chatId: "chat", machine: { id: s.machineId, name: "Build box" }, approvalDeadline: expect.any(String) }] });
+    expect.soft(reply).not.toContain("printf");
+    expect.soft(await (await f.call("/v1/cloud-v2/device-approvals", "GET", undefined, { ...s.app, "x-zeros-client-features": "approvals-elsewhere-v1" })).json()).toMatchObject({ approvals: [{ requestId: id }], elsewhere: [] });
+    // Never another person's.
+    const theirs = await f.register(randomUUID(), f.other);
+    expect.soft(await (await f.call("/v1/cloud-v2/device-approvals", "GET", undefined, { ...theirs.headers, "x-test-session": f.other.authentication.sessionId, "x-zeros-client-features": "approvals-elsewhere-v1" })).json()).toEqual({ approvals: [], elsewhere: [] });
+    // The first Mac can still answer.
+    expect.soft(await listed(s.app)).toEqual([id]);
+    expect.soft((await s.decide(id, s.statement(id, nonce))).status).toBe(200);
+  });
+
+  it("tells the person's apps when a command waits, and when it no longer does", async () => {
+    const s = await setup();
+    const open = async (device: unknown, from: Record<string, string>) => {
+      const stream = await localDeviceStream(f, { device, headers: from } as never); streams.push(stream);
+      await stream.event("ready");
+      return stream;
+    };
+    const list = async (from: Record<string, string>) => ((await (await f.call("/v1/cloud-v2/device-approvals", "GET", undefined, from)).json()) as
+      { approvals: Array<{ requestId: string }> }).approvals.map(view => view.requestId);
+    const second = await f.register(), secondApp = { ...second.headers, "x-test-session": f.owner.authentication.sessionId };
+    const theirs = await f.register(randomUUID(), f.other), stranger = { ...theirs.headers, "x-test-session": f.other.authentication.sessionId };
+    const app = await open(s.mac.device, s.app), beside = await open(second.device, secondApp), other = await open(theirs.device, stranger);
+    const waiting = async (id: string) => { await s.onDevice(id, "received", { challenge: challenge() }); for (const each of [app, beside]) expect(await each.event("approvals")).toEqual({}); expect(await list(s.app)).toEqual([id]); };
+    const gone = async () => { for (const each of [app, beside]) expect(await each.event("approvals")).toEqual({}); expect(await list(s.app)).toEqual([]); };
+    const ended = (id: string) => pool.query("UPDATE local_command_requests SET phase='terminal',outcome='cancelled',terminal_at=clock_timestamp(),reserved_output_bytes=0 WHERE request_id=$1", [id]);
+    // Decided in the app, at the terminal, and ended before anybody did.
+    const first = await s.command();
+    await waiting(first);
+    await s.decide(first, s.statement(first, (await stored(first)).device_challenge));
+    await gone();
+    await s.claim(first, "app");
+    await ended(first);
+    const next = await s.command();
+    await waiting(next);
+    await s.claim(next, "terminal");
+    await gone();
+    await ended(next);
+    const last = await s.command();
+    await waiting(last);
+    await ended(last);
+    await gone();
+    // An app that opens its stream while one waits is told at once; another person's never is.
+    await s.onDevice(await s.command(), "received", { challenge: challenge() });
+    expect(await (await open(s.mac.device, s.app)).event("approvals")).toEqual({});
+    const heard = other.event("approvals").then(() => "told", () => "never");
+    await other.close();
+    expect(await heard).toBe("never");
+  });
+
   it("off, has no approval routes and takes no challenge, exactly as before", async () => {
     const s = await setup(false);
     expect((await f.call("/v1/cloud-v2/device-approvals", "GET", undefined, s.app)).status).toBe(404);

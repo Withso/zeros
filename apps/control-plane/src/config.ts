@@ -319,6 +319,8 @@ export type Config = {
    * devices and machine access are recorded, and the periods they are kept are not approved for anywhere else yet.
    * The secrets sign directories, newest last; an earlier one stays to vouch for the next (REMOTE_DIRECTORY_SECRETS). */
   remoteMachines?: { secrets: DirectorySecret[] };
+  /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
+  previewGithub?: { id: string; proof: string; appId: number; clientId: string };
   isProduction: boolean;
   deploymentChannel: "development" | "alpha" | "production";
   desktopReleaseLedgerUrl?: string | null;
@@ -516,6 +518,8 @@ export type CloudV2Config = {
   /** CLOUD_V2_DEVICE_COMMANDS: with devicePairing, a local command may name a paired machine (`device`), whose own key
    * claims it (cloud/local-commands/requests.ts). Dev previews only. Default off. */
   deviceCommands?: boolean;
+  /** Commands an agent runs in another Cloud workspace of the same person; only with deviceCommands. */
+  workspaceCommands?: boolean;
   /** CLOUD_V2_FILE_LINKS: server-side file links between a person's personal workspaces (cloud/file-links), in Dev
    * previews only. Default off: no routes, no runner and no query. */
   fileLinks?: boolean;
@@ -684,6 +688,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(devicePairing)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PAIRING must be off or on");
   const deviceCommands = env.CLOUD_V2_DEVICE_COMMANDS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(deviceCommands)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_COMMANDS must be off or on");
+  const workspaceCommands = env.CLOUD_V2_WORKSPACE_COMMANDS?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(workspaceCommands)) throw new Error("Invalid environment: CLOUD_V2_WORKSPACE_COMMANDS must be off or on");
   const fileLinks = env.CLOUD_V2_FILE_LINKS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(fileLinks)) throw new Error("Invalid environment: CLOUD_V2_FILE_LINKS must be off or on");
   const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
@@ -790,6 +796,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     deviceHeldHeartbeat: deviceHeldHeartbeat === "on",
     devicePairing: devicePairing === "on",
     deviceCommands: deviceCommands === "on",
+    workspaceCommands: workspaceCommands === "on",
     fileLinks: fileLinks === "on",
     relayClientLease: relayClientLease === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
@@ -1414,6 +1421,18 @@ function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentC
   return { secrets: secrets.map(match => ({ sequence: Number(match![1]), secret: Buffer.from(match![2]!, "hex") })) };
 }
 
+function loadPreviewGithub(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], development: DevelopmentIdentity | undefined,
+  remoteMachines: Config["remoteMachines"]): Config["previewGithub"] {
+  const proof = env.ZEROS_PREVIEW_GITHUB_PROOF;
+  if (proof === undefined) return undefined;
+  const preview = development && "kind" in development && development.kind === "preview" ? development : undefined;
+  if (channel !== "development" || !preview) throw new Error("Invalid environment: ZEROS_PREVIEW_GITHUB_PROOF is for Zeros Dev previews only");
+  const app = GithubEnvSchema.pick({ GITHUB_APP_ID: true, GITHUB_APP_CLIENT_ID: true }).safeParse(env);
+  if (!/^[0-9a-f]{64}$/.test(proof) || !remoteMachines || !app.success || env.GITHUB_APP_CLIENT_SECRET || env.GITHUB_APP_PRIVATE_KEY)
+    throw new Error("Invalid environment: ZEROS_PREVIEW_GITHUB_PROOF requires enrolled hosts and the public GitHub App ids, without its secrets");
+  return { id: preview.id, proof, appId: app.data.GITHUB_APP_ID, clientId: app.data.GITHUB_APP_CLIENT_ID };
+}
+
 const RETIRED_RAILWAY_ENVIRONMENTS = new Set(["beta"]);
 
 export function loadConfig(
@@ -1438,6 +1457,7 @@ export function loadConfig(
   const deploymentChannel = channel === "alpha" || channel === "production" ? channel : "development";
   const cloudChannel = cloudWorkspaceChannelEnabled(deploymentChannel);
   const remoteMachines = loadRemoteMachines(env, deploymentChannel, routerProof);
+  const previewGithub = loadPreviewGithub(env, deploymentChannel, development, remoteMachines);
   validateDatabaseConnections(e);
   const migrationRole = validateMigrationRole(e.DATABASE_MIGRATION_ROLE);
   const baseAuth = loadAuthConfig(e);
@@ -1537,6 +1557,7 @@ export function loadConfig(
     ...(development ? { development } : {}),
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
     ...(remoteMachines ? { remoteMachines } : {}),
+    ...(previewGithub ? { previewGithub } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),
     iosMinimumVersion: auth.iosScheme ? validateIosMinimumVersion(e.IOS_MINIMUM_VERSION) : null,

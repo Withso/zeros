@@ -49,10 +49,16 @@ describe("allowed sources", () => {
     expect(parseRepositorySource(text)).toBeNull();
   });
 
-  it("names an SSH address as one, so it is refused with what to do instead", () => {
-    for (const text of ["git@git.example:org/web.git", "ssh://git@git.example/org/web", "git+ssh://git.example/web", "git.example:org/web"])
-      expect(parseRepositorySource(text)).toEqual({ kind: "ssh" });
-    expect(parseAllowedSource("git@git.example:org")).toBeNull();
+  it("limits SSH to the granted account, host, port and path without borrowing an HTTPS grant", () => {
+    const asked = parseAllowedSource("ssh://git@git.example:2222/org/web.git")!;
+    expect(asked).toMatchObject({ kind: "ssh" });
+    expect(allowsSource([parseAllowedSource("ssh://git@git.example:2222/org")!], asked)).toBe(true);
+    for (const entry of ["ssh://bob@git.example:2222/org", "ssh://git@git.example/org", "ssh://git@git.example:2222/or",
+      "ssh://git@other.example:2222/org", "https://git.example:2222/org", "git@git.example:org"])
+      expect(allowsSource([parseAllowedSource(entry)!], asked)).toBe(false);
+    for (const invalid of ["ssh://git@git.example/org/../web", "ssh://-o@host/path", "ssh://git@-host/path", "git@host:~root/web",
+      "ssh://git@example/a%2Fb", "git@host:org;id", "git@host:org/web\n", "git+ssh://git.example/web", "git.example:org/web"])
+      expect(parseAllowedSource(invalid)).toBeNull();
   });
 
   it("compares an origin by its parsed address, with or without the .git ending", () => {
@@ -130,9 +136,11 @@ describe("the address a checkout already here came from", () => {
     expect(matches(origin, text)).toBe(false);
   });
 
-  it("is only ever compared: a controller's own SSH address stays refused", () => {
-    expect(parseRepositorySource("git@git.example:org/web")).toEqual({ kind: "ssh" });
-    expect(parseAllowedSource("ssh://git@git.example/org")).toBeNull();
+  it("keeps scp relative paths separate from absolute SSH paths", () => {
+    const scp = parseAllowedSource("git@git.example:org")!;
+    expect(allowsSource([scp], parseAllowedSource("git@git.example:org/web.git")!)).toBe(true);
+    expect(allowsSource([scp], parseAllowedSource("ssh://git@git.example/org/web")!)).toBe(false);
+    expect(allowsSource([parseAllowedSource("git@git.example:org/web.git")!], parseAllowedSource("git@git.example:org/web")!)).toBe(false);
   });
 });
 

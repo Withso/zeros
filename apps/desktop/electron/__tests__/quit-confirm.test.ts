@@ -205,11 +205,12 @@ describe("quit confirm", () => {
       expect(engine.stop).not.toHaveBeenCalled();
     });
 
-    it("never says that quitting stops the agents", () => {
-      expect(quitEngineDetail(1, false)).toBe("1 agent is still working. The engine can keep running after Zeros quits.");
-      expect(quitEngineDetail(2, true)).toBe("2 agents are still working. The engine couldn't finish saving, so it is still running.");
-      expect(quitEngineDetail(0, true)).toBe("The engine couldn't finish saving, so it is still running.");
-      expect(quitEngineDetail(0, false)).toBe("The engine can keep running after Zeros quits.");
+    it("distinguishes working, idle and saving failures", () => {
+      expect(quitEngineDetail(0, false)).toBe("Zeros can stay available in the background.");
+      expect(quitEngineDetail(1, false)).toBe("1 agent is still working. They can finish in the background.");
+      expect(quitEngineDetail(2, false)).toBe("2 agents are still working. They can finish in the background.");
+      expect(quitEngineDetail(2, true)).toBe("It couldn't finish saving. Your agents are still working.");
+      expect(quitEngineDetail(0, true)).toBe("It couldn't finish saving.");
     });
   });
 

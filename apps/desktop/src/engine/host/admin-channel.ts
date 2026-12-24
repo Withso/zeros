@@ -1,5 +1,6 @@
+import { PersonalProjectChoiceSchema, type PersonalProjectView } from "./personal-projects";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, type Stats, writeSync,
 } from "node:fs";
@@ -7,19 +8,20 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 import path from "node:path";
 import { z } from "zod";
 import { RemoteCapabilitySchema, RemotePreparationSchema, type RemoteGrant } from "@zeros/protocol/remote-host";
-import { RemoteDeviceKeySchema } from "@zeros/protocol/remote-pairing";
+import { RemoteDeviceNameSchema, RemoteDeviceKeySchema } from "@zeros/protocol/remote-pairing";
 import { encoded } from "@zeros/protocol/relay/credentials";
 import {
   assertPrivateSocket, encodeRemoteFrame, preparePrivateSocket, RemoteFrameDecoder, removePrivateSocket,
   type ControllerSocketLocation,
 } from "../transport/remote-host";
 import type { HostAdmin, RelayOffer } from "./admin";
-import type { ListedController } from "./controllers";
+import { HostControllerError, type ListedController } from "./controllers";
 import type { DesktopStanding } from "./desktop-attachment";
 import { EnrollmentError, type Assigned, type EditableWorkspace, type EnrollmentView, type OwnedWorkspace } from "./enrollment";
 import type { PairingView } from "./pairing";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 import type { RepositoryState } from "./repositories";
+import { HOST_UPDATING, HostUpdatingError } from "./update-gate";
 import { assertWindowsStorage } from "./windows-profile";
 import type { HostWorkspaceAdmin, WorkspaceRemovalOutcome } from "./workspace-removal";
 
@@ -36,6 +38,8 @@ export interface HostStatus {
   services: Readonly<Record<string, boolean>>;
   controllers: { active: number; expired: number; revoked: number };
   repositories: { approved: number; retired: number };
+  /** A new version of Zeros that its updater has not accepted yet. It lets no device in and says nothing about them. */
+  updating?: true;
 }
 
 /** What a running host reports about itself, whichever command serves the profile. */
@@ -71,14 +75,20 @@ export function describeHost(input: {
 export type HostAdminResult =
   | { ok: true; status: HostStatus }
   | { ok: true; stopping: true }
-  | { ok: true; grants: ListedController[] }
+  | { ok: true; grants: ListedController[]; enrolled?: boolean; personal?: boolean }
+  | { ok: true; projects: PersonalProjectView }
   | { ok: true; grant: RemoteGrant | null }
+  | { ok: true; listening: true }
+  | { ok: true; decision: ConsentDecision }
+  | { ok: true; fullTerminal: boolean }
+  | { ok: true; untrackedFiles: boolean }
   | { ok: true; pairings: PairingView[] }
   | { ok: true; approved: { controllerId: string; grant: RemoteGrant } }
   | { ok: true; refused: true }
   | { ok: true; standing: DesktopStanding }
   | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> }
   | { ok: true; suggestion?: string | null; repository: { repositoryId: string; root: string; retired: boolean } }
+  | { ok: true; cloneKeySet: boolean }
   | { ok: true; preparation: { folder: string | null; usable: boolean } }
   | { ok: true; enrollment: EnrollmentView | null }
   | { ok: true; placed: true }
@@ -94,7 +104,7 @@ export type HostAdminResult =
   | { ok: false; reason: HostAdminRefusal; message?: string };
 
 export type HostAdminRefusal =
-  | "unknown-controller" | "invalid-request" | "failed"
+  | "unknown-controller" | "invalid-request" | "failed" | "updating"
   | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant" | "outdated-controller"
   | "unknown-repository" | "repository-refused" | "preparation-refused" | "not-available" | "pairing-refused" | "enrollment-refused"
   | Exclude<DesktopStanding, "ready">;
@@ -112,12 +122,20 @@ const envelope = {
   mac: z.string().regex(TOKEN).optional(),
   profileRoot: z.string().min(1).max(4096),
 };
+const desktop = z.strictObject({ account: z.string().min(1).max(256), controllerId: uuid }).optional();
+const expectedGrant = z.strictObject({ hostId: uuid, profileId: uuid, epoch: z.int().positive() }).optional();
 const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("status") }).strict(),
   z.object({ ...envelope, op: z.literal("stop-if-idle"), bootId: uuid }).strict(),
   z.object({ ...envelope, op: z.literal("stop") }).strict(),
-  z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
+  z.object({ ...envelope, desktop, op: z.literal("grants.list") }).strict(),
+  z.strictObject({ ...envelope, op: z.literal("devices.projects"), controllerId: uuid, choice: PersonalProjectChoiceSchema.optional() }),
   z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
+  z.strictObject({ ...envelope, op: z.literal("grants.watch"), hostId: uuid, profileId: uuid }),
+  z.strictObject({ ...envelope, desktop, op: z.literal("grants.ask"), controllerId: uuid, epoch: z.int().positive(), consent: z.enum(["full-terminal", "untracked-files"]) }),
+  z.strictObject({ ...envelope, op: z.literal("grants.answer"), questionId: uuid, decision: z.enum(["allow", "deny", "terminal"]) }),
+  z.strictObject({ ...envelope, desktop, op: z.literal("grants.untracked-files"), controllerId: uuid, allowed: z.boolean(), expect: expectedGrant }),
+  z.strictObject({ ...envelope, desktop, op: z.literal("grants.full-terminal"), controllerId: uuid, allowed: z.boolean(), expect: expectedGrant }),
   z.object({ ...envelope, op: z.literal("pairing.pending") }).strict(),
   z.object({
     ...envelope, op: z.literal("pairing.approve"), pairingId: uuid,
@@ -135,6 +153,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("repositories.approve"), github: RemoteGithubProjectSchema.optional(), repositoryId: z.string().min(1).max(256), root: z.string().min(1).max(4096) }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.github"), repositoryId: z.string().min(1).max(256), project: RemoteGithubProjectSchema }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.retire"), repositoryId: z.string().min(1).max(256) }).strict(),
+  z.strictObject({ ...envelope, op: z.literal("clone-key"), file: z.string().min(1).max(4096).nullable().optional() }),
   z.object({ ...envelope, op: z.literal("preparation.show") }).strict(),
   z.object({ ...envelope, op: z.literal("preparation.folder"), folder: z.string().min(1).max(4096).nullable() }).strict(),
   z.object({ ...envelope, op: z.literal("preparation.allow"), controllerId: uuid, preparation: RemotePreparationSchema }).strict(),
@@ -151,9 +170,9 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
     deleteBranch: z.boolean(), discardChanges: z.boolean(),
   }).strict(),
   z.object({ ...envelope, op: z.literal("relay.invite"), mode: z.enum(["pair", "reentry"]).optional() }).strict(),
-  z.object({ ...envelope, op: z.literal("relay.review") }).strict(),
+  z.object({ ...envelope, op: z.literal("relay.review"), invitationId: encoded(16).optional() }).strict(),
   z.object({
-    ...envelope, op: z.literal("relay.approve"), pairingId: uuid, code: z.string().min(6).max(7),
+    ...envelope, op: z.literal("relay.approve"), organizationMachine: uuid.optional(), pairingId: uuid, code: z.string().min(6).max(7),
     repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7)),
     preparation: RemotePreparationSchema.optional(),
     ownWorkspaces: z.literal(true).optional(),
@@ -252,8 +271,17 @@ export class HostAdminChannel {
 
   constructor(private readonly deps: {
     prepareUpdate?: () => boolean;
-    profileRoot: string; runtimeDir: string; admin: HostAdmin; status: () => HostStatus; requestStop?: () => void; idleMs?: number;
+    /** The app exposes invitation actions only. Null means access has ended. */
+    macProjects?: () => readonly string[] | null;
+    profileRoot: string; runtimeDir: string;
+    /** Null while Zeros is being updated: only status and stop are answered. */
+    admin: HostAdmin | null; status: () => HostStatus; requestStop?: () => void; idleMs?: number;
   }) {}
+
+  private get admin(): HostAdmin {
+    if (!this.deps.admin) throw new HostUpdatingError();
+    return this.deps.admin;
+  }
 
   private get idleMs() {
     return this.deps.idleMs ?? IDLE_MS;
@@ -264,7 +292,7 @@ export class HostAdminChannel {
   }
 
   async start(): Promise<void> {
-    if (this.server) return;
+    if (this.server || this.deps.macProjects?.() === null) return;
     const windows = process.platform === "win32";
     const { dir, tokenFile, endpointFile } = hostAdminPaths(this.deps.runtimeDir);
     const location = windows ? windowsPipe(dir) : preparePrivateSocket(this.deps.runtimeDir, ADMIN_DIR, ADMIN_SOCKET, LABEL);
@@ -313,6 +341,33 @@ export class HostAdminChannel {
     }
   }
 
+  private desktop?: Socket;
+  private question?: { id: string; end(choice: ConsentDecision): void };
+
+  private ask(owner: Socket, request: Extract<AdminRequest, { op: "grants.ask" }>): Promise<HostAdminResult> {
+    const desktop = this.desktop;
+    if (!desktop) return Promise.resolve({ ok: true, decision: "terminal" });
+    const device = this.admin.listControllers().find(row => row.controllerId === request.controllerId &&
+      row.epoch === request.epoch && !row.revokedAt && (row.expiresAt === undefined || row.expiresAt > Date.now()));
+    if (!device?.deviceName || this.question) return Promise.resolve({ ok: true, decision: "deny" });
+    const id = randomUUID();
+    return new Promise(resolve => {
+      const end = (decision: ConsentDecision) => {
+        if (this.question?.id !== id) return;
+        this.question = undefined;
+        clearTimeout(timer);
+        owner.off("close", cancel);
+        if (!desktop.destroyed) desktop.write(encodeRemoteFrame({ type: "dismiss", id }));
+        resolve({ ok: true, decision });
+      };
+      const cancel = () => end("deny");
+      const timer = setTimeout(cancel, 90_000);
+      owner.once("close", cancel);
+      this.question = { id, end };
+      desktop.write(encodeRemoteFrame({ type: "question", id, consent: request.consent, device: device.deviceName }));
+    });
+  }
+
   private accept(socket: Socket): void {
     if (!this.server) {
       socket.destroy();
@@ -345,7 +400,7 @@ export class HostAdminChannel {
         const answer = answering = answering.then(async () => {
           if (socket.destroyed) return;
           socket.setTimeout(0);
-          const result = await this.handle(request);
+          const result = await this.handle(request, socket);
           if (socket.destroyed) {
             if (result.ok && "stopping" in result && request.op === "stop-if-idle") this.deps.requestStop?.();
             return;
@@ -358,7 +413,7 @@ export class HostAdminChannel {
             return;
           }
           socket.write(reply);
-          socket.setTimeout(this.idleMs);
+          if (socket !== this.desktop) socket.setTimeout(this.idleMs);
         }).catch(() => {
           // An answer that cannot be sent ends only this connection; the chain stays settled.
           socket.destroy();
@@ -383,8 +438,15 @@ export class HostAdminChannel {
     return sameHex(request.token, expected) ? expected : null;
   }
 
-  private async handle(request: AdminRequest): Promise<HostAdminResult> {
+  private async handle(request: AdminRequest, socket: Socket): Promise<HostAdminResult> {
     try {
+      if (!this.deps.admin && !["status", "stop", "stop-if-idle"].includes(request.op)) return { ok: false, reason: "updating", message: HOST_UPDATING };
+      const mac = this.deps.macProjects?.();
+      if (this.deps.macProjects && (!mac || !["relay.invite", "relay.review", "relay.approve", "relay.refuse"].includes(request.op)))
+        return { ok: false, reason: "not-available" };
+      if ("desktop" in request && request.desktop &&
+          !this.admin.desktop?.owns?.(request.desktop.account, request.desktop.controllerId))
+        return { ok: false, reason: "not-available" };
       switch (request.op) {
         case "stop":
           return this.deps.requestStop ? { ok: true, stopping: true } : { ok: false, reason: "invalid-request" };
@@ -395,16 +457,59 @@ export class HostAdminChannel {
             this.deps.prepareUpdate?.() === true ? { ok: true, stopping: true } : { ok: false, reason: "not-available" };
         case "status":
           return { ok: true, status: this.deps.status() };
-        case "grants.list":
-          return { ok: true, grants: this.deps.admin.listControllers() };
+        case "devices.projects":
+          if (!this.admin.personalProjects) return { ok: false, reason: "not-available" };
+          try {
+            return { ok: true, projects: this.admin.personalProjects(request.controllerId, request.choice) };
+          } catch (error) {
+            return { ok: false, reason: "invalid-grant", message: (error as Error).message };
+          }
+        case "grants.list": {
+          const enrollment = request.desktop && this.admin.enrollment?.show();
+          return { ok: true, grants: this.admin.listControllers(),
+            ...(request.desktop && { enrolled: !!enrollment, personal: enrollment?.kind === "personal" }) };
+        }
         case "grants.revoke": {
-          const grant = this.deps.admin.revokeController(request.controllerId);
+          const grant = this.admin.revokeController(request.controllerId);
           return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
         }
+        case "grants.watch": {
+          const { hostId, profileId } = this.deps.status();
+          if (this.desktop || request.hostId !== hostId || request.profileId !== profileId) return { ok: false, reason: "not-available" };
+          this.desktop = socket;
+          socket.once("close", () => {
+            this.desktop = undefined;
+            this.question?.end("deny");
+          });
+          return { ok: true, listening: true };
+        }
+        case "grants.ask":
+          return this.ask(socket, request);
+        case "grants.answer":
+          if (socket !== this.desktop || this.question?.id !== request.questionId) return { ok: false, reason: "not-available" };
+          this.question.end(request.decision);
+          return { ok: true, listening: true };
+        case "grants.untracked-files":
+        case "grants.full-terminal":
+          try {
+            const expected = request.expect;
+            if (expected && !this.admin.listControllers().some(row => row.controllerId === request.controllerId &&
+              row.hostId === expected.hostId && row.profileId === expected.profileId && row.epoch === expected.epoch))
+              return { ok: false, reason: "unknown-controller", message: "The device changed. Try again." };
+            if (request.op === "grants.untracked-files") {
+              this.admin.setUntrackedFiles(request.controllerId, request.allowed);
+              return { ok: true, untrackedFiles: request.allowed };
+            }
+            this.admin.setFullTerminal(request.controllerId, request.allowed);
+          } catch (error) {
+            if (!(error instanceof HostControllerError)) throw error;
+            return { ok: false, reason: "unknown-controller", message: error.message };
+          }
+          return { ok: true, fullTerminal: request.allowed };
         case "pairing.pending":
-          return { ok: true, pairings: this.deps.admin.pendingPairings() };
+          return { ok: true, pairings: this.admin.pendingPairings() };
         case "pairing.approve": {
-          const approval = this.deps.admin.approvePairing(request.pairingId, {
+          const approval = this.admin.approvePairing(request.pairingId, {
             repositories: request.repositories, ...(request.preparation && { preparation: request.preparation }),
             ...(request.ownWorkspaces && { ownWorkspaces: true }),
             ...(request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt }),
@@ -413,57 +518,61 @@ export class HostAdminChannel {
           return { ok: false, reason: approval.reason === "unknown" ? "unknown-pairing" : approval.reason, ...(approval.message ? { message: approval.message } : {}) };
         }
         case "desktop.standing": {
-          const standing = this.deps.admin.desktop?.standing(request.account);
+          const standing = this.admin.desktop?.standing(request.account);
           return standing ? { ok: true, standing } : { ok: false, reason: "not-available" };
         }
         case "desktop.attach": {
           const { pairingId, controllerKey, account } = request;
-          const attached = this.deps.admin.desktop?.attach({ pairingId, controllerKey, account });
+          const attached = this.admin.desktop?.attach({ pairingId, controllerKey, account });
           if (!attached) return { ok: false, reason: "not-available" };
           if (attached.ok) return { ok: true, approved: { controllerId: attached.controllerId, grant: attached.grant } };
           return { ok: false, reason: attached.reason === "unknown" ? "unknown-pairing" : attached.reason, ...(attached.message ? { message: attached.message } : {}) };
         }
         case "pairing.refuse":
-          return this.deps.admin.refusePairing(request.pairingId) ? { ok: true, refused: true } : { ok: false, reason: "unknown-pairing" };
+          return this.admin.refusePairing(request.pairingId) ? { ok: true, refused: true } : { ok: false, reason: "unknown-pairing" };
         case "repositories.list":
-          return { ok: true, repositories: this.deps.admin.listRepositories() };
+          return { ok: true, repositories: this.admin.listRepositories() };
         case "repositories.github":
         case "repositories.approve":
           try {
-            if (request.op === "repositories.github") this.deps.admin.confirmGithub(request.repositoryId, request.project);
-            else this.deps.admin.approveRepository(request.repositoryId, request.root, request.github);
+            if (request.op === "repositories.github") this.admin.confirmGithub(request.repositoryId, request.project);
+            else this.admin.approveRepository(request.repositoryId, request.root, request.github);
           } catch (error) {
             return { ok: false, reason: "repository-refused", message: (error as Error).message };
           }
-          return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)!,
-            ...(request.op === "repositories.approve" && !request.github && { suggestion: this.deps.admin.suggestedGithub(request.repositoryId) }) };
+          return { ok: true, repository: this.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)!,
+            ...(request.op === "repositories.approve" && !request.github && { suggestion: this.admin.suggestedGithub(request.repositoryId) }) };
         case "repositories.retire":
-          if (!this.deps.admin.retireRepository(request.repositoryId)) return { ok: false, reason: "unknown-repository" };
-          return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
+          if (!this.admin.retireRepository(request.repositoryId)) return { ok: false, reason: "unknown-repository" };
+          return { ok: true, repository: this.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
+        case "clone-key":
+          if (!this.admin.cloneKey) return { ok: false, reason: "not-available" };
+          try { return { ok: true, cloneKeySet: this.admin.cloneKey(request.file) }; }
+          catch (error) { return { ok: false, reason: "preparation-refused", message: (error as Error).message }; }
         case "preparation.show":
-          return { ok: true, preparation: this.deps.admin.preparationFolder() };
+          return { ok: true, preparation: this.admin.preparationFolder() };
         case "preparation.folder":
         case "preparation.allow":
           try {
             return request.op === "preparation.folder"
-              ? { ok: true, preparation: this.deps.admin.setPreparationFolder(request.folder) }
-              : { ok: true, grant: this.deps.admin.allowPreparation(request.controllerId, request.preparation) };
+              ? { ok: true, preparation: this.admin.setPreparationFolder(request.folder) }
+              : { ok: true, grant: this.admin.allowPreparation(request.controllerId, request.preparation) };
           } catch (error) {
             return { ok: false, reason: "preparation-refused", message: (error as Error).message };
           }
         case "preparation.withdraw": {
           let grant: RemoteGrant | undefined;
-          try { grant = this.deps.admin.withdrawPreparation(request.controllerId); }
+          try { grant = this.admin.withdrawPreparation(request.controllerId); }
           catch (error) { return { ok: false, reason: "preparation-refused", message: (error as Error).message }; }
           return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
         }
         case "enrollment.show":
-          return this.deps.admin.enrollment ? { ok: true, enrollment: this.deps.admin.enrollment.show() } : { ok: false, reason: "not-available" };
+          return this.admin.enrollment ? { ok: true, enrollment: this.admin.enrollment.show() } : { ok: false, reason: "not-available" };
         case "enrollment.place":
         case "enrollment.owners":
         case "enrollment.assign":
         case "enrollment.editable": {
-          const { enrollment } = this.deps.admin;
+          const { enrollment } = this.admin;
           if (!enrollment) return { ok: false, reason: "not-available" };
           try {
             if (request.op === "enrollment.editable") return { ok: true, editable: enrollment.editable(request.accountId) };
@@ -477,25 +586,34 @@ export class HostAdminChannel {
           }
         }
         case "workspaces.list":
-          return this.deps.admin.workspaces ? { ok: true, workspaces: this.deps.admin.workspaces.list() } : { ok: false, reason: "not-available" };
+          return this.admin.workspaces ? { ok: true, workspaces: this.admin.workspaces.list() } : { ok: false, reason: "not-available" };
         case "workspaces.retire":
-          return this.deps.admin.workspaces
-            ? { ok: true, retired: this.deps.admin.workspaces.retire(request.workspaceId, request.generation) }
+          return this.admin.workspaces
+            ? { ok: true, retired: this.admin.workspaces.retire(request.workspaceId, request.generation) }
             : { ok: false, reason: "not-available" };
         case "workspaces.remove": {
           const { workspaceId, generation, deleteBranch, discardChanges } = request;
-          return this.deps.admin.workspaces
-            ? { ok: true, removal: await this.deps.admin.workspaces.remove(workspaceId, generation, { deleteBranch, discardChanges }) }
+          return this.admin.workspaces
+            ? { ok: true, removal: await this.admin.workspaces.remove(workspaceId, generation, { deleteBranch, discardChanges }) }
             : { ok: false, reason: "not-available" };
         }
-        case "relay.invite":
-          return this.deps.admin.relay ? { ok: true, invitation: await this.deps.admin.relay.invite(request.mode ?? "pair") } : { ok: false, reason: "not-available" };
+        case "relay.invite": {
+          const relay = this.admin.relay;
+          if (!relay || (mac && request.mode === "reentry")) return { ok: false, reason: "not-available" };
+          const invitation = await relay.invite(request.mode ?? "pair");
+          if (mac && (!this.server || !this.deps.macProjects?.())) return { ok: false, reason: "not-available" };
+          return { ok: true, invitation };
+        }
         case "relay.review":
-          return this.deps.admin.relay ? { ok: true, offer: this.deps.admin.relay.review() ?? null } : { ok: false, reason: "not-available" };
+          if (request.invitationId && !this.admin.relay?.inviting(request.invitationId)) return { ok: false, reason: "not-available" };
+          return this.admin.relay ? { ok: true, offer: this.admin.relay.review() ?? null } : { ok: false, reason: "not-available" };
         case "relay.approve": {
-          if (!this.deps.admin.relay) return { ok: false, reason: "not-available" };
-          const { pairingId, code, repositories, preparation, expiresAt, ownWorkspaces } = request;
-          const paired = this.deps.admin.relay.approve(pairingId, code, {
+          if (!this.admin.relay) return { ok: false, reason: "not-available" };
+          const { pairingId, code, repositories, preparation, expiresAt, ownWorkspaces, organizationMachine } = request;
+          const paired = this.admin.relay.approve(pairingId, code, mac ? {
+            repositories: Object.fromEntries(mac.map(repository => [repository, ["read", "run-agent"]])),
+          } : {
+            ...(organizationMachine && { organizationMachine }),
             repositories, ...(preparation && { preparation }), ...(expiresAt === undefined ? {} : { expiresAt }), ...(ownWorkspaces && { ownWorkspaces }),
           });
           if (paired === "outdated-controller") return { ok: false, reason: paired };
@@ -503,8 +621,8 @@ export class HostAdminChannel {
           return paired === "refused" ? { ok: false, reason: "pairing-refused" } : { ok: true, paired };
         }
         case "relay.refuse":
-          if (!this.deps.admin.relay) return { ok: false, reason: "not-available" };
-          this.deps.admin.relay.refuse(request.invitationId);
+          if (!this.admin.relay) return { ok: false, reason: "not-available" };
+          this.admin.relay.refuse(request.invitationId);
           return { ok: true, refused: true };
       }
     } catch {
@@ -628,11 +746,64 @@ export async function callHostAdmin(
             finish(new HostAdminChannelError("Something other than this profile's host answered."));
           else if ("status" in value.result && value.result.status.profileRoot !== layout.root)
             finish(new HostAdminChannelError("A host for another profile answered."));
+          else if (!value.result.ok && value.result.reason === "updating") finish(new HostUpdatingError());
           else finish(null, value.result);
         }
       } catch (error) {
         finish(error as Error);
       }
+    });
+  });
+}
+
+const question = z.strictObject({ type: z.literal("question"), id: uuid, consent: z.enum(["untracked-files", "full-terminal"]), device: RemoteDeviceNameSchema });
+export type DeviceQuestion = z.infer<typeof question>;
+export type ConsentDecision = "allow" | "deny" | "terminal";
+
+// The host's private admin socket is separate from both controller transports. A reply only answers
+// the command waiting on that host. The app can't pick a device or issue a grant through this channel.
+export async function watchDeviceConsent(
+  root: string, identity: { profileId: string; hostId: string }, signal: AbortSignal,
+  ask: (question: DeviceQuestion, signal: AbortSignal) => Promise<ConsentDecision>,
+): Promise<void> {
+  const layout = hostProfileLayout(root);
+  assertHostProfilePathsSafe(layout);
+  const { token, socketPath } = readUnixEndpoint(layout);
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const socket = createConnection(socketPath);
+    const decoder = new RemoteFrameDecoder();
+    let active: AbortController | undefined;
+    const stop = () => { active?.abort(); socket.destroy(); };
+    signal.addEventListener("abort", stop, { once: true });
+    socket.on("error", stop);
+    socket.on("close", () => {
+      active?.abort();
+      signal.removeEventListener("abort", stop);
+      reject(new HostAdminChannelError("Consent channel closed."));
+    });
+    const send = (request: HostAdminOp) => socket.write(encodeRemoteFrame({ type: "admin", id: "owner", token, profileRoot: root, ...request }));
+    socket.setTimeout(5000, stop);
+    socket.once("connect", () => send({ op: "grants.watch", hostId: identity.hostId, profileId: identity.profileId }));
+    socket.on("data", (chunk: Buffer) => {
+      try {
+        for (const frame of decoder.push(chunk) as Array<{ type: string; result?: HostAdminResult }>) {
+          if (frame.type === "result") {
+            if (!frame.result?.ok) return stop();
+            socket.setTimeout(0);
+            resolve();
+          } else if (frame.type === "dismiss") {
+            active?.abort();
+            active = undefined;
+          } else {
+            const query = question.parse(frame);
+            const held = active = new AbortController();
+            void ask(query, held.signal).catch(() => "deny" as const).then(decision => {
+              if (!held.signal.aborted) send({ op: "grants.answer", questionId: query.id, decision });
+            });
+          }
+        }
+      } catch { stop(); }
     });
   });
 }

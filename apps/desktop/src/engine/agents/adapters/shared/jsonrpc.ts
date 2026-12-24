@@ -64,6 +64,11 @@ export class JsonRpcRequestError extends Error {
   }
 }
 
+/** The client's stream ended, or it was closed, before the answer: the process may still be ending. */
+export class JsonRpcClosedError extends Error {
+  readonly name = "JsonRpcClosedError";
+}
+
 export interface InboundRequestContext {
   /** The peer-authored JSON-RPC id. Exposing it lets adapters correlate a
    * later serverRequest/resolved notification with the UI resolver they
@@ -149,7 +154,7 @@ export class JsonRpcStdioClient {
   ): Promise<T> {
     if (this.closed) {
       return Promise.reject(
-        new Error(`[${this.logTag}] cannot send ${method}: client is closed`),
+        new JsonRpcClosedError(`[${this.logTag}] cannot send ${method}: client is closed`),
       );
     }
     const id = this.nextId++;
@@ -199,7 +204,7 @@ export class JsonRpcStdioClient {
   close(reason = "client closed"): void {
     if (this.closed) return;
     this.closed = true;
-    const err = new Error(`[${this.logTag}] ${reason}`);
+    const err = new JsonRpcClosedError(`[${this.logTag}] ${reason}`);
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
       pending.reject(err);

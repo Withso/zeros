@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { runRelayHost } from "../../../../src/engine/host/relay-host";
 import { RealHostEnginePort } from "../../../../src/engine/host/engine-port";
 import { runInternalHost } from "../../../../src/engine/host/internal-launch";
 import { HostReceiptLedger } from "../../../../src/engine/host/receipt-ledger";
@@ -40,10 +41,25 @@ for (const name of ["startTurn", "upsertChatIfOwnedOrAbsent"] as const) {
   };
 }
 
-const [kind, ...args] = process.argv.slice(2);
-// Loaded by name: the program's type check is the engine's, not Electron's.
-const relay: string = "../../../../src/engine/host/installed-relay";
-const run: Promise<number> = kind === "host" ? import(relay).then((module: { runInstalledRelay(): Promise<number> }) => module.runInstalledRelay())
+async function startRelay() {
+  // Keep a literal for Bun's bundler, but type-check installed-relay with the engine's libraries.
+  const relay: { runInstalledRelay(): Promise<number> } = await import("../../../../src/engine/host/installed-relay" as string);
+  return relay.runInstalledRelay();
+}
+
+// fork() passes the module path. A compiled Bun executable also supplies its own entry.
+const [kind, ...args] = process.argv.slice(process.argv[2] === process.argv[1] ? 3 : 2);
+if (process.env.ZEROS_TEST_RECOVERY_BUN && !process.versions.bun) throw new Error("Expected a Bun process");
+const run = kind === "host" ? startRelay()
+  : kind === "connector" ? runRelayHost(args.slice(2), {
+    secret: async () => process.env.ZEROS_TEST_RECOVERY_PHRASE!,
+    unlockStore: { platform: "linux", exists: () => false },
+    account: {
+      home: args[1], secret: async () => process.env.ZEROS_TEST_CLI_PHRASE!,
+      send: (url, init) => fetch(args[0] + new URL(url).pathname, { method: init.method, body: init.body }),
+    },
+    lines: { [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<string>>(() => {}) }) },
+  })
   : runInternalHost(["start", "--profile", args[0]!, ...(args[1] ? ["--terminal"] : [])], { secret: async () => process.env.ZEROS_TEST_RECOVERY_PHRASE!, bubblewrap: args[1] });
 void run.then(code => process.exit(code), error => {
   process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);

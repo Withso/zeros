@@ -1,4 +1,4 @@
-import { DEVICE_SOCKET_LIVENESS_FEATURE, LocalCommandEventSchemas, type LocalCommandDevice } from "@zeros/protocol/local-commands";
+import { DEVICE_MAY_HAVE_RUN_FEATURE, DEVICE_SOCKET_LIVENESS_FEATURE, LocalCommandEventSchemas, type LocalCommandDevice } from "@zeros/protocol/local-commands";
 import type { AccountStreamTopicFallback, AccountStreamTopicHandler } from "../cloud-account-stream/topics";
 import type { DeviceEvent } from "./control";
 
@@ -51,7 +51,8 @@ export function deviceTopicEvents(deps: {
         subscribed: (ready, features) => {
           unanswered = 0;
           const parsed = parse("ready", ready);
-          topic.push(parsed ? { ...parsed, ...(features?.includes(DEVICE_SOCKET_LIVENESS_FEATURE) ? { socketLiveness: true } : {}) } : { end: true });
+          topic.push(parsed ? { ...parsed, ...(features?.includes(DEVICE_SOCKET_LIVENESS_FEATURE) ? { socketLiveness: true } : {}),
+            ...(features?.includes(DEVICE_MAY_HAVE_RUN_FEATURE) ? { mayHaveRun: true } : {}) } : { end: true });
         },
         message: (event, data) => { const parsed = parse(event, data); if (parsed) topic.push(parsed); },
         // Before ready nothing was delivered: the topic subscribes again or falls back by itself, and a revocation is

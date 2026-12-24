@@ -2,12 +2,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { spawn as pty } from "node-pty";
+import { changed, copiesIn, databases, failingProgram } from "./failing-version.mjs";
 import reasons from "./native-reasons.json" with { type: "json" };
 import steps from "./native-steps.json" with { type: "json" };
 
@@ -28,6 +30,7 @@ const script = join(install, "zeros.cjs"), repo = join(work, "repo");
 const ps = join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
 const shell = windows ? ps : "/bin/sh";
 const prefix = windows ? ["-NoProfile", "-File"] : [];
+const PRESSED = "0.5.0";
 export const summary = { ok: false, step: "arguments" };
 
 export function mark(step) {
@@ -57,14 +60,14 @@ const json = file => JSON.parse(readFileSync(file, "utf8"));
 const save = data => writeFileSync(state, JSON.stringify(data), { mode: 0o600 });
 const inode = path => String(lstatSync(path, { bigint: true }).ino);
 
-async function wait(check, ms = 90000) {
+async function wait(check, ms = 90000, pause = 500) {
   const deadline = Date.now() + ms;
   do {
     try {
       const value = await check();
       if (value) return value;
     } catch (error) { if (error instanceof Refused) throw error; }
-    await sleep(500);
+    await sleep(pause);
   } while (Date.now() < deadline);
   throw Error("deadline");
 }
@@ -97,24 +100,30 @@ function prompt(args, answers) {
 function build() {
   const key = generateKeyPairSync("ed25519").privateKey;
   const first = join(work, "first"), second = join(work, "second"), third = join(work, "third");
-  const release = (version, dest, extra) => run(process.execPath, ["scripts/build-internal-release.mjs", version, dest, ...extra], 0,
-    { input: key.export({ type: "pkcs8", format: "pem" }) });
+  const release = (version, dest, extra, name = "") => run(process.execPath, ["scripts/build-internal-release.mjs", version, dest, ...extra], 0,
+    { input: key.export({ type: "pkcs8", format: "pem" }), env: { ...process.env, ZEROS_BUILD_NAME: name } });
   release("1", first, ["--standalone"]);
   release("2", second, []);
-  // A validly signed candidate whose service refuses startup exercises the real rollback.
-  mkdirSync(third);
-  const payload = JSON.parse(json(join(second, "release.json")).payload);
-  payload[3] = 3;
-  for (const file of payload[4]) {
-    const original = readFileSync(join(second, file.name));
-    const refuse = 'if (process.argv[2] === "host" && process.argv[3] === "service" && ["start", "run"].includes(process.argv[4])) { process.exitCode = 73; return; }\n';
-    const bytes = file.name === "zeros.cjs" ? Buffer.from(original.toString().replace(/^#![^\n]*\n/, line => line + refuse)) : original;
-    writeFileSync(join(third, file.name), bytes);
-    file.bytes = bytes.length;
-    file.digest = createHash("sha256").update(bytes).digest("hex");
-  }
-  const text = JSON.stringify(payload);
-  writeFileSync(join(third, "release.json"), JSON.stringify({ payload: text, signature: sign(null, Buffer.from(text), key).toString("base64url") }));
+  release("5", join(work, "fifth"), [], PRESSED);
+  // Validly signed candidates that migrate the databases and never serve exercise the real way back.
+  const failing = (folder, version, when) => {
+    mkdirSync(folder);
+    const payload = JSON.parse(json(join(second, "release.json")).payload);
+    payload[3] = version;
+    for (const file of payload[4]) {
+      const original = readFileSync(join(second, file.name));
+      // With a Relay the real host is a child that starts host.cjs itself, so the fault is in there. The launcher would refuse that file.
+      const bytes = file.name === "zeros.cjs" ? Buffer.from('#!/usr/bin/env node\nrequire("./host.cjs");\n')
+        : file.name === "host.cjs" ? Buffer.concat([Buffer.from(failingProgram(when)), original]) : original;
+      writeFileSync(join(folder, file.name), bytes);
+      file.bytes = bytes.length;
+      file.digest = createHash("sha256").update(bytes).digest("hex");
+    }
+    const text = JSON.stringify(payload);
+    writeFileSync(join(folder, "release.json"), JSON.stringify({ payload: text, signature: sign(null, Buffer.from(text), key).toString("base64url") }));
+  };
+  failing(third, 3, "service");
+  failing(join(work, "fourth"), 4, "host");
   assert.equal(JSON.parse(run(process.execPath, [join(third, "zeros.cjs"), "host", "doctor", "--json"])).git, true);
   for (const [verb, ...flags] of [["start"], ["run"], ["run", "--detached"]])
     run(process.execPath, ["--no-global-search-paths", join(third, "zeros.cjs"), "host", "service", verb, "--profile", profile, ...flags], 73);
@@ -158,11 +167,11 @@ function initialCheckout() {
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture");
 }
 
-export async function connect(controller, hostId) {
+export async function connect(controller, hostId, announce) {
   let last;
   try {
     return await wait(async () => {
-      last = await controller.connect(hostId);
+      last = await controller.connect(hostId, announce && { announce });
       if (!last.ok && last.reading.state !== "unreachable") requireSuccess(last);
       return last.ok && last.session;
     });
@@ -197,22 +206,101 @@ export async function terminal(controller, hostId, checkout) {
   } finally { controller.shutdown(); }
 }
 
-async function localTerminal(current) {
+/** A controller paired with this host over its local socket. */
+async function pairLocally(current) {
   const { directController } = require("../../apps/desktop/electron/remote-hosts/direct-controller.ts");
   const { fixtureSealing } = require("../../apps/desktop/electron/remote-hosts/__tests__/controller-fixtures.ts");
   const { callHostAdmin } = require("../../apps/desktop/src/engine/host/admin-channel.ts");
   const controller = directController(join(work, "peer"), "peer", fixtureSealing());
   try {
+    if (!existsSync(repo)) initialCheckout();
     host("repositories", "approve", "web", repo);
     let code;
     const paired = controller.pair({ carrier: "local", profileId: current.profileId, controllerName: "Test",
       confirmCode: async view => { code = view.code; return true; } });
     await wait(async () => code && (await callHostAdmin(profile, { op: "pairing.pending" })).pairings?.some(p => p.state === "confirmed"));
-    await prompt(["connect", code], [["Capabilities for web", "read edit create-workspace terminal"], ["Type yes to approve", "yes"]]);
+    await prompt(["connect", code], [["Capabilities for web", "read edit create-workspace terminal run-agent"], ["Type yes to approve", "yes"]]);
     const result = await paired;
     assert.equal(requireSuccess(result).host.hostId, current.hostId);
-    await terminal(controller, current.hostId, repo);
-  } finally { controller.shutdown(); }
+    return controller;
+  } catch (error) { controller.shutdown(); throw error; }
+}
+
+async function localTerminal(current) {
+  const controller = await pairLocally(current);
+  try { await terminal(controller, current.hostId, repo); } finally { controller.shutdown(); }
+  return controller;
+}
+
+/** Somebody presses Update on a paired device. The system's own updater does the rest. */
+async function press(controller, before) {
+  const dest = { kind: "host", hostId: before.hostId };
+  const session = () => connect(controller, before.hostId, ["agent-sessions"]);
+  // The host goes away and comes back meanwhile, so no answer is no failure.
+  const show = async () => {
+    const connected = await controller.connect(before.hostId, { announce: ["agent-sessions"] });
+    const answer = connected.ok && await connected.session.read("hostUpdate.show", dest, {});
+    return answer && answer.ok && answer.result;
+  };
+  const feed = createServer((request, response) => {
+    const file = join(work, "fifth", basename(request.url));
+    if (!existsSync(file)) return response.writeHead(404).end();
+    createReadStream(file).pipe(response);
+  });
+  await new Promise(done => feed.listen(0, "127.0.0.1", done));
+  try {
+    mark("update feed");
+    writeFileSync(join(install, "update-policy.json"), JSON.stringify({ enabled: true, port: feed.address().port }), { mode: 0o600 });
+    const offered = await wait(async () => {
+      const shown = await show();
+      return shown && shown.available && shown;
+    });
+    assert.deepEqual(offered, { version: "Build 2", available: PRESSED, state: "idle" });
+    mark("pressed update");
+    assert.equal(requireSuccess(await (await session()).operate("hostUpdate.start", dest, {})).result.version, PRESSED);
+    const done = await wait(async () => {
+      const shown = await show();
+      return shown && shown.lastUpdate && shown.state === "idle" && shown;
+    }, 420000).catch(error => { explainService(); throw error; });
+    assert.equal(done.version, PRESSED);
+    assert.equal(done.available, undefined);
+    assert.equal(done.lastUpdate.outcome, "updated");
+  } finally {
+    controller.shutdown();
+    feed.closeAllConnections();
+    feed.close();
+  }
+  mark("pressed version");
+  assert.match(cli("build-version"), /version 5$/);
+  return serving(before);
+}
+
+/**
+ * On Windows a task's program gets a console window, and closing it ends a start or an update. Zeros' tasks start
+ * through a program that has none, so none may ever show. Null elsewhere.
+ */
+function watchWindows() {
+  if (!windows) return null;
+  const name = "build.zeros.windows." + id, schtasks = join(process.env.SystemRoot, "System32/schtasks.exe");
+  const report = join(work, "windows.json"), stop = join(work, "windows.stop"), command = join(work, "watch.cmd");
+  writeFileSync(command, `@"${ps}" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${resolve("scripts/internal-release/native-windows-watch.ps1")}" -Install "${install}" -Report "${report}" -Stop "${stop}"\r\n`);
+  // Interactive: it runs where the person's windows are, not where this test does.
+  run(schtasks, ["/Create", "/TN", name, "/TR", `"${command}"`, "/SC", "ONCE", "/ST", "23:59", "/IT", "/F"]);
+  const remove = () => spawnSync(schtasks, ["/Delete", "/TN", name, "/F"], { windowsHide: true });
+  try { run(schtasks, ["/Run", "/TN", name]); } catch (error) { remove(); throw error; }
+  return async () => {
+    try {
+      writeFileSync(stop, "");
+      await wait(() => existsSync(report));
+      const { found, windows: seen } = json(report);
+      summary.windows = { found, seen: seen.length, longest: Math.max(0, ...seen.map(({ seconds }) => seconds)), open: seen.filter(({ open }) => open).length };
+      if (process.env.ZEROS_BATCH_ID) process.stderr.write("ZEROS_NATIVE_WINDOWS=" + JSON.stringify(summary.windows) + "\n");
+      if (!found || seen.length) {
+        detail(found ? "windows: " + seen.map(({ seconds, command }) => seconds + " s " + command).join(" | ") : "the watch could not see its own window");
+        throw Error("console windows");
+      }
+    } finally { remove(); }
+  };
 }
 
 function checkOwner(record) {
@@ -288,6 +376,8 @@ export async function verify(record = json(state), reconnect) {
   checkOwner(record);
   mark("restored host");
   const before = phase === "same-session" ? record.before : await serving(record.before);
+  const windowsClosed = watchWindows();
+  let controller = reconnect?.controller;
   if (windows) {
     mark("relay reentry");
     await reconnect(before);
@@ -301,30 +391,68 @@ export async function verify(record = json(state), reconnect) {
     summary.power = true;
   } else {
     mark("host terminal");
-    await localTerminal(before);
+    controller = await localTerminal(before);
     summary.terminal = true;
   }
-  const update = (folder, expected) => run(windows ? ps : launcher,
-    [...(windows ? [...prefix, launcher] : []), "update", join(work, folder)], expected);
+  const program = windows ? ps : launcher, updating = folder => [...(windows ? [...prefix, launcher] : []), "update", join(work, folder)];
+  const update = (folder, expected) => run(program, updating(folder), expected);
   mark("service update");
+  const atFirst = databases(profile);
   update("second", 0);
   mark("updated host");
   const second = await serving(before);
   assert.match(cli("build-version"), /version 2$/);
+  assert.match(readFileSync(join(profile, "logs", "service.log"), "utf8"), /Zeros is being updated\. No device can use this computer/);
   if (windows) { mark("updated relay"); await reconnect(second); }
   summary.updated = true;
+  // A start writes to some tables by itself. Every other one must be exactly as it was.
+  const kept = databases(profile), own = new Set(changed(atFirst, kept));
+  const unchanged = () => {
+    const now = databases(profile);
+    assert.deepEqual(changed(kept, now).filter(table => !own.has(table)), []);
+    for (const table of own) assert.ok(kept[table]?.sql === now[table]?.sql && !!kept[table]?.rows === !!now[table]?.rows, table);
+    assert.deepEqual(copiesIn(profile), copies);
+  };
+  const copies = copiesIn(profile);
   mark("rollback");
   assert.match(update("third", 1), /did not start \(exit 73\)/);
   assert.equal(json(join(install, "rejected-build")).version, 3);
   assert.match(cli("build-version"), /version 2$/);
   mark("restored version");
-  const restored = await serving(second);
+  let restored = await serving(second);
+  unchanged();
   if (windows) {
     assert.equal(new Set([record.before, before, second, restored].map(host => host.bootId)).size, 4);
     mark("rollback relay");
     await reconnect(restored);
   }
   summary.rolledBack = true;
+  mark("killed rollback");
+  const said = join(work, "updater.txt"), output = openSync(said, "w", 0o600);
+  const updater = spawn(program, updating("fourth"), { cwd: work, stdio: ["ignore", output, output], detached: !windows, windowsHide: true });
+  closeSync(output);
+  let exit;
+  const ended = new Promise(done => updater.once("close", (code, signal) => { exit = code ?? signal; done(); }));
+  // Its version gets two minutes for its whole start. An updater that ends before it goes back leaves nothing to kill.
+  await wait(() => exit !== undefined || ["rollback", "restoring"].includes(json(join(install, "pending-update")).record.phase), 420000, 25)
+    .then(() => assert.equal(exit, undefined))
+    .catch(error => { detail(`updater ${exit === undefined ? "still runs" : "ended with " + exit}: ${readFileSync(said, "utf8")}`); throw error; });
+  if (windows) spawnSync(join(process.env.SystemRoot, "System32/taskkill.exe"), ["/PID", String(updater.pid), "/T", "/F"], { windowsHide: true });
+  else process.kill(-updater.pid, "SIGKILL");
+  await ended;
+  assert.ok(existsSync(join(install, "pending-update")));
+  mark("resumed rollback");
+  update("fourth", 1);
+  assert.ok(!existsSync(join(install, "pending-update")));
+  assert.match(cli("build-version"), /version 2$/);
+  restored = await serving(restored);
+  unchanged();
+  if (windows) { mark("resumed relay"); await reconnect(restored); }
+  summary.resumed = true;
+  restored = await press(controller ?? await pairLocally(restored), restored);
+  if (windows) { mark("pressed relay"); await reconnect(restored); }
+  summary.pressed = true;
+  if (windowsClosed) { mark("console windows"); await windowsClosed(); }
 }
 
 export function cleanup() {

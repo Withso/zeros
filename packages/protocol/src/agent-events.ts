@@ -984,6 +984,9 @@ export interface RequestPermissionRequest {
   /** Optional provider-authored question copy. This changes only the title of
    * the existing PermissionCard; it never selects a different renderer. */
   title?: string;
+  /** What is approved, in full. The existing card shows it in a well that wraps
+   * and scrolls, instead of the detail row, which cuts. */
+  text?: string;
   /** Optional compact context pills inside the existing card (workflow phases
    * today). Their presence replaces the ordinary icon/target detail row. */
   contextItems?: string[];

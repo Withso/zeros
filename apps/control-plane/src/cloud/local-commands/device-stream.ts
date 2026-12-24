@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import type { NotificationHint } from "../notify-user/store.js";
-import { DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, type LocalDeviceBinding } from "./contract.js";
+import { DEVICE_LIVENESS_FEATURE, DEVICE_MAY_HAVE_RUN_FEATURE, DEVICE_SYNC_HINTS_FEATURE, type LocalDeviceBinding } from "./contract.js";
 import { DEVICE_HEARTBEAT_MS, DEVICE_HELD_HEARTBEAT_MS, DEVICE_LIVENESS_HEARTBEAT_MS, type CloudLocalDevices } from "./devices.js";
 import { localCommandDiagnostic, type LocalChannelCloseReason } from "./diagnostics.js";
 import type { CloudLocalDeviceRoutes } from "./routes.js";
@@ -15,7 +15,7 @@ const STREAM_FALLBACK_MS = 60_000;
 const STREAM_SAFETY_MS = 10 * 60_000;
 
 /** The route's opt-in headers, or the device topic's options. */
-export type DeviceStreamOptions = { notifyTurnKey: boolean; syncWanted: boolean; syncHints: boolean; heldHeartbeat: boolean };
+export type DeviceStreamOptions = { notifyTurnKey: boolean; syncWanted: boolean; syncHints: boolean; heldHeartbeat: boolean; mayHaveRun?: boolean };
 export type OpenedDeviceStream = { initial: Awaited<ReturnType<CloudLocalDevices["openStream"]>>; held: boolean;
   hold: ReturnType<NonNullable<CloudLocalDeviceRoutes["presenceLease"]>["hold"]> | undefined;
   /** `user`: the stream's person now, where the topic's socket was reauthenticated since the open. */
@@ -118,7 +118,7 @@ export async function runDeviceStream(deps: CloudLocalDeviceRoutes, opened: Open
   const openedAt = performance.now();
   let closeReason: LocalChannelCloseReason = "client_closed";
   localCommandDiagnostic({ event: "channel_opened", userId, ...identity });
-  let first = true, previousPresence = "", lastHeartbeat = Date.now(), deviceChanged = false, woken = false, targeted = false;
+  let first = true, previousPresence = "", lastHeartbeat = Date.now(), deviceChanged = false, woken = false, targeted = false, askedEachTime = false, waiting = "";
   let beatsSinceRead = 0, failures = 0;
   let snapshot: Awaited<ReturnType<CloudLocalDevices["snapshot"]>> | undefined;
   const unsubscribeDevice = options.syncWanted
@@ -126,6 +126,7 @@ export async function runDeviceStream(deps: CloudLocalDeviceRoutes, opened: Open
   // device-sync-hints-v1: each forwarded change is also a `sync` event, so the Mac reads its connections only then.
   // A NOTIFY can be lost while LISTEN reconnects, so a LISTEN session change counts as one.
   const syncHints = !!unsubscribeDevice && deps.syncHints === true && options.syncHints;
+  const mayHaveRun = options.mayHaveRun === true && deps.requests?.machineTargets === true;
   const unsubscribeSession = syncHints ? deps.signals.sessionChanged(() => { deviceChanged = true; }) : undefined;
   const sent = new Map<string,string>();
   // Only hints observed by this open stream are queued. The database clock
@@ -161,19 +162,23 @@ export async function runDeviceStream(deps: CloudLocalDeviceRoutes, opened: Open
             if (reachableUntil) snapshot = { ...snapshot!, presence: { ...snapshot!.presence, reachableUntil } };
             else read = true;
           }
-          if (read) snapshot = await deps.devices.snapshot(user(), identity, initial.streamId ?? undefined);
+          if (read) snapshot = await deps.devices.snapshot(user(), identity, initial.streamId ?? undefined, deps.requests?.machineTargets);
           if (!snapshot) throw new Error("device_snapshot_missing");
           const encodedPresence = JSON.stringify(snapshot.presence);
           if (first) {
             await write("ready", JSON.stringify({ ...identity, presence: snapshot.presence,
               heartbeatIntervalMs: !initial.streamId ? DEVICE_HEARTBEAT_MS
                 : held && deps.heldHeartbeat && options.heldHeartbeat ? DEVICE_HELD_HEARTBEAT_MS : DEVICE_LIVENESS_HEARTBEAT_MS,
-              ...(initial.streamId || syncHints ? { features: [...(initial.streamId ? [DEVICE_LIVENESS_FEATURE] : []),
-                ...(syncHints ? [DEVICE_SYNC_HINTS_FEATURE] : [])] } : {}) }));
+              ...(initial.streamId || syncHints || mayHaveRun ? { features: [...(initial.streamId ? [DEVICE_LIVENESS_FEATURE] : []),
+                ...(syncHints ? [DEVICE_SYNC_HINTS_FEATURE] : []), ...(mayHaveRun ? [DEVICE_MAY_HAVE_RUN_FEATURE] : [])] } : {}) }));
             first = false;
           } else if (observedChange || encodedPresence !== previousPresence) await write("presence", encodedPresence);
           if (syncHints && observedChange) await write("sync", "{}");
           previousPresence = encodedPresence;
+          if (snapshot.askEachTime && !askedEachTime) await write("ask-each-time", "{}");
+          askedEachTime = snapshot.askEachTime;
+          if (snapshot.waiting !== waiting) await write("approvals", "{}");
+          waiting = snapshot.waiting;
           if (deps.requests && read) {
             const notices = snapshot.hasRequests ? await deps.requests.notices(user(),identity) : [], retained = new Set(notices.map(value => value.requestId));
             for (const [key,prior] of sent) if (!retained.has(key)) {

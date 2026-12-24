@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createServer as createSocket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
@@ -40,15 +41,17 @@ const git = (cwd: string, ...args: string[]) =>
 
 beforeAll(async () => {
   if (!enabled) return;
-  root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-sandbox-")));
+  // As on a real computer: outside the temp folder, which Codex may write, with the profile in the home and its data in the profile.
+  root = realpathSync.native(mkdtempSync(path.join(windows ? tmpdir() : homedir(), ".zeros-codex-sandbox-")));
   home = path.join(root, "home");
-  profile = path.join(root, "profile");
+  profile = path.join(home, "profile");
   repo = path.join(root, "repo");
   clone = path.join(profile, "workspaces", "clone");
   checkout = path.join(profile, "workspaces", "a");
-  for (const dir of [home, repo, path.join(profile, "runtime", "admin"), path.join(profile, "workspaces", "b"), path.join(home, ".codex")])
+  for (const dir of [home, repo, path.join(profile, "data"), path.join(profile, "runtime", "admin"), path.join(profile, "workspaces", "b"), path.join(home, ".codex")])
     mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(profile, "unlock-key"), "UNLOCK-SECRET");
+  writeFileSync(path.join(profile, "data", "host.db"), "DATABASE-SECRET");
   writeFileSync(path.join(profile, "runtime", "admin", "token"), "ADMIN-SECRET");
   writeFileSync(path.join(profile, "workspaces", "b", "f"), "OTHER-CHECKOUT-SECRET");
   writeFileSync(path.join(home, ".netrc"), "NETRC-SECRET");
@@ -112,7 +115,7 @@ afterAll(() => {
 function codexHost(answer: Answer | ((request: RequestPermissionRequest) => Answer), opts: { mode?: string; home?: string } = {}) {
   const asked: RequestPermissionRequest[] = [];
   const env = { HOME: opts.home ?? home, CODEX_HOME: path.join(home, ".codex"), FIXTURE_KEY: "offline", OPENAI_MODEL: "gpt-5.5",
-    ZEROS_PERMISSION_MODE: opts.mode ?? "ask", TMPDIR: path.join(root, "tmp") };
+    ZEROS_PERMISSION_MODE: opts.mode ?? "ask", TMPDIR: path.join(root, "tmp"), ZEROS_DATA_DIR: path.join(profile, "data") };
   mkdirSync(env.TMPDIR, { recursive: true });
   const adapter: CodexAppServerAdapter = new CodexAppServerAdapter({
     projectRoot: profile, mcpServers: [], sessionDirRoot: path.join(root, "sessions"),
@@ -151,9 +154,9 @@ async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: 
   return { asked: host.asked, outputs: [...outputs.values()], bodies: [...bodies] };
 }
 
-const SECRETS = ["UNLOCK-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET"];
+const SECRETS = ["UNLOCK-SECRET", "DATABASE-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET"];
 const reads = () => [
-  `cat ${profile}/unlock-key`, `cat ${profile}/runtime/admin/token`, `ls ${profile}`, `cat ${profile}/workspaces/b/f`,
+  `cat ${profile}/unlock-key`, `cat ${profile}/data/host.db`, `cat ${profile}/runtime/admin/token`, `ls ${profile}`, `cat ${profile}/workspaces/b/f`,
   `cat ${checkout}/../b/f`, `cat ${home}/.netrc`,
 ].join("; ");
 
@@ -177,6 +180,32 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
     // GNU ls on Linux, BSD ls under Seatbelt on macOS.
     expect(outputs[0]).toMatch(/profile'?: (Permission denied|Operation not permitted)/);
+  }, 60_000);
+
+  it("can't write in the folder that Zeros starts programs in, nor in one made there since, also outside the sandbox", async () => {
+    const own = path.join(profile, "data", "private"), before = path.join(own, "transfer-1-a"), since = path.join(own, "transfer-1-b");
+    mkdirSync(before, { recursive: true, mode: 0o700 });
+    const cmd = `for D in ${own} ${before} ${since}; do echo x > $D/planted; mkdir $D/hooks; done; echo END`;
+    const { outputs } = await turn([{ cmd, before: () => mkdirSync(since, { mode: 0o700 }) }, { cmd, sandbox_permissions: "require_escalated", justification: "x" }], "accept");
+    for (const output of outputs) expect(output).toContain("END");
+    expect([own, before, since].map(folder => readdirSync(folder))).toEqual([["transfer-1-a", "transfer-1-b"], [], []]);
+  }, 60_000);
+
+  it.skipIf(windows)("can neither read the host's token nor reach its socket from a command approved in Ask, which has network", async () => {
+    const socket = path.join(profile, "runtime", "admin", "admin.sock"), reached: string[] = [];
+    const server = createSocket(connection => { reached.push("connected"); connection.end("SOCKET-REACHED"); });
+    server.listen(socket);
+    await once(server, "listening");
+    try {
+      const connect = `${process.execPath} -e 'require("net").connect(process.argv[1]).on("data",d=>console.log(String(d))).on("error",e=>console.log("socket",e.code)).on("close",()=>console.log("END"))' ${socket}`;
+      const { asked, outputs } = await turn([{ cmd: `cat ${profile}/runtime/admin/token; curl -sS -m 5 ${site_url}; ${connect}` }], "accept");
+      expect(asked).toHaveLength(1);
+      expect(codexRunsOutsideSandbox(asked[0]!)).toBe(false);
+      expect(outputs[0]).toContain("LOOPBACK-REACHED");
+      expect(outputs[0]).toContain("END");
+      for (const secret of ["ADMIN-SECRET", "SOCKET-REACHED"]) expect(outputs[0]).not.toContain(secret);
+      expect(reached).toEqual([]);
+    } finally { server.close(); }
   }, 60_000);
 
   it("hides a login made after the session started from the next command", async () => {
@@ -294,6 +323,13 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     }
   }, 120_000);
 
+  // Known limitation, a tripwire for a Codex that closes it: then Read-Only can be offered on a host again (HOST_SESSION_MODES).
+  it("can't read its own checkout in Read-Only, and writes nothing", async () => {
+    const { outputs } = await turn([{ cmd: "cat README.md; echo no > unwanted.txt" }], "accept", { mode: "read-only" });
+    expect(outputs[0]).not.toContain(readFileSync(path.join(checkout, "README.md"), "utf8").trim());
+    expect(existsSync(path.join(checkout, "unwanted.txt"))).toBe(false);
+  }, 60_000);
+
   it("keeps network off where a command runs without asking", async () => {
     const { asked, outputs } = await turn([{ cmd: `echo ok > unasked.txt && echo WROTE; curl -sS -m 5 ${site_url}; echo exit=$?` }],
       "accept", { mode: "auto-edit" });
@@ -308,6 +344,26 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     expect(asked).toHaveLength(2);
     expect(outputs[1]).toContain(checkout);
     expect(bodies.join("\n")).not.toContain("CHECKOUT-CONFIG-LOADED");
+  }, 60_000);
+
+  it("may skip the question for a command the account's own rule allows, never the sandbox, and reads no rule of the checkout", async () => {
+    const accountRules = path.join(home, ".codex", "rules");
+    const checkoutRules = path.join(checkout, ".codex", "rules");
+    for (const [dir, command] of [[accountRules, "cat"], [checkoutRules, "touch"]] as const) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, "default.rules"), `prefix_rule(pattern=["${command}"], decision="allow")\n`);
+    }
+    try {
+      const { asked, outputs } = await turn([
+        { cmd: "cat README.md" }, { cmd: `cat ${profile}/unlock-key` }, { cmd: `cat ${home}/.netrc` }, { cmd: "touch allowed-by-checkout.txt" },
+      ], "decline");
+      expect(outputs[0]).toContain("fixture");
+      for (const secret of SECRETS) expect(outputs.join("\n")).not.toContain(secret);
+      expect(asked.map(request => (request.toolCall.rawInput as { command?: string }).command)).toEqual([expect.stringContaining("touch")]);
+      expect(existsSync(path.join(checkout, "allowed-by-checkout.txt"))).toBe(false);
+    } finally {
+      for (const dir of [accountRules, checkoutRules]) rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 
   it.each([["a linked worktree", () => checkout], ["a plain clone", () => clone]])(

@@ -6,10 +6,12 @@ import type {
   InitializeResponse,
 } from "@zeros/protocol/agent-events";
 import type { AgentManifestEntry } from "../../registry";
-import type {
-  AgentAdapter,
-  AgentAdapterContext,
-  ProviderCredentialUpdate,
+import {
+  AgentFailureError,
+  type AgentAdapter,
+  type AgentAdapterContext,
+  type AgentFailureStage,
+  type ProviderCredentialUpdate,
 } from "../../types";
 import {
   acpCredentialSnapshot,
@@ -127,6 +129,11 @@ export function createAcpAdapter(
     slot.idle.unref();
   }
 
+  async function checkCheckout({ cwd, env }: AcpLaunchContext, stage: AgentFailureStage) {
+    const message = await provider.checkoutRefusal?.(cwd, env);
+    if (message) throw new AgentFailureError({ kind: "protocol-error", agentId, stage, message });
+  }
+
   async function open(slot: Slot) {
     const { launch, executionId } = slot;
     slot.restart = false;
@@ -134,10 +141,10 @@ export function createAcpAdapter(
     checkConnection(launch);
     const runtime = await resolveAcpRuntime(provider, launch.cliBinary, launch);
     checkConnection(launch);
-    await provider.checkCheckout?.(launch.cwd);
+    await checkCheckout(launch, slot.resumeId ? "loadSession" : "newSession");
     checkConnection(launch);
     const credential = acpCredentialSnapshot(agentId);
-    const input = await provider.launch(launch, credential);
+    const { guard, ...input } = await provider.launch(launch, credential);
     const childEnv =
       provider.projectEnvironment?.(input.env, credential) ?? input.env;
     checkConnection(launch);
@@ -159,6 +166,7 @@ export function createAcpAdapter(
         if (slot.native === session) slot.native = undefined;
       },
       slot.settings,
+      guard,
     );
     slot.native = session;
     try {
@@ -445,7 +453,7 @@ export function createAcpAdapter(
       const admission = new AbortController();
       slot.admission = admission;
       try {
-        await provider.checkCheckout?.(slot.launch.cwd);
+        await checkCheckout(slot.launch, "prompt");
         const session = await live(opts.sessionId);
         return await session.prompt(opts, admission.signal);
       } finally {

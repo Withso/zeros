@@ -59,14 +59,14 @@ export async function setup(options: {
 } = {}) {
   const registration = options.registration ?? await ticket();
   expect(await register(registration.headers)).toBe(201);
-  const { pair, roomId, slot } = registration;
+  const { pair, roomId, slot, environment } = registration;
   const signer = signed(pair);
   const connect = async (recovery = options.recovery === true) => {
     const nonce = id(),
       at = Date.now();
     const signature = signer.sign(
       new TextEncoder().encode(
-        ["zeros.relay.v1/host", "dev", roomId, slot, nonce, at].join("\0"),
+        ["zeros.relay.v1/host", environment, roomId, slot, nonce, at].join("\0"),
       ),
     );
     const proof = { roomId, slot, at, nonce, signature };

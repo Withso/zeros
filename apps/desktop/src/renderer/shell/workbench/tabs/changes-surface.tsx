@@ -1,4 +1,7 @@
+import { emptyChangesText } from "./changes-empty-text";
 import { ChangesScopeMenu } from "./changes-scope-menu";
+import { CHANGES_OFFLINE } from "@/renderer/features/remote-hosts/remote-chat-words";
+import { useRemoteComputerOffline } from "@/renderer/features/remote-hosts/remote-computer-expired";
 import { setChangesScope } from "./changes-filter-store";
 import { useGitShortcutRequests, type SurfaceGitShortcut } from "../../pr/git-shortcuts";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -320,6 +323,7 @@ export function ChangesSurface({
   // Re-render the sidebar rows when any file's viewed-state changes so the
   // dimming stays in sync with the viewer's checkbox.
   const viewedVersion = useViewedVersion();
+  const offline = useRemoteComputerOffline(cwd);
   const model = useChangesModel({
     active,
     workspaceId,
@@ -1054,21 +1058,10 @@ export function ChangesSurface({
                     {selected && tab.changesRequestedFile === selected
                       ? `No current changes for ${selected}`
                       : model.error
-                        ? "Choose another comparison or retry."
+                        ? offline && fileCount === 0 ? CHANGES_OFFLINE : "Choose another comparison or retry."
                         : fileCount > 0
                           ? "Select a change to review its diff"
-                          : model.scope.kind === "last-turn" ||
-                              model.scope.kind === "turns"
-                            ? "No agent changes recorded yet"
-                            : model.scope.kind === "staged"
-                              ? "No staged changes"
-                              : model.scope.kind === "unstaged"
-                                ? "No unstaged changes"
-                                : model.scope.kind === "uncommitted"
-                                  ? "No uncommitted changes"
-                                  : model.scope.kind === "all"
-                                    ? "No branch changes"
-                                    : "No changes in this selection"}
+                          : emptyChangesText(model.scope.kind, model.trackedOnly)}
                 </SharedEmptyState>
                 )}
               </div>

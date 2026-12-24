@@ -11,17 +11,19 @@ import { controlPlaneBaseUrl } from "../workos-desktop-account";
 import { safeStorageSealing } from "../remote-hosts/controller-identity";
 import { sealedApproverKeys } from "./approver-key";
 import { DeviceControl, parseEventStream } from "./control";
-import { AppDevicePairing } from "./device-pairing";
+import { AppDeviceApprovals } from "./device-approvals";
+import { AppDevicePairing, pairingAnswer } from "./device-pairing";
 import { deviceTopicEvents } from "./device-topic";
 import { accountStreamTopic } from "../cloud-account-stream/install";
 import { alwaysAllowFor, deviceIdFor, deviceNameFor, machineIdFor, setAlwaysAllowFor } from "./device-identity";
 import { LocalCommandJournal } from "./journal";
+import { MachineCommandApprovals } from "./machine-approvals";
 import { runLocalCommand } from "./runner";
 import { LocalCommandService, type LocalCommandApprovalView, type LocalCommandDecision } from "./service";
 
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
-import { LOCAL_COMMAND_APPROVALS_EVENT, LOCAL_COMMAND_OPEN_EVENT } from "../../shared/local-commands";
+import { LOCAL_COMMAND_APPROVALS_EVENT, LOCAL_COMMAND_ELSEWHERE_EVENT, LOCAL_COMMAND_OPEN_EVENT } from "../../shared/local-commands";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Main owns every decision and execution; the renderer only shows approvals
@@ -51,13 +53,26 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
   const notify = (approval: LocalCommandApprovalView) => {
     if (!agentNotificationsEnabled() || !Notification.isSupported()) return;
     // Notification Center can show on a lock screen: no command text, only where it comes from.
-    const notification = new Notification({ title: `Run a command on ${approval.macName}?`,
+    const notification = new Notification({ title: `Run a command ${approval.target ? "in" : "on"} ${approval.macName}?`,
       body: `An agent in ${approval.workspaceTitle ?? approval.workspaceName} asks to run a command. Open Zeros to decide.` });
     notification.on("click", () => showApproval(approval.requestId));
     notifications.set(approval.requestId, notification);
     notification.show();
   };
-  const service = new LocalCommandService({
+  const accountSession = () => { const user = enabled ? getSessionUserForMain() : null; return user ? { accountId: user.accountId, sessionId: user.sessionId } : null; };
+  let approverKeys: ReturnType<typeof sealedApproverKeys> | undefined;
+  const signing = { control, keys: () => approverKeys ??= sealedApproverKeys(app.getPath("userData"), safeStorageSealing(safeStorage)),
+    session: accountSession, device: () => service.currentDevice() };
+  const waiting = () => [...service.approvals(), ...machines.views()];
+  const publish = () => {
+    const approvals = waiting();
+    for (const [requestId, notification] of notifications) if (!approvals.some(approval => approval.requestId === requestId)) { notification.close(); notifications.delete(requestId); }
+    emitEvent(LOCAL_COMMAND_APPROVALS_EVENT, approvals);
+  };
+  const notifyAway = (approval: LocalCommandApprovalView) => { if (!BrowserWindow.getFocusedWindow()) notify(approval); };
+  const machines = new MachineCommandApprovals({ approvals: new AppDeviceApprovals(signing),
+    changed: added => { publish(); emitEvent(LOCAL_COMMAND_ELSEWHERE_EVENT, machines.elsewhere()); for (const approval of added) notifyAway(approval); } });
+  const service: LocalCommandService = new LocalCommandService({
     control,
     // topics-v1: the device topic on the account-stream socket where the server carries it, else the route.
     events: deviceTopicEvents({ topic: accountStreamTopic,
@@ -69,11 +84,10 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     identity: { deviceId: accountId => deviceIdFor(appSettings, accountId), name: () => deviceNameFor(appSettings), machineId: accountId => machineIdFor(accountId) },
     settings: { alwaysAllow: accountId => alwaysAllowFor(appSettings, accountId), setAlwaysAllow: (accountId, value) => setAlwaysAllowFor(appSettings, accountId, value) },
     session: async () => { const user = getSessionUserForMain(); return user ? { accountId: user.accountId, sessionId: user.sessionId } : null; },
-    publish: approvals => {
-      for (const [requestId, notification] of notifications) if (!approvals.some(approval => approval.requestId === requestId)) { notification.close(); notifications.delete(requestId); }
-      emitEvent(LOCAL_COMMAND_APPROVALS_EVENT, approvals);
-    },
-    notify: approval => { if (!BrowserWindow.getFocusedWindow()) notify(approval); },
+    publish: () => publish(),
+    notify: notifyAway,
+    // Zeros says so at once when one waits as a stream opens, so an opening matters only to what is shown already.
+    machineApprovals: opened => { if (!opened || machines.views().length || machines.elsewhere().length) void machines.refresh(); },
     ...(options.notifyUser ? { notifyUser: options.notifyUser } : {}),
     syncHint: () => { for (const listener of syncHints) listener(); },
   });
@@ -83,7 +97,7 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     changing = changing.then(async () => {
       const user = enabled ? getSessionUserForMain() : null, next = user ? `${user.accountId}:${user.sessionId}` : null;
       if (next === current) return;
-      await service.stop();
+      await service.stop(); machines.clear();
       current = next;
       if (next) await service.start();
     }).catch(() => {});
@@ -98,18 +112,20 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
       throw new Error("Local commands require the app window.");
   };
   const requestId = (value: unknown) => { if (typeof value !== "string" || !UUID.test(value)) throw new Error("Invalid local command request."); return value; };
-  setCommand("local_commands_approvals", (_args, event) => { requireMainFrame(event); return service.approvals(); });
+  setCommand("local_commands_approvals", (_args, event) => { requireMainFrame(event); return waiting(); });
+  setCommand("local_commands_elsewhere", (_args, event) => { requireMainFrame(event); return machines.elsewhere(); });
   setCommand("local_commands_decide", async (args, event) => {
     requireMainFrame(event);
     const decision = args.decision;
     if (decision !== "deny" && decision !== "yes" && decision !== "always") throw new Error("Invalid local command decision.");
-    await service.decide(requestId(args.requestId), decision as LocalCommandDecision);
+    const id = requestId(args.requestId);
+    await (machines.has(id) ? machines : service).decide(id, decision as LocalCommandDecision);
     return true;
   });
   /** The renderer asks when the request's workspace is not open on screen. */
   setCommand("local_commands_notify", (args, event) => {
     requireMainFrame(event);
-    const approval = service.approvals().find(item => item.requestId === requestId(args.requestId));
+    const approval = waiting().find(item => item.requestId === requestId(args.requestId));
     if (approval && !notifications.has(approval.requestId)) notify(approval);
     return true;
   });
@@ -145,10 +161,7 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     return control.disconnect(device, args.workspaceId, args.deviceId);
   });
   // Pairing a device from a Cloud chat: main signs as this app's approver key; the renderer shows codes and relays choices.
-  let approverKeys: ReturnType<typeof sealedApproverKeys> | undefined;
-  const pairing = new AppDevicePairing({ control, keys: () => approverKeys ??= sealedApproverKeys(app.getPath("userData"), safeStorageSealing(safeStorage)),
-    session: () => { const user = enabled ? getSessionUserForMain() : null; return user ? { accountId: user.accountId, sessionId: user.sessionId } : null; },
-    device: () => service.currentDevice() });
+  const pairing = new AppDevicePairing(signing);
   const pairingArgs = (args: Record<string, unknown>) => {
     if (typeof args.workspaceId !== "string" || !UUID.test(args.workspaceId)) throw new Error("Invalid device pairing request.");
     const workspaceId = args.workspaceId.toLowerCase();
@@ -161,19 +174,19 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     const { workspaceId } = pairingArgs({ workspaceId: args.workspaceId });
     if (typeof args.chatId !== "string" || !args.chatId || args.chatId.length > 256 || [...args.chatId].some(character => character.charCodeAt(0) < 32))
       throw new Error("Invalid device pairing request.");
-    return pairing.issue(workspaceId, args.chatId);
+    return pairingAnswer(pairing.issue(workspaceId, args.chatId));
   });
   setCommand("device_pairing_read", async (args, event) => {
     requireMainFrame(event);
     const { workspaceId, pairingId } = pairingArgs(args);
     if (!pairingId) throw new Error("Invalid device pairing request.");
-    return pairing.read(workspaceId, pairingId);
+    return pairingAnswer(pairing.read(workspaceId, pairingId));
   });
   setCommand("device_pairing_confirm", async (args, event) => {
     requireMainFrame(event);
     const { workspaceId, pairingId } = pairingArgs(args);
     if (!pairingId || typeof args.comparisonCode !== "string" || !/^[0-9A-Z]{6}$/.test(args.comparisonCode)) throw new Error("Invalid device pairing request.");
-    return pairing.confirm(workspaceId, pairingId, args.comparisonCode);
+    return pairingAnswer(pairing.confirm(workspaceId, pairingId, args.comparisonCode));
   });
   setCommand("device_pairing_cancel", async (args, event) => {
     requireMainFrame(event);
@@ -185,5 +198,5 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
   return { enabled, control, device: () => service.currentDevice(),
     onSyncHint: listener => { syncHints.add(listener); return () => { syncHints.delete(listener); }; },
     syncPushed: () => service.syncPushed(),
-    dispose: async () => { stopSessionWatch(); stopSignOut(); stopNotificationWatch(); closeNotifications(); await service.stop(); } };
+    dispose: async () => { stopSessionWatch(); stopSignOut(); stopNotificationWatch(); closeNotifications(); await service.stop(); machines.clear(); } };
 }

@@ -4,6 +4,12 @@ import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { generateDeviceKey } from "../device-keys";
+import { readHostDeviceKey } from "../device-key-store";
+import { HostDirectoryStore } from "../directory-store";
+import { readHostIdentity } from "../host-db";
+import { openHostProfile } from "../start";
+import { loopbackDirectory } from "./directory-fixtures";
 import { runInternalHost } from "../internal-launch";
 import { runHostCli } from "../cli";
 import { hostLedgerMarkerFile, hostProfileLayout } from "../profile";
@@ -105,6 +111,57 @@ it.skipIf(process.platform === "win32")("starts unattended from the stored unloc
   rmSync(hostLedgerMarkerFile(hostProfileLayout(path)));
   expect(await unattended("--stored-unlock")).toBe(SERVICE_EXIT.needsAttention);
   expect(lines.join(" ")).not.toContain(phrase);
+});
+
+it.skipIf(process.platform === "win32").each(["while it was off", "while it runs", "and Zeros has forgotten it"])("ends a host without Relay for good when its owner removes the computer %s", async when => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "zp-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, "host"), phrase = randomUUID(), errors: string[] = [], ready = vi.fn();
+  const io = { out: () => {}, err: (line: string) => errors.push(line) };
+  expect(await runInternalHost(["init", "--profile", root], { io, secret: async () => phrase })).toBe(0);
+  const opened = openHostProfile({ root }), owner = randomUUID(), machineId = randomUUID();
+  let plane!: Awaited<ReturnType<typeof loopbackDirectory>>;
+  try {
+    const { hostId, profileId } = readHostIdentity(opened.hostDb)!;
+    plane = await loopbackDirectory({ hostId, profileId, hostKey: readHostDeviceKey(opened.hostDb)! }, {
+      revision: 1, maxAgeMs: null, projects: [], machine: { machineId, kind: "personal", ownerId: owner, trustedPeople: false, offlineHistory: "prohibited" },
+      members: [{ accountId: owner, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [generateDeviceKey().signer.publicKey], projects: [] }],
+    });
+    onTestFinished(() => plane.close());
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId, personalOwner: owner, origin: plane.origin, trust: plane.trust }, Date.now());
+  } finally { opened.release(); }
+  plane.rooms(when === "while it was off" ? "removed" : "kept");
+  const start = () => runInternalHost(["start", "--profile", root], { io, secret: async () => phrase, onReady: ready, untilStopped: () => new Promise(() => {}) });
+  const ended = start();
+  if (when !== "while it was off") {
+    await expect.poll(() => ready.mock.calls.length, { timeout: 10_000 }).toBe(1);
+    await expect.poll(() => plane.asked.length, { timeout: 10_000 }).toBeGreaterThan(1);
+    if (when === "while it runs") {
+      plane.rooms("removed");
+      plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [] })) });
+    } else plane.rooms("forgotten");
+  }
+  const gone = [SERVICE_EXIT.ended, "This computer was removed from your Zeros account. Run zeros host release --this-computer-only, then enroll it again."];
+  expect([await ended, errors.at(-1)]).toEqual(gone);
+  // Started again, no device is let in, not even for the time it takes to ask.
+  ready.mockClear();
+  expect([await start(), errors.at(-1)]).toEqual(gone);
+  expect(ready).not.toHaveBeenCalled();
+  expect(new Set(plane.named)).toEqual(new Set([null]));
+}, 60_000);
+
+it.skipIf(process.platform === "win32")("starts an enrolled host with the list it has while Zeros can't be reached", async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "zp-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, "host"), phrase = randomUUID(), io = { out: () => {}, err: () => {} }, ready = vi.fn();
+  expect(await runInternalHost(["init", "--profile", root], { io, secret: async () => phrase })).toBe(0);
+  const opened = openHostProfile({ root });
+  try {
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId: randomUUID(), personalOwner: randomUUID(), origin: "http://127.0.0.1:1",
+      trust: { sequence: 1, key: generateDeviceKey().signer.publicKey } }, Date.now());
+  } finally { opened.release(); }
+  expect(await runInternalHost(["start", "--profile", root], { io, secret: async () => phrase, onReady: ready, untilStopped: async () => {} })).toBe(0);
+  expect(ready).toHaveBeenCalledTimes(1);
 });
 
 // A Windows 8.3 short name resolves the same way as this link: the refusal names the path to use.

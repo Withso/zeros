@@ -3,6 +3,8 @@ import type { AcpRuntimeManifest } from "../acp/descriptor";
 
 export const ANTIGRAVITY_CHILD_APPROVAL_MINIMUM_VERSION = "1.5.16";
 export const ANTIGRAVITY_USAGE_MINIMUM_VERSION = "1.5.22";
+/** The first whose hooks, agents and folders a host's limits were tried with. */
+export const ANTIGRAVITY_HOST_MINIMUM_VERSION = "1.5.23";
 const GOOGLE_MACOS_TEAM_ID = "EQHXZ8M8AV";
 
 function supportsVersion(version: string, minimum: string): boolean {

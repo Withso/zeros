@@ -8,8 +8,9 @@ import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../transport/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
 import type { HostAdmin } from "../admin";
-import { callHostAdmin, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
+import { callHostAdmin, watchDeviceConsent, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
+import type { ListedController } from "../controllers";
 import { HostDirectoryStore } from "../directory-store";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, latestHostSchemaVersion, readHostIdentity } from "../host-db";
@@ -498,6 +499,36 @@ posixOnly("workspace commands on the admin channel", () => {
     }
   });
 
+  it("hands only the owner's local question to the attached app and treats a lost answer as no", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const hostId = randomUUID(), profileId = randomUUID(), controllerId = randomUUID();
+    const admin = { listControllers: () => [{ controllerId, hostId, profileId, epoch: 1, deviceName: "Studio Mac" }] } as unknown as HostAdmin;
+    const channel = new HostAdminChannel({ profileRoot: profile, runtimeDir: layout.runtimeDir, admin, status: () => ({ hostId, profileId }) as HostStatus });
+    await channel.start();
+    const ask = () => callHostAdmin(profile, { op: "grants.ask", controllerId, consent: "untracked-files", epoch: 1 });
+    const stop = new AbortController();
+    try {
+      expect(await ask()).toMatchObject({ decision: "terminal" });
+      const received: string[] = [];
+      let answer!: (choice: "allow" | "deny") => void;
+      await watchDeviceConsent(profile, { hostId, profileId }, stop.signal, async question => {
+        received.push(question.device);
+        return new Promise(resolve => { answer = resolve; });
+      });
+      const first = ask();
+      await vi.waitFor(() => expect(received).toEqual(["Studio Mac"]));
+      expect(await ask()).toMatchObject({ decision: "deny" });
+      answer("allow");
+      expect(await first).toMatchObject({ decision: "allow" });
+      const second = ask();
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      stop.abort();
+      expect(await second).toMatchObject({ decision: "deny" });
+    } finally { stop.abort(); await channel.stop(); }
+  });
+
   it("refuses workspace and Relay pairing commands on a host that cannot answer them", async () => {
     const profile = tempProfile();
     provision(profile);
@@ -821,6 +852,68 @@ posixOnly("zeros host pairing review and repositories", () => {
       expect.soft(await pairing.verdict()).toMatchObject({ verdict: { kind: extra === " edit terminal" ? "approved" : "refused" } });
       await pairing.client.close();
     }
+  });
+
+  it("asks an enrolled host's owner about a full terminal once the device is paired, and keeps it limited unless told yes", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const opened = openHostProfile({ root: profile });
+    try {
+      new HostDirectoryStore(opened.hostDb).enroll({ machineId: randomUUID(), personalOwner: randomUUID(),
+        origin: "http://127.0.0.1:1", trust: { sequence: 1, key: generateDeviceKey().signer.publicKey } }, Date.now());
+    } finally { opened.release(); }
+    const host = await startHost(profile);
+    const grants = async () => (JSON.parse((await cli("grants", "list", "--profile", profile, "--json")).out) as { grants: ListedController[] }).grants;
+    const pair = async (capabilities: string, answer?: string) => {
+      const pairing = await requestPairing(host.status.controllerSocket!);
+      await confirmed(profile);
+      const reviewed = await review(profile, [pairing.code, capabilities, "yes", ...(answer === undefined ? [] : [answer])]);
+      expect(reviewed.code).toBe(HOST_CLI_EXIT.ok);
+      const verdict = await pairing.verdict();
+      if (!verdict.ok || verdict.verdict.kind !== "approved") throw new Error("Missing approval");
+      await pairing.client.close();
+      const { controllerId } = verdict.verdict;
+      return { ...reviewed, controllerId, listed: (await grants()).find(grant => grant.controllerId === controllerId) };
+    };
+    const computer = process.platform === "darwin" ? "Mac" : "computer";
+    const yes = await pair("read edit terminal", "yes");
+    expect(yes.seen.slice(-4)).toEqual([
+      "Allow a full terminal?", `"Studio Mac" could run any command as you, use the network and read every file on this ${computer}.`,
+      "Type yes to allow a full terminal, or press Enter to keep it limited: ", "Allowed a full terminal.",
+    ]);
+    expect(yes.listed).toMatchObject({ fullTerminal: true });
+    const no = await pair("read edit terminal", "");
+    expect(no.seen.at(-1)).toBe("Kept limited.");
+    expect(no.listed).not.toHaveProperty("fullTerminal");
+    // Without Terminal there is nothing to make full.
+    expect((await pair("read")).seen.join("\n")).not.toContain("full terminal");
+
+    expect((await cli("grants", "full-terminal", "withdraw", yes.controllerId, "--profile", profile)).code).toBe(0);
+    expect((await grants()).some(grant => grant.fullTerminal)).toBe(false);
+    expect(await cli("grants", "full-terminal", "allow", randomUUID(), "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
+    expect((await cli("grants", "full-terminal", yes.controllerId, "--profile", profile)).code).toBe(HOST_CLI_EXIT.usage);
+    const change = async (what: string, answer: string) => {
+      const lines: string[] = [];
+      const code = await runHostCli(["grants", what, "allow", no.controllerId, "--profile", profile], {
+        io: { out: line => lines.push(line), err: line => lines.push(line) },
+        prompt: async question => { lines.push(question); return answer; },
+      });
+      return { code, lines };
+    };
+    expect((await change("full-terminal", "")).lines).toContain("Kept limited.");
+    expect((await grants()).some(grant => grant.fullTerminal)).toBe(false);
+    expect((await change("full-terminal", "yes")).code).toBe(0);
+    expect((await change("untracked-files", "no")).lines).toContain("Show untracked files?");
+    expect((await grants()).some(grant => grant.untrackedFiles)).toBe(false);
+    expect((await change("untracked-files", "yes")).code).toBe(0);
+    const devices = await cli("devices", "--profile", profile);
+    expect(devices.out).toMatch(new RegExp(`${no.controllerId}.*full terminal.*untracked files`));
+    expect((await grants()).filter(grant => grant.untrackedFiles).map(grant => grant.controllerId)).toEqual([no.controllerId]);
+    expect((await cli("grants", "untracked-files", "show", no.controllerId, "--profile", profile)).out).toContain("allowed");
+    expect((await cli("grants", "untracked-files", "withdraw", no.controllerId, "--profile", profile)).code).toBe(0);
+    expect((await grants()).some(grant => grant.untrackedFiles)).toBe(false);
+    expect((await cli("grants", "full-terminal", "show", no.controllerId, "--profile", profile)).out).toContain("allowed");
+    expect((await cli("grants", "list", "--profile", profile)).out).toMatch(new RegExp(`${no.controllerId}.*  full terminal`));
   });
 
   it("approves only after the owner types the controller's code and picks capabilities from nothing", async () => {
@@ -1148,5 +1241,50 @@ posixOnly("zeros host pairing review and repositories", () => {
     expect(() => parseHostArgs(["repositories", "approve", "../x", "/tmp", "--profile", "/p"])).toThrow(/repository id/);
     expect(() => parseHostArgs(["repositories", "approve", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
     expect(() => parseHostArgs(["repositories", "confirm", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
+  });
+});
+
+posixOnly("Mac invitation endpoint", () => {
+  it("opens only for the local user with Remote access on, refuses host controls and grants only the current Mac projects", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const { runtimeDir } = hostProfileLayout(profile);
+    const { socketPath, tokenFile, dir } = hostAdminPaths(runtimeDir);
+    let selected: readonly string[] | null = null;
+    const approve = vi.fn(() => ({ controllerId: randomUUID(), grantEpoch: 1 }));
+    const invite = vi.fn(async () => "offer");
+    const status = vi.fn(() => ({}) as HostStatus);
+    const channel = new HostAdminChannel({
+      profileRoot: profile, runtimeDir, status, admin: { relay: { approve, invite } } as unknown as HostAdmin,
+      macProjects: () => selected,
+    });
+    running.push(() => channel.stop());
+    await channel.start();
+    expect(fs.existsSync(socketPath)).toBe(false);
+    expect(fs.existsSync(tokenFile)).toBe(false);
+    selected = ["first"];
+    await channel.start();
+    expect(fs.statSync(dir).mode & 0o077).toBe(0);
+    expect(fs.statSync(tokenFile).mode & 0o077).toBe(0);
+    expect(fs.statSync(dir).uid).toBe(process.getuid!());
+    expect(await callHostAdmin(profile, { op: "relay.invite" })).toEqual({ ok: true, invitation: "offer" });
+    for (const op of ["status", "stop", "workspaces.list", "pairing.pending", "grants.list"] as const)
+      expect(await callHostAdmin(profile, { op })).toEqual({ ok: false, reason: "not-available" });
+    expect(status).not.toHaveBeenCalled();
+    expect(await callHostAdmin(profile, { op: "desktop.standing", account: randomUUID() })).toEqual({ ok: false, reason: "not-available" });
+    expect(await callHostAdmin(profile, { op: "relay.invite", mode: "reentry" })).toEqual({ ok: false, reason: "not-available" });
+    invite.mockImplementationOnce(async () => { selected = null; return "late"; });
+    expect(await callHostAdmin(profile, { op: "relay.invite" })).toEqual({ ok: false, reason: "not-available" });
+    selected = ["second"];
+    const pairingId = randomUUID();
+    const command = { op: "relay.approve" as const, code: "TEST01", pairingId, repositories: { first: FULL }, ownWorkspaces: true as const };
+    expect(await callHostAdmin(profile, command)).toMatchObject({ ok: true });
+    expect(approve).toHaveBeenCalledExactlyOnceWith(pairingId, "TEST01", { repositories: { second: ["read", "run-agent"] } });
+    selected = null;
+    expect(await callHostAdmin(profile, command)).toEqual({ ok: false, reason: "not-available" });
+    expect(approve).toHaveBeenCalledTimes(1);
+    await channel.stop();
+    expect(fs.existsSync(socketPath)).toBe(false);
+    expect(fs.existsSync(tokenFile)).toBe(false);
   });
 });

@@ -1,29 +1,17 @@
 import { lstatSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { AgentGateway } from "../agents/gateway";
 import { HostExecutionBoundary } from "../agents/containment/host-boundary";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
 import type { CursorHostFiles } from "../agents/adapters/cursor-sdk/host/host-client";
+import { publishTools } from "./publish-tool";
 import type { HostSessionEvents, HostSessionGateway, HostSessionTripwire } from "./agent-sessions";
 import { HostCredentialTripwire } from "./credential-sources";
 import { hostSandboxDenied } from "./sandbox-paths";
-import { hostCursorFiles, missingHostCursorFile } from "./host-cursor-files";
+import { hostCursorFiles, installedCursorFiles, missingHostCursorFile } from "./host-cursor-files";
 
-declare const __ZEROS_HOST_PACKAGE__: boolean;
-
-/** The file every provider process of a host's sessions starts under, which owns and ends it. */
-export const HOST_SUPERVISOR_FILE = "host-process-supervisor.mjs";
-
-/**
- * The agent process supervisor: in a host package, the signed file beside
- * the engine, which the package's launcher verifies with the rest; in a
- * checkout, its source.
- */
-export function hostSupervisorScript(): string {
-  return typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__
-    ? join(__dirname, HOST_SUPERVISOR_FILE)
-    : join(__dirname, "..", "agents", "containment", HOST_SUPERVISOR_FILE);
-}
+import { hostSupervisorScript } from "./supervisor-path";
+export { hostSupervisorScript, HOST_SUPERVISOR_FILE } from "./supervisor-path";
 
 /** A host package that lacks a file it was built with doesn't start; the message names what the owner can do. */
 export class HostPackageIncompleteError extends Error {}
@@ -57,18 +45,20 @@ export type HostGatewayFactory = (input: {
  * the host account, under the host policy (filtered PATH, no MCP servers or
  * Zeros settings layers, provider sandboxes that hide the host's secrets),
  * with every permission prompt answered by a person.
- * Provider output on stderr and process exits stay on the host.
+ * Provider output on stderr stays on the host.
  */
 export function hostSessionGatewayWith(supervisorScript: string, cursorHost?: CursorHostFiles): HostGatewayFactory {
   return ({ profileRoot, privateRoots, events }) => new AgentGateway({
     projectRoot: profileRoot,
-    events: { ...events, onAgentStderr: () => {}, onAgentExit: () => {} },
+    events: { ...events, onAgentStderr: () => {} },
     personAnswersPermissions: true,
     hostPolicy: { privateRoots, sandboxDenied: () => hostSandboxDenied(profileRoot) },
+    // Only what the host itself answers. The gateway gives a host's sessions no other server.
+    sessionToolFactory: publishTools(() => events.publishing(), (id, ask, signal) => events.onPublishRequest(id, ask, signal)),
     // Named here, not found beside whatever file the gateway was bundled into.
     executionBoundary: new RoutingExecutionBoundary({ host: new HostExecutionBoundary({ projectRoot: profileRoot, supervisorScript }) }),
     // Cursor's session host, its SDK and helpers, named the same way.
-    ...(cursorHost ? { cursorHost } : {}),
+    cursorHost: entry => entry && entry !== cursorHost?.sdkEntry ? installedCursorFiles(entry) : cursorHost,
   });
 }
 

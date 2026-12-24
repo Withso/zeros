@@ -81,7 +81,9 @@ export type RemoteCapability = z.infer<typeof RemoteCapabilitySchema>;
 
 /** Permissions over the host itself. Kept apart from the repository
  * capabilities, so no grant on a repository can carry one. */
-export type RemoteHostPermission = 'prepare-repository';
+export type RemoteHostPermission = 'prepare-repository' | 'manage-agents';
+const HOST_PERMISSIONS: ReadonlySet<string> = new Set<RemoteHostPermission>(['prepare-repository', 'manage-agents']);
+export const isRemoteHostPermission = (authority: string): authority is RemoteHostPermission => HOST_PERMISSIONS.has(authority);
 
 /** Identities are compared byte for byte (host.db keys, digests, bindings), so
  * only the canonical lowercase spelling is accepted: a case-only variant of
@@ -123,6 +125,8 @@ export const RemoteGrantSchema = z.object({
   repositories: z.record(repositoryId, z.array(RemoteCapabilitySchema).min(1).max(7)),
   /** Never part of the summary a controller is sent. */
   preparation: RemotePreparationSchema.optional(),
+  /** `manage-agents`, as the host works it out when it is asked. Never stored, and never sent to a controller. */
+  manageAgents: z.literal(true).optional(),
   issuedAt: time, expiresAt: time.optional(), revokedAt: time.optional(),
 }).strict().refine(value => Object.keys(value.repositories).length > 0 || value.preparation, 'A grant names at least one repository');
 export type RemoteGrant = z.infer<typeof RemoteGrantSchema>;
@@ -178,7 +182,8 @@ export function authorizeRemoteHost(
 ): RemoteDecision {
   const standing = grantStanding(grant, principal, now);
   if (!standing.ok || !grant) return standing;
-  return permission === 'prepare-repository' && grant.preparation ? { ok: true } : deny('capability-not-granted');
+  const held = { 'prepare-repository': !!grant.preparation, 'manage-agents': grant.manageAgents === true }[permission];
+  return held ? { ok: true } : deny('capability-not-granted');
 }
 
 /** The host's binding for `workspaceId`, only if it is well formed and belongs
@@ -364,13 +369,17 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'checkout.list': 'read', 'checkout.read': 'read', 'checkout.write': 'edit',
     'checkout.create': 'edit', 'checkout.rename': 'edit', 'checkout.delete': 'edit', 'checkout.upload': 'edit',
     'workspace.get': 'read', 'workspace.list': 'read',
+    'workspace.setupInfo': 'read', 'workspace.runInfo': 'read', 'workspace.runLog': 'terminal',
+    'workspace.rerunSetup': 'terminal', 'workspace.startRun': 'terminal',
+    'workspace.stopSetup': 'read', 'workspace.stopRun': 'read',
+    'mcp.resolveComposed': 'run-agent', 'mcp.gateway.status': 'run-agent',
     // Changing who sees a workspace also needs its ownership, which only the host knows (remote-authority.ts).
     'workspace.access': 'read', 'workspace.share': 'read', 'workspace.reassign': 'read',
-    'chats.list': 'read', 'chats.queue': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
+    'chats.list': 'read', 'chats.queue': 'read', 'chats.history': 'read', 'chats.historyChanges': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',
     'git.status': 'read', 'git.changeCounts': 'read', 'git.changeLineCounts': 'read', 'git.hasChanges': 'read',
     'git.diff': 'read', 'git.show': 'read', 'git.blame': 'read', 'git.log': 'read', 'git.branches': 'read',
-    'git.remoteBranches': 'read', 'git.listAllBranches': 'read', 'git.stashList': 'read', 'git.tagList': 'read',
+    'git.remoteBranches': 'read', 'git.target': 'read', 'git.listAllBranches': 'read', 'git.stashList': 'read', 'git.tagList': 'read',
 
     'git.stage': 'edit', 'git.unstage': 'edit', 'git.stageHunk': 'edit', 'git.unstageHunk': 'edit',
     'git.discard': 'edit', 'git.discardHunk': 'edit', 'git.restore': 'edit', 'git.clean': 'edit',
@@ -379,7 +388,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'workspace.prepareCreate': 'create-workspace',
 
     'git.commit': 'commit-local', 'git.createBranch': 'commit-local', 'git.checkoutBranch': 'commit-local',
-    'git.deleteBranch': 'commit-local', 'git.renameBranch': 'commit-local', 'git.stashSave': 'commit-local',
+    'git.deleteBranch': 'commit-local', 'git.renameBranch': 'commit-local', 'git.setTarget': 'commit-local', 'git.stashSave': 'commit-local',
     'git.stashPop': 'commit-local', 'git.stashApply': 'commit-local', 'git.stashDrop': 'commit-local',
     'git.revert': 'commit-local', 'git.cherryPick': 'commit-local', 'git.reset': 'commit-local',
     'git.merge': 'commit-local', 'git.rebase': 'commit-local', 'git.abort': 'commit-local',
@@ -407,7 +416,18 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
 /** Operations on the host itself, each with the one permission it requires. */
 const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = Object.freeze(Object.assign(
   Object.create(null) as Record<string, RemoteHostPermission>,
-  { 'repository.prepare': 'prepare-repository', 'repository.cancelPrepare': 'prepare-repository' } satisfies Record<string, RemoteHostPermission>,
+  {
+    'repository.prepare': 'prepare-repository', 'repository.cancelPrepare': 'prepare-repository',
+    // remote-host-agents.ts
+    'hostAgents.signIn': 'manage-agents', 'hostAgents.signInLink': 'manage-agents', 'hostAgents.signInCancel': 'manage-agents',
+    'hostAgents.write': 'manage-agents', 'hostAgents.resize': 'manage-agents', 'hostAgents.allow': 'manage-agents',
+    'hostAgents.install': 'manage-agents', 'hostAgents.cancel': 'manage-agents',
+    // remote-host-update.ts
+    // remote-host-spaces.ts
+    'hostSpaces.show': 'manage-agents',
+    'hostUpdate.show': 'manage-agents', 'hostUpdate.start': 'manage-agents', 'hostUpdate.cancel': 'manage-agents',
+    'hostAgents.list': 'manage-agents', 'hostAgents.signInState': 'manage-agents', 'hostAgents.terminal': 'manage-agents',
+  } satisfies Record<string, RemoteHostPermission>,
 ));
 
 /** The permission a host operation requires, or undefined for any other operation. */
@@ -482,7 +502,7 @@ export type RemoteDestination = z.infer<typeof RemoteDestinationSchema>;
 export function remoteOperationDestination(operation: string): RemoteDestination['kind'] | undefined {
   const authority = operationAuthority(operation);
   if (!authority) return undefined;
-  if (authority === 'prepare-repository') return 'host';
+  if (isRemoteHostPermission(authority)) return 'host';
   return authority === 'create-workspace' ? 'repository' : 'workspace';
 }
 
@@ -699,11 +719,11 @@ async function authorizeAcceptance(
   const resolved = await resolveTarget(request, accept);
   if (!resolved.ok) return resolved;
   const { target } = resolved;
-  if ((authority === 'prepare-repository') !== (target.kind === 'host')) return { ok: false, reason: 'invalid-request' };
+  if (isRemoteHostPermission(authority) !== (target.kind === 'host')) return { ok: false, reason: 'invalid-request' };
   const grant = await accept.grant();
-  const decision = authority === 'prepare-repository' || target.kind === 'host'
-    ? authorizeRemoteHost(grant, accept.authenticated, 'prepare-repository', accept.now())
-    : authorizeRemote(grant, accept.authenticated, target.repositoryId, authority, accept.now());
+  const decision = isRemoteHostPermission(authority) ? authorizeRemoteHost(grant, accept.authenticated, authority, accept.now())
+    : target.kind === 'host' ? deny('invalid-request')
+      : authorizeRemote(grant, accept.authenticated, target.repositoryId, authority, accept.now());
   return decision.ok ? resolved : decision;
 }
 

@@ -37,13 +37,25 @@ function HoverCard({
 const HoverCardTrigger = React.forwardRef<
   React.ElementRef<typeof HoverCardPrimitive.Trigger>,
   React.ComponentPropsWithoutRef<typeof HoverCardPrimitive.Trigger>
->(({ ...props }, ref) => (
-  <HoverCardPrimitive.Trigger
-    ref={ref}
-    data-slot="hover-card-trigger"
-    {...props}
-  />
-));
+>(({ onPointerEnter, ...props }, ref) => {
+  const entered = React.useRef<number | undefined>(undefined);
+  return (
+    <HoverCardPrimitive.Trigger
+      ref={ref}
+      data-slot="hover-card-trigger"
+      {...props}
+      onPointerEnter={(event) => {
+        onPointerEnter?.(event);
+        // When the pointer comes straight from the page's body, as after a menu
+        // closed over the trigger, React reports one entry twice, with the same
+        // time. Radix would start two timers and end only one on leaving, so the
+        // card opened with no pointer on it, even over a dialog.
+        if (entered.current === event.timeStamp) event.preventDefault();
+        entered.current = event.timeStamp;
+      }}
+    />
+  );
+});
 HoverCardTrigger.displayName = HoverCardPrimitive.Trigger.displayName;
 
 /** The Popover's widths (P7): sm 240, md 320 (the default), lg 400, and fit

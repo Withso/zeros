@@ -30,7 +30,7 @@ const files: CursorHostFiles = {
 const ctx = (cursorHost?: CursorHostFiles): AgentAdapterContext => ({
   projectRoot: root, mcpServers: [], sessionDirRoot: path.join(root, "sessions"),
   emit: { onSessionUpdate: () => {}, onPermissionRequest: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {} },
-  ...(cursorHost ? { cursorHost } : {}),
+  ...(cursorHost ? { cursorHost: () => cursorHost } : {}),
 });
 const boundary = { status: { actor: "agent-code", backend: "none" } } as unknown as PreparedBoundary;
 

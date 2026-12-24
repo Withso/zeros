@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import BetterSqlite3 from "better-sqlite3";
 import { hostAdminPaths } from "../admin-channel";
-import { environmentSecrets, HostCredentialTripwire, providerCredentialSources, TOO_LARGE, type SourceValues } from "../credential-sources";
+import { environmentSecrets, gitCredentialSources, HostCredentialTripwire, providerCredentialSources, TOO_LARGE, type SourceValues } from "../credential-sources";
 import { CredentialTripwire, credentialForms, secretValueOf, normalizedForMatch, TRIPWIRE_WINDOW } from "../credential-tripwire";
 
 // Every value here is made up at run time: nothing secret-looking is checked in.
@@ -212,6 +212,21 @@ describe("the host's credential sources", () => {
     // Only its key counts: the address and account beside it are not secrets.
     await writeFile(path.join(home, ".cursor", "sdk", "auth.json"),
       JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: cursor, email: "person@example.com", createdAtMs: 1 }));
+    const cursorCli = [token(), token(), token()];
+    const antigravity = token();
+    for (const [index, folder] of [[".config", "cursor"], [".cursor"], ["AppData", "Cursor"]].entries()) {
+      await mkdir(path.join(home, ...folder), { recursive: true });
+      await writeFile(path.join(home, ...folder, "auth.json"), JSON.stringify({ accessToken: cursorCli[index], authId: "short" }));
+    }
+    await mkdir(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    const antigravityFile = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    await writeFile(antigravityFile, JSON.stringify({ token: { access_token: antigravity, token_type: "Bearer", expiry: "2026-12-23T00:00:00.000000000Z" } }));
+    const hostAntigravity = token(), hostFile = path.join(home, ".zeros-host", "antigravity", "antigravity-cli", "antigravity-oauth-token");
+    await mkdir(path.dirname(hostFile), { recursive: true });
+    await writeFile(hostFile, JSON.stringify({ token: { access_token: hostAntigravity, token_type: "Bearer" }, auth_method: "consumer" }));
+    const [geminiAccess, geminiRefresh, geminiSealed] = [token(), token(), token()];
+    await writeFile(path.join(home, ".gemini", "oauth_creds.json"), JSON.stringify({ access_token: geminiAccess, refresh_token: geminiRefresh, token_type: "Bearer", expiry_date: 1 }));
+    await writeFile(path.join(home, ".gemini", "gemini-credentials.json"), geminiSealed);
     const dbFile = path.join(data, "opencode.db");
     const db = new BetterSqlite3(dbFile);
     db.pragma("journal_mode = WAL");
@@ -229,6 +244,15 @@ describe("the host's credential sources", () => {
     expect(read["OpenCode credential database"]).toEqual(expect.arrayContaining([openCodeKey, openCodeRefresh]));
     expect(read["OpenCode auth.json"]).toEqual([legacy]);
     expect(read["Cursor SDK auth.json"]).toEqual([cursor]);
+    expect(read["Cursor sign-in"]).toEqual(cursorCli.slice(0, 2));
+    expect(await providerCredentialSources({ APPDATA: path.join(home, "AppData") }, home).find(({ name }) => name === "Cursor sign-in")!.read(scratch)).toEqual(cursorCli);
+    expect(read["Antigravity sign-in"]).toEqual([antigravity, hostAntigravity]);
+    expect(read["Gemini CLI sign-in"]).toEqual([geminiAccess, geminiRefresh, geminiSealed]);
+    expect(providerCredentialSources({ GEMINI_CLI_HOME: "/elsewhere" }, home).find(({ name }) => name === "Gemini CLI sign-in")!.watch)
+      .toEqual(["oauth_creds.json", "gemini-credentials.json"].map(file => path.join("/elsewhere", ".gemini", file)));
+    // One that isn't JSON counts as a whole.
+    await writeFile(antigravityFile, `${antigravity}\n`);
+    expect(await sources.find(({ name }) => name === "Antigravity sign-in")!.read(scratch)).toEqual([antigravity, hostAntigravity]);
     expect((await readdir(data)).sort()).toEqual(before);
     // The private copy it read, and anything SQLite made beside it, are gone.
     expect(await readdir(scratch)).toEqual([]);
@@ -320,6 +344,27 @@ describe("the host's credential sources", () => {
     } finally {
       running.close();
     }
+  });
+
+  it("knows the GitHub and Git logins kept in files, and the ones made after the host started", async () => {
+    const [first, second, stored, elsewhere, machine] = Array.from({ length: 5 }, () => `gho_${randomBytes(27).toString("base64url").replace(/[-_]/g, "x")}`) as [string, string, string, string, string];
+    const config = path.join(home, "config"), log: string[] = [];
+    const wire = new HostCredentialTripwire(gitCredentialSources({ XDG_CONFIG_HOME: config }, home, "linux"), {}, line => log.push(line), "linux");
+    wire.refresh(true);
+    expect(wire.scan(first)).toBeNull();
+    await mkdir(path.join(config, "gh"), { recursive: true });
+    await mkdir(path.join(config, "git"));
+    await writeFile(path.join(config, "gh", "hosts.yml"), `github.com:\n    users:\n        ada:\n            oauth_token: ${first}\n        work:\n            oauth_token: "${second}"\n    user: ada\n`);
+    await writeFile(path.join(home, ".git-credentials"), `not an address\nhttps://ada:${stored}@github.com\nhttps://ada@example.test\n`);
+    await writeFile(path.join(config, "git", "credentials"), `https://ada:${encodeURIComponent(`${elsewhere}/+`)}@example.test\n`);
+    await writeFile(path.join(home, ".netrc"), `machine github.com\n  login ada\n  password ${machine}\n`);
+    wire.refresh(true);
+    for (const [secret, name] of [[first, "GitHub CLI login"], [second, "GitHub CLI login"], [stored, ".git-credentials"], [elsewhere, "Git credentials file"], [machine, ".netrc"]])
+      expect(wire.scan(`token: ${secret}`)).toBe(name);
+    expect(wire.scan("machine github.com login ada, as https://ada@example.test")).toBeNull();
+    for (const secret of [first, second, stored, elsewhere, machine]) expect(log.join("\n")).not.toContain(secret);
+    expect(gitCredentialSources({ APPDATA: "C:\\Users\\ada\\AppData\\Roaming" }, home, "win32").flatMap(source => source.watch).join("\n")).toMatch(/GitHub CLI.hosts\.yml[^]*_netrc/);
+    expect(new HostCredentialTripwire(undefined, {}, () => {}, "linux")).toBeDefined();
   });
 
   it("reads a large OpenCode database through a copy on disk, off the event loop, never holding the file in memory", async () => {

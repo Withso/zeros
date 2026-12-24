@@ -8,6 +8,7 @@ export class HttpError extends Error {
       | 403
       | 404
       | 409
+      | 410
       | 411
       | 413
       | 415

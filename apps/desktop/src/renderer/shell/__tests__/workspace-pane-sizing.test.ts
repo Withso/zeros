@@ -246,7 +246,7 @@ describe("collapsing the workbench cannot move the conversation pane", () => {
 // ── The terminal-panel collapse jank, guarded ─────────────────────────────
 describe("terminal panel seam geometry stays in lockstep with CSS", () => {
   const terminalTab = code("../workbench/tabs/terminal-tab.tsx");
-  const setupTab = code("../workbench/tabs/setup-tab.tsx");
+  const logTerminal = code("../terminal/log-terminal.tsx");
   const terminalSession = code("../terminal/terminal-session-view.tsx");
 
   it("derives the panel max from the workbench floor plus the seam", () => {
@@ -289,16 +289,16 @@ describe("terminal panel seam geometry stays in lockstep with CSS", () => {
     // FitAddon reads the terminal parent's computed dimensions but subtracts
     // only the terminal element's own padding. With app-wide border-box sizing,
     // parent padding is included and would over-count usable rows/columns.
-    expect(setupTab).toContain(
+    expect(logTerminal).toContain(
       'className="size-full min-h-0 min-w-0 overflow-hidden"',
     );
-    expect(setupTab).not.toMatch(
+    expect(logTerminal).not.toMatch(
       /ref=\{hostRef\}[\s\S]{0,160}className=\{cn\([\s\S]{0,160}\b(?:px-|py-|p-)/,
     );
   });
 
   it("uses the same settled-dimension guard for Setup and shell terminals", () => {
-    expect(setupTab).toContain("isUsableTerminalDimensions(proposed)");
+    expect(logTerminal).toContain("isUsableTerminalDimensions(proposed)");
     expect(terminalSession).toContain("isUsableTerminalDimensions(proposed)");
   });
 

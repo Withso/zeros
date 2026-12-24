@@ -31,6 +31,8 @@
 //   agent-control-confirmation-settled { confirmationId }
 //   computer-use-state { ... } (which chat uses the Mac, which wait)
 //   remote-hosts       { kind: "hosts" | "event" | "sync", ... } (remote workspaces; while the internal feature is on, plus one { kind: "hosts", enabled: false } when it turns off)
+//   mac-access-changed {} (what a page shows of remote access to this Mac may be out of date: ask again)
+//   mac-devices-changed {} (a device that may open this Mac's app came, went or lost its access: ask again)
 //   simulator-hub-state { ... } (devices, setup and idle-shutdown notices)
 //   simulator-frame    { viewId, seq, width, height, jpeg } (a live view)
 //   simulator-agent-state { version, holders } (which chats use which simulators)

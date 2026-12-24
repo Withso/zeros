@@ -8,6 +8,8 @@ import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, op
 import { connect as tcp, createServer, type AddressInfo, type Socket } from "node:net";
 import { join, relative } from "node:path";
 import Database from "better-sqlite3";
+import { createServer as http } from "node:http";
+import { createInterface } from "node:readline";
 import { expect, onTestFinished } from "vitest";
 import type { RemoteCapability, RemoteDestination } from "@zeros/protocol/remote-host";
 import { mf, start as startRelay } from "../../../../../apps/relay/test/harness";
@@ -34,6 +36,11 @@ const LEASE = "zd-1/0123456789ab";
 const PHRASE = "host phrase for tests";
 const CLI_PHRASE = "cli phrase for tests";
 const CHILD = join(__dirname, "fixtures/recovery-host-child.ts");
+const bun = process.env.ZEROS_TEST_RECOVERY_BUN;
+const binary = process.env.ZEROS_TEST_RECOVERY_BINARY;
+const program = binary || bun || process.execPath;
+const args = binary ? [] : bun ? [CHILD] : ["--import", "tsx", CHILD];
+
 const CAPABILITIES: RemoteCapability[] = ["read", "edit", "create-workspace", "commit-local", "run-agent", "terminal"];
 export const bubblewrap = process.env.ZEROS_TEST_BWRAP;
 /** Terminals need the host's Linux sandbox. */
@@ -109,7 +116,8 @@ export async function localRelay({ minutes = 10, answering = true } = {}) {
     async stop() {
       port = null;
       for (const socket of open) socket.destroy();
-      await mf.dispose();
+      // On a busy machine its own server is already closed by then. It is stopped all the same.
+      await mf.dispose().catch(error => { if ((error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") throw error; });
     },
     /** `patchyMs`: at first only every other connection is answered, as while a deployment spreads. */
     async start(patchyMs = 0) { port = await boot(); patchyUntil = Date.now() + patchyMs; },
@@ -137,10 +145,26 @@ function account(home: string, issuer: ReturnType<typeof relayIssuer>) {
   };
 }
 
+// The Bun connector has its own process. Only the test account and ticket
+// issuer remain here. No account header crosses this loopback connection.
+async function accountOrigin(login: ReturnType<typeof account>) {
+  const server = http(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const answer = await login.send("http://localhost" + req.url, { body });
+    res.writeHead(answer.status, { "content-type": "application/json" });
+    res.end(await answer.text());
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
 export async function recoveryWorld(route: Route, shared?: { controllerDir: string; sealing: ReturnType<typeof fixtureSealing> }) {
   // Short: the host's sockets sit below its profile.
   const dir = tempDir("zrec-"), root = join(dir, "p"), repo = join(dir, "repo"), control = join(dir, "control");
   mkdirSync(control);
+  const plan = join(control, "hold");
   const git = seeded(repo);
   const quiet = { out: () => {}, err: () => {} };
   const phrases = [PHRASE, PHRASE];
@@ -154,6 +178,8 @@ export async function recoveryWorld(route: Route, shared?: { controllerDir: stri
   }
   const relay = route === "relay" ? await localRelay() : null;
   const login = relay && account(join(dir, "home"), relay.issuer);
+  const plane = bun && login ? await accountOrigin(login) : null;
+  const relayArgs = relay ? ["--relay", relay.origin, "--profile", root, "--preview", LEASE, ...(sandbox ? ["--terminal"] : [])] : [];
   const env = { ZEROS_TEST_RECOVERY_DIR: control, ZEROS_TEST_RECOVERY_PHRASE: PHRASE };
   const log: string[] = [];
 
@@ -161,12 +187,21 @@ export async function recoveryWorld(route: Route, shared?: { controllerDir: stri
   let stop: () => Promise<unknown> = async () => undefined;
   /** Starts the host as its owner would and waits until it can be reached. */
   async function startHost() {
-    if (relay && login) {
+    if (relay && login && plane) {
+      const from = log.length;
+      const child = spawn(program, [...args, "connector", plane, login.home, ...relayArgs], {
+        env: { ...process.env, ...env, ZEROS_TEST_CLI_PHRASE: CLI_PHRASE }, stdio: ["ignore", "pipe", "inherit"],
+      });
+      createInterface({ input: child.stdout }).on("line", line => log.push(line));
+      const done = ended = new Promise(resolve => child.once("exit", resolve));
+      stop = () => { child.kill("SIGTERM"); return done; };
+      await expect.poll(() => log.slice(from).some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
+    } else if (relay && login) {
       const from = log.length, abort = new AbortController();
       const saved = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]));
       // The Relay host forks its own child, which reads where to look for a pause from this environment.
       Object.assign(process.env, env);
-      const done = runRelayHost(["--relay", relay.origin, "--profile", root, "--preview", LEASE, ...(sandbox ? ["--terminal"] : [])], {
+      const done = runRelayHost(relayArgs, {
         secret: async () => PHRASE, out: line => log.push(line), err: line => log.push(line), signal: abort.signal,
         // Nobody types at this terminal: its owner answers through the admin channel.
         lines: { [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<string>>(() => {}) }) },
@@ -177,15 +212,15 @@ export async function recoveryWorld(route: Route, shared?: { controllerDir: stri
       await expect.poll(() => log.slice(from).some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
       for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
     } else {
-      const child: ChildProcess = spawn(process.execPath, ["--import", "tsx", CHILD, "direct", root, ...(sandbox ? [sandbox] : [])], { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", "pipe"] });
+      const child: ChildProcess = spawn(program, [...args, "direct", root, ...(sandbox ? [sandbox] : [])], { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", "pipe"] });
       child.stderr!.on("data", chunk => log.push(String(chunk)));
       const done = ended = new Promise(resolve => child.once("exit", resolve));
       stop = () => { child.kill("SIGTERM"); return done; };
       await expect.poll(() => callHostAdmin(root, { op: "status" }).then(reply => reply.ok, () => { if (child.exitCode !== null) throw new Error(log.join("")); return false; }), { timeout: 30_000 }).toBe(true);
     }
   }
-  await startHost();
   onTestFinished(async () => { lift(); await stop(); });
+  await startHost();
   expect(await callHostAdmin(root, { op: "repositories.approve", repositoryId: "web", root: repo })).toMatchObject({ ok: true });
   const status = await callHostAdmin(root, { op: "status" }) as { status: { hostId: string; profileId: string } };
   const { hostId, profileId } = status.status;
@@ -257,7 +292,6 @@ export async function recoveryWorld(route: Route, shared?: { controllerDir: stri
   }
 
   // ── Pausing the host partway through a write ──
-  const plan = join(control, "hold");
   const hold = (point: "claimed" | "ran") => writeFileSync(plan, point);
   function lift() { rmSync(plan, { force: true }); }
   const heldAt = (point: "claimed" | "ran") => readdirSync(control).filter(name => name.startsWith(`${point}-`));

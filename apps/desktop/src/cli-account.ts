@@ -2,22 +2,28 @@ import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../electron/workos-desktop-client";
-import { PREVIEW_DESKTOP_CLIENT_ID as clientId, PREVIEW_WEB_CLIENT_ID, previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
+import { PREVIEW_DESKTOP_CLIENT_ID, PREVIEW_WEB_CLIENT_ID } from "../electron/dev-workos-auth-policy";
+import { FILE_LINK_STATUS_FEATURE } from "@zeros/protocol/cloud-v2-file-links";
 import { CLIENT_TOKEN_ROLLOVER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { retryAfterMs } from "@zeros/protocol/workspace-sync";
 import {
   accountVault, CliLoginBusyError, CliVaultBusyError, hiddenLine, loadStoredVaultKey, openAccountVault, removeVaultKey, storedVaultKey,
-  storeVaultKey, VAULT_KEY_PROTECTION, type VaultUnlock,
+  storeVaultKey, VAULT_KEY_PROTECTION, vaultRoot, type VaultUnlock,
 } from "./cli-vault";
 import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
+import { rememberPreview } from "./cli-last-preview";
+import { atPlace, builtPlace, isPlace, placeBase, SERVER_TITLE, wordsHere } from "./cli-place";
+import { askByKey, type PreviewCalls } from "./cli-machine-pass";
+import { readMachineIdentity } from "./cli-machine-store";
 import { SERVICE_EXIT } from "./engine/host/service-exit";
 import { unlockExitCode } from "./engine/host/unlock-cli";
 
 const workos = "https://api.workos.com/user_management";
-const audience = "https://dev-api.zeros.build";
-const usage = ["Usage: zeros login|whoami|logout --preview zd-<id>/<lease>",
+const auth = builtPlace?.auth ?? { clientId: PREVIEW_DESKTOP_CLIENT_ID, issuer: workos + "/" + PREVIEW_WEB_CLIENT_ID,
+  jwksUrl: "https://api.workos.com/sso/jwks/" + PREVIEW_WEB_CLIENT_ID, audience: "https://dev-api.zeros.build" }, { clientId } = auth;
+const usage = wordsHere(["Usage: zeros login|whoami|logout --preview zd-<id>/<lease>",
   "       zeros whoami --preview zd-<id>/<lease> --stored-unlock",
-  "       zeros login unlock-key store|status|remove --preview zd-<id>/<lease> [--without-phrase with remove]"].join("\n");
+  "       zeros login unlock-key store|status|remove --preview zd-<id>/<lease> [--without-phrase with remove]"].join("\n"));
 const device = z.object({
   device_code: z.string().min(16).max(1024),
   user_code: z.string().regex(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/),
@@ -27,6 +33,8 @@ const device = z.object({
 const session = z.object({
   accessToken: z.string().min(1).max(65536), refreshToken: z.string().min(1).max(65536),
   providerSubject: z.string().min(1), sessionId: z.string().min(1), expiresAt: z.int().positive(),
+  /** When Zeros said this sign-in ends. Unknown until then, and to an older `zeros`. */
+  endsAt: z.int().positive().optional(),
 });
 const saved = z.strictObject({ account: z.string().uuid(), session });
 const errorCode = z.object({ error: z.object({ code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/) }) });
@@ -37,11 +45,16 @@ export type CliAccountDependencies = {
   wait?: (ms: number) => Promise<void>; now?: () => number;
   /** The platform storage of the stored CLI login key; tests replace it. */
   store?: SealedKeyStoreDeps;
+  /** Platform storage of the machine key; tests pass a Linux user-file store. */
+  machineStore?: SealedKeyStoreDeps;
 };
 /** A refused step, with the service exit code it maps to (engine/host/service-exit.ts). */
 class Refused extends Error {
   constructor(message: string, readonly exit: number = SERVICE_EXIT.failed) { super(message); }
+  /** No CLI login is left here, or Zeros or WorkOS ended it. */
+  signedOut = false;
 }
+const signedOut = (message: string) => Object.assign(new Refused(message, SERVICE_EXIT.needsSignIn), { signedOut: true });
 /** The service exit code for a failure before the caller runs: permanent only when the owner must act. */
 function serviceExit(error: unknown) {
   if (error instanceof Refused) return error.exit;
@@ -66,6 +79,8 @@ const RENEW_AHEAD_MS = 60_000;
  * cannot refresh its signing keys, may pass: the caller retries. */
 const ENDED_CODES = new Set(["session_revoked", "account_deleted", "account_suspended", "identity_superseded",
   "session_identity_mismatch", "email_unverified", "reauthentication_required"]);
+const SIGN_OUT_UNCONFIRMED = "Could not confirm sign-out. Retry logout.";
+export const LOGIN_EXPIRED = "Login expired. Run zeros login again.";
 const LOGIN_ENDED = "Zeros ended this CLI login. Run zeros logout, then zeros login.";
 /** The access token's issue time, from a token the WorkOS client already verified. */
 function issuedAt(token: string) {
@@ -154,8 +169,8 @@ const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** What deviceRequest may reach: pairing from a Cloud chat, the account's paired machines (and the approver keys revoked
  * for one), and a paired machine's own command registration and the requests addressed to it. */
 const DEVICE_ROUTES: Record<"GET" | "PUT" | "POST" | "DELETE", RegExp> = {
-  GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}|machines|machines/${ID}/approver-revocations|devices/${ID}/requests/${ID})$`),
-  PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/registration$`),
+  GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}(?:/about)?|machines|machines/${ID}/approver-revocations|devices/${ID}/requests/${ID})$`),
+  PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/(?:registration|always-allow)$`),
   POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/(?:nonce|confirm))|machines/${ID}/(?:session|challenge)|devices/${ID}/(?:heartbeat|requests/${ID}/(?:received|claim|result|ack)))$`),
   DELETE: new RegExp(`^/v1/cloud-v2/(?:device-pairings|machines|devices)/${ID}$`),
 };
@@ -192,12 +207,85 @@ function deviceHeaders(device: DeviceBinding): Record<string, string> {
   return { "x-zeros-device-id": device.deviceId, "x-zeros-device-registration": device.registrationId, "x-zeros-device-instance": device.instanceId };
 }
 
+/** The routes of the preview `lease` (`zd-<id>/<lease>`), or of the built-in place. */
+export function previewCalls(lease: string, deps: Pick<CliAccountDependencies, "send"> = {}): PreviewCalls | null {
+  const base = placeBase(lease), send = deps.send ?? fetch;
+  return base ? { base, request(url, init) {
+    const options: RequestInit & { cache: "no-store" } = {
+      ...init, redirect: "error", credentials: "omit", cache: "no-store",
+      signal: init.signal ?? AbortSignal.timeout(15_000),
+    };
+    return send(url, options);
+  } } : null;
+}
+
+/** A paired machine's own routes, under whatever `authorized` proves: this CLI login, or a pass (cli-pass-account.ts). */
+export function deviceCalls({ base, request }: PreviewCalls, authorized: (send: (token: string) => Promise<Response>) => Promise<Response>, now: () => number):
+  Pick<VerifiedCliAccount, "deviceRequest" | "deviceEvents"> {
+  return {
+    async deviceRequest(method, path, body, device) {
+      if (!Object.hasOwn(DEVICE_ROUTES, method) || !DEVICE_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
+      // A device route acts for exactly the registration its path names.
+      const onDevice = /^\/v1\/cloud-v2\/devices\//.test(path);
+      if (onDevice !== (device !== undefined) || device && !path.startsWith(`/v1/cloud-v2/devices/${device.deviceId}`)) throw new Error("Invalid Cloud request");
+      const bound = device ? deviceHeaders(device) : {};
+      const sends = method === "PUT" || method === "POST";
+      const reply = await authorized(token => request(base + path, {
+        method, ...(sends && { body: JSON.stringify(body ?? {}) }),
+        // A command's result carries up to 2 MiB of output, as the Mac app's does.
+        ...(path.endsWith("/result") && { signal: AbortSignal.timeout(60_000) }),
+        headers: { ...bound, authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
+      }));
+      if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
+      if (reply.status !== 200 && reply.status !== 201) {
+        const code = errorCode.safeParse(await json(reply).catch(() => null));
+        const after = retryAfter(reply, now());
+        return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
+      }
+      return { status: reply.status, data: await json(reply) };
+    },
+    async deviceEvents(device, signal) {
+      const path = `/v1/cloud-v2/devices/${device.deviceId}/events`, bound = deviceHeaders(device);
+      // Headers within the usual 15 s; then the stream lives while it is not idle.
+      const idle = new AbortController(), opening = setTimeout(() => idle.abort(), 15_000);
+      let reply: Response;
+      try {
+        reply = await authorized(token => request(base + path, {
+          method: "GET", signal: AbortSignal.any([signal, idle.signal]),
+          headers: { ...bound, authorization: "Bearer " + token, accept: "text/event-stream" },
+        }));
+      } finally { clearTimeout(opening); }
+      if (reply.status !== 200 || !reply.body || reply.redirected) {
+        const code = errorCode.safeParse(await json(reply).catch(() => null));
+        throw new CliRequestRefused(reply.status, code.success ? code.data.error.code : undefined, retryAfter(reply, now()));
+      }
+      // The opening timeout ended with the headers; from here only silence (or `signal`) ends the stream.
+      const source = reply.body, reader = source.getReader();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const pet = () => { clearTimeout(timer); timer = setTimeout(() => idle.abort(), DEVICE_EVENTS_IDLE_MS); timer.unref?.(); };
+      return new ReadableStream<Uint8Array>({
+        start: () => pet(),
+        async pull(controller) {
+          try {
+            const chunk = await reader.read();
+            if (chunk.done) { clearTimeout(timer); controller.close(); return; }
+            pet(); controller.enqueue(chunk.value);
+          } catch (error) { clearTimeout(timer); controller.error(error); }
+        },
+        async cancel() { clearTimeout(timer); await reader.cancel().catch(() => {}); },
+      });
+    },
+  };
+}
+
 /** `service`: failures before `onVerified` return the service exit codes instead of 1. `storedUnlock`: open the login
  * with its stored CLI login key and never prompt, as an unattended start must. `waitForZeros`: a long-running caller
  * waits out a Zeros that is briefly unavailable (503) while it confirms the account, instead of failing. */
 export async function runCliAccount(args: readonly string[], deps: CliAccountDependencies = {},
   onVerified?: (account: VerifiedCliAccount) => Promise<number>,
-  options: { service?: boolean; storedUnlock?: boolean; waitForZeros?: boolean } = {}) {
+  options: { service?: boolean; storedUnlock?: boolean; waitForZeros?: boolean;
+    /** A caller that can go on without a CLI login. Null: it can't, so this says what is missing. */
+    signedOut?: () => Promise<number | null> } = {}) {
   // `login unlock-key <verb> --preview <lease>` manages the stored key; `whoami` may add `--stored-unlock`.
   const keyVerb = args[0] === "login" && args[1] === "unlock-key" ? args[2] : undefined;
   const [command, flag, lease, ...extra] = keyVerb === undefined ? args : [args[0], ...args.slice(3)];
@@ -206,28 +294,20 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   const withoutPhrase = keyVerb === "remove" && extra.length === 1 && extra[0] === "--without-phrase";
   const storedUnlock = !!options.storedUnlock || keyVerb === undefined && command === "whoami" && extra.length === 1 && extra[0] === "--stored-unlock";
   if (!command || !["login", "whoami", "logout"].includes(command) ||
-    flag !== "--preview" || !lease || !/^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/.test(lease) ||
+    flag !== "--preview" || !lease || !isPlace(lease) ||
     (keyVerb === undefined ? extra.length !== Number(storedUnlock && !options.storedUnlock)
       : !["store", "status", "remove"].includes(keyVerb) || extra.length !== Number(withoutPhrase))) {
     out(usage);
     return 2;
   }
-  const base = previewControlPlaneBase(new URL(audience + "/p/" + lease));
-  if (!base) return 2;
-  const send = deps.send ?? fetch;
+  const calls = previewCalls(lease, deps);
+  if (!calls) return 2;
+  const { base, request } = calls;
   const now = deps.now ?? Date.now;
   const wait = deps.wait ?? sleep;
   const secret = deps.secret ?? hiddenLine;
-  const request = (url: string, init: RequestInit) => {
-    const options: RequestInit & { cache: "no-store" } = {
-      ...init, redirect: "error", credentials: "omit", cache: "no-store",
-      signal: init.signal ?? AbortSignal.timeout(15_000),
-    };
-    return send(url, options);
-  };
   const client = deps.client ?? new WorkOSDesktopClient({
-    config: { clientId, issuer: workos + "/" + PREVIEW_WEB_CLIENT_ID, audience,
-      jwksUrl: "https://api.workos.com/sso/jwks/" + PREVIEW_WEB_CLIENT_ID },
+    config: auth,
     fetch: (input, init) => request(String(input), init ?? {}),
   });
   const me = (access: string) => request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
@@ -236,8 +316,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     if (reply.status === 503) throw new Refused("Zeros sign-in is temporarily unavailable. Retry shortly.", SERVICE_EXIT.retryLater);
     if (!reply.ok) {
       const code = reply.status === 401 ? errorCode.safeParse(await json(reply).catch(() => null)) : undefined;
-      throw new Refused("Zeros Dev did not confirm this account.", code?.success && ENDED_CODES.has(code.data.error.code) ? SERVICE_EXIT.needsSignIn
-        : reply.status === 401 || reply.status === 429 || reply.status >= 500 ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
+      if (code?.success && ENDED_CODES.has(code.data.error.code)) throw signedOut(`${SERVER_TITLE} did not confirm this account.`);
+      throw new Refused(`${SERVER_TITLE} did not confirm this account.`, reply.status === 401 || reply.status === 429 || reply.status >= 500 ? SERVICE_EXIT.retryLater : SERVICE_EXIT.failed);
     }
     const body = z.object({ user: z.object({ id: z.string().uuid() }),
       // Newer servers say when a desktop sign-in ends; an unreadable value is treated as unknown.
@@ -253,7 +333,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     if (reply.status === 204) return;
     // A sign-in Zeros already ended needs no revocation.
     const code = reply.status === 401 ? errorCode.safeParse(await json(reply).catch(() => null)) : undefined;
-    if (!code?.success || !ENDED_CODES.has(code.data.error.code)) throw new Refused("Could not confirm sign-out. Retry logout.");
+    if (!code?.success || !ENDED_CODES.has(code.data.error.code)) throw new Refused(SIGN_OUT_UNCONFIRMED);
   };
   async function login(): Promise<{ verified: WorkOSDesktopSession; expired: () => boolean }> {
     const elapsed = deps.now ?? (() => performance.now());
@@ -301,6 +381,22 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     if (issued !== undefined) skew = issued - now();
   };
   const deadline = (current: z.infer<typeof session>) => current.expiresAt - skew;
+  /** A login that can't be renewed: whoever signed it out from elsewhere ends its records too, reaching its end doesn't. */
+  const drop = (vault: ReturnType<typeof accountVault>, { account, session: { endsAt } }: z.infer<typeof saved>) => {
+    if (command !== "logout" && endsAt !== undefined && now() + skew >= endsAt - RENEW_AHEAD_MS) vault.runOut(phrase, account);
+    else vault.remove();
+  };
+  /** At logout: the sign-in this computer was paired under ends too, or its key could go on renewing it. That may be an
+   * earlier one than the CLI login's. True when there was a pairing. */
+  const endPairing = async () => {
+    const paired = await readMachineIdentity(home, name, deps.machineStore);
+    if (paired.kind === "retry") throw new Refused(SIGN_OUT_UNCONFIRMED);
+    // A lost key can't renew anything.
+    if (paired.kind !== "ready" || !paired.record.machineId || !paired.record.boundSessionId) return false;
+    const { kind } = await askByKey(calls, "end", paired, now());
+    if (!["ended", "older", "machine_released", "machine_proof_invalid"].includes(kind)) throw new Refused(SIGN_OUT_UNCONFIRMED);
+    return true;
+  };
   /** After logout: the stored key must not outlive its login. Best effort; a key left behind is named. */
   async function forgetKey(had: boolean) {
     if (!had) return;
@@ -310,7 +406,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       out("Removed the stored CLI login key.");
     } catch (error) {
       out(`The stored CLI login key couldn't be removed: ${error instanceof SealedKeyStoreError ? error.message : "its storage did not answer."} ` +
-        `Remove it with zeros login unlock-key remove --preview ${lease} --without-phrase.`);
+        `Remove it with zeros login unlock-key remove${atPlace(lease)} --without-phrase.`);
     }
   }
   /** `zeros login unlock-key`: the stored CLI login key that lets a service open this login without its phrase. Status
@@ -356,16 +452,23 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         if (expired() || verified.expiresAt <= now()) throw new Refused("Device code expired. Run login again.");
         await locked(async vault => {
           if (vault.exists()) throw new Refused("A CLI login already exists. Run whoami or logout first.");
-          vault.save(chosen, saved.parse({ account, session: verified }));
+          await vault.begin(chosen, saved.parse({ account, session: verified }), account, deps.store);
         });
       } catch (error) {
         await revoke(verified.accessToken).catch(() => {});
         throw error;
       }
-      out("Signed in to Zeros Dev.");
+      // Without it, later commands only have to name the preview.
+      if (!builtPlace) try { const { root, check } = vaultRoot(home); check(); rememberPreview(root, lease); } catch { /* Named each time, as before. */ }
+      out(`Signed in to ${SERVER_TITLE}.`);
       return 0;
     }
-    if (!await locked(async vault => vault.exists())) throw new Refused("Signed out. Run zeros login first.", SERVICE_EXIT.needsSignIn);
+    if (!await locked(async vault => vault.exists())) {
+      const kept = command === "logout" && await locked(async vault => vault.forgetKept(deps.store));
+      if (command !== "logout" || !await endPairing() && !kept) throw signedOut("Signed out. Run zeros login first.");
+      out(`Signed out of ${SERVER_TITLE}.`);
+      return 0;
+    }
     if (storedUnlock) {
       // It takes the login lock briefly itself, so it runs before `locked`.
       const loaded = await loadStoredVaultKey(home, name, deps.store);
@@ -376,15 +479,17 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     // expiry, so a wait longer than the token's life never presents a lapsed one. The lock is held only while opening.
     for (let attempt = 0; ; attempt++) {
       const opened = await locked(async vault => {
-        if (!vault.exists()) throw new Refused("Signed out. Run zeros login first.", SERVICE_EXIT.needsSignIn);
+        if (!vault.exists()) throw signedOut("Signed out. Run zeros login first.");
         const record = saved.parse(vault.open(phrase));
+        const unpaired = command === "logout" && await endPairing();
         if (deadline(record.session) <= now() + RENEW_AHEAD_MS) {
           const prior = record.session;
           const next = await client.refresh({ refreshToken: prior.refreshToken, expectedSubject: prior.providerSubject,
             expectedSessionId: prior.sessionId });
           if (next.status === "terminal") {
-            vault.remove();
-            throw new Refused("Login expired. Run zeros login again.", SERVICE_EXIT.needsSignIn);
+            drop(vault, record);
+            if (unpaired) return undefined;
+            throw signedOut(LOGIN_EXPIRED);
           }
           if (next.status !== "active") {
             // WorkOS can rotate the refresh token even if verification is
@@ -395,7 +500,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
             }
             throw new Refused("Unable to refresh this login. Retry later.", SERVICE_EXIT.retryLater);
           }
-          record.session = session.parse(next.session);
+          record.session = { ...session.parse(next.session), endsAt: prior.endsAt };
           received(record.session.accessToken);
           vault.save(phrase, record);
         }
@@ -407,7 +512,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       });
       if (!opened) {
         await forgetKey(keyed);
-        out("Signed out of Zeros Dev.");
+        out(`Signed out of ${SERVER_TITLE}.`);
         return 0;
       }
       record = opened;
@@ -419,14 +524,24 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       await wait(delay);
     }
     if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.", SERVICE_EXIT.needsSignIn);
+    if (sessionEndsAt !== undefined && sessionEndsAt !== record.session.endsAt) await locked(async vault => {
+      const latest = vault.exists() ? saved.parse(vault.open(phrase)) : undefined;
+      if (latest?.session.sessionId !== record.session.sessionId) return;
+      latest.session.endsAt = record.session.endsAt = sessionEndsAt;
+      vault.save(phrase, latest);
+    }).catch(() => { /* The next command saves it. */ });
   } catch (error) {
+    if (error instanceof Refused && error.signedOut && options.signedOut) {
+      const code = await options.signedOut();
+      if (code !== null) return code;
+    }
     out(error instanceof Refused || error instanceof CliLoginBusyError || error instanceof CliVaultBusyError || error instanceof SealedKeyStoreError
       ? error.message
-      : "Could not verify the CLI login. Check the preview, terminal and unlock phrase.");
+      : `Could not verify the CLI login. Check ${builtPlace ? "your connection" : "the preview"}, terminal and unlock phrase.`);
     return options.service ? serviceExit(error) : 1;
   }
   if (!onVerified) {
-    out("Zeros Dev account " + id);
+    out(SERVER_TITLE + " account " + id);
     const notice = loginEndingNotice(sessionEndsAt, now());
     if (notice) out(notice);
     return 0;
@@ -462,8 +577,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         const next = await client.refresh({ refreshToken: latest.session.refreshToken,
           expectedSubject: live.providerSubject, expectedSessionId: live.sessionId });
         if (next.status === "terminal") {
-          const error = end("Login expired. Run zeros login again.");
-          store.remove();
+          const error = end(LOGIN_EXPIRED);
+          drop(store, latest);
           throw error;
         }
         if (next.status !== "active") {
@@ -473,7 +588,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
           }
           throw new CliLoginPending();
         }
-        latest.session = session.parse(next.session);
+        latest.session = { ...session.parse(next.session), endsAt: latest.session.endsAt };
         received(latest.session.accessToken);
         store.save(phrase, latest);
       }
@@ -534,11 +649,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   // The login lock is free while the caller runs. A disconnect or logout in
   // another process needs the same vault.
   /** One signed-in JSON request to a route its caller already allowed. */
-  const call = async (method: string, path: string, body?: unknown) => {
+  const call = async (method: string, path: string, body?: unknown, features?: string) => {
     const sends = method !== "GET" && method !== "DELETE";
     const reply = await authorized(token => request(base + path, {
       method, ...(sends && { body: JSON.stringify(body ?? {}) }),
-      headers: { authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
+      headers: { authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }), ...(features && { "x-zeros-client-features": features }) },
     }));
     if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
     if (reply.status !== 200 && reply.status !== 201) {
@@ -622,27 +737,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       return syncCall(path, { method: "GET", headers: { ...headers } });
     },
     get sessionId() { return live.sessionId; },
-    async deviceRequest(method, path, body, device) {
-      if (!Object.hasOwn(DEVICE_ROUTES, method) || !DEVICE_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
-      // A device route acts for exactly the registration its path names.
-      const onDevice = /^\/v1\/cloud-v2\/devices\//.test(path);
-      if (onDevice !== (device !== undefined) || device && !path.startsWith(`/v1/cloud-v2/devices/${device.deviceId}`)) throw new Error("Invalid Cloud request");
-      const bound = device ? deviceHeaders(device) : {};
-      const sends = method === "PUT" || method === "POST";
-      const reply = await authorized(token => request(base + path, {
-        method, ...(sends && { body: JSON.stringify(body ?? {}) }),
-        // A command's result carries up to 2 MiB of output, as the Mac app's does.
-        ...(path.endsWith("/result") && { signal: AbortSignal.timeout(60_000) }),
-        headers: { ...bound, authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
-      }));
-      if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
-      if (reply.status !== 200 && reply.status !== 201) {
-        const code = errorCode.safeParse(await json(reply).catch(() => null));
-        const after = retryAfter(reply, now());
-        return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
-      }
-      return { status: reply.status, data: await json(reply) };
-    },
+    ...deviceCalls({ base, request }, authorized, now),
     async approverRequest(method, path, body, device) {
       if (!Object.hasOwn(APPROVER_ROUTES, method) || !APPROVER_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
       // Only the registering PUT goes without the approver's registration, and a /devices/ route acts for that one only.
@@ -665,42 +760,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     },
     async fileLinkRequest(method, path, body) {
       if (!Object.hasOwn(FILE_LINK_ROUTES, method) || !FILE_LINK_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
-      return call(method, path, body);
+      return call(method, path, body, FILE_LINK_STATUS_FEATURE);
     },
     async machineRequest(method, path, body) {
       if (!Object.hasOwn(MACHINE_ROUTES, method) || !MACHINE_ROUTES[method].test(path)) throw new Error("Invalid machine request");
       return call(method, path, body);
-    },
-    async deviceEvents(device, signal) {
-      const path = `/v1/cloud-v2/devices/${device.deviceId}/events`, bound = deviceHeaders(device);
-      // Headers within the usual 15 s; then the stream lives while it is not idle.
-      const idle = new AbortController(), opening = setTimeout(() => idle.abort(), 15_000);
-      let reply: Response;
-      try {
-        reply = await authorized(token => request(base + path, {
-          method: "GET", signal: AbortSignal.any([signal, idle.signal]),
-          headers: { ...bound, authorization: "Bearer " + token, accept: "text/event-stream" },
-        }));
-      } finally { clearTimeout(opening); }
-      if (reply.status !== 200 || !reply.body || reply.redirected) {
-        const code = errorCode.safeParse(await json(reply).catch(() => null));
-        throw new CliRequestRefused(reply.status, code.success ? code.data.error.code : undefined, retryAfter(reply, now()));
-      }
-      // The opening timeout ended with the headers; from here only silence (or `signal`) ends the stream.
-      const source = reply.body, reader = source.getReader();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const pet = () => { clearTimeout(timer); timer = setTimeout(() => idle.abort(), DEVICE_EVENTS_IDLE_MS); timer.unref?.(); };
-      return new ReadableStream<Uint8Array>({
-        start: () => pet(),
-        async pull(controller) {
-          try {
-            const chunk = await reader.read();
-            if (chunk.done) { clearTimeout(timer); controller.close(); return; }
-            pet(); controller.enqueue(chunk.value);
-          } catch (error) { clearTimeout(timer); controller.error(error); }
-        },
-        async cancel() { clearTimeout(timer); await reader.cancel().catch(() => {}); },
-      });
     },
     async relay(action, body) {
       if (!["reserve", "ticket", "remove"].includes(action)) throw new Error("Unavailable");

@@ -1,12 +1,15 @@
 import type { ReactNode } from "react";
-import { ChevronDown, ChevronRight, Laptop } from "lucide-react";
+import { ChevronDown, ChevronRight, Laptop, Server } from "lucide-react";
 import { Button } from "../../shared/ui/primitives/button";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Switch } from "../../shared/ui/primitives/switch";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../shared/ui/primitives/elements";
 import { cn } from "../../shared/ui/cn";
+import type { WorkspaceMachine } from "../../platform/paired-machines";
 import type { WorkspaceSyncStatus } from "../../../../shared/workspace-sync";
+import { MACHINE_OFFLINE, machineName } from "../../features/settings/machine-text";
 import { workspaceSyncLabel } from "../../platform/workspace-sync";
 import { groupMacMachines, type MacRowModel } from "./mac-machines";
 
@@ -59,7 +62,7 @@ const stateText = (mac: ConnectedMac, now: number) => mac.state === "available" 
  * commands. This Mac and connected Macs are listed; the rest wait under Other
  * machines, one row per machine. Connect works also when the workspace is not
  * open on that Mac. */
-export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable }: {
+export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable, paired }: {
   macs: readonly ConnectedMac[];
   now: number;
   busyDeviceId?: string;
@@ -70,44 +73,60 @@ export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect
   onSetWanted?(deviceId: string, wanted: boolean): void;
   /** Why this workspace cannot sync to a Mac: said once, in place of every sync switch. */
   syncUnavailable?: string;
+  /** Computers paired with a code, where Zeros pairs any with this workspace. */
+  paired?: { machines: readonly WorkspaceMachine[]; onAdd(): void; onConnect(machineId: string): void; onDisconnect(machineId: string): void };
 }) {
+  const title = paired ? "Connected machines" : "Connected Macs";
   const { primary, other } = groupMacMachines(macs);
   const row = (model: MacRowModel) => <MacRow key={model.key} model={model} now={now} busyDeviceId={busyDeviceId} onConnect={onConnect}
     onDisconnect={onDisconnect} sync={sync} onSetWanted={onSetWanted} syncUnavailable={syncUnavailable} />;
+  const machineRow = (paired: { onConnect(id: string): void; onDisconnect(id: string): void }) => ({ machineId, name, reachable, expiresAt }: WorkspaceMachine) =>
+    <MacRow key={machineId} paired now={now} busyDeviceId={busyDeviceId} onConnect={paired.onConnect} onDisconnect={paired.onDisconnect}
+      model={{ key: machineId, online: reachable, anotherApp: false, mac: { deviceId: machineId, name: machineName(name), thisMac: false, reachable,
+        ...(expiresAt === undefined ? { state: "available" } : { state: "connected", expiresAt: Date.parse(expiresAt) }) } }} />;
+  const here = paired?.machines.filter(machine => machine.expiresAt !== undefined) ?? [];
+  const elsewhere = paired?.machines.filter(machine => machine.expiresAt === undefined).sort((a, b) => Number(b.reachable) - Number(a.reachable)) ?? [];
+  const others = other.length + elsewhere.length;
   return (
-    <section aria-label="Connected Macs" className="mt-3 flex flex-col gap-2">
-      <h3 className="text-fg2 text-xs leading-4.5 font-medium">Connected Macs</h3>
-      {macs.length === 0 ? <p className="text-fg3 text-xs leading-4.5">No Macs signed in to this account.</p> : (
-        <ul className="flex flex-col gap-1.5">{primary.map(row)}</ul>
+    <section aria-label={title} className="mt-3 flex flex-col gap-2">
+      <h3 className="text-fg2 text-xs leading-4.5 font-medium">{title}</h3>
+      {macs.length === 0 && !paired?.machines.length ? <p className="text-fg3 text-xs leading-4.5">{paired ? "No machines yet." : "No Macs signed in to this account."}</p> : (
+        <ul className="flex flex-col gap-1.5">
+          {primary.map(row)}
+          {paired && here.map(machineRow(paired))}
+        </ul>
       )}
-      {other.length > 0 && (
+      {others > 0 && (
         <Collapsible>
           <CollapsibleTrigger asChild>
             <Button variant="ghost" size="compact" className="text-fg2 group px-0">
-              {`Other machines (${other.length})`}<ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
+              {`Other machines (${others})`}<ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
             </Button>
           </CollapsibleTrigger>
-          <CollapsibleContent className="pt-1.5"><ul className="flex flex-col gap-1.5">{other.map(row)}</ul></CollapsibleContent>
+          <CollapsibleContent className="pt-1.5"><ul className="flex flex-col gap-1.5">{other.map(row)}{paired && elsewhere.map(machineRow(paired))}</ul></CollapsibleContent>
         </Collapsible>
       )}
       {syncUnavailable && macs.length > 0 && <p className="text-fg3 text-xs leading-4.5">{syncUnavailable}</p>}
+      {paired && <Button size="compact" variant="secondary" className="self-start" onClick={paired.onAdd}>Add machine</Button>}
     </section>
   );
 }
 
 const ANOTHER_APP = "Another Zeros app";
 
-function MacRow({ model, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable }: {
-  model: MacRowModel; now: number; busyDeviceId?: string; onConnect(deviceId: string): void; onDisconnect(deviceId: string): void;
+function MacRow({ model, paired = false, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable }: {
+  model: MacRowModel; paired?: boolean; now: number; busyDeviceId?: string; onConnect(deviceId: string): void; onDisconnect(deviceId: string): void;
   sync?: ThisMacSync; onSetWanted?(deviceId: string, wanted: boolean): void; syncUnavailable?: string;
 }) {
   // Rows of one machine share its name; the accessible names tell them apart.
   const mac = model.anotherApp ? { ...model.mac, name: `${model.mac.name} (${ANOTHER_APP.toLowerCase()})` } : model.mac;
-  const busy = busyDeviceId === mac.deviceId;
+  const busy = busyDeviceId === mac.deviceId, Icon = paired ? Server : Laptop;
+  const connect = <Button size="compact" variant="secondary" disabled={busy} aria-label={`Connect ${mac.name}`} {...(paired && !mac.reachable
+    ? { "aria-disabled": true } : { onClick: () => onConnect(mac.deviceId) })}>Connect</Button>;
   return (
     <li className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 items-center gap-2">
-      <Laptop size={14} strokeWidth={1.5} className="text-fg2 shrink-0" aria-hidden="true" />
+      <Icon size={14} strokeWidth={1.5} className="text-fg2 shrink-0" aria-hidden="true" />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="text-fg1 flex min-w-0 items-center gap-1.5 text-xs leading-4.5">
           <span className="truncate">{model.mac.name}</span>
@@ -117,10 +136,9 @@ function MacRow({ model, now, busyDeviceId, onConnect, onDisconnect, sync, onSet
         </span>
         <span className="text-fg3 text-xs leading-4.5">{stateText(mac, now)}</span>
       </div>
-      {/* Connect is issued by that Mac itself; another Mac connects from its own app. */}
+      {/* A Mac connects itself, from its own app. A paired computer is connected for its person by any of their apps. */}
       {mac.state === "available"
-        ? mac.thisMac && <Button size="compact" variant="secondary" disabled={busy} onClick={() => onConnect(mac.deviceId)}
-            aria-label={`Connect ${mac.name}`}>Connect</Button>
+        ? paired && !mac.reachable ? <Tooltip label={MACHINE_OFFLINE}>{connect}</Tooltip> : (paired || mac.thisMac) && connect
         : <Button size="compact" variant="ghost" disabled={busy} onClick={() => onDisconnect(mac.deviceId)}
             aria-label={`Disconnect ${mac.name}`}>Disconnect</Button>}
       </div>

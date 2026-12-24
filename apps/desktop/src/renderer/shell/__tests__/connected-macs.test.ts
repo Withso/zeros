@@ -1,6 +1,8 @@
-import { createElement } from "react";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../../shared/ui/primitives";
 import { ConnectedMacs, formatExpiresIn, type ConnectedMac } from "../conversation/connected-macs";
 
@@ -50,6 +52,38 @@ describe("Connected Macs", () => {
     expect(text(render())).toEqual(["Connected Macs", "Alex's MacBook Pro", "This Mac", "Not connected", "Connect",
       "Old Mini", "Active · offline", "Disconnect", "Studio", "Connected · expires in 4 h", "Disconnect", "Other machines (1)"]);
     expect(render()).toContain('aria-expanded="false"');
+  });
+
+  it("lists paired computers with their end and Add machine, only where Zeros pairs any", () => {
+    const paired = { onAdd: () => {}, onConnect: () => {}, onDisconnect: () => {}, machines: [
+      { machineId: "m1", name: "build-box", platform: "linux" as const, reachable: true, expiresAt: new Date(now + 11 * 3600_000 + 60_000).toISOString() },
+      { machineId: "m2", name: "Tower", platform: "win32" as const, reachable: false, expiresAt: new Date(now + 60_000).toISOString() }] };
+    expect(text(render({ macs: [macs[0]!, macs[3]!], paired }))).toEqual(["Connected machines", "Alex's MacBook Pro", "This Mac", "Not connected", "Connect",
+      "build-box", "Connected · expires in 11 h", "Disconnect", "Tower", "Connected · expires in 1 min · offline", "Disconnect", "Other machines (1)", "Add machine"]);
+    expect(text(render({ macs: [], paired: { ...paired, machines: [] } }))).toEqual(["Connected machines", "No machines yet.", "Add machine"]);
+    const drawn = render({ macs: [macs[0]!], paired });
+    expect([drawn.split("lucide-server").length - 1, drawn.split("lucide-laptop").length - 1]).toEqual([2, 1]);
+    expect(render()).not.toContain("Add machine");
+  });
+
+  it("offers Connect for a paired computer that isn't connected here, and only while it is online", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const onConnect = vi.fn(), node = document.body.appendChild(document.createElement("div")), root = createRoot(node);
+    const machines = [{ machineId: "m1", name: "Tower", platform: "win32" as const, reachable: false, connected: false },
+      { machineId: "m2", name: "build-box", platform: "linux" as const, reachable: true, connected: false }];
+    try {
+      await act(async () => root.render(createElement(TooltipProvider, { children: createElement(ConnectedMacs, { macs: [macs[0]!, macs[3]!], now, onConnect: () => {}, onDisconnect: () => {},
+        paired: { machines, onAdd: () => {}, onConnect, onDisconnect: () => {} } }) })));
+      const button = (name: string) => [...node.querySelectorAll("button")].find(item => (item.ariaLabel ?? item.textContent) === name)!;
+      expect(node.textContent).not.toContain("build-box");
+      await act(async () => button("Other machines (3)").click());
+      expect(node.textContent).toMatch(/SpareNot connectedbuild-boxNot connectedConnectTowerNot connectedConnect/);
+      expect(button("Connect Tower").getAttribute("aria-disabled")).toBe("true");
+      await act(async () => { button("Connect Tower").click(); button("Connect build-box").click(); });
+      expect(onConnect.mock.calls).toEqual([["m2"]]);
+      await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); button("Connect Tower").focus(); });
+      expect(document.body.textContent).toContain("Run zeros connect on that computer first.");
+    } finally { act(() => root.unmount()); node.remove(); vi.unstubAllGlobals(); }
   });
 
   it("folds a machine's unconnected registrations into one row and marks online machines", async () => {

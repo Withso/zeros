@@ -1,0 +1,284 @@
+import { Copy } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { z } from "zod";
+import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
+import { RemotePairingError, type RemotePairRequest, type RemotePendingPairing } from "../../platform/bridge/remote-host-pairing";
+import { copyToClipboardWithFallback } from "../../shared/lib/clipboard";
+import { Button } from "../../shared/ui/primitives/button";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
+import { toast } from "../../shared/ui/primitives/elements";
+import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { Textarea } from "../../shared/ui/primitives/textarea";
+import { nativeInvoke } from "../../platform/runtime";
+import { machineName, OTHER as other } from "./machine-text";
+import { dropMachine, machineAdded } from "./machine-people-store";
+import { useRemotePairing } from "../remote-hosts/use-remote-pairing";
+import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
+
+const command = "zeros host invite";
+const damaged = "This invitation isn’t valid. Copy it again from the other computer.";
+const expired = "This invitation has expired. Make a new one on the other computer.";
+const unavailable = "Couldn’t reach the other computer. Check that it’s online and try again.";
+const named = z.strictObject({ name: z.string(), expiresAt: z.int().positive(), invitation: RelayInvitationSchema });
+
+function parseInvitation(text: string) {
+  try {
+    if (text.length > 8192) return damaged;
+    const value: unknown = JSON.parse(text);
+    const wrapped = named.safeParse(value).data;
+    const invitation = wrapped?.invitation ?? RelayInvitationSchema.safeParse(value).data;
+    if (!invitation || invitation.mode !== "pair" || invitation.pass.scope !== "pairing") return damaged;
+    if (Math.min(wrapped?.expiresAt ?? Infinity, invitation.pass.exp) <= Date.now()) return expired;
+    const name = machineName(wrapped?.name ?? other);
+    if (name.includes(invitation.secret)) return damaged;
+    return { name, invitation };
+  } catch { return damaged; }
+}
+
+function failure(reason: string) {
+  switch (reason) {
+    case "invalid-invitation": return damaged;
+    case "expired": return expired;
+    case "refused": case "cancelled": case "wrong-code": return "The other computer didn’t accept the code. Make a new invitation and try again.";
+    case "already-paired": return "This machine is already on this Mac. To add it again, forget it first.";
+    case "pairing-busy": case "pairing-pending": return "This machine is already being added.";
+    case "approval-unknown": return "The connection ended before this Mac heard back. Open Add machine to continue.";
+    case "not-authorized": return "Use the window where you started adding this machine.";
+    default: return unavailable;
+  }
+}
+
+type Attempt = { name: string; id?: string };
+type Close = { onClose(): void };
+
+export function AddMachine({ onClose }: Close) {
+  const { client, snapshot } = useRemotePairing();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const active = useRef<Attempt | null>(null);
+  const answered = useRef<string | null>(null);
+  const [attempt, setAttempt] = useState<Attempt>();
+  const [ready, setReady] = useState(false);
+  const [pending, setPending] = useState<RemotePendingPairing>();
+  const [problem, setProblem] = useState<string>();
+  const [filled, setFilled] = useState(false);
+  const progress = snapshot.pairings.find(p => p.pairingId === attempt?.id)?.progress;
+  const code = progress?.step === "confirm-code" || progress?.step === "waiting" ? progress.code : null;
+  const name = attempt?.name ?? (pending && machineName(pending.name));
+
+  useEffect(() => {
+    if (!client) { toast.error(unavailable); return; }
+    let live = true;
+    void client.refresh().then(() => {
+      if (!live) return;
+      setPending(client.snapshot().pending.find(row => "carrier" in row && row.carrier === "relay" && row.expiresAt > Date.now()));
+      setReady(true);
+    }, error => { if (live) toast.error(error instanceof RemotePairingError ? failure(error.reason) : unavailable); });
+    return () => {
+      live = false;
+      const id = active.current?.id;
+      active.current = null;
+      if (id) void client.cancel(id).catch(() => {});
+    };
+  }, [client]);
+
+  useEffect(() => {
+    if (!client || !attempt?.id || !progress || active.current !== attempt) return;
+    const id = attempt.id;
+    if (progress.step === "approved" || progress.step === "failed") {
+      active.current = null;
+      client.dismiss(id);
+      if (progress.step === "approved") {
+        machineAdded();
+        onClose();
+      } else {
+        setAttempt(undefined);
+        toast.error(failure(progress.reason));
+      }
+    } else if (progress.step === "confirm-code" && answered.current !== id) {
+      answered.current = id;
+      void client.answer(id, true).catch(() => {
+        if (active.current !== attempt) return;
+        active.current = null;
+        void client.cancel(id).catch(() => {});
+        setAttempt(undefined);
+        toast.error(unavailable);
+      });
+    }
+  }, [client, attempt, progress, onClose]);
+
+  useEffect(() => {
+    const deadline = code?.expiresAt ?? pending?.expiresAt;
+    if (!deadline) return;
+    const timer = setTimeout(() => {
+      const id = active.current?.id;
+      if (id) void client?.cancel(id).catch(() => {});
+      active.current = null;
+      setAttempt(undefined);
+      setPending(undefined);
+      toast.error(expired);
+    }, Math.max(0, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [client, code?.expiresAt, pending?.expiresAt]);
+
+  const cancel = () => {
+    if (field.current) field.current.value = "";
+    if (pending && !active.current) void client?.abandon(pending.alias).catch(() => toast.error("Couldn’t cancel this pairing."));
+    onClose();
+  };
+  const start = () => {
+    if (!client || !ready || active.current) return;
+    const send = (label: string, request: RemotePairRequest) => {
+      const run: Attempt = { name: label };
+      active.current = run;
+      setAttempt(run);
+      setPending(undefined);
+      setProblem(undefined);
+      void client.pair(request).then(id => {
+        if (active.current !== run) {
+          void client.cancel(id).catch(() => {});
+          return;
+        }
+        const next = { name: label, id };
+        active.current = next;
+        setAttempt(next);
+      }, error => {
+        if (active.current !== run) return;
+        active.current = null;
+        setAttempt(undefined);
+        toast.error(error instanceof RemotePairingError ? failure(error.reason) : unavailable);
+      });
+    };
+    if (pending) return send(machineName(pending.name), { carrier: "relay", controllerName: "This Mac", resume: pending.alias });
+    if (!field.current) return;
+    const parsed = parseInvitation(field.current.value);
+    field.current.value = "";
+    setFilled(false);
+    if (typeof parsed === "string") return setProblem(parsed);
+    send(parsed.name, { carrier: "relay", controllerName: "This Mac", source: "copied-text", label: parsed.name, invitation: parsed.invitation });
+  };
+  const disabled = !ready || (!pending && !filled) || !!attempt;
+  return (
+    <Dialog open onOpenChange={open => { if (!open) cancel(); }}>
+      <DialogContent className="max-w-md" onSubmitShortcut={start} submitDisabled={disabled}>
+        <DialogHeader>
+          <DialogTitle>{code ? <>Type this code on <bdi>{name}</bdi></> : "Add machine"}</DialogTitle>
+          <DialogDescription>
+            {code ? "It asks for the code before this Mac gets access." : pending ? <>Continue adding <bdi>{name}</bdi>?</>
+              : "Run this on the other computer, then paste what it shows."}
+          </DialogDescription>
+        </DialogHeader>
+        {!pending && (
+          <DialogBody>
+            {code ? (
+              <div className="bg-bg2 text-fg1 flex h-16 items-center justify-center rounded-lg font-mono text-lg font-medium">
+                {code.code.slice(0, 3)}&nbsp;{code.code.slice(3)}
+              </div>
+            ) : (
+              <>
+                <div className="bg-bg2 flex h-8 items-center justify-between rounded-md pr-1 pl-3">
+                  <code className="text-fg1 font-mono text-xs">{command}</code>
+                  <IconButton size="compact" label="Copy command" onClick={() => void copyToClipboardWithFallback(command)
+                    .then(ok => ok ? toast.success("Copied") : toast.error("Could not copy"))}><Copy /></IconButton>
+                </div>
+                <Textarea ref={field} aria-label="Invitation" placeholder={problem ?? "Paste the invitation"}
+                  aria-invalid={problem ? true : undefined} aria-description={problem} rows={3} disabled={!ready || !!attempt}
+                  autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off"
+                  onInput={event => { setFilled(!!event.currentTarget.value.trim()); setProblem(undefined); }} />
+              </>
+            )}
+          </DialogBody>
+        )}
+        <DialogFooter>
+          {code && <span role="status" className="text-fg3 mr-auto self-center text-xs">Waiting for <bdi>{name}</bdi>…</span>}
+          <Button variant="secondary" onClick={cancel}>Cancel</Button>
+          {!code && <Button variant="primary" disabled={disabled} loading={!!attempt} onClick={start}>Continue</Button>}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ForgetMachine({ machine, onClose }: Close & { machine: RemoteMachine }) {
+  const { client } = useRemotePairing();
+  const [busy, setBusy] = useState(false);
+  const name = machineName(machine.name);
+  const forget = async () => {
+    if (!client || busy) return;
+    setBusy(true);
+    try {
+      await client.forget(machine.hostId, machine.pairing);
+      onClose();
+    } catch {
+      setBusy(false);
+      toast.error("Couldn’t forget this machine.");
+    }
+  };
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Forget <bdi>{name}</bdi>?</DialogTitle>
+          <DialogDescription>This Mac loses access and deletes its saved chats. Workspaces stay on <bdi>{name}</bdi>.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" disabled={!client || busy} onClick={() => void forget()}>Forget</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function RemoveDevice({ name: given, description, remove, onClose }: Close & { name: string; description: string; remove(): Promise<boolean> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Remove <bdi>{machineName(given)}</bdi>?</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => {
+            setBusy(true);
+            void remove().then(removed => removed ? onClose() : setBusy(false));
+          }}>Remove</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** For all the person's devices. `paired`: this Mac's own pairing with it, which ends too. */
+export function RemoveMachine({ machineId, name: given, paired, onClose }: Close & { machineId: string; name: string; paired?: RemoteMachine }) {
+  const { client } = useRemotePairing();
+  const [busy, setBusy] = useState(false);
+  const name = machineName(given);
+  const remove = async () => {
+    if (busy) return;
+    setBusy(true);
+    if (!await nativeInvoke<boolean>("remote_hosts_remove_machine", { machineId }).catch(() => false)) {
+      setBusy(false);
+      toast.error("Couldn’t remove this machine.");
+      return;
+    }
+    dropMachine(machineId);
+    if (paired) await client?.forget(paired.hostId, paired.pairing).catch(() => undefined);
+    onClose();
+  };
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Remove <bdi>{name}</bdi> from your account?</DialogTitle>
+          <DialogDescription>All your devices lose access and delete their saved chats. Workspaces stay on <bdi>{name}</bdi>. You can add it again later.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => void remove()}>Remove</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

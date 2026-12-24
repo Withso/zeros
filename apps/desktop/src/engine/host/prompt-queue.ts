@@ -48,6 +48,9 @@ type QueueHooks = {
   newId(): string;
 };
 
+/** Messages that never come leave nothing behind for long. */
+const MAX_OVERTAKEN = 256;
+
 export class HostPromptQueue {
   private readonly chats = new Map<string, QueueState>();
   private closed = false;
@@ -56,6 +59,10 @@ export class HostPromptQueue {
   private readonly finishing = new Set<string>();
   private readonly recovering = new Set<string>();
   private readonly revoked = new Set<string>();
+  /** Messages the host is still checking, in no queue yet. `stopped`: who pressed Stop since they arrived. */
+  private readonly arriving = new Map<string, { chatId: string; stopped?: HostSender }>();
+  /** Sent before a Stop that overtook them, and in no queue yet. */
+  private readonly overtaken = new Map<string, { chatId: string; stopped: HostSender }>();
 
   constructor(private readonly store: HostPromptStore, private readonly hooks: QueueHooks) {}
 
@@ -78,6 +85,13 @@ export class HostPromptQueue {
       return { sender: this.named(sender), text, cut: text.length !== prompt.length };
     });
     return { chatId: input.chatId, waiting, paused: chat ? this.paused(chat) : null };
+  }
+
+  /** Has everyone who shows this chat read its queue again. */
+  announce(input: PromptChat): void {
+    const chat = this.chats.get(promptQueueKey(input));
+    try { this.hooks.pauseChanged?.(input, chat ? this.paused(chat) : null); }
+    catch { /* The change is saved; the next chats.queue read has it. */ }
   }
 
   // A provider can report completion on wake before the first timer tick.
@@ -119,17 +133,40 @@ export class HostPromptQueue {
 
   close(): void { this.closed = true; }
 
+  arrives(chatId: string, operationId: string, controllerId: string): void {
+    const overtaken = this.overtaken.get(operationId);
+    const mine = overtaken?.chatId === chatId && overtaken.stopped.controllerId === controllerId;
+    this.arriving.set(operationId, { chatId, ...(mine && { stopped: overtaken.stopped }) });
+  }
+  arrived(operationId: string): void { this.arriving.delete(operationId); }
+  /** Only the device that presses Stop knows what it had sent before. */
+  expect(chatId: string, operationIds: readonly string[], stopped: HostSender): void {
+    for (const operationId of operationIds) this.overtaken.set(operationId, { chatId, stopped });
+    for (const operationId of this.overtaken.keys()) {
+      if (this.overtaken.size <= MAX_OVERTAKEN) break;
+      this.overtaken.delete(operationId);
+    }
+  }
+  /** Stop also holds what was sent before it. Without `by`, somebody goes on. */
+  private hold(chatId: string, by?: Actor & { operationId?: string }): void {
+    for (const [operationId, message] of this.arriving) if (message.chatId === chatId) message.stopped = by && { operationId, ...by };
+    if (!by) for (const [operationId, message] of this.overtaken) if (message.chatId === chatId) this.overtaken.delete(operationId);
+  }
+
   send(message: HostPrompt) {
     if (this.closed) throw new Error("Host stopped");
     this.observe();
     const { workspaceId, chatId, target, sender } = message;
     const chat = this.chats.get(promptQueueKey(message)) ?? { workspaceId, chatId, target, waiting: [] };
-    const first = chat.pause?.reason === "stopped" && sameSender(chat.pause.by, sender);
+    const stopped = this.arriving.get(sender.operationId)?.stopped;
+    const first = !stopped && chat.pause?.reason === "stopped" && sameSender(chat.pause.by, sender);
     const key = promptQueueKey(chat);
     const head = first ? message : chat.waiting[0] ?? message;
     if (chat.waiting.length >= 32 && (chat.active || this.preparing.has(key) || !this.ready(head) || this.hooks.allowed(head) !== true)) return null;
     const waiting = first ? [message, ...chat.waiting] : [...chat.waiting, message];
-    const result = this.advance({ ...chat, waiting, pause: undefined }, [], message);
+    if (!stopped) this.hold(chatId);
+    const result = this.advance({ ...chat, waiting, pause: stopped && { reason: "stopped", by: stopped } }, [], message);
+    this.overtaken.delete(sender.operationId);
     const active = this.active(message);
     if (active?.sender.operationId === sender.operationId)
       return { state: "started" as const, turnId: active.turnId };
@@ -144,22 +181,47 @@ export class HostPromptQueue {
 
   stopped(turnId: string) { return this.stopping.has(turnId); }
 
+  // A turn begun in Local has no active remote prompt. Persist Stop even
+  // while the head is binding a provider, before it can commit dispatch.
+  ownerAction(chatId: string, action: "stop" | "send", actor: Actor) {
+    if (this.closed) return;
+    this.hold(chatId, action === "stop" ? actor : undefined);
+    for (const chat of this.chats.values()) {
+      if (chat.chatId !== chatId || (action === "send" && !chat.pause)) continue;
+      // Local Stop has no remote receipt. Anchor the pause to the work
+      // it holds, leaving that receipt's sender and delivery state alone.
+      const held = chat.waiting[0] ?? chat.active;
+      if (!held) continue;
+      const by = { ...actor, operationId: held.sender.operationId };
+      const paused: QueueState = { ...chat, pause: action === "stop" ? { reason: "stopped", by } : undefined };
+      try {
+        this.save(paused, []);
+      } catch (error) {
+        if (action === "stop") this.chats.set(promptQueueKey(chat), paused);
+        throw error;
+      }
+    }
+  }
+
   pause(message: HostPrompt, sender: HostSender): void {
     const chat = this.chats.get(promptQueueKey(message));
     const active = this.active(message);
     if (!chat || !active || active.sender.operationId !== message.sender.operationId || this.stopped(active.turnId)) return;
     this.save({ ...chat, pause: { reason: "stopped", by: sender } }, []);
     this.stopping.add(active.turnId);
+    this.hold(chat.chatId, sender);
   }
 
   failedStop(message: RunningPrompt) {
     this.stopping.delete(message.turnId);
+    this.hold(message.chatId);
     const chat = this.chats.get(promptQueueKey(message));
     if (chat?.active === message && chat.pause?.reason === "stopped") this.save({ ...chat, pause: undefined }, []);
   }
 
   resume(input: PromptChat): boolean {
     this.observe();
+    this.hold(input.chatId);
     const chat = this.chats.get(promptQueueKey(input));
     if (!chat?.pause) return false;
     this.advance({ ...chat, pause: undefined });

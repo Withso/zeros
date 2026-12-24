@@ -1,8 +1,9 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, mkdtemp, open, realpath, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { lstat, open, rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import {
@@ -10,19 +11,21 @@ import {
   type RemoteAgentProvider, type RemoteAgentRow, type RemoteAgentSignIn, type RemoteAgentSignInOutcome, type RemoteAgentsList,
 } from "@zeros/protocol/remote-agents";
 import { OPEN_CODE_MINIMUM_VERSION } from "@zeros/protocol/opencode-providers";
-import { antigravityRuntime } from "../agents/adapters/antigravity/runtime";
+import { ANTIGRAVITY_HOST_MINIMUM_VERSION, antigravityRuntime } from "../agents/adapters/antigravity/runtime";
 import { acpRuntimeLocation } from "../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 import { cliVersionIn, compareVersions } from "../agents/probes";
 import { internalHostCursorFiles, internalHostRuntimeFile } from "../../../../../scripts/internal-host-runtimes.mjs";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { hostSessionPath } from "../agents/host-policy";
-import { hostCursorFiles } from "./host-cursor-files";
 import { sanitizeProbedPath } from "../env/launcher-env";
-import { installedManagedOpenCode, managedOpenCode, searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
+import { managedAgent, trustedAgentFile } from "./agent-install";
+import { agentReleases, isInstallableAgent, knowsOpenCode } from "./agent-releases";
+import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
-import { hostAgentSettingsFile, readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
-import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
+import { hostAgentRulesVersion, hostAgentSettingsFile, readForbiddenAgents, readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
+import { antigravityLoginStatus, cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
+import { filesDigest, type HostAgentFiles } from "./installed-files";
 import { hostProviderHomes } from "./provider-homes";
 import type { HostRepositories } from "./repositories";
 import { isHostSessionProvider } from "./operation-params";
@@ -32,9 +35,13 @@ import { windowsProviderEnvironment } from "./windows-provider-env";
 type Provider = RemoteAgentProvider;
 type Source = "override" | "packaged" | "managed" | "installed";
 
-/** The oldest CLI each Local adapter accepts (the agent registry's `minCliVersion` and ACP runtime minimums). */
+/**
+ * The oldest CLI each Local adapter accepts (the agent registry's `minCliVersion` and ACP runtime minimums). For Claude
+ * Code the first that knows `auth status --json`: without it a host can't tell whether it is signed in. For Antigravity
+ * the first the host's own limits were tried with.
+ */
 export const HOST_AGENT_MINIMUM_VERSIONS = Object.freeze({
-  claude: "1.0.0", codex: "0.131.0", opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
+  claude: "2.1.40", codex: "0.131.0", opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: ANTIGRAVITY_HOST_MINIMUM_VERSION,
 });
 
 /** The CLI each provider installs in the host account. Cursor's runs only its own sign-in; sessions use its SDK. */
@@ -49,13 +56,15 @@ export const AGENT_INVENTORY_REFRESH_MS = 30_000;
 const PROBE_TIMEOUT_MS = 8_000;
 const MAX_RUNTIME_BYTES = 1024n * 1024n * 1024n;
 
-export type HostAgentPolicy = { allowed?: Partial<Record<Provider, boolean>>; cursorActsWithoutAsking?: boolean };
+export type HostAgentPolicy = { allowed?: Partial<Record<Provider, boolean>> };
 
 /** What a session would start, for the host only: never sent to a controller. */
 export type HostAgentRuntime = {
   provider: Provider; source: Source; executable: string; sha256: string; version: string | null;
   /** The interpreter a script runs under, pinned with it. */
   interpreter?: { executable: string; sha256: string };
+  /** For one that is many files, all of them. */
+  files?: HostAgentFiles;
   /** For a managed Windows runtime, the host folder whose private storage must still hold it when it starts. */
   windowsStore?: string;
 };
@@ -71,11 +80,11 @@ export type HostAgentInventoryOptions = {
   now?: () => number;
   /** Runtimes this host package ships, as absolute paths. */
   packaged?: Partial<Record<Provider, string>>;
-  /** Cursor's sandbox helper in this host package, where it has one. Cursor sessions run only inside it. */
-  cursorSandbox?: string;
   /** The pinned download in the host profile, for providers the Local engine manages. */
   managed?: (provider: Provider) => string | undefined;
-  policy?: () => HostAgentPolicy;
+  policy?: () => HostAgentPolicy | Promise<HostAgentPolicy>;
+  /** Differs once the policy does, which a command at this computer can change at any time. */
+  policyVersion?: () => string;
   /** Folders no PATH entry searched may be inside: the host profile and approved repositories. */
   privateRoots?: () => readonly string[];
   /** The PATH a session gets, searched after the standard folders. Default: the host account's login-shell PATH, filtered. */
@@ -94,11 +103,11 @@ export type HostAgentInventoryOptions = {
 type Pin = { identity: string; sha256: string; interpreterSha256?: string; version: string | null };
 /** One file as last seen: pinned, changed since its pin and not trusted, refused before any pin, or absent (null). */
 type Observed =
-  | { pin: Pin; launch: AgentLaunch; changed: false; repinned: boolean }
+  | { pin: Omit<Pin, "identity">; launch: AgentLaunch; changed: false; repinned: boolean }
   | { changed: true }
   | { refused: "untrusted-location" | "not-installed" }
   | null;
-const usable = (observed: Observed): observed is Extract<Observed, { pin: Pin }> => !!observed && "pin" in observed;
+const usable = (observed: Observed): observed is Extract<Observed, { pin: unknown }> => !!observed && "pin" in observed;
 
 function defaultManaged(provider: Provider) {
   if (provider !== "opencode" && provider !== "antigravity") return undefined;
@@ -119,14 +128,15 @@ function probePath(searchPath: string) {
 
 /** `--version` from a private scratch folder with no inherited environment or provider keys. */
 async function probeVersion(home: string, executable: string, searchPath: string): Promise<string | null> {
-  const scratch = await mkdtemp(join(await realpath(tmpdir()), "zeros-agent-version-"));
+  const scratch = createPrivateDirectory("agent-version-");
   try {
     const paths = process.platform === "win32" ? windowsProviderEnvironment(home, scratch, process.env.SystemRoot)
       : { PATH: probePath(searchPath) };
     if (!paths) return null;
     const { stdout } = await promisify(execFile)(executable, ["--version"], {
       cwd: scratch, encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 4096, windowsHide: true, killSignal: "SIGKILL",
-      env: { ...paths, HOME: home, TMPDIR: scratch, LANG: "C", AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      // On Windows Codex and Claude Code find the real profile unless their own folder is named, and Codex writes there.
+      env: { ...paths, HOME: home, TMPDIR: scratch, CODEX_HOME: scratch, CLAUDE_CONFIG_DIR: scratch, LANG: "C", AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" },
     });
     return parseAgentVersion(stdout);
@@ -155,27 +165,34 @@ async function digest(filename: string) {
 function signInStatus(provider: Provider, home: string, searchPath: string, homes: Record<string, string>) {
   return async (_: Provider, executable: string, version: string | null): Promise<RemoteAgentSignIn> => {
     if (provider === "cursor") return cursorSdkLoginStatus(home);
+    if (provider === "antigravity") return antigravityLoginStatus(home);
     const path = probePath(searchPath);
     if (provider === "claude" || provider === "codex") return (await discoverHostCliLogin({ provider, executable, home, path, homes })).status;
     if (!version) return "unverified";
     const { status } = await discoverHostCliLogin({ provider, executable, home, version, path, homes });
-    // An older OpenCode or Antigravity has no status command the host may run.
+    // An older OpenCode has no status command the host may run.
     return status === "unavailable" ? "unverified" : status;
   };
+}
+
+/** Zeros' own copy of Cursor: every file of it as released, and only for this account or root to change. */
+async function installedCursor({ executable, sha256, files, release }: NonNullable<Awaited<ReturnType<typeof managedAgent>>>): Promise<Observed> {
+  const whole = await trustedAgentFile(executable, "cursor") && !!files && filesDigest(files.folder) === files.sha256;
+  return whole ? { pin: { sha256, version: release.version }, launch: { executable }, changed: false, repinned: false } : { changed: true };
 }
 
 const bareName = (filename: string) => basename(filename).replace(/\.exe$/i, "");
 
 /**
  * The agents this host can run for a controller. A CLI the host owner chose
- * with `zeros agents use` comes first and alone. Next comes the account's
- * managed OpenCode installation, then packaged and profile runtimes, then
+ * with `zeros agents use` comes first and alone. Next comes the copy Zeros
+ * installed for this account, then packaged and profile runtimes, then
  * standard folders and the session PATH. The PATH excludes relative entries
  * and folders inside the host profile or a repository.
  * A script is pinned with the interpreter it runs under; an npm Codex wrapper
  * is replaced by its native binary; a Windows npm shim is never run.
  *
- * The account's managed OpenCode must keep its release digest. Other
+ * A copy Zeros installed must keep its release's digest. Other
  * runtimes are pinned by SHA-256 when first seen and hashed again only
  * when their files change. A change at the same path is pinned again only when
  * the file is still the host account's or root's, nothing else can write it
@@ -198,6 +215,8 @@ export class HostAgentInventory {
   /** The PATH the last check searched, which a sign-in runs with. */
   private searched = "";
   private checkedHomes?: Record<string, string>;
+  private policy: HostAgentPolicy = {};
+  private checkedPolicy?: string;
   private readonly lastSignIn = new Map<Provider, { outcome: RemoteAgentSignInOutcome; at: number }>();
   /** The packaged Cursor SDK entry as last hashed, by its file's identity. */
   private cursorPin: { path: string; identity: string; sha256: string } | null = null;
@@ -220,7 +239,7 @@ export class HostAgentInventory {
       await this.list({ refresh: params.refresh });
       return this.cached ?? this.list();
     }
-    if (this.cached) this.checkHomes();
+    if (this.cached) this.checkCurrent();
     // A check that started before a sign-in changed a login doesn't answer for after it.
     for (let run = this.inflight; run; run = this.inflight) {
       if (!this.stale) return run;
@@ -240,7 +259,7 @@ export class HostAgentInventory {
 
   /** The runtime a session for `provider` would start, as last pinned, when the provider may start one. */
   runtime(provider: Provider): HostAgentRuntime | undefined {
-    this.checkHomes();
+    this.checkCurrent();
     const row = this.cached?.agents.find(agent => agent.provider === provider);
     return row && row.unavailable.length === 0 ? this.runtimes.get(provider) : undefined;
   }
@@ -251,12 +270,21 @@ export class HostAgentInventory {
    * and the provider homes it read.
    */
   signInTarget(provider: Provider): HostSignInTarget | undefined {
-    this.checkHomes();
+    this.checkCurrent();
     const runtime = this.signable.has(provider) ? this.runtimes.get(provider) : undefined;
     return runtime && { runtime, path: probePath(this.searched), homes: { ...this.checkedHomes } };
   }
 
-  /** A sign-in changed a login: the next list checks every provider again. */
+  get home(): string {
+    return this.options.home;
+  }
+
+  /** The owner's own rule, whether or not this host runs the provider's sessions. */
+  ownerAllows(provider: Provider): boolean {
+    return this.policy.allowed?.[provider] ?? true;
+  }
+
+  /** A login or a rule changed: the next list checks every provider again. */
   invalidate(): void {
     this.stale = true;
     this.cached = null;
@@ -276,9 +304,9 @@ export class HostAgentInventory {
     return { ...(this.options.homes ?? hostProviderHomes)(), HOME: this.options.home };
   }
 
-  private checkHomes(): void {
+  private checkCurrent(): void {
     if (!this.checkedHomes) return;
-    try { if (isDeepStrictEqual(this.checkedHomes, this.homes())) return; }
+    try { if (this.checkedPolicy === this.options.policyVersion?.() && isDeepStrictEqual(this.checkedHomes, this.homes())) return; }
     catch { /* The login location can no longer be verified. */ }
     this.invalidate();
   }
@@ -303,15 +331,23 @@ export class HostAgentInventory {
       settings = null;
       this.options.log?.("Host agent settings are not private or not readable; no provider can start until they are fixed");
     }
+    const policyVersion = this.options.policyVersion?.();
+    let policy: HostAgentPolicy;
+    try { policy = await this.options.policy?.() ?? {}; } catch (error) {
+      this.options.log?.("Host agent rules are not private or not readable; no provider can start until they are fixed");
+      throw error;
+    }
     const homes = this.homes();
     const results = await Promise.allSettled(REMOTE_AGENT_PROVIDERS.map(provider =>
-      this.row(provider, searchPath, settings, runtimes, signable, homes)));
+      this.row(provider, searchPath, settings, policy, runtimes, signable, homes)));
     const agents = results.map(result => {
       if (result.status === "rejected") throw result.reason;
       return result.value;
     });
     const list = RemoteAgentsListResultSchema.parse({ agents, checkedAt });
     if (!this.stale) {
+      this.policy = policy;
+      this.checkedPolicy = policyVersion;
       this.checkedHomes = homes;
       this.searched = searchPath;
       this.runtimes = runtimes;
@@ -322,11 +358,10 @@ export class HostAgentInventory {
   }
 
   private async row(
-    provider: Provider, searchPath: string, settings: HostAgentSettings | null,
+    provider: Provider, searchPath: string, settings: HostAgentSettings | null, policy: HostAgentPolicy,
     runtimes: Map<Provider, HostAgentRuntime>, signable: Set<Provider>, homes: Record<string, string>,
   ): Promise<RemoteAgentRow> {
     const { options } = this;
-    const policy = options.policy?.() ?? {};
     const ownerAllows = policy.allowed?.[provider] ?? true;
     const allowed = ownerAllows && isHostSessionProvider(provider);
     const platform = options.platform ?? process.platform;
@@ -353,11 +388,12 @@ export class HostAgentInventory {
 
     let runtime: { source: Source; path: string; observed: Observed } | null = null;
     const chosen = settings?.executables[provider];
-    const managed = provider === "opencode" && !chosen ? await installedManagedOpenCode(options.home) : undefined;
+    const managed = isInstallableAgent(provider) && !chosen ? await managedAgent(options.home, provider) : undefined;
     if (provider === "cursor") {
-      // The Cursor SDK runs inside the host process: a packaged copy is part of the host package itself.
+      // Its SDK is no program of its own: one that a host package was built with is part of that package.
       const packaged = options.packaged?.cursor;
-      if (packaged && await identityOf(packaged).catch(() => null)) runtime = { source: "packaged", path: packaged, observed: null };
+      if (managed) runtime = { source: "managed", path: managed.executable, observed: await installedCursor(managed) };
+      else if (packaged && await identityOf(packaged).catch(() => null)) runtime = { source: "packaged", path: packaged, observed: null };
     } else if (chosen) {
       runtime = { source: "override", path: chosen, observed: await observe(chosen) ?? { refused: "not-installed" } };
     } else if (managed) {
@@ -388,25 +424,27 @@ export class HostAgentInventory {
     }
 
     const version = usable(observed) ? observed.pin.version : null;
-    const supported = (value: string | null) => provider === "cursor" ||
-      (value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
+    // OpenCode's commands are known for the versions Zeros installs alone, so a newer one can't run here either.
+    const supported = (value: string | null) => provider === "cursor" || (provider === "opencode" ? knowsOpenCode(value)
+      : value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
     const installedVersion = usable(installed) ? installed.pin.version : null;
-    // A packaged Cursor without its sandbox helper can't run a session here.
-    const platformRefused = (provider === "antigravity" && platform === "win32") ||
-      (provider === "cursor" && runtime?.source === "packaged" && !options.cursorSandbox);
+    // Where Zeros has no Cursor for this system or this Node, nothing a person installs would change that.
+    const platformRefused = ((provider === "antigravity" || provider === "cursor") && platform === "win32") ||
+      (provider === "cursor" && !runtime && !agentReleases(provider).length);
 
     // The packaged Cursor SDK entry runs under the host's own Node: it is pinned alone, with no version of its own.
-    const cursorSha256 = provider === "cursor" && runtime ? await this.packagedDigest(runtime.path) : null;
+    const cursorSha256 = provider === "cursor" && runtime && !observed ? await this.packagedDigest(runtime.path) : null;
     if (usable(observed)) runtimes.set(provider, {
       provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
       ...(observed.launch.interpreter && observed.pin.interpreterSha256
         ? { interpreter: { executable: observed.launch.interpreter, sha256: observed.pin.interpreterSha256 } } : {}),
-      ...(provider === "opencode" && this.windowsStore && observed.launch.executable === managedOpenCode(options.home)?.executable
+      ...(provider === "cursor" && managed?.files ? { files: managed.files } : {}),
+      ...(this.windowsStore && isInstallableAgent(provider) && observed.launch.executable === (await managedAgent(options.home, provider))?.executable
         ? { windowsStore: this.windowsStore } : {}),
     });
     else if (cursorSha256) runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
 
-    const present = provider === "cursor" ? !!cursorSha256 : usable(observed);
+    const present = usable(observed) || !!cursorSha256;
     const startable = present && !platformRefused && supported(version);
     const signIn: RemoteAgentSignIn = !present ? "unavailable" : !startable ? "unverified"
       : await (options.signIn ?? signInStatus(provider, options.home, searchPath, homes))(provider, usable(observed) ? observed.launch.executable : runtime!.path, version)
@@ -414,7 +452,8 @@ export class HostAgentInventory {
 
     const unavailable: RemoteAgentRow["unavailable"] = [];
     if (settings === null) unavailable.push("unverified");
-    else if (!runtime) unavailable.push(found.untrusted ? "untrusted-location" : "not-installed");
+    else if (platformRefused && provider === "cursor") unavailable.push("unsupported-platform");
+    else if (!runtime) unavailable.push(found.untrusted && provider !== "cursor" ? "untrusted-location" : "not-installed");
     else if (changed) unavailable.push("changed");
     else if (refused) unavailable.push(refused);
     else if (platformRefused) unavailable.push("unsupported-platform");
@@ -424,17 +463,14 @@ export class HostAgentInventory {
     if (!allowed) unavailable.push("not-allowed");
     // The owner can permit a login even when this host has no coding session adapter.
     if (settings !== null && startable && !changed && !refused && ownerAllows) signable.add(provider);
-    const actsWithoutAsking = provider === "cursor" ? policy.cursorActsWithoutAsking === true : undefined;
-    if (actsWithoutAsking === false) unavailable.push("needs-opt-in");
     const repinnedAt = this.repinnedAt.get(provider);
     const lastSignIn = this.lastSignIn.get(provider);
 
     return {
       provider,
       installed: installedPath ? { version: installedVersion, supported: usable(installed) && supported(installedVersion) } : null,
-      runtime: runtime ? { source: runtime.source, version, supported: (provider === "cursor" || usable(observed)) && supported(version) } : null,
+      runtime: runtime ? { source: runtime.source, version, supported: ((provider === "cursor" && !changed) || usable(observed)) && supported(version) } : null,
       signIn, allowed, unavailable,
-      ...(actsWithoutAsking !== undefined ? { actsWithoutAsking } : {}),
       ...(repinnedAt !== undefined ? { repinnedAt } : {}),
       ...(lastSignIn ? { lastSignIn } : {}),
     };
@@ -472,7 +508,7 @@ export class HostAgentInventory {
     const identities = async () => (await Promise.all(files.map(file => identityOf(file).catch(() => null)))).join("\n");
     const identity = await identities();
     const pinned = this.pins.get(key);
-    const managed = provider === "opencode" ? managedOpenCode(this.options.home) : undefined;
+    const managed = isInstallableAgent(provider) ? await managedAgent(this.options.home, provider) : undefined;
     const fixed = managed?.executable === filename;
     if (fixed && this.windowsStore) {
       try { await (this.options.windowsStorage ?? inspectWindowsManagedFile)(this.windowsStore, filename); }
@@ -523,6 +559,6 @@ export function hostPrivateRoots(repositories: Pick<HostRepositories, "profileRo
 
 /** The inventory a running host serves: the host account's own logins and the runtimes its package ships. */
 export function hostAgentInventory(privateRoots: () => readonly string[] = () => [], packaged = packagedAgentRuntimes(), home = homedir()) {
-  const cursorSandbox = packaged?.cursor ? hostCursorFiles()?.sandbox : undefined;
-  return new HostAgentInventory({ home, packaged, privateRoots, ...(cursorSandbox ? { cursorSandbox } : {}), log: line => console.error(line) });
+  const policy = async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(provider => [provider, false])) });
+  return new HostAgentInventory({ home, packaged, privateRoots, policy, policyVersion: () => hostAgentRulesVersion(home), log: line => console.error(line) });
 }

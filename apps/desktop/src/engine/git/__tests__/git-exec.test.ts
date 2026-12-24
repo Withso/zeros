@@ -42,12 +42,16 @@ import {
   setGitCredentialSourceForTesting,
   withoutAgentGitCredentialBroker,
 } from "../credential-broker";
+import * as gitPrograms from "../git-programs";
 import { cloneRepo } from "../init-clone";
 import {
   answerGithubHttpsOffer,
   setGithubHttpsBaseForTesting,
   setGithubHttpsStorePathForTesting,
 } from "../github-https-fallback";
+
+// A made-up home needs a short path: Zeros' sockets lie in it.
+const shortTemp = process.platform === "win32" ? tmpdir() : "/tmp";
 
 const execFileAsync = promisify(execFile);
 
@@ -368,6 +372,9 @@ describe("classifyGitTransportError", () => {
 });
 
 describe("runFile — Bun native subprocess boundary", () => {
+  // These count the processes of one call. ./git-programs.test.ts covers Git's program folder.
+  beforeEach(() => { vi.spyOn(gitPrograms, "gitProgramFolder").mockResolvedValue("/programs"); });
+
   it("carries fixed permission remediation through the renderer's existing Git error contract", async () => {
     const spawn = vi.fn((command: string[]) => {
       const failed = command.includes("--no-pager");
@@ -383,6 +390,7 @@ describe("runFile — Bun native subprocess boundary", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("uses Bun.spawn with bounded pipes, timeout, env, and binary stdin", async () => {
@@ -476,21 +484,21 @@ describe("runFile — Bun native subprocess boundary", () => {
       finish = resolve;
     });
     const kill = vi.fn(() => finish(137));
-    vi.stubGlobal("Bun", {
-      spawn: vi.fn(() => ({
-        stdout: new Response("").body,
-        stderr: new Response("").body,
-        exited,
-        signalCode: "SIGKILL",
-        killed: true,
-        kill,
-      })),
-    });
+    const spawn = vi.fn(() => ({
+      stdout: new Response("").body,
+      stderr: new Response("").body,
+      exited,
+      signalCode: "SIGKILL",
+      killed: true,
+      kill,
+    }));
+    vi.stubGlobal("Bun", { spawn });
     const controller = new AbortController();
     const running = runFile("git", ["fetch", "origin"], {
       signal: controller.signal,
     });
 
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
     controller.abort(new Error("capability revoked"));
 
     await expect(running).rejects.toThrow("capability revoked");
@@ -527,7 +535,7 @@ describe("runGit — transient lock retry", () => {
   let repo: string;
 
   beforeEach(async () => {
-    dir = await mkdtemp(path.join(tmpdir(), "zeros-gitexec-test-"));
+    dir = await mkdtemp(path.join(shortTemp, "gitexec-"));
     repo = path.join(dir, "repo");
     await mkdir(repo, { recursive: true });
     await execFileAsync("git", ["init", "-q", "-b", "main"], { cwd: repo });
@@ -2249,7 +2257,7 @@ describe("workspace git/gh credential shims", () => {
   let dir: string;
 
   beforeEach(async () => {
-    dir = await mkdtemp(path.join(tmpdir(), "zeros-git-shims-test-"));
+    dir = await mkdtemp(path.join(shortTemp, "gitshims-"));
   });
 
   afterEach(async () => {

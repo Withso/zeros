@@ -6,9 +6,13 @@
 
 import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 
+/** Puts closed tabs back where they were. Given the workspace, its own tab is
+ * on screen again; without it, the view stays. */
+export type ReopenTabs = (show?: WorkspaceNavigationTarget) => void;
+
 export interface ShellTabsActions {
   /** Close a workspace's tabs; returns an undo that puts them back. */
-  closeTabsForWorkspace(folder: string): (() => void) | null;
+  closeTabsForWorkspace(folder: string): ReopenTabs | null;
   /** Show tab n (⌘9 = the last); false when there is no such tab. */
   showTabNumber(digit: number): boolean;
   /** Go back as the sidebar's Go back control does; false when nothing
@@ -27,7 +31,7 @@ export function registerShellTabsActions(next: ShellTabsActions | null): void {
   actions = next;
 }
 
-export function closeShellTabsForWorkspace(folder: string): (() => void) | null {
+export function closeShellTabsForWorkspace(folder: string): ReopenTabs | null {
   return actions?.closeTabsForWorkspace(folder) ?? null;
 }
 

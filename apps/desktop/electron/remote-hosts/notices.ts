@@ -1,0 +1,136 @@
+import { remoteScopedId } from "@zeros/protocol/remote-host";
+import type { AgentNotificationKind } from "../../shared/notify-user";
+import { UNTITLED_WORKSPACE_TITLE } from "../../shared/workspace-title";
+import type { RemoteHostEventView, RemoteHostPrompt, RemoteHostSnapshot } from "./controller";
+
+/** All an alert may say. Nothing an agent or a person wrote in the chat has a place here. */
+export interface RemoteNotice {
+  chatId: string;
+  workspaceName: string;
+  kind: AgentNotificationKind;
+  /** The request, or the turn that ended: each alerts once. */
+  about: string;
+}
+export interface RemoteNoticeSink {
+  show(notice: RemoteNotice): void;
+  /** Every alert for a chat whose id begins so: it no longer holds, or is no longer theirs to see. */
+  close(chatIdPrefix: string): void;
+}
+/** Whom this Mac speaks for on one host. */
+export interface RemoteNoticeReader { account: string; controllerId: string | undefined }
+
+const MAX_TURNS = 256;
+const ALERTS = { permission: "approval", question: "answer" } as const;
+type Place = { workspaceId: string; chatId: string };
+interface Host {
+  names: Map<string, string>;
+  /** Turns this person's own message began, while they run. */
+  mine: Map<string, Place>;
+  /** Requests alerted for, with when each runs out. */
+  asked: Map<string, Place & { turnId: string; ends: NodeJS.Timeout }>;
+  /** The host says who sent what. One from before that has one person. */
+  namesSenders: boolean;
+}
+
+/**
+ * When an agent on another computer finishes or needs this person. Only for
+ * turns they started, as in a workspace on this Mac, and only what the host
+ * itself still sends them: it checks their access before every event.
+ */
+export class RemoteNotices {
+  private readonly hosts = new Map<string, Host>();
+
+  constructor(private readonly sink: RemoteNoticeSink, private readonly now: () => number = Date.now) {}
+
+  sync(hostId: string, reader: RemoteNoticeReader, snapshot: Pick<RemoteHostSnapshot, "workspaces" | "transcripts"> | null, requests: readonly RemoteHostPrompt[]): void {
+    const host = this.hosts.get(hostId) ?? { names: new Map(), mine: new Map(), asked: new Map(), namesSenders: false };
+    this.hosts.set(hostId, host);
+    if (snapshot) {
+      host.names = new Map(snapshot.workspaces.map(row => [row.workspaceId, row.title?.trim() || UNTITLED_WORKSPACE_TITLE]));
+      for (const { workspaceId, chatId, entries } of snapshot.transcripts) {
+        const ended = new Map(entries.flatMap(entry => entry.kind === "done" ? [[entry.turnId, entry.stopReason]] : []));
+        // One that ended while this Mac was away is news only when this Mac knew it ran.
+        for (const [turnId, stopReason] of ended) if (host.mine.has(turnId)) this.done(hostId, host, turnId, { workspaceId, chatId }, stopReason);
+        for (const entry of entries) if (entry.kind === "user" && entry.sender && !ended.has(entry.turnId)) this.sent(host, reader, entry.turnId, { workspaceId, chatId }, entry.sender);
+      }
+    }
+    const waiting = new Set(requests.map(request => request.requestId));
+    for (const id of host.asked.keys()) if (!waiting.has(id)) this.settle(hostId, host, id);
+    for (const request of requests) this.ask(hostId, host, request);
+  }
+
+  event(hostId: string, reader: RemoteNoticeReader, event: RemoteHostEventView): void {
+    const host = this.hosts.get(hostId);
+    if (!host) return;
+    if (event.kind === "message") {
+      host.namesSenders = true;
+      if (event.state === "running" && event.turnId) this.sent(host, reader, event.turnId, event, event.sender);
+    } else if (event.kind === "permission" || event.kind === "question") this.ask(hostId, host, event);
+    else if (event.kind === "done") this.done(hostId, host, event.turnId, event, event.stopReason);
+  }
+
+  /** It no longer waits for this person, wherever it was answered. */
+  answered(hostId: string, requestId: string): void {
+    const host = this.hosts.get(hostId);
+    if (host) this.settle(hostId, host, requestId);
+  }
+
+  /** Workspaces they can no longer see. Without a list, the whole host. */
+  lost(hostId: string, workspaceIds?: readonly string[]): void {
+    const host = this.hosts.get(hostId);
+    if (!workspaceIds) {
+      for (const { ends } of host?.asked.values() ?? []) clearTimeout(ends);
+      this.hosts.delete(hostId);
+      return this.sink.close(`remote:${hostId}:`);
+    }
+    const gone = new Set(workspaceIds);
+    for (const [id, { workspaceId, ends }] of host?.asked ?? []) if (gone.has(workspaceId)) { clearTimeout(ends); host!.asked.delete(id); }
+    for (const [turnId, { workspaceId }] of host?.mine ?? []) if (gone.has(workspaceId)) host!.mine.delete(turnId);
+    for (const workspaceId of gone) {
+      host?.names.delete(workspaceId);
+      this.sink.close(`remote:${hostId}:${workspaceId}:`);
+    }
+  }
+
+  clear(): void {
+    for (const hostId of [...this.hosts.keys()]) this.lost(hostId);
+  }
+
+  private sent(host: Host, reader: RemoteNoticeReader, turnId: string, { workspaceId, chatId }: Place, sender: { accountId: string | null; controllerId: string }): void {
+    host.namesSenders = true;
+    if (sender.accountId === null ? sender.controllerId !== reader.controllerId : sender.accountId !== reader.account) return;
+    host.mine.set(turnId, { workspaceId, chatId });
+    if (host.mine.size > MAX_TURNS) host.mine.delete(host.mine.keys().next().value!);
+  }
+
+  private ask(hostId: string, host: Host, { requestId, workspaceId, chatId, turnId, expiresAt, kind }: RemoteHostPrompt): void {
+    if (host.asked.has(requestId)) return;
+    const left = expiresAt - this.now();
+    if (left <= 0) return;
+    const ends = setTimeout(() => this.settle(hostId, host, requestId), Math.min(left, 2 ** 31 - 1));
+    ends.unref?.();
+    host.asked.set(requestId, { workspaceId, chatId, turnId, ends });
+    // The host asks only whoever sent the turn's message.
+    host.mine.set(turnId, { workspaceId, chatId });
+    this.show(hostId, host, { workspaceId, chatId }, ALERTS[kind], requestId);
+  }
+
+  private settle(hostId: string, host: Host, requestId: string): void {
+    const asked = host.asked.get(requestId);
+    if (!asked) return;
+    clearTimeout(asked.ends);
+    host.asked.delete(requestId);
+    this.sink.close(remoteScopedId({ hostId, workspaceId: asked.workspaceId }, asked.chatId));
+  }
+
+  private done(hostId: string, host: Host, turnId: string, { workspaceId, chatId }: Place, stopReason: string): void {
+    const own = host.mine.delete(turnId) || !host.namesSenders;
+    for (const [id, asked] of host.asked) if (asked.turnId === turnId) this.settle(hostId, host, id);
+    if (!own || stopReason === "cancelled") return;
+    this.show(hostId, host, { workspaceId, chatId }, stopReason === "end_turn" ? "finished" : "failed", turnId);
+  }
+
+  private show(hostId: string, host: Host, { workspaceId, chatId }: Place, kind: AgentNotificationKind, about: string): void {
+    this.sink.show({ chatId: remoteScopedId({ hostId, workspaceId }, chatId), workspaceName: host.names.get(workspaceId) ?? UNTITLED_WORKSPACE_TITLE, kind, about });
+  }
+}

@@ -8,7 +8,7 @@ import {
 import { CONTROLLER_SESSION_CAPABILITIES, type ConnectOptions, type RemoteHostEventView, type RemoteHostSession } from "../controller";
 import { RemoteHostController } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
-import { pairWithHarness, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
+import { pairWithHarness, socketCarrier, testController, waitingOnly, type CarrierScript } from "./controller-fixtures";
 import { relayFixture } from "./relay-fixture";
 
 type Frame = Record<string, unknown>;
@@ -26,7 +26,7 @@ afterEach(async () => {
 });
 
 /** A paired controller over SSH to a device host; `sent` is every frame it wrote. */
-async function setup(options: { host?: Parameters<typeof startHarness>[1]; inbound?: CarrierScript["inbound"]; timeoutMs?: number } = {}) {
+async function setup(options: { host?: Parameters<typeof startHarness>[1]; inbound?: CarrierScript["inbound"] } = {}) {
   const h = await startHarness(tempDir(), { device: {}, ...options.host });
   harnesses.push(h);
   const sent: Frame[] = [];
@@ -34,15 +34,23 @@ async function setup(options: { host?: Parameters<typeof startHarness>[1]; inbou
   const gate = { dropNext: false };
   const open = socketCarrier(() => h.socketPath, gate, {
     outbound: frame => { if (recording) sent.push(frame); },
-    ...(options.inbound ? { inbound: options.inbound } : {}),
+    inbound: frame => {
+      if (shortened && frame.type === "welcome") limits.timeoutMs = shortened;
+      return options.inbound?.(frame) ?? "pass";
+    },
   });
-  const c = await testController(open, options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs });
+  const c = await testController(open);
+  let shortened: number | undefined;
+  const limits = c.controller as unknown as { timeoutMs: number }, normal = limits.timeoutMs;
   await pairWithHarness(h, c, { web: AGENT });
-  const connect = async (connectOptions: ConnectOptions = {}) => {
+  /** `capabilitiesMs`: how long this one waits for the capabilities' answer, once the host has let it in. */
+  const connect = async (connectOptions: ConnectOptions = {}, capabilitiesMs?: number) => {
     recording = true;
-    const outcome = await c.controller.connect(HOST, connectOptions);
+    shortened = capabilitiesMs;
+    const outcome = await c.controller.connect(HOST, connectOptions).finally(() => { shortened = undefined; limits.timeoutMs = normal; });
     if (!outcome.ok) throw new Error(`connect failed: ${JSON.stringify(outcome.reading)}`);
     sessions.push(outcome.session);
+    (outcome.session as unknown as { options: { timeoutMs: number } }).options.timeoutMs = normal;
     return outcome.session;
   };
   return { h, c, sent, connect, gate };
@@ -95,16 +103,37 @@ describe("a controller's session capabilities", () => {
     expect(signIn).not.toMatchObject({ reason: "not-available" });
   });
 
+  it("reads what a host supports, and asks one that never offered to say nothing", async () => {
+    const { sent, connect } = await setup();
+    const asked = () => sent.filter(frame => (frame.request as { operation?: string } | undefined)?.operation === "session.operations").length;
+    const session = await connect({ announce: ["operation-catalog"] });
+    const catalog = await session.read("session.operations");
+    expect(catalog).toMatchObject({ ok: true, result: { operations: expect.arrayContaining([{ operation: "git.diff", revision: 2, state: "available" }]) } });
+    expect(asked()).toBe(1);
+    expect(await session.read("session.operations", workspaceDestination(crypto.randomUUID()))).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await session.read("session.operations", undefined, { all: true })).toEqual({ ok: false, reason: "invalid-request" });
+    session.close();
+
+    const earlier = await setup({ host: { sessionCapabilities: ["agent-sessions"] } });
+    const older = await earlier.connect({ announce: ["agent-sessions", "operation-catalog"] });
+    expect(older.agentSessions).toBe(true);
+    expect(await older.read("session.operations")).toEqual({ ok: false, reason: "not-available" });
+    expect(earlier.sent.filter(frame => frame.type === "read")).toHaveLength(1);
+    expect(asked()).toBe(1);
+
+    const paused = await setup({ inbound: frame => frame.type === "result" && frame.id === "c3" ? [{ ...frame, result: { ok: false, reason: "not-available" } }] : "pass" });
+    expect(await (await paused.connect({ announce: ["operation-catalog"] })).read("session.operations")).toEqual({ ok: false, reason: "no-answer" });
+  });
+
   it("carries on with nothing accepted when the host never answers, without asking again", async () => {
     // Every answer to the announcement is lost; the host itself accepted it.
     const { h, sent, connect } = await setup({
-      timeoutMs: 400,
       inbound: frame => frame.type === "result" && frame.id === "c1" ? [] : "pass",
     });
     expect(REMOTE_SESSION_CAPABILITIES_WAIT_MS).toBeGreaterThan(400);
     const events: RemoteHostEventView[] = [];
     const started = Date.now();
-    const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) });
+    const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) }, 400);
     expect(Date.now() - started).toBeLessThan(REMOTE_SESSION_CAPABILITIES_WAIT_MS);
     expect(session.agentSessions).toBe(false);
     expect(capabilityReads(sent)).toHaveLength(1);
@@ -224,7 +253,6 @@ describe("a controller's session capabilities", () => {
   ] as const)("keeps an unconfirmed %s local when the next capability reply is lost", async (operation, params) => {
     let dropAcceptance = false;
     const { h, c, sent, connect, gate } = await setup({
-      timeoutMs: 400,
       inbound: frame => dropAcceptance && frame.type === "result" && frame.id === "c1" ? [] : "pass",
     });
     Object.assign(h.port, {
@@ -238,17 +266,17 @@ describe("a controller's session capabilities", () => {
     const destination = workspaceDestination(workspaceId);
     if ("chatId" in params) expect(await first.operate("chats.upsert", destination, { chat: { chatId: params.chatId } })).toMatchObject({ ok: true });
     gate.dropNext = true;
-    const lost = await first.operate(operation, destination, params);
+    const lost = await waitingOnly(first, 400, () => first.operate(operation, destination, params));
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
     const id = lost.operationId!;
-    const original = sent.at(-1)!;
+    const original = sent.filter(frame => frame.type === "operate").at(-1)!;
     expect(await first.statusOf(id)).toMatchObject({ ok: true, result: { state: "unconfirmed", operationId: id } });
     first.close();
     await first.ended;
 
     // The host accepted the capability, but this connection did not receive that decision.
     dropAcceptance = true;
-    const fallback = await connect({ announce: ["agent-sessions"] });
+    const fallback = await connect({ announce: ["agent-sessions"] }, 400);
     expect(fallback.agentSessions).toBe(false);
     const before = sent.length;
     expect(await fallback.retry(id)).toEqual({ ok: false, reason: "not-available" });
@@ -268,7 +296,7 @@ describe("a controller's session capabilities", () => {
   it("preserves a lost sign-in acknowledgement until a negotiated connection can read the receipt", async () => {
     let dropReply = false;
     const { h, c, sent, connect } = await setup({
-      timeoutMs: 400, inbound: frame => dropReply && frame.type === "result" ? [] : "pass",
+      inbound: frame => dropReply && frame.type === "result" ? [] : "pass",
     });
     let starts = 0;
     const result = { signInId: crypto.randomUUID(), expiresAt: 5 };
@@ -276,7 +304,7 @@ describe("a controller's session capabilities", () => {
     const first = await connect({ announce: ["agent-sessions"] });
     const { workspaceId } = (await first.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
     dropReply = true;
-    const lost = await first.operate("AGENT_SIGN_IN_LINK", workspaceDestination(workspaceId), { provider: "codex" });
+    const lost = await waitingOnly(first, 400, () => first.operate("AGENT_SIGN_IN_LINK", workspaceDestination(workspaceId), { provider: "codex" }));
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
     expect(starts).toBe(1);
     first.close();
@@ -378,4 +406,25 @@ describe("agent sessions are negotiated, never read from a version", () => {
     expect(app.length).toBeGreaterThan(50);
     for (const file of app) expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/\bannounce\s*:/);
   });
+});
+
+it("sends only the observed chat, turn and task after the host accepts provider sessions", async () => {
+  const { h, connect } = await setup();
+  Object.assign(h.port, { sessionCommand: async (_native: string, _id: string, command: { operation: string; params: object }) => ({
+    ...command.params, ...(command.operation === "AGENT_COMPACT" ? { started: true } :
+      command.operation === "AGENT_STOP_BACKGROUND_TASK" ? { stopped: true } : { output: "tail", totalBytes: 4, truncated: false }),
+  }) });
+  const session = await connect({ announce: ["agent-sessions"] });
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const destination = workspaceDestination(workspaceId);
+  const turn = { chatId: crypto.randomUUID(), turnId: crypto.randomUUID() };
+  const task = { ...turn, taskId: "job" };
+  await session.operate("chats.upsert", destination, { chat: { chatId: turn.chatId } });
+  expect(await session.read("AGENT_BACKGROUND_TASK_OUTPUT", destination, { ...task, sessionId: "foreign" }))
+    .toEqual({ ok: false, reason: "invalid-params" });
+  expect(await session.read("AGENT_BACKGROUND_TASK_OUTPUT", destination, task))
+    .toMatchObject({ ok: true, result: { ...task, output: "tail" } });
+  expect(await session.operate("AGENT_STOP_BACKGROUND_TASK", destination, task))
+    .toMatchObject({ ok: true, result: { ...task, stopped: true } });
+  expect(await session.operate("AGENT_COMPACT", destination, turn)).toMatchObject({ ok: true, result: { ...turn, started: true } });
 });

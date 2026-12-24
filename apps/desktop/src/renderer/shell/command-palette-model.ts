@@ -1,6 +1,10 @@
 import { NAME_MATCH_TIER, nameMatchTier } from "@zeros/protocol/workspace-paths";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { remoteWorkspaceRow } from "../platform/bridge/remote-panel-requests";
+import { isRemoteDestinationValue } from "../state/remote-destination";
+import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 import type { OrganizationSummary } from "../features/team/control-plane";
 import { filterRowsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { PERSONAL_ORGANIZATION } from "../features/team/personal-organization";
@@ -48,6 +52,7 @@ export type PaletteWorkspaceFilter = "active" | "archived" | "all";
 export type PaletteIcon =
   | "workspace"
   | "cloud"
+  | "remote"
   | "chat"
   | "file"
   | "home"
@@ -135,6 +140,8 @@ export function paletteCapabilities(input: {
   addRepository?: boolean;
 }): PaletteCapabilities {
   const cloud = isCloudWorkspace(input.folder ?? undefined);
+  // What this Mac does itself, or another computer doesn't offer yet.
+  const remote = isRemoteDestinationValue(input.folder);
   const workspace =
     input.onWorkspacePage &&
     !!input.workspace &&
@@ -156,12 +163,12 @@ export function paletteCapabilities(input: {
     codeWorkspace,
     chatSteps: input.onWorkspacePage && input.chatSteps,
     terminalAgent: codeWorkspace && input.terminalAgents,
-    browser: workspace && !cloud,
+    browser: workspace && !cloud && !remote,
     review: workspace && !!input.workspace?.prNumber,
-    requestReview: codeWorkspace && input.activeChat,
+    requestReview: codeWorkspace && input.activeChat && !remote,
     activeFile: workspace && input.activeFile,
     activeChat: input.onWorkspacePage && input.activeChat,
-    revealFolder: workspace && !cloud && input.native,
+    revealFolder: workspace && !cloud && !remote && input.native,
     feedback: input.feedback,
     gitCreatePr: git("create-pr"),
     gitCommitAndPush: git("commit-and-push"),
@@ -173,6 +180,7 @@ export function paletteCapabilities(input: {
     // The right-click menu's rules: the folder row has nothing to archive.
     archive:
       !!managed &&
+      !remote &&
       !input.loading &&
       !workspaceIsReadOnly(managed) &&
       !isLocalMainWorkspace(managed),
@@ -695,11 +703,27 @@ export function paletteWorkspacesForOwner(
   return filterRowsForOrganization(rows, organization ?? PERSONAL_ORGANIZATION);
 }
 
+/** The sidebar's rows on other computers that the window hasn't opened yet: it knows only the opened ones as workspaces. */
+export function unopenedMachineWorkspaces(
+  rows: readonly { key: string; label: string; updatedAt: number | null; repository: { name: string } }[],
+  opened: readonly Pick<Workspace, "id">[],
+): { workspace: Workspace; repository: string }[] {
+  const known = new Set(opened.map((workspace) => workspace.id));
+  return rows.flatMap(({ key, label, updatedAt, repository }) => {
+    const target = known.has(key) ? null : parseRemoteWorkspaceKey(key);
+    return target ? [{ workspace: { ...remoteWorkspaceRow(target, { branch: "", title: label }), lastActiveAt: updatedAt }, repository: repository.name }] : [];
+  });
+}
+
 export interface WorkspacePaletteOptions {
   /** The sidebar's activity clock per workspace id (chat and metadata activity). */
   activeAt?: ReadonlyMap<string, number>;
   /** The PR island's live state for a workspace's primary pull request. */
   islandOf?: (workspace: Workspace) => string | null;
+  /** The name of the computer a workspace on another one runs on. */
+  computerOf?: (workspace: Workspace) => string | undefined;
+  /** What that computer calls its repository, where the window has no project for it. */
+  repositoryOf?: (workspace: Workspace) => string | undefined;
   /** Whether ⌘Enter may unarchive this archived workspace. */
   canRestore?: (workspace: Workspace) => boolean;
 }
@@ -749,12 +773,16 @@ export function workspacePaletteEntries(
       const own = projects.find((project) => project.repoSlug === workspace.repoSlug);
       const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
       const branch = branchDisplayName(workspace.branch);
+      // Its ids name another computer, so none of them is a name to show.
+      const remote = isRemoteDestinationValue(workspace.path)
+        ? { project: remoteProjectForFolder(workspace.path)?.name ?? options.repositoryOf?.(workspace) ?? "", computer: options.computerOf?.(workspace) ?? "Another computer" }
+        : null;
       const meta: PaletteWorkspaceMeta = {
         project,
-        number: workspaceNumberName(workspace) || undefined,
+        number: remote ? undefined : workspaceNumberName(workspace) || undefined,
         branch: branch && branch !== label ? branch : undefined,
-        projectName: project ? projectDisplayName(project, projectGroupOf) : workspace.repoSlug,
-        placement: isCloudWorkspace(workspace.path) ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local",
+        projectName: remote ? remote.project : project ? projectDisplayName(project, projectGroupOf) : workspace.repoSlug,
+        placement: remote ? remote.computer : isCloudWorkspace(workspace.path) ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local",
         state:
           workspace.present === false
             ? "Folder missing"
@@ -773,8 +801,8 @@ export function workspacePaletteEntries(
         detail: [meta.number, meta.branch, meta.projectName, meta.placement, meta.state]
           .filter(Boolean)
           .join(" · "),
-        keywords: [...workspaceSearchWords(workspace), workspace.repoSlug, meta.number ?? ""],
-        icon: isCloudWorkspace(workspace.path) ? ("cloud" as const) : ("workspace" as const),
+        keywords: [...workspaceSearchWords(workspace), ...(remote ? [remote.project, remote.computer] : [workspace.repoSlug, meta.number ?? ""])],
+        icon: remote ? ("remote" as const) : isCloudWorkspace(workspace.path) ? ("cloud" as const) : ("workspace" as const),
         timestamp: at,
         target: { type: "workspace" as const, workspace },
         workspace: meta,

@@ -6,7 +6,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 import { randomUUID } from "node:crypto";
 import { WorkspaceError } from "../workspace/scope";
-import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -524,9 +524,114 @@ it("fences saved native work when worker authorization ends", async () => {
   relay.enqueue({ prompts: [item], stops: [] });
   const f = await setup({ relay });
   await until(() => relay.calls.some(call => call.op === "ack")).toBe(true);
-  await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe("cancelled");
+  await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe("interrupted");
   expect(f.driver.prompts).toHaveLength(0);
   expect(f.driver.opened).toBeUndefined();
+});
+
+it.each([
+  ["ended here", undefined], ["ended in an earlier version, which raised the number by itself", "1"],
+] as const)("answers a chat again after worker authorization %s, and still honors Stop", async (_, saved) => {
+  const first = await setup();
+  first.relay.enqueue({ prompts: [delivery()], stops: [] });
+  await until(() => first.driver.prompts.length).toBe(1);
+  first.driver.complete();
+  await until(() => first.relay.calls.some(call => call.op === "outcome" && call.body.state === "completed")).toBe(true);
+  first.relay.onAck = async () => { throw Object.assign(new Error("Unauthorized"), { status: 401 }); };
+  first.relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "2")], stops: [] });
+  await until(async () => (await persisted(first.directory))[0].inbox.at(-1).state).toBe("interrupted");
+  await first.worker.flush();
+  const copy = await mkdtemp(join(tmpdir(), "zeros-outbox-again-")); directories.push(copy);
+  await cp(join(first.directory, "sessions"), join(copy, "sessions"), { recursive: true });
+  if (saved) for (const file of (await readdir(join(copy, "sessions"))).filter(name => name.endsWith(".json"))) {
+    const path = join(copy, "sessions", file);
+    await writeFile(path, JSON.stringify({ ...JSON.parse(await readFile(path, "utf8")), deliveryEpoch: saved }));
+  }
+
+  // The control plane still counts from 0: nobody pressed Stop.
+  const relay = new PullRelay(), next = delivery(randomUUID(), "chat", "0", "3");
+  relay.enqueue({ prompts: [next], stops: [] });
+  const again = await setup({ directory: copy, relay });
+  await until(() => again.driver.prompts.length).toBe(1);
+  again.driver.complete();
+  const outcome = (item: Delivery) => relay.calls.find(call => call.op === "outcome" && call.body.userMessageId === item.receipt.userMessageId && call.body.state !== "accepted")?.body.state;
+  await until(() => outcome(next)).toBe("completed");
+
+  const late = delivery(randomUUID(), "chat", "0", "4");
+  relay.enqueue({ prompts: [late], stops: [{ chatId: "chat", epoch: "1" }] });
+  await until(() => outcome(late)).toBe("cancelled");
+  relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "1", "5")], stops: [] });
+  await until(() => again.driver.prompts.length).toBe(2);
+});
+
+/** One message in `old`, then the control plane refuses this machine's token and the workspace starts again with a new one. */
+async function afterLostAccess() {
+  const relay = new PullRelay(), f = await setup({ relay });
+  relay.enqueue({ prompts: [delivery(randomUUID(), "old")], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  f.driver.complete();
+  await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "completed")).toBe(true);
+  await until(() => !!relay.waiting).toBe(true);
+  const request = relay.promptRequest.bind(relay), fenced = vi.spyOn(Agents.prototype, "fenceOutbox");
+  relay.promptRequest = async (op, body, signal) => {
+    if (op === "pull") throw Object.assign(new Error("Unauthorized"), { status: 401 });
+    return request(op, body, signal);
+  };
+  relay.enqueue({ prompts: [], stops: [] });
+  await until(() => fenced.mock.calls.length).toBe(1);
+  await fenced.mock.results[0]!.value;
+  await f.worker.dispose();
+  return f.directory;
+}
+/** Sends under the control plane's number for the chat and returns how it ended. */
+async function ended(f: Awaited<ReturnType<typeof setup>>, chatId: string, epoch: string) {
+  const item = delivery(randomUUID(), chatId, epoch, "2"), before = f.driver.prompts.length;
+  const outcome = () => f.relay.calls.find(call => call.op === "outcome" && call.body.userMessageId === item.receipt.userMessageId)?.body.state;
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => f.driver.prompts.length > before || outcome() !== undefined).toBe(true);
+  if (f.driver.prompts.length > before) f.driver.complete();
+  await until(() => outcome()).toBeDefined();
+  return outcome();
+}
+it("goes on in a chat after the machine lost its access and got a new one, though nobody stopped it", async () => {
+  const directory = await afterLostAccess();
+  expect((await persisted(directory))[0].deliveryEpoch ?? "0").toBe("0");
+  const f = await setup({ directory });
+  expect(await ended(f, "old", "0")).toBe("completed");
+  expect(await ended(f, "new", "0")).toBe("completed");
+});
+
+it.each([
+  ["interrupted when nobody stopped it", false, "interrupted", ["failed", undefined]],
+  ["cancelled when a Stop came first", true, "cancelled", ["cancelled", "cancelled"]],
+] as const)("saves and reports a running turn that lost access as %s", async (_, stopFirst, state, turn) => {
+  const relay = new PullRelay(), f = await setup({ relay }), item = delivery();
+  relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  await until(() => !!relay.waiting).toBe(true);
+  const agents = (f.worker as unknown as { agents: Agents }).agents;
+  if (stopFirst) {
+    const held = defer(), interrupt = f.driver.interrupt.bind(f.driver);
+    vi.spyOn(f.driver, "interrupt").mockImplementation(async () => { await held.promise; await interrupt(); });
+    const stopping = agents.stopOutbox("chat", "1");
+    await until(async () => (await persisted(f.directory))[0].inbox[0].cancelRequested).toBe(true);
+    const fencing = agents.fenceOutbox(); held.resolve(); await stopping; await fencing;
+  } else {
+    const request = relay.promptRequest.bind(relay);
+    relay.promptRequest = async (op, body, signal) => {
+      if (op === "pull" || op === "outcome") throw Object.assign(new Error("Unauthorized"), { status: 401 });
+      return request(op, body, signal);
+    };
+    relay.enqueue({ prompts: [], stops: [] });
+  }
+  await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe(state);
+  await until(() => f.relay.bridge("AGENT_SESSION_UPDATE").flatMap(({ frame }) => frame.type === "AGENT_SESSION_UPDATE" &&
+    frame.notification.update.sessionUpdate === "turn_state" ? [[frame.notification.update.state, frame.notification.update.stopReason]] : []).at(-1)).toEqual(turn);
+  await f.worker.dispose();
+  if (stopFirst) return;
+  const again = await setup({ directory: f.directory });
+  await until(() => again.relay.calls.find(call => call.op === "outcome")?.body).toMatchObject({ userMessageId: item.receipt.userMessageId, state });
+  expect(again.driver.prompts).toHaveLength(0);
 });
 
 it("re-adopts the persisted execution after wake and confirms Stop on the original app route", async () => {
@@ -610,7 +715,7 @@ it("fences control-plane follow-ups when an older desktop sends Stop over the br
   await f.relay.receive({ t: "open", clientId: CLIENT_A });
   const cancel = browserFrame("AGENT_CANCEL", { agentId: "codex", chatId: "chat", sessionId: execution, executionId: execution });
   await f.relay.request(CLIENT_A, cancel);
-  expect(f.relay.calls.filter(call => call.op === "stop")).toEqual([{ op: "stop", body: { chatId: "chat", throughEpoch: "0" } }]);
+  expect(f.relay.calls.filter(call => call.op === "stop")).toEqual([{ op: "stop", body: { chatId: "chat", throughEpoch: "0", byPerson: true } }]);
   expect(f.relay.response(cancel.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { state: "cancelled" } });
   expect(f.driver.interrupts).toBe(1);
 });

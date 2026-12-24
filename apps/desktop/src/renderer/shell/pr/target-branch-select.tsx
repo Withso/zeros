@@ -75,6 +75,7 @@ interface TargetBranchPopoverProps {
   workspace: Workspace;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onChanged?: () => void;
   /** Tooltip label for the trigger. Empty ⇒ no tooltip. Threaded here so the
    *  Tooltip can wrap the internal PopoverTrigger — wrapping the trigger's
    *  child at the call site would break the popover's asChild ref forwarding. */
@@ -86,6 +87,7 @@ function TargetBranchPopover({
   workspace,
   open,
   onOpenChange,
+  onChanged,
   label,
   children,
 }: TargetBranchPopoverProps) {
@@ -143,6 +145,7 @@ function TargetBranchPopover({
           rebase: false,
         });
         notifyWorkspacesChanged(workspace.repoSlug);
+        onChanged?.();
         onOpenChange(false);
       } catch (err: unknown) {
         if (isGitErrorShape(err)) {
@@ -163,6 +166,7 @@ function TargetBranchPopover({
     [
       busy,
       onOpenChange,
+      onChanged,
       workspace.baseBranch,
       workspace.id,
       workspace.repoSlug,
@@ -244,18 +248,29 @@ export function TargetBranchButton({
   disabled,
   emptyBranch,
 }: TargetBranchButtonProps) {
+  const branch = <span className="text-fg2 min-w-0 truncate text-xs tabular-nums">{workspace.branch}</span>;
+  // Another computer doesn't say what its workspace merges into.
+  if (!emptyBranch && !workspace.baseBranch) return branch;
+  return (
+    <Inline gap={2} align="center" className="min-w-0">
+      {branch}
+      <TargetBranchPicker workspace={workspace} disabled={disabled} emptyBranch={emptyBranch} />
+    </Inline>
+  );
+}
+
+/** The arrow and the "<remote>/<base> ⇅" dropdown alone, for a row that shows its branch itself. */
+export function TargetBranchPicker({ workspace, disabled, emptyBranch, onChanged }: TargetBranchButtonProps & { onChanged?: () => void }) {
   const [open, setOpen] = useState(false);
   const remote = useGitRemote(workspace.repoRoot);
   return (
-    <Inline gap={2} align="center" className="min-w-0">
-      <span className="text-fg2 min-w-0 truncate text-xs tabular-nums">
-        {workspace.branch}
-      </span>
+    <>
       <ArrowRight className="text-fg2 size-3.5 shrink-0" />
       <TargetBranchPopover
         workspace={workspace}
         open={open}
         onOpenChange={setOpen}
+        onChanged={onChanged}
         label="Change target branch"
       >
         <button
@@ -270,6 +285,6 @@ export function TargetBranchButton({
           <ChevronsUpDown className={SELECT_CHEVRON} />
         </button>
       </TargetBranchPopover>
-    </Inline>
+    </>
   );
 }

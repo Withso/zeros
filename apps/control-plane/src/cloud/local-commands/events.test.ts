@@ -6,6 +6,7 @@ import { HttpError } from "../../authz.js";
 import type { ProcessLease } from "../process-lease.js";
 import { CloudV2PromptSignals } from "../prompt-signals.js";
 import { CloudLocalDevices } from "./devices.js";
+import type { CloudLocalCommands } from "./requests.js";
 import { createCloudLocalDeviceRoutes } from "./routes.js";
 import type { CloudLocalCommandSignals } from "./signals.js";
 
@@ -17,7 +18,7 @@ afterEach(async () => {
 });
 
 async function open(options: { push?: boolean; renew?: boolean; lease?: boolean; leased?: boolean; leaseDown?: boolean; presenceRequired?: boolean; tokenSeconds?: number; delivering?: () => boolean;
-  syncHints?: boolean; heldHeartbeat?: boolean; headers?: Record<string, string> } = {}) {
+  syncHints?: boolean; heldHeartbeat?: boolean; machineTargets?: boolean; headers?: Record<string, string> } = {}) {
   const identity = { deviceId: "11111111-1111-4111-8111-111111111111", registrationId: "22222222-2222-4222-8222-222222222222",
     instanceId: "33333333-3333-4333-8333-333333333333" };
   const user = { id: "44444444-4444-4444-8444-444444444444", authentication: { sessionId: "session", tokenExpiresAt: Date.now()/1000+(options.tokenSeconds ?? 3600) } } as AuthedUser;
@@ -42,6 +43,7 @@ async function open(options: { push?: boolean; renew?: boolean; lease?: boolean;
   app.route("/", createCloudLocalDeviceRoutes({ devices, signals: signals as CloudLocalCommandSignals, ...(options.push ? { push: true } : {}),
     ...(options.renew ? { renewPresence: true } : {}), ...(options.lease ? { presenceLease: presenceLease as unknown as ProcessLease } : {}),
     ...(options.syncHints ? { syncHints: true } : {}),
+    ...(options.machineTargets === undefined ? {} : { requests: { machineTargets: options.machineTargets } as CloudLocalCommands }),
     ...(options.heldHeartbeat ? { heldHeartbeat: true } : {}) }));
   const controller = new AbortController();
   const response = await app.request(`/v1/cloud-v2/devices/${identity.deviceId}/events`, { signal: controller.signal,
@@ -284,4 +286,16 @@ describe("held-presence heartbeat (CLOUD_V2_DEVICE_HELD_HEARTBEAT)", () => {
     const f = await open({ push: true, ...options });
     expect(f.ready().heartbeatIntervalMs).toBe(300_000);
   });
+});
+
+describe("device-may-have-run-v1", () => {
+  const OPT_IN = { "x-zeros-device-may-have-run": "1" };
+  it("is named to a stream that asks for it", async () => {
+    const f = await open({ machineTargets: true, headers: OPT_IN });
+    expect(f.ready().features).toEqual(["device-liveness-v1", "device-may-have-run-v1"]);
+  });
+  it.each([["asks for it", { machineTargets: true, headers: {} }], ["can use it", { machineTargets: false, headers: OPT_IN }]] as const)(
+    "is not named where nobody %s", async (_missing, options) => {
+      expect((await open(options)).ready().features).toEqual(["device-liveness-v1"]);
+    });
 });

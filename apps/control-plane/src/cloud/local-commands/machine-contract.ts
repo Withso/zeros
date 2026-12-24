@@ -29,6 +29,17 @@ export type DeviceMachineSessionRequest = z.infer<typeof DeviceMachineSessionReq
  * registration to learn the binding that receives this machine's commands. */
 export const DeviceMachineChallengeReplySchema = z.object({ challenge: b64url(32), expiresAt: z.string().datetime() }).strict();
 export type DeviceMachineChallengeReply = z.infer<typeof DeviceMachineChallengeReplySchema>;
+/** Asked by a paired machine's key alone, before any sign-in: `pass` keeps it serving commands after its sign-in ran out,
+ * `end` is its `zeros logout`. A sign-in somebody ended gets no pass. */
+export const DEVICE_MACHINE_PASS_PATH = "/v1/cloud-v2/machines/pass";
+export const DeviceMachinePassRequestSchema = z.object({ action: z.enum(["pass", "end"]), machineId: uuid, sessionId: z.string().min(1).max(512),
+  at: z.string().datetime(), signature: DeviceMachineSignatureSchema }).strict();
+export type DeviceMachinePassRequest = z.infer<typeof DeviceMachinePassRequestSchema>;
+export const DeviceMachinePassReplySchema = z.object({ pass: z.string().regex(/^zmp_[A-Za-z0-9_-]{43}$/), expiresAt: z.string().datetime(),
+  accountId: uuid, serverTime: z.string().datetime(),
+  /** The last moment this machine can ask without a new sign-in. */
+  renewableUntil: z.string().datetime() }).strict();
+export type DeviceMachinePassReply = z.infer<typeof DeviceMachinePassReplySchema>;
 export const DEVICE_APPROVAL_VIAS = ["terminal", "app", "always"] as const;
 /** A machine's decision on a command addressed to it, signed by its key over the request and its current binding.
  * `approvedVia` is unsigned and only shown. */
@@ -36,9 +47,15 @@ export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["app
   approvedVia: z.enum(DEVICE_APPROVAL_VIAS).optional() }).strict();
 export type DeviceMachineClaimRequest = z.infer<typeof DeviceMachineClaimRequestSchema>;
 
+export const MACHINE_PRESENCE_FEATURE = "machine-presence-v1";
+export const MACHINE_CONNECT_FEATURE = "machine-connect-v1";
+export const MACHINE_ALWAYS_ALLOW_FEATURE = "machine-always-allow-v1";
+/** The approvals list also names requests this app may not answer (`elsewhere`). */
+export const APPROVALS_ELSEWHERE_FEATURE = "approvals-elsewhere-v1";
+export const DeviceMachineAlwaysAllowRequestSchema = z.object({ on: z.boolean() }).strict();
 export type DeviceMachine = { machineId: string; name: string; platform: typeof DEVICE_MACHINE_PLATFORMS[number];
   shell: typeof DEVICE_MACHINE_SHELLS[number]; hardwareHash: string | null; current: boolean; sessionExpiresAt: string | null;
-  createdAt: string; lastSeenAt: string | null };
+  createdAt: string; lastSeenAt: string | null; online?: boolean; alwaysAllowed?: boolean };
 
 export type DeviceMachineProof =
   /** `challenge`: the control plane's current one for this machine (DeviceMachineChallengeReplySchema). */
@@ -53,7 +70,9 @@ export type DeviceMachineProof =
   | { action: "confirm"; userId: string; pairingId: string; sessionId: string; approverKey: string; approverNonce: string; machineNonce: string }
   /** This machine's decision on one command, under the registration and instance that received it. */
   | { action: "claim"; userId: string; machineId: string; sessionId: string; deviceId: string; registrationId: string; instanceId: string;
-      requestId: string; decision: "approve" | "deny" };
+      requestId: string; decision: "approve" | "deny" }
+  /** Without a sign-in: a pass for its own command routes, or the end of the sign-in it was paired under. */
+  | { action: "pass" | "end"; machineId: string; sessionId: string; at: string };
 
 /**
  * The exact bytes a machine key signs. Both sides rebuild them from the fields they hold, never from bytes the other
@@ -69,7 +88,8 @@ export function deviceMachineProofMessage(proof: DeviceMachineProof): Uint8Array
       proof.shell, proof.hardwareHash, proof.machineId]
     : proof.action === "claim" ? [proof.userId, proof.machineId, proof.sessionId, proof.deviceId, proof.registrationId, proof.instanceId,
       proof.requestId, proof.decision]
-    : [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey, proof.approverNonce, proof.machineNonce];
+    : proof.action === "confirm" ? [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey, proof.approverNonce, proof.machineNonce]
+    : [proof.machineId, proof.sessionId, proof.at];
   return new TextEncoder().encode(JSON.stringify([DEVICE_MACHINE_PROOF_CONTEXT, proof.action, ...fields]));
 }
 
@@ -124,6 +144,8 @@ export const DeviceCommandReceivedRequestSchema = z.object({ challenge: DeviceAp
 export type DeviceApprovalView = { requestId: string; workspace: { id: string; name: string; title: string | null }; chat: { id: string; title: string };
   input: z.infer<typeof LocalCommandInputSchema>; machine: { id: string; name: string; platform: typeof DEVICE_MACHINE_PLATFORMS[number];
     shell: typeof DEVICE_MACHINE_SHELLS[number] }; challenge: string; createdAt: string; approvalDeadline: string };
+/** What an app that may not answer learns of a waiting request: where it waits, never what it would run. */
+export type DeviceApprovalElsewhere = { requestId: string; workspaceId: string; chatId: string; machine: { id: string; name: string }; approvalDeadline: string };
 
 /** Pairing from a Cloud chat (`zeros connect zc-…`): a one-time code, valid for 10 minutes, then a review on both sides. */
 export const DEVICE_PAIRING_LIMITS = { ttlSeconds: 600, pendingPerPerson: 3, failedRedeems: 5, codeChars: 26 } as const;

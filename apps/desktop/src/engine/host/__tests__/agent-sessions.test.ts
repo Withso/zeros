@@ -7,12 +7,16 @@ import type { PermissionOption, QuestionRequest, RequestPermissionRequest, Sessi
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { HostAgentRuntime } from "../agent-inventory";
 import type { HostAgentEvent } from "../adapter";
+import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
   HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
   HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, questionAnswer, type HostChatChoices, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
 } from "../agent-sessions";
+import { AgentFailureError, type AgentFailure } from "../../agents/types";
+import { JsonRpcClosedError, JsonRpcRequestError } from "../../agents/adapters/shared/jsonrpc";
+import { STDERR_TAIL } from "../../agents/adapters/shared/constants";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
 import { CODEX_HOST_PROFILES, codexHostProfile } from "../../agents/adapters/codex/host-sandbox";
 
@@ -93,10 +97,10 @@ class FakeGateway implements HostSessionGateway {
     this.prompts.delete(sessionId);
     prompt?.resolve(reason);
   }
-  fail(sessionId: string) {
+  fail(sessionId: string, error: Error = new Error("provider exited")) {
     const prompt = this.prompts.get(sessionId);
     this.prompts.delete(sessionId);
-    prompt?.reject(new Error("provider exited"));
+    prompt?.reject(error);
   }
   update(sessionId: string, update: SessionUpdate, turnId?: string) {
     this.events.onSessionUpdate("claude", { sessionId, ...(turnId ? { turnId } : {}), update });
@@ -229,15 +233,100 @@ describe("host agent sessions", () => {
     expect(h.created).toHaveBeenCalledTimes(1);
   });
 
-  it("starts Codex in Ask and OpenCode in its own asking defaults, without the checkout's OpenCode configuration", async () => {
+  it("keeps what a session was opened with after its first turn, and lets go of an opening that is stopped", async () => {
+    const h = harness(), first = h.start(), sessionId = await h.session();
+    h.gateway.finish(sessionId);
+    await h.done(first.turnId);
+    expect(h.gateway.sessions[0]!.opts.admissionSignal!.aborted).toBe(false);
+
+    const other = harness();
+    let signal: AbortSignal | undefined;
+    other.gateway.newSession = async (_agent, opts) => { signal = opts.admissionSignal; await new Promise((_, reject) => signal!.addEventListener("abort", () => reject(new Error("stopped")))); return new Promise(() => {}); };
+    const { turnId } = other.start();
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    other.sessions.cancel("chat-1", turnId);
+    await other.done(turnId);
+    expect(signal!.aborted).toBe(true);
+  });
+
+  describe("a request for a pull request", () => {
+    const ask = { title: "Fix the login", body: "Why.", draft: false };
+    const asked = (h: ReturnType<typeof harness>) => h.events.filter(event => event.kind === "publish");
+
+    it("waits for its end, one at a time in a turn", async () => {
+      const h = harness(), { turnId } = h.start(), sessionId = await h.session();
+      const call = h.gateway.events.onPublishRequest(sessionId, ask, new AbortController().signal);
+      const [event] = asked(h) as [Extract<HostAgentEvent, { kind: "publish" }>];
+      expect(event).toMatchObject({ turnId, ask });
+      expect(await h.gateway.events.onPublishRequest(sessionId, ask, new AbortController().signal)).toEqual({ state: "cancelled" });
+      expect(h.sessions.endPublish(event.providerRequestId, { state: "declined" })).toBe(true);
+      expect(await call).toEqual({ state: "declined" });
+      expect([h.sessions.publishWaits(event.providerRequestId), h.sessions.endPublish(event.providerRequestId, { state: "declined" })]).toEqual([false, false]);
+      expect(await h.gateway.events.onPublishRequest("another", ask, new AbortController().signal)).toEqual({ state: "cancelled" });
+    });
+
+    it.each(["Stop", "the agent giving up its call"])("ends with %s", async how => {
+      const h = harness(), { turnId } = h.start(), sessionId = await h.session(), given = new AbortController();
+      const call = h.gateway.events.onPublishRequest(sessionId, ask, given.signal), { providerRequestId } = asked(h)[0] as { providerRequestId: string };
+      if (how === "Stop") h.sessions.cancel("chat-1", turnId);
+      else given.abort();
+      expect(await call).toEqual({ state: "cancelled" });
+      expect(h.sessions.publishWaits(providerRequestId)).toBe(false);
+    });
+
+    it("never shows a login in its words", async () => {
+      const tripwire = new CredentialTripwire();
+      tripwire.add("made up", "planted-login-value-123456");
+      const h = harness({ tripwire: Object.assign(tripwire, { refresh() {} }) as never }), { turnId } = h.start(), sessionId = await h.session();
+      expect(await h.gateway.events.onPublishRequest(sessionId, { ...ask, body: "planted-login-value-123456" }, new AbortController().signal)).toEqual({ state: "cancelled" });
+      expect(asked(h)).toEqual([]);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    });
+
+    it("doesn't ask for the tool itself as well, and still asks for every other", async () => {
+      const h = harness();
+      h.start();
+      const sessionId = await h.session(), tool = (title: string) => ({ toolCall: { toolCallId: "t", title, kind: "other" as const, rawInput: ask } });
+      const own = h.gateway.permission(sessionId, tool("mcp__zeros__open_pull_request")), named = h.gateway.permission(sessionId, { ...tool("x"), mcpTool: { server: "zeros", tool: "open_pull_request" } } as never);
+      expect(h.gateway.permissionAnswers).toEqual([own, named].map(id => [id, { outcome: { outcome: "selected", optionId: "yes" } }]));
+      h.gateway.permission(sessionId, { ...tool("mcp__zeros__open_pull_request"), mcpTool: { server: "other", tool: "open_pull_request" } } as never);
+      h.gateway.permission(sessionId, tool("mcp__other__open_pull_request"));
+      expect(h.gateway.permissionAnswers).toHaveLength(2);
+      expect(h.events.filter(event => event.kind === "permission")).toHaveLength(2);
+    });
+  });
+
+  it("keeps the Claude Zeros installed at its version, and leaves the owner's own to itself", async () => {
+    const updates = async (source: "managed" | "installed") => {
+      const h = harness({ runtime: { ...RUNTIME, source } });
+      h.start();
+      await h.session();
+      return (h.gateway.sessions[0]!.opts as { env: Record<string, string> }).env.DISABLE_UPDATES;
+    };
+    expect([await updates("managed"), await updates("installed")]).toEqual(["1", undefined]);
+  });
+
+  it("starts Codex in Ask, OpenCode in its own asking defaults without the checkout's OpenCode configuration, and Antigravity in Zeros' own folder", async () => {
     const h = harness();
     h.start({ provider: "codex" });
     h.start({ provider: "opencode", chatId: "chat-2" });
-    await vi.waitFor(() => expect(h.gateway.sessions).toHaveLength(2));
+    h.start({ provider: "antigravity", chatId: "chat-3" });
+    await vi.waitFor(() => expect(h.gateway.sessions).toHaveLength(3));
     const byAgent = Object.fromEntries(h.gateway.sessions.map(s => [s.agentId, (s.opts as { env: unknown }).env]));
     expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {
-      OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1",
-    } });
+      OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1",
+    }, antigravity: { ZEROS_PERMISSION_MODE: "default", ZEROS_ANTIGRAVITY_HOST_DIR: "/home/ada/.zeros-host/antigravity" } });
+  });
+
+  it("says why Antigravity ended a turn, and leaves other providers' notices out", async () => {
+    const said = async (provider: "antigravity" | "claude") => {
+      const h = harness(), { turnId } = h.start({ provider }), sessionId = await h.session();
+      h.gateway.update(sessionId, { sessionUpdate: "error_notice", noticeId: "n", severity: "warning", message: "Something else." } as SessionUpdate);
+      h.gateway.update(sessionId, { sessionUpdate: "error_notice", noticeId: "n", severity: "error", message: "It stopped here." } as SessionUpdate);
+      h.gateway.finish(sessionId);
+      return [(await h.done(turnId)).stopReason, h.texts(turnId)];
+    };
+    expect([await said("antigravity"), await said("claude")]).toEqual([["failed", ["It stopped here."]], ["end_turn", []]]);
   });
 
   it("has decided every gateway method's Codex sandbox: each runs under a host profile, and only Ask has network", () => {
@@ -248,7 +337,9 @@ describe("host agent sessions", () => {
       // Only Ask and Read-Only; each turn then names that mode's host profile (host-codex-sandbox: live switch).
       | "setMode"
       // A model and the provider's model list: neither reaches the sandbox, the profile or network.
-      | "setModel" | "currentAgentInitialize";
+      | "setModel" | "currentAgentInitialize"
+      // Compact uses the open thread. Stop terminates an existing process. Output reads its cached tail.
+      | "compactContext" | "stopBackgroundTask" | "readBackgroundTaskOutput";
     const decided: [Exclude<keyof HostSessionGateway, Decided>] extends [never] ? true : false = true;
     expect(decided).toBe(true);
     expect(codexHostProfile("ask")).toBe(CODEX_HOST_PROFILES.ask);
@@ -359,6 +450,76 @@ describe("host agent sessions", () => {
     expect(await h.done(first.turnId)).toMatchObject({ stopReason: "failed" });
     expect(h.texts(first.turnId)).toEqual(["partial", HOST_FAILED_TURN_TEXT]);
     expect(h.start().started).toBe(true);
+  });
+
+  describe("why the agent failed", () => {
+    const failure = (message: string, extra: Partial<AgentFailure> = {}) => new AgentFailureError({ kind: "protocol-error", message, stage: "prompt", ...extra });
+    const failed = async (error: Error, options: Parameters<typeof harness>[0] = {}, partial?: string) => {
+      const h = harness(options), { turnId } = h.start(), sessionId = await h.session();
+      if (partial) h.gateway.text(sessionId, partial);
+      h.gateway.fail(sessionId, error);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+      return { ...h, sessionId, said: h.texts(turnId) };
+    };
+
+    it("says the agent's own error, with paths as in its tool calls and no terminal codes", async () => {
+      expect((await failed(failure("\u001b[31mUsage limit reached\u001b[0m in /checkout/src and /home/ada/.claude"))).said).toEqual(["Usage limit reached in ./src and ~/.claude"]);
+      expect((await failed(new JsonRpcRequestError("session/new", { code: -32603, message: "No model is set up." }))).said).toEqual(["No model is set up."]);
+      expect((await failed(failure("  "))).said).toEqual([HOST_FAILED_TURN_TEXT]);
+      expect((await failed(failure("x".repeat(9_000)))).said[0]!.length).toBeLessThanOrEqual(2_000);
+    });
+
+    it("keeps what an agent printed beside its answer on that computer", async () => {
+      const { said } = await failed(failure(`codex app-server boot failed at initialize: timed out${STDERR_TAIL}secret noise`));
+      expect(said).toEqual(["codex app-server boot failed at initialize: timed out"]);
+      const exited = await failed(failure("Claude Code process exited with code 1. stderr: secret noise", { exit: { code: 1, signal: null, stderrTail: "secret noise" } }));
+      expect(exited.said).toEqual(["Claude stopped before it answered (code 1)."]);
+    });
+
+    it("says that the agent stopped, before its answer or during it, and resumes the chat in a new process", async () => {
+      const bindings = bindingStore(), exit = { code: 3, signal: null, stderrTail: "" };
+      bindings.set("chat-1", "claude", binding("native-1"));
+      const h = await failed(failure("disconnected", { exit }), { bindings }, "partial");
+      expect(h.said).toEqual(["partial", "Claude stopped before it finished (code 3)."]);
+      expect(h.gateway.calls).toContain(`end:${h.sessionId}`);
+      h.start();
+      await h.session(1);
+      expect(h.gateway.sessions[1]!.loaded).toMatchObject({ resumeId: "native-1" });
+      expect((await failed(failure("disconnected", { exit: { code: null, signal: "SIGKILL", stderrTail: "" } }))).said).toEqual(["Claude stopped before it answered."]);
+    });
+
+    it("waits for the exit of a process whose stream closed first", async () => {
+      const h = harness(), { turnId } = h.start({ provider: "opencode" }), sessionId = await h.session();
+      h.gateway.endSession = async (agentId, id) => { h.gateway.calls.push(`end:${id}`); h.gateway.events.onAgentExit(agentId, 7, null, id); };
+      h.gateway.fail(sessionId, new JsonRpcClosedError("[opencode] stdout closed"));
+      await h.done(turnId);
+      expect(h.texts(turnId)).toEqual(["OpenCode stopped before it answered (code 7)."]);
+    });
+
+    it("lets go of a session whose process ended between two turns", async () => {
+      const h = harness(), first = h.start(), sessionId = await h.session();
+      h.gateway.finish(sessionId);
+      await h.done(first.turnId);
+      h.gateway.events.onAgentExit("claude", 1, null, sessionId);
+      const next = h.start(), second = await h.session(1);
+      expect(second).not.toBe(sessionId);
+      expect(h.gateway.calls).toContain(`end:${sessionId}`);
+      // One that answered and ended before its turn did is let go as well.
+      h.gateway.events.onAgentExit("claude", 0, null, second);
+      h.gateway.finish(second);
+      expect(await h.done(next.turnId)).toMatchObject({ stopReason: "end_turn" });
+      await vi.waitFor(() => expect(h.gateway.calls).toContain(`end:${second}`));
+      h.start();
+      expect(await h.session(2)).not.toBe(second);
+    });
+
+    it("never says a login: the turn ends as for any other text that holds one", async () => {
+      const login = "planted-login-value-123456", tripwire = new CredentialTripwire();
+      tripwire.add("made up", login);
+      const h = await failed(failure(`Refused: ${login}`), { tripwire: Object.assign(tripwire, { refresh() {} }) as never });
+      expect(h.said).toEqual([HOST_TRIPWIRE_TEXT]);
+      expect(h.gateway.calls).toContain(`end:${h.sessionId}`);
+    });
   });
 
   it("publishes only what extends a replaced message, nothing of another turn, and thinking and a subagent's text apart from the reply", async () => {
@@ -1222,6 +1383,18 @@ describe("host session modes and models", () => {
     await h.sessions.stop();
   });
 
+  it("keeps the computer's own Git and GitHub logins from agents on an organization's computer, and changes nothing on one's own", async () => {
+    const h = harness();
+    await turn(h, { chatId: "organization", gitActor: { accountId: randomUUID(), githubUserId: "42", name: "First", email: "first@users.noreply.github.com" } });
+    await turn(h, { chatId: "unlinked", gitActor: null });
+    await turn(h, { chatId: "own", gitActor: undefined });
+    const [organization, unlinked, own] = h.gateway.sessions.map(({ opts }) => opts.env);
+    expect(organization).toMatchObject(withoutOwnGitLogin());
+    expect(unlinked).toMatchObject(withoutOwnGitLogin());
+    expect(Object.keys(own!)).toEqual(["ZEROS_PERMISSION_MODE"]);
+    await h.sessions.stop();
+  });
+
   const interpreter = { executable: "/opt/node", sha256: "b".repeat(64) };
   it.each([
     ["executable path", { executable: "/opt/other/claude" }],
@@ -1434,8 +1607,9 @@ describe("host session modes and models", () => {
     // Each provider's own host modes, and none of another's.
     choices.set("chat-2", { modeId: "read-only" });
     const codex = await turn(h, { chatId: "chat-2", provider: "codex" });
-    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "read-only" });
-    expect(h.texts(codex.turnId)).toEqual([]);
+    // Saved by an earlier version: Codex's commands couldn't read the checkout in it.
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "ask" });
+    expect(h.texts(codex.turnId)).toEqual([HOST_MODE_RESET_TEXT]);
     choices.set("chat-3", { modeId: "plan" });
     const wrong = await turn(h, { chatId: "chat-3", provider: "codex" });
     expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "ask" });
@@ -1624,5 +1798,113 @@ describe("host session modes and models", () => {
       { id: "claude-haiku", name: "claude-haiku" },
     ]);
     expect(await h.sessions.models("opencode")).toBeNull();
+  });
+});
+
+describe("commands on an observed provider session", () => {
+  it("does not extend the idle deadline on an unauthorized compact request", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const h = harness();
+    const { turnId } = h.start({ controllerId: "mine" });
+    const sessionId = await h.session();
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    await vi.advanceTimersByTimeAsync(HOST_IDLE_SESSION_MS - 1000);
+    await expect(h.sessions.command("ws-1", "claude", "other",
+      { operation: "AGENT_COMPACT", params: { chatId: "chat-1", turnId } }, () => true)).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.gateway.calls).toContain("end:" + sessionId);
+    await h.sessions.stop();
+  });
+
+  it("only starts compact for the last turn's sender, once, without launching or racing a turn", async () => {
+    const h = harness();
+    const { turnId } = h.start({ controllerId: "mine" });
+    const sessionId = await h.session();
+    const params = { chatId: "chat-1", turnId };
+    const compact = (controllerId = "mine", id = turnId) => h.sessions.command(
+      "ws-1", "claude", controllerId, { operation: "AGENT_COMPACT", params: { ...params, turnId: id } }, () => true);
+    let release!: () => void;
+    const compactContext = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+    Object.assign(h.gateway, { compactContext });
+    await expect(compact()).resolves.toBeNull();
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    await expect(compact("other")).resolves.toBeNull();
+    await expect(compact("mine", randomUUID())).resolves.toBeNull();
+    const first = compact();
+    expect(h.start().started).toBe(false);
+    await expect(compact()).resolves.toBeNull();
+    release();
+    await expect(first).resolves.toEqual({ ...params, started: true });
+    await expect(compact()).resolves.toBeNull();
+    expect(compactContext).toHaveBeenCalledExactlyOnceWith("claude", sessionId);
+    await h.sessions.stop();
+  });
+
+  it("keeps tasks with their turn through reuse, drops late output and never adopts a replacement", async () => {
+    const h = harness();
+    const { turnId } = h.start({ controllerId: "mine" });
+    const sessionId = await h.session();
+    const params = { chatId: "chat-1", turnId, taskId: "job" };
+    const tasks = (startedAt: number) => h.gateway.update(sessionId, { sessionUpdate: "background_tasks_update",
+      tasks: startedAt ? [{ taskId: "job", name: "build", startedAt, updatedAt: startedAt }] : [], waiting: false });
+    const output = (id = "mine", change = {}) => h.sessions.command("ws-1", "claude", id,
+      { operation: "AGENT_BACKGROUND_TASK_OUTPUT", params: { ...params, ...change } }, () => true);
+    const stop = () => h.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_STOP_BACKGROUND_TASK", params }, () => true);
+    const reply = { taskId: "job", output: "x".repeat(12000) + " token=private-value", totalBytes: 12020, truncated: false };
+    const readBackgroundTaskOutput = vi.fn(async () => reply);
+    const stopBackgroundTask = vi.fn(async () => {});
+    Object.assign(h.gateway, { readBackgroundTaskOutput, stopBackgroundTask });
+    await expect(output()).resolves.toBeNull();
+    tasks(1);
+    await expect(output("other")).resolves.toBeNull();
+    await expect(output("mine", { chatId: "chat-2" })).resolves.toBeNull();
+    await expect(output("mine", { taskId: "missing" })).resolves.toBeNull();
+    expect(readBackgroundTaskOutput).not.toHaveBeenCalled();
+    const result = await output();
+    expect(result).toMatchObject({ ...params, truncated: true, output: expect.stringMatching(/token=\[redacted\]$/) });
+    expect(JSON.stringify(result).length).toBeLessThan(9000);
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    const next = h.start({ controllerId: "other" });
+    await vi.waitFor(() => expect(h.gateway.calls.filter(call => call.startsWith("prompt:"))).toHaveLength(2));
+    h.gateway.update(sessionId, { sessionUpdate: "background_tasks_update", waiting: false,
+      tasks: ["job", "late"].map(taskId => ({ taskId, name: "build", startedAt: 1, updatedAt: 2 })) });
+    await expect(output("other", { turnId: next.turnId, taskId: "late" })).resolves.toBeNull();
+    await expect(output("other", { turnId: next.turnId })).resolves.toBeNull();
+    const pending = output();
+    tasks(2);
+    await expect(pending).resolves.toBeNull();
+    expect(readBackgroundTaskOutput).toHaveBeenCalledTimes(2);
+    await expect(stop()).resolves.toBeNull();
+    tasks(0);
+    await expect(stop()).resolves.toBeNull();
+    expect(stopBackgroundTask).not.toHaveBeenCalled();
+    await h.sessions.stop();
+  });
+
+  it("stops only the observed task once, checks the tripwire and loses access with the original sender", async () => {
+    const tripwire = { refresh() {}, zero() {}, scan: () => "login", matched: vi.fn(), stream: vi.fn() };
+    const h = harness({ tripwire });
+    const { turnId } = h.start({ controllerId: "mine" });
+    const sessionId = await h.session();
+    const stopBackgroundTask = vi.fn(async () => {});
+    Object.assign(h.gateway, { stopBackgroundTask, readBackgroundTaskOutput: async () =>
+      ({ taskId: "one", output: "hidden", totalBytes: 6, truncated: false }) });
+    h.gateway.update(sessionId, { sessionUpdate: "background_tasks_update", waiting: false,
+      tasks: ["one", "two"].map(taskId => ({ taskId, name: "job", startedAt: 1, updatedAt: 2 })) });
+    const params = { chatId: "chat-1", turnId, taskId: "one" };
+    const stop = (taskId: string, id = "mine") => h.sessions.command("ws-1", "claude", id,
+      { operation: "AGENT_STOP_BACKGROUND_TASK", params: { ...params, taskId } }, () => true);
+    expect(await h.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_BACKGROUND_TASK_OUTPUT", params }, () => true)).toBeNull();
+    expect(tripwire.matched).toHaveBeenCalledWith("login", turnId);
+    expect(await stop("one", "other")).toBeNull();
+    expect(await Promise.all([stop("one"), stop("one")])).toEqual([{ ...params, stopped: true }, null]);
+    h.revoke();
+    expect(await stop("two")).toBeNull();
+    expect(stopBackgroundTask).toHaveBeenCalledExactlyOnceWith("claude", sessionId, "one");
+    await h.sessions.stop();
   });
 });

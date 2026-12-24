@@ -198,6 +198,8 @@ function AuthProviderInner({ children, onStoredIdentity }: {
       // Bind/restore caches before releasing the shell for this identity.
       onStoredIdentity?.(user);
       setStoredUser(user);
+      // Just signed in: its token is still on the way. Signed out is said again only if none comes.
+      if (user) setStatus(current => current === "unauthenticated" ? "loading" : current);
       void refreshAccounts();
     };
     const offIdentity = onStoredIdentityChange(applyIdentity);

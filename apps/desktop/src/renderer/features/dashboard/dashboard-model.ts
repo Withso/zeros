@@ -45,10 +45,25 @@ export function dashboardPendingRepository(
   };
 }
 
+type TitledChat = Pick<ChatThread, "folder" | "title" | "updatedAt" | "archived">;
+
+/** What a list calls a workspace: its newest titled open chat's title, else its own, else its newest closed chat's, else its branch. */
+export function workspaceTitles(chats: readonly TitledChat[]): (workspace: Workspace) => string {
+  const open = new Map<string, { title: string; updatedAt: number }>(), closed: typeof open = new Map();
+  for (const chat of chats) {
+    const title = (chat.title ?? "").trim(), updatedAt = timestamp(chat.updatedAt), titles = chat.archived ? closed : open;
+    if (!chat.folder || !title || title === "Untitled") continue;
+    const previous = titles.get(chat.folder);
+    if (!previous || updatedAt > previous.updatedAt) titles.set(chat.folder, { title, updatedAt });
+  }
+  return (workspace) => (isLocalMainWorkspace(workspace) ? ""
+    : open.get(workspace.path)?.title || workspace.title?.trim() || closed.get(workspace.path)?.title) || branchDisplayName(workspace.branch);
+}
+
 /** One aggregate join shared by the board and list; no per-row reads. */
 export function dashboardRowBuilder(
   projects: readonly Project[],
-  chats: readonly Pick<ChatThread, "folder" | "title" | "updatedAt">[],
+  chats: readonly TitledChat[],
   activity: ReadonlyMap<string, number>,
   /** unified-workspaces: a repository's sides read as its default folder. */
   projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
@@ -56,17 +71,7 @@ export function dashboardRowBuilder(
   const projectBySlug = new Map(
     projects.map((project) => [project.repoSlug, project]),
   );
-  const titleByFolder = new Map<string, { title: string; updatedAt: number }>();
-  for (const chat of chats) {
-    const title = (chat.title ?? "").trim();
-    if (!chat.folder || !title || title === "Untitled") continue;
-    const previous = titleByFolder.get(chat.folder);
-    if (!previous || timestamp(chat.updatedAt) > previous.updatedAt)
-      titleByFolder.set(chat.folder, {
-        title,
-        updatedAt: timestamp(chat.updatedAt),
-      });
-  }
+  const titleOf = workspaceTitles(chats);
   return (workspace) => {
     const branch = branchDisplayName(workspace.branch);
     const own = projectBySlug.get(workspace.repoSlug) ?? null;
@@ -75,9 +80,7 @@ export function dashboardRowBuilder(
       workspace,
       project,
       repoName: project ? projectDisplayName(project, projectGroupOf) : workspace.repoSlug,
-      title: isLocalMainWorkspace(workspace)
-        ? branch
-        : titleByFolder.get(workspace.path)?.title || branch,
+      title: titleOf(workspace),
       branch,
       lastActiveAt: Math.max(
         timestamp(workspace.createdAt),

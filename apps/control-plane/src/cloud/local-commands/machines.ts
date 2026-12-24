@@ -3,14 +3,14 @@ import type pg from "pg";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
-import { DEVICE_CAP, DEVICE_HEARTBEAT_MS, OTHER_LIVE_DEVICES, limited, localDeviceView, localPresenceView, localUserAuthority, notFound, presenceSql,
+import { DEVICE_CAP, DEVICE_HEARTBEAT_MS, DEVICE_ONLINE, OTHER_LIVE_DEVICES, limited, localDeviceView, localMachineAuthority, localPresenceView, localUserAuthority, notFound, presenceSql,
   type DeviceRow } from "./devices.js";
 import { localCommandDiagnostic } from "./diagnostics.js";
 import { DEVICE_APPROVAL_LIMITS, DEVICE_MACHINE_LIMITS, deviceMachineProofMessage, type DeviceMachine, type DeviceMachineChallengeReply, type DeviceMachineProof,
   type DeviceMachineRegistrationRequest, type DeviceMachineSessionRequest } from "./machine-contract.js";
 
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
-const proofInvalid = () => new HttpError(403, "machine_proof_invalid", "This machine's key did not sign the request");
+export const proofInvalid = () => new HttpError(403, "machine_proof_invalid", "This machine's key did not sign the request");
 const sessionChanged = () => new HttpError(409, "machine_session_changed", "This machine is signed in with another login");
 const registrationChanged = () => new HttpError(409, "device_registration_changed", "This desktop registration is no longer current");
 const challengeNeeded = () => new HttpError(409, "machine_challenge_required", "Ask for a new registration challenge, then register again");
@@ -26,7 +26,7 @@ export function requireMachineExecutor(input: Pick<DeviceMachine, "platform" | "
 type MachineRow = { id: string; user_id: string; public_key: string; hardware_hash: string | null; name: string;
   platform: DeviceMachine["platform"]; shell: DeviceMachine["shell"]; provider_session_id: string; created_at: Date;
   last_seen_at: Date | null; revoked_at: Date | null; session_expires_at?: Date | null; registration_challenge: string | null;
-  registration_challenge_used_by: string | null };
+  registration_challenge_used_by: string | null; always_allow: boolean; ask_each_time_at: Date | null };
 export type DeviceMachineInput = { publicKey: string; name: string; platform: DeviceMachine["platform"]; shell: DeviceMachine["shell"];
   hardwareHash: string | null };
 
@@ -98,7 +98,7 @@ export class CloudDeviceMachines {
    * an earlier registration can no longer be replayed. */
   challenge(user: AuthedUser, machineId: string): Promise<DeviceMachineChallengeReply> {
     return withSystemTx(this.pool, async tx => {
-      await localUserAuthority(tx, user, true);
+      await localMachineAuthority(tx, user, machineId);
       const machine = await this.locked(tx, user, machineId);
       if (machine.provider_session_id !== user.authentication!.sessionId) throw sessionChanged();
       const challenge = randomBytes(32).toString("base64url");
@@ -117,7 +117,7 @@ export class CloudDeviceMachines {
     const deviceId = machineDeviceId(user.id, machineId);
     let replayed = false;
     const result = await withSystemTx(this.pool, async tx => {
-      await localUserAuthority(tx, user, true);
+      await localMachineAuthority(tx, user, machineId);
       // The account row orders this against other registrations at the device cap and against a move or revoke.
       await tx.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [user.id]);
       const machine = await this.locked(tx, user, machineId), sessionId = user.authentication!.sessionId!;
@@ -132,7 +132,7 @@ export class CloudDeviceMachines {
       if (machine.registration_challenge_used_by !== null && machine.registration_challenge_used_by !== input.requestId) throw challengeNeeded();
       const old = (await tx.query<DeviceRow & { machine_ref: string | null }>("SELECT * FROM local_command_devices WHERE user_id=$1 AND device_id=$2 FOR UPDATE",
         [user.id, deviceId])).rows[0];
-      await localUserAuthority(tx, user, true);
+      await localMachineAuthority(tx, user, machineId);
       if (old && (old.machine_ref !== machineId || old.cli_mirror_workspace_id)) throw registrationChanged();
       const hash = createHash("sha256").update(JSON.stringify(["zeros.machine-registration.v1", input.name, input.platform, input.shell])).digest();
       if (old?.registration_request_id === input.requestId) {
@@ -180,6 +180,7 @@ export class CloudDeviceMachines {
         if (input.from !== machine.provider_session_id) throw proofInvalid();
         await tx.query("UPDATE cloud_v2_device_machines SET provider_session_id=$3,updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2",
           [user.id, machineId, sessionId]);
+        await this.endPasses(tx, user.id, machineId);
         await this.endRegistrations(tx, user.id, machineId, sessionId);
       }
       await localUserAuthority(tx, user, true);
@@ -188,12 +189,51 @@ export class CloudDeviceMachines {
     });
   }
 
-  list(user: AuthedUser): Promise<{ machines: DeviceMachine[] }> {
+  /** What the machine itself says of its Always allow, and whether its person asked it to end it. */
+  saysAlwaysAllow(user: AuthedUser, machineId: string, on: boolean): Promise<{ askEachTime: boolean }> {
+    return withSystemTx(this.pool, async tx => {
+      await localMachineAuthority(tx, user, machineId);
+      const machine = await this.locked(tx, user, machineId);
+      if (machine.provider_session_id !== user.authentication!.sessionId) throw sessionChanged();
+      if (machine.always_allow !== on || !on && machine.ask_each_time_at)
+        await tx.query(`UPDATE cloud_v2_device_machines SET always_allow=$3,ask_each_time_at=CASE WHEN $3 THEN ask_each_time_at END,updated_at=clock_timestamp()
+          WHERE user_id=$1 AND id=$2`, [user.id, machineId, on]);
+      return { askEachTime: on && machine.ask_each_time_at !== null };
+    });
+  }
+
+  /** The person ends its Always allow, for all its workspaces, from any signed-in client. Only the machine can: it reads this
+   * before its next command and confirms, so an offline one is refused rather than shown as changed. */
+  askEachTime(user: AuthedUser, machineId: string): Promise<void> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user);
+      const machine = await this.locked(tx, user, machineId);
+      if (!machine.always_allow) return;
+      const deviceId = machineDeviceId(user.id, machineId);
+      const { rows } = await tx.query<{ online: boolean }>(`SELECT ${DEVICE_ONLINE} AS online FROM local_command_devices d
+        WHERE user_id=$1 AND device_id=$2 AND machine_ref=$3 AND provider_session_id=$4 AND revoked_at IS NULL`,
+      [user.id, deviceId, machineId, machine.provider_session_id]);
+      if (!rows[0]?.online) throw new HttpError(409, "machine_offline", "This machine is offline");
+      await tx.query("UPDATE cloud_v2_device_machines SET ask_each_time_at=clock_timestamp(),updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2", [user.id, machineId]);
+      await tx.query("SELECT pg_notify('zeros_local_commands',json_build_object('userId',$1::uuid,'deviceId',$2::uuid)::text)", [user.id, deviceId]);
+    });
+  }
+
+  /** `presence`: also whether each is online, and when it last was. `always`: also what each says of its Always allow. */
+  list(user: AuthedUser, presence = false, always = false): Promise<{ machines: DeviceMachine[] }> {
     return withSystemTx(this.pool, async tx => {
       await localUserAuthority(tx, user);
       const { rows } = await tx.query<MachineRow>(`${SELECT_MACHINE} WHERE m.user_id=$1 AND m.revoked_at IS NULL ORDER BY m.created_at,m.id LIMIT $2`,
         [user.id, DEVICE_MACHINE_LIMITS.listed]);
-      return { machines: rows.map(row => view(row, user.authentication?.sessionId)) };
+      const machines = rows.map(row => ({ ...view(row, user.authentication?.sessionId), ...(always && { alwaysAllowed: row.always_allow }) }));
+      if (!presence) return { machines };
+      const seen = new Map((await tx.query<{ id: string; online: boolean; at: Date }>(`SELECT machine_ref AS id,updated_at AS at,
+          ${DEVICE_ONLINE} AS online
+        FROM local_command_devices d WHERE user_id=$1 AND machine_ref IS NOT NULL AND revoked_at IS NULL`, [user.id])).rows.map(row => [row.id, row]));
+      return { machines: machines.map(machine => {
+        const row = seen.get(machine.machineId), last = row && row.at > new Date(machine.lastSeenAt ?? 0) ? row.at.toISOString() : machine.lastSeenAt;
+        return { ...machine, lastSeenAt: last, online: row?.online ?? false };
+      }) };
     }, { consistentRead: true });
   }
 
@@ -202,7 +242,7 @@ export class CloudDeviceMachines {
    * nothing in this list can add or replace one. */
   revocations(user: AuthedUser, machineId: string): Promise<{ revoked: string[] }> {
     return withSystemTx(this.pool, async tx => {
-      await localUserAuthority(tx, user, true);
+      await localMachineAuthority(tx, user, machineId);
       const machine = (await tx.query<MachineRow>("SELECT * FROM cloud_v2_device_machines WHERE user_id=$1 AND id=$2", [user.id, machineId])).rows[0];
       if (!machine || machine.revoked_at) throw notFound();
       if (machine.provider_session_id !== user.authentication!.sessionId) throw sessionChanged();
@@ -236,10 +276,15 @@ export class CloudDeviceMachines {
       if (machine.revoked_at) return;
       await tx.query(`UPDATE cloud_v2_device_machines SET revoked_at=clock_timestamp(),revoked_reason='owner',updated_at=clock_timestamp()
         WHERE user_id=$1 AND id=$2`, [user.id, machineId]);
+      await this.endPasses(tx, user.id, machineId);
       await this.endRegistrations(tx, user.id, machineId, null);
       await tx.query("UPDATE cloud_v2_machine_links SET disconnected_at=clock_timestamp() WHERE user_id=$1 AND machine_id=$2 AND disconnected_at IS NULL",
         [user.id, machineId]);
     });
+  }
+
+  private async endPasses(tx: Tx, userId: string, machineId: string): Promise<void> {
+    await tx.query("DELETE FROM cloud_v2_machine_passes WHERE user_id=$1 AND machine_id=$2", [userId, machineId]);
   }
 
   /** Revokes the machine's registrations other than `keep`'s login. The revocation's own trigger (local_command_device_fence)

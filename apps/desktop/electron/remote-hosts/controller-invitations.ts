@@ -1,5 +1,6 @@
 // Local source harness only. No invitation field chooses a network endpoint.
 import { relayEndpoint, relayTarget, type TestRelayTarget } from "./relay-target";
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { RemoteDeviceNameSchema, type RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { introduce, answerChallenge } from "@zeros/protocol/relay/admission";
@@ -71,9 +72,35 @@ class PairReader {
 export class DevRelayInvitations {
   private readonly running = new Map<string, Run>();
 
-  constructor(private readonly options: Options) {}
+  private expiry?: NodeJS.Timeout;
+
+  constructor(private readonly options: Options) {
+    if (options.enabled) this.expire();
+  }
+
+  expire() {
+    clearTimeout(this.expiry);
+    const now = Date.now();
+    let next = Infinity;
+    for (const pending of this.options.store.pending()) {
+      if (pending.carrier !== "relay") continue;
+      if (pending.expiresAt > now) next = Math.min(next, pending.expiresAt);
+      else {
+        this.stop({ alias: pending.pairingAlias });
+        this.discard(pending.pairingAlias);
+      }
+    }
+    if (next !== Infinity) {
+      const reap = () => {
+        try { this.expire(); }
+        catch { this.expiry = setTimeout(reap, 30_000).unref(); }
+      };
+      this.expiry = setTimeout(reap, Math.min(next - now, 2_147_483_647)).unref();
+    }
+  }
 
   stop(target?: { alias: string } | { hostId: string }) {
+    if (!target) clearTimeout(this.expiry);
     for (const [hostId, run] of this.running) {
       if (!target || ("alias" in target ? target.alias === run.alias : target.hostId === hostId)) run.stop.abort();
     }
@@ -85,17 +112,25 @@ export class DevRelayInvitations {
       if (!this.options.enabled) return failure("not-available");
       if (input.source !== "qr" && input.source !== "copied-text") return failure("invalid-invitation");
       const { hostId, roomId } = input.invitation as Invitation;
+      this.expire();
       const { store } = this.options;
-      const host = store.get(hostId);
+      let host = store.get(hostId);
       const pending = input.pendingAlias === undefined ? undefined : store.getPending(input.pendingAlias);
       if (input.pendingAlias !== undefined && (host || pending?.carrier !== "relay")) return failure("not-pending");
+      const room = { roomId, environment: relayEndpoint(this.options).environment };
+      if (host && (input.invitation as Invitation).mode === "pair") {
+        const { profileId, hostKey } = openInvitation(input.invitation, room, undefined, Date.now());
+        // Another key under a known id could put a stranger's computer behind a name the person trusts.
+        if (profileId !== host.profileId || hostKey !== host.hostKey || !await input.replace?.(hostId) || store.get(hostId)) return failure("already-paired");
+        host = undefined;
+      }
       const previous = host ?? pending;
       const prior = previous?.carriers.relay;
-      const invite = openInvitation(input.invitation, { roomId, environment: relayEndpoint(this.options).environment }, prior?.certificate, Date.now(), previous);
+      const invite = openInvitation(input.invitation, room, prior?.certificate, Date.now(), previous);
       if (invite.mode === "reentry") {
         if (!previous || prior?.roomId !== invite.roomId) return failure("not-paired");
         return await this.run(input, previous, invite);
-      } else if (host) return failure("already-paired");
+      }
       if (store.pending().some(entry => entry.hostId === invite.hostId)) return failure("pairing-pending");
       return await this.run(input, undefined, invite, input.label);
     } catch {
@@ -109,7 +144,7 @@ export class DevRelayInvitations {
       if (!this.options.enabled) return failure("not-available");
       const record = this.options.store.getPending(alias);
       if (!record || record.carrier !== "relay") return failure("not-pending");
-      if (Date.now() >= record.expiresAt) return failure("expired", alias);
+      if (Date.now() >= record.expiresAt) { this.expire(); return failure("expired"); }
       return await this.run({ ...input }, record);
     } catch {
       return failure("store-unavailable");
@@ -143,6 +178,7 @@ export class DevRelayInvitations {
         };
         // Persist the key and sealed proof before the host can bind a claim to it.
         await store.saveRelay(record, { pairing: pass, secret }, sealing, Date.now(), active);
+        this.expire();
       }
       check(record.controllerKey === signer.publicKey && active());
       if (!invite) {
@@ -158,6 +194,10 @@ export class DevRelayInvitations {
       const paired = store.get(hostId);
       if (error instanceof PairedHostStoreError && error.committed && paired?.pairingAlias === alias && current())
         return { ok: true, host: paired };
+      if (input.signal?.aborted && current() && !paired) {
+        this.discard(alias);
+        return failure("cancelled");
+      }
       if (created && !claimed) this.discard(alias);
       if (store.getPending(alias)) return failure("approval-unknown", alias);
       return failure(active() ? "relay-unavailable" : "cancelled");
@@ -179,8 +219,9 @@ export class DevRelayInvitations {
     const { hostId, profileId, hostKey, controllerKey, label, pairingAlias } = record;
     const { roomId, pass, invitationId, secret } = invite;
     const pin = { hostId, profileId, hostKey };
+    let cancelling = false;
     const opts = { enabled, ...relayTarget(this.options), roomId, certificate: invite.certificate, pin, pass, signal,
-      mayAct: () => current() && !input.signal?.aborted };
+      mayAct: () => current() && (cancelling || !input.signal?.aborted) };
     opts.certificate = await latestRelayCertificate(opts);
     const reader = new PairReader();
     const link = await openDevRelay(opts, reader.receive);
@@ -202,6 +243,8 @@ export class DevRelayInvitations {
         check(invite.mode === "pair");
         check(!("controllerId" in record) && !link.closed);
         const { pairingId, expiresAt } = reply;
+        store.relayDeadline(pairingAlias, expiresAt);
+        this.expire();
         const code = comparisonCode(transcript, pairingId);
         const view = Object.freeze({ code, hostId, hostKey, controllerKey, expiresAt,
           instruction: "Compare both device keys and type the code on the host." });
@@ -218,12 +261,20 @@ export class DevRelayInvitations {
             const yes = choice && !input.signal?.aborted;
             const decide = (action: "confirm" | "cancel") => {
               check(current() && !link.closed);
+              // Explicit Cancel must still reach the host. Losing the owning window or account always ends the connection.
+              cancelling = action === "cancel";
               relaySend(link, respondToOffer(pin, signer, transcript, first, action, Date.now()).frame);
             };
             decide(yes ? "confirm" : "cancel");
             if (yes) {
               try { input.onWaiting?.(view); } catch { /* delivery cannot undo confirmation */ }
               if (await Promise.race([ended, aborted]) === false) decide("cancel");
+            }
+            if (!yes || input.signal?.aborted) {
+              // Let the signed cancel leave, but its acknowledgement is not required to forget the proof.
+              this.discard(pairingAlias);
+              await Promise.race([ended.catch(() => undefined), delay(500)]);
+              return failure("cancelled");
             }
           }
           reply = verifyReply(pin, transcript, (await ended).value, Date.now());
@@ -242,7 +293,7 @@ export class DevRelayInvitations {
         if (!("controllerId" in record)) this.discard(pairingAlias);
         return failure(reply.reason);
       }
-      check(reply.type === "pair-verdict");
+      check(reply.type === "pair-verdict" && !input.signal?.aborted);
       const { controllerId, session, reentry, grant } = reply;
       check(!("controllerId" in record) || record.controllerId === controllerId);
       check(session.exp <= (grant.expiresAt ?? Infinity));
@@ -252,7 +303,7 @@ export class DevRelayInvitations {
       };
       const host = relayRecord(paired, opts.certificate, { session, reentry });
       await store.saveRelay(host, { session, reentry }, sealing, Date.now(),
-        () => current() && Date.now() < Math.min(session.exp, reentry.exp));
+        () => current() && !input.signal?.aborted && Date.now() < Math.min(session.exp, reentry.exp));
       return { ok: true, host };
     } finally {
       link.close();

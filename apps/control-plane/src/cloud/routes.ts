@@ -47,8 +47,10 @@ import type { RuntimeCanaryAdmission } from "./runtime-canary.js";
 import type { RuntimeCapabilities } from "./runtime-capabilities.js";
 import { createCloudLocalDeviceRoutes, localDeviceHeaders, type CloudLocalDeviceRoutes } from "./local-commands/routes.js";
 import { createCloudDeviceMachineRoutes } from "./local-commands/machine-routes.js";
+import type { CloudMachinePasses } from "./local-commands/machine-passes.js";
 import type { CloudDeviceMachines } from "./local-commands/machines.js";
 import type { CloudLocalCommands } from "./local-commands/requests.js";
+import type { CloudWorkspaceCommands } from "./local-commands/workspace-commands.js";
 import { createCloudDevicePairingRoutes } from "./local-commands/pairing-routes.js";
 import { createCloudDeviceApprovalRoutes } from "./local-commands/approval-routes.js";
 import { createCloudFileLinkRoutes } from "./file-links/routes.js";
@@ -117,10 +119,12 @@ export type CloudV2RouteDeps = {
   localDevices?: CloudLocalDeviceRoutes;
   /** CLOUD_V2_DEVICE_PAIRING, Dev previews only: paired machines (local-commands/machines.ts). */
   deviceMachines?: CloudDeviceMachines;
+  /** What a paired machine uses once its sign-in ran out; the app mounts it before authentication. */
+  machinePasses?: CloudMachinePasses;
   /** CLOUD_V2_DEVICE_PAIRING, Dev previews only: pairing a machine from a Cloud chat (local-commands/pairings.ts). */
   devicePairings?: CloudDevicePairings;
   /** CLOUD_V2_DEVICE_COMMANDS with pairing, Dev previews only: approving a paired machine's commands (local-commands/approval-routes.ts). */
-  deviceApprovals?: { requests: CloudLocalCommands; machines: CloudDeviceMachines };
+  deviceApprovals?: { requests: CloudLocalCommands; machines: CloudDeviceMachines; workspaces?: CloudWorkspaceCommands };
   /** CLOUD_V2_FILE_LINKS, Dev previews only: server-side file links (file-links/store.ts). */
   fileLinks?: CloudFileLinks;
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "assertHistoryAccess" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
@@ -189,7 +193,7 @@ export type CloudV2RouteDeps = {
 
 /** `syncRepositories` (CLOUD_V2_SYNC_REPOSITORIES_ENABLED): a Mac may sync each repository of a workspace of several
  * into its own subfolder; without it the app keeps such a workspace's sync unavailable. */
-function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, promptOutbox: boolean, chatEdits: boolean, syncRepositories: boolean, designPreview: boolean) {
+function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, promptOutbox: boolean, chatEdits: boolean, syncRepositories: boolean, designPreview: boolean, fileLinks: boolean) {
   // Released desktop decoders reject the whole document above 200 UTF-16 units.
   const clientFeatures = c.req.header("X-Zeros-Client-Features")?.split(",").map(value => value.trim());
   const legacyTitle = workspace.title && workspace.title.length > WORKSPACE_NAME_LIMIT &&
@@ -202,7 +206,8 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
     capabilities: { ...CLOUD_V2_CAPABILITIES,
       ...(designPreview && workspace.creatorUserId === c.get("user").id ? { designPreview: 1 as const } : {}),
       ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const, githubDeleteBranch: 1 as const, githubAutoMerge: 1 as const } : {}),
-      ...(syncRepositories ? { syncRepositories: 1 as const } : {}) } };
+      ...(syncRepositories ? { syncRepositories: 1 as const } : {}),
+      ...(fileLinks && workspace.creatorUserId === c.get("user").id ? { fileLinks: 1 as const } : {}) } };
 }
 
 /** A person's pull request writes, which count as workspace activity; syncs, lists, checks and reads do not. */
@@ -259,14 +264,14 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     return pending;
   };
   const toWorkspaceDocument = (c: Context, workspace: CloudGithubWorkspaceDocument) =>
-    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.repositories === true, deps.workspaceSync?.design === true);
+    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.repositories === true, deps.workspaceSync?.design === true, !!deps.fileLinks);
   if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,toWorkspaceDocument,
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator,
     { historyTailRange: deps.historyTailRange === true }));
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.deviceMachines) app.route("/", createCloudDeviceMachineRoutes(deps.deviceMachines));
-  if (deps.devicePairings) app.route("/", createCloudDevicePairingRoutes(deps.devicePairings));
-  if (deps.deviceApprovals) app.route("/", createCloudDeviceApprovalRoutes(deps.deviceApprovals.requests, deps.deviceApprovals.machines));
+  if (deps.devicePairings) app.route("/", createCloudDevicePairingRoutes(deps.devicePairings, deps.promptOutbox === true));
+  if (deps.deviceApprovals) app.route("/", createCloudDeviceApprovalRoutes(deps.deviceApprovals.requests, deps.deviceApprovals.machines, deps.deviceApprovals.workspaces));
   if (deps.fileLinks) app.route("/", createCloudFileLinkRoutes(deps.fileLinks));
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync, deps.cliMirrors ? deps.localDevices?.devices : undefined));
   if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens,

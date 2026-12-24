@@ -81,7 +81,7 @@ describe("CI scope job mapping", () => {
     const decision = decide([change("apps/relay/src/index.ts")]);
     expect(decision.full).toBe(false);
     expect(selectChecks(POLICY, decision)).toEqual(
-      expect.arrayContaining(["root-vitest", "desktop-static"]),
+      expect.arrayContaining(["root-vitest", "desktop-static", "bun-host-recovery"]),
     );
   });
 
@@ -125,6 +125,7 @@ describe("CI scope job mapping", () => {
     ]);
     expect(POLICY.jobs?.vitest).toEqual([
       "root-vitest",
+      "bun-host-recovery",
       "web-static-and-tests",
       "codex-keeper-pin",
       "preload",
@@ -415,7 +416,7 @@ describe("CI scope path ownership", () => {
     },
   );
 
-  it.each(["smoke-engine-profile", "smoke-profile-recovery", "smoke-profile-mounts", "profile-recovery-fixtures", "compare-engine-profiles"])("runs the engine build job when %s changes", name => {
+  it.each(["smoke-engine-profile", "smoke-host-bun", "smoke-profile-recovery", "smoke-profile-mounts", "profile-recovery-fixtures", "compare-engine-profiles"])("runs the engine build job when %s changes", name => {
     const decision = decide([change(`scripts/${name}.mjs`)]);
     expect(decision.full).toBe(false);
     expect(selectChecks(POLICY, decision)).toContain("engine-and-electron-build");

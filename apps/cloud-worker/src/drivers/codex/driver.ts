@@ -20,11 +20,11 @@ import { driverTiming } from "../../agent-timings";
 import { JsonRpcProcess, RpcError } from "../shared/json-rpc-process";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
 import { CodexEventMapper } from "./event-mapper";
-import { WORKSPACE_TOOLS_MCP_KEY } from "../../mcp/workspace-tools";
+import { WORKSPACE_TOOLS_MCP_KEY, WORKSPACE_TOOL_TIMEOUT_MS } from "../../mcp/workspace-tools";
 import { CodexBackgroundWork } from "./background-work";
 /** D52: the worker gateway asks the chat before a user server's tool set to
  * Ask runs, so Codex does not ask again; and it waits as long as that card
- * may (CLOUD_INPUT_TIMEOUT_MS) plus a tool's own two minutes, not its 60 s. */
+ * may (CLOUD_INPUT_TIMEOUT_MS) plus a tool's own two minutes, not its 300 s. */
 const GATEWAY_TOOL_APPROVAL = { default_tools_approval_mode: "approve", tool_timeout_sec: CLOUD_INPUT_TIMEOUT_MS / 1000 + 120 } as const;
 
 export const CODEX_VERSION = "0.179.0";
@@ -165,7 +165,7 @@ export class CodexDriver implements Driver {
         modelProvider: "zeros_proxy", approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandbox: codexModePolicy(this.modeId).sandboxMode,
         ...codexApprovalsReviewer(this.policyRequirements, input.model),
         ...(input.mcpServers ? { config: { mcp_servers: Object.fromEntries(Object.entries(input.mcpServers).map(([name, server]) => [name, { url: server.url, http_headers: server.headers,
-          ...(name === WORKSPACE_TOOLS_MCP_KEY ? {} : GATEWAY_TOOL_APPROVAL) }])) } } : {}),
+          ...(name === WORKSPACE_TOOLS_MCP_KEY ? { tool_timeout_sec: WORKSPACE_TOOL_TIMEOUT_MS / 1000 } : GATEWAY_TOOL_APPROVAL) }])) } } : {}),
       });
       if (this.state !== "opening" || typeof response?.thread?.id !== "string" || !response.thread.id)
         throw new Error("Codex returned an invalid session.");

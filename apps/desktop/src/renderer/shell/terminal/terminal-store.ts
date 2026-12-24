@@ -30,6 +30,8 @@ import {
   folderIsWithinRoot,
 } from "../../state/workspace-resolution";
 import { recordWorkspaceActivity } from "../../state/workspace-store";
+import { remoteScopedId, remoteTargetForValue } from "@zeros/protocol/remote-host";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { cloudScopedId, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 
 // The engine mints and validates the same run ids, so they live in
@@ -272,9 +274,10 @@ function persistSessions(state: {
         // state (RunManager) than a stale tab. Persisting them made an app
         // relaunch mount a session whose PTY no longer existed, spawning a
         // plain shell under the deterministic run id.
-        sessions: state.sessions.filter((s) => !isRunSessionId(s.id)),
+        // A paired computer's shells are listed by it, under its own names.
+        sessions: state.sessions.filter((s) => !isRunSessionId(s.id) && !isRemoteDestinationValue(s.folder)),
         activeTerminalTabByFolder: parseTerminalSelections(
-          state.activeTerminalTabByFolder,
+          Object.fromEntries(Object.entries(state.activeTerminalTabByFolder).filter(([folder]) => !isRemoteDestinationValue(folder))),
         ),
       }),
     );
@@ -411,6 +414,7 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
   createSession(folder, agentId, initialCommand, id, activate = true, title) {
     const cloud = parseCloudWorkspaceKey(folder);
     if (cloud) id = id && parseCloudScopedId(id) ? id : cloudScopedId(cloud, id ?? mintSessionId());
+    if (isRemoteDestinationValue(folder) && !isRemoteDestinationValue(id)) id = remoteScopedId(remoteTargetForValue(folder)!, id ?? mintSessionId());
     // Reuse an existing session with the given explicit id (the per-folder
     // "run" terminal) — just refocus it instead of spawning a duplicate.
     if (id) {

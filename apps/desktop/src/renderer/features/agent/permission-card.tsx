@@ -75,6 +75,8 @@ interface PermissionCardProps {
   /** The chat's working dir — used to show file paths workspace-relative
    *  (Claude's read/edit file_path is absolute). */
   cwd?: string | null;
+  /** Why no answer can be given now. */
+  disabledReason?: string;
 }
 
 interface Described {
@@ -125,6 +127,7 @@ export function describePermission(
   if (request.mcpTool) {
     return { title: titleOverride ?? `${request.mcpTool.server} wants to use ${request.mcpTool.tool}`, Icon: Wrench, label: null, detail: null, command: null };
   }
+  if (request.text) return { title: titleOverride ?? "Do you want to allow this action?", Icon: FileText, label: null, detail: null, command: null };
   const writeAccessPath = tc.kind === "execute" ? str(raw.codexWriteAccessPath) : null;
   if (writeAccessPath) {
     return {
@@ -268,6 +271,7 @@ export const PermissionCard = memo(function PermissionCard({
   onRecordPolicy,
   chatId,
   cwd,
+  disabledReason,
 }: PermissionCardProps) {
   const { title, Icon, label, detail, command, writeAccessPath, diff } = describePermission(
     request,
@@ -301,7 +305,7 @@ export const PermissionCard = memo(function PermissionCard({
   const argumentLines = request.mcpTool ? mcpArgumentLines(request.toolCall.rawInput) : [];
 
   const respondWith = (opt: PermissionOption | undefined) => {
-    if (!opt) return;
+    if (!opt || disabledReason) return;
     // Sticky "don't ask again": write a chat policy BEFORE responding so the
     // next matching request auto-resolves and never blinks this card.
     if (
@@ -531,6 +535,15 @@ export const PermissionCard = memo(function PermissionCard({
         </pre>
       ) : null}
 
+      {request.text ? (
+        <pre
+          data-permission-text=""
+          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
+        >
+          {request.text}
+        </pre>
+      ) : null}
+
       <div className="-mx-2 -mb-1.5 flex flex-col gap-0.5">
         {useOptionNames ? (
           opts.map((option, index) => (
@@ -545,6 +558,7 @@ export const PermissionCard = memo(function PermissionCard({
           <PermRow
             label={approveOnce ? "Approve once" : "Yes"}
             hint={requiresExplicitApproval ? "" : "↵"}
+            disabledReason={disabledReason}
             onClick={() => respondWith(allowOnce)}
           />
         ) : null}
@@ -570,6 +584,7 @@ export const PermissionCard = memo(function PermissionCard({
             hint={requiresExplicitApproval ? "↵" : "⌫"}
             buttonRef={rejectRef}
             explicitFocus={requiresExplicitApproval}
+            disabledReason={disabledReason}
             onClick={() => respondWith(reject)}
           />
         )}
@@ -641,6 +656,7 @@ export function PermRow({
   buttonRef,
   explicitFocus,
   disabled,
+  disabledReason,
 }: {
   label: string;
   hint: string;
@@ -648,18 +664,21 @@ export function PermRow({
   buttonRef?: Ref<HTMLButtonElement>;
   explicitFocus?: boolean;
   disabled?: boolean;
+  /** Keeps the row focusable, so its tooltip can say why. */
+  disabledReason?: string;
 }) {
-  return (
+  const row = (
     <button
       type="button"
       ref={buttonRef}
       onClick={onClick}
       disabled={disabled}
+      aria-disabled={!!disabledReason || undefined}
       // A 32px option row on the card's surface: no border, the surface hover
       // for pointer and focus, and the Enter default highlighted at rest.
       // Label left, its shortcut as an 18px keycap right.
       className={cn(
-        "hover:bg-bg1-raised-hover focus-visible:bg-bg1-raised-hover disabled:pointer-events-none disabled:opacity-50 flex min-h-8 w-full items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-fast ease-out focus-visible:outline-none",
+        "hover:bg-bg1-raised-hover focus-visible:bg-bg1-raised-hover disabled:pointer-events-none disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 flex min-h-8 w-full items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-fast ease-out focus-visible:outline-none",
         hint === "↵" && "bg-bg1-raised-hover",
         explicitFocus && "focus:bg-bg1-raised-hover",
       )}
@@ -668,4 +687,5 @@ export function PermRow({
       {hint ? <Kbd>{hint}</Kbd> : null}
     </button>
   );
+  return disabledReason ? <Tooltip label={disabledReason}>{row}</Tooltip> : row;
 }

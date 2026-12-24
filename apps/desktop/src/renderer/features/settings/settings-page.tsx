@@ -5,6 +5,7 @@ import {
   UNIFIED_PERSONAL_SECTIONS,
 } from "./settings-section-availability";
 import { CloudRetentionRule } from "./cloud-retention-rule";
+import { MachinesPanel, type OpenMachine } from "./machines-panel";
 import { LocalStoragePanel } from "./local-storage-panel";
 import {
   cancelLocalStorageMeasurement,
@@ -58,6 +59,7 @@ import {
   Lock,
   Globe2,
   HardDrive,
+  Server,
   Smartphone,
   Trash2,
   Building2,
@@ -120,7 +122,7 @@ import {
   setShowHiddenWorkspaces,
   useShowHiddenWorkspaces,
 } from "./dashboard-settings";
-import { useInternalFeature, useIsInternalUser } from "./internal-features";
+import { useInternalFeature, useInternalFeatureActive, useIsInternalUser } from "./internal-features";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
 import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
@@ -218,6 +220,7 @@ type SectionId =
   | "local-storage"
   | "providers"
   | "browser-use"
+  | "machines"
   | "simulators"
   | "terminal-agents"
   | "environment"
@@ -241,7 +244,7 @@ type SectionDef = {
   icon: NavIcon;
   unifiedIcon?: NavIcon;
   navClassName?: string;
-  Panel: ComponentType<{ surfaceActive?: boolean; unified?: boolean; openCloudRepository?(repository: string): void; onNewProject?(): void; onConfigureIdentity?(): void }>;
+  Panel: ComponentType<{ surfaceActive?: boolean; unified?: boolean; openCloudRepository?(repository: string): void; onNewProject?(): void; onConfigureIdentity?(): void; openMachine?: OpenMachine | null; onOpenMachine?(machine: OpenMachine | null): void }>;
 };
 
 function GithubNavIcon({ size }: { size?: number }) {
@@ -291,6 +294,7 @@ const SECTIONS: SectionDef[] = [
     icon: Globe2,
     Panel: BrowserUsePanel,
   },
+  { id: "machines", label: "Machines", icon: Server, Panel: MachinesPanel },
   {
     id: "simulators",
     label: "Simulators",
@@ -367,7 +371,7 @@ const SECTION_GROUPS: Array<{ label: string; ids: SectionId[] }> = [
   },
   {
     label: "Agents",
-    ids: ["models", "providers", "browser-use", "simulators", "terminal-agents"],
+    ids: ["models", "providers", "browser-use", "machines", "simulators", "terminal-agents"],
   },
   { label: "Workspace", ids: ["cloud-computer", "environment", "git"] },
 ];
@@ -508,6 +512,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   const { projects } = useOrganizationProjects();
   const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, personal, unified));
   const [providerDirectory, showProviderDirectory] = useState<SectionId | null>(null);
+  const [openMachine, setOpenMachine] = useState<OpenMachine | null>(null);
   const setActive = useCallback((next: string) => {
     showProviderDirectory(null);
     setActiveState(next);
@@ -540,6 +545,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
       subscribeUserSettingsSection((section) => {
         if (isStaticSection(section)) {
           showProviderDirectory(null);
+          setOpenMachine(null);
           setActiveState(userSelection(section));
         }
       }, owner),
@@ -598,6 +604,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   }, [active, dispatch, setActive]);
   const [terminalAgentsEnabled] = useExperimentalFeature("terminalAgents");
   const internalUser = useIsInternalUser();
+  const remoteWorkspaces = useInternalFeatureActive("remoteWorkspaces");
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
@@ -645,11 +652,11 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     () =>
       SECTIONS.filter((section) => isSettingsSectionAvailable(section.id, {
         local, cloudEnabled, terminalAgentsEnabled, computerUseSectionActive,
-        simulatorsActive, internalUser, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
+        simulatorsActive, internalUser, remoteWorkspaces, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
         organizationMembers,
       })),
     [
-      terminalAgentsEnabled, internalUser, local, cloudEnabled,
+      terminalAgentsEnabled, internalUser, remoteWorkspaces, local, cloudEnabled,
       computerUseSectionActive, simulatorsActive, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
       organizationMembers,
     ],
@@ -754,6 +761,10 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
       showProviderDirectory(section);
       return;
     }
+    if (selection.scope === "user" && section === "machines" && openMachine) {
+      setOpenMachine(null);
+      return;
+    }
     handleBack();
   });
 
@@ -769,6 +780,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
       }
       onClick={() => {
         setActive(userSelection(section.id));
+        setOpenMachine(null);
         if (unified && (section.id === "integrations" || section.id === "org-github")) showProviderDirectory(section.id);
       }}
       onIntent={
@@ -1012,6 +1024,8 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                             </IconButton>
                             <h1 className={cn(PAGE_HEADING_CLS, "flex items-center gap-2")}><GithubIcon aria-hidden />GitHub</h1>
                           </div>
+                        ) : section.id === "machines" && openMachine ? (
+                          <h1 className={cn(PAGE_HEADING_CLS, "truncate")}>{openMachine.name}</h1>
                         ) : <h1 className={PAGE_HEADING_CLS}>{(unified && section.unifiedLabel) || section.label}</h1>}
                         {description && (
                           <p className="text-fg2 m-0 text-xs leading-4.5">{description}</p>
@@ -1028,7 +1042,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                           onClick={() => showProviderDirectory(null)} />
                       </SettingsList>
                     ) : <Panel surfaceActive={pageActive && isActive} unified={unified} openCloudRepository={openCloudRepository}
-                      onConfigureIdentity={() => setActive(userSelection("integrations"))}
+                      onConfigureIdentity={() => setActive(userSelection("integrations"))} openMachine={openMachine} onOpenMachine={setOpenMachine}
                       onNewProject={canCreateProject ? () => setNewProject(true) : undefined} />}
                   </div>
                 );
@@ -1879,6 +1893,7 @@ function InternalPanel() {
   const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
   const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
   const [bots, setBots] = useInternalFeature("bots");
+  const [remoteWorkspaces, setRemoteWorkspaces] = useInternalFeature("remoteWorkspaces");
   const agentControlFeatures = agentControlFeaturesAt("internal");
   return (
     <div className="flex flex-col gap-8">
@@ -1911,6 +1926,16 @@ function InternalPanel() {
             checked={designGpuCanvas}
             onCheckedChange={setDesignGpuCanvas}
             aria-label="Draw Design frames from recordings"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Remote workspaces"
+          hint="Open and run workspaces on other computers."
+        >
+          <Switch
+            checked={remoteWorkspaces}
+            onCheckedChange={setRemoteWorkspaces}
+            aria-label="Remote workspaces"
           />
         </SettingsRow>
         <SettingsRow

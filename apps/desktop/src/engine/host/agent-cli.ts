@@ -1,21 +1,28 @@
+import { DEFAULT_BUBBLEWRAP } from "./bubblewrap-setting";
+import { spacesProblems } from "./spaces";
+import { createPrivateDirectory } from "../env/private-directory";
 import { execFile, spawn } from "node:child_process";
-import { lstat, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
+import { realpath, rm, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { discoverHostCliLogin } from "./host-cli-login";
+import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
+import { antigravityLoginStatus, cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import { resolveAgentLaunch } from "./agent-launch";
 import { verifiedExecutable } from "./pinned-executable";
-import { trustedExecutable, trustedPath } from "./trusted-executable";
-import { hostAgentSettingsFile, readHostAgentSettings, setHostAgentExecutable } from "./agent-settings";
+import { trustedExecutable } from "./trusted-executable";
+import { AgentInstallError, installAgent, managedAgent, runningPrograms, type InstallFailure, type InstallOptions } from "./agent-install";
+import { HOST_AGENT_MINIMUM_VERSIONS, parseAgentVersion } from "./agent-inventory";
+import { isInstallableAgent, knowsOpenCode, type AgentRelease, type InstallableAgent } from "./agent-releases";
+import { antigravityHostFolder, hostAgentSettingsFile, readHostAgentSettings, setAgentAllowed, setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
-import { inspectWindowsManagedFile, prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
-import { acpRuntimeLocation, resolveAcpRuntime } from "../agents/adapters/acp/runtime";
+import { inspectWindowsManagedFile } from "./windows-managed-runtime";
+import { compareVersions } from "../agents/probes";
 import { openCodeHostRuntime } from "../agents/adapters/opencode/runtime";
-import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
+import { antigravityHostKeyStore } from "../agents/adapters/antigravity/host";
 
 export { trustedExecutable };
 
@@ -27,6 +34,7 @@ type Provider = z.infer<typeof providers>;
  * inherits this environment (including the scratch TMPDIR removed below) and
  * keeps running, holding the account's provider credentials, after sign-in
  * ends. The standalone form writes to the same store sessions read.
+ * Antigravity is also given the folder its sessions here use.
  */
 export const HOST_LOGIN_COMMANDS = {
   claude: ["claude", "auth", "login"],
@@ -36,7 +44,7 @@ export const HOST_LOGIN_COMMANDS = {
   antigravity: ["agy", "acp", "--login"],
 } as const;
 const commands = HOST_LOGIN_COMMANDS;
-const usage = "Usage: zeros agents list [--json] | install opencode | status <provider> | login <provider> | use <provider> <absolute-path>|--clear";
+const usage = "Usage: zeros agents list [--json] | install <claude|codex|cursor|opencode> | status <provider> | login <provider> | use <provider> <absolute-path>|--clear | allow <provider> | disallow <provider>";
 type IO = { home: string; out(line: string): void; interactive: boolean };
 const stdio = (): IO => ({ home: homedir(), out: console.log, interactive: !!process.stdin.isTTY && !!process.stdout.isTTY });
 const windows = process.platform === "win32";
@@ -84,100 +92,102 @@ export async function locate(home: string, name: string) {
   return (await searchExecutable(name, standardExecutableDirs(home, name))).filename;
 }
 
-const openCode = { id: "opencode", runtime: openCodeHostRuntime };
+/** Cursor's is a package that Zeros runs, not a program a person starts or chooses: `cursor-agent` is something else. */
+type InstallableProgram = Exclude<InstallableAgent, "cursor">;
+const isProgram = (provider: Provider): provider is InstallableProgram => provider !== "cursor" && isInstallableAgent(provider);
 
-export function managedOpenCode(home: string) {
-  const target = openCodeHostRuntime.targets[process.platform + "-" + process.arch];
-  if (!target) return undefined;
-  const { root, executable } = acpRuntimeLocation(openCode, dirname(hostAgentSettingsFile(home)));
-  return { root, executable, sha256: target.executableSha256 };
-}
-
-// The platform directory is published atomically. A broken installation there still takes precedence over PATH.
-export async function installedManagedOpenCode(home: string) {
-  const managed = managedOpenCode(home);
-  if (!managed) return undefined;
-  return lstat(managed.root).then(() => managed, (error: NodeJS.ErrnoException) => error.code === "ENOENT" ? undefined : managed);
-}
-
-async function openCodeChoice(home: string) {
-  const chosen = (await readHostAgentSettings(home)).executables.opencode;
+/** The program of an agent Zeros can install: the owner's choice, then the copy Zeros installed, then the account's own. */
+async function agentChoice(provider: InstallableProgram, home: string): Promise<{ executable: string; sha256?: string } | undefined> {
+  const chosen = (await readHostAgentSettings(home)).executables[provider];
   if (chosen) {
-    if (!await trustedExecutable(chosen, basename(chosen).replace(/\.exe$/i, ""))) throw new Error("Unavailable selection");
-    return chosen;
+    if (!await trustedExecutable(chosen, bareName(chosen))) throw new Error("Unavailable selection");
+    return { executable: chosen };
   }
-  const managed = await installedManagedOpenCode(home);
+  const managed = await managedAgent(home, provider);
   if (managed) {
-    if (!await trustedExecutable(managed.executable, "opencode")) throw new Error("Unavailable managed installation");
-    return managed.executable;
+    if (!await trustedExecutable(managed.executable, provider)) throw new Error("Unavailable managed installation");
+    return managed;
   }
-  return locate(home, "opencode");
+  const executable = await locate(home, provider);
+  return executable ? { executable } : undefined;
 }
 
-async function trustedOpenCode(file: string, searchPath: string) {
-  if (!await trustedExecutable(file, basename(file).replace(/\.exe$/i, ""))) return false;
-  const launch = await resolveAgentLaunch("opencode", file, searchPath.split(windows ? ";" : ":").filter(Boolean));
+const bareName = (file: string) => basename(file).replace(/\.exe$/i, "");
+
+async function trustedAgent(provider: InstallableProgram, file: string, searchPath: string) {
+  if (!await trustedExecutable(file, bareName(file))) return false;
+  const launch = await resolveAgentLaunch(provider, file, searchPath.split(windows ? ";" : ":").filter(Boolean));
   return typeof launch !== "string";
 }
 
-async function prepareInstall(home: string, base: string) {
-  const { root } = acpRuntimeLocation(openCode, base);
-  if (windows) {
-    if (!await trustedPath(home)) throw new Error("Invalid home");
-    await prepareWindowsManagedFolder(base, dirname(root));
-  } else {
-    if (!await trustedPath(home) || (await lstat(home)).uid !== process.getuid?.()) throw new Error("Invalid home");
-    // The lock and staging directory must stay below the account's private runtime directory.
-    let folder = home;
-    for (const part of relative(home, dirname(root)).split(sep)) {
-      folder = join(folder, part);
-      try { await mkdir(folder, { mode: 0o700 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-      const info = await lstat(folder);
-      if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o022)) throw new Error("Unsafe folder");
-    }
-  }
-  const current = await lstat(root).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  if (current && !current.isDirectory()) throw new Error("Unsafe installation");
+/** Whether this host runs that version. OpenCode's commands are known for the versions Zeros installs alone. */
+const accepts = (provider: InstallableProgram, version: string | null) => version !== null &&
+  (provider === "opencode" ? knowsOpenCode(version) : compareVersions(version, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
+
+/** The version the program itself gives, run in an empty folder with nothing of this shell's environment. */
+async function versionOf(provider: InstallableProgram, executable: string, home: string): Promise<string | null> {
+  const scratch = createPrivateDirectory("agent-version-");
+  try {
+    const paths = windows ? windowsProviderEnvironment(home, scratch, process.env.SystemRoot) : { PATH: programPath() };
+    if (!paths || !await trustedAgent(provider, executable, paths.PATH)) return null;
+    const { stdout } = await promisify(execFile)(executable, ["--version"], { cwd: scratch, encoding: "utf8", timeout: 8000, maxBuffer: 4096, windowsHide: true,
+      env: { ...paths, HOME: home, TMPDIR: scratch, CODEX_HOME: scratch, CLAUDE_CONFIG_DIR: scratch, LANG: "C", DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" } });
+    return parseAgentVersion(stdout);
+  } catch { return null; } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 4 }); }
+}
+const programPath = () => {
+  const nodeDir = dirname(process.execPath);
+  return (basename(process.execPath) === "node" && !nodeDir.includes(":") ? nodeDir + ":" : "") + "/usr/bin:/bin";
+};
+
+/** Refuses a new program that no longer reads the sign-in the one before it could. */
+async function keepsSignIn(provider: InstallableProgram, home: string): Promise<(executable: string, release: AgentRelease) => Promise<boolean>> {
+  const signedIn = async (executable: string, version: string) => ["signed-in", "configured"].includes((await discoverHostCliLogin(
+    { executable, home, homes: hostProviderHomes(), ...(provider === "opencode" ? { provider, version } : { provider }) })).status);
+  // A copy that is no longer what Zeros installed is never run, not even to ask it.
+  const before = await agentChoice(provider, home).then(found => {
+    if (found?.sha256) verifiedExecutable({ executable: found.executable, sha256: found.sha256 })();
+    return found;
+  }).catch(() => undefined);
+  const version = before && await versionOf(provider, before.executable, home);
+  const was = !!before && !!version && await signedIn(before.executable, version);
+  return async (executable, release) => !was || await signedIn(executable, release.version);
 }
 
-async function installOpenCode(io: IO) {
+/** What `zeros agents install` and the app do alike. An explicit choice is the owner's and is never replaced. */
+export async function installHostAgent(provider: InstallableAgent, options: Pick<InstallOptions, "home" | "signal" | "progress">) {
+  return installAgent(provider, { ...options,
+    // Cursor's sign-in is read by Zeros itself, whichever version is installed.
+    check: isProgram(provider) ? await keepsSignIn(provider, options.home) : undefined, running: runningPrograms });
+}
+
+const FAILURES: Record<InstallFailure, string> = {
+  cancelled: "Cancelled.", "no-space": "There is not enough space on this computer.", "download-failed": "The download failed. Check the network and try again.",
+  "not-started": "The new version did not start here. What was installed before stays.", failed: "It could not be installed. Check the host permissions and platform.",
+};
+
+async function install(provider: InstallableAgent, io: IO) {
+  const { name } = AGENT_PROVIDERS[provider], signIn = isProgram(provider) ? ` Run zeros agents login ${provider} to sign in.` : " Sign in from Zeros.";
+  const chosen = isProgram(provider) && !!(await readHostAgentSettings(io.home)).executables[provider];
+  if (isProgram(provider) && (chosen || !await managedAgent(io.home, provider))) {
+    const own = await agentChoice(provider, io.home).catch(() => undefined), version = own ? await versionOf(provider, own.executable, io.home) : null;
+    if (accepts(provider, version)) { io.out(`${name} ${version} already available.${signIn}`); return 0; }
+    if (chosen) { io.out(`The ${name} chosen with zeros agents use can't run here. Choose another, or clear it with zeros agents use ${provider} --clear.`); return 1; }
+  }
   try {
-    const existing = await openCodeChoice(io.home);
-    const managed = managedOpenCode(io.home);
-    const base = dirname(hostAgentSettingsFile(io.home));
-    if (!existing) await prepareInstall(io.home, base);
-    const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-install-"));
-    try {
-      const result = await resolveAcpRuntime(openCode, existing ?? undefined, undefined, {
-        dataDir: base, cwd: scratch,
-        ...(windows && { ...windowsTar(), protectedBy: "access-list" as const }),
-        async trusted(file) {
-          if (!await trustedOpenCode(file, "/usr/bin:/bin")) return false;
-          // The archive check covers extraction only. Check the member before probing either staging or a reused installation.
-          if (managed && (!existing || existing === managed.executable)) {
-            if (windows) await inspectWindowsManagedFile(base, file);
-            verifiedExecutable({ executable: file, sha256: managed.sha256 })();
-          }
-          return true;
-        },
-      });
-      if (result.version !== openCodeHostRuntime.version)
-        throw new Error("Incompatible installation");
-      io.out("OpenCode " + result.version + (existing ? " already available." : " installed.") + " Run zeros agents login opencode to sign in.");
-      return 0;
-    } finally { await rm(scratch, { recursive: true, force: true }); }
-  } catch {
-    io.out("OpenCode could not be verified. Check the selected CLI, host permissions, platform and network.");
+    const { release, replaced } = await installHostAgent(provider, { home: io.home });
+    io.out(`${name} ${release.version} ${replaced ? `installed. ${replaced} was in use before.` : "installed."}${signIn}`);
+    return 0;
+  } catch (error) {
+    io.out(FAILURES[error instanceof AgentInstallError ? error.failure : "failed"]);
     return 1;
   }
 }
 
 async function inventory(home: string) {
   return Promise.all(providers.options.map(async provider => ({
-    provider, installed: !!await (provider === "opencode" ? openCodeChoice(home).catch(() => undefined) : locate(home, commands[provider][0])),
+    provider, installed: !!await (isProgram(provider) ? agentChoice(provider, home).catch(() => undefined)
+      : provider === "cursor" && await managedAgent(home, provider) || locate(home, commands[provider][0])),
   })));
 }
 
@@ -187,34 +197,44 @@ export async function hostDoctor(args: readonly string[], io = stdio()) {
     return 2;
   }
   const report = { platform: process.platform, arch: process.arch, node: process.versions.node,
-    git: !!await locate(io.home,"git"), agents: await inventory(io.home), productionAdmission: false };
+    git: !!await locate(io.home,"git"), agents: await inventory(io.home), productionAdmission: false,
+    ...(process.platform === "linux" && { spaces: await spacesProblems(DEFAULT_BUBBLEWRAP) }) };
   io.out(args.length ? JSON.stringify(report) : [
     `${report.platform} ${report.arch} · Node ${report.node}`,
     report.git ? "Git found" : "Git unavailable in standard locations",
     ...report.agents.map(a => a.provider + (a.installed ? " CLI found" : " CLI unavailable")),
+    ...(report.spaces?.length === 0 ? ["This computer can keep a space for people you set to Isolated."] : report.spaces?.map(({ text }) => text) ?? []),
     "Production admission disabled",
   ].join("\n"));
   return 0;
 }
 
 async function providerCommand(provider: Provider, login: boolean, io: IO) {
-  const [name, ...args] = commands[provider];
-  const executable = provider === "opencode" ? await openCodeChoice(io.home).catch(() => undefined) : await locate(io.home, name);
-  if (!executable) { io.out(provider + " CLI unavailable in standard locations"); return 1; }
-  const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-cli-"));
+  // Chats use the sign-in of Cursor's SDK, which Zeros reads itself. The Cursor CLI has one of its own.
+  if (provider === "cursor" && !login) {
+    const status = await cursorSdkLoginStatus(io.home);
+    io.out("cursor " + status);
+    return status === "unverified" ? 1 : 0;
+  }
+  const [name, ...own] = commands[provider];
+  const args = [...own, ...(provider === "antigravity" ? ["--gemini-dir", antigravityHostFolder(io.home)] : [])];
+  const choice = isProgram(provider) ? await agentChoice(provider, io.home).catch(() => undefined) : undefined;
+  const executable = isProgram(provider) ? choice?.executable : await locate(io.home, name);
+  if (!executable) { io.out(provider === "cursor" ? "Sign in to Cursor from Zeros." : provider + " CLI unavailable in standard locations"); return 1; }
+  if (provider === "antigravity" && windows) { io.out("Antigravity isn't available on this computer."); return 1; }
+  const scratch = createPrivateDirectory("agent-cli-");
   try {
-    const nodeDir = dirname(process.execPath);
-    const paths = windows ? windowsProviderEnvironment(io.home, scratch, process.env.SystemRoot)
-      : { PATH: (basename(process.execPath) === "node" && !nodeDir.includes(":") ? nodeDir + ":" : "") + "/usr/bin:/bin" };
+    const paths = windows ? windowsProviderEnvironment(io.home, scratch, process.env.SystemRoot) : { PATH: programPath() };
     if (!paths) return 1;
-    if (provider === "opencode" && !await trustedOpenCode(executable, paths.PATH)) return 1;
-    const managed = provider === "opencode" ? managedOpenCode(io.home) : undefined;
-    if (windows && managed?.executable === executable) await inspectWindowsManagedFile(dirname(hostAgentSettingsFile(io.home)), executable);
-    const recheck = managed?.executable === executable ? verifiedExecutable(managed) : undefined;
+    if (isProgram(provider) && !await trustedAgent(provider, executable, paths.PATH)) return 1;
+    if (windows && choice?.sha256) await inspectWindowsManagedFile(dirname(hostAgentSettingsFile(io.home)), executable);
+    const recheck = choice?.sha256 ? verifiedExecutable({ executable, sha256: choice.sha256 }) : undefined;
     recheck?.();
     const homes = provider === "opencode" ? hostProviderHomes() : undefined;
     const env = { ...paths, ...homes, HOME: io.home, TMPDIR: scratch, TERM: "xterm-256color", LANG: "C",
-      ...(provider === "antigravity" && { AGY_CLI_DISABLE_AUTO_UPDATE: "true" }),
+      ...(provider === "antigravity" && { AGY_CLI_DISABLE_AUTO_UPDATE: "true", ...antigravityHostKeyStore() }),
+      // The copy Zeros installed stays the version it checked.
+      ...(choice?.sha256 && { DISABLE_UPDATES: "1" }),
       OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
     let version = "";
     if (provider === "opencode" || provider === "antigravity") {
@@ -222,11 +242,18 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
         cwd: scratch, env, encoding: "utf8", timeout: 8000, maxBuffer: 4096, windowsHide: true,
       });
       version = provider === "opencode" ? openCodeHostRuntime.parseVersion?.(stdout) ?? "" : /(?:^|\s)v?(\d+\.\d+\.\d+)(?:$|\s)/.exec(stdout.trim())?.[1] ?? "";
-      if (provider === "opencode" ? version !== openCodeHostRuntime.version : !antigravitySupportsUsage(version))
+      if (provider === "opencode" ? !knowsOpenCode(version) : !version || compareVersions(version, HOST_AGENT_MINIMUM_VERSIONS.antigravity) < 0)
         throw new Error("Unsupported CLI");
     }
     recheck?.();
-    if (login) {
+    // Of Cursor only the login comes this far.
+    if (login || provider === "cursor") {
+      // A Mac keeps one sign-in for the whole account: a new one would replace the person's own.
+      const saved = provider === "antigravity" && process.platform === "darwin" ? await antigravityLoginStatus(io.home) : "not-configured";
+      if (saved !== "not-configured") {
+        io.out(saved === "configured" ? "This Mac is already signed in to Antigravity, and Zeros uses that sign-in." : "Zeros can't tell whether this Mac is signed in to Antigravity. Sign in with agy.");
+        return saved === "configured" ? 0 : 1;
+      }
       if (provider === "cursor") io.out("This signs in to Cursor CLI only. The Zeros SDK connection is separate.");
       return await new Promise<number>(resolve => {
         const child = spawn(executable, args, { cwd: scratch, env, stdio: "inherit", shell: false });
@@ -234,18 +261,14 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
         child.once("exit", code => resolve(code === 0 ? 0 : 1));
       });
     }
-    if (provider === "cursor") {
-      io.out("Cursor SDK status requires its own credential store.");
-      return 1;
-    }
     const target = { executable, home: io.home, homes };
-    const result = await discoverHostCliLogin(provider === "claude" || provider === "codex"
-      ? { ...target, provider } : { ...target, provider, version });
-    io.out(provider + " " + result.status);
-    return ["unverified","unavailable"].includes(result.status) ? 1 : 0;
+    const status = provider === "antigravity" ? await antigravityLoginStatus(io.home)
+      : (await discoverHostCliLogin(provider === "opencode" ? { ...target, provider, version } : { ...target, provider })).status;
+    io.out(provider + " " + status);
+    return ["unverified","unavailable"].includes(status) ? 1 : 0;
   } catch (error) {
-    if (provider !== "opencode") throw error;
-    io.out("OpenCode could not be verified. Check the selected CLI and the managed installation.");
+    if (!isProgram(provider)) throw error;
+    io.out(`${AGENT_PROVIDERS[provider].name} could not be verified. Check the selected CLI and the managed installation.`);
     return 1;
   } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 4 }); }
 }
@@ -280,9 +303,14 @@ export async function agentCli(args: readonly string[], io = stdio()) {
     io.out(name ? JSON.stringify(rows) : rows.map(row => row.provider + (row.installed ? " CLI found" : " CLI unavailable")).join("\n"));
     return 0;
   }
-  if (command === "install" && name === "opencode" && args.length === 2) return installOpenCode(io);
+  if (command === "install" && name && isInstallableAgent(name) && args.length === 2) return install(name, io);
   const parsed = providers.safeParse(name);
   if (command === "use" && parsed.success && args.length === 3) return chooseExecutable(parsed.data, args[2]!, io);
+  if ((command === "allow" || command === "disallow") && parsed.success && args.length === 2) {
+    await setAgentAllowed(io.home, parsed.data, command === "allow");
+    io.out(parsed.data + (command === "allow" ? " may run here." : " can't be used here any more. A turn already running finishes.") + " A running host reads it at its next check.");
+    return 0;
+  }
   if (!parsed.success || args.length !== 2 || (command !== "login" && command !== "status")) {
     io.out(usage);
     return 2;

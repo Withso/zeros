@@ -1,18 +1,22 @@
 import { beforeAll, expect, it } from "vitest";
-import { DEVICE_COMMANDS_FEATURE, DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_HEADER, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LOCAL_COMMAND_FAILURE_REASONS, LOCAL_COMMAND_LIMITS, LOCAL_COMMAND_OUTCOMES, LOCAL_DEVICE_HEADERS,
+import { DEVICE_COMMANDS_FEATURE, DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_LIVENESS_FEATURE, DEVICE_MAY_HAVE_RUN_FEATURE, DEVICE_MAY_HAVE_RUN_HEADER, DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_HEADER, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LOCAL_COMMAND_FAILURE_REASONS, LOCAL_COMMAND_LIMITS, LOCAL_COMMAND_OUTCOMES, LOCAL_DEVICE_HEADERS,
   LOCAL_MACHINE_HEADER, LocalMachineIdSchema, MAC_MACHINES_FEATURE,
   LocalCommandInputSchema, LocalCommandResultSchema, LocalMacResultSchema, LocalDeviceRegistrationSchema } from "./contract.js";
+import { WORKSPACE_COMMAND_FAILURE_REASONS } from "./contract.js";
+import { WORKSPACE_COMMANDS_FEATURE, WORKSPACE_COMMAND_APPROVALS_FEATURE, WorkspaceCommandAnswerSchema, WorkspaceCommandStartSchema } from "./workspace-contract.js";
 import { NewLocalCommandSchema } from "./requests.js";
 import { CloudV2ControlFrameSchema } from "../contract.js";
 
 type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } };
 let protocol: Record<string, any>;
+let workspaceProtocol: Record<string, any>;
 let control: Schema;
 beforeAll(async () => {
   // Isolated CP worktrees use the worker's actual source before integration;
   // no production import couples the standalone deployments.
   const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../../packages/protocol/src/",import.meta.url);
   protocol = await import(new URL("local-commands.ts",root).href);
+  workspaceProtocol = await import(new URL("workspace-commands.ts",root).href);
   control = (await import(new URL("cloud-v2-relay.ts",root).href)).CloudV2ControlFrameSchema;
 });
 it("mirrors the optional top-level configuration field without changing N-1 frames", () => {
@@ -22,6 +26,7 @@ it("mirrors the optional top-level configuration field without changing N-1 fram
   for (const localCommands of [1,0,2,true]) parity(CloudV2ControlFrameSchema,control,{ ...frame,localCommands },localCommands === 1);
   for (const localCommandReason of [1,0,2,true]) parity(CloudV2ControlFrameSchema,control,{ ...frame,localCommandReason },localCommandReason === 1);
   for (const deviceCommands of [1,0,2,true]) parity(CloudV2ControlFrameSchema,control,{ ...frame,deviceCommands },deviceCommands === 1);
+  for (const workspaceCommands of [1,0,2,true]) parity(CloudV2ControlFrameSchema,control,{ ...frame,workspaceCommands },workspaceCommands === 1);
 });
 function parity(left: Schema, right: Schema, value: unknown, valid: boolean) {
   const a = left.safeParse(value), b = right.safeParse(value);
@@ -39,6 +44,8 @@ it("matches feature, limits, outcomes, closed failure reasons and device headers
   expect(MAC_MACHINES_FEATURE).toEqual(protocol.MAC_MACHINES_FEATURE);
   expect(DEVICE_LIVENESS_FEATURE).toEqual(protocol.DEVICE_LIVENESS_FEATURE);
   expect(DEVICE_SYNC_HINTS_FEATURE).toEqual(protocol.DEVICE_SYNC_HINTS_FEATURE);
+  expect(DEVICE_MAY_HAVE_RUN_FEATURE).toEqual(protocol.DEVICE_MAY_HAVE_RUN_FEATURE);
+  expect(DEVICE_MAY_HAVE_RUN_HEADER).toEqual(protocol.LOCAL_COMMAND_MAY_HAVE_RUN_HEADER.toLowerCase());
   expect(DEVICE_SYNC_HINTS_HEADER).toEqual(protocol.LOCAL_COMMAND_SYNC_HINTS_HEADER.toLowerCase());
   expect(DEVICE_HELD_HEARTBEAT_HEADER).toEqual(protocol.LOCAL_COMMAND_HELD_HEARTBEAT_HEADER.toLowerCase());
   expect(LOCAL_MACHINE_HEADER).toEqual(protocol.LOCAL_COMMAND_MACHINE_HEADER);
@@ -53,6 +60,8 @@ it("matches command bounds, strict input, whitespace and extended timeout admiss
     ...["", " ", "x\u0000", "x".repeat(16385)].map(command => [{ command },false] as [unknown,boolean]),
     ...["cwd","mac","device","description","reason","extendedTimeoutReason"].map(field => [{ command: "x",[field]: " " },false] as [unknown,boolean]),
     [{ command: "x",device: "Build box" },true], [{ command: "x",mac: "My Mac",device: "Build box" },false], [{ command: "x",device: "d".repeat(129) },false],
+    [{ command: "x",workspace: "w-9" },true], [{ command: "x",workspace: "w-9",mac: "My Mac" },false], [{ command: "x",workspace: "w-9",device: "Build box" },false],
+    [{ command: "x",workspace: "w".repeat(129) },false], [{ command: "x",workspace: " " },false],
     [{ command: "x",userId: "caller-selected" },false],
   ];
   for (const [input,valid] of examples) parity(LocalCommandInputSchema,protocol.LocalCommandInputSchema,input,valid);
@@ -108,5 +117,22 @@ it("matches UTF-8 result limits, failed receipts and names-only recovery hints",
     [{ outcome: "completed",code: 0,mayHaveRun: true },false],[{ outcome: "cancelled",mayHaveRun: false },false],[{ outcome: "interrupted",mayHaveRun: "yes" },false]] as const) {
     parity(LocalMacResultSchema,protocol.LocalCommandMacResultSchema,value,valid);
     parity(LocalCommandResultSchema,protocol.LocalCommandResultSchema,value,valid);
+  }
+});
+it("matches the contract of commands for another workspace", () => {
+  expect(WORKSPACE_COMMANDS_FEATURE).toBe(workspaceProtocol.WORKSPACE_COMMANDS_FEATURE);
+  expect(WORKSPACE_COMMAND_APPROVALS_FEATURE).toBe(workspaceProtocol.WORKSPACE_COMMAND_APPROVALS_FEATURE);
+  expect(WORKSPACE_COMMAND_FAILURE_REASONS).toEqual(protocol.WORKSPACE_COMMAND_FAILURE_REASONS);
+  const startId = "11111111-1111-4111-8111-111111111111", digest = "a".repeat(64);
+  for (const [value,valid] of [[{ startId },true],[{ startId: "1" },false],[{},false],[{ startId,workspaceId: startId },false]] as const)
+    parity(WorkspaceCommandStartSchema,workspaceProtocol.WorkspaceCommandStartSchema,value,valid);
+  for (const [value,valid] of [[{ decision: "approve",digest },true],[{ decision: "deny",digest },true],[{ decision: "always",digest },false],[{ decision: "approve" },false],
+    [{ decision: "approve",digest: "A".repeat(64) },false],[{ decision: "approve",digest,targetId: startId },false]] as const)
+    parity(WorkspaceCommandAnswerSchema,workspaceProtocol.WorkspaceCommandAnswerSchema,value,valid);
+  for (const error of WORKSPACE_COMMAND_FAILURE_REASONS) {
+    parity(LocalCommandResultSchema,protocol.LocalCommandResultSchema,{ outcome: "failed",error },true);
+    // A worker or Mac that ran the command can't report one of these.
+    parity(LocalMacResultSchema,protocol.LocalCommandMacResultSchema,{ outcome: "failed",error },false);
+    parity(LocalCommandResultSchema,protocol.LocalCommandResultSchema,{ outcome: "failed",error,workspaces: ["w-9 · Export"] },error === "workspace_ambiguous");
   }
 });

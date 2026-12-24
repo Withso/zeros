@@ -1,3 +1,4 @@
+import { alwaysAllowCovers } from "../../../cli-device-approvals";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import {
   normalizeDevicePairingCode,
 } from "@zeros/protocol/device-commands";
 import { runMachineCli, type MachineAccount } from "../../../cli-device";
+import { alwaysAllowFile } from "../../../cli-device-approvals";
 import { openMachineStore } from "../../../cli-machine-store";
 
 const preview = "zd-1234abcd/12345678abcd", lease = "zd-1234abcd-12345678abcd";
@@ -23,6 +25,8 @@ const raw = (key: KeyObject) => key.export({ format: "der", type: "spki" }).suba
 const keyOf = (value: string) => createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(value, "base64url")]), format: "der", type: "spki" });
 const sha256 = (data: Uint8Array) => new Uint8Array(createHash("sha256").update(data).digest());
 
+/** The last line of `zeros connect` once it served. */
+const SERVING = "Stopped serving commands.";
 type Options = {
   swapMachineKey?: boolean; appNeverConfirms?: boolean; redeemCode?: string; status?: number;
   /** The server reveals a nonce the app never committed to. */
@@ -32,6 +36,8 @@ type Options = {
   mitm?: { budget: number };
   /** The person answers yes only when the two screens show the same code. */
   personCompares?: boolean;
+  /** Which account used the code. An older server doesn't say. */
+  about?: { account: string; organization: string };
 };
 const nonce = () => randomBytes(32).toString("base64url");
 const commit = (key: string, value: string) => createHash("sha256").update(devicePairingCommitmentMessage(key, value)).digest("hex");
@@ -42,8 +48,9 @@ function setup(options: Options = {}) {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-device-"));
   onTestFinished(() => rmSync(home, { force: true, recursive: true }));
   const lines: string[] = [];
-  const userId = randomUUID(), workspaceId = randomUUID(), chatId = "chat-1";
-  const app = generateKeyPairSync("ed25519"), approverKey = raw(app.publicKey);
+  const userId = randomUUID(), chatId = "chat-1";
+  let workspaceId: string = randomUUID();
+  let app = generateKeyPairSync("ed25519"), approverKey = raw(app.publicKey);
   const relay = generateKeyPairSync("ed25519"), relayKey = raw(relay.publicKey);
   const machines = new Map<string, { key: string; session: string }>();
   type Pairing = { id: string; state: "pending" | "redeemed" | "confirmed" | "cancelled"; machineKey?: string; machineRef: string | null;
@@ -100,7 +107,7 @@ function setup(options: Options = {}) {
   };
   const calls: string[] = [];
   const login: MachineAccount = {
-    accountId: userId, sessionId: "session-1",
+    accountId: userId, sessionId: "session-1", deviceEvents: async () => { throw new Error("No stream here"); },
     deviceRequest: vi.fn(async (method, path, body?: unknown) => {
       calls.push(`${method} ${path}`);
       const input = body as Record<string, string>;
@@ -144,6 +151,8 @@ function setup(options: Options = {}) {
         }
         return { status: 200, data: view() };
       }
+      if (method === "GET" && path === `/v1/cloud-v2/device-pairings/${id}/about`)
+        return options.about ? { status: 200, data: options.about } : { status: 404, data: null };
       if (method === "GET" && path === `/v1/cloud-v2/device-pairings/${id}`) return { status: 200, data: view() };
       if (method === "DELETE" && path === `/v1/cloud-v2/device-pairings/${id}`) { pairing!.state = "cancelled"; return { status: 204, data: null }; }
       if (method === "GET" && path === "/v1/cloud-v2/machines")
@@ -171,7 +180,7 @@ function setup(options: Options = {}) {
     return answers.shift() ?? "";
   });
   const deps = { home, out: (line: string) => lines.push(line), prompt, machineStore, platform: "linux" as const, computerName: () => "build-box",
-    wait: async () => undefined, pollMs: 1, account: async (value: string, step: (account: MachineAccount) => Promise<number>) => {
+    wait: async () => undefined, pollMs: 1, serve: { stopped: Promise.resolve(), terminal: null }, account: async (value: string, step: (account: MachineAccount) => Promise<number>) => {
       expect(value).toBe(preview);
       return step(login);
     } };
@@ -181,7 +190,10 @@ function setup(options: Options = {}) {
     try { return await store.read(); } finally { store.release(); }
   };
   return { home, lines, login, calls, run, answers, prompt, shown, printed, record, issue, approverKey, machines, deps,
-    pairing: () => pairing!, workspaceId };
+    pairing: () => pairing!, workspaceId,
+    /** The next code comes from another Cloud workspace of the same person, in the same app. */
+    another: () => { workspaceId = randomUUID(); issue(); return workspaceId; },
+    anotherApp: () => { app = generateKeyPairSync("ed25519"); approverKey = raw(app.publicKey); }, approverKeyNow: () => approverKey };
 }
 
 it("pairs only after the person compares codes, and pins the app's key after verifying its signature over this machine", async () => {
@@ -209,7 +221,9 @@ it("pairs only after the person compares codes, and pins the app's key after ver
 it("shows the Windows shell signed during pairing", async () => {
   const t = setup();
   t.answers.push("yes");
-  expect(await runMachineCli(["connect", code, "--preview", preview], { ...t.deps, platform: "win32" })).toBe(0);
+  // Serving afterwards needs Windows' own journal folder.
+  await runMachineCli(["connect", code, "--preview", preview], { ...t.deps, platform: "win32" });
+  expect(t.lines.join("\n")).toContain("Paired with");
   expect(t.login.deviceRequest).toHaveBeenCalledWith("POST", "/v1/cloud-v2/device-pairings/redeem",
     expect.objectContaining({ platform: "win32", shell: "powershell" }));
   expect(t.lines.join("\n")).toContain("Windows (PowerShell)");
@@ -371,4 +385,128 @@ it("keeps the machine identity through logout and a new login", async () => {
     const read = await again.read();
     expect(read.kind === "ready" && read.signer.publicKey).toBe(created.signer.publicKey);
   } finally { again.release(); }
+});
+
+it.skipIf(onWindows)("leaves Always allow where a person said it, when the same app pairs this computer with a second workspace", async () => {
+  const t = setup();
+  t.answers.push("yes", "yes", "yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const first = await t.record();
+  if (first.kind !== "ready") throw new Error(first.kind);
+  const file = alwaysAllowFile(join(t.home, ".zeros-cli-dev"), lease), { workspaceId } = t, machineId = first.record.machineId!;
+  file.enable({ machineId, enabledAt: new Date().toISOString(), via: "terminal", approverKeyId: null, workspaces: [{ workspaceId, approverKeyId: null }] });
+  const second = t.another();
+  t.lines.length = 0;
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  expect(t.lines.join("\n")).toContain("You approve each one.");
+  const read = await t.record();
+  if (read.kind !== "ready") throw new Error(read.kind);
+  const covered = (id: string) => alwaysAllowCovers(file.read(machineId), read.record, { workspace: { id } } as never);
+  expect({ first: covered(workspaceId), second: covered(second) }).toEqual({ first: true, second: false });
+});
+
+it("keeps every app that may answer, however many workspaces one of them pairs", async () => {
+  const t = setup();
+  t.answers.push(...Array.from({ length: 34 }, () => "yes"));
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const other = t.approverKey;
+  t.anotherApp();
+  for (let n = 0; n < 33; n += 1) { t.another(); expect(await t.run("connect", code, "--preview", preview)).toBe(0); }
+  const read = await t.record();
+  if (read.kind !== "ready") throw new Error(read.kind);
+  expect(read.record.approvers.map(pin => pin.publicKey)).toEqual([other, t.approverKeyNow()]);
+});
+
+it("says before the question which account, organization and workspace the code belongs to", async () => {
+  const t = setup({ about: { account: "ada@example.test\u202e", organization: "Example" } });
+  t.answers.push("no");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(1);
+  const said = t.lines.join("\n");
+  expect(said).toContain("Account:       ada@example.test\\u202e\nOrganization:  Example\nWorkspace:     Payments");
+  expect(said.indexOf("You approve each one.")).toBeGreaterThan(said.indexOf("Workspace:"));
+  expect(said.indexOf("Type yes")).toBeGreaterThan(said.indexOf("You approve each one."));
+  // An older server: only the workspace, and pairing still works.
+  const older = setup();
+  older.answers.push("yes");
+  expect(await older.run("connect", code, "--preview", preview)).toBe(0);
+  expect(older.lines.join("\n")).not.toContain("Account:");
+  expect(older.lines.join("\n")).toContain("Workspace:     Payments");
+});
+
+it.skipIf(onWindows)("doesn't promise a question for each command to a workspace that has Always allow", async () => {
+  const t = setup();
+  t.answers.push("yes", "yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const first = await t.record();
+  if (first.kind !== "ready") throw new Error(first.kind);
+  alwaysAllowFile(join(t.home, ".zeros-cli-dev"), lease).enable({ machineId: first.record.machineId!, enabledAt: new Date().toISOString(), via: "terminal", approverKeyId: null,
+    workspaces: [{ workspaceId: t.workspaceId, approverKeyId: null }] });
+  t.issue();
+  t.lines.length = 0;
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  expect(t.lines.join("\n")).toContain("Always allow is on for it, so they run without asking.");
+  expect(t.lines.join("\n")).not.toContain("You approve each one.");
+});
+
+it("asks an unpaired computer for the code, pairs it and goes on to serve", async () => {
+  const t = setup();
+  t.answers.push(` ${code} `, "yes");
+  expect(await t.run("connect", "--preview", preview)).toBe(0);
+  expect(t.lines[0]).toBe("Paste the code from your Cloud chat: ");
+  expect(t.lines.join("\n")).toContain('Paired with "Payments');
+  expect(t.lines.join("\n")).toContain(SERVING);
+  // Paired now, it isn't asked again.
+  t.prompt.mockClear();
+  await t.run("connect", "--preview", preview);
+  expect(t.prompt).not.toHaveBeenCalled();
+});
+
+it("goes on to serve after pairing with a code from the dialog, and never without both confirmations", async () => {
+  const t = setup();
+  t.answers.push("no");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(1);
+  expect(t.lines.join("\n")).not.toContain(SERVING);
+  t.issue();
+  t.answers.push("yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  expect(t.lines.join("\n")).toMatch(new RegExp(`Paired with[^]*${SERVING}`));
+});
+
+it("says how to free the computer while zeros connect serves on it", async () => {
+  const t = setup(), serving = openMachineStore(t.home, lease, t.deps.machineStore);
+  try {
+    expect(await t.run("connect", code, "--preview", preview)).toBe(1);
+    expect(t.lines.at(-1)).toBe("Another zeros command is using this computer. If zeros connect is running, stop it there with Ctrl-C, then run this again.");
+  } finally { serving.release(); }
+});
+
+it("pairs nothing for an empty or wrong answer to the question for the code", async () => {
+  const t = setup();
+  t.answers.push("", "zc-nope");
+  expect(await t.run("connect", "--preview", preview)).toBe(1);
+  expect(await t.run("connect", "--preview", preview)).toBe(1);
+  expect(t.calls).toEqual([]);
+  // Without a person there is nobody to ask.
+  expect(await runMachineCli(["connect", "--preview", preview], { ...t.deps, prompt: undefined })).toBe(1);
+  expect(t.lines.at(-1)).toContain("isn't paired in this preview");
+});
+
+it("explains connect, and says what to do without any preview", async () => {
+  const t = setup();
+  expect(await t.run("connect", "--help")).toBe(0);
+  expect(t.lines.join("\n")).toContain("zeros connect zc-<code>");
+  expect(await t.run("connect")).toBe(2);
+  expect(t.lines.join("\n")).toContain("No preview yet. Run zeros login --preview zd-<id>/<lease> first.");
+  expect(t.calls).toEqual([]);
+});
+
+it("asks for the CLI unlock phrase once when it pairs and goes on to serve", async () => {
+  for (const args of [[code], []]) {
+    const t = setup(), account = vi.fn(t.deps.account);
+    if (!args.length) t.answers.push(code);
+    t.answers.push("yes");
+    expect(await runMachineCli(["connect", ...args, "--preview", preview], { ...t.deps, account } as never)).toBe(0);
+    expect(t.lines.join("\n")).toContain(SERVING);
+    expect(account).toHaveBeenCalledTimes(1);
+  }
 });

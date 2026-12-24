@@ -25,6 +25,8 @@ import {
   LOCAL_TRANSCRIPT_PERFORMANCE_MARKS,
 } from "../local-transcript-performance";
 import { remoteGuardGlobals } from "./remote-guard-harness";
+import { setRemoteRouter } from "../../../platform/bridge/remote-router";
+import { RemoteHostBridge, type RemoteHostCommands } from "../../../platform/bridge/remote-host-bridge";
 
 const ast = ts.createSourceFile("sessions-provider.tsx", readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let hydrateSource = "", reconcileSource = "", resetContextSource = "", prepareSource = "", cacheSubscriptionSource = "";
@@ -598,4 +600,67 @@ it("does not keep a stale queued row the send queue no longer owns", async () =>
   h.resolve({ messages: [user("u1")], source: "local" });
   await flight;
   expect(slot("chat-1")?.messages.map(message => message.id)).toEqual(["u1"]);
+});
+
+describe("a paired host's chat", () => {
+  const chatId = "remote:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:22222222-2222-4222-8222-222222222222:44444444-4444-4444-8444-444444444444";
+  const host = (connected: boolean) => setRemoteRouter({ claims: () => true, request: vi.fn(), terminals: {} as never, accessKey: () => "", connected: () => connected });
+  afterEach(() => setRemoteRouter(null));
+
+  it("shows its messages without a Local queue, policy or saved copy, whatever the Local engine is doing", async () => {
+    host(true);
+    const h = harness(false);
+    const policies = vi.spyOn(useSessionsStore.getState(), "hydrateChatPolicies");
+    const reading = h.hydrate(chatId);
+    expect(slot(chatId)).toMatchObject({ transcriptState: "loading", messages: [] });
+    h.resolve({ messages: [user("asked"), agent("answered")], source: "local" });
+    await reading;
+    expect(slot(chatId)).toMatchObject({ transcriptState: "resident", hasTranscript: true });
+    expect(slot(chatId)?.messages.map(message => message.id)).toEqual(["asked", "answered"]);
+    expect(h.restoreLocalQueue).not.toHaveBeenCalled();
+    expect(h.drainAfterTranscript).not.toHaveBeenCalled();
+    expect(policies).not.toHaveBeenCalled();
+    expect(localTranscriptCache.peek(chatId)).toBeFalsy();
+  });
+
+  it("waits for its host, and never shows an unread chat as an empty one", async () => {
+    host(false);
+    const h = harness();
+    await h.hydrate(chatId);
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.pendingHydrates.has(chatId)).toBe(true);
+    expect(slot(chatId)).toMatchObject({ transcriptState: "loading" });
+  });
+
+  it("shows its saved copy while its host is away, and the host's own messages once it is back", async () => {
+    const saved = { method: "history", messages: [{ id: "0", role: "user", text: "asked" }], before: null, shown: [{ msgId: "asked", createdAt: 3 }] };
+    const [, hostId] = chatId.split(":");
+    const commands = { history: vi.fn(async () => ({ ok: true, result: saved })) } as unknown as RemoteHostCommands;
+    const bridge = new RemoteHostBridge({ commands, active: () => true });
+    const report = (connected: boolean) => bridge.apply({ kind: "hosts", enabled: true, hosts: [{
+      hostId: hostId!, name: "Studio", hostKeyFingerprint: "", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected, state: null,
+      grant: { repositories: { web: ["read"] } }, pairing: "p", savesHistory: true,
+    }] });
+    setRemoteRouter(bridge);
+    report(false);
+    const h = harness();
+    await h.hydrate(chatId);
+    await vi.waitFor(() => expect(slot(chatId)?.messages).toEqual([{ id: "asked", kind: "text", role: "user", text: "asked", createdAt: 3 }]));
+    expect(slot(chatId)).toMatchObject({ transcriptState: "loading", transcriptPresentation: { source: "cache" } });
+    expect(h.read).not.toHaveBeenCalled();
+    expect(localTranscriptCache.peek(chatId)).toBeFalsy();
+    report(true);
+    const reading = h.hydrate(chatId);
+    h.resolve({ messages: [user("asked"), agent("answered")], source: "local" });
+    await reading;
+    expect(slot(chatId)).toMatchObject({ transcriptState: "resident", transcriptPresentation: null });
+    expect(slot(chatId)?.messages.map(message => message.id)).toEqual(["asked", "answered"]);
+  });
+
+  it("reads nothing once the feature is off", async () => {
+    const h = harness();
+    await h.hydrate(chatId);
+    expect(h.read).not.toHaveBeenCalled();
+    expect(slot(chatId)).toBeUndefined();
+  });
 });

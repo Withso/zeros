@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { windowsProgram } from "./windows-program.mjs";
 
 function unixLauncher(platform, nodeHash, managerHash, releaseHash) {
   const installing = !!releaseHash;
@@ -72,6 +73,7 @@ export function standaloneFiles(folder, releaseHash, managerHash, digest) {
     [windows ? "node.exe" : "node", runtime],
     ["NODE-LICENSE", license],
     [windows ? "zeros.ps1" : "zeros", Buffer.from(launcher())],
+    ...(windows ? [["zeros-start.exe", windowsProgram("windows-start.cs", "zeros-start.exe", "winexe")]] : []),
   ];
   for (const [name, data] of files) writeFileSync(join(folder, name), data, { flag: "wx", mode: name === "NODE-LICENSE" ? 0o600 : 0o700 });
   const install = Buffer.from(launcher(releaseHash));

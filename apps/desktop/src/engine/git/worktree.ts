@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import {
   mkdir,
+  mkdtemp,
   readdir,
   realpath,
   rename,
@@ -19,7 +20,11 @@ import {
 import path from "node:path";
 import { lstatSync } from "node:fs";
 import { archiveContext } from "../files/archived-contexts";
-import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-temporary";
+import { changedSubmodules } from "./git-programs";
+import { allChangesFloor } from "./diff";
+import { submodulesWithOwnCommits } from "./submodule-commits";
+import { unseenSubmodules } from "./submodules";
+import { writeGitTemporaryFile } from "./git-temporary";
 
 import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
 import { GitError, isGitError } from "./errors";
@@ -1050,7 +1055,7 @@ function managedRepositoryDirectory(
 
 /** Host creation (automation off) only runs inside a host profile, and its
  * checkout must physically sit in the profile's workspace root. */
-function hostContainment(workspacePath: string): void {
+export function hostContainment(workspacePath: string): void {
   if (!hostWorkspacesRoot())
     throw new GitError({ code: "VALIDATION_FAILED", message: "createWorkspace: automation off is for a host profile only" });
   try {
@@ -2900,7 +2905,8 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise
   await assertManagedWorktreeOwnership(ws);
   const head = await revParseCommitOrNull(ws.path, "HEAD");
   if (merged && (!head || head !== merged.head || (merged.branch !== undefined && merged.branch !== ws.branch) ||
-    (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout)) {
+    (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout ||
+    (await unseenSubmodules(ws.path)).length || (await submodulesWithOwnCommits(ws.path, () => allChangesFloor(ws))).length)) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace has unpublished or uncommitted changes." });
   }
   if (merged && opts.archiveInUse?.(ws.id, ws.path) !== false) {
@@ -2914,6 +2920,19 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise
       context: { unpushedHead: head } });
   }
   return head;
+}
+
+/** An archive keeps which commit a submodule is at, not its files or commits. Ask before those that exist only there go. */
+async function assertSubmoduleWorkConfirmed(ws: Workspace, opts: ArchiveOptions): Promise<void> {
+  const [changed, unseen, own] = await Promise.all([
+    runGit(ws.path, ["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none"], { readOnly: true }),
+    unseenSubmodules(ws.path),
+    submodulesWithOwnCommits(ws.path, () => allChangesFloor(ws)),
+  ]);
+  const unsaved = [...new Set([...changedSubmodules(changed.stdout), ...unseen, ...own])].sort();
+  if (unsaved.every(name => opts.confirmedSubmodules?.includes(name))) return;
+  throw new GitError({ code: "VALIDATION_FAILED", message: `Files or commits that exist only in a submodule would be lost: ${unsaved.slice(0, 5).join(", ")}`,
+    context: { unsavedSubmodules: unsaved } });
 }
 
 /** Archive a workspace. We capture the WHOLE working tree (committed +
@@ -2945,6 +2964,11 @@ export function archiveWorkspace(
     const reaperStartedAt = Date.now();
     const ws = getWorkspace(opts.workspaceId);
     if (ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && existsSync(ws.path)) {
+      // Every question comes before anything is stopped.
+      if (!opts.mergedPullRequest) {
+        await assertManagedWorktreeOwnership(ws);
+        await assertSubmoduleWorkConfirmed(ws, opts);
+      }
       await archiveBranchPolicy(ws, opts);
     }
     // New starts are fenced by the lifecycle flight. Automatic archive must never stop existing work.
@@ -3029,6 +3053,8 @@ function assertNoRegisteredNestedOwner(ws: Workspace): void {
   });
 }
 
+type DetachedCheckout = { rebasingFrom: string } | { detached: true };
+
 /** Verify both halves of linked-worktree ownership:
  *
  *  1. the parent repository still registers this exact path + branch; and
@@ -3038,9 +3064,10 @@ function assertNoRegisteredNestedOwner(ws: Workspace): void {
  * Registration alone is insufficient: Finder/another tool can remove the
  * checkout without pruning `$GIT_COMMON_DIR/worktrees/*`, then place an
  * unrelated repository at the same human-readable path. */
-async function managedCheckoutIdentityMatches(ws: Workspace): Promise<boolean> {
+async function managedCheckoutIdentityMatches(ws: Workspace, detached?: DetachedCheckout): Promise<boolean> {
+  const rebasingFrom = detached && "rebasingFrom" in detached ? detached.rebasingFrom : undefined;
   const registeredBranch = await readManagedWorktreeRegistration(ws);
-  if (registeredBranch !== ws.branch) return false;
+  if (registeredBranch !== (detached ? null : ws.branch)) return false;
   // Every linked checkout has its own `.git` indirection. Its absence proves
   // the registered path is stale without needing to run Git in a parent repo.
   if (!existsSync(path.join(ws.path, ".git"))) return false;
@@ -3066,7 +3093,8 @@ async function managedCheckoutIdentityMatches(ws: Workspace): Promise<boolean> {
     return (
       actualTop === expectedTop &&
       actualCommon === expectedCommon &&
-      branch.stdout.trim() === ws.branch
+      branch.stdout.trim() === (detached ? "" : ws.branch) &&
+      (!rebasingFrom || (await runGit(ws.path, ["rev-parse", "--verify", "refs/heads/" + ws.branch])).stdout.trim() === rebasingFrom)
     );
   } catch (cause) {
     throw new GitError({
@@ -3086,7 +3114,7 @@ async function managedCheckoutIdentityMatches(ws: Workspace): Promise<boolean> {
 export async function workspaceOwnsManagedCheckout(
   workspaceId: string,
   // After a switch, Git must prove the new branch before we can publish it to SQLite.
-  switchedTo?: string,
+  switchedTo?: string | DetachedCheckout,
 ): Promise<boolean> {
   const ws = getWorkspace(workspaceId);
   if (
@@ -3099,6 +3127,7 @@ export async function workspaceOwnsManagedCheckout(
   // Abort the service-side process reaper before it can kill terminals/agents
   // owned by a more-specific nested project.
   assertNoRegisteredNestedOwner(ws);
+  if (typeof switchedTo === "object") return managedCheckoutIdentityMatches(ws, switchedTo);
   return managedCheckoutIdentityMatches(switchedTo === undefined ? ws : { ...ws, branch: switchedTo });
 }
 
@@ -3269,6 +3298,8 @@ async function archiveWorkspaceInner(
   if (existsSync(ws.path)) {
     await assertManagedWorktreeOwnership(ws);
   }
+  // Again, for what changed until everything was stopped. The automatic archive refuses them by itself.
+  if (!journal && !opts.mergedPullRequest) await assertSubmoduleWorkConfirmed(ws, opts);
   const deleteBranchHead = !journal ? await archiveBranchPolicy(ws, opts) : null;
   // Capture the branch tip up-front as the restore recovery anchor. The branch
   // ref lives in the shared common gitdir, so this SHA stays valid after the
@@ -4360,7 +4391,7 @@ export function recoverMissingWorkspace(
         // Build the admin entry outside worktrees/ and publish it atomically.
         // read-tree reconstructs the index only: deleted, untracked and ignored
         // working files remain byte-for-byte untouched, unlike a file overlay.
-        const prepared = await createGitTemporaryDirectory(path.join(common, "zeros-recovery-"));
+        const prepared = await mkdtemp(path.join(common, "zeros-recovery-"));
         try {
           await writeGitTemporaryFile(path.join(prepared, "commondir"), `${common}\n`);
           await writeGitTemporaryFile(path.join(prepared, "gitdir"), `${dotGit}\n`);

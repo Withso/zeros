@@ -12,6 +12,7 @@ import { canApplyTranscriptRead, invalidateTranscriptRequest, isCurrentTranscrip
 import type { AgentTextMessage } from "../use-agent-session";
 import * as caches from "../../../state/local-transcript-cache";
 import * as presentation from "../local-transcript-presentation";
+import { remoteFolderForChatId } from "../../../state/remote-destination";
 import { chatChangeTargets } from "../../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "../transcript-rereads";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../../platform/cloud-request-retry";
@@ -51,7 +52,7 @@ function harness() {
     console: { warn }, parseCloudScopedId, isCloudWorkspace, HYDRATE_WINDOW: 200, cloudRetryAfterMs, retryableCloudRequest,
     reconcileHistoryMessages, messageSnapshotsEqual, retainMessageReferences, isCurrentTranscriptRequest, releaseTranscriptRequest,
     canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => true,
-    transcriptNoticeReader, chatChangeTargets, isCloudCatchUp, transcriptRereadsRef: { current: rereads },
+    transcriptNoticeReader, chatChangeTargets, remoteFolderForChatId, isCloudCatchUp, transcriptRereadsRef: { current: rereads },
     reconcileInFlightRef: { current: new Map() }, pendingHydratesRef: { current: { nudge: vi.fn() } }, sendQueueRef: { current: new Map() },
     getStore: useSessionsStore.getState, persistMessageWindow, ...caches, ...presentation, resetConversationContext: vi.fn(),
     bridge: { on: (_type: string, fn: (message: unknown) => void) => { changed = fn; return () => {}; } },

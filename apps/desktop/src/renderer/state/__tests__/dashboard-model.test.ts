@@ -64,6 +64,31 @@ describe("Home board and list projection", () => {
     expect(filterDashboardRows(rows, null, "W-31", "activity")).toHaveLength(2);
   });
 
+  it("names a row by its newest titled chat, else its own title, else its branch, for Local and cloud rows alike", () => {
+    const chats = [{ folder: "/studio/chat", title: "Fix keyboard focus", updatedAt: 10 }, { folder: "/studio/a", title: "Untitled", updatedAt: 20 }];
+    const build = dashboardRowBuilder([project], chats, new Map());
+    expect([
+      workspace("chat", { title: "Its own title" }),
+      workspace("a", { title: " Its own title " }),
+      workspace("cloud", { placement: "cloud", path: "cloud://org/cloud", title: "Commands" }),
+      workspace("untitled", { title: null }),
+      workspace("blank", { title: " " }),
+      workspace("older"),
+    ].map(entry => build(entry).title)).toEqual(["Fix keyboard focus", "Its own title", "Commands", "work/untitled", "work/blank", "work/older"]);
+  });
+
+  it("names a row by a closed chat only when no open chat and no title of its own names it, for Local and cloud rows alike", () => {
+    const chats = [{ folder: "/studio/open", title: "Open", updatedAt: 10 }, { folder: "/studio/open", title: "Closed later", updatedAt: 20, archived: true },
+      { folder: "/studio/own", title: "Closed", updatedAt: 20, archived: true }, { folder: "cloud://org/closed", title: "Older", updatedAt: 10, archived: true },
+      { folder: "cloud://org/closed", title: "Newest closed", updatedAt: 20, archived: true }];
+    const build = dashboardRowBuilder([project], chats, new Map());
+    expect([
+      workspace("open", { title: "Its own title" }),
+      workspace("own", { title: "Its own title" }),
+      workspace("closed", { placement: "cloud", path: "cloud://org/closed", title: null }),
+    ].map(entry => build(entry).title)).toEqual(["Open", "Its own title", "Newest closed"]);
+  });
+
   it("distinguishes missing line counts from a confirmed clean comparison", () => {
     expect(dashboardLineChanges(undefined)).toBeNull();
     expect(dashboardLineChanges([])).toEqual({ additions: 0, deletions: 0 });

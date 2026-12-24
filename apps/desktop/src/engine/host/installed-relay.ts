@@ -9,7 +9,8 @@ import type { RelayPairingAdmin } from "./admin";
 import { describeHost, HostAdminChannel } from "./admin-channel";
 import { enrolledAccount } from "./desktop-attachment";
 import { registerDirectHost } from "./direct-registration";
-import { DIRECTORY_PROBLEM_TEXT } from "./directory-requests";
+import { EnrolledHost } from "./enrollment";
+import { SERVICE_EXIT } from "./service-exit";
 import { cloudGrant, requestCloudText } from "./cloud-text";
 import { HostControllerError, OutdatedControllerError, type DeviceApproval } from "./controllers";
 import { devAgentLogin } from "./dev-agent-login";
@@ -19,6 +20,7 @@ import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { HostSignIns } from "./agent-sign-in";
 import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { checkedBubblewrap, DEFAULT_BUBBLEWRAP, linuxBubblewrap, type LinuxBubblewrap } from "./bubblewrap-setting";
+import { profileSpaces } from "./spaces-setting";
 import { linuxWorkspaceCommand, linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceCommand, macWorkspaceShell } from "./mac-workspace-shell";
 import { windowsWorkspaceShell } from "./windows-workspace-shell";
@@ -45,10 +47,12 @@ export const installedRelayStart = request.extend({
   action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
   terminal: z.boolean().default(false), publishing: publishBinding.optional(), agent: installedAgent.optional(), cloud: cloudGrant.optional(), bubblewrap: hostExecutable.optional(),
   unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
-  environment: z.enum(["dev", "staging"]), roomId: encoded(16), roomKey: deviceKey,
+  environment: z.enum(["dev", "staging"]), roomId: encoded(16), slot: encoded(16).optional(), roomKey: deviceKey,
 });
 const command = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("publish") }),
+  /** Whether Zeros says this computer was removed. */
+  request.extend({ action: z.literal("removed") }),
   request.extend({ action: z.literal("invite") }),
   request.extend({ action: z.literal("review") }),
   request.extend({ action: z.literal("refuse"), invitationId: encoded(16) }),
@@ -57,6 +61,7 @@ const command = z.discriminatedUnion("action", [
   /** Chooses where repositories a device brings go, or only reports it. */
   request.extend({ action: z.literal("preparation-folder"), folder: folder.optional() }),
   request.extend({ action: z.literal("revoke"), controllerId: uuid }),
+  request.extend({ action: z.literal("full-terminal"), controllerId: uuid }),
   request.extend({
     action: z.literal("approve"), pairingId: uuid, code: z.string().min(6).max(7),
     repositories: z.record(repo, z.array(RemoteCapabilitySchema).min(1).max(16)),
@@ -119,7 +124,7 @@ export async function relayBubblewrap(root: string, pinned: z.infer<typeof hostE
   fallback = DEFAULT_BUBBLEWRAP): Promise<LinuxBubblewrap> {
   if (!pinned) return linuxBubblewrap(root, report, fallback);
   const binary = verifiedExecutable(pinned);
-  return { confirm: () => checkedBubblewrap(binary, report) };
+  return { confirm: () => checkedBubblewrap(binary, report), executable: binary };
 }
 
 async function serve(options: z.infer<typeof installedRelayStart>, link: RelayChildLink) {
@@ -134,9 +139,14 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   // The parent shows this child's errors to the owner; controllers are only told terminals are unavailable.
   const bubblewrap = options.terminal && process.platform === "linux"
     ? await relayBubblewrap(root, options.bubblewrap, message => process.stderr.write(`${message}\n`)) : undefined;
+  let requestStop!: () => void;
+  const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
+  const over = new AbortController();
+  let removed = false;
+  const enrolled = new EnrolledHost({ signal: over.signal, say: line => process.stderr.write(`${line}\n`), removed() { removed = true; requestStop(); } });
   const service = await serveHost(hostServeSteps({
     root, expectRoot,
-    directory: { problem: reason => process.stderr.write(`${DIRECTORY_PROBLEM_TEXT[reason]}\n`) },
+    directory: enrolled.directory,
     createPort: (repos, emit, signer) => {
       const { cloud, agent } = options;
       if (cloud && (agent || !signer || cloud.hostKey !== signer.publicKey || cloud.expiresAt <= Date.now() ||
@@ -145,26 +155,27 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
         ? devAgentLogin({ ...cloud, source: "cloud", signer, execute: requestCloudText }, emit)
         : agent && installedTurns(agent, emit);
       const agents = hostAgentInventory(hostPrivateRoots(repos));
-      const signIns = new HostSignIns(agents);
+      const signIns = new HostSignIns(agents), current = (port: RealHostEnginePort) => { port.keepAgentsCurrent(); return port; };
       if (!options.terminal) {
         if (options.agent?.commands) throw new Error("Agent commands require a sandbox");
-        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing, agents, sessions, signIns);
+        return current(new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing, agents, sessions, signIns));
       }
       if (process.platform === "win32") {
         if (options.agent?.commands) throw new Error("Agent commands unavailable");
-        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing, agents, sessions, signIns);
+        return current(new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing, agents, sessions, signIns));
       }
-      if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents, sessions, signIns);
+      if (process.platform === "darwin") return current(new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents, sessions, signIns));
       const binary = bubblewrap!.confirm();
-      return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+      return current(new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
-        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, sessions, signIns);
+        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, sessions, signIns, profileSpaces(root, binary)));
     },
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);
       sessions.tripwire.addHostKeys({ unlock, store, invitationKey });
+      enrolled.open(db, store, options.slot ? { roomId, slot: options.slot } : undefined);
       return { store, enrolled: enrolledAccount(root), relay: controllers => ingress = new RelayIngress({
         link, enabled: true, token, environment, roomId, roomKey, db, controllers, invitationKey,
       }) };
@@ -176,11 +187,12 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   };
   const approve = (pairingId: string, code: string, input: DeviceApproval) =>
     ingress.authority.approve(pairingId, code, {
-      repositories: input.repositories, preparation: input.preparation, expiresAt: input.expiresAt, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces,
+      organizationMachine: input.organizationMachine, repositories: input.repositories, preparation: input.preparation, expiresAt: input.expiresAt, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces,
     });
   const execute = async (message: z.infer<typeof command>) => {
     switch (message.action) {
       case "publish": await ingress.publish(); break;
+      case "removed": return { removed: await enrolled.tell() === "removed" };
       case "invite": return { invitation: await ingress.authority.invite(await ingress.publish()) };
       case "review": return { offer: ingress.authority.review() };
       case "refuse": ingress.authority.cancel(message.invitationId); break;
@@ -188,8 +200,9 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       case "retire-repository": return { retired: admin.retireRepository(message.repositoryId) };
       case "preparation-folder": return { preparation: message.folder === undefined ? admin.preparationFolder() : admin.setPreparationFolder(message.folder) };
       case "revoke": return { revoked: !!admin.revokeController(message.controllerId) };
+      case "full-terminal": admin.setFullTerminal(message.controllerId, true); break;
       case "approve":
-        try { return approve(message.pairingId, message.code, message); }
+        try { return { ...approve(message.pairingId, message.code, message), enrolled: !!admin.enrollment?.show() }; }
         catch (error) {
           if (!(error instanceof OutdatedControllerError)) throw error;
           return { outdated: error.message };
@@ -199,6 +212,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   };
   const relay: RelayPairingAdmin = {
     invite: async mode => ingress.authority.invite(await ingress.publish(), mode),
+    inviting: id => ingress.authority.inviting(id),
     review: () => ingress.authority.review(),
     approve(pairingId, code, input) {
       const offer = ingress.authority.review();
@@ -211,8 +225,6 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     },
     refuse: invitationId => ingress.authority.cancel(invitationId),
   };
-  let requestStop!: () => void;
-  const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
   const startedAt = Date.now();
   const controllerSocket = service.services.transport.socketPath;
   const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: controllerSocket !== null, relay: true });
@@ -259,10 +271,12 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
         catch { process.stderr.write("Local desktop discovery unavailable. The host still serves through Relay.\n"); }
       }
       reply(id, { ok: true, identity: service.profile.identity });
+      void enrolled.tell();
       await Promise.race([ended, stopRequested]);
     }
-    return 0;
+    return removed ? SERVICE_EXIT.ended : SERVICE_EXIT.stopped;
   } finally {
+    over.abort();
     process.off("message", receive);
     power.release();
     try { unregister?.(); } catch { process.stderr.write("Could not remove the local desktop registration.\n"); }

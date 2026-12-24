@@ -122,7 +122,11 @@ beforeAll(async () => {
   });
   origin = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
   browser = await chromium.launch();
-}, 60_000);
+  // The first load compiles the whole page, which can take more than half a minute on a busy runner.
+  const page = await browser.newPage();
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-diff-scroll.html`, { timeout: 150_000 });
+  await page.close();
+}, 180_000);
 
 afterAll(async () => {
   await browser?.close();
@@ -231,6 +235,8 @@ it.each(["markerless", "marked"] as const)(
         throw failure;
       }
       await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      // On a busy machine the whole read fits between two frames; the comparison below wants a third.
+      await page.waitForFunction(() => (window as unknown as ChangesDiffScrollWindow).scrollSamples.length > 2);
       const after = await captureGeometry(page);
       await page.evaluate(() => {
         (window as unknown as ChangesDiffScrollWindow).sampleScrollFrames = false;

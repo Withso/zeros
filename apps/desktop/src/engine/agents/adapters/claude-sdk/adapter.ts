@@ -1,3 +1,4 @@
+import { fixedGitLogin } from "../../git-login";
 import { designSkillPackage } from "../../../design/design-skill";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -181,7 +182,7 @@ import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-a
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
 import {
-  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
+  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostAsksUnsandboxed, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
   claudeHostSandboxStatus, claudeHostWriteRefusal,
   claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus,
 } from "./host-sandbox";
@@ -227,6 +228,16 @@ const claudeOutsideSandboxHook: NonNullable<NonNullable<Options["hooks"]>["PreTo
       ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "Runs outside the sandbox." } }
       : {}],
 };
+
+/** Asks where a host has no sandbox for Claude, even what an allow rule covers. A deny rule still denies. */
+function claudeUnsandboxedHook(cwd: string): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+  return {
+    hooks: [async (input) =>
+      input.hook_event_name === "PreToolUse" && claudeHostAsksUnsandboxed(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, cwd)
+        ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "This computer has no sandbox for Claude." } }
+        : {}],
+  };
+}
 
 /**
  * Refuses a file write into the host's own folders outside the checkout. A
@@ -4641,7 +4652,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       ...parseToolList(env?.CLAUDE_DISALLOWED_TOOLS),
       ...(this.ctx.hostSandboxDenied ? claudeHostDenyRules(this.ctx.hostSandboxDenied(), state.cwd) : []),
     ];
+    const fixed = this.ctx.hostSandboxDenied ? fixedGitLogin(env) : null;
     return {
+      // This account's own settings can name variables too, and these come after them.
+      ...(fixed ? { env: fixed } : {}),
       // effortLevel is omitted for the "max"/invalid/absent tier. updateConfig
       // turns an absent effort into explicit null before live apply so the SDK
       // clears, rather than shallow-merges, a previous model's effort.
@@ -4689,7 +4703,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // Restricted actors load no instruction files anywhere.
       instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
       sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd) : undefined,
-      hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), ...(state.hostSandbox?.available ? [claudeOutsideSandboxHook] : [])],
+      hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), state.hostSandbox?.available ? claudeOutsideSandboxHook : claudeUnsandboxedHook(state.cwd)],
     } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort
     // tier. So the top-level `effort` is set ONLY for "max"; every other tier

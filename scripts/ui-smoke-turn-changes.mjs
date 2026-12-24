@@ -49,6 +49,12 @@ export async function runTurnChangesSmoke({ page, check }) {
         }
         await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
       }
+      if (owner === "personal") {
+        // The pointer still rests where the menu entry was, above a file's row. Its hover card would open 350 ms after that,
+        // over the dialog, and take the Escape below.
+        await page.waitForTimeout(600);
+        await expect(page.locator("[data-slot=hover-card-content]")).toHaveCount(0);
+      }
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
       expect(await page.evaluate(() => window.__turnChanges.requests().some(request => request.op === "turns.reset"))).toBe(false);

@@ -1,0 +1,586 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
+import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
+import { toast } from "../../../shared/ui/primitives/elements";
+import { MachinesPanel, type OpenMachine } from "../machines-panel";
+import { requestMachineSettings } from "../settings-navigation";
+
+const state = vi.hoisted(() => ({
+  client: null as RemotePairingClient | null,
+  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; noAccess?: true; organizationId?: string | null }[],
+  disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0, ownHosts: [] as string[],
+}));
+// Each test signs in anew, so none sees the list another one read.
+vi.mock("../../team/team-store", async original => ({ ...await original<object>(), getOrganizationStoreGeneration: () => state.generation }));
+vi.mock("../../team/control-plane", async original => ({
+  ...await original<object>(), CONTROL_PLANE_URL: "https://zeros.example.invalid", controlPlane: { listMachines: state.listMachines },
+}));
+vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
+  activeRemotePairing: () => state.client, subscribeActiveRemotePairing: () => () => {},
+  useRemoteMachines: () => state.machines, useOwnHosts: () => state.ownHosts, connectMachine: state.connect, disconnectMachine: state.disconnect,
+}));
+vi.mock("../../../platform/runtime", async original => ({
+  ...await original<typeof import("../../../platform/runtime")>(),
+  nativeInvoke: state.devices, nativeListen: async () => () => {},
+}));
+vi.mock("../internal-features", async original => ({
+  ...await original<typeof import("../internal-features")>(), useInternalFeatureActive: () => true,
+}));
+vi.mock("../machine-agents", () => ({ MachineAgents: ({ machine, computer, own }: { machine: { pairing: string }; computer: string; own: boolean }) => `Agents of ${computer}, own: ${own}, ${machine.pairing.slice(0, 1)}` }));
+vi.mock("../machine-people-page", () => ({ MachinePeoplePage: ({ machine }: { machine: { name: string } }) => `People of ${machine.name}` }));
+vi.mock("../quit-confirm", () => ({ useQuitConfirmPreference: () => ({}) }));
+
+const id = crypto.randomUUID(), hostId = crypto.randomUUID(), alias = "zeros-" + crypto.randomUUID();
+const toBase64 = (data: Uint8Array) => Buffer.from(data).toString("base64url");
+const key = () => generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
+const room = { environment: "staging", roomId: toBase64(crypto.getRandomValues(new Uint8Array(16))) };
+const signature = toBase64(crypto.getRandomValues(new Uint8Array(64)));
+const invitation = { ...room, version: 4, mode: "pair", hostId, profileId: crypto.randomUUID(), hostKey: key(),
+  invitationId: room.roomId, secret: key(), certificate: { ...room, generation: 1, relayKey: key(), notBefore: 0, notAfter: Date.now() + 60_000, signature },
+  pass: { roomId: room.roomId, passId: room.roomId, scope: "pairing", exp: Date.now() + 60_000, epoch: 1, signature },
+};
+const named = { name: "studio-linux", invitation, expiresAt: invitation.pass.exp };
+const code = { hostId, code: "7K4PQ2", hostKeyFingerprint: "SHA256:host", controllerKeyFingerprint: "SHA256:device",
+  instruction: "Compare", expiresAt: named.expiresAt };
+const machine = { name: named.name, hostId, pairing: "a".repeat(32), connected: false };
+const pending = { hostId, name: named.name, carrier: "relay", alias, hostKeyFingerprint: "SHA256:host",
+  sshKeyFingerprint: null, startedAt: Date.now(), expiresAt: named.expiresAt };
+const send = (progress: object) => state.client!.apply({ kind: "pairing", pairingId: id, progress });
+let root: ReturnType<typeof createRoot>;
+const button = (text: string) => [...document.querySelectorAll("button")].find(b => b.textContent === text)!;
+const click = async (text: string) => act(async () => button(text).click());
+const dialog = () => document.querySelector('[role="dialog"]');
+function mount(saved: object[] = []) {
+  const cancel = vi.fn(async () => ({ ok: true }));
+  const abandon = vi.fn(async () => ({ ok: true }));
+  const forget = vi.fn(async () => ({ ok: true }));
+  const answer = vi.fn(async () => { send({ step: "waiting", code }); return { ok: true }; });
+  const pair = vi.fn(async (_request: RemotePairRequest) => {
+    expect(document.querySelector("textarea")?.value ?? "").toBe("");
+    send({ step: "confirm-code", code });
+    return { ok: true, pairingId: id };
+  });
+  const commands = { pair, answer, cancel, abandon, forget, pairings: async () => ({ ok: true, result: { active: [], pending: saved } }) };
+  state.client = new RemotePairingClient({ commands: commands as unknown as RemotePairingCommands, active: () => true });
+  state.client.enable();
+  const parent = document.createElement("div");
+  document.body.appendChild(parent);
+  root = createRoot(parent);
+  act(() => root.render(createElement(MachinesPanel)));
+  return commands;
+}
+async function paste(text: string) {
+  const field = document.querySelector("textarea")!;
+  await act(async () => {
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Continue");
+  expect(field.value).toBe("");
+}
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  state.machines = [];
+  state.ownHosts = [];
+  state.generation += 1;
+  state.listMachines.mockReset().mockResolvedValue([]);
+  state.disconnect.mockReset();
+  state.devices.mockReset().mockResolvedValue([]);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  state.client?.close();
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it.each([true, false])("sends one invitation, handles the code before the IPC reply, and cancels while waiting, named %s", async wrapped => {
+  const { pair, answer, cancel } = mount();
+  await click("Add machine");
+  expect(dialog()?.textContent).toContain("zeros host invite");
+  await paste(JSON.stringify(wrapped ? { ...named, name: "stu\u202edio-\nlinux" } : invitation));
+  expect(pair).toHaveBeenCalledTimes(1);
+  expect(answer).toHaveBeenCalledExactlyOnceWith(id, true);
+  const label = wrapped ? named.name : "the other computer";
+  expect(dialog()?.textContent).toContain("Type this code on " + label);
+  expect(dialog()?.textContent).toContain("7K4\u00a0PQ2");
+  expect(dialog()?.textContent).toContain("Waiting for " + label + "…");
+  expect(JSON.stringify(state.client!.snapshot()).includes(invitation.secret)).toBe(false);
+  await click("Cancel");
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(id);
+  expect(dialog()).toBeNull();
+});
+
+it("refuses damaged and expired invitations without forwarding, retaining or logging the text", async () => {
+  const { pair } = mount();
+  const log = vi.spyOn(console, "error");
+  await click("Add machine");
+  await paste("broken " + invitation.secret);
+  const field = document.querySelector("textarea")!;
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  expect(field.placeholder).toContain("isn’t valid");
+  expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+  await paste(JSON.stringify({ ...named, expiresAt: 1 }));
+  expect(field.placeholder).toContain("expired");
+  expect(field.value).toBe("");
+  expect(pair).not.toHaveBeenCalled();
+  expect(JSON.stringify(log.mock.calls).includes(invitation.secret)).toBe(false);
+  expect(document.body.textContent?.includes(invitation.secret)).toBe(false);
+  await click("Cancel");
+});
+
+it("cancels a late id without answering it", async () => {
+  const { pair, cancel, answer } = mount();
+  let finish!: () => void;
+  pair.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, pairingId: id }); }));
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await click("Cancel");
+  await act(async () => finish());
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(id);
+  expect(answer).not.toHaveBeenCalled();
+});
+
+it("offers to resume a sealed comparison on restart without asking for the invitation again", async () => {
+  const { pair } = mount([pending]);
+  await click("Add machine");
+  expect(document.querySelector("textarea")).toBeNull();
+  expect(dialog()?.textContent).toContain(named.name);
+  expect(pair).not.toHaveBeenCalled();
+  await click("Continue");
+  expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", controllerName: "This Mac", resume: alias });
+});
+
+it.each(["refused", "relay-unavailable", "approval-unknown"])("removes the code and does not retry after %s", async reason => {
+  const refused = vi.spyOn(toast, "error");
+  const { pair } = mount();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await act(async () => send({ step: "failed", reason }));
+  expect(dialog()?.textContent).not.toContain("7K4");
+  expect(refused).toHaveBeenCalledWith(expect.any(String));
+  expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+  expect(pair).toHaveBeenCalledTimes(1);
+});
+
+async function openMenu() {
+  const trigger = document.querySelector<HTMLButtonElement>('[aria-label="More actions for studio-linux"]')!;
+  await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+}
+
+it("forgets the exact offline pairing only after confirmation", async () => {
+  state.machines = [machine];
+  const { forget } = mount();
+  await openMenu();
+  await act(async () => document.querySelectorAll<HTMLElement>('[role="menuitem"]').forEach(row => {
+    if (row.textContent === "Forget") row.click();
+  }));
+  expect(dialog()?.textContent).toContain("Forget studio-linux?");
+  expect(dialog()?.textContent).toContain("This Mac loses access and deletes its saved chats. Workspaces stay on studio-linux.");
+  expect(forget).not.toHaveBeenCalled();
+  await click("Forget");
+  expect(forget).toHaveBeenCalledExactlyOnceWith(hostId, machine.pairing);
+});
+
+it.each([true, false])("places Disconnect above Forget for a reconnecting machine, online %s", async connected => {
+  state.machines = [{ ...machine, connected, reconnects: true }];
+  state.disconnect.mockResolvedValueOnce({ ok: false, reason: "unavailable" }).mockResolvedValueOnce({ ok: true });
+  mount();
+  await openMenu();
+  const rows = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  expect(rows().slice(-2).map(item => item.textContent)).toEqual(["Disconnect", "Forget"]);
+  await act(async () => rows().at(-2)!.click());
+  await openMenu();
+  await act(async () => rows().at(-2)!.click());
+  expect(state.disconnect).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["not-a-member", "Your account no longer has access to this computer. Ask its administrator."],
+  ["directory-expired", "This computer has been offline too long to check who may use it. Connect it to the internet, then try again."],
+  ["access-revoked", "This Mac’s access to that computer has ended. Add it again."],
+  ["not-connected", "Couldn’t connect to this machine."],
+])("says why a computer refused Connect: %s", async (reason, words) => {
+  const error = vi.spyOn(toast, "error");
+  onTestFinished(() => error.mockRestore());
+  state.machines = [machine];
+  state.connect.mockResolvedValueOnce({ ok: false, reason });
+  mount();
+  await openMenu();
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Connect")!.click());
+  expect(error).toHaveBeenCalledExactlyOnceWith(words);
+});
+
+it("closes when the approved host already has saved history and reconnects", async () => {
+  mount();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await act(async () => send({ step: "approved", host: {
+    ...machine, hostKeyFingerprint: "SHA256:host", carrier: "relay", sshKeyFingerprint: null, lastSeen: null,
+    repositoryLabels: {}, state: null, grant: { repositories: {} }, savesHistory: true, reconnects: true,
+  } }));
+  expect(dialog()).toBeNull();
+});
+
+it("does not accept an invitation in a second, unauthorized window", async () => {
+  const refused = vi.spyOn(toast, "error");
+  const { pair } = mount();
+  vi.spyOn(state.client!, "refresh").mockRejectedValue(new Error("not authorized"));
+  await click("Add machine");
+  expect(document.querySelector("textarea")?.disabled).toBe(true);
+  expect(refused).toHaveBeenCalledWith(expect.any(String));
+  expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+  expect(pair).not.toHaveBeenCalled();
+});
+
+it("discards the copied text on Cancel without submitting it or putting it in storage", async () => {
+  const { pair, cancel } = mount();
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  await click("Add machine");
+  const field = document.querySelector("textarea")!;
+  field.value = JSON.stringify(named);
+  await click("Cancel");
+  expect(field.value).toBe("");
+  expect(pair).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+  expect(JSON.stringify(writes.mock.calls).includes(invitation.secret)).toBe(false);
+});
+
+it("cancels before comparison, without acting on a late code", async () => {
+  const { pair, cancel, answer } = mount();
+  pair.mockResolvedValueOnce({ ok: true, pairingId: id });
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await click("Cancel");
+  await act(async () => send({ step: "confirm-code", code }));
+  expect(answer).not.toHaveBeenCalled();
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(id);
+});
+
+it("keeps pasted text out of errors, saved preferences and logs when main fails", async () => {
+  const refused = vi.spyOn(toast, "error");
+  const { pair } = mount();
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "warn"), vi.spyOn(console, "error")];
+  pair.mockRejectedValueOnce(new Error(invitation.secret));
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  expect(refused).toHaveBeenCalledWith(expect.any(String));
+  expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+  expect(document.body.innerHTML.includes(invitation.secret)).toBe(false);
+  for (const mock of [writes, ...logs]) expect(JSON.stringify(mock.mock.calls).includes(invitation.secret)).toBe(false);
+});
+
+it("does not resume expired comparisons or reveal the old code", async () => {
+  const { pair } = mount([{ ...pending, expiresAt: 1 }]);
+  await click("Add machine");
+  expect(document.querySelector("textarea")).toBeTruthy();
+  expect(pair).not.toHaveBeenCalled();
+});
+
+it("abandons a valid saved invitation if the person declines to continue", async () => {
+  const { abandon, pair } = mount([pending]);
+  await click("Add machine");
+  await click("Cancel");
+  expect(abandon).toHaveBeenCalledExactlyOnceWith(alias);
+  expect(pair).not.toHaveBeenCalled();
+});
+
+
+it("shows a paired device’s two independent permissions, allowing through main and withdrawing directly", async () => {
+  const row = { key: "a".repeat(64), name: "Tablet", fullTerminal: true, untrackedFiles: false, canAllowFullTerminal: true };
+  state.devices.mockResolvedValue([row]);
+  mount();
+  await act(async () => {});
+  expect(document.body.textContent).toContain("Full terminal · Tracked files");
+  const open = async () => {
+    const trigger = document.querySelector<HTMLButtonElement>('[aria-label="More actions for Tablet"]')!;
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  };
+  const choose = async (name: string) => act(async () => {
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === name)!.click();
+  });
+  await open();
+  state.devices.mockResolvedValue([{ ...row, fullTerminal: false }]);
+  await choose("Take away full terminal");
+  expect(state.devices).toHaveBeenLastCalledWith("remote_hosts_local_devices", { key: row.key, consent: "full-terminal", allowed: false });
+  expect(document.body.textContent).toContain("Restricted terminal · Tracked files");
+  await open();
+  expect(document.body.textContent).toContain("Allow full terminal…");
+  let approve!: () => void;
+  state.devices.mockReturnValueOnce(new Promise(resolve => {
+    approve = () => resolve([{ ...row, fullTerminal: false, untrackedFiles: true }]);
+  }));
+  await choose("Show untracked files…");
+  expect(state.devices).toHaveBeenLastCalledWith("remote_hosts_local_devices", { key: row.key, consent: "untracked-files", allowed: true });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => approve());
+  expect(document.body.textContent).toContain("Restricted terminal · All files");
+  await open();
+  expect(document.body.textContent).toContain("Hide untracked files");
+});
+
+it("offers nothing about untracked files on one's own computer, where they are always shown", async () => {
+  state.devices.mockResolvedValue([{ key: "a".repeat(64), name: "Tablet", fullTerminal: false, untrackedFiles: "always", canAllowFullTerminal: true }]);
+  mount();
+  await act(async () => {});
+  expect(document.body.textContent).toContain("Restricted terminal · All files");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="More actions for Tablet"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(["Allow full terminal…"]);
+});
+
+it("shows who may open this Mac's app, and removes one after a question", async () => {
+  const error = vi.spyOn(toast, "error").mockImplementation(() => ""), addedAt = new Date(2026, 11, 22).getTime();
+  const air = { key: "b".repeat(64), name: "MacBook Air", addedAt, connected: true }, tower = { key: "c".repeat(64), name: "tower", addedAt, connected: false };
+  const day = new Date(addedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  let rows = [air, tower], fails = true;
+  state.devices.mockImplementation(async (command: string, args: { key?: string; remove?: true }) => {
+    if (command !== "remote_hosts_local_devices") return null;
+    if (args.remove && fails) throw new Error("private detail");
+    if (args.remove) rows = rows.filter(row => row.key !== args.key);
+    return rows;
+  });
+  mount();
+  await settle();
+  expect([air, tower].map(row => rowOf(row.name))).toEqual([`MacBook AirConnected · Added ${day}`, `towerAdded ${day}`]);
+  expect(await choose("MacBook Air", "Remove")).toEqual(["Remove"]);
+  expect(dialog()?.textContent).toContain("Remove MacBook Air?It can no longer open this Mac, and agents it started here stop. It deletes its saved chats when it next connects. You can add it again later.");
+  await click("Cancel");
+  expect(state.devices).not.toHaveBeenCalledWith("remote_hosts_local_devices", { key: air.key, remove: true });
+  await choose("MacBook Air", "Remove");
+  await click("Remove");
+  await settle();
+  expect(error.mock.calls).toEqual([["Couldn’t remove this device."]]);
+  expect([!!dialog(), !!rowOf("MacBook Air")]).toEqual([true, true]);
+  fails = false;
+  await click("Remove");
+  await settle();
+  expect([dialog(), rowOf("MacBook Air"), !!rowOf("tower")]).toEqual([null, undefined, true]);
+  expect(error).toHaveBeenCalledOnce();
+});
+
+it("keeps the devices and says so when a change fails", async () => {
+  const refused = vi.spyOn(toast, "error").mockReturnValue(1);
+  onTestFinished(() => refused.mockRestore());
+  state.devices.mockResolvedValue([{ key: "a".repeat(64), name: "Tablet", fullTerminal: true, untrackedFiles: false, canAllowFullTerminal: true }]);
+  mount();
+  await act(async () => {});
+  await act(async () => document.querySelector('[aria-label="More actions for Tablet"]')!
+    .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  state.devices.mockRejectedValueOnce(new Error("private detail"));
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Take away full terminal")!.click());
+  expect(refused.mock.calls).toEqual([["Couldn't change that device. Try again."]]);
+  expect(document.body.textContent).toContain("Full terminal · Tracked files");
+  expect(document.querySelector<HTMLButtonElement>('[aria-label="More actions for Tablet"]')!.disabled).toBe(false);
+});
+
+const MINUTE = 60_000, thisMac = crypto.randomUUID();
+const listed = (name: string, seen: number | null, more: object = {}) => ({
+  machineId: crypto.randomUUID(), kind: "personal", organizationId: null, name, hostId: crypto.randomUUID(), profileId: crypto.randomUUID(), hostKey: key(),
+  lastAnsweredAt: seen === null ? null : new Date(Date.now() - seen).toISOString(), administer: true, devices: [], ...more,
+});
+/** Main's answers: which computer this Mac is, and whether a removal worked. */
+const main = (macAccess: () => unknown, removed: () => unknown = () => true) => state.devices.mockImplementation(async (command: string) =>
+  command === "remote_hosts_mac_access" ? macAccess() : command === "remote_hosts_remove_machine" ? removed() : []);
+const known = () => ({ enabled: true, selection: "all", projects: [], hostId: thisMac });
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve)); });
+const rowOf = (name: string) => [...document.querySelectorAll("bdi")].find(row => row.textContent === name)?.parentElement?.parentElement?.textContent;
+const choose = async (name: string, item: string) => {
+  await act(async () => {
+    document.querySelector(`[aria-label="More actions for ${name}"]`)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')], names = items.map(row => row.textContent);
+  await act(async () => items.find(row => row.textContent === item)!.click());
+  return names;
+};
+
+it("lists the person's own computers that this Mac doesn't have, after the ones it has, and never this Mac or a host on it", async () => {
+  state.machines = [machine];
+  state.ownHosts = [crypto.randomUUID()];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("this-mac", 0, { hostId: thisMac }), listed("this-mac-host", 0, { hostId: state.ownHosts[0] }), listed("old-mac", 3 * 24 * 60 * MINUTE), listed("tower", 9 * MINUTE),
+    listed("den", 10 * MINUTE), listed("new-box", null), listed("office", 0, { kind: "organization", organizationId: crypto.randomUUID() }), listed("studio-linux", 0, { hostId })]);
+  mount();
+  await settle();
+  expect([...document.querySelectorAll("bdi")].map(row => row.textContent)).toEqual(["studio-linux", "old-mac", "tower", "den", "new-box"]);
+  expect(["studio-linux", "old-mac", "tower", "den", "new-box"].map(rowOf)).toEqual(["studio-linuxOffline", "old-macNot added on this Mac · Last seen 3 days ago",
+    "towerNot added on this Mac · Online", "denNot added on this Mac · Last seen 10 minutes ago", "new-boxNot added on this Mac"]);
+});
+
+it.each([true, false])("says that there is no access any more, connected or not: %s", async connected => {
+  state.machines = [{ ...machine, connected, noAccess: true }];
+  mount();
+  await settle();
+  expect(rowOf("studio-linux")).toBe("studio-linuxNo access");
+});
+
+it.each([["hasn't said which computer it is", undefined, 0], ["can't be reached itself", null, 1]])("while this Mac %s, shows its other computers: %s", async (_, view, shown) => {
+  main(() => view === undefined ? { ...known(), hostId: undefined } : view);
+  state.listMachines.mockResolvedValue([listed("old-mac", 0)]);
+  mount();
+  await settle();
+  expect(document.querySelectorAll("bdi")).toHaveLength(shown);
+});
+
+it("removes one after a question, without another word, and takes its row away at once", async () => {
+  const error = vi.spyOn(toast, "error").mockImplementation(() => ""), old = listed("old-mac", 0), removed = vi.fn(async () => true);
+  main(known, removed);
+  state.listMachines.mockResolvedValue([old]);
+  mount();
+  await settle();
+  expect(await choose("old-mac", "Remove from account")).toEqual(["Remove from account"]);
+  expect(dialog()?.textContent).toContain("Remove old-mac from your account?");
+  expect(dialog()?.textContent).toContain("All your devices lose access and delete their saved chats. Workspaces stay on old-mac. You can add it again later.");
+  await click("Cancel");
+  expect(removed).not.toHaveBeenCalled();
+  await choose("old-mac", "Remove from account");
+  await click("Remove");
+  await settle();
+  expect(state.devices).toHaveBeenCalledWith("remote_hosts_remove_machine", { machineId: old.machineId });
+  expect([dialog(), rowOf("old-mac")]).toEqual([null, undefined]);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it("offers to remove one from the account as soon as it was added", async () => {
+  main(known);
+  mount();
+  await settle();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  state.machines = [machine];
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId })]);
+  await act(async () => send({ step: "approved", host: {
+    name: machine.name, hostId, connected: false, state: null, hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, repositoryLabels: {}, lastSeen: 1,
+    grant: { repositories: {} }, pairing: machine.pairing,
+  } }));
+  await settle();
+  expect(dialog()).toBeNull();
+  expect(await choose("studio-linux", "Forget")).toEqual(["Connect", "Forget", "Remove from account"]);
+});
+
+it("forgets its own pairing with a computer it removed, and offers that only for the person's own", async () => {
+  const office = { ...machine, name: "office", hostId: crypto.randomUUID(), pairing: "b".repeat(32) };
+  state.machines = [machine, office];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId }), listed("office", 0, { hostId: office.hostId, kind: "organization", organizationId: crypto.randomUUID() })]);
+  const { forget } = mount();
+  await settle();
+  expect(await choose("office", "Forget")).toEqual(["Connect", "Forget"]);
+  await click("Cancel");
+  expect(await choose("studio-linux", "Remove from account")).toEqual(["Connect", "Forget", "Remove from account"]);
+  await click("Remove");
+  await settle();
+  expect(forget).toHaveBeenCalledExactlyOnceWith(hostId, machine.pairing);
+});
+
+it.each([["says no", async () => false], ["fails", async () => { throw new Error("gone"); }]])("keeps the row and says so when main %s", async (_, removed) => {
+  const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+  state.machines = [machine];
+  main(known, removed);
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId })]);
+  const { forget } = mount();
+  await settle();
+  await choose("studio-linux", "Remove from account");
+  await click("Remove");
+  await settle();
+  expect(error.mock.calls).toEqual([["Couldn’t remove this machine."]]);
+  expect(dialog()).not.toBeNull();
+  await click("Cancel");
+  expect([rowOf("studio-linux"), forget.mock.calls]).toEqual(["studio-linuxOffline", []]);
+});
+
+it("offers to try again when Zeros' list can't be loaded, and keeps the ones it has", async () => {
+  state.machines = [machine];
+  main(known);
+  state.listMachines.mockRejectedValue(new Error("offline"));
+  mount();
+  await vi.waitFor(async () => { await settle(); expect(button("Retry")).toBeDefined(); }, { timeout: 10_000 });
+  expect(document.body.textContent).toContain("Couldn’t load your other machines.");
+  expect(rowOf("studio-linux")).toBe("studio-linuxOffline");
+  state.listMachines.mockResolvedValue([listed("old-mac", 0)]);
+  await click("Retry");
+  await settle();
+  expect([button("Retry"), rowOf("old-mac")]).toEqual([undefined, "old-macNot added on this Mac · Online"]);
+});
+
+it.each([[null, "This Mac’s access to that computer has ended. Add it again."], [crypto.randomUUID(), "Your account no longer has access to this computer. Ask its administrator."]])(
+  "says who can help when a computer of organization %s doesn't know this person any more", async (organizationId, words) => {
+    const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+    state.machines = [{ ...machine, organizationId }];
+    state.connect.mockResolvedValue({ ok: false, reason: "not-a-member" });
+    mount();
+    await choose("studio-linux", "Connect");
+    await settle();
+    expect(error.mock.calls).toEqual([[words]]);
+  });
+
+/** Settings keeps which computer is open. */
+function mountWithPage() {
+  mount();
+  const opened: (OpenMachine | null)[] = [];
+  const draw = (openMachine: OpenMachine | null, surfaceActive = true) => act(() => root.render(createElement(MachinesPanel, { surfaceActive, openMachine, onOpenMachine: next => { opened.push(next); draw(next, surfaceActive); } })));
+  draw(null);
+  return { opened, draw };
+}
+const openRow = async (name: string) => act(async () => [...document.querySelectorAll("bdi")].find(row => row.textContent === name)!.closest("button")?.click());
+
+it("opens the page of the person's own computers and of those they administer, and of no other", async () => {
+  const office = { ...machine, name: "office", hostId: crypto.randomUUID(), pairing: "b".repeat(32), organizationId: crypto.randomUUID() };
+  const colleague = { ...office, name: "colleague", hostId: crypto.randomUUID(), pairing: "c".repeat(32) }, unknown = { ...machine, name: "unknown", hostId: crypto.randomUUID(), pairing: "d".repeat(32) };
+  state.machines = [{ ...machine, organizationId: null }, office, colleague, unknown];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("office", 0, { hostId: office.hostId, kind: "organization", organizationId: office.organizationId }), listed("colleague", 0, { hostId: colleague.hostId, kind: "organization", organizationId: office.organizationId, administer: false }), listed("elsewhere", 0)]);
+  const { opened, draw } = mountWithPage();
+  await settle();
+  for (const name of ["colleague", "unknown", "elsewhere"]) await openRow(name);
+  expect(opened).toEqual([]);
+  await openRow("studio-linux");
+  expect(document.body.textContent).toBe("Agents of studio-linux, own: true, a");
+  draw(null);
+  await openRow("office");
+  expect(document.body.textContent).toBe("Agents of office, own: false, bPeople of office");
+});
+
+it("opens the person's own computer that was off since the app started", async () => {
+  state.machines = [machine];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId })]);
+  const { opened } = mountWithPage();
+  await settle();
+  await openRow("studio-linux");
+  expect(opened).toMatchObject([{ hostId, machine: null }]);
+});
+
+it("goes back to the list when the computer it shows is forgotten", async () => {
+  state.machines = [{ ...machine, organizationId: null }];
+  const { opened, draw } = mountWithPage();
+  await openRow("studio-linux");
+  state.machines = [];
+  draw(opened[0]!);
+  expect(opened.at(-1)).toBeNull();
+  expect(button("Add machine")).toBeDefined();
+});
+
+it("opens the computer another page asked for, once it is known to be this person's", async () => {
+  state.machines = [machine];
+  const { opened, draw } = mountWithPage();
+  act(() => requestMachineSettings(hostId));
+  expect(opened).toEqual([]);
+  state.machines = [{ ...machine, organizationId: null }];
+  draw(null);
+  expect(opened).toMatchObject([{ hostId, machine: null }]);
+  draw(null);
+  expect(opened).toHaveLength(1);
+  // Nobody is taken there later for a page they left.
+  state.machines = [];
+  draw(null);
+  act(() => requestMachineSettings(hostId));
+  draw(null, false);
+  state.machines = [{ ...machine, organizationId: null }];
+  draw(null);
+  expect(opened).toHaveLength(1);
+});

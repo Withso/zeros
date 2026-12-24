@@ -1,3 +1,5 @@
+import { showPendingChange } from "../../pr/pending-remote-change";
+import { discardReviewed, reviewedStatus, reviewUntracked } from "../../../platform/bridge/remote-panel-actions";
 // The shared model and building blocks behind the workbench Changes tab, plus
 // the Changes badge count. Scopes are All changes (the branch vs its base,
 // committed and uncommitted; the default), the uncommitted working tree, or one
@@ -124,6 +126,8 @@ export type Section = CachedChangesSection;
 // deck eviction or app-level scope change.
 const changesCommitsCache = new Map<string, Commit[]>();
 const changesTurnsCache = new Map<string, TurnInfo[]>();
+/** Workspaces on another computer whose new files this device may not see. */
+const changesTrackedOnly = new Map<string, boolean>();
 const trunkGitStateCache = new Map<string, boolean>();
 const MAX_CHANGES_CACHE_ENTRIES = 64;
 
@@ -521,6 +525,8 @@ export interface ChangesModel {
   busy: boolean;
   refreshing: boolean;
   hasContent: boolean;
+  /** New files are left out of these lists, which an empty one has to say. */
+  trackedOnly: boolean;
   reload: () => Promise<void>;
   retrySources: () => Promise<void>;
   discardTarget: ChangedFile | null;
@@ -862,15 +868,29 @@ export function useChangesModel({
                 summaryLimit: LARGE_CHANGE_FILE_LIMIT,
               }),
             ]);
+            writeBoundedCache(changesTrackedOnly, workspaceId, !!status.trackedOnly);
             const tracked = trackedFilesForScope(
               changedFilesFromDiffResult(scopeDiff),
               status,
             );
-            const includeUntracked =
-              scope.kind === "uncommitted" || scope.kind === "unstaged";
-            const untracked = includeUntracked
-              ? await buildUntrackedFiles(folder, status.untracked)
-              : [];
+            const remote = scope.kind === "uncommitted" && reviewedStatus.get(status);
+            const index = status.indexFingerprint;
+            const includeUntracked = scope.kind === "uncommitted" || scope.kind === "unstaged";
+            const untracked = includeUntracked ? await buildUntrackedFiles(folder, status.untracked,
+              remote && index ? (path, text) => reviewUntracked(remote, path, text, index) : undefined) : [];
+            if (remote && index && (tracked.length || untracked.length)) {
+              const may = await remote.access().then(access => access.may, () => undefined);
+              const edit = may?.capabilities.includes("edit");
+              const clean = edit && may?.untrackedFiles && await remote.supports("git.clean", 2);
+              if (!clean) for (const file of untracked) delete file.discardRemote;
+              if (edit && await remote.supports("git.diff", 2) && await remote.supports("git.discard", 1)) {
+                for (const file of tracked) {
+                  if (!file.patch || file.binary || (file.isNewFile && !clean) ||
+                      (file.oldPath && file.oldPath !== file.path) || file.status === "renamed") continue;
+                  file.discardRemote = () => discardReviewed(remote, file.path, file.patch, index, file.isNewFile);
+                }
+              }
+            }
             const conflicted = buildConflictedFiles(status.conflicted);
             const flat = [...tracked, ...untracked].sort((a, b) =>
               compareChangedFilePaths(a.path, b.path),
@@ -895,6 +915,7 @@ export function useChangesModel({
               }),
               statusForGeneration(workspaceId, refreshKey, folder),
             ]);
+            writeBoundedCache(changesTrackedOnly, workspaceId, !!status.trackedOnly);
             const conflictedPaths = new Set(
               status.conflicted.map((f) => f.path),
             );
@@ -1051,7 +1072,7 @@ export function useChangesModel({
     const live = sections
       .flatMap((section) => section.files)
       .find((file) => file.path === discardTarget.path);
-    if (scope.kind !== "all" || live?.committed !== false) {
+    if (discardTarget.discardRemote ? !live?.discardRemote || live.patch !== discardTarget.patch || live.hash !== discardTarget.hash : scope.kind !== "all" || live?.committed !== false) {
       setDiscardTarget(null);
     }
   }, [active, discardTarget, loading, scope.kind, sections]);
@@ -1072,7 +1093,7 @@ export function useChangesModel({
           // No status hint — discardPath self-resolves from `git status`, so a
           // file the diff-vs-base parser labelled "added" but that's actually
           // committed (tracked) gets reverted, not silently skipped.
-          const outcome = await discardPath(workspaceId, file.path, {
+          const outcome = file.discardRemote ? await file.discardRemote().then(() => file.isNewFile ? "removed" as const : "reverted" as const) : await discardPath(workspaceId, file.path, {
             expectedNew: file.isNewFile === true,
           });
           // Target the workspace where this async operation began. If the user
@@ -1098,9 +1119,10 @@ export function useChangesModel({
           );
           onChanged(folder);
         } catch (e) {
+          if (file.discardRemote && showPendingChange(e, workspaceId, "Discard")) return;
           const failure = plainGitFailure(e, "Refresh the changes, then try again.", { cloud: isCloudWorkspace(folder) });
           console.warn(`[changes] discard failed: ${failure.detail}`);
-          setError(failure.summary);
+          if (!file.discardRemote) setError(failure.summary);
           toast.error(`Couldn't discard ${pathBaseName(file.path)}`, {
             description: failure.summary,
             details: failure.detail,
@@ -1166,6 +1188,7 @@ export function useChangesModel({
     busy,
     refreshing: requestSnapshot.key === sectionKey && requestSnapshot.loading,
     hasContent: hasChangesSections(sectionKey) || !!turnFilter,
+    trackedOnly: changesTrackedOnly.get(workspaceId) ?? false,
     reload,
     retrySources,
     discardTarget,
@@ -1544,7 +1567,7 @@ const FileRow = React.memo(function FileRow({
 } & Omit<RowActions, "selected" | "viewedKey" | "viewedVersion">) {
   // Discard on hover only when the row has uncommitted work — a fully-committed
   // file (committed === true) has nothing to discard, so hide it.
-  const canDiscard = interactive && file.committed === false;
+  const canDiscard = !!file.discardRemote || (interactive && file.committed === false);
   const isRename =
     file.status === "renamed" && !!file.oldPath && file.oldPath !== file.path;
   const row = (

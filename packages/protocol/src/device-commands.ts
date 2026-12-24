@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { LocalCommandApprovalStatementSchema, LocalCommandInputSchema } from "./local-commands";
+import { WorkspaceCommandApprovalViewSchema } from "./workspace-commands";
 import { remoteComparisonCode, type RemoteCryptoSuite } from "./remote-pairing";
 
 // A paired machine (a CLI on Linux, Windows or a Mac) and the proofs its key gives the control plane. The control plane
@@ -37,6 +38,17 @@ export type DeviceMachineSessionRequest = z.infer<typeof DeviceMachineSessionReq
  * registration to learn the binding that receives this machine's commands. */
 export const DeviceMachineChallengeReplySchema = z.object({ challenge: b64url(32), expiresAt: z.string().datetime() }).strict();
 export type DeviceMachineChallengeReply = z.infer<typeof DeviceMachineChallengeReplySchema>;
+/** Asked by a paired machine's key alone, before any sign-in: `pass` keeps it serving commands after its sign-in ran out,
+ * `end` is its `zeros logout`. A sign-in somebody ended gets no pass. */
+export const DEVICE_MACHINE_PASS_PATH = "/v1/cloud-v2/machines/pass";
+export const DeviceMachinePassRequestSchema = z.object({ action: z.enum(["pass", "end"]), machineId: uuid, sessionId: z.string().min(1).max(512),
+  at: z.string().datetime(), signature: DeviceMachineSignatureSchema }).strict();
+export type DeviceMachinePassRequest = z.infer<typeof DeviceMachinePassRequestSchema>;
+export const DeviceMachinePassReplySchema = z.object({ pass: z.string().regex(/^zmp_[A-Za-z0-9_-]{43}$/), expiresAt: z.string().datetime(),
+  accountId: uuid, serverTime: z.string().datetime(),
+  /** The last moment this machine can ask without a new sign-in. */
+  renewableUntil: z.string().datetime() }).strict();
+export type DeviceMachinePassReply = z.infer<typeof DeviceMachinePassReplySchema>;
 /** Who decided a paired machine's command: its terminal, an approver's signed statement, or its Always allow. Display only. */
 export const DEVICE_APPROVAL_VIAS = ["terminal", "app", "always"] as const;
 /** A machine's decision on a command addressed to it, signed by its key over the request and its current binding.
@@ -45,6 +57,16 @@ export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["app
   approvedVia: z.enum(DEVICE_APPROVAL_VIAS).optional() }).strict();
 export type DeviceMachineClaimRequest = z.infer<typeof DeviceMachineClaimRequestSchema>;
 
+/** X-Zeros-Client-Features opt-in: paired machines carry `online`. */
+export const MACHINE_PRESENCE_FEATURE = "machine-presence-v1";
+export const MACHINE_CONNECT_FEATURE = "machine-connect-v1";
+/** X-Zeros-Client-Features opt-in: paired machines carry `alwaysAllowed`. */
+export const MACHINE_ALWAYS_ALLOW_FEATURE = "machine-always-allow-v1";
+/** The approvals list also names requests this app may not answer (`elsewhere`). */
+export const APPROVALS_ELSEWHERE_FEATURE = "approvals-elsewhere-v1";
+/** A paired machine says whether its Always allow is on for any workspace; the answer, whether its person asked it to ask each time. */
+export const DeviceMachineAlwaysAllowRequestSchema = z.object({ on: z.boolean() }).strict();
+export const DeviceMachineAlwaysAllowReplySchema = z.object({ askEachTime: z.boolean() }).strict();
 export const DeviceMachineSchema = z.object({
   machineId: uuid, name: DeviceMachineNameSchema, platform: z.enum(DEVICE_MACHINE_PLATFORMS), shell: z.enum(DEVICE_MACHINE_SHELLS),
   /** Grouping only: the same per-account hash a Mac app sends as its machine id, or null. */
@@ -52,6 +74,10 @@ export const DeviceMachineSchema = z.object({
   /** True when the machine is bound to the login that asked. */
   current: z.boolean(),
   sessionExpiresAt: iso.nullable(), createdAt: iso, lastSeenAt: iso.nullable(),
+  /** Only for a client that names MACHINE_PRESENCE_FEATURE: an older `zeros` refuses fields it doesn't know. */
+  online: z.boolean().optional(),
+  /** What the machine last said. Only for a client that names MACHINE_ALWAYS_ALLOW_FEATURE. */
+  alwaysAllowed: z.boolean().optional(),
 }).strict();
 export type DeviceMachine = z.infer<typeof DeviceMachineSchema>;
 export const DeviceMachinesReplySchema = z.object({ machines: z.array(DeviceMachineSchema).max(DEVICE_MACHINE_LIMITS.listed) }).strict();
@@ -70,7 +96,9 @@ export type DeviceMachineProof =
   | { action: "confirm"; userId: string; pairingId: string; sessionId: string; approverKey: string; approverNonce: string; machineNonce: string }
   /** This machine's decision on one command, under the registration and instance that received it. */
   | { action: "claim"; userId: string; machineId: string; sessionId: string; deviceId: string; registrationId: string; instanceId: string;
-      requestId: string; decision: "approve" | "deny" };
+      requestId: string; decision: "approve" | "deny" }
+  /** Without a sign-in: a pass for its own command routes, or the end of the sign-in it was paired under. */
+  | { action: "pass" | "end"; machineId: string; sessionId: string; at: string };
 
 /**
  * The exact bytes a machine key signs. Both sides rebuild them from the fields they hold, never from bytes the other
@@ -86,7 +114,8 @@ export function deviceMachineProofMessage(proof: DeviceMachineProof): Uint8Array
       proof.shell, proof.hardwareHash, proof.machineId]
     : proof.action === "claim" ? [proof.userId, proof.machineId, proof.sessionId, proof.deviceId, proof.registrationId, proof.instanceId,
       proof.requestId, proof.decision]
-    : [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey, proof.approverNonce, proof.machineNonce];
+    : proof.action === "confirm" ? [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey, proof.approverNonce, proof.machineNonce]
+    : [proof.machineId, proof.sessionId, proof.at];
   return new TextEncoder().encode(JSON.stringify([DEVICE_MACHINE_PROOF_CONTEXT, proof.action, ...fields]));
 }
 
@@ -160,7 +189,15 @@ export const DeviceApprovalViewSchema = z.object({
   challenge: DeviceApprovalChallengeSchema, createdAt: iso, approvalDeadline: iso,
 }).strict();
 export type DeviceApprovalView = z.infer<typeof DeviceApprovalViewSchema>;
-export const DeviceApprovalsReplySchema = z.object({ approvals: z.array(DeviceApprovalViewSchema).max(DEVICE_APPROVAL_LIMITS.listed) }).strict();
+/** What an app that may not answer learns of a waiting request: where it waits, never what it would run. */
+export const DeviceApprovalElsewhereSchema = z.object({ requestId: uuid, workspaceId: uuid, chatId: z.string().min(1).max(256),
+  machine: z.object({ id: uuid, name: DeviceMachineNameSchema }).strict(), approvalDeadline: iso }).strict();
+export type DeviceApprovalElsewhere = z.infer<typeof DeviceApprovalElsewhereSchema>;
+/** `elsewhere`: only for a client that names APPROVALS_ELSEWHERE_FEATURE, from a server that knows it. */
+export const DeviceApprovalsReplySchema = z.object({ approvals: z.array(DeviceApprovalViewSchema).max(DEVICE_APPROVAL_LIMITS.listed),
+  elsewhere: z.array(DeviceApprovalElsewhereSchema).max(DEVICE_APPROVAL_LIMITS.listed).optional(),
+  /** Commands for another workspace: only for an app that registered with WORKSPACE_COMMAND_APPROVALS_FEATURE. */
+  workspaces: z.array(WorkspaceCommandApprovalViewSchema).max(DEVICE_APPROVAL_LIMITS.listed).optional() }).strict();
 /** The person's approver keys that were revoked. A machine only removes these pins; nothing here can add one. */
 export const DeviceApproverRevocationsReplySchema = z.object({ revoked: z.array(DeviceApproverKeyIdSchema).max(DEVICE_APPROVAL_LIMITS.revocations) }).strict();
 
@@ -226,6 +263,18 @@ export const DevicePairingAppViewSchema = z.object({ pairingId: uuid, state: z.e
     shell: z.enum(DEVICE_MACHINE_SHELLS), hardwareHash: z.string().nullable() }).strict().nullable(),
   machineNonce: DevicePairingNonceSchema.nullable(), approverNonce: DevicePairingNonceSchema.nullable(),
   deviceConfirmed: z.boolean(), appConfirmed: z.boolean(), machineId: uuid.nullable() }).strict();
+
+/** What the redeeming device shows before its person agrees. A route of its own: an older `zeros` refuses new fields in the view. */
+export const DevicePairingAboutSchema = z.object({ account: z.string(), organization: z.string() }).strict();
+/** The person's paired computers a workspace may ask for commands until `expiresAt`, which each use moves. */
+export const WorkspaceMachinesReplySchema = z.object({ machines: z.array(z.object({ machineId: uuid, name: DeviceMachineNameSchema,
+  platform: z.enum(DEVICE_MACHINE_PLATFORMS), reachable: z.boolean(),
+  /** Absent where it isn't connected here. */
+  expiresAt: iso.optional(),
+  /** Only for a client that names MACHINE_CONNECT_FEATURE, which also gets the person's paired computers that aren't connected here. */
+  connected: z.boolean().optional() }).strict()).max(DEVICE_MACHINE_LIMITS.listed) }).strict();
+export const WorkspaceMachineConnectReplySchema = z.object({ expiresAt: iso }).strict();
+export type WorkspaceMachine = z.infer<typeof WorkspaceMachinesReplySchema>["machines"][number];
 
 /** What both sides of a device pairing compare: the pairing, both public keys and both nonces, in a fixed order. */
 export type DevicePairingTranscript = { pairingId: string; approverKey: string; machineKey: string; approverNonce: string; machineNonce: string };

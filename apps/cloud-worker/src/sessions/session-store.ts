@@ -56,6 +56,8 @@ export interface InboxEntry extends PromptInput {
   error?: string;
   failure?: BridgeAgentFailure;
   cancelRequested?: boolean;
+  /** The control plane stopped accepting this machine while the turn ran: it ends interrupted, not as a Stop. */
+  accessEnded?: true;
   historyRemoved?: true;
 }
 export interface SteerReceipt extends Omit<PromptInput, "startedAt"> {
@@ -381,7 +383,7 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
         if (entry.state === "running" || entry.state === "queued" && entry.outbox?.dispatchId) {
           entry.state = "interrupted";
           entry.error = "The worker restarted before this turn finished. Send a new message to continue.";
-          endInterruptedTurn(value, entry.userMessageId, entry.cancelRequested ? "cancelled" : "failed");
+          endInterruptedTurn(value, entry.userMessageId, entry.cancelRequested && !entry.accessEnded ? "cancelled" : "failed");
         }
       }
       for (const receipt of value.steers) {
@@ -447,6 +449,8 @@ export class SessionStore {
   private readonly stubs = new Map<string, { payload: string; at: number }>();
   private stubChars = 0;
   private readonly sessions = new Map<string, SessionData>();
+  /** Chats whose number the control plane gave this process. */
+  private readonly numberedChats = new Set<string>();
   private readonly unreadableFiles = new Set<string>();
   private readonly pending = new Map<string, Promise<unknown>>();
   private readonly listeners = new Set<(change: SessionChange) => void>();
@@ -1233,7 +1237,7 @@ export class SessionStore {
             existing.reviewerUserId !== input.reviewerUserId ||
             existing.senderUserId !== undefined && input.senderUserId !== undefined && existing.senderUserId !== input.senderUserId)
           throw new Error("That message was already submitted with different content.");
-        if (!input.planReview && input.outbox) advanceDeliveryEpoch(draft, input.outbox.epoch);
+        if (!input.planReview && input.outbox) this.numbered(draft, input.outbox.epoch);
         if (input.outbox) existing.outbox = { ...input.outbox, ...existing.outbox, deliveryId: input.outbox.deliveryId,
           acknowledged: false, reported: undefined };
         if (input.senderUserId) existing.senderUserId ??= input.senderUserId;
@@ -1246,7 +1250,7 @@ export class SessionStore {
           throw new WorkspaceError("session-expired", "This plan is no longer waiting for your review.");
         if (draft.inbox.some(entry => entry.planReview?.id === waiting.id && (entry.state === "queued" || entry.state === "running")))
           throw new WorkspaceError("session-expired", "A decision for this plan is already awaiting confirmation.");
-      } else if (input.outbox) advanceDeliveryEpoch(draft, input.outbox.epoch);
+      } else if (input.outbox) this.numbered(draft, input.outbox.epoch);
       const entry: InboxEntry = { ...input, state: "queued" };
       draft.continuation = (draft.continuation ?? 0) + 1;
       // A new explicit Send resumes Stop's pause and takes precedence over
@@ -1275,7 +1279,7 @@ export class SessionStore {
       const entry = draft.inbox.find((entry) => entry.requestId === requestId);
       if (!entry || (entry.state !== "running" && !(entry.outbox && entry.state === "queued"))) return;
       if (entry.outbox && !entry.planReview) recordUser(draft, entry);
-      entry.state = entry.cancelRequested || response?.stopReason === "cancelled" ? "cancelled" : error ? "failed" : "completed";
+      entry.state = entry.accessEnded ? "interrupted" : entry.cancelRequested || response?.stopReason === "cancelled" ? "cancelled" : error ? "failed" : "completed";
       entry.response = entry.state === "cancelled" ? { ...response, stopReason: "cancelled" } : response;
       entry.error = error;
       if (entry.state === "failed" && failure) entry.failure = failure;
@@ -1339,7 +1343,8 @@ export class SessionStore {
     await this.update(chatId, draft => {
       const entry = draft.inbox.find(value => value.requestId === requestId);
       if (!entry?.outbox || entry.state !== "running") return;
-      if (entry.cancelRequested || cancelled) entry.state = "cancelled";
+      if (entry.accessEnded) entry.state = "interrupted";
+      else if (entry.cancelRequested || cancelled) entry.state = "cancelled";
       else if (outcome === "queued") { entry.state = "queued"; entry.outbox.steerDeclined = true; }
       else if (outcome === "delivered") { entry.state = "completed"; entry.outbox.accepted = true; recordUser(draft, entry, turnId); }
       else entry.state = "interrupted";
@@ -1360,15 +1365,27 @@ export class SessionStore {
     });
   }
 
-  async stopOutbox(chatId: string, epoch: string): Promise<void> {
+  /** Null ends everything saved and leaves the chat's number alone. Only the control plane gives one: a higher number
+   * of its own would make this machine drop every later message. */
+  async stopOutbox(chatId: string, epoch: string | null): Promise<void> {
     if (!this.metadata(chatId)?.chat) return;
     await this.update(chatId, draft => {
-      advanceDeliveryEpoch(draft, epoch);
-      for (const entry of draft.inbox) if (entry.outbox && BigInt(entry.outbox.epoch) < BigInt(epoch)) {
-        if (entry.state === "queued") entry.state = "cancelled";
+      if (epoch !== null) this.numbered(draft, epoch);
+      for (const entry of draft.inbox) if (entry.outbox && (epoch === null || BigInt(entry.outbox.epoch) < BigInt(epoch))) {
+        // Nobody asked to stop what lost access ends, unless a Stop came first.
+        if (epoch === null && entry.state === "running" && !entry.cancelRequested) entry.accessEnded = true;
+        if (entry.state === "queued") entry.state = epoch === null ? "interrupted" : "cancelled";
         if (entry.state === "running" || entry.state === "cancelled") entry.cancelRequested = true;
       }
     });
+  }
+
+  /** The control plane's own number for this chat. It never falls, so a higher one saved before this process started was
+   * raised here by an earlier version. The control plane's counts. */
+  private numbered(draft: SessionData, epoch: string): void {
+    if (!this.numberedChats.has(draft.chatId) && BigInt(epoch) < BigInt(draft.deliveryEpoch ?? "0")) draft.deliveryEpoch = epoch;
+    advanceDeliveryEpoch(draft, epoch);
+    this.numberedChats.add(draft.chatId);
   }
 
   deliveryEpoch(chatId: string): string { return this.sessions.get(chatId)?.deliveryEpoch ?? "0"; }

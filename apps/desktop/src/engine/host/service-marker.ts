@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { readPrivateFile, removePrivateFile, writePrivateFile, type PrivateFileDeps } from "./private-file";
 import { isPermanentServiceExit, SERVICE_EXIT } from "./service-exit";
+import { wordsHere } from "../../cli-place";
 
 export const SERVICE_MARKER_FILE = "service-stopped";
 
@@ -46,7 +47,7 @@ export function serviceStopReason(code: number, profile: string): { meaning: str
     case SERVICE_EXIT.relayRoomGone:
       return {
         meaning: "Relay no longer has this host's room.",
-        clear: `Free it with zeros host remove-room, start the host once in a terminal with --preview to reserve a new room, then ${start}`,
+        clear: wordsHere(`Free it with zeros host remove-room, start the host once in a terminal with --preview to reserve a new room, then ${start}`),
       };
     case SERVICE_EXIT.needsSignIn:
       return { meaning: "The sign-in session expired.", clear: `zeros login, then ${start}` };

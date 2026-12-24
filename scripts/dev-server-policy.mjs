@@ -12,7 +12,12 @@ export function isPrivateDevPath(file) {
     part.toLowerCase().startsWith(".env.") || /\.(?:crt|pem|key|p12|pfx|cer|der|db|sqlite|db-wal|db-shm)$/i.test(part));
 }
 
-const within = (root, file) => file === root || file.startsWith(root + path.sep);
+/** Vite names files with `/` on Windows too, whose paths have `\\` and no upper or lower case of their own. */
+export function withinDevRoot(root, file, paths = path) {
+  const plain = value => paths.sep === "\\" ? paths.resolve(value).toLowerCase() : paths.resolve(value);
+  const base = plain(root), at = plain(file);
+  return at === base || at.startsWith(base + paths.sep);
+}
 
 /** Shared by the two Vite apps. Defaults remain usable without a network.
  * A protected remote preview explicitly names its bind address and hosts. */
@@ -31,10 +36,10 @@ export function developmentServerOptions(allow, env = process.env) {
 export function developmentFileBoundary(allow) {
   const roots = allow.map(value => path.resolve(value));
   const permitted = file => {
-    if (isPrivateDevPath(file) || !roots.some(root => within(root, file))) return false;
+    if (isPrivateDevPath(file) || !roots.some(root => withinDevRoot(root, file))) return false;
     try {
       const real = realpathSync(file);
-      return !isPrivateDevPath(real) && roots.some(root => within(root, real));
+      return !isPrivateDevPath(real) && roots.some(root => withinDevRoot(root, real));
     } catch { return true; }
   };
   return {

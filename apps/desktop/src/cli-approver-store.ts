@@ -12,13 +12,13 @@ import { acquireHostProfileLock, HostProfileBusyError } from "./engine/host/prof
 import { hostProfileLayout } from "./engine/host/profile";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./engine/host/private-file";
 import { sealedKeyStore, SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
+import { isPlaceName } from "./cli-place";
 
-const LEASE_NAME = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})-[0-9a-f]{12}$/;
 const PKCS8_ED25519 = Buffer.from("302e020100300506032b657004220420", "hex");
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const ApproverRecordSchema = z.strictObject({
-  version: z.literal(1), lease: z.string().regex(LEASE_NAME), publicKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  version: z.literal(1), lease: z.string().refine(isPlaceName), publicKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   /** The Zeros account whose approvals this key signs; another login's never use it. */
   accountId: z.string().min(1).max(256),
   /** This approver's command registration, once it has one: what the control plane checks it by. */
@@ -42,7 +42,7 @@ const keyStore = (lease: string) => sealedKeyStore({
   credential: "zeros-cli-approver-",
   context: "zeros.cli.approver-key.v1",
   field: "approver",
-  binding: z.string().regex(LEASE_NAME),
+  binding: z.string().refine(isPlaceName),
   words: { thing: "approver key", aThing: "an approver key", owner: "Dev approver", act: "approve commands on computers paired with it",
     storeCommand: "zeros machine approver pair" },
 });
@@ -56,7 +56,7 @@ function signerOf(seed: Buffer): ApproverSigner {
 
 /** The Dev approver for `lease`, held under its own lock until `release`. `store`: tests pass a Linux user-file store. */
 export function openApproverStore(home: string, lease: string, store: SealedKeyStoreDeps = {}) {
-  if (!LEASE_NAME.test(lease)) throw new Error("Invalid preview");
+  if (!isPlaceName(lease)) throw new Error("Invalid preview");
   const { root, check } = vaultRoot(home);
   let lock: { release(): void };
   try { lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, lease + ".approver.lock") }); } catch (error) {

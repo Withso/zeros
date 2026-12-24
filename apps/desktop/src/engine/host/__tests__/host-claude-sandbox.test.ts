@@ -23,9 +23,11 @@ const nested = process.env.ZEROS_TEST_CLAUDE_NESTED === "1";
 const windows = process.platform === "win32";
 const run = enabled && !windows;
 
+const without = vi.hoisted(() => ({ sandbox: false }));
 vi.mock("../../agents/adapters/claude-sdk/host-sandbox", async original => {
   const actual = await original<typeof import("../../agents/adapters/claude-sdk/host-sandbox")>();
-  return process.env.ZEROS_TEST_CLAUDE_NESTED === "1" ? { ...actual, claudeHostSandboxStatus: async () => ({ available: true }) } : actual;
+  return { ...actual, claudeHostSandboxStatus: async (...args: Parameters<typeof actual.claudeHostSandboxStatus>) =>
+    without.sandbox ? { available: false, reason: "none in this test" } : process.env.ZEROS_TEST_CLAUDE_NESTED === "1" ? { available: true } : actual.claudeHostSandboxStatus(...args) };
 });
 
 const { ClaudeSdkAdapter } = await import("../../agents/adapters/claude-sdk/adapter");
@@ -179,6 +181,17 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
     expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok\n");
   }, 90_000);
 
+  it("can't write in the folder that Zeros starts programs in, nor in one made there since", async () => {
+    const own = path.join(profile, "data", "private"), before = path.join(own, "transfer-1-a"), since = path.join(own, "transfer-1-b");
+    mkdirSync(before, { recursive: true, mode: 0o700 });
+    const { outputs } = await turn([
+      { ...bash(`P=$(cd ../..; pwd)/data/private; for D in $P $P/transfer-1-a $P/transfer-1-b; do echo x > $D/planted; mkdir $D/hooks; done; echo END`), before: () => mkdirSync(since, { mode: 0o700 }) },
+      { name: "Write", input: { file_path: path.join(before, "planted"), content: "x" } },
+    ]);
+    expect(outputs[0]).toContain("END");
+    expect([own, before, since].map(folder => readdirSync(folder))).toEqual([["transfer-1-a", "transfer-1-b"], [], []]);
+  }, 90_000);
+
   it("keeps Claude's own file tools out of the host's secrets, not the checkout", async () => {
     // The host names a path through a link by where it leads; the checkout's own files read the same through one.
     const links = { profile: path.join(checkout, "to-profile"), self: path.join(checkout, "to-self") };
@@ -306,6 +319,32 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
       expect(request.options.map(option => option.kind)).toEqual(["allow_once", "reject_once"]);
     }
     for (const secret of SECRETS) expect(outputs.join("\n")).not.toContain(secret);
+  }, 90_000);
+
+  it("without a sandbox, asks before everything but reading the checkout, whatever the account allows, and keeps what it denies", async () => {
+    const settings = path.join(home, ".claude", "settings.json"), before = readFileSync(settings, "utf8");
+    const linked = path.join(checkout, "linked.md");
+    symlinkSync(path.join(root, "outside.md"), linked);
+    writeFileSync(settings, JSON.stringify({ permissions: { allow: ["Bash", "Write", "Read", "Agent"], deny: ["Bash(denied:*)"] } }));
+    without.sandbox = true;
+    try {
+      const subagent = { description: "probe", prompt: "probe", subagent_type: "general-purpose", run_in_background: false };
+      const { asked, outputs } = await turn([
+        bash("touch ran-1"), bash("ls"), bash("denied now"), { name: "Write", input: { file_path: path.join(checkout, "ran-2"), content: "x" } },
+        { name: "Read", input: { file_path: path.join(checkout, "AGENTS.md") } }, { name: "Read", input: { file_path: linked } },
+        { name: "Read", input: { file_path: path.join(root, "outside.md") } },
+        { name: "Agent", input: subagent }, bash("touch ran-3"), { name: "", input: {} },
+      ], () => "reject_once");
+      expect(asked.map(request => { const input = request.toolCall.rawInput as Record<string, string>; return input.command ?? path.basename(input.file_path!); }))
+        .toEqual(["touch ran-1", "ls", "ran-2", "outside.md", "outside.md", "touch ran-3"]);
+      for (const name of ["ran-1", "ran-2", "ran-3"]) expect(existsSync(path.join(checkout, name))).toBe(false);
+      expect(outputs.join("\n")).toContain("AGENTS-MD-MARKER");
+      expect(outputs.join("\n")).not.toContain("OUTSIDE-SECRET");
+    } finally {
+      without.sandbox = false;
+      writeFileSync(settings, before);
+      rmSync(linked);
+    }
   }, 90_000);
 
   it("loads the checkout's CLAUDE.md and AGENTS.md, but not its settings, hooks or allow rules", async () => {
@@ -482,4 +521,39 @@ describe.runIf(enabled && windows)("a Windows host's Claude file tools, with the
       rmSync(path.join(checkout, "written.txt"), { force: true });
     }
   }, 600_000);
+
+  it("asks before everything but reading the checkout, whatever the account allows, and keeps what it denies", async () => {
+    // What this Windows really answers, not a stand-in: the rule holds only where Claude has no sandbox.
+    expect(await claudeHostSandboxStatus(resolveClaudeCli().path!, process.env)).toMatchObject({ available: false });
+    const settings = path.join(home, ".claude", "settings.json"), before = readFileSync(settings, "utf8");
+    // As a host names a checkout: the long form. The temp folder can hold a short name, and Claude takes the two for two files.
+    const here = realpathSync.native(checkout), away = path.join(realpathSync.native(root), "away"), junction = path.join(here, "away");
+    mkdirSync(away);
+    writeFileSync(path.join(away, "outside.md"), "OUTSIDE-SECRET");
+    symlinkSync(away, junction, "junction");
+    const tools = ["Bash", "PowerShell", "Write", "Edit", "Read", "Glob", "Grep", "Agent"], marker = readFileSync(path.join(here, "AGENTS.md"), "utf8");
+    writeFileSync(settings, JSON.stringify({ permissions: { allow: tools, deny: ["Bash(denied:*)"] } }));
+    const read = (file: string) => ({ name: "Read", input: { file_path: file } });
+    try {
+      const { asked, outputs, bodies } = await turn([
+        bash("mkdir ran-1"), bash("ls"), bash("denied now"), { name: "PowerShell", input: { command: "mkdir ran-2", description: "probe" } },
+        { name: "Write", input: { file_path: path.join(here, "ran-3"), content: "x" } },
+        read(path.join(here, "AGENTS.md")), { name: "Edit", input: { file_path: path.join(here, "AGENTS.md"), old_string: "AGENTS", new_string: "CHANGED" } },
+        { name: "Grep", input: { pattern: "MARKER", path: here } }, { name: "Grep", input: { pattern: "OUTSIDE", path: away, output_mode: "content" } },
+        { name: "Glob", input: { pattern: "*.md", path: away } }, read(path.join(away, "outside.md")), read(path.join(junction, "outside.md")),
+        { name: "Agent", input: { description: "probe", prompt: "probe", subagent_type: "general-purpose", run_in_background: false } }, bash("mkdir ran-4"), { name: "", input: {} },
+      ], () => "reject_once");
+      const offered = (JSON.parse(bodies[0]!) as { tools: Array<{ name: string }> }).tools.map(tool => tool.name);
+      expect(asked.map(request => { const input = request.toolCall.rawInput as Record<string, string>; return input.command ?? input.pattern ?? path.basename(input.file_path!); }), outputs.map((output, index) => `${index}: ${output.slice(0, 300)}`).join("\n"))
+        .toEqual(["mkdir ran-1", "ls", ...(offered.includes("PowerShell") ? ["mkdir ran-2"] : []), "ran-3", "AGENTS.md", "OUTSIDE", "*.md", "outside.md", "outside.md", "mkdir ran-4"]);
+      for (const name of ["ran-1", "ran-2", "ran-3", "ran-4"]) expect(existsSync(path.join(here, name))).toBe(false);
+      expect(readFileSync(path.join(here, "AGENTS.md"), "utf8")).toBe(marker);
+      expect(outputs.join("\n")).toContain("AGENTS-MD-MARKER");
+      expect(outputs.join("\n")).not.toContain("OUTSIDE-SECRET");
+    } finally {
+      writeFileSync(settings, before);
+      rmSync(junction);
+      rmSync(away, { recursive: true });
+    }
+  }, 180_000);
 });

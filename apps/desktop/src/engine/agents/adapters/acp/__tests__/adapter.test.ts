@@ -3,14 +3,14 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContentBlock, RequestPermissionResponse, SessionNotification, SessionUpdate } from "@zeros/protocol/agent-events";
 import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { resolveAgentCapabilityPorts } from "../../../capabilities";
 import type { AgentGatewayEvents } from "../../../types";
 import { acpCredentialSnapshot, acpCredentialUnavailable, providerCredential, seedProviderCredentials } from "../../../provider-credentials";
-import type { AcpProviderDescriptor } from "../descriptor";
+import type { AcpProviderDescriptor, AcpSessionGuard } from "../descriptor";
 import { acpManifestEntry, createAcpAdapter, discoverAcpSessionOptions } from "../index";
 
 const fixture = fileURLToPath(new URL("./fake-agent.mjs", import.meta.url));
@@ -1288,13 +1288,92 @@ it("reaps an idle process and reopens its native session for the next prompt", a
 it("refuses to start or run a turn while the provider rejects the checkout, before the agent sees either", async () => {
   const refuse = join(cwd, "refuse");
   const { adapter, opts, prompt } = setup({
-    checkCheckout: async dir => { if (existsSync(join(dir, "refuse"))) throw new Error("Checkout refused"); },
+    checkoutRefusal: async dir => existsSync(join(dir, "refuse")) ? "Checkout refused" : undefined,
   });
   await writeFile(refuse, "");
-  await expect(adapter.newSession(opts)).rejects.toThrow("Checkout refused");
+  const refused = (stage: string) => ({ failure: { kind: "protocol-error", stage, message: "Checkout refused" } });
+  await expect(adapter.newSession(opts)).rejects.toMatchObject(refused("newSession"));
   await rm(refuse);
   await adapter.newSession(opts);
   await writeFile(refuse, "");
-  await expect(prompt("hello")).rejects.toThrow("Checkout refused");
+  await expect(prompt("hello")).rejects.toMatchObject(refused("prompt"));
   expect((await calls()).filter(call => call.method === "session/prompt")).toEqual([]);
+});
+
+describe("a session with a guard", () => {
+  const guarded = (guard: AcpSessionGuard) => setup({ launch: ({ cwd, env }) => ({ cwd, env: { FIXTURE_AUDIT: "1", ...env }, args: [fixture], guard }) });
+  const opened = async () => (await calls()).filter(call => /^session\/(new|load|resume)$/.test(call.method)).length;
+
+  it("opens the chat's own only once the guard has checked, and shows nothing of the check", async () => {
+    let checked: unknown;
+    const { adapter, opts, updates } = guarded({ decide: () => "ask", check: async request => {
+      checked = await request("session/new", { cwd, mcpServers: [] });
+      expect(await opened()).toBe(1);
+    } });
+    const { session } = await adapter.newSession({ ...opts, env: { FIXTURE_COMMAND_CATALOG: "1" } });
+    expect(await opened()).toBe(2);
+    expect(session.providerBinding.resumeId).not.toBe((checked as { sessionId: string }).sessionId);
+    expect(updates().filter(update => update.sessionUpdate === "available_commands_update")).toHaveLength(1);
+  });
+
+  it("opens none, and ends the process, when the check fails", async () => {
+    const { adapter, opts } = guarded({ decide: () => "ask", check: async () => { throw new Error("limits missing"); } });
+    await expect(adapter.newSession(opts)).rejects.toThrow("limits missing");
+    expect(await opened()).toBe(0);
+  });
+
+  it("says to sign in when the check meets no sign-in", async () => {
+    const { adapter, opts } = guarded({ decide: () => "ask", check: async request => { await request("session/load", { sessionId: "x", cwd, mcpServers: [] }); } });
+    await expect(adapter.newSession({ ...opts, env: { FIXTURE_LOAD_ERROR: "-32000" } })).rejects.toMatchObject({ failure: { kind: "auth-required" } });
+  });
+
+  it("answers itself only what the guard allows, once", async () => {
+    let said: "allow" | "ask" = "allow";
+    const decide = vi.fn(() => said);
+    const { adapter, opts, prompt, emit } = guarded({ decide, check: async () => {} });
+    await adapter.newSession(opts);
+    expect((await prompt("gate")).stopReason).toBe("end_turn");
+    expect(emit.onPermissionRequest).not.toHaveBeenCalled();
+    said = "ask";
+    const turn = prompt("gate");
+    await vi.waitFor(() => expect(emit.onPermissionRequest).toHaveBeenCalledTimes(1));
+    const [, permissionId] = emit.onPermissionRequest.mock.calls[0]!;
+    resolveAgentCapabilityPorts(adapter).interaction!.respondToPermission!({ permissionId, response: { outcome: { outcome: "cancelled" } } });
+    await turn;
+    const outcomes = (await calls()).filter(call => call.method === "permission reply").map(call => call.outcome);
+    expect(outcomes).toEqual([{ outcome: "selected", optionId: "this-edit" }, { outcome: "cancelled" }]);
+    // One that offers no single yes is a person's to answer.
+    said = "allow";
+    void prompt("persistent gate").catch(() => {});
+    await vi.waitFor(() => expect(emit.onPermissionRequest).toHaveBeenCalledTimes(2));
+  });
+
+  it("stops the turn at the first tool that ran without a question where its mode asks", async () => {
+    const unasked = vi.fn((_tool: string, _modeId: string | undefined, _input?: unknown): string | undefined => "It didn't ask.");
+    const { adapter, opts, prompt, updates } = guarded({ decide: () => "allow", check: async () => {}, unasked });
+    await adapter.newSession(opts);
+    const said = () => updates().filter(update => update.sessionUpdate === "error_notice").map(update => update.message);
+    const cancelled = async () => (await calls()).filter(call => call.method === "session/cancel").length;
+    // One it asked about, even if Zeros answered.
+    await prompt("gate");
+    expect(unasked).not.toHaveBeenCalled();
+    await prompt("matrix", { turnId: "turn-b" });
+    // The agent may end its turn before it has read the cancel.
+    await vi.waitFor(async () => expect([said(), await cancelled()]).toEqual([["It didn't ask."], 1]));
+    expect(unasked.mock.calls[0]).toEqual(["read_file", "build", { path: "notes.md" }]);
+    unasked.mockReturnValue(undefined);
+    await prompt("matrix", { turnId: "turn-c" });
+    unasked.mockClear();
+    await resolveAgentCapabilityPorts(adapter).runtimeConfiguration!.setConfigOption!({ sessionId: opts.executionId, configId: permissionPosture, value: "bypass" });
+    await prompt("matrix", { turnId: "turn-d" });
+    expect(unasked).not.toHaveBeenCalled();
+    expect([said(), await cancelled()]).toEqual([["It didn't ask."], 1]);
+  });
+
+  it("takes nothing that a restored chat replays for such a tool", async () => {
+    const { adapter, opts, updates } = guarded({ decide: () => "ask", check: async () => {}, unasked: () => "It didn't ask." });
+    await adapter.loadSession({ ...opts, providerBinding: providerBindingForResume("fixture", "imported-native-session"), hasLocalTranscript: false, env: { FIXTURE_REPLAY_TOOL: "1" } });
+    expect(updates()).toContainEqual(expect.objectContaining({ sessionUpdate: "tool_call", toolCallId: "earlier" }));
+    expect(updates()).not.toContainEqual(expect.objectContaining({ sessionUpdate: "error_notice" }));
+  });
 });

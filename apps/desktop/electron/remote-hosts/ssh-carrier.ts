@@ -3,8 +3,8 @@ import { createPublicKey, randomUUID } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, unlinkSync, writeSync,
 } from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { createPrivateDirectory } from "../../src/engine/env/private-directory";
 import { Duplex, type Readable, Writable } from "node:stream";
 import { HOST_ATTACH_EXIT, HOST_ATTACH_NOT_RUNNING_LINE } from "../../src/engine/host/attach-contract";
 
@@ -59,7 +59,7 @@ export interface SshCarrierOptions {
   agentSocket?: string | null;
   /** How long close() waits for ssh to exit before it is killed. */
   closeGraceMs?: number;
-  /** Where each run's private known_hosts folder is made; the system temporary folder by default. */
+  /** Where each run's private known_hosts folder is made; Zeros' own private folder by default. */
   sessionDirectory?: string;
 }
 
@@ -406,10 +406,10 @@ export function forgetSshHostPin(pinDirectory: string, alias: string, uid: numbe
  * pin that was checked, so a pin store changed after selection does not
  * change what this run trusts.
  */
-function sessionKnownHosts(base: string, alias: string, pin: SshHostPin): { file: string; dispose: () => void } {
-  assertSshPath(base);
+function sessionKnownHosts(base: string | undefined, alias: string, pin: SshHostPin): { file: string; dispose: () => void } {
+  if (base !== undefined) assertSshPath(base);
   if (!sshHostKeyValid(pin.algorithm, pin.key)) throw new SshCarrierError("The host key is not valid.");
-  const dir = mkdtempSync(path.join(base, "zeros-ssh-"));
+  const dir = base === undefined ? createPrivateDirectory("zeros-ssh-") : mkdtempSync(path.join(base, "zeros-ssh-"));
   const dispose = () => rmSync(dir, { recursive: true, force: true });
   try {
     const file = path.join(dir, "known_hosts");
@@ -486,7 +486,7 @@ export function openSshCarrier(
   const agentSocket = options.agentSocket === undefined ? process.env.SSH_AUTH_SOCK : options.agentSocket;
   const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", LC_ALL: "C" };
   if (agentSocket) env.SSH_AUTH_SOCK = agentSocket;
-  const known = sessionKnownHosts(options.sessionDirectory ?? os.tmpdir(), target.hostKeyAlias, pin);
+  const known = sessionKnownHosts(options.sessionDirectory, target.hostKeyAlias, pin);
   let child: ChildProcessByStdio<Writable, Readable, Readable>;
   try {
     child = spawn(sshPath, sshCarrierArgs(target, pin, known.file), {

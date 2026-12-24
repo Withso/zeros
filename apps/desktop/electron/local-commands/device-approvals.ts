@@ -8,21 +8,24 @@
 // that shows this app one command and delivers another to the machine gets a signature the machine refuses.
 //
 // Every field the digest covers must be shown to the person in full before they decide: escaped like the CLI's shownText
-// (controls, escape sequences, bidirectional overrides made visible), never truncated, never summarised. The approval
-// surface (E6b) shows `decision(...).shown` and nothing else as what will run.
+// (controls, escape sequences, bidirectional overrides made visible), never truncated, never summarised.
 //
-// The view's workspace name and title, chat title and machine name are not signed; only the ids are. The surface shows
-// workspace and chat names from this app's own records, looked up by id, and says so when it does not know the id.
+// The view's workspace name and title, chat title and machine name are not signed; only the ids are. The window puts the
+// question in the chat those ids name, and names a workspace it knows from its own list.
+//
+// A command for another Cloud workspace of the person waits in the same list, unsigned: the control plane decides that one
+// itself, from the signed-in app's answer to exactly the view it sent (its digest).
 import { createHash } from "node:crypto";
 import {
-  deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, type DeviceApprovalInput, type DeviceApprovalStatement,
+  deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, type DeviceApprovalElsewhere, type DeviceApprovalInput, type DeviceApprovalStatement,
   type DeviceApprovalView,
 } from "@zeros/protocol/device-commands";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
+import type { WorkspaceCommandApprovalView } from "@zeros/protocol/workspace-commands";
 import type { ApproverKeys } from "./approver-key";
 import type { DeviceControl } from "./control";
 
-type Control = Pick<DeviceControl, "deviceApprovals" | "deviceApprove">;
+type Control = Pick<DeviceControl, "deviceApprovals" | "deviceApprove" | "workspaceCommandAnswer">;
 export type DeviceApprovalDecision = "approve" | "approve_always" | "deny";
 
 /** A refusal main explains; `code` is closed. */
@@ -37,6 +40,7 @@ export type DeviceApprovalShown = { requestId: string; workspace: DeviceApproval
 export class AppDeviceApprovals {
   /** Per account: the views last listed, exactly as received. A decision signs only one of these. */
   private readonly listed = new Map<string, Map<string, DeviceApprovalView>>();
+  private readonly workspaces = new Map<string, Map<string, WorkspaceCommandApprovalView>>();
 
   constructor(private readonly deps: {
     control: Control;
@@ -54,12 +58,13 @@ export class AppDeviceApprovals {
     return { session, device };
   }
 
-  /** The person's waiting requests, each as it is shown and signed. */
-  async list(): Promise<DeviceApprovalShown[]> {
+  /** The person's waiting requests: those this app may answer, each as it is shown and signed, and where the others wait. */
+  async list(): Promise<{ shown: DeviceApprovalShown[]; workspaces: WorkspaceCommandApprovalView[]; elsewhere: DeviceApprovalElsewhere[] }> {
     const { session, device } = this.ready();
-    const { approvals } = await this.deps.control.deviceApprovals(device);
+    const { approvals, workspaces = [], elsewhere = [] } = await this.deps.control.deviceApprovals(device);
     this.listed.set(session.accountId, new Map(approvals.map(view => [view.requestId, view])));
-    return approvals.map(view => this.shown(view));
+    this.workspaces.set(session.accountId, new Map(workspaces.map(view => [view.requestId, view])));
+    return { shown: approvals.map(view => this.shown(view)), workspaces, elsewhere };
   }
 
   private shown(view: DeviceApprovalView): DeviceApprovalShown {
@@ -67,17 +72,26 @@ export class AppDeviceApprovals {
       input: deviceApprovalInput(view.input, view.machine), approvalDeadline: view.approvalDeadline };
   }
 
+  /** Answers for the view as this app listed it; Zeros refuses the answer if the request is another by then. */
+  private async answer(view: WorkspaceCommandApprovalView, decision: DeviceApprovalDecision): Promise<void> {
+    if (decision === "approve_always") throw new Error("A command for another workspace is approved once.");
+    const { session, device } = this.ready();
+    await this.deps.control.workspaceCommandAnswer(device, view.workspace.id, view.requestId, { decision, digest: view.digest });
+    this.workspaces.get(session.accountId)?.delete(view.requestId);
+  }
+
   /** Signs `decision` over the request as this app listed and showed it, and sends it. The machine runs a command only if
    * it holds the same input and challenge. */
-  async decide(requestId: string, decision: DeviceApprovalDecision): Promise<DeviceApprovalShown> {
+  async decide(requestId: string, decision: DeviceApprovalDecision): Promise<void> {
     const { session, device } = this.ready();
+    const other = this.workspaces.get(session.accountId)?.get(requestId);
+    if (other) return this.answer(other, decision);
     const view = this.listed.get(session.accountId)?.get(requestId);
     if (!view) throw new DeviceApprovalError("unknown", "This request is no longer waiting. Refresh and try again.");
     const signer = await this.deps.keys().load(session.accountId);
     if (!signer) throw new DeviceApprovalError("no_key", "This app has no approver key. Pair the device again from a Cloud chat.");
-    const shown = this.shown(view);
-    // The digest of exactly what is shown (`shown.input`), computed here.
-    const inputDigest = createHash("sha256").update(deviceApprovalInputMessage(shown.input)).digest("hex");
+    // The digest of exactly what is shown, computed here.
+    const inputDigest = createHash("sha256").update(deviceApprovalInputMessage(this.shown(view).input)).digest("hex");
     const issuedAt = new Date(this.deps.now?.() ?? Date.now()).toISOString();
     const signature = signer.sign(deviceApprovalMessage({ decision, userId: session.accountId, machineId: view.machine.id, requestId,
       workspaceId: view.workspace.id, chatId: view.chat.id, inputDigest, challenge: view.challenge, issuedAt }));
@@ -85,6 +99,5 @@ export class AppDeviceApprovals {
       signature };
     await this.deps.control.deviceApprove(device, view.workspace.id, requestId, statement);
     this.listed.get(session.accountId)?.delete(requestId);
-    return shown;
   }
 }

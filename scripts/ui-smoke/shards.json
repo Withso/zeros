@@ -32,10 +32,14 @@
     "design-shadow-layers",
     "design-gpu-canvas",
     "cloud-workspace-details",
+    "file-links",
     "team-sharing",
     "team-writing",
     "cloud-projects",
-    "customize-redesign"
+    "customize-redesign",
+    "codex-transcript",
+    "codex-runtime-ui",
+    "design-pages"
   ],
   [
     "design-playback",
@@ -43,12 +47,9 @@
     "design-live-page",
     "design-ask-agent",
     "local-storage",
-    "app-sidebar",
     "bots",
     "terminal-workbench",
-    "codex-transcript",
     "claude-runtime-ui",
-    "codex-runtime-ui",
     "shared-default-model",
     "design-canvas-refinements",
     "sticky-bottom",
@@ -63,7 +64,6 @@
     "dialog-chrome",
     "permission-hints",
     "folder-workspace",
-    "composer-editor",
     "composer-send-failures",
     "cloud-create-first-turn",
     "parked-first-turn",
@@ -74,7 +74,6 @@
     "chat-titles",
     "start-from-scratch",
     "mentions",
-    "design-pages",
     "cloud-chat-edits",
     "review-checks"
   ],
@@ -111,9 +110,12 @@
     "code-review-retention",
     "folder-design-setup",
     "context-gauge",
+    "remote-chat-dock",
     "simulator-tab",
     "local-commands",
     "notify-user",
-    "customize-redesign-narrow"
+    "customize-redesign-narrow",
+    "app-sidebar",
+    "composer-editor"
   ]
 ]

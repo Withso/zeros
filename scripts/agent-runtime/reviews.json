@@ -6510,7 +6510,7 @@
       "provider": "claude",
       "fingerprint": "20f91d54ec280068c1967f3bf8b7e6ab4b3fc5e8b1be69fcd31f560d4f289cd3",
       "disposition": "implemented",
-      "rationale": "HookEvent adds Interrupt and PreSkillShellCommand. The coverage record is typed Record<HookEvent, \u2026>, so each new event needed an explicit classification; both are SDK-owned.",
+      "rationale": "HookEvent adds Interrupt and PreSkillShellCommand. The coverage record is typed Record<HookEvent, …>, so each new event needed an explicit classification; both are SDK-owned.",
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-coverage.test.ts"
       ]
@@ -13115,6 +13115,304 @@
       "fingerprint": "fde2ca4601995cf936ae97c6106e17781ec42af63abc19f9e88d97eaee1551be",
       "disposition": "sdk-owned",
       "rationale": "New testing helper for custom session stores. Zeros implements no SessionStore.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "0e47744fb25ddd8069ff84067b2f2d61fd3f4bba4d22e86b99e68f48bd8d0bde",
+      "disposition": "sdk-owned",
+      "rationale": "The core entry exports the new fork, Remote Control and usage functions too. Zeros imports the main entry and calls none of them.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "0ab4d646408154b0752200b54f9050e6f0de2c04b9e9b069c5dd3098e17cf4fc",
+      "disposition": "preserved-generically",
+      "rationale": "Adds optional stoppedByMessage beside timedOut. Both translators keep the native tool result as it is and read neither field.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/translator.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "78d47602ea1abd8e69beaf692ee6c6d4a2b613dfc558fa2056ad2a370a914f29",
+      "disposition": "preserved-generically",
+      "rationale": "Adds optional stoppedByMessage beside timedOut. Both translators keep the native tool result as it is and read neither field.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/translator.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "c104afeab4b04ffa6a80d82194013e6f57de8274841fcf36c7537761ec8c085f",
+      "disposition": "preserved-generically",
+      "rationale": "Adds optional outsideLoop. The next-check row uses the call's reason and the wakeup's time, which are unchanged.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/translator.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3ec72e3f6c6861e7b9334fa3ddf2f37ef63154c0f75dfc415c943d53116412e9",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "cbbfeaff5b1dd55791287b39db870274d45ddcdba643c95445681d55065ace61",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "7a169b1b8330e0a7360c10c7b1fce5371a57babcdbb6067ef648b5cf6a67de78",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f22da84f0b153f370a1b723608bbe182f2dc57e6b053a91d5fe73c269d577773",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha functions that copy a transcript for a fork. Zeros does not copy transcripts of Claude sessions.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "cf24f1388fd491d24ec5c3313c829d4960c3a877e105ec57750b01369781de4c",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha functions that copy a transcript for a fork. Zeros does not copy transcripts of Claude sessions.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "96dbf297c71fb2eb4f3afe38e48b6e054e182d5fdc3b17ef918f1f9e7542945a",
+      "disposition": "sdk-owned",
+      "rationale": "Sandbox schema adds filesystem.ask and yesCovers. A host's sandbox sets only its existing fields.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "9669c4d0bb51db34017052c07861efbc2d883cf9e7eb8c557826712b3608f59c",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f547e81bc0c2720f5089b5f7568d2c39091422b6dad9346f24878c3c56e24f19",
+      "disposition": "sdk-owned",
+      "rationale": "Adds ask, for paths that open after a prompt. A host's sandbox sets only its existing allow and deny fields.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "deffcdd346f336d9c154495ef61f2e2d5fc4ac2657c99ed5c57e0a802cd45854",
+      "disposition": "sdk-owned",
+      "rationale": "Adds yesCovers to network rules. Zeros passes no such rules.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3ae4ab3bfdb826ab62945ad5a6f49418a70dbfaecfb360e877ac6901411201e6",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "c791d2e779bf2d433700a102e3d64d27e76c627e13dd93ad253b0782d3452cb0",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e1dce03a2b063bc51235f0374c446d46b432c3332c43fc679439d3410264c400",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f2e65f88fa2cd5d91088cea96864b4fda8071699963afe9f33e457cabf697ae6",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "8f039d1aec0d497082bb0614c700cbea918b1ae804460ae5ed41026c8afe70d6",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "67c8e8c34504226b3f33589b7b0ba48b4396d33d7da9eadb97733a3381dd3fcf",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "272ae67378513a11b76fce731b0b99ee95c09be8a05b0d113d1f57f50605fb00",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "cc13ef94f450d38a98ad0279c0cc269c766b8485ce9a142927409ef95ddd305e",
+      "disposition": "sdk-owned",
+      "rationale": "Settings adds sandbox.filesystem.ask and yesCovers. Zeros writes only its existing flag-settings keys and passes a person's own layers through unchanged.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "7b7ae0d340bde6d3af78641d1ee2500f003dbb5ba9b29ddea0d3949f75065266",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha function that counts usage from transcripts. Zeros counts from its own turns.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "71d240c27a1299df8228b4385ec8f89cce3c4ad314be1389e877d035d09b9969",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha function that counts usage from transcripts. Zeros counts from its own turns.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "259d1829216632292e26730edf99ade2d81d1e4b6284ca7865e71a3d64569da4",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha function that counts usage from transcripts. Zeros counts from its own turns.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "52d6738aaf21d932dffb245a465b43a5a4459ff52d70bb3284c243388c9532e2",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha functions that copy a transcript for a fork. Zeros does not copy transcripts of Claude sessions.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "81efc519bd19648fba83038dd07005b54f13c634cfa350adebf0e79d92925f22",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha functions that copy a transcript for a fork. Zeros does not copy transcripts of Claude sessions.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "44e11cc1dd40758f73f5436836520fa32943305ada7b308a1d1ec8e19de944a5",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha interface for a program that serves folders over Claude's Remote Control. Zeros doesn't use it.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "65b42b1a2d5817beb3ab5f8de9fe244628d2050625ace983948d0bde0a47a80b",
+      "disposition": "intentionally-deferred",
+      "rationale": "New alpha function that counts usage from transcripts. Zeros counts from its own turns.",
       "evidence": [
         "scripts/__tests__/claude-runtime-upgrade-contract.ts",
         "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",

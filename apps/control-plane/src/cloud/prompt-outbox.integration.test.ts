@@ -9,6 +9,7 @@ import { grantTestPro } from "../test-pro.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { CloudV2Store, type CloudV2Workspace, type CloudV2WorkspaceState } from "./store.js";
+import { AGENT_CHAIN_LIMITS } from "./agent-hand-ons.js";
 import { CloudV2PromptOutbox, CLOUD_V2_PROMPT_LIMITS } from "./prompt-outbox.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -206,7 +207,7 @@ suite("durable cloud prompt delivery", () => {
     await pool.query("INSERT INTO security_events(kind,user_id,org_id) VALUES('organization.access_revoked',$1,$2)", [creator, org]);
     expect((await worker("begin", { userMessageId: input.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(401);
     expect((await status()).status).toBe(404);
-    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows[0].state).toBe("cancelled");
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows[0].state).toBe("interrupted");
   });
 
   it("fails closed for foreign owners, Personal organizations and an absent capability", async () => {
@@ -274,9 +275,255 @@ suite("durable cloud prompt delivery", () => {
     await outbox.stop(workspace.id, creator, "native-chat", "0");
     const byteBound = prompt(randomUUID(), { prompt: [{ type: "text", text: "x".repeat(1024) }] });
     await expect(outbox.enqueue(workspace.id, creator, byteBound as never)).rejects.toMatchObject({ code: "prompt_outbox_full" });
-    await new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, receipts: 1 }).enqueue(workspace.id, creator, input as never);
-    await expect(new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, receipts: 1 }).enqueue(workspace.id, creator, prompt() as never))
-      .rejects.toMatchObject({ code: "prompt_outbox_full" });
+  });
+
+  it("takes messages in a workspace however many it has finished", async () => {
+    const outbox = new CloudV2PromptOutbox(pool);
+    const first = prompt();
+    await outbox.enqueue(workspace.id, creator, first as never);
+    await outbox.stop(workspace.id, creator, "native-chat", "0");
+    // Without the triggers, which would take seconds for so many rows.
+    await pool.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,state,terminal_at)
+      SELECT workspace_id,'finished-'||n,chat_id,creator_user_id,sequence+n,epoch,access_epoch,payload_hash,0,receipt,'completed',now()
+      FROM cloud_v2_prompt_outbox, generate_series(1,10000) n WHERE workspace_id='${workspace.id}' AND user_message_id='${first.userMessageId}';
+      UPDATE cloud_v2_prompt_chats SET next_sequence=10001 WHERE workspace_id='${workspace.id}'; COMMIT`);
+    expect((await outbox.enqueue(workspace.id, creator, prompt() as never)).replay).toBe(false);
+    // Unfinished ones still count, so a full queue is refused here as well.
+    await expect(new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, pending: 1 }).enqueue(workspace.id, creator, prompt() as never))
+      .rejects.toMatchObject({ code: "prompt_outbox_full", message: "The saved message queue is full. Wait for messages to finish" });
+  });
+
+  it("closes a chat to agents after a person's Stop by either way, and after no other, until a person writes", async () => {
+    const chatId = "native-chat", outbox = store.prompts, token = await store.rotateWorkerToken(workspace.id), bootId = randomUUID();
+    await store.acceptWorkerHello(token, bootId);
+    const send = (kind: "workspace_token" | "api_key") => outbox.enqueueApi(workspace.id, creator, { chatId, userMessageId: randomUUID(), agentId: "codex", message: "Go on",
+      senderCredential: { kind, credentialId: randomUUID() } });
+    const refused = () => expect(send("workspace_token")).rejects.toMatchObject({ status: 409, code: "stopped_by_person" });
+    const epoch = async () => (await pool.query("SELECT epoch::text FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2", [workspace.id, chatId])).rows[0].epoch as string;
+
+    await send("workspace_token");
+    await outbox.stop(workspace.id, creator, chatId, await epoch(), undefined, "agent");
+    await send("workspace_token");
+    await outbox.stopWorker(token, bootId, { chatId, throughEpoch: await epoch() });
+    await send("workspace_token");
+
+    await outbox.stopWorker(token, bootId, { chatId, throughEpoch: await epoch() }, true);
+    await refused();
+    await send("api_key");
+    await send("workspace_token");
+
+    // The person's Stop comes a moment after an agent's.
+    const before = await epoch();
+    await outbox.stop(workspace.id, creator, chatId, before, undefined, "agent");
+    await outbox.stop(workspace.id, creator, chatId, before);
+    await refused();
+    const own = prompt(randomUUID(), { chatId });
+    expect((await submit(own)).status).toBe(201);
+    // Its answer was lost and it is sent again, after the person has written.
+    await outbox.stop(workspace.id, creator, chatId, before);
+    await send("workspace_token");
+  });
+
+  describe("rounds between agents without a person", () => {
+    const send = (from: string | null, to: string) => store.prompts.enqueueApi(workspace.id, creator, { chatId: to, userMessageId: randomUUID(), agentId: "codex", message: "Your turn",
+      createdBySessionId: from, senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: workspace.id } });
+    const end = () => pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE workspace_id=$1 AND state='queued'", [workspace.id]);
+    const person = async (chatId: string) => { expect((await submit(prompt(randomUUID(), { chatId }))).status).toBe(201); await end(); };
+    const later = (minutes: number) => pool.query("UPDATE cloud_v2_prompt_chats SET person_wrote_at=person_wrote_at-make_interval(mins=>$2) WHERE workspace_id=$1", [workspace.id, minutes]);
+    const chat = async (chatId: string) => (await pool.query("SELECT agent_hand_ons AS count FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2", [workspace.id, chatId])).rows[0].count as number;
+    /** How many go through before Zeros says stop. */
+    async function rounds(chats: string[], most = 100) {
+      for (let count = 0; count < most; count++) {
+        const refused = await send(chats[count % chats.length]!, chats[(count + 1) % chats.length]!).then(() => null, (error: HttpError) => error);
+        if (refused) return { count, code: refused.code, message: refused.message };
+        await end();
+      }
+      return { count: most };
+    }
+
+    it("stops quick rounds of two and of three chats, and goes on when a person writes or time has passed", async () => {
+      await person("a");
+      expect(await rounds(["a", "b"])).toEqual({ count: 20, code: "agents_without_person", message: "Zeros stopped this message: agents have handed work on 20 times within a minute without a person. " +
+        "Say what is open and end your turn. It goes on when the person writes." });
+      expect((await store.prompts.list(workspace.id, creator, "b")).items).toHaveLength(10);
+      await later(15);
+      expect(await rounds(["a", "b"])).toMatchObject({ count: 15, message: expect.stringContaining("35 times in 15 minutes") });
+      await person("a");
+      expect(await rounds(["a", "b", "c"])).toMatchObject({ count: 20 });
+      await later(100_000);
+      await pool.query("UPDATE cloud_v2_prompt_chats SET agent_hand_ons=499 WHERE workspace_id=$1", [workspace.id]);
+      expect(await rounds(["a", "b"])).toMatchObject({ count: 1 });
+    });
+
+    it("gives a turn that a message joins the higher number, and lets whoever wrote last count", async () => {
+      await person("a"); await rounds(["a", "b"], 7);
+      expect([await chat("a"), await chat("b")]).toEqual([6, 7]);
+      await send("b", "c"); await send("a", "c");
+      expect(await chat("c")).toBe(8);
+      await end();
+      await send("a", "c");
+      expect(await chat("c")).toBe(7);
+      // A person writes there during the turn, and the second chat still answers what it was given before.
+      expect((await submit(prompt(randomUUID(), { chatId: "c" }))).status).toBe(201);
+      expect(await chat("c")).toBe(0);
+      await send("b", "c");
+      expect(await chat("c")).toBe(1);
+      // Its running turn goes on with the person's work.
+      await send("a", "b");
+      expect(await chat("b")).toBe(7);
+      await send("c", "b");
+      expect(await chat("b")).toBe(2);
+    });
+
+    it("takes the workspace's busiest chat when its shared key names none", async () => {
+      await person("a"); await rounds(["a", "b"]);
+      await expect(send(null, "e")).rejects.toMatchObject({ code: "agents_without_person" });
+      expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id='e'", [workspace.id])).rowCount).toBe(0);
+    });
+
+    it("lets one person's agents send 300 messages within an hour, over all their workspaces", async () => {
+      await person("a"); await send("a", "b");
+      await pool.query(`INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,state,terminal_at,created_at,sender_credential_kind,sender_credential_id)
+        SELECT workspace_id,gen_random_uuid()::text,chat_id,creator_user_id,1000+n,epoch,access_epoch,payload_hash,0,receipt,'completed',now(),now()-interval '40 minutes',sender_credential_kind,sender_credential_id
+        FROM cloud_v2_prompt_outbox,generate_series(1,298) n WHERE workspace_id=$1 AND sender_credential_kind IS NOT NULL`, [workspace.id]);
+      const other = await store.createWorkspace({ id: randomUUID(), organizationId: workspace.organizationId, creatorUserId: creator, name: "Other", repository: workspace.repository, branch: "work", baseBranch: "main", computerBuildId: null });
+      const sendThere = () => store.prompts.enqueueApi(other.id, creator, { chatId: "there", userMessageId: randomUUID(), agentId: "codex", message: "Your turn", createdBySessionId: "a",
+        senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: workspace.id } });
+      await sendThere();
+      await expect(sendThere()).rejects.toMatchObject({ code: "agents_without_person", message: "Zeros stopped this message: this person's agents have sent 300 messages within an hour. " +
+        "Say what is open and end your turn. The next one can go out in 20 minutes." });
+      await person("a");
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET created_at=created_at-interval '20 minutes' WHERE workspace_id=$1", [workspace.id]);
+      await sendThere();
+    });
+  });
+
+  describe("a chain of agents", () => {
+    type From = { workspaceId?: string; chatId: string | null };
+    const send = (from: From, to: string, workspaceId = workspace.id) => store.prompts.enqueueApi(workspaceId, creator, { chatId: to, userMessageId: randomUUID(), agentId: "codex", message: "Your part",
+      createdBySessionId: from.chatId, senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: from.workspaceId ?? workspace.id } });
+    const person = async (chatId: string) => { expect((await submit(prompt(randomUUID(), { chatId }))).status).toBe(201); };
+    const end = (...chats: string[]) => pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE state='queued' AND chat_id=ANY($1)", [chats]);
+    const chain = async (chatId: string) => (await pool.query("SELECT agent_depth AS depth,chain_chat_id AS chat,chain_workspace_id AS workspace FROM cloud_v2_prompt_chats WHERE chat_id=$1", [chatId])).rows[0];
+    const other = (extra: object = {}) => store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: creator, name: "Other", repository: "example/project",
+      branch: "work", baseBranch: "main", computerBuildId: null, ...extra });
+    const tooDeep = { status: 409, code: "agent_chain_too_deep", message: "Zeros didn't make this chat: agents may make chats three below the one where a person wrote, and this chat is the third. " +
+      "Do the work here, or say what is open and end your turn." };
+    const busy = { status: 429, code: "agent_chain_busy", message: "Zeros stopped this message: 8 chats of this work are already working, the most at once. Do the work here, or wait until one has finished and send it again." };
+
+    it("has the limits of the shared rules", async () => {
+      const { WORKSPACE_CHAIN_LIMITS } = await import(new URL("../../../../packages/protocol/src/workspace-delegation.ts", import.meta.url).href);
+      expect(AGENT_CHAIN_LIMITS).toEqual(WORKSPACE_CHAIN_LIMITS);
+    });
+
+    it("makes chats three below the person's, in other workspaces too, and keeps in which chat the person wrote", async () => {
+      const there = await other(), begun = { workspace: workspace.id, chat: "a" };
+      await person("a");
+      await send({ chatId: "a" }, "b"); await send({ chatId: "b" }, "c", there.id); await send({ workspaceId: there.id, chatId: "c" }, "d");
+      expect([await chain("a"), await chain("b"), await chain("c"), await chain("d")]).toEqual([{ depth: 0, workspace: null, chat: null }, { depth: 1, ...begun }, { depth: 2, ...begun }, { depth: 3, ...begun }]);
+      await expect(send({ chatId: "d" }, "e")).rejects.toMatchObject(tooDeep);
+      await expect(other({ initialPrompt: { chatId: "e", userMessageId: randomUUID(), agentId: "codex", message: "Your part", createdBySessionId: "d",
+        senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: workspace.id } } })).rejects.toMatchObject(tooDeep);
+      expect((await pool.query("SELECT 1 FROM cloud_v2_workspaces")).rowCount).toBe(2);
+      expect(await chain("e")).toBeUndefined();
+      // Chats that are there already hear from it: a second task, and an answer to the person's.
+      await send({ chatId: "d" }, "b"); await send({ chatId: "d" }, "a");
+      expect((await chain("b")).depth).toBe(1);
+      // A person writes there: it begins anew, and what it made stays where it was.
+      await person("d");
+      expect(await chain("d")).toEqual({ depth: 0, workspace: null, chat: null });
+      await send({ chatId: "d" }, "e");
+      expect(await chain("e")).toEqual({ depth: 1, workspace: workspace.id, chat: "d" });
+      expect((await chain("c")).depth).toBe(2);
+    });
+
+    it("lets whoever wrote last count for the chain as well", async () => {
+      await person("a"); await send({ chatId: "a" }, "b");
+      await person("c"); await send({ chatId: "c" }, "b");
+      expect((await chain("b")).chat).toBe("c");
+      await send({ chatId: "a" }, "b");
+      expect(await chain("b")).toMatchObject({ depth: 1, chat: "c" });
+    });
+
+    it("lets eight of twelve begin that are asked for together, and gives a place back at its end", async () => {
+      const there = await other(), chats = Array.from({ length: 12 }, (_, n) => `child-${n}`);
+      await person("a");
+      const all = await Promise.allSettled(chats.map((chatId, n) => send({ chatId: "a" }, chatId, n % 2 ? there.id : workspace.id)));
+      const begun = chats.filter((_, n) => all[n]!.status === "fulfilled"), refused = chats.filter((_, n) => all[n]!.status === "rejected");
+      expect([begun.length, refused.length]).toEqual([8, 4]);
+      for (const result of all) if (result.status === "rejected") expect(result.reason).toMatchObject(busy);
+      // Those at work hear more, the person's own chat hears from them, and another chain has places of its own.
+      await send({ chatId: "a" }, begun[0]!, chats.indexOf(begun[0]!) % 2 ? there.id : workspace.id);
+      await end("a");
+      await send({ workspaceId: chats.indexOf(begun[1]!) % 2 ? there.id : workspace.id, chatId: begun[1]! }, "a");
+      await person("z"); await send({ chatId: "z" }, "y");
+      await expect(send({ chatId: "a" }, refused[0]!)).rejects.toMatchObject(busy);
+      await end(begun[2]!);
+      await send({ chatId: "a" }, refused[0]!);
+      await expect(send({ chatId: "a" }, begun[2]!, chats.indexOf(begun[2]!) % 2 ? there.id : workspace.id)).rejects.toMatchObject(busy);
+      // A stopped one has ended, also before its machine says so.
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET state='accepted' WHERE chat_id=$1", [begun[3]]);
+      await store.prompts.stop(chats.indexOf(begun[3]!) % 2 ? there.id : workspace.id, creator, begun[3]!, "0");
+      await send({ chatId: "a" }, refused[1]!);
+    });
+
+    it("gives the last free place once when two are asked for in different workspaces", async () => {
+      const there = await other();
+      await person("a");
+      for (let n = 0; n < 7; n++) await send({ chatId: "a" }, `child-${n}`);
+      const waits = async () => (await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory' AND query LIKE '%cloud-agent-chain%'")).rowCount;
+      let second!: Promise<unknown>;
+      await withSystemTx(pool, async tx => {
+        await store.prompts.enqueueApi(workspace.id, creator, { chatId: "eighth", userMessageId: randomUUID(), agentId: "codex", message: "Your part", createdBySessionId: "a",
+          senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: workspace.id } }, tx);
+        let settled = false;
+        second = send({ chatId: "a" }, "ninth", there.id).then(() => null, (error: unknown) => error).finally(() => { settled = true; });
+        // It has reached the first one's place, or passed it.
+        await vi.waitFor(async () => { if (!settled) expect(await waits()).toBe(1); }, { timeout: 5_000 });
+      });
+      expect(await second).toMatchObject(busy);
+    });
+
+    it("lets a worker answer the chat that made it, also while eight work", async () => {
+      const there = await other();
+      await person("a"); await send({ chatId: "a" }, "lead", there.id);
+      for (let n = 0; n < 7; n++) await send({ workspaceId: there.id, chatId: "lead" }, `worker-${n}`);
+      // The lead has given out its work and waits for the answers.
+      await end("lead", "a"); await send({ chatId: "a" }, "eighth");
+      await expect(send({ chatId: "eighth" }, "lead", there.id)).rejects.toMatchObject(busy);
+      // A second task from another chat doesn't change who made it.
+      await send({ chatId: "eighth" }, "worker-0");
+      await send({ chatId: "worker-0" }, "lead", there.id);
+      // The person's own chat hears from it too, though another one made it.
+      await send({ chatId: "worker-0" }, "a");
+      expect((await pool.query("SELECT maker_chat_id AS chat FROM cloud_v2_prompt_chats WHERE maker_chat_id IS NOT NULL ORDER BY 1")).rows.map(row => row.chat)).toEqual(["a", "a", ...Array(7).fill("lead")]);
+    });
+
+    it("has a chat without a message until now in the chain too, and never takes its first one for a person's", async () => {
+      await person("a"); await end("a");
+      const idle = Array.from({ length: 30 }, (_, n) => `idle-${n}`);
+      await pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) SELECT $1,id,jsonb_build_object('id',id) FROM unnest($2::text[]) id", [workspace.id, idle]);
+      let sent = 0, refused: HttpError | undefined;
+      for (const id of idle) for (const [from, to] of [["a", id], [id, "a"]] as const) {
+        if (refused) break;
+        refused = await send({ chatId: from }, to).then(() => undefined, (error: HttpError) => error);
+        if (!refused) { sent++; await end(to); }
+      }
+      expect([sent, refused?.code]).toEqual([20, "agents_without_person"]);
+      expect(await chain("idle-0")).toEqual({ depth: 0, workspace: workspace.id, chat: "a" });
+    });
+
+    it("counts the deepest chat at work when the workspace's shared key names none, and a person at the terminal otherwise", async () => {
+      await person("a"); await send({ chatId: "a" }, "b"); await send({ chatId: "b" }, "c"); await send({ chatId: "c" }, "d");
+      await expect(send({ chatId: null }, "e")).rejects.toMatchObject(tooDeep);
+      await end("d");
+      await send({ chatId: null }, "e");
+      expect(await chain("e")).toMatchObject({ depth: 3, chat: "a" });
+      await end("a", "b", "c", "e");
+      await send({ chatId: null }, "f");
+      expect(await chain("f")).toEqual({ depth: 0, workspace: null, chat: null });
+    });
   });
 
   it("compacts old terminal payloads while retaining idempotency and pending payloads", async () => {
@@ -353,18 +600,45 @@ suite("durable cloud prompt delivery", () => {
   });
 
   it.each([
-    ["a first boot that failed", "starting", "stopping", "execution_first_boot_failed", true],
-    ["an activation whose boot failed", "starting", "stopping", "activation_boot_failed", true],
-    ["an activation that timed out", "starting", "stopping", "activation_timeout", true],
-    ["a cancelled activation", "stopping", "stopping", "activation_cancelled", false],
-    ["an activation refused for access", "starting", "stopping", "member_access_revoked", false],
-  ] as const)("marks what the fence cancels for %s: %s to %s with %s", async (_name, from, to, code, startFailed) => {
+    ["a first boot that failed", "starting", "stopping", "execution_first_boot_failed", true, "cancelled"],
+    ["an activation whose boot failed", "starting", "stopping", "activation_boot_failed", true, "cancelled"],
+    ["an activation that timed out", "starting", "stopping", "activation_timeout", true, "cancelled"],
+    ["a cancelled activation", "stopping", "stopping", "activation_cancelled", false, "cancelled"],
+    ["an activation refused for access", "starting", "stopping", "member_access_revoked", false, "interrupted"],
+  ] as const)("marks what the fence ends for %s: %s to %s with %s", async (_name, from, to, code, startFailed, state) => {
     expect((await submit()).status).toBe(201);
     await pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [workspace.id, from]);
     // As failExecutionCreation and failExecutionActivation do: stopping, the error, a new access epoch.
     await pool.query("UPDATE cloud_v2_workspaces SET state=$2,error_code=$3,access_epoch=access_epoch+1 WHERE id=$1", [workspace.id, to, code]);
     expect((await pool.query("SELECT state,start_failed FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows)
-      .toEqual([{ state: "cancelled", start_failed: startFailed }]);
+      .toEqual([{ state, start_failed: startFailed }]);
+  });
+
+  it("ends what a rights change cuts off as interrupted, and what a person had stopped as cancelled", async () => {
+    const begin = async () => {
+      const item = await inbox(), dispatchId = randomUUID();
+      expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId })).status).toBe(200);
+      return { userMessageId: item.receipt.userMessageId, dispatchId };
+    };
+    expect((await submit()).status).toBe(201); await begin(); await stop();
+    expect((await submit(prompt(randomUUID(), { chatId: "another-chat" }))).status).toBe(201);
+    const running = await begin();
+    expect((await submit(prompt(randomUUID(), { chatId: "another-chat" }))).status).toBe(201);
+    await pool.query("UPDATE cloud_v2_workspaces SET access_epoch=access_epoch+1 WHERE id=$1", [workspace.id]);
+    const rows = async () => (await pool.query("SELECT state,cancel_requested,start_failed,payload FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY created_at", [workspace.id])).rows;
+    const cut = { state: "interrupted", cancel_requested: false, start_failed: false, payload: null };
+    expect(await rows()).toEqual([{ ...cut, state: "cancelled", cancel_requested: true }, cut, cut]);
+    // The machine's own late report, sent with its new access, says the same.
+    token = await store.rotateWorkerToken(workspace.id); await store.acceptWorkerHello(token, boot);
+    expect(await (await worker("outcome", { ...running, state: "interrupted" })).json()).toEqual({ state: "interrupted" });
+    expect(await rows()).toEqual([{ ...cut, state: "cancelled", cancel_requested: true }, cut, cut]);
+  });
+
+  it("keeps a deleted workspace's messages cancelled", async () => {
+    expect((await submit()).status).toBe(201);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='deleting' WHERE id=$1", [workspace.id]);
+    expect((await pool.query("SELECT state,cancel_requested,start_failed FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows)
+      .toEqual([{ state: "cancelled", cancel_requested: true, start_failed: false }]);
   });
 
   it("marks a failed workspace's sends when they are cancelled after its failure, as by a later delete", async () => {

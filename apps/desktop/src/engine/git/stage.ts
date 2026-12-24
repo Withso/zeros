@@ -152,18 +152,20 @@ export async function inspectApplyPatchPaths(
 }
 
 /** Stage a selected hunk: `git apply --cached` of the patch on stdin. */
-export async function stageHunk(opts: ApplyHunkOptions): Promise<void> {
+export async function stageHunk(opts: ApplyHunkOptions, beforeSpawn?: () => void): Promise<void> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
   await runGit(ws.path, ["apply", "--cached"], {
+    beforeSpawn,
     input: validatePatch(opts.patch),
     mapErrorCode: () => "GIT_COMMAND_FAILED",
   });
 }
 
 /** Unstage a selected hunk: reverse-apply the patch against the index. */
-export async function unstageHunk(opts: ApplyHunkOptions): Promise<void> {
+export async function unstageHunk(opts: ApplyHunkOptions, beforeSpawn?: () => void): Promise<void> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
   await runGit(ws.path, ["apply", "--cached", "--reverse"], {
+    beforeSpawn,
     input: validatePatch(opts.patch),
     mapErrorCode: () => "GIT_COMMAND_FAILED",
   });
@@ -171,9 +173,10 @@ export async function unstageHunk(opts: ApplyHunkOptions): Promise<void> {
 
 /** Discard a selected hunk from the working tree: reverse-apply to the
  *  worktree (no --cached). Destructive — the UI should confirm. */
-export async function discardHunk(opts: ApplyHunkOptions): Promise<void> {
+export async function discardHunk(opts: ApplyHunkOptions, beforeSpawn?: () => void): Promise<void> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
   await runGit(ws.path, ["apply", "--reverse"], {
+    beforeSpawn,
     input: validatePatch(opts.patch),
     mapErrorCode: () => "GIT_COMMAND_FAILED",
   });

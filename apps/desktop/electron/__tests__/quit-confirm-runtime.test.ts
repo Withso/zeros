@@ -1,0 +1,84 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { holdQuitForConfirm, reportWorkingAgents, resetQuitConfirmForTests } from "../quit-confirm";
+import { installQuitConfirm } from "../quit-confirm-runtime";
+
+const mock = vi.hoisted(() => ({
+  settings: new Map<string, string>(),
+  commands: new Map<string, (args: object, event: object) => unknown>(),
+  dialog: vi.fn(),
+  quit: vi.fn(),
+  contents: { mainFrame: {}, on: vi.fn(), once: vi.fn() },
+}));
+vi.mock("electron", () => ({ app: { quit: mock.quit }, dialog: { showMessageBox: mock.dialog } }));
+vi.mock("../ipc/router", () => ({ setCommand: (key: string, fn: never) => mock.commands.set(key, fn) }));
+vi.mock("../ipc/commands/app", () => ({
+  getAppSetting: (key: string) => mock.settings.get(key),
+  setAppSetting: (key: string, value: string) => mock.settings.set(key, value),
+}));
+vi.mock("../ipc/events", () => ({ getMainWindow: () => ({ webContents: mock.contents, show: vi.fn(), isMinimized: () => false }) }));
+
+const invoke = (action: string, args = {}) => mock.commands.get("quit_confirm_" + action)!(args,
+  { sender: mock.contents, senderFrame: mock.contents.mainFrame });
+const quit = () => holdQuitForConfirm({ preventDefault: vi.fn() });
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+beforeEach(() => {
+  resetQuitConfirmForTests();
+  mock.settings.clear();
+  vi.resetAllMocks();
+});
+
+it("keeps ordinary Quit and its preference separate", async () => {
+  installQuitConfirm();
+  expect(invoke("get")).toEqual({ enabled: true });
+  expect(() => invoke("set", { engine: "keep" })).toThrow();
+  reportWorkingAgents(1);
+  mock.dialog.mockResolvedValueOnce({ response: 1, checkboxChecked: true });
+  quit();
+  await settle();
+  expect(mock.dialog.mock.calls[0]![1]).toMatchObject({ message: "Quit Zeros?", buttons: ["Quit", "Cancel"], cancelId: 1, checkboxLabel: "Don't ask again" });
+  expect(mock.quit).not.toHaveBeenCalled();
+  expect(mock.settings.size).toBe(0);
+});
+
+it.each([0, 1, 2])("uses the saving failure button order for choice %i", async response => {
+  const stop = vi.fn().mockRejectedValueOnce(new Error("busy")).mockResolvedValue(undefined);
+  installQuitConfirm(stop);
+  reportWorkingAgents(2);
+  mock.dialog.mockResolvedValueOnce({ response: 1, checkboxChecked: false })
+    .mockResolvedValueOnce({ response, checkboxChecked: true });
+  quit();
+  await settle();
+  expect(mock.dialog.mock.calls[0]![1]).toMatchObject({
+    buttons: ["Keep in Background", "Quit Completely", "Cancel"], cancelId: 2, checkboxLabel: "Don't ask again",
+  });
+  const failure = mock.dialog.mock.calls[1]![1];
+  expect(failure).toMatchObject({ message: "Zeros is still running", buttons: ["Try Again", "Keep in Background", "Cancel"], defaultId: 0, cancelId: 2 });
+  expect(failure).not.toHaveProperty("checkboxLabel");
+  expect(stop).toHaveBeenCalledTimes(response === 0 ? 2 : 1);
+  expect(mock.quit).toHaveBeenCalledTimes(response === 2 ? 0 : 1);
+  expect(invoke("get")).toEqual({ enabled: true, engine: response === 1 ? "keep" : "stop" });
+});
+
+it("uses the remembered answer, including resetting it to Ask from Machines", async () => {
+  const stop = vi.fn();
+  installQuitConfirm(stop);
+  expect(invoke("get")).toEqual({ enabled: true, engine: "ask" });
+  expect(() => invoke("set", { engine: "other" })).toThrow();
+  expect(invoke("set", { engine: "stop" })).toEqual({ enabled: false, engine: "stop" });
+  resetQuitConfirmForTests();
+  installQuitConfirm(stop);
+  reportWorkingAgents(2);
+  quit();
+  await settle();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(mock.dialog).not.toHaveBeenCalled();
+  resetQuitConfirmForTests();
+  installQuitConfirm(stop);
+  expect(invoke("set", { engine: "ask" })).toEqual({ enabled: true, engine: "ask" });
+  mock.dialog.mockResolvedValueOnce({ response: 0, checkboxChecked: true });
+  quit();
+  await settle();
+  expect(invoke("get")).toEqual({ enabled: false, engine: "keep" });
+  expect(stop).toHaveBeenCalledOnce();
+});

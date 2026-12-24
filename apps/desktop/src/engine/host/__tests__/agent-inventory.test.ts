@@ -1,19 +1,23 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { OPEN_CODE_MINIMUM_VERSION } from "@zeros/protocol/opencode-providers";
 import {
-  AGENT_INVENTORY_REFRESH_MS, AGENT_INVENTORY_TTL_MS, HOST_AGENT_MINIMUM_VERSIONS, HostAgentInventory,
+  AGENT_INVENTORY_REFRESH_MS, AGENT_INVENTORY_TTL_MS, HOST_AGENT_MINIMUM_VERSIONS, HostAgentInventory, hostAgentInventory,
   parseAgentVersion, type HostAgentInventoryOptions,
 } from "../agent-inventory";
 import { HOST_OPERATION_PARAMS } from "../operation-params";
 import { searchExecutable } from "../agent-cli";
+import { agentReleases, installedCursorRipgrep } from "../agent-releases";
+import { hostAgentRulesFile, hostAgentRulesVersion, readForbiddenAgents, setAgentAllowed } from "../agent-settings";
+import { verifiedRuntime } from "../installed-files";
+import { cursorPackages, installCursor } from "./cursor-packages";
 import { platformRuntimeTarget } from "../../agents/adapters/codex/binary-resolver";
 import { findAgent } from "../../agents/registry";
-import { antigravityRuntime } from "../../agents/adapters/antigravity/runtime";
 
 const posix = process.platform !== "win32";
 
@@ -57,11 +61,18 @@ const claude = 'case "$1" in --version) echo "2.1.341 (Claude Code)";; auth) ech
 const codex = 'case "$1" in --version) echo "codex-cli 0.176.0-alpha.2";; login) echo "Not logged in" >&2; exit 1;; esac';
 
 describe("host agent inventory", () => {
-  it("keeps Local's minimum versions", () => {
+  it("keeps Local's minimum versions, but for the first Claude Code that says whether it is signed in and the Antigravity its limits were tried with", () => {
     expect(HOST_AGENT_MINIMUM_VERSIONS).toEqual({
-      claude: findAgent("claude")!.minCliVersion, codex: findAgent("codex")!.minCliVersion,
-      opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
+      claude: "2.1.40", codex: findAgent("codex")!.minCliVersion,
+      opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: "1.5.23",
     });
+  });
+
+  // The made-up Codex is a shell script.
+  it.runIf(posix)("lets Codex write nothing beside the owner's own when it only asks for its version", async () => {
+    const { home, inventory } = harness({ codex: `case "$1" in --version) mkdir -p "\${CODEX_HOME:-$HOME/.codex}/tmp"; echo "codex-cli 0.176.0";; login) exit 1;; esac` });
+    expect((await inventory.list()).agents.find(row => row.provider === "codex")?.runtime?.version).toBe("0.176.0");
+    expect(existsSync(join(home, ".codex"))).toBe(false);
   });
 
   it("reads versions as the Local probe does, without nulling real ones", () => {
@@ -94,13 +105,13 @@ describe("host agent inventory", () => {
         signIn: "signed-in", allowed: true, unavailable: [] },
       { provider: "codex", installed: { version: "0.176.0-alpha.2", supported: true },
         runtime: { source: "installed", version: "0.176.0-alpha.2", supported: true }, signIn: "signed-out", allowed: true, unavailable: ["signed-out"] },
-      // Sessions use the Cursor SDK; the CLI found only signs in.
+      // Sessions use the Cursor SDK, which isn't installed; the CLI found is something else.
       { provider: "cursor", installed: { version: "2025.11.06-8fe8a63", supported: true }, runtime: null, signIn: "unavailable",
-        allowed: false, actsWithoutAsking: false, unavailable: ["not-installed", "not-allowed", "needs-opt-in"] },
+        allowed: true, unavailable: [agentReleases("cursor").length ? "not-installed" : "unsupported-platform"] },
       { provider: "opencode", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] },
       // Too old to start, so its sign-in is never probed.
       { provider: "antigravity", installed: { version: "1.4.0", supported: false }, runtime: { source: "installed", version: "1.4.0", supported: false },
-        signIn: "unverified", allowed: false, unavailable: ["unsupported-version", "not-allowed"] },
+        signIn: "unverified", allowed: true, unavailable: ["unsupported-version"] },
     ]);
     const text = JSON.stringify(list);
     for (const detail of [home, "person@example.com", "/bin/"]) expect(text).not.toContain(detail);
@@ -111,12 +122,12 @@ describe("host agent inventory", () => {
   });
 
   it.runIf(posix)("prefers a packaged runtime and still reports the installed CLI", async () => {
-    const { inventory, write, home } = harness({ claude: 'echo "1.0.5"' });
+    const { inventory, write, home } = harness({ claude: 'echo "2.1.40"' });
     const packaged = mkdtempSync(join(home, "package-"));
     const runtime = write("claude", claude.replace("2.1.341", "2.1.400"), packaged);
     const withPackage = new HostAgentInventory({ ...inventoryOptions(inventory), packaged: { claude: runtime } });
     const row = (await withPackage.list()).agents[0];
-    expect(row).toMatchObject({ installed: { version: "1.0.5", supported: true }, runtime: { source: "packaged", version: "2.1.400" }, unavailable: [] });
+    expect(row).toMatchObject({ installed: { version: "2.1.40", supported: true }, runtime: { source: "packaged", version: "2.1.400" }, unavailable: [] });
     expect(withPackage.runtime("claude")?.executable).toBe(runtime);
   });
 
@@ -188,8 +199,7 @@ describe("host agent inventory", () => {
   it("only advertises configured runtimes for sessions both creation paths can start", async () => {
     const { inventory, home } = harness({}, {
       platform: "linux", packaged: { cursor: __filename, antigravity: __filename, claude: __filename },
-      cursorSandbox: __filename, trusted: async () => true, version: async () => "99.1.2",
-      policy: () => ({ cursorActsWithoutAsking: true }), signIn: async () => "configured",
+      trusted: async () => true, version: async () => "99.1.2", signIn: async () => "configured",
     });
     const rows = (await inventory.list()).agents.filter(row => row.runtime);
     expect(rows.map(row => row.provider).sort()).toEqual(["antigravity", "claude", "cursor"]);
@@ -207,18 +217,16 @@ describe("host agent inventory", () => {
 
   it("applies the host owner's choices", async () => {
     const { inventory } = harness({}, {
-      packaged: { cursor: __filename }, cursorSandbox: __filename, policy: () => ({ allowed: { codex: false }, cursorActsWithoutAsking: true }),
+      packaged: { cursor: __filename }, policy: () => ({ allowed: { codex: false } }),
       signIn: async () => "configured", platform: "win32",
       search: async name => ({ filename: name === "agy" ? __filename : null, untrusted: false }),
       trusted: async () => true, version: async () => "1.5.23",
     });
     const rows = Object.fromEntries((await inventory.list()).agents.map(row => [row.provider, row]));
     expect(rows.codex).toMatchObject({ allowed: false, unavailable: ["not-installed", "not-allowed"] });
-    expect(rows.cursor).toMatchObject({ runtime: { source: "packaged", version: null, supported: true }, actsWithoutAsking: true, signIn: "configured", allowed: false, unavailable: ["not-allowed"] });
-    expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform", "not-allowed"] });
-    const cursor = { provider: "cursor", source: "packaged", executable: __filename, sha256: createHash("sha256").update(readFileSync(__filename)).digest("hex"), version: null };
-    expect(inventory.runtime("cursor")).toBeUndefined();
-    expect(inventory.signInTarget("cursor")?.runtime).toEqual(cursor);
+    expect(rows.cursor).toMatchObject({ runtime: { source: "packaged", version: null, supported: true }, signIn: "unverified", allowed: true, unavailable: ["unsupported-platform"] });
+    expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform"] });
+    expect([inventory.runtime("cursor"), inventory.signInTarget("cursor")]).toEqual([undefined, undefined]);
   });
 });
 
@@ -230,10 +238,10 @@ describe.runIf(posix)("a packaged Cursor", () => {
     writeFileSync(entry, "first");
     const options = (inventory as unknown as { options: HostAgentInventoryOptions }).options;
     let allowed = true;
-    Object.assign(options, { packaged: { cursor: entry }, cursorSandbox: join(home, "package", "cursor-sandbox"), policy: () => ({ allowed: { cursor: allowed }, cursorActsWithoutAsking: true }) });
+    Object.assign(options, { packaged: { cursor: entry }, policy: () => ({ allowed: { cursor: allowed } }) });
     const row = async () => (await inventory.list({ refresh: true })).agents.find(agent => agent.provider === "cursor")!;
     const later = async () => { (inventory as unknown as { cached: null }).cached = null; return row(); };
-    expect(await row()).toMatchObject({ signIn: "not-configured", unavailable: ["signed-out", "not-allowed"] });
+    expect(await row()).toMatchObject({ signIn: "not-configured", unavailable: ["signed-out"] });
     const sha = (text: string) => createHash("sha256").update(text).digest("hex");
     expect(inventory.signInTarget("cursor")).toMatchObject({ runtime: { executable: entry, sha256: sha("first"), version: null }, homes: { HOME: home } });
 
@@ -241,8 +249,8 @@ describe.runIf(posix)("a packaged Cursor", () => {
     writeFileSync(join(home, ".cursor", "sdk", "auth.json"),
       JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "synthetic-test-only", createdAtMs: 1 }), { mode: 0o600 });
     writeFileSync(entry, "second");
-    expect(await later()).toMatchObject({ signIn: "configured", unavailable: ["not-allowed"] });
-    expect(inventory.runtime("cursor")).toBeUndefined();
+    expect(await later()).toMatchObject({ signIn: "configured", unavailable: [] });
+    expect(inventory.runtime("cursor")).toMatchObject({ executable: entry, sha256: sha("second") });
     expect(inventory.signInTarget("cursor")?.runtime).toMatchObject({ sha256: sha("second") });
 
     allowed = false;
@@ -250,14 +258,36 @@ describe.runIf(posix)("a packaged Cursor", () => {
     expect(inventory.signInTarget("cursor")).toBeUndefined();
     expect(inventory.runtime("cursor")).toBeUndefined();
   });
+});
 
-  it("shows a packaged Cursor as unavailable where the package has no sandbox helper for it", async () => {
-    const { inventory } = harness({}, {
-      packaged: { cursor: __filename }, policy: () => ({ cursorActsWithoutAsking: true }), signIn: async () => "configured",
-    });
-    const cursor = (await inventory.list()).agents.find(row => row.provider === "cursor")!;
-    expect(cursor).toMatchObject({ runtime: { source: "packaged" }, unavailable: ["unsupported-platform", "not-allowed"] });
-  });
+describe.runIf(cursorPackages())("Zeros' own copy of Cursor", () => {
+  it("comes before a packaged one, is refused with one byte changed in any file, and is whole again once installed again", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "zeros-own-cursor-")));
+    onTestFinished(() => { execFileSync("chmod", ["-R", "u+rwX", home]); rmSync(home, { recursive: true, force: true }); });
+    const inventory = hostAgentInventory(() => [], { cursor: __filename }, home);
+    const row = async () => { inventory.invalidate(); return (await inventory.list()).agents.find(agent => agent.provider === "cursor")!; };
+    expect(await row()).toMatchObject({ runtime: { source: "packaged" } });
+    await installCursor(home);
+    const whole = { runtime: { source: "managed", version: agentReleases("cursor")[0]!.version, supported: true }, unavailable: ["signed-out"] };
+    expect(await row()).toMatchObject(whole);
+    const { runtime } = inventory.signInTarget("cursor")!;
+    expect(() => verifiedRuntime(runtime)).not.toThrow();
+
+    const file = join(runtime.files!.folder, "node_modules", "zod", "v3", "index.cjs"), text = readFileSync(file, "utf8");
+    chmodSync(file, 0o644);
+    writeFileSync(file, text.replace("e", "f"));
+    expect(() => verifiedRuntime(runtime)).toThrow("Changed agent files");
+    expect(await row()).toMatchObject({ runtime: { source: "managed", supported: false }, signIn: "unavailable", unavailable: ["changed"] });
+    expect(inventory.signInTarget("cursor")).toBeUndefined();
+
+    await installCursor(home);
+    expect(await row()).toMatchObject(whole);
+    const search = installedCursorRipgrep(runtime.executable);
+    chmodSync(search, 0o444);
+    expect(await row()).toMatchObject({ unavailable: ["changed"] });
+    await installCursor(home);
+    expect(await row()).toMatchObject(whole);
+  }, 60_000);
 });
 
 describe.runIf(posix)("after a sign-in", () => {
@@ -354,6 +384,27 @@ describe.runIf(posix)("after a sign-in", () => {
     expect(inventory.signInTarget("claude")).toBeUndefined();
     failed = false;
     await inventory.list();
+    expect(inventory.runtime("claude")).toBeDefined();
+  });
+
+  it("holds back an agent from the moment a command at this computer turns it off, however fresh its list is", async () => {
+    let home = "";
+    const { inventory, calls, home: at } = harness({ claude }, {
+      policy: async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(provider => [provider, false])) }), policyVersion: () => hostAgentRulesVersion(home),
+    });
+    home = at;
+    const allowed = async () => (await inventory.list()).agents.find(row => row.provider === "claude")!.allowed;
+    expect(await allowed()).toBe(true);
+    const checks = calls().length;
+    expect(await allowed()).toBe(true);
+    expect(calls()).toHaveLength(checks);
+    await setAgentAllowed(home, "claude", false);
+    expect([inventory.runtime("claude"), inventory.signInTarget("claude")]).toEqual([undefined, undefined]);
+    expect(await allowed()).toBe(false);
+    await setAgentAllowed(home, "claude", true);
+    expect(await allowed()).toBe(true);
+    rmSync(hostAgentRulesFile(home));
+    expect(await allowed()).toBe(true);
     expect(inventory.runtime("claude")).toBeDefined();
   });
 

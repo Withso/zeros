@@ -3,9 +3,10 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { SERVER_TITLE } from "../../cli-place";
 
-export const APP_ENGINE_USAGE = "Expected engine status|start|stop [--app <absolute path to Zeros Dev.app>]";
-const APP = "Zeros Dev.app";
+const APP = `${SERVER_TITLE}.app`;
+export const APP_ENGINE_USAGE = `Expected engine status|start|stop [--app <absolute path to ${APP}>]`;
 
 export interface AppEngineDeps {
   out?: (line: string) => void;

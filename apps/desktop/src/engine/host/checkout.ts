@@ -1,6 +1,8 @@
+import type { HostDiffView } from "./adapter";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats, writeSync } from "node:fs";
 import path from "node:path";
+import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
 import { operationInProgress } from "./checkout-merge";
@@ -94,6 +96,15 @@ export function textAt(fd: number) {
   return { digest: digest(buffer), text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer) };
 }
 
+/** The descriptor is a regular, singly linked file, and the very file now at `full` (no link on the way). */
+export function openedAt(fd: number, full: string): boolean {
+  const opened = fstatSync(fd, { bigint: true });
+  if (!opened.isFile() || opened.nlink !== 1n) return false;
+  if (realpathSync(full) !== full) return false;
+  const there = lstatSync(full, { bigint: true });
+  return there.dev === opened.dev && there.ino === opened.ino;
+}
+
 export function regularPath(root: string, relative: string, allowMissing = false): boolean {
   if (!checkoutPath.safeParse(relative).success) return false;
   let current = root;
@@ -162,28 +173,22 @@ export interface ShownNames {
   /** Read from Git's logs, so only a request about branches asks. */
   branches(): Promise<ReadonlySet<string>>;
   tag: ReadonlySet<string>;
-  stash: ReadonlySet<string>;
 }
 
 /** Branch names on the repository's remotes, each with the ref that holds what was pushed. */
-async function published(root: string): Promise<Map<string, string>> {
-  const { stdout } = await runGitRead(root, ["for-each-ref", "--format=%(refname:strip=3) %(refname)%(if)%(symref)%(then) symbolic%(end)", "refs/remotes/"], options);
-  const refs = new Map<string, string>();
-  for (const [name, ref, symbolic] of stdout.split("\n").map(line => line.split(" ")))
-    if (name && ref && !symbolic && (!refs.has(name) || ref.startsWith("refs/remotes/origin/"))) refs.set(name, ref);
+async function published(root: string) {
+  const { stdout } = await runGitRead(root, ["for-each-ref", "--format=%(refname:strip=3) %(refname) %(objectname)%(if)%(symref)%(then) symbolic%(end)", "refs/remotes/"], options);
+  const refs = new Map<string, { ref: string; target: string }>();
+  for (const [name, ref, target, symbolic] of stdout.split("\n").map(line => line.split(" ")))
+    if (name && ref && target && !symbolic && (!refs.has(name) || ref.startsWith("refs/remotes/origin/"))) refs.set(name, { ref, target });
   return refs;
 }
 /** The branch the repository's main folder has open. */
 const openInMain = async (root: string) => /^branch refs\/heads\/(.+)$/m.exec((await runGitRead(root, ["worktree", "list", "--porcelain"], options)).stdout.split("\n\n")[0]!)?.[1];
 
-/**
- * Whether a branch may be named to them: one of those, one on the
- * repository's own remote, or the one its main folder has open. Any other is
- * someone else's work, or the owner's, and is left out as if it were not there.
- */
-export async function branchShown(root: string, shown: ShownNames): Promise<(name: string) => boolean> {
+async function branchShown(root: string, shown: ShownNames) {
   const pushed = await published(root), main = await openInMain(root), theirs = await shown.branches();
-  return name => theirs.has(name) || pushed.has(name) || name === main;
+  return (name: string, target: string) => theirs.has(name) || name === main ? target : pushed.get(name)?.target;
 }
 
 /**
@@ -195,22 +200,43 @@ export async function branchShown(root: string, shown: ShownNames): Promise<(nam
 export async function branchStart(root: string, shown: ShownNames, name: string): Promise<string | null> {
   const theirs = (await shown.branches()).has(name) || name === await openInMain(root), local = `refs/heads/${name}`;
   if (theirs && (await runGitRead(root, ["for-each-ref", "--format=%(refname)", local], options)).stdout.split("\n").includes(local)) return local;
-  return (await published(root)).get(name) ?? null;
+  return (await published(root)).get(name)?.ref ?? null;
+}
+
+/** Whether they may name this branch as a target: one they see here, or one the remote had. */
+export async function branchKnown(root: string, shown: ShownNames | undefined, name: string): Promise<boolean> {
+  if (shown) return await branchStart(root, shown, name) !== null;
+  const local = `refs/heads/${name}`;
+  return (await published(root)).has(name) || (await runGitRead(root, ["for-each-ref", "--format=%(refname)", local], options)).stdout.split("\n").includes(local);
 }
 
 export async function readCheckout(
   root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
-  floor: () => Promise<string>, shown?: ShownNames,
+  floor: () => Promise<string>, ownedStashes: () => ReadonlySet<string>, shown?: ShownNames, allowUntracked = false, target?: string,
 ) {
   const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
-  const refs = async (namespace: "heads" | "remotes" | "tags") => {
+  const extras = async (file?: string) => {
+    if (!allowUntracked) return [];
+    const raw = await read("ls-files", "--others", "--exclude-standard", "-z", "--", ...(file ? [":(literal)" + file] : []));
+    return raw.split("\0").filter(name => name && !name.includes("\uFFFD") && checkoutPath.safeParse(name).success &&
+      !isSensitiveWorkspacePath(name, path.posix.normalize));
+  };
+  const refs = async (namespace: "heads" | "remotes" | "tags", includeTargets = false) => {
     const hidden = shown && namespace !== "remotes";
-    const raw = await read("for-each-ref", ...(hidden ? [] : ["--count=" + (MAX_ENTRIES + 1)]), "--sort=refname", "--format=%(refname:strip=2)",
-      "refs/" + namespace + "/");
-    const mayName = !hidden ? () => true : namespace === "tags" ? (name: string) => shown.tag.has(name) : await branchShown(root, shown);
-    // Left out before the limit, which would otherwise count them.
-    const names = raw.split("\n").filter(name => name && mayName(name));
-    return { names: names.slice(0, MAX_ENTRIES), truncated: names.length > MAX_ENTRIES };
+    const raw = await read("for-each-ref", ...(hidden ? [] : ["--count=" + (MAX_ENTRIES + 1)]), "--sort=refname",
+      "--format=%(refname:strip=2)%00%(objectname)", "refs/" + namespace + "/");
+    const branch = hidden && namespace === "heads" ? await branchShown(root, shown) : undefined;
+    const all: string[][] = [];
+    for (const line of raw.split("\n")) {
+      const [name, target] = line.split("\0");
+      if (!name || !target || (shown && namespace === "tags" && !shown.tag.has(name))) continue;
+      const visible = branch ? branch(name, target) : target;
+      if (visible) all.push([name, visible]);
+      if (all.length > MAX_ENTRIES) break;
+    }
+    const rows = all.slice(0, MAX_ENTRIES);
+    return { names: rows.map(row => row[0]!), truncated: all.length > MAX_ENTRIES,
+      ...(includeTargets && { targets: rows.map(row => row[1]!) }) };
   };
   switch (request.operation) {
     case "git.changeCounts":
@@ -239,11 +265,11 @@ export async function readCheckout(
       // Each comparison has its own path set. A file added to the index
       // then deleted on disk belongs only to the staged and unstaged sets.
       const count = async (...args: string[]) => (await diff("--name-only", "--find-renames", ...args)).split("\0").filter(Boolean).length;
-      const [all, uncommitted, staged, unstaged] = await Promise.all([
-        count(base), count("HEAD"), count("--cached", "HEAD"), count(),
+      const [all, uncommitted, staged, unstaged, extra] = await Promise.all([
+        count(base), count("HEAD"), count("--cached", "HEAD"), count(), extras(),
       ]);
       if (before !== await gitIndexFingerprint(root)) throw new Error("Changed index");
-      return { all, uncommitted, staged, unstaged };
+      return { all: all + extra.length, uncommitted: uncommitted + extra.length, staged, unstaged: unstaged + extra.length };
     }
     case "git.show":
     case "git.blame": {
@@ -291,7 +317,8 @@ export async function readCheckout(
     }
     case "checkout.read": {
       const relative = request.params.path;
-      if (!(await trackedFiles(root, [relative], true)).includes(relative) || !current() || !regularPath(root, relative))
+      const tracked = (await trackedFiles(root, [relative], true)).includes(relative);
+      if ((!tracked && !(await extras(relative)).includes(relative)) || !current() || !regularPath(root, relative))
         throw new Error("Unavailable file");
       const full = path.join(root, relative);
       const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -323,31 +350,37 @@ export async function readCheckout(
       const fingerprint = request.operation === "git.status" ? await gitIndexFingerprint(root) : null;
       const progress = request.operation === "git.status" && request.params.includeOperation ? await operationInProgress(root) : undefined;
       const changes = await read("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=all");
-      if (request.operation === "git.hasChanges") return { changed: changes !== "" };
+      if (request.operation === "git.hasChanges") return { changed: changes !== "" || (await extras()).length > 0 };
       const rows = changes.split("\0").filter(Boolean);
-      const files = rows.slice(0, MAX_ENTRIES).map(row => ({
+      const { offset = 0, limit = MAX_ENTRIES } = request.params;
+      const files = rows.slice(offset, offset + limit).map(row => ({
         path: row.slice(3), index: row[0], worktree: row[1],
       }));
+      const extra = request.params.includeUntracked && allowUntracked ? await extras() : undefined;
+      const start = Math.max(0, offset - rows.length);
       if (!fingerprint || fingerprint !== await gitIndexFingerprint(root)) throw new Error("Changed index");
-      return { indexFingerprint: fingerprint, files, truncated: files.length < rows.length, ...(progress !== undefined && { operation: progress }) };
+      return { indexFingerprint: fingerprint, files, truncated: offset + limit < rows.length + (extra?.length ?? 0),
+        ...(extra && { untracked: extra.slice(start, start + limit - files.length) }), ...(progress !== undefined && { operation: progress }) };
     }
     case "git.stashList": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
-      if (shown && !shown.stash.size) return { stashes: [], truncated: false };
-      const raw = await read("stash", "list", "--no-show-signature", "--no-decorate", "--no-notes", "-z", "--format=%H%x00%ct%x00%gs",
-        ...(shown ? [] : ["--max-count=" + (limit + 1), "--skip=" + offset]));
-      let fields = raw.split("\0");
+      const owned = ownedStashes();
+      if (!owned.size) return { stashes: [], truncated: false };
+      const raw = await read("stash", "list", "--no-show-signature", "--no-decorate", "--no-notes", "-z", "--format=%H%x00%ct%x00%gs");
+      const fields = raw.split("\0");
       if (fields.pop() !== "" || fields.length % 3) throw new Error("Invalid Git stash list");
-      if (shown) fields = fields.filter((_, i) => shown.stash.has(fields[i - i % 3]!)).slice(3 * offset);
       const stashes = [];
-      for (let i = 0; i < fields.length && i < 3 * limit; i += 3) {
-        const index = offset + i / 3;
+      let index = 0;
+      for (let i = 0; i < fields.length; i += 3) {
+        if (!owned.has(fields[i]!)) continue;
+        if (index++ < offset) continue;
+        if (stashes.length === limit) return { stashes, truncated: true };
         const subject = fields[i + 2]!;
         const message = subject.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, "");
-        stashes.push({ index, ref: `stash@{${index}}`, sha: fields[i]!, date: Number(fields[i + 1]) * 1000,
+        stashes.push({ index: index - 1, ref: `stash@{${index - 1}}`, sha: fields[i]!, date: Number(fields[i + 1]) * 1000,
           message, ...(message.length < subject.length && { messageTruncated: true }) });
       }
-      return { stashes, truncated: fields.length > 3 * limit };
+      return { stashes, truncated: false };
     }
     case "git.log": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
@@ -359,9 +392,43 @@ export async function readCheckout(
         commits.push({ sha: fields[i], subject: fields[i + 1]!.slice(0, 1024) });
       return { commits, truncated: fields.length > 2 * limit + 1 };
     }
-    case "git.tagList": return refs("tags");
-    case "git.branches": return refs("heads");
+    case "git.tagList": return refs("tags", request.params.includeTargets);
+    case "git.branches": return refs("heads", request.params.includeTargets);
     case "git.remoteBranches": return refs("remotes");
+    case "git.target": return target ? { base: target } : null;
     case "git.listAllBranches": return { local: await refs("heads"), remote: await refs("remotes") };
   }
+}
+
+export async function readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }, file?: string): Promise<HostDiffView> {
+  const base = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+  // A literal pathspec still includes a directory's descendants, even when HEAD names a file there.
+  const selected = file === undefined ? [] : [":(top,literal)" + file, ":(top,exclude,literal)" + file + "/"];
+  const { stdout: numstat } = await runGitRead(checkout, [...base, "--numstat", "-z", "HEAD", "--", ...selected], { maxBufferBytes: 4 * 1024 * 1024 });
+  const entries = numstat.split("\0").filter(Boolean).map(line => {
+    const [added, deleted, ...rest] = line.split("\t");
+    const count = (value: string | undefined) => (value === undefined || value === "-" ? null : Number(value));
+    return { path: rest.join("\t"), additions: count(added), deletions: count(deleted) };
+  }).filter(entry => entry.path);
+  const files = entries.slice(0, limits.maxFiles);
+  let truncated = entries.length > files.length;
+  if (!files.length) return { files, patch: "", truncated };
+  let patch = "";
+  try {
+    // Each batch is a separate diff of the same commit, so the parts join in the order the files are listed.
+    const batches = selected.length ? [selected] : pathspecBatches(files.map(file => `:(literal)${file.path}`));
+    for (const specs of batches) {
+      patch += (await runGitRead(checkout, [...base, "HEAD", "--", ...specs], { maxBufferBytes: limits.maxBytes * 4 + 64 * 1024 })).stdout;
+      if (Buffer.byteLength(patch, "utf8") > limits.maxBytes) break;
+    }
+  } catch {
+    // Larger than the read would ever return: the file list stands alone.
+    return { files, patch: "", truncated: true };
+  }
+  if (Buffer.byteLength(patch, "utf8") > limits.maxBytes) {
+    const cut = Buffer.from(patch, "utf8").subarray(0, limits.maxBytes).toString("utf8");
+    patch = cut.slice(0, cut.lastIndexOf("\n") + 1);
+    truncated = true;
+  }
+  return { files, patch, truncated };
 }

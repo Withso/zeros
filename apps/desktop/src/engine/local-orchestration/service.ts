@@ -14,7 +14,7 @@
 // user's Stop and waits stay current without polling providers.
 // ──────────────────────────────────────────────────────────
 
-import { createWorkspaceDelegation, WORKSPACE_TASK_TEXT_MAX, WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { createWorkspaceDelegation, WORKSPACE_CHAIN_LIMITS, WORKSPACE_TASK_TEXT_MAX, WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { localPromptState, localTaskDestination, localTaskScope } from "./delegation";
 import { localTools, localPage, workspaceInfo, sessionInfo, sessionMessages, waitForSessionEvent } from "./workspace-tools";
 import { sessionRecord } from "../db/session-records";
@@ -99,6 +99,7 @@ import {
 import { searchMessages } from "../db/messages";
 import { listTurnsForChat } from "../db/turns";
 import { assertAnswerAllowed, cardKind, parseCardId, projectCard } from "./cards";
+import { LocalHandOns } from "./hand-ons";
 import { FOLDER_WORKSPACE_PREFIX, isWithinPath, LocalOwnerIndex, requireLocalOwner } from "./owners";
 import { chatModeOf, modelChoicesFor, resolveChildSettings } from "./spawn-settings";
 import { parseCursor, readTranscript } from "./transcript";
@@ -184,6 +185,10 @@ export class LocalOrchestrationService {
   private readonly delivering = new Set<string>();
   /** Turns started only to deliver a Zeros note: their end never notifies. */
   private readonly noteTurns = new Set<string>();
+  private readonly handOns = new LocalHandOns((chatId) => {
+    const turn = this.ports.liveChat(chatId).activeTurn;
+    return !!turn && !turn.cancelled;
+  });
 
   constructor(
     private readonly ports: LocalOrchestrationPorts,
@@ -412,10 +417,11 @@ export class LocalOrchestrationService {
     const scope = { ...ctx.scope, explicitSharesOnly: true };
     const engineId = this.ports.engineId();
     const connectionId = randomUUID();
+    const depth = this.handOns.depth(chatId);
     const target = () => {
       const current = this.context(scope);
       const { chat, visibleAs } = this.visibleChat(current, chatId);
-      return localTaskDestination(engineId, connectionId, chat, requireLocalOwner(current.index, chat.folder), visibleAs, isHumanStopped(chat.id));
+      return { ...localTaskDestination(engineId, connectionId, chat, requireLocalOwner(current.index, chat.folder), visibleAs, isHumanStopped(chat.id)), depth };
     };
     const ended = new AbortController();
     let sent: Awaited<ReturnType<typeof this.messageSend>> | undefined;
@@ -427,7 +433,8 @@ export class LocalOrchestrationService {
     const delegate = createWorkspaceDelegation({
       source: localTaskScope(engineId, ctx.caller, ctx.owner, [ctx.callerLevel, ctx.scope.executionId]),
       sessionKey: ctx.caller.id, parentTaskId: randomUUID(), deadline: Date.now() + LOCAL_WAIT_MAX_TOOL_MS,
-      maxTasks: 1, maxConcurrent: 1, maxDepth: 1, budgetMicros: 0,
+      startedBy: this.handOns.startedBy(ctx.caller.id) ?? { accountId: null, name: null, chainId: ctx.caller.id }, depth: this.handOns.depth(ctx.caller.id),
+      maxTasks: 1, maxConcurrent: 1, maxDepth: WORKSPACE_CHAIN_LIMITS.depth, budgetMicros: 0,
     }, {
       signal: signal ? AbortSignal.any([signal, ended.signal]) : ended.signal,
       active: () => {
@@ -764,6 +771,8 @@ export class LocalOrchestrationService {
       parentChatId: link?.parentChatId ?? null,
       parentLink: link ? this.chatLink(link.parentChatId) : null,
       rootChatId: ctx.visibility.rootChatId,
+      startedBy: this.handOns.startedBy(ctx.scope.chatId),
+      depth: this.handOns.depth(ctx.scope.chatId),
       protocol: LOCAL_ORCHESTRATION_PROTOCOL,
       skill: this.options.skillFile?.() ?? null,
       canMutate: ctx.callerLevel !== "plan",
@@ -1215,6 +1224,8 @@ export class LocalOrchestrationService {
     const resolved = this.settingsFor(ctx, ctx.caller, input.settings, input.folder === ctx.caller.folder);
     // An agent that cannot connect never gets a tab.
     this.assertAgentConnected(resolved.agentId);
+    this.handOns.assertDepth(ctx.scope.chatId);
+    if (input.message) this.handOns.assert(ctx.scope.chatId);
     const now = Date.now();
     const chatId = newLocalChatId(now);
     const turnId = input.message ? newTurnId() : null;
@@ -1282,6 +1293,7 @@ export class LocalOrchestrationService {
       return { ...base, state: "idle" };
     }
     recordLocalMessageOrigin({ chatId, messageId: turnId, kind: "agent", senderChatId: ctx.scope.chatId });
+    this.handOns.send(ctx.scope.chatId, chatId, false);
     updateLocalRequest(ctx.scope.chatId, input.requestId, {
       state: input.readiness ? "provisioning" : "accepted",
       targetChatId: chatId,
@@ -1348,7 +1360,7 @@ export class LocalOrchestrationService {
       }
       this.changed(chatId);
     };
-    const dispatching = dispatch().catch(() => {
+    const dispatching = this.handOns.hold(ctx.scope.chatId, chatId, dispatch()).catch(() => {
       updateLocalRequest(ctx.scope.chatId, input.requestId, { state: "unknown" });
       announce();
       this.changed(chatId);
@@ -1399,14 +1411,17 @@ export class LocalOrchestrationService {
     if (args.chat?.message) {
       // Its first chat's agent must be able to connect before a worktree exists.
       this.assertAgentConnected(this.settingsFor(ctx, ctx.caller, { ...args.chat, message: args.chat.message }, false).agentId);
+      this.handOns.assertDepth(ctx.scope.chatId);
+      this.handOns.assert(ctx.scope.chatId);
     }
     updateLocalRequest(ctx.scope.chatId, rid, { state: "provisioning" });
-    const created = await this.ports.createWorkspace({
+    const making = this.ports.createWorkspace({
       repoRoot,
       ...(base ? { base } : {}),
       ...(args.name ? { name: args.name } : {}),
       ...(args.chat?.agent ? { agentId: args.chat.agent } : {}),
     });
+    const created = await (args.chat?.message ? this.handOns.hold(ctx.scope.chatId, undefined, making) : making);
     recordFamilyWorkspace({ rootChatId: localRootOf(ctx.scope.chatId), workspaceId: created.workspaceId, createdByChatId: ctx.scope.chatId });
     const workspace = {
       workspaceId: created.workspaceId,
@@ -1465,6 +1480,7 @@ export class LocalOrchestrationService {
     if (this.pendingRequestFor(ctx.scope.chatId, chat.id)) {
       throw new LocalOrchestrationError("NOT_READY", "That chat is still being set up. Wait for it, then send again.");
     }
+    this.handOns.assert(ctx.scope.chatId, chat.id);
     const delivery = args.delivery ?? "auto";
     const live = this.ports.liveChat(chat.id);
     const recipientOwner = ctx.index.ownerOfFolder(chat.folder);
@@ -1485,6 +1501,7 @@ export class LocalOrchestrationService {
       }
       admit?.();
       recordLocalMessageOrigin({ chatId: chat.id, messageId, kind: "agent", senderChatId: ctx.scope.chatId });
+      this.handOns.send(ctx.scope.chatId, chat.id, true);
       const turnId = live.activeTurn.turnId;
       updateLocalRequest(ctx.scope.chatId, requestId, { state: "dispatching", targetChatId: chat.id, turnId });
       const follow = () => {
@@ -1550,6 +1567,7 @@ export class LocalOrchestrationService {
     const settings = this.settingsFor(ctx, chat, { message: args.message }, true);
     admit?.();
     recordLocalMessageOrigin({ chatId: chat.id, messageId, kind: "agent", senderChatId: ctx.scope.chatId });
+    this.handOns.send(ctx.scope.chatId, chat.id, false);
     updateLocalRequest(ctx.scope.chatId, requestId, { state: "dispatching", targetChatId: chat.id, turnId: messageId });
     if (args.notify) {
       upsertLocalFollow({ followerChatId: ctx.scope.chatId, targetChatId: chat.id, events: ["done", "question", "permission"], turnId: messageId });
@@ -1566,7 +1584,7 @@ export class LocalOrchestrationService {
         ...(outcome.backgroundRestart ? { reason: "background-restart" } : {}),
       },
     });
-    const starting = this.ports
+    const starting = this.handOns.hold(ctx.scope.chatId, chat.id, this.ports
       .startTurn({
         chatId: chat.id,
         agentId: chat.agentId ?? settings.agentId,
@@ -1576,7 +1594,7 @@ export class LocalOrchestrationService {
         text: this.fromAgent(ctx.scope.chatId, args.message),
         turnId: messageId,
         presentation: this.fromAgentPresentation(ctx.scope.chatId, args.message),
-      })
+      }))
       .then((outcome) => {
         // Recorded whether or not the caller is still waiting, so a replay
         // with the same request id reports what happened.
@@ -1867,12 +1885,14 @@ export class LocalOrchestrationService {
     this.events.emit("changed", chatId);
   }
 
-  /** A user-role message was persisted in a chat. Human messages share every
-   * Local link in them and lift the user's Stop. */
-  onUserMessagePersisted(input: { chatId: string; messageId: string; text: string; human: boolean }): void {
+  onUserMessagePersisted(input: {
+    chatId: string; messageId: string; text: string; human: boolean;
+    allowsLink?(workspaceId: string, chatId?: string): boolean;
+  }): void {
     try {
       if (!input.human) return;
       clearHumanStop(input.chatId);
+      this.handOns.person(input.chatId);
       const links = extractLocalLinks(input.text).filter((link) => link.scheme === this.ports.linkScheme());
       if (links.length === 0) return;
       const index = new LocalOwnerIndex(this.ports);
@@ -1881,10 +1901,12 @@ export class LocalOrchestrationService {
           const target = this.ports.getChat(link.id);
           const owner = target ? index.ownerOfFolder(target.folder) : null;
           if (!target || !owner || owner === "foreign") continue;
+          if (input.allowsLink && !input.allowsLink(owner.id, target.id)) continue;
           insertLocalShare({ holderChatId: input.chatId, kind: "chat", targetId: target.id, grantedBy: "human" });
         } else {
           const owner = link.address ? index.ownerByAddress(link.address) : index.ownerById(link.id);
           if (!owner || owner === "foreign") continue;
+          if (input.allowsLink && !input.allowsLink(owner.id)) continue;
           insertLocalShare({ holderChatId: input.chatId, kind: "workspace", targetId: owner.id, grantedBy: "human" });
         }
       }
@@ -2006,6 +2028,7 @@ export class LocalOrchestrationService {
         row.text,
         "zeros",
         row.note ? { displayText: noteSummary(row.note), localNote: row.note } : undefined,
+        row.sourceChatId,
       );
       // Settled only from the claim: a Stop that retired the note meanwhile wins.
       if (outcome === "delivered") settleLocalNotification(row.id, "delivered");
@@ -2024,12 +2047,15 @@ export class LocalOrchestrationService {
     text: string,
     origin: "agent" | "zeros",
     presentation?: LocalMessagePresentation,
+    /** Whose turn it comes from, which a note's sender doesn't say. */
+    fromChatId = senderChatId,
   ): Promise<"delivered" | "not_delivered" | "unknown"> {
     const chat = this.ports.getChat(chatId);
     if (!chat || !chat.agentId) return "not_delivered";
     const live = this.ports.liveChat(chatId);
     const messageId = newTurnId();
     recordLocalMessageOrigin({ chatId, messageId, kind: origin, senderChatId });
+    if (fromChatId) this.handOns.pass(fromChatId, chatId, !!live.activeTurn && !live.activeTurn.cancelled);
     if (live.activeTurn && !live.activeTurn.cancelled && live.executionId) {
       const steered = await this.ports.steer({
         chatId,
