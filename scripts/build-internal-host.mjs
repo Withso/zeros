@@ -1,11 +1,11 @@
 import { build } from "esbuild";
-import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { internalHostCursorFiles, internalHostRuntimeFile } from "./internal-host-runtimes.mjs";
+import { windowsProgram } from "./internal-release/windows-program.mjs";
 
 const require = createRequire(import.meta.url);
 if (process.versions.node.split(".")[0] !== "24" || process.argv.length !== 3) {
@@ -20,14 +20,7 @@ const native = readFileSync(binding);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const assets = { "sqlite.node": native };
 if (process.platform === "win32") {
-  const dir = mkdtempSync(join(tmpdir(), "zeros-helper-"));
-  try {
-    const helper = join(dir, "terminal.exe");
-    execFileSync(join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"), [
-      "/nologo", "/platform:x64", "/target:exe", "/out:" + helper, resolve("apps", "desktop", "src", "engine", "host", "windows-terminal.cs"),
-    ], { timeout: 30000 });
-    assets["terminal.exe"] = readFileSync(helper);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  assets["terminal.exe"] = windowsProgram("windows-terminal.cs", "terminal.exe");
 } else {
   require("node-pty");
   const pty = Object.keys(require.cache).find(file => file.endsWith("pty.node") && file.includes("node-pty"));

@@ -15,6 +15,9 @@ vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await o
   Tooltip: ({ label, children }: { label: string; children: ReactElement }) => cloneElement(children, { "data-reason": label }) }));
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: said } }));
 
+const hostSpaces = vi.hoisted(() => vi.fn());
+vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => ({ hostSpaces }) }));
+
 import { ControlPlaneError } from "../../team/control-plane";
 import { MachinePeoplePage } from "../machine-people-page";
 
@@ -215,4 +218,50 @@ it("asks before removing someone, and says why it can't", async () => {
   await click(byText("Remove", "[role=dialog] button"));
   expect(api.removeMachinePerson).toHaveBeenLastCalledWith("m", "priya");
   await vi.waitFor(async () => { await settle(); expect(document.querySelector("[role=dialog]")).toBeNull(); });
+});
+
+const paired = (connected = true) => ({ paired: { hostId: "h", pairing: "p", connected } });
+const levels = () => [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")];
+const openLevels = async (parent: HTMLElement, name = "Priya Nair") => { await press(parent.querySelector<HTMLElement>(`[aria-label^="Access for ${name}"]`)); return levels().find(row => row.textContent === "Isolated")!; };
+
+it("makes someone isolated where the computer is ready for it, with a terminal and nothing more", async () => {
+  hostSpaces.mockResolvedValue("ready");
+  const parent = await open(paired());
+  await settle();
+  const choice = await openLevels(parent);
+  expect(levels().map(row => row.textContent)).toEqual(["Limited", "Isolated", "Trusted", "Trusted with full terminal"]);
+  expect([choice.getAttribute("aria-disabled"), choice.dataset.reason]).toEqual([null, undefined]);
+  await press(choice);
+  expect(api.setMachinePerson).toHaveBeenCalledExactlyOnceWith("m", "priya", expect.objectContaining({ trusted: false, fullTerminal: false,
+    projects: [project("web", ["read", "edit", "terminal"]), project("api", ["read", "edit", "terminal"])] }));
+  expect(api.setMachinePerson.mock.calls[0]![2]).not.toHaveProperty("allowTrust");
+});
+
+const TERMINAL = "This computer isn’t ready for Isolated. Run zeros host doctor on it to see what’s missing.";
+it.each([
+  ["it isn't connected", paired(false), "ready", "Connect to this computer first."],
+  ["it isn't paired with this device", {}, "ready", "Connect to this computer first."],
+  ["it is from before there were spaces", paired(), null, "Update Zeros on this computer first."],
+  ["it doesn't run Linux", paired(), "not-linux", "Isolated needs a Linux computer."],
+  ["something is missing there", paired(), "apparmor", TERMINAL],
+  ["it says a word this app doesn't know", paired(), "moon-phase", TERMINAL],
+] as const)("keeps the choice off while %s, and says why", async (_, props, says, reason) => {
+  hostSpaces.mockResolvedValue(says);
+  const parent = await open(props);
+  await settle();
+  const choice = await openLevels(parent);
+  expect([choice.getAttribute("aria-disabled"), choice.dataset.reason]).toEqual(["true", reason]);
+  await press(choice);
+  await act(async () => { choice.click(); });
+  expect(api.setMachinePerson).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain("moon-phase");
+});
+
+it("names someone isolated also while the computer is away, and lets that be taken back", async () => {
+  detail.people[1]!.projects = [project("web", ["read", "edit", "terminal"]), project("api")] as never;
+  const parent = await open(paired(false));
+  expect(parent.textContent).toContain("Isolated in some projects");
+  await openLevels(parent);
+  await press(levels()[0]);
+  expect(api.setMachinePerson).toHaveBeenCalledWith("m", "priya", expect.objectContaining({ trusted: false, projects: [project("web"), project("api")] }));
 });

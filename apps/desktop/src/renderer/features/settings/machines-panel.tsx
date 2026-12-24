@@ -232,7 +232,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
     <>
       {opened && <MachineUpdate key={`update ${opened.pairing}`} machine={opened} computer={openMachine.name} surfaceActive={surfaceActive} />}
       {opened && <MachineAgents key={opened.pairing} machine={opened} computer={openMachine.name} own={!openMachine.machine} surfaceActive={surfaceActive} />}
-      {openMachine.machine && <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} surfaceActive={surfaceActive} />}
+      {openMachine.machine && <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} paired={opened ?? undefined} surfaceActive={surfaceActive} />}
     </>
   );
   return (

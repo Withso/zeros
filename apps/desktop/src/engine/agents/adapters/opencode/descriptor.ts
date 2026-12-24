@@ -5,7 +5,7 @@ import { openCodeEmptyPromptNotice, projectOpenCodeCommands } from "./commands";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV, openCodeCheckoutInstructions, writeOpenCodeInstructions } from "./checkout-instructions";
 import { openCodeEnvironment, openCodeLaunchEnvironment } from "./environment";
 import { openCodeOutsideInstructionLink, shownPath } from "./instruction-links";
-import { prepareOpenCodePermissions } from "./permission-defaults";
+import { OPENCODE_HOST_QUESTIONS_ENV, prepareOpenCodeHostQuestions, prepareOpenCodePermissions } from "./permission-defaults";
 import { openCodeRuntime } from "./runtime";
 import { openCodePermissionChild, projectOpenCodeTool, receiveOpenCodeChild } from "./updates";
 
@@ -30,10 +30,11 @@ export const openCodeDescriptor: AcpProviderDescriptor = {
   launch: async context => {
     const env = await buildSpawnEnvWithLoginPath(context.env);
     const text = env[OPENCODE_CHECKOUT_INSTRUCTIONS_ENV] === "1" ? openCodeCheckoutInstructions(context.cwd) : "";
+    const plugins = [await prepareOpenCodePermissions(), ...(env[OPENCODE_HOST_QUESTIONS_ENV] === "1" ? [await prepareOpenCodeHostQuestions()] : [])];
     return {
       args: ["acp"],
       cwd: context.cwd,
-      env: openCodeLaunchEnvironment(env, await prepareOpenCodePermissions(), text ? await writeOpenCodeInstructions(text) : undefined),
+      env: openCodeLaunchEnvironment(env, plugins, text ? await writeOpenCodeInstructions(text) : undefined),
     };
   },
   projectEnvironment: openCodeEnvironment,

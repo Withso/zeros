@@ -46,7 +46,7 @@ On Windows use a new absolute path on a fixed NTFS volume and follow the machine
 & "$Install\zeros.ps1" host init --profile $Profile
 ```
 
-The verified bootstrap includes its private Node executable, platform launcher, manager and Node license. Use the installed `zeros` or `zeros.ps1` in place of `node "$INSTALL/zeros.cjs"` for every command below, including updates and uninstall. Host updates keep the bootstrap and its executable path. Replacing Node itself requires a new trusted bootstrap and a stopped service.
+The verified bootstrap includes its private Node executable, platform launcher, manager and Node license, and on Windows the program that starts services without a window. Use the installed `zeros` or `zeros.ps1` in place of `node "$INSTALL/zeros.cjs"` for every command below, including updates and uninstall. Host updates keep the bootstrap and its executable path. Replacing Node itself requires a new trusted bootstrap and a stopped service.
 
 Run `node scripts/check-internal-release.mjs --standalone` on each build platform. This checks the installed launcher with Node removed from the consumer's search path. On a disposable macOS or Linux account with a login service manager and secure storage, `node scripts/check-internal-service-update.mjs --standalone` also exercises updates to a registered service.
 

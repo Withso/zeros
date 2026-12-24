@@ -319,6 +319,7 @@ export class HostDirectory implements HostAccessDirectory {
       machine: this.held?.machine.kind ?? "organization", person,
       fullTerminalAccepted: this.accepted(controllerId, "full-terminal"),
       isolatedTerminal: this.deps.isolatedTerminal?.() ?? "none",
+      owns: !!person && sharing?.owner === person.accountId,
       untrustedCanEdit: this.held ? untrustedCanEdit(this.held, sharing) : true,
     };
   }

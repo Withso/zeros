@@ -14,7 +14,7 @@ import { HostUpdatingError } from "./update-gate";
 import { assertServiceSpec, hostServiceLabel, hostServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
 import {
-  installService, lingering, serviceState, startService, uninstallService, type ServiceInstallDeps,
+  installService, lingering, opensWindow, serviceState, startService, uninstallService, type ServiceInstallDeps,
 } from "./service-install";
 import { clearServiceMarker, readServiceMarker, serviceStopReason } from "./service-marker";
 import {
@@ -195,7 +195,7 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
           out("The updater is set up too. It runs when you sign in and once at night, and ends by itself.");
         } catch { err("Automatic updates could not be set up. The host works without them. Run host service enable again to retry."); }
       }
-      if ((deps.install?.platform ?? process.platform) === "win32")
+      if (opensWindow(hostServiceSpec(root, config), deps.install))
         out("At each sign-in a console window opens for a moment while the service starts in the background.");
       if ((deps.install?.platform ?? process.platform) === "linux") {
         out(lingering(deps.install)

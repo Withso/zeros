@@ -76,7 +76,7 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
     const answer = await topic.open({ topic: "security", ...(afterOffset === undefined ? {} : { afterOffset }) }, sink);
     cleanups.push(async () => { if ("stop" in answer) answer.stop(); await new Promise(resolve => setTimeout(resolve, 50)); await own.end(); });
     return { answer, messages, ends, events: () => messages.filter(message => message.offset !== undefined),
-      heartbeats: () => messages.filter(message => message.event === "heartbeat"), reads: () => connects.mock.calls.length,
+      heartbeats: () => messages.filter(message => message.event === "heartbeat"), reads: () => connects.mock.calls.length, replays: topic.replays,
       renew: (next: AuthedUser) => { current = next; } };
   };
   const accountEvent = (who: AuthedUser = user) => pool.query(
@@ -88,8 +88,11 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
     await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [id, owner.id]);
     return id;
   };
-  /** Settled: its first read is done and it waits for a wake. */
-  const settled = (topic: { reads(): number }) => vi.waitFor(async () => {
+  /** No read is running or waiting for its turn. A topic's first one runs already when it opens. */
+  const idle = (topic: { replays(): object }) => vi.waitFor(() => expect(topic.replays()).toMatchObject({ active: 0, waiting: 0 }), { timeout: 5_000 });
+  /** Settled: its first read is done and it waits for a wake. Only for a topic that doesn't reread by itself meanwhile. */
+  const settled = (topic: { reads(): number; replays(): object }) => vi.waitFor(async () => {
+    await idle(topic);
     const seen = topic.reads(); await new Promise(resolve => setTimeout(resolve, 200)); expect(topic.reads()).toBe(seen);
   }, { timeout: 5_000 });
 
@@ -260,8 +263,9 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
   it("spreads the rereads of a wake for every topic over the replica's spread", { timeout: 20_000 }, async () => {
     await start();
     const random = vi.spyOn(Math, "random").mockReturnValue(0.99);
-    const topic = await subscribe(user, 0, { replays: { spreadMs: 1_500 } });
-    await new Promise(resolve => setTimeout(resolve, 300));
+    // A heartbeat without proven delivery rereads, and could bring the event before its wake does.
+    const topic = await subscribe(user, 0, { heartbeatMs: 60_000, replays: { spreadMs: 1_500 } });
+    await settled(topic);
     const woke = Date.now();
     await accountEvent();
     await vi.waitFor(() => expect(topic.events()).toHaveLength(1), { timeout: 5_000 });
@@ -471,6 +475,7 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
     let answer: Awaited<ReturnType<typeof topic.open>> | undefined;
     measured["security.subscribe"] = await counted(async () => {
       answer = await topic.open({ topic: "security", afterOffset: 0 }, sink);
+      await idle(topic);
       await new Promise(resolve => setTimeout(resolve, 500));
     });
     cleanups.push(() => { if (answer && "stop" in answer) answer.stop(); });
@@ -485,7 +490,7 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
     const quiet = createSecurityEventTopic(own, broker!, { streamTiming: { heartbeatMs: 60_000, safetyMs: 600_000 }, quietRenewal: true });
     const renewing = await quiet.open({ topic: "security", afterOffset: 0 }, { user: () => current, message: () => {}, end: () => {} });
     cleanups.push(() => { if ("stop" in renewing) renewing.stop(); });
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await idle(quiet);
     measured["security.renewal"] = await counted(async () => {
       current = { ...short, authentication: { ...short.authentication, tokenExpiresAt: Math.floor(Date.now() / 1000) + 3_600 } };
       await new Promise(resolve => setTimeout(resolve, 3_000));

@@ -382,30 +382,37 @@ const DropdownMenuRadioItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.RadioItem>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioItem> & {
     indicator?: "check" | "selected";
+    /** As on DropdownMenuItem: the choice stays in place and says why it can't be made. */
+    disabledReason?: string | null;
   }
->(({ className, children, indicator = "check", ...props }, ref) => (
-  <DropdownMenuPrimitive.RadioItem
-    ref={ref}
-    className={cn(
-      ROW,
-      MENU_ITEM_BOX,
-      MENU_ITEM_RADIUS,
-      MENU_ITEM_ICON,
-      indicator === "check" ? "pr-8" : MENU_ITEM_CURRENT,
-      className,
-    )}
-    {...props}
-  >
-    {children}
-    {indicator === "check" ? (
-      <span className="absolute right-2 flex size-3.5 items-center justify-center">
-        <DropdownMenuPrimitive.ItemIndicator>
-          <Check className="text-fg1 size-3.5" />
-        </DropdownMenuPrimitive.ItemIndicator>
-      </span>
-    ) : null}
-  </DropdownMenuPrimitive.RadioItem>
-));
+>(({ className, children, indicator = "check", disabledReason, ...props }, ref) => {
+  const row = (
+    <DropdownMenuPrimitive.RadioItem
+      ref={ref}
+      className={cn(
+        ROW,
+        MENU_ITEM_BOX,
+        MENU_ITEM_RADIUS,
+        MENU_ITEM_ICON,
+        indicator === "check" ? "pr-8" : MENU_ITEM_CURRENT,
+        className,
+      )}
+      {...props}
+      // The group takes a choice even when its select event is prevented, so the press itself ends here.
+      {...(disabledReason ? { "aria-disabled": true, "data-unavailable": "", onClick: (event: React.MouseEvent) => event.preventDefault() } : {})}
+    >
+      {children}
+      {indicator === "check" ? (
+        <span className="absolute right-2 flex size-3.5 items-center justify-center">
+          <DropdownMenuPrimitive.ItemIndicator>
+            <Check className="text-fg1 size-3.5" />
+          </DropdownMenuPrimitive.ItemIndicator>
+        </span>
+      ) : null}
+    </DropdownMenuPrimitive.RadioItem>
+  );
+  return disabledReason ? <Tooltip label={disabledReason} side="left">{row}</Tooltip> : row;
+});
 DropdownMenuRadioItem.displayName = DropdownMenuPrimitive.RadioItem.displayName;
 
 const DropdownMenuLabel = React.forwardRef<

@@ -67,6 +67,7 @@ import {
   JsonRpcStdioClient,
   JsonRpcRequestError,
 } from "../shared/jsonrpc";
+import { withLoginShellShims } from "../../../git/credential-broker";
 import { buildSpawnEnvWithLoginPath } from "../shared/login-shell-path";
 import { CODEX_AUTH_ENV } from "../shared/provider-connection";
 import { AgentFailureError } from "../../types";
@@ -604,7 +605,7 @@ export async function bootCodexAppServerRuntime(
 
   const binarySource = await resolveCodexBinary({ override: opts.cliBinary, pathValue: opts.env?.PATH });
   const apiKey = codexApiKeyConnection(opts.env);
-  const env = await buildSpawnEnvWithLoginPath(opts.env);
+  const env = withLoginShellShims(await buildSpawnEnvWithLoginPath(opts.env));
   delete env[CODEX_AUTH_ENV];
 
   // The binary-resolver returns either an executable path or the

@@ -1,4 +1,5 @@
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
@@ -152,6 +153,7 @@ export const HOST_READ_PARAMS = {
   }).refine(input => !input.promptTarget || !input.historyTarget),
   "workspace.access": RemoteWorkspaceAccessParamsSchema,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].params,
+  "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].params,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].params,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].params,
