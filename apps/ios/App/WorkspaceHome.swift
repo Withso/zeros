@@ -31,11 +31,16 @@ struct WorkspaceHome: View {
     /// Opens the same sheet listening, from the composer's mic.
     var dictate: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     /// Search is made when you first go there, then kept with what you typed.
     @State private var searched = false
     /// Names the Recency groups, so they move at midnight with the ages in the rows.
     @State private var today = Date()
     @State private var buttons: [HomeState.Menu.Kind: CGRect] = [:]
+    /// The list is read again because you pulled it down: the loader takes the notice's place.
+    @State private var pulled = false
+    /// Since when the list is read again because you tapped the notice.
+    @State private var retrying: Date?
 
     var body: some View {
         let store = scope.workspaces
@@ -48,7 +53,7 @@ struct WorkspaceHome: View {
                     withAnimation(reduceMotion ? nil : .default) {
                         list.scrollTo(top, anchor: .top)
                         // Above the first group while it shows, and nothing to scroll to otherwise.
-                        list.scrollTo(StaleBanner.row, anchor: .top)
+                        list.scrollTo(HomeNoticePill.row, anchor: .top)
                     }
                 }
             }
@@ -94,17 +99,18 @@ struct WorkspaceHome: View {
     }
 
     private func home(_ store: WorkspaceStore, _ content: HomeContent, toTop: @escaping () -> Void) -> some View {
-        let cloud = session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
+        let organization = organization, connection = scope.chats.connection
+        let cloud = organization?.workspaceCapabilities.cloud ?? true, viewOnly = organization?.viewOnly ?? false
         let groups = content == .rows ? store.groups(now: today) : []
         let filteredOut = content == .rows && groups.allSatisfy(\.rows.isEmpty)
+        let notice = HomeNotice.of(store.page(store.shownFilter), missed: store.page(store.activeFilter)?.missed == true,
+                                   online: connection.online, reconnecting: connection.reconnecting,
+                                   viewOnly: viewOnly && content != .unavailable)
         return List {
-            if let notice = StaleNotice.of(store.page(store.shownFilter), failed: store.page(store.activeFilter)?.failed == true,
-                                           online: scope.chats.online) {
-                StaleBanner(notice: notice, chats: scope.chats) { await store.load() }
-                    .id(StaleBanner.row)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(ZerosColor.canvas)
+            if let retrying {
+                RunStream(phase: 0, since: retrying).frame(maxWidth: .infinity, minHeight: 52).noticeRow()
+            } else if let notice, !pulled {
+                HomeNoticePill(notice: notice) { retry(store) }.noticeRow()
             }
             switch content {
             case .loading: HomeLoading()
@@ -125,14 +131,12 @@ struct WorkspaceHome: View {
                     }
                 }
             case .unavailable:
-                WorkspacesUnavailable(online: scope.chats.online) { await store.openHome(refresh: true) }
+                WorkspacesUnavailable(online: connection.online) { await store.openHome(refresh: true) }
             case .empty, .onlyArchived:
                 if cloud {
-                    BoardEmptyState(title: "No workspaces yet", message: "Describe a task below to start one.") {
-                        DomainGlyph.workspaces.image.resizable().scaledToFit().frame(width: 36, height: 36)
-                    }
+                    QuietScreen(line: "No workspaces yet")
                 } else {
-                    CloudOff(personal: store.isPersonal)
+                    QuietScreen(line: "Cloud workspaces are off").accessibilityIdentifier("cloud-off")
                 }
             }
         }
@@ -142,10 +146,26 @@ struct WorkspaceHome: View {
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
         .tint(ZerosColor.ink)
-        .streamRefreshable(online: scope.chats.online) {
+        .streamRefreshable(online: connection.online) {
+            withAnimation(motion) { pulled = true }
+            defer { withAnimation(motion) { pulled = false } }
             Task { await scope.icons.refresh(asked: true) }
+            if viewOnly { Task { await session.accessMayHaveEnded(scope.key) } }
             await store.openHome(refresh: true)
             return store.page(store.activeFilter)?.failed != true
+        }
+        .animation(motion, value: notice)
+        // Spoken as it appears, without moving focus. What a read you asked for comes to is said by that read.
+        .onChange(of: notice, initial: true) { _, notice in
+            guard let notice, !pulled, retrying == nil else { return }
+            AccessibilityNotification.Announcement(notice.words).post()
+        }
+        .onChange(of: connection.online && !connection.reconnecting) { _, back in if back { catchUp(store) } }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            catchUp(store)
+            // The seat may have come meanwhile.
+            if viewOnly { Task { await session.accessMayHaveEnded(scope.key) } }
         }
         // The last active workspace can leave while Home shows: whether any are archived is read then.
         .task(id: content) { if content == .loading { await store.openHome() } }
@@ -156,8 +176,8 @@ struct WorkspaceHome: View {
         }
         .boardBottomBar {
             VStack(spacing: 10) {
-                // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
-                if cloud { HomeComposer(action: newWorkspace, dictate: dictate) }
+                // Only where the server lets you start a workspace, and never under a list that couldn't be read.
+                if cloud, !viewOnly, content != .unavailable { HomeComposer(action: newWorkspace, dictate: dictate) }
                 HomeMenu(place: .home) { next in
                     if next == .home { return toTop() }
                     searched = true
@@ -167,6 +187,35 @@ struct WorkspaceHome: View {
         }
         // Home has no field of its own: Search's keyboard moves nothing here.
         .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+
+    private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.25) }
+
+    private var organization: CloudOrganizationSummary? {
+        session.organizations.first { $0.id == scope.key.organizationID }
+    }
+
+    /// From the notice: the list is read again with the loader in its place, as pulling the list down does.
+    private func retry(_ store: WorkspaceStore) {
+        guard retrying == nil else { return }
+        withAnimation(motion) { retrying = .now }
+        Task {
+            // Shorter, the loader would only flash.
+            async let least: Void? = try? await Task.sleep(for: .milliseconds(500))
+            AccessibilityNotification.Announcement(String(localized: "Updating")).post()
+            await store.openHome(refresh: true)
+            _ = await least
+            let missed = store.page(store.activeFilter)?.missed == true
+            AccessibilityNotification.Announcement(missed ? String(localized: "Not up to date")
+                : String(localized: "Up to date")).post()
+            withAnimation(motion) { retrying = nil }
+        }
+    }
+
+    /// A list that couldn't be read is asked for again when there is reason to think that it comes now.
+    private func catchUp(_ store: WorkspaceStore) {
+        guard store.page(store.activeFilter)?.missed == true else { return }
+        Task { await store.openHome(refresh: true) }
     }
 
     private func rows(of groups: [RowGroup<CloudWorkspaceDocument>], in store: WorkspaceStore) -> some View {
@@ -231,7 +280,7 @@ struct WorkspaceHome: View {
         .buttonStyle(.plain)
         // As on the Accessibility board: "Account and organization, Zeros".
         .accessibilityLabel("Account and organization")
-        .accessibilityValue(session.organizations.first { $0.id == scope.key.organizationID }?.name ?? "")
+        .accessibilityValue(organization?.name ?? "")
         .accessibilityIdentifier("Organization")
     }
 
@@ -406,20 +455,13 @@ private struct PlaceholderShape: View {
     }
 }
 
-/// iOS works only in cloud workspaces, so an organization without them gets its own explanation instead of an empty list.
-private struct CloudOff: View {
-    let personal: Bool
-
-    // Plain wrapping text: ContentUnavailableView in a list row clipped its title in the accessibility audit.
-    var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "cloud").font(.largeTitle).accessibilityHidden(true)
-            Text("Cloud workspaces are off").font(.headline).accessibilityIdentifier("cloud-off")
-            Text(personal ? "Personal doesn’t include cloud workspaces. Workspaces on your Mac stay there."
-                          : "An owner of this organization can turn them on.")
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
+private extension View {
+    /// The row of Home's notice, or of the loader in its place.
+    func noticeRow() -> some View {
+        id(HomeNoticePill.row)
+            .accessibilityIdentifier(HomeNoticePill.row)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(ZerosColor.canvas)
     }
 }

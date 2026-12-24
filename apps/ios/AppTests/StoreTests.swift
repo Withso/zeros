@@ -1408,7 +1408,8 @@ struct StoreTests {
         await store.openHome()
         #expect(store.page(store.activeFilter)?.failed == true)
         #expect(store.home == .rows && store.groups(now: .now).map(\.key) == active)
-        #expect(StaleNotice.of(store.page(store.shownFilter), failed: true, online: true) != nil)
+        #expect(HomeNotice.of(store.page(store.shownFilter), missed: store.page(store.activeFilter)?.missed == true, online: true)
+            == .notUpToDate)
         failing.on = false
         await store.openHome()
         #expect(store.groups(now: .now).map(\.key) == active + [.archived])

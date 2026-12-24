@@ -90,22 +90,9 @@ struct WorkspaceShell: View {
                         }
                     }
                 } else {
-                    // As on the Home board: opened from a list or an alert after it was deleted or access ended.
-                    ContentUnavailableView {
-                        Label { Text("Workspace not available") } icon: { Image("lucide-lock") }
-                    } description: {
-                        Text("It was removed, or you no longer have access.")
-                    } actions: {
-                        Button {
-                            place = .home
-                            path.removeAll()
-                        } label: {
-                            Text("Back to Home").frame(maxWidth: .infinity, minHeight: 36)
-                        }
-                        .buttonStyle(.glass)
-                        .tint(ZerosColor.ink)
-                        .padding(.horizontal, 24)
-                        .accessibilityIdentifier("back-to-home")
+                    WorkspaceGone {
+                        place = .home
+                        path.removeAll()
                     }
                 }
             }
@@ -201,6 +188,15 @@ struct WorkspaceShell: View {
                                 visibleChat: nil)
                 }
             }
+            // Access to the workspace you can send in ends while the app is open, as on the Home board's No longer available.
+            if ProcessInfo.processInfo.arguments.contains("-fixture-workspace-removed") {
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    scope.apply(.removed(workspaceId: FixtureTransport.writableID), visibleChat: nil)
+                }
+            }
+            // The live connection is lost and doesn't come back, as on the Home board's Reconnecting.
+            if ProcessInfo.processInfo.arguments.contains("-fixture-reconnecting") { scope.chats.connection.stream(away: true) }
             if ProcessInfo.processInfo.arguments.contains("-fixture-offline") || OfflineLaunchTransport.enabled {
                 scope.chats.connectivity(online: false)
                 return
@@ -208,7 +204,9 @@ struct WorkspaceShell: View {
             #endif
             for await online in networkPathUpdates() {
                 scope.chats.connectivity(online: online)
-                if online { Task { await scope.icons.reconnected() } }
+                guard online else { continue }
+                session.native?.stream?.networkReturned()
+                Task { await scope.icons.reconnected() }
             }
         }
         .task(id: scenePhase == .active) { if scenePhase == .active { await scope.icons.refresh() } }
@@ -217,8 +215,11 @@ struct WorkspaceShell: View {
             scope.chats.provesLive = { [weak native] in native?.stream?.provesLive(of: $0) ?? false }
             native.streamEffects = { [weak scope, weak native, reads] effect in
                 scope?.apply(effect, visibleChat: reads.visible)
-                if effect == .coverageChanged, let scope { reads.coverageChanged(native?.stream, in: scope) }
+                guard effect == .coverageChanged, let scope else { return }
+                scope.chats.connection.stream(away: native?.stream?.isAway ?? false)
+                reads.coverageChanged(native?.stream, in: scope)
             }
+            scope.chats.connection.stream(away: native.stream?.isAway ?? false)
             native.stream?.follow(targets)
         }
         .task(id: scenePhase == .active ? VisibleRead(route: path.last, filter: path.isEmpty ? scope.workspaces.readFilter : nil) : nil) {

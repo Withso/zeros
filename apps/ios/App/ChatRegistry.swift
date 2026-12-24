@@ -179,11 +179,6 @@ final class ChatStore {
     }
 }
 
-@MainActor @Observable
-private final class NetworkPathState {
-    var online = true
-}
-
 @MainActor
 final class ChatRegistry {
     private struct WeakStore {
@@ -210,18 +205,15 @@ final class ChatRegistry {
     var provesLive: @MainActor (String) -> Bool = { _ in false }
     /// Whether a workspace's machine was seen stopped after the stream last spoke for it.
     var machineStopped: @MainActor (String) -> Bool = { _ in false }
-    /// Whether the phone has a usable network path. Observed, so Home's offline notice and its spoken line follow the
-    /// path even while no chat is open.
-    var online: Bool { path.online }
-    private let path = NetworkPathState()
-    /// The offline toast was spoken since the path went down.
-    private var offlineSpoken = false
+    let connection: HomeConnection
+    var online: Bool { connection.online }
     private var valid = true
 
     init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
          metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
          findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil, drafts: UnsentDrafts? = nil,
-         capacity: Int = 12, now: @escaping () -> Date = Date.init) {
+         capacity: Int = 12, now: @escaping () -> Date = Date.init, connection: HomeConnection = HomeConnection()) {
+        self.connection = connection
         self.drafts = drafts ?? UnsentDrafts()
         self.owner = owner
         self.now = now
@@ -318,21 +310,12 @@ final class ChatRegistry {
     }
 
     func connectivity(online: Bool) {
-        if path.online != online { path.online = online }
-        if online { offlineSpoken = false }
+        connection.network(online: online)
         for entry in entries.values {
             guard let sender = entry.store?.sender else { continue }
             sender.pathOnline = online
             if online { Task { await sender.connectivityReturned() } }
         }
-    }
-
-    /// Whether to speak the offline toast now: once each time the phone goes offline, not again on each list or on
-    /// Back.
-    func claimOfflineAnnouncement() -> Bool {
-        guard !online, !offlineSpoken else { return false }
-        offlineSpoken = true
-        return true
     }
 
     /// Ids match in any letter case: the account stream names workspaces in lowercase.

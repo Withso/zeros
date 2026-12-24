@@ -130,6 +130,10 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "a11y-02-home-large-text")
         app.buttons["menu-search"].tap()
         shoot(app, "a11y-02-search-large-text")
+        app.terminate()
+        let bare = launch(["-fixture-unreachable", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        _ = bare.staticTexts["Couldn’t load your workspaces"].waitForExistence(timeout: 10)
+        shoot(bare, "a11y-02-could-not-load-largest-text")
     }
 
     /// The Send board's reading states: a chat read offline from what the phone saved, and a sleeping workspace.
@@ -440,11 +444,34 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
-    @MainActor func testHomeStates() {
-        let offline = launch(["-fixture-offline"])
-        XCTAssertTrue(workspace(offline, example).waitForExistence(timeout: 10))
-        shoot(offline, "home-06-offline")
-        offline.terminate()
+    /// The Home board's notices, and its screens with nothing to show.
+    @MainActor func testHomeStates() throws {
+        for (arguments, words, name) in [(["-fixture-offline"], "Offline", "home-12-offline"),
+                                         (["-fixture-reconnecting"], "Reconnecting…", "home-52-reconnecting"),
+                                         (["-fixture-view-only"], "View only", "home-15-view-only"),
+                                         (["-fixture-unreachable"], "Couldn’t load your workspaces", "home-13-could-not-load"),
+                                         (["-fixture-unreachable", "-fixture-offline"], "You’re offline", "home-50-offline")] {
+            let app = launch(["-fixture-lists"] + arguments)
+            _ = app.staticTexts[words].waitForExistence(timeout: 15)
+            shoot(app, name)
+            app.terminate()
+        }
+        let stale = launch(["-fixture-lists", "-fixture-stale"])
+        XCTAssertTrue(workspace(stale, "70000000-0000-4000-8000-000000000003").waitForExistence(timeout: 10))
+        let list = stale.collectionViews.firstMatch, notice = stale.buttons["Not up to date. Try again"]
+        for _ in 0..<3 where !notice.exists {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+            _ = notice.waitForExistence(timeout: 3)
+        }
+        shoot(stale, "home-14-not-up-to-date")
+        stale.terminate()
+
+        let gone = launch(["-fixture-workspace-removed"])
+        try writable(gone)
+        _ = gone.staticTexts["This workspace is no longer available"].waitForExistence(timeout: 20)
+        shoot(gone, "home-16-no-longer-available")
+        gone.terminate()
 
         let app = launch()
         XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
@@ -453,7 +480,14 @@ final class ScreenTourTests: XCTestCase {
         if app.buttons["Local-only organization"].waitForExistence(timeout: 5) {
             app.buttons["Local-only organization"].tap()
             _ = app.descendants(matching: .any)["cloud-off"].firstMatch.waitForExistence(timeout: 5)
-            shoot(app, "home-10-cloud-off")
+            shoot(app, "home-51-cloud-off")
+        }
+        guard app.buttons["Organization"].waitForExistence(timeout: 5) else { return }
+        app.buttons["Organization"].tap()
+        if app.buttons["Empty organization"].waitForExistence(timeout: 5) {
+            app.buttons["Empty organization"].tap()
+            _ = app.staticTexts["No workspaces yet"].waitForExistence(timeout: 5)
+            shoot(app, "home-10-no-workspaces")
         }
     }
 
@@ -555,8 +589,7 @@ final class ScreenTourTests: XCTestCase {
 
         // No connection as the app opens: Home opens on what an earlier launch saved (Opening the app, offline).
         let offline = launch(["-fixture-offline-launch"])
-        _ = offline.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Offline · saved")).firstMatch
-            .waitForExistence(timeout: 20)
+        _ = offline.staticTexts["Offline"].waitForExistence(timeout: 20)
         shoot(offline, "access-07-offline-launch")
     }
 }

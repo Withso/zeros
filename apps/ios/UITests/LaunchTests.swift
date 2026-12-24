@@ -258,21 +258,80 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(project.frame.minY, top, accuracy: 2)
     }
 
-    /// Offline, Home keeps what it read and says how old it is; the fixture's reads still answer, as a saved copy would.
+    /// Offline, Home keeps what it read and says so; the fixture's reads still answer, as a saved copy would.
     @MainActor
-    func testOfflineHomeSaysHowOldItsCopyIs() throws {
+    func testOfflineHomeSaysSo() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-offline")
         app.launch()
         waitForHome(app)
-        let notice = app.descendants(matching: .any)["stale-notice"].firstMatch
-        XCTAssertTrue(notice.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Offline · saved")).firstMatch.exists)
-        XCTAssertFalse(app.buttons["Retry"].exists)
+        XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["New Workspace"].exists)
         try auditNamingIssues(app)
     }
 
-    /// No connection as the app opens: Home opens on what an earlier launch saved and says how old it is (Access
+    /// A read without an answer keeps the list and says so. A tap reads it again, and then the notice goes.
+    @MainActor
+    func testAListThatDidNotComeSaysSoUntilATapBringsIt() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-stale")
+        app.launch()
+        waitForHome(app)
+        let list = app.collectionViews.firstMatch, notice = app.buttons["Not up to date. Try again"]
+        // The first second's reads still come.
+        for _ in 0..<5 where !notice.exists {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+            _ = notice.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(notice.exists)
+        try auditNamingIssues(app)
+        notice.tap()
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
+        waitForHome(app)
+    }
+
+    /// Without a Pro seat Home says that you only read, and offers nothing to write in.
+    @MainActor
+    func testViewOnlyHomeHasNoComposer() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-view-only")
+        app.launch()
+        waitForHome(app)
+        XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["New Workspace"].exists)
+        try auditNamingIssues(app)
+    }
+
+    /// A first read without an answer leaves one line and one button, with nothing to filter or write in.
+    @MainActor
+    func testAListThatNeverCameOffersToTryAgain() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-unreachable")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Couldn’t load your workspaces"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["New Workspace"].exists || app.buttons["View options"].exists)
+        try auditNamingIssues(app)
+        app.buttons["Try again"].tap()
+        XCTAssertTrue(app.staticTexts["Couldn’t load your workspaces"].waitForExistence(timeout: 10))
+    }
+
+    /// A workspace that goes while it is open leaves one line and the way back to a Home without it.
+    @MainActor
+    func testAWorkspaceThatIsGoneLeadsBackHome() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-workspace-removed")
+        app.launch()
+        app.open(try XCTUnwrap(URL(string:
+            "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        XCTAssertTrue(app.staticTexts["This workspace is no longer available"].waitForExistence(timeout: 20))
+        try auditNamingIssues(app)
+        app.buttons["Back to Home"].tap()
+        waitForHome(app)
+        XCTAssertFalse(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].exists)
+    }
+
+    /// No connection as the app opens: Home opens on what an earlier launch saved and says that it is offline (Access
     /// board, Opening the app), and a workspace opened then opens on its saved sessions.
     @MainActor
     func testOfflineLaunchOpensHomeOnTheSavedCopy() throws {
@@ -280,10 +339,8 @@ final class LaunchTests: XCTestCase {
         app.launchArguments.append("-fixture-offline-launch")
         app.launch()
         waitForHome(app)
-        XCTAssertTrue(app.descendants(matching: .any)["stale-notice"].firstMatch.waitForExistence(timeout: 5))
-        // The notice settles on being offline: a read failing as Home opens can show "Couldn't refresh" first.
-        let offline = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Offline · saved")).firstMatch
-        XCTAssertTrue(offline.waitForExistence(timeout: 5))
+        // The notice settles on being offline: a read failing as Home opens can show "Not up to date" first.
+        XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Couldn’t load account"].exists)
         try auditNamingIssues(app)
         let row = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]

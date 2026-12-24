@@ -13,12 +13,24 @@ actor FixtureTransport: ShellTransport {
     func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse {
         guard account == Self.account else { throw ShellError.mismatchedOwner }
         identityReads += 1
-        guard Self.accessRemoved, identityReads > 1, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
+        let removed = Self.accessRemoved && identityReads > 1
+        guard removed || Self.viewOnly, let url = Bundle.main.url(forResource: "FixtureIdentity", withExtension: "json"),
               var me = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
               let organizations = me["organizations"] as? [[String: Any]] else { return try decode("FixtureIdentity") }
-        me["organizations"] = organizations.filter { $0["id"] as? String != organizationID }
+        me["organizations"] = organizations.filter { !removed || $0["id"] as? String != organizationID }.map {
+            Self.viewOnly ? $0.merging(["seat": "free"]) { $1 } : $0
+        }
         return try decode(me)
     }
+
+    /// `-fixture-view-only`: you have no Pro seat, as on the Home board's View only.
+    static let viewOnly = ProcessInfo.processInfo.arguments.contains("-fixture-view-only")
+    /// `-fixture-unreachable`: Home's list never comes, as on the board's Couldn't load.
+    static let unreachable = ProcessInfo.processInfo.arguments.contains("-fixture-unreachable")
+    /// `-fixture-stale`: once Home shows, the next read of its list gets no answer, as on the board's Not up to date. The
+    /// one after that does.
+    private var staleReads = ProcessInfo.processInfo.arguments.contains("-fixture-stale") ? 1 : 0
+    private var firstList: Date?
 
     /// `-fixture-access-removed`: the example organization's access ends as the app opens it. Its list answers 404
     /// as the server's does, and every read of the account after the first leaves it out.
@@ -189,6 +201,13 @@ actor FixtureTransport: ShellTransport {
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
         guard owner.organizationID == query.organizationId else { throw ShellError.mismatchedOwner }
         if Self.accessRemoved && owner.organizationID == organizationID { throw CloudRefusal(status: 404, code: "not_found") }
+        if Self.unreachable { throw URLError(.timedOut) }
+        // Home opens with more than one read: those of its first second still come.
+        if staleReads > 0, let firstList, Date().timeIntervalSince(firstList) > 1 {
+            staleReads -= 1
+            throw URLError(.timedOut)
+        }
+        if firstList == nil { firstList = Date() }
         let list = try rows(owner)
         if owner.organizationID == personalID { return try decode(["workspaces": list]) }
         let matches = list.filter { row in

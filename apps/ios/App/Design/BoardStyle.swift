@@ -350,48 +350,13 @@ struct QuietLine: View {
     }
 }
 
-/// The boards' empty and error screens: a quiet icon, a 20pt title, one line, and at most one wide action, set a little
-/// below the middle as on the Home boards.
-struct BoardEmptyState<Icon: View, Actions: View>: View {
-    let title: LocalizedStringKey
-    var message: LocalizedStringKey?
-    @ViewBuilder let icon: () -> Icon
-    @ViewBuilder let actions: () -> Actions
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        VStack(spacing: 0) {
-            icon().foregroundStyle(ZerosColor.quiet).accessibilityHidden(true)
-                .padding(.bottom, 16)
-            Text(title).font(.title3.weight(.semibold)).foregroundStyle(ZerosColor.ink)
-                .accessibilityAddTraits(.isHeader)
-            if let message {
-                Text(message).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                    .padding(.top, 6)
-            }
-            actions().padding(.top, 24)
-        }
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, 40)
-        // A little below the middle of the space, as on the boards; at the largest text sizes, in the middle.
-        .padding(.top, typeSize.isAccessibilitySize ? 0 : 120)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-extension BoardEmptyState where Actions == EmptyView {
-    init(title: LocalizedStringKey, message: LocalizedStringKey? = nil, @ViewBuilder icon: @escaping () -> Icon) {
-        self.init(title: title, message: message, icon: icon, actions: { EmptyView() })
-    }
-}
-
 /// A place with nothing to show, as on the Home board: one quiet line at the same height on every screen, and at most one
 /// small button.
 struct QuietScreen: View {
     let line: LocalizedStringKey
     var button: LocalizedStringKey?
     var action: () -> Void = {}
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         GeometryReader { space in
@@ -414,9 +379,42 @@ struct QuietScreen: View {
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
-            // The board's 386 of 874 points, measured from the top of the screen.
-            .padding(.top, max(0, whole * 0.44 - space.safeAreaInsets.top))
+            // The board's 386 of 874 points, measured from the top of the screen; higher where large text needs the room.
+            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : 0.44) - space.safeAreaInsets.top))
         }
+    }
+}
+
+/// Home's one notice, as on the board: a small glass pill in the middle under the bar, which scrolls with the list.
+struct HomeNoticePill: View {
+    /// Its row in the list.
+    static let row = "home-notice"
+    let notice: HomeNotice
+    let retry: () -> Void
+
+    var body: some View {
+        Group {
+            if notice == .notUpToDate {
+                Button(action: retry) { pill(.regular.interactive()) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Not up to date. Try again")
+            } else {
+                pill(.regular)
+            }
+        }
+        .padding(EdgeInsets(top: 6, leading: 16, bottom: 2, trailing: 16))
+        .frame(maxWidth: .infinity)
+    }
+
+    private func pill(_ glass: Glass) -> some View {
+        Text(verbatim: notice.words).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 36)
+            .glassEffect(glass, in: .capsule)
+            // Lower than a touch target by itself.
+            .padding(.vertical, 4)
+            .contentShape(.rect)
     }
 }
 

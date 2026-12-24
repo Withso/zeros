@@ -282,73 +282,24 @@ struct QuietBar: View {
     }
 }
 
-/// What a list says above a copy it couldn't bring up to date, with the time that copy was read.
-nonisolated enum StaleNotice: Equatable {
-    case offline(Date), refreshFailed(Date)
-
-    var isOffline: Bool {
-        if case .offline = self { return true }
-        return false
-    }
-
-    /// Nothing until there is a copy to show; a read that failed with nothing to show has its own screen. `failed`: the
-    /// list asked for in the copy's place didn't come.
-    @MainActor static func of(_ page: Resource<WorkspacePage>?, failed: Bool = false, online: Bool) -> StaleNotice? {
-        guard let saved = page?.value?.confirmedAt else { return nil }
-        if !online { return .offline(saved) }
-        return failed || page?.failed == true ? .refreshFailed(saved) : nil
-    }
-}
-
-/// One line above Home's groups, in the app's one notice style: a quiet capsule with tone only on the icon.
-struct StaleBanner: View {
-    /// Its row in Home's list.
-    static let row = "stale-notice"
-    let notice: StaleNotice
-    let chats: ChatRegistry
-    let retry: () async -> Void
-
-    var body: some View {
-        Group {
-            switch notice {
-            case .offline(let saved):
-                NoticeCapsule(icon: "lucide-wifi-off") {
-                    Text("Offline · saved \(saved, format: .dateTime.hour().minute())")
-                }
-            case .refreshFailed(let saved):
-                NoticeCapsule(icon: "lucide-triangle-alert", tone: Color("yellow-text"), actionTitle: "Retry",
-                              action: { Task { await retry() } }) {
-                    Text("Couldn’t refresh · saved \(saved, format: .dateTime.hour().minute())")
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(Self.row)
-        .onChange(of: notice.isOffline, initial: true) { _, offline in
-            // Spoken as the toast appears, without moving focus (Accessibility board): also when a Couldn't refresh
-            // toast turns into it, and once while the phone stays offline.
-            if offline, chats.claimOfflineAnnouncement() {
-                AccessibilityNotification.Announcement(String(localized: "Offline. Showing saved copy.")).post()
-            }
-        }
-    }
-}
-
-/// A list with nothing to show because its read failed: offline says so, anything else offers a retry.
+/// A list with nothing to show because its read failed.
 struct WorkspacesUnavailable: View {
     let online: Bool
     let retry: () async -> Void
 
     var body: some View {
-        BoardEmptyState(title: online ? "Couldn’t load workspaces" : "You’re offline",
-                        message: online ? "Your work isn’t affected." : "Connect to load workspaces.") {
-            Image(online ? "lucide-circle-alert" : "lucide-wifi-off").font(.system(size: 26))
-        } actions: {
-            Button { Task { await retry() } } label: {
-                Text("Try again").fontWeight(.medium).frame(maxWidth: .infinity, minHeight: 32)
-            }
-            .buttonStyle(.glass)
-            .tint(ZerosColor.ink)
+        QuietScreen(line: online ? "Couldn’t load your workspaces" : "You’re offline", button: "Try again") {
+            Task { await retry() }
         }
+    }
+}
+
+/// Opened from a list, a link or an alert after it was deleted or access ended.
+struct WorkspaceGone: View {
+    let leave: () -> Void
+
+    var body: some View {
+        QuietScreen(line: "This workspace is no longer available", button: "Back to Home", action: leave)
+            .background(ZerosColor.canvas)
     }
 }
