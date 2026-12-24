@@ -2363,6 +2363,46 @@
   padding-left: 8px;
 }
 
+/* The number is pulled like its name; a press on it starts typing. */
+.zd-card-rows .zd-inspector-field input:not(:focus, [readonly], :disabled) {
+  cursor: ew-resize;
+}
+
+/* Pulled: a value with ends has its row as the slider, behind the name and
+ * the number; one without has a small ruler in its box. */
+.zd-card-field > :is(.zd-card-name, .zd-card-value) {
+  position: relative;
+}
+
+.zd-card-field[data-design-pull="slider"] .zd-card-name,
+.zd-card-rows [data-design-pull] input {
+  color: var(--fg1);
+}
+
+.zd-card-field[data-design-pull="slider"] .zd-card-value {
+  background-color: transparent;
+}
+
+.zd-card-field[data-design-pull="ruler"] .zd-card-value,
+.zd-card-rows .zd-inspector-field[data-design-pull="ruler"]:not(.zd-card-field) {
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.zd-pull-ruler {
+  position: absolute;
+  inset: auto 0 0;
+  height: 4px;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, black 30%, black 70%, transparent);
+}
+
+.zd-pull-ruler i {
+  position: absolute;
+  inset: 0 -6px;
+  background-image: repeating-linear-gradient(90deg, var(--accent) 0 1px, transparent 1px 6px);
+}
+
 .zd-card-word {
   padding-inline: 8px;
 }

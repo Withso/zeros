@@ -10,6 +10,9 @@ import { observeDesignSelectionRest } from "./design-selection-rest";
 import { closeDesignCard, useDesignCard, useOpenDesignCard, type DesignCardState } from "./state/design-cards";
 import { designWorkspaceView } from "./state/design-workspace-ui";
 
+/** How long a value let go is still on its way to the canvas and back. */
+const SAVED_MS = 1_500;
+
 /** Openings the canvas already made room for. */
 const settledIn = new WeakSet<DesignCardState>();
 
@@ -41,8 +44,10 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
     const measure = designCardCanvas(workspaceId, canvas, (file) => frameBoundsRef.current(file));
     const beside = layers?.frame ? surface.querySelector<HTMLElement>('[data-design-card="layers"]') : null;
     const selected = () => designWorkspaceView(workspaceId).selectedNodeIds.join();
-    /** A press that began in the card holds one of its values. */
-    let held = false, stands = { x: 0, y: 0, for: "" };
+    /** A press in the card holds one of its values, and for a moment after the
+     * hand is up, while the canvas shows what was saved. */
+    let heldUntil = 0, stands = { x: 0, y: 0, for: "" };
+    const held = () => performance.now() < heldUntil;
     const stand = (x: number, y: number) => {
       stands = { x, y, for: selected() };
       element.style.transform = `translate(${x}px, ${y}px)`;
@@ -71,7 +76,7 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
     };
 
     const stopRest = observeDesignSelectionRest(surface, (state) => {
-      const stays = held || inUse(element);
+      const stays = held() || inUse(element);
       if (state !== "rest") {
         // Its own value is changing, or the pointer is on its way to one.
         if (state === "changing" && stays || state === "moving" && hasOpenPart(element)) return;
@@ -79,7 +84,6 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
         hideDesignCard(element);
         return;
       }
-      held = false;
       if (!settledIn.has(card)) {
         settledIn.add(card);
         element.setAttribute("data-entering", "");
@@ -89,13 +93,20 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
       if (!stays || element.hasAttribute("data-aside") || stands.for !== selected()) place();
       showDesignCard(element);
     });
-    const press = (event: PointerEvent) => { if (event.button === 0) held = true; };
-    const leave = () => { if (!held && !inUse(element)) place(); };
-    element.addEventListener("pointerdown", press);
+    const press = (event: PointerEvent) => {
+      const target = event.target as Node;
+      // A choice in one of the card's menus, outside its tree, is a press too.
+      heldUntil = event.button === 0 && (element.contains(target) || hasOpenPart(element) && !canvas.contains(target)) ? Infinity : 0;
+    };
+    const release = () => { if (heldUntil) heldUntil = performance.now() + SAVED_MS; };
+    const leave = () => { if (!held() && !inUse(element)) place(); };
+    window.addEventListener("pointerdown", press, true);
     element.addEventListener("pointerleave", leave);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
     const resize = () => {
       if (element.hasAttribute("data-aside")) return;
-      if (!held && !inUse(element)) return place();
+      if (!held() && !inUse(element)) return place();
       const { bottom } = measure.area();
       if (stands.y + element.offsetHeight > bottom) stand(stands.x, Math.max(0, bottom - element.offsetHeight));
     };
@@ -104,8 +115,10 @@ export function DesignStyleCardPlace({ workspaceId, surfaceRef, active, zoomActi
     return () => {
       stopRest();
       sizes.disconnect();
-      element.removeEventListener("pointerdown", press);
+      window.removeEventListener("pointerdown", press, true);
       element.removeEventListener("pointerleave", leave);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
       element.removeAttribute("data-entering");
       element.removeAttribute("data-instant");
       element.style.transform = "";
