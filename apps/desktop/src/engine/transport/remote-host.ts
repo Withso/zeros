@@ -79,7 +79,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -384,6 +384,8 @@ type Session = {
   publishRequests?: boolean;
   /** Negotiated `questions`. */
   questions?: boolean;
+  /** Negotiated `agent-modes`. */
+  agentModes?: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -989,7 +991,7 @@ export class RemoteHostTransport {
           return Promise.resolve(session.handouts?.read(request.request) ?? { ok: false, reason: "not-available" });
         }
         return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding, session.history)
-          .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority));
+          .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority, session.agentModes));
       }
       case "answer":
         return this.deps.adapter.answer(session.principal, request.request);
@@ -1101,6 +1103,7 @@ export class RemoteHostTransport {
     session.operationCatalog ||= accepted.includes("operation-catalog");
     session.publishRequests ||= accepted.includes("publish-requests");
     session.questions ||= accepted.includes("questions");
+    session.agentModes ||= accepted.includes("agent-modes");
     return { ok: true, result: { accepted } };
   }
 

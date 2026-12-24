@@ -53,7 +53,7 @@ export class HostDirectoryStore {
   release(at: number): number {
     return withImmediate(this.db, () => {
       const ended = this.db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = ? WHERE revoked_at IS NULL").run(at).changes;
-      for (const table of ["host_clone_key", "host_directory", "remote_workspace_shares", "remote_workspace_access", "host_repository_projects", "host_directory_devices", "host_automation", "host_github_standing"])
+      for (const table of ["host_clone_key", "host_directory", "host_person_modes", "remote_workspace_shares", "remote_workspace_access", "host_repository_projects", "host_directory_devices", "host_automation", "host_github_standing"])
         this.db.prepare(`DELETE FROM ${table}`).run();
       return ended;
     });

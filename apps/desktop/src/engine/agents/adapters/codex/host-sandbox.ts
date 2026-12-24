@@ -64,9 +64,12 @@ export function codexHostSandboxArgs(denied: readonly string[], cwd: string, pla
     ...profile(CODEX_HOST_PROFILES.readOnly, hidden, false),
     "-c", `default_permissions=${JSON.stringify(CODEX_HOST_PROFILES.readOnly)}`,
     "-c", `projects=${table(projects.map(root => [root, '{trust_level="untrusted"}'] as const), false)}`,
-    ...(fixed ? fixedForCommands(fixed.values, fixed.home) : []),
+    ...codexFixedArgs(fixed),
   ];
 }
+
+/** Those a session without the profiles needs as well. */
+export const codexFixedArgs = (fixed: { values: Record<string, string>; home: string } | null): string[] => fixed ? fixedForCommands(fixed.values, fixed.home) : [];
 
 /**
  * What a host session's commands can't read or write. A hidden folder that holds the checkout is named entry by entry

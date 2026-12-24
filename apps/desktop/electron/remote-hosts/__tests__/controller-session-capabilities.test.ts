@@ -130,11 +130,11 @@ describe("a controller's session capabilities", () => {
   });
 
   it("names more than eight in two announcements, sent together, and does without the second on a computer from before", async () => {
-    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions"]);
+    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions", "agent-modes"]);
     const { h, sent, connect } = await setup();
     const session = await connect({ announce: APP_SESSION_CAPABILITIES });
     expect(capabilityReads(sent).map(frame => (frame.request as { params: { announce: string[] } }).params.announce))
-      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions"]]);
+      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions", "agent-modes"]]);
     expect(session.agentSessions).toBe(true);
     expect(h.transport.showsQuestions(() => true)).toBe(true);
     session.close();
@@ -241,11 +241,11 @@ describe("a controller's session capabilities", () => {
     expect(await session.operate("AGENT_SET_MODEL", destination, { chatId, modelId: "claude-opus" }))
       .toMatchObject({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
     expect(calls).toEqual([
-      ["mode", chatId, "plan", expect.any(Function)],
+      ["mode", chatId, "plan", { authorize: expect.any(Function), mayActFreely: expect.any(Function), turnId: undefined }],
       ["model", chatId, "claude-opus", expect.any(Function)],
     ]);
     // A mode that acts without asking, refused before it is sent.
-    expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "dontAsk" })).toEqual({ ok: false, reason: "invalid-params" });
     expect(calls).toHaveLength(2);
   });
 

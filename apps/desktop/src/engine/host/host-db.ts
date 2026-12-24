@@ -1330,6 +1330,18 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       );
     `,
   },
+  {
+    version: 33,
+    name: "the permission mode each person last chose for an agent",
+    sql: `
+      CREATE TABLE host_person_modes (
+        account_id TEXT NOT NULL,
+        provider   TEXT NOT NULL,
+        mode_id    TEXT NOT NULL,
+        PRIMARY KEY (account_id, provider)
+      ) WITHOUT ROWID;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

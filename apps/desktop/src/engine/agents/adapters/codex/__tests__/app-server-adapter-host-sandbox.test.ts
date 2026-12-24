@@ -1,3 +1,4 @@
+import { withoutOwnGitLogin } from "../../../git-login";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
@@ -69,14 +70,14 @@ beforeEach(() => {
 });
 afterEach(async () => { await Promise.all(adapters.splice(0).map(adapter => adapter.dispose())); });
 
-async function turn(host: boolean, mode: string) {
+async function turn(host: boolean | "open", mode: string, env: Record<string, string> = {}) {
   const adapter = new CodexAppServerAdapter({
     projectRoot: "/tmp/proj", mcpServers: [], sessionDirRoot: "/tmp/sessions",
     emit: { onSessionUpdate: vi.fn(), onPermissionRequest: vi.fn(), onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
-    ...(host ? { personAnswersPermissions: true, hostSandboxDenied: () => DENIED } : {}),
+    ...(host ? { personAnswersPermissions: true, onHost: true, ...(host !== "open" && { hostSandboxDenied: () => DENIED }) } : {}),
   });
   adapters.push(adapter);
-  const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: mode } });
+  const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: mode, ...env } });
   await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] });
   return { boot: native.boots.at(-1)!, thread: native.threads.at(-1)!, turn: native.runTurn.mock.calls.at(-1)![0] as Record<string, unknown> };
 }
@@ -97,6 +98,16 @@ describe("a remote host's Codex sandbox", () => {
       expect(thread.permissions).toBe(profile);
       expect(params.permissions).toBe(profile);
     });
+
+  it("runs Full access as in Local for a person who chose it, but keeps the Git login it was given", async () => {
+    const { boot, thread, turn: params } = await turn("open", "full-access", withoutOwnGitLogin());
+    expect(thread).toMatchObject({ sandbox: "danger-full-access", approvalPolicy: "never" });
+    expect(params).toMatchObject({ sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" });
+    expect([thread, params].some(sent => "permissions" in sent)).toBe(false);
+    const args = (boot.configArgs as string[]).join("\n");
+    expect(args).toContain("shell_environment_policy.set=");
+    expect(args).not.toContain("default_permissions");
+  });
 
   it("leaves Local's sandbox modes and launch exactly as they were", async () => {
     for (const mode of ["ask", "auto-edit", "full-access", "read-only"] as const) {

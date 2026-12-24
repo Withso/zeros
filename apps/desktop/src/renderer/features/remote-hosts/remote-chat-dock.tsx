@@ -30,7 +30,7 @@ import { useSessionsStore } from "../agent/sessions-store";
 import type { AgentTextMessage } from "../agent/use-agent-session";
 import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyboard";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
-import { agentForNewChat, startRemoteChat, readyAgents } from "./new-remote-chat";
+import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
 import { RemoteApprovals, useRemoteAsk } from "./remote-approvals";
 import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents } from "./remote-chat-controls";
@@ -127,10 +127,12 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const dispatch = useWorkspaceDispatch(), sessions = useOptionalAgentSessions();
   const firstChoice = useNewRemoteChoice(chatId);
   // Until this device has read the chat's messages, as its computer had it last.
-  const choice = isNew ? firstChoice : queued === EMPTY ? queues?.choice(chatId) : view.choice;
-  const agents = useRemoteAgents(surfaceActive && (isNew || choice) ? hostId : null);
+  const had = isNew ? firstChoice : queued === EMPTY ? queues?.choice(chatId) : view.choice;
+  const agents = useRemoteAgents(surfaceActive && (isNew || had) ? hostId : null);
   const ready = useMemo(() => readyAgents(agents), [agents]), manages = useManagesAgents(isNew ? hostId : null, surfaceActive);
   const agent = isNew ? agentForNewChat(ready, agentId) : agents?.agents.find(row => row.provider === agentId) ?? null;
+  // A new chat starts in the mode its agent has for that.
+  const choice = useMemo(() => isNew && agent ? startChoice(agent, firstChoice) : had, [agent, firstChoice, had, isNew]);
   const choose = useCallback((change: Partial<RemoteChatChoice>) => void queues?.choose(chatId, change)
     .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined))), [chatId, queues]);
 
@@ -189,7 +191,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     setStarting(isNew);
     const saved = await attempt(async () => {
       if (agent && isNewRemoteChat(chatId)) {
-        await startRemoteChat(chat, agent.provider, text, dispatch);
+        await startRemoteChat(chat, agent, text, dispatch);
         void sessions?.hydrateChat(chatId).catch(NOTHING);
       }
       await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...choice });

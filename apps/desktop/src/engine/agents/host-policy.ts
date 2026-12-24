@@ -19,9 +19,10 @@ export interface AgentHostPolicy {
   /**
    * Files and folders a provider's own sandbox hides from the commands it
    * runs, read and write, as given and through links. A session's checkout
-   * inside one of them stays reachable.
+   * inside one of them stays reachable. Absent for sessions whose person has
+   * the host account's own shell and chose a mode without that sandbox.
    */
-  sandboxDenied(): readonly string[];
+  sandboxDenied?(): readonly string[];
   /** What such a command may still read in there, but never write, besides the checkout. */
   sandboxShown?(): readonly string[];
 }

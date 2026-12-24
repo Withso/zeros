@@ -79,7 +79,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     return ready.find(row => row.provider === picked.agent) ?? ready[0];
   };
   const agent = agentIn(agents), [asking, setAsking] = useState(false);
-  const choice: RemoteChatChoice = { modeId: null, modelId: null, ...(agent && choices[agent.provider]) };
+  const choice: RemoteChatChoice = { modeId: agent?.startModeId ?? null, modelId: null, ...(agent && choices[agent.provider]) };
 
   const scope = useMemo(() => ({ account, hostId, repositoryId: repository?.repositoryId ?? null }), [account, hostId, repository?.repositoryId]);
   const flow = createFor(scope), text = empty ? "" : createDrafts.get(scope)?.text ?? "";
