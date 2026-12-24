@@ -8,6 +8,7 @@ import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-cli
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
 import { clearCloudGithub } from "../platform/cloud-github";
 import { useSessionsStore } from "../features/agent/sessions-store";
+import { forgetRemoteWorkspaces } from "../features/remote-hosts/open-remote-workspace";
 import { selectActiveFolder, useWorkspaceStore } from "./store";
 import { editDraftChatId } from "./workspace-store";
 import { retireDashboardBy } from "../features/dashboard/preferences";
@@ -62,6 +63,8 @@ export function installAccountPresentationIdentity(user: AuthUser | null): void 
     }),
   ].filter((folder): folder is string => !!folder && isCloudWorkspace(folder)));
   for (const chat of state.chats) if (isCloudWorkspace(chat.folder)) useSessionsStore.getState().removeSession(chat.id);
+  // The same account signing in again keeps them, as the app's saved chats of other computers stay.
+  if (binding.retire) forgetRemoteWorkspaces();
   if (retire) {
     pruneOrganizationDestinations(destination => isCloudWorkspace(destination.folder));
     retireDashboardBy();

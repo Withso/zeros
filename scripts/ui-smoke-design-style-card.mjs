@@ -64,6 +64,28 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   check("level with the layer", await beside() && near((await box(card)).y, (await outline()).y), JSON.stringify([await box(card), await outline()]));
   await shot("2-text");
 
+  const heading = await outline();
+  await surface(page, "select", { frame: HOME });
+  await settled();
+  const pictures = await page.evaluate(() => {
+    const looks = window.__cardLooks = [];
+    const watch = () => {
+      const card = document.querySelector('[data-design-card="style"]'), { y, height } = card.getBoundingClientRect();
+      const look = `${card.querySelector("[data-design-inspector-title]").textContent} ${Math.round(y)} ${Math.round(height)}`;
+      if (looks.at(-1) !== look) looks.push(look);
+      if (window.__cardLooks) requestAnimationFrame(watch);
+    };
+    watch();
+    return looks.length;
+  });
+  await page.keyboard.down("Control");
+  await page.mouse.click(heading.x + 8, heading.y + 8);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe(HEADING.layer);
+  await settled();
+  const looks = await page.evaluate(() => { const seen = window.__cardLooks; window.__cardLooks = null; return seen; });
+  check("a click on a layer moves the card and changes its rows in one picture", pictures === 1 && looks.length === 2, JSON.stringify(looks));
+
   const stands = await box(card);
   const size = card.locator('input[aria-label="Size"]');
   await size.click();
@@ -117,6 +139,16 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await expect(card).toHaveAttribute("data-aside", "");
   await shown();
   check("moving the canvas puts it away until it rests", await beside());
+  const inView = await surface(page, "read");
+  await surface(page, "view", { ...inView, panX: inView.panX + 3000 });
+  await page.waitForTimeout(400);
+  check("it leaves the view with its frame", await card.getAttribute("data-aside") === "");
+  await canvas.focus();
+  await page.keyboard.press("s");
+  await settled();
+  check("and S brings it to the edge, all of it in the window", (await box(card)).right <= 1440 && (await box(card)).x > 1000, JSON.stringify(await box(card)));
+  await surface(page, "view", inView);
+  await settled();
 
   await surface(page, "select", { frame: "pricing.html" });
   await expect(card).toHaveCount(0);

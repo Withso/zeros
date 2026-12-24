@@ -54,7 +54,8 @@ export function hostSessionGatewayWith(supervisorScript: string, cursorHost?: Cu
     personAnswersPermissions: true,
     hostPolicy: { privateRoots, sandboxDenied: () => hostSandboxDenied(profileRoot) },
     // Only what the host itself answers. The gateway gives a host's sessions no other server.
-    sessionToolFactory: publishTools(() => events.publishing(), (id, ask, signal) => events.onPublishRequest(id, ask, signal)),
+    sessionToolFactory: publishTools(() => events.publishing(), (id, ask, signal) => events.onPublishRequest(id, ask, signal),
+      { offered: () => events.handing(), call: (id, name, raw, signal) => events.onHandingTool(id, name, raw, signal) }),
     // Named here, not found beside whatever file the gateway was bundled into.
     executionBoundary: new RoutingExecutionBoundary({ host: new HostExecutionBoundary({ projectRoot: profileRoot, supervisorScript }) }),
     // Cursor's session host, its SDK and helpers, named the same way.

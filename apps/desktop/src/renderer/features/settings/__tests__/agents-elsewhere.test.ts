@@ -6,7 +6,7 @@ import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
 import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
 
 const hostAutomation = vi.hoisted(() => ({ show: vi.fn(), set: vi.fn() }));
-const page = vi.hoisted(() => ({ generation: 0, said: vi.fn() }));
+const page = vi.hoisted(() => ({ generation: 0, said: vi.fn(), organizationOf: vi.fn((_id: string): string | null | undefined => null) }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => ({ hostAutomation }) }));
 vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: () => page.generation }));
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
@@ -25,6 +25,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   Element.prototype.hasPointerCapture = vi.fn(() => false);
   vi.resetAllMocks();
+  page.organizationOf.mockReturnValue(null);
   page.generation++;
   for (const id of Object.keys(there)) delete there[id];
   hostAutomation.show.mockImplementation(async (id: string) => structuredClone(there[id] ?? "none"));
@@ -38,7 +39,7 @@ async function show(...offline: string[]) {
   const root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
   const draw = async (...offline: string[]) => {
-    const machines = ["studio", "tower"].map(id => ({ hostId: id, pairing: id, name: id, connected: !offline.includes(id) }));
+    const machines = ["studio", "tower"].map(id => ({ hostId: id, pairing: id, name: id, connected: !offline.includes(id), organizationId: page.organizationOf(id) }));
     await act(async () => { root.render(createElement(AgentsElsewhere, { machines: machines as never, surfaceActive: true })); });
     await settle();
   };
@@ -114,7 +115,35 @@ it("offers nothing about Cloud where no such work arrives", async () => {
   expect(hostAutomation.set).toHaveBeenCalledWith("studio", { agents: "always", cloud: false, computers: false, projects: [WEB] });
 });
 
-it("keeps what a newer app chose about other computers, which this one can't show", async () => {
+it("lets the person's other computers in only by their own switch", async () => {
+  there.studio = computer({ fromServer: true, fromComputers: true });
+  await show();
+  await choose("studio", "Always allow in…");
+  const switches = [...dialog()!.querySelectorAll<HTMLElement>("[role=switch]")];
+  expect(switches.map(item => [dialog()!.querySelector(`label[for="${item.id}"]`)?.textContent, item.getAttribute("aria-checked"), document.getElementById(item.getAttribute("aria-describedby")!)!.textContent])).toEqual([
+    ["Also from Cloud", "false", "Zeros’ server passes this on without your app confirming it."],
+    ["Also from your other computers", "false", "They start work here without your app confirming it. An organization’s computer always asks."]]);
+  await pressed(switches[1]!); await pressed(box("Web")); await inDialog("Save");
+  expect(hostAutomation.set).toHaveBeenLastCalledWith("studio", { agents: "always", cloud: false, computers: true, projects: [WEB] });
+  await choose("studio", "Always allow in…");
+  expect([...dialog()!.querySelectorAll("[role=switch]")].map(item => item.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+});
+
+it.each([["belongs to an organization", "org"], ["isn't known to be the person's own", undefined]] as const)("offers nothing about other computers while the only other one %s", async (_, organization) => {
+  page.organizationOf.mockImplementation(id => id === "tower" ? organization : null);
+  there.studio = computer({ fromServer: false, fromComputers: true });
+  await show();
+  await choose("studio", "Always allow in…");
+  expect(dialog()!.querySelector("[role=switch]")).toBeNull();
+  await inDialog("Cancel");
+  // Chosen before, so it can be taken back.
+  there.studio = computer({ fromServer: false, fromComputers: true, setting: { agents: "always", cloud: false, computers: true, projects: [WEB] } }); page.generation++;
+  await show();
+  await choose("studio", "Always allow in…");
+  expect(dialog()!.querySelector("[role=switch]")!.getAttribute("aria-checked")).toBe("true");
+});
+
+it("keeps what another app chose about other computers where this computer offers no such choice", async () => {
   there.studio = computer({ setting: { agents: "always", cloud: false, computers: true, projects: [WEB] } });
   await show();
   await choose("studio", "Always allow in…");

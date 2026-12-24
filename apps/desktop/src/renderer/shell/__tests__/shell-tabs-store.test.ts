@@ -99,7 +99,7 @@ it("leaves Settings to the store when the tab opened Settings itself", () => {
   expect(leaveSettingsInShellTab()).toBe(false);
 });
 
-it("keeps another computer's tabs through an organization switch, and never saves them", async () => {
+it("keeps another computer's tabs through an organization switch, and saves them by their ids alone", async () => {
   const { publishRemoteProject, forgetRemoteProject } = await import("../../state/remote-workspace-catalog");
   const key = (last: string) => `remote://aaaaaaaa-1111-4111-8111-111111111111/22222222-2222-4222-8222-22222222222${last}`;
   const open = (folder: string) => dispatch({ type: "OPEN_WORKSPACE", folder, repoRoot: folder, chatId: null });
@@ -116,7 +116,8 @@ it("keeps another computer's tabs through an organization switch, and never save
   setActiveOrganizationSelection(null, null); open(key("2")); vi.runAllTimers();
   expect(folders()).toEqual([key("1"), key("2")]);
   expect(getShellTabs().activeId).toBe(active);
-  expect(JSON.stringify([...stubStore])).not.toContain("remote://");
+  const saved = JSON.stringify([...stubStore]);
+  expect([saved.includes(key("1")), saved.includes(key("2")), saved.includes("web")]).toEqual([true, true, false]);
   // Forgotten while the other organization was shown: its tab doesn't come back.
   setActiveOrganizationSelection("org-c", false); dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" }); vi.runAllTimers();
   forgetRemoteProject(key("1"));

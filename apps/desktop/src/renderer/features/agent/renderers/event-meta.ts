@@ -7,7 +7,8 @@ import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { designToolLabel } from "./design-tool-presentation";
 import { visualizationLabel } from "./visualization-result";
 import { remoteMachines } from "../../remote-hosts/remote-workspaces-sync";
-import { handoverRow } from "./handover-presentation";
+import { handoverRow, placeName } from "./handover-presentation";
+import { CLOUD } from "../../../../../shared/agent-handover";
 import { workspaceToolMeta } from "./workspace-tool-presentation";
 import { pullRequestMeta } from "./pull-request-presentation";
 import { thoughtPreview } from "./thought-preview";
@@ -45,6 +46,7 @@ import {
   PenTool,
   RefreshCw,
   Search as SearchIcon,
+  Cloud,
   Server,
   Shield,
   SquareMousePointer,
@@ -150,7 +152,7 @@ function basename(p: string): string {
   return i === -1 ? cleaned : cleaned.slice(i + 1);
 }
 
-const computerName = (hostId: string | null) => remoteMachines().find(machine => machine.hostId === hostId)?.name ?? "another computer";
+const computerName = (hostId: string | null) => placeName(hostId, remoteMachines().find(machine => machine.hostId === hostId)?.name);
 
 /** Map any AgentMessage to its EventRow shape. `streaming`: the event is the
  * live turn's growing tail; a thought's description then waits until its
@@ -437,7 +439,7 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
     const workspace = workspaceToolMeta(tool);
     if (workspace) return workspace;
     const handover = handoverRow(tool);
-    if (handover) return { Icon: Server, label: handover.label(computerName(handover.computer)), tone: "ok", expandable: true };
+    if (handover) return { Icon: handover.computer === CLOUD ? Cloud : Server, label: handover.label(computerName(handover.computer)), tone: "ok", expandable: true };
     const designLabel = designToolLabel(tool);
     if (designLabel) return { Icon: PenTool, label: designLabel, expandable: true };
     const nativeTitle = nativeToolTitle(tool);

@@ -2,6 +2,7 @@ package build.zeros.design
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,16 +17,21 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 
 /** The one main action of a screen. While [busy], it shows the loader and can't be pressed. */
@@ -56,11 +62,12 @@ public fun ZerosButton(
     }
 }
 
-/** A short word at the top of a screen that goes away by itself. */
+/** A short word at the top of a screen that goes away by itself. With [onClick], a tap does something about it. */
 @Composable
 public fun ZerosPill(
     text: String,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
 ) {
     Box(modifier.heightIn(min = 48.dp).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
         Text(
@@ -71,8 +78,10 @@ public fun ZerosPill(
                         // The title is read when the pill appears, and the live region when its words change.
                         paneTitle = text
                         liveRegion = LiveRegionMode.Polite
-                    }.background(ZerosColors.bg2, CircleShape)
+                    }.clip(CircleShape)
+                    .background(ZerosColors.bg2)
                     .border(1.dp, ZerosColors.border2, CircleShape)
+                    .then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             color = ZerosColors.fg2,
             textAlign = TextAlign.Center,
@@ -88,11 +97,23 @@ public fun ZerosQuiet(
     modifier: Modifier = Modifier,
     action: String? = null,
     busy: Boolean = false,
+    /** What stands above this on the screen. The line has the same height on every quiet screen. */
+    above: Dp = 0.dp,
     onAction: () -> Unit = {},
 ) {
-    Box(modifier.fillMaxSize().padding(horizontal = 40.dp), contentAlignment = BiasAlignment(0f, QUIET_BIAS)) {
+    val top = LocalWindowInfo.current.containerDpSize.height * QUIET_TOP - above
+    val place = with(LocalDensity.current) { top.roundToPx() }
+    val alignment =
+        remember(place) {
+            Alignment { size, space, _ ->
+                val middle = (space.height - size.height) / 2
+                IntOffset((space.width - size.width) / 2, place.coerceAtMost(middle).coerceAtLeast(0))
+            }
+        }
+    Box(modifier.fillMaxSize().padding(horizontal = 40.dp), contentAlignment = alignment) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            // 20 to the eye: the button takes 4 more than it shows.
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(text, color = ZerosColors.fg2, textAlign = TextAlign.Center, style = ZerosType.body)
@@ -129,5 +150,4 @@ private fun ZerosSmallButton(
     }
 }
 
-/** A little above the middle, as in the design. */
-private const val QUIET_BIAS = -.19f
+private const val QUIET_TOP = 344f / 892

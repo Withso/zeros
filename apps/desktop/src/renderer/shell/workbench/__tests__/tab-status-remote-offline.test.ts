@@ -25,6 +25,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** A paired computer that isn't connected. */
+function computer() {
+  const bridge = new RemoteHostBridge({ active: () => true, commands: {} as RemoteHostCommands });
+  const report = (paused?: true) => act(() => bridge.apply({ kind: "hosts", enabled: true, hosts: [{ hostId: "11111111-1111-4111-8111-111111111111", name: "studio", hostKeyFingerprint: "", sshKeyFingerprint: null,
+    lastSeen: null, repositoryLabels: {}, connected: false, state: null, grant: { repositories: {} }, pairing: "a", ...(paused && { paused }) }] }));
+  setRemoteRouter(bridge);
+  onTestFinished(() => setRemoteRouter(null));
+  report();
+  return report;
+}
+
 it.each([
   [{ type: "files" }, "Offline. Connect to see its files."],
   [{ type: "files", filePath: "README.md" }, "Offline. Connect to see this file."],
@@ -32,6 +43,7 @@ it.each([
   [{ type: "agents" }, "Offline. Connect to that computer first."],
   [{ type: "terminal" }, "Offline. Connect to that computer first."],
 ] as const)("another computer that is offline has no banner, however long, and an empty tab one line: %o", (wanted, line) => {
+  computer();
   const tab = { id: "tab", title: wanted.type, ...wanted } as WorkbenchTab, sources = workbenchSourcesFor(workbenchStatusKey(folder, tab), folder);
   const read = (hasContent: boolean) => act(() => sources.update("body", { primary: true, pending: false, hasContent, error: new Error("not connected") }));
   read(true);
@@ -49,11 +61,7 @@ it.each([
 });
 
 it.each(["files", "changes", "agents", "terminal"] as const)("while Zeros has paused connections an empty tab says so, and asks nobody to connect: %s", type => {
-  const bridge = new RemoteHostBridge({ active: () => true, commands: {} as RemoteHostCommands });
-  const report = (paused?: true) => act(() => bridge.apply({ kind: "hosts", enabled: true, hosts: [{ hostId: "11111111-1111-4111-8111-111111111111", name: "studio", hostKeyFingerprint: "", sshKeyFingerprint: null,
-    lastSeen: null, repositoryLabels: {}, connected: false, state: null, grant: { repositories: {} }, pairing: "a", ...(paused && { paused }) }] }));
-  setRemoteRouter(bridge);
-  onTestFinished(() => setRemoteRouter(null));
+  const report = computer();
   report(true);
   const tab = { id: "tab", type, title: type } as WorkbenchTab, sources = workbenchSourcesFor(workbenchStatusKey(folder, tab), folder);
   act(() => sources.update("body", { primary: true, pending: false, hasContent: false, error: new Error("not connected") }));

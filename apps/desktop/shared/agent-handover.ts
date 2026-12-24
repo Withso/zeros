@@ -40,6 +40,8 @@ const computer = z.strictObject({
   computer: place, name: z.string(), online: z.boolean(), takesWork: z.enum(["yes", "asks", "no"]),
   repositories: z.array(z.strictObject({ repository: id, name: z.string(), newWorkspaces: z.boolean() })),
   agents: z.array(z.enum(REMOTE_AGENT_PROVIDERS)),
+  /** What an agent has to know before it sends work there. */
+  note: z.string().optional(),
 });
 export type HandoverComputer = z.infer<typeof computer>;
 const refusal = z.enum(Object.keys(AGENT_HANDOVER_REFUSALS) as [AgentHandoverRefusal]);
@@ -83,13 +85,18 @@ export function handoverFrom({ lead, from, ...rest }: AgentHandoverDraft, person
   return whole.success ? whole.data : null;
 }
 
-/** `repository`: where a new chat goes. `chat`: the name of one that is there, when it got one. */
-export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; owner?: string | undefined; draft: Pick<AgentHandoverDraft, "to" | "text"> }
+/** `repository`: where a new chat goes. `chat`: the name of one that is there, when it got one. `owner`: the organization in
+ * Cloud it belongs to, where that isn't the person themselves. `mode`: the asking chat's. */
+export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; owner?: string | undefined; mode?: string | undefined; draft: Pick<AgentHandoverDraft, "to" | "text"> }
 export interface HandoverQuestion { computer: string; title: string; text: string; details: string[] }
 /** What the person reads before they say yes: who asks is the chat itself; where, which agent, and whose sign-in pays. */
-export function handoverQuestion({ computer, repository, chat, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string): HandoverQuestion {
-  const at = repository ? ` in ${repository}` : "";
-  const details = to.kind === "chat" ? [chat ? `In the chat “${chat}”` : "In an earlier chat"]
-    : [`${agentName(to.provider)}${to.model ? ` · ${to.model}` : ""}`, to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`];
-  return { computer, title: `Let this agent hand work to ${computer}?`, text, details: [...details, `Uses the sign-in on ${computer}`] };
+export function handoverQuestion({ computer, repository, chat, owner, mode, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string): HandoverQuestion {
+  const at = repository ? ` in ${repository}` : "", whose = owner ? ` · ${owner}` : "", cloud = (to.kind === "chat" ? to.chat : to.at).at === "cloud";
+  const details = to.kind === "chat" ? [`${chat ? `In the chat “${chat}”` : "In an earlier chat"}${whose}`]
+    : [`${agentName(to.provider)}${to.model ? ` · ${to.model}` : ""}`, `${to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`}${whose}`];
+  // A chat in Cloud has a machine of its own and asks nobody there. Here the person's chat may ask for every step.
+  const alone = cloud && mode !== "full" && !(to.kind === "new-chat" && to.mode === "plan");
+  return { computer, title: `Let this agent hand work to ${computer}?`, text, details: [...details,
+    !cloud ? `Uses the sign-in on ${computer}` : to.kind === "chat" ? "Uses your sign-in in Cloud" : `Uses your ${agentName(to.provider)} sign-in in Cloud`,
+    ...(alone ? ["Works on its own machine in Cloud without asking"] : [])] };
 }

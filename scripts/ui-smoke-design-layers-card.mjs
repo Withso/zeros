@@ -83,6 +83,19 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await shown();
   check("and it is back on its own", await beside());
 
+  const placed = await surface(page, "read");
+  await surface(page, "view", { zoom: placed.zoom, panX: placed.panX - 3000, panY: placed.panY });
+  await expect(card).toHaveAttribute("data-aside", "");
+  check("it leaves the view with its frame", true);
+  await canvas.focus();
+  await page.keyboard.press("l");
+  await shown();
+  check("and L brings it to the edge", (await box(card)).x < 60);
+  await surface(page, "view", { zoom: placed.zoom, panX: placed.panX, panY: placed.panY });
+  await shown();
+  await page.waitForTimeout(400);
+  await expect.poll(beside).toBe(true);
+
   const start = await frame();
   await page.mouse.move(start.x + 40, start.bottom - 20);
   await page.mouse.down();
@@ -142,6 +155,33 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await expect(card).toHaveCount(0);
   check("in a narrow tab the card and the full panel take turns", !narrow && (await surface(page, "read")).propertiesOpen);
   await page.setViewportSize({ width: 1440, height: 900 });
+
+  const deleteFirst = async () => {
+    const before = await rows.count();
+    await rows.nth(1).click();
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => rows.count()).toBeLessThan(before);
+    await page.waitForTimeout(400);
+    await shown();
+  };
+  for (const history of ["styleOrigins", "layoutGestures"]) {
+    await open(`newDesignTab&panelClosed&${history}`);
+    await surface(page, "select", { frame: "home.html" });
+    await canvas.focus();
+    await page.keyboard.press("l");
+    await shown();
+    await deleteFirst();
+    if (history === "styleOrigins") await deleteFirst();
+    check("it stays while layers are deleted", (await surface(page, "read")).selectedNodeId === null && await beside(), history);
+  }
+  await canvas.focus();
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe("home-hero");
+  await shown();
+  check("and through an undo", await rows.count() > 1);
+  for (let turn = 0; turn < 2; turn += 1) await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  check("clearing the selection puts it away", (await surface(page, "read")).selectedNodeId === null);
 
   await open("panelClosed");
   await surface(page, "select", { frame: "home.html" });
