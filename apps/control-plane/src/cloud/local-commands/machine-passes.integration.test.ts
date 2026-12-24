@@ -103,6 +103,31 @@ database("a paired machine's pass", () => {
     return opened;
   };
 
+  it("gives no pass and runs no command on a computer while connections are paused, and goes on with the same pairing afterwards", async () => {
+    const m = await pair(), device = await register(m, signedIn());
+    await link(m.machineId);
+    await ranOut();
+    const { pass } = await given(m), mine = bound(bearer(pass), device), beat = () => send(`/v1/cloud-v2/devices/${device.deviceId}/heartbeat`, "POST", {}, mine);
+    const pause = (paused: boolean) => pool.query("INSERT INTO remote_access_pause(paused) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET paused=excluded.paused", [paused]);
+    await beat();
+    const running = command(), path = `/v1/cloud-v2/devices/${device.deviceId}/requests/${running.requestId}`;
+    await worker("", running);
+    await send(`${path}/received`, "POST", {}, mine);
+    expect((await send(`${path}/claim`, "POST", claim(m, device, running.requestId), mine)).status).toBe(200);
+
+    await pause(true);
+    const refused = [503, "remote-access-paused"];
+    expect(await said(beat())).toEqual(refused);
+    expect(await said(ask(m))).toEqual(refused);
+    expect(await (await worker(`/${running.requestId}`)).json()).toMatchObject({ state: "terminal", result: { outcome: "cancelled" } });
+    expect(await (await worker("", command())).json()).toMatchObject({ state: "terminal", result: { outcome: "mac_not_connected" } });
+
+    await pause(false);
+    expect((await beat()).status).toBe(200);
+    expect(await (await worker("", command())).json()).toMatchObject({ state: "pending" });
+    expect((await ask(m)).status).toBe(200);
+  });
+
   it("gives no pass and runs no command for a person whose staff role ended, and goes on with the same pairing once it is back", async () => {
     const m = await pair(), device = await register(m, signedIn());
     await link(m.machineId);

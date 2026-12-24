@@ -1,4 +1,5 @@
 import type { Tx } from "../../db.js";
+import { PAUSED } from "../../remote-hosts/pause.js";
 import { PERSON_MAY_CONNECT } from "../../remote-hosts/staff.js";
 
 /** Nobody ended the sign-in `s`, and its last token was valid less than 90 days ago: its machine may renew by its key. */
@@ -6,9 +7,9 @@ export const MACHINE_SIGN_IN_RENEWABLE = (s: string) => `(${s}.status='active' A
   AND ${s}.last_token_expires_at>clock_timestamp()-interval '90 days')`;
 /** The sign-in `s` of the registration `d` still counts: it is live, or it ran out and the paired machine of `d` holds a
  * pass. A machine learns that its sign-in ran out only from a refused call, so it has two minutes to get its first pass;
- * a command it runs meanwhile isn't cancelled. A machine's counts only while its person may connect computers. */
+ * a command it runs meanwhile isn't cancelled. A machine's counts only while its person may connect computers and nobody paused that. */
 export const deviceSignInLive = (s: string, d: string) => `(${s}.status='active' AND ${s}.revoked_at IS NULL
-  AND (${d}.machine_ref IS NULL OR ${PERSON_MAY_CONNECT(`${d}.user_id`)})
+  AND (${d}.machine_ref IS NULL OR ${PERSON_MAY_CONNECT(`${d}.user_id`)} AND NOT ${PAUSED})
   AND (${s}.provider_session_expires_at IS NULL OR ${s}.provider_session_expires_at>clock_timestamp()
     OR (${d}.machine_ref IS NOT NULL AND ${MACHINE_SIGN_IN_RENEWABLE(s)}
       AND (${s}.provider_session_expires_at>clock_timestamp()-interval '2 minutes' OR EXISTS (SELECT 1 FROM cloud_v2_machine_passes pass

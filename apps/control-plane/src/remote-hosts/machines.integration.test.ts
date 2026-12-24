@@ -363,6 +363,27 @@ suite("computers people control from another device", () => {
     expect((await w.as(w.priya, "POST", `/${machineId}/devices/remove`, { deviceKey: key })).status).toBe(204);
   });
 
+  it("tells every waiting computer at once when connections are paused, removes nothing, and goes on with the same list", async () => {
+    const w = await setup({ holdMs: 20_000 }), machineId = await w.enrolled();
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+    await w.device(w.priya, machineId);
+    const pause = (paused: boolean) => pool.query("INSERT INTO remote_access_pause(paused) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET paused=excluded.paused", [paused]);
+    const before = await directory(w), waiting = w.send(w.question(before.revision));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const at = performance.now();
+    await pause(true);
+    const told = await waiting;
+    expect(performance.now() - at).toBeLessThan(2_000);
+    expect([told.status, await told.json()]).toEqual([503, { error: { code: "remote-access-paused", message: "Zeros has paused connections between computers. Nothing was removed." } }]);
+    expect((await w.send(w.question(null))).status).toBe(503);
+    await pause(false);
+    expect(await directory(w)).toMatchObject({ revision: before.revision, members: before.members });
+    // One that is taken away meanwhile still hears it.
+    await pause(true);
+    expect((await w.as(w.admin, "DELETE", `/${machineId}`)).status).toBe(204);
+    expect((await directory(w)).members).toEqual([]);
+  });
+
   it("holds one question from each host, and lets go when the host does", async () => {
     const w = await setup({ holdMs: 20_000 });
     await w.enrolled();

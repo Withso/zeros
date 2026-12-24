@@ -2,6 +2,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import type pg from "pg";
 import { HttpError, type StaffRole } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
+import { PAUSED, remoteAccessPaused } from "./pause.js";
 
 /** The roles that may connect computers for now: a desktop's (electron/remote-hosts/entitlement.ts) are the same. */
 const ROLES = ["developer", "platform_owner"] as const satisfies readonly StaffRole[];
@@ -12,20 +13,27 @@ export const MAY_CONNECT = (u: string) => `coalesce(${u}.staff_role IN (${ROLES.
 export const PERSON_MAY_CONNECT = (id: string) => `EXISTS (SELECT 1 FROM users staff WHERE staff.id=${id} AND ${MAY_CONNECT("staff")})`;
 
 const notAvailable = { code: "remote_machines_not_available", message: "Your account can't connect computers yet." };
-export const requireMayConnect = async (tx: Tx, userId: string): Promise<void> => {
-  if (!(await tx.query(`SELECT 1 WHERE ${PERSON_MAY_CONNECT("$1")}`, [userId])).rowCount) throw new HttpError(403, notAvailable.code, notAvailable.message);
+/** `reading`: also while connections are paused. */
+export const requireMayConnect = async (tx: Tx, userId: string | undefined, reading = false): Promise<void> => {
+  const { rows: [row] } = await tx.query<{ allowed: boolean; paused: boolean }>(`SELECT ${PERSON_MAY_CONNECT("$1")} AS allowed, ${PAUSED} AS paused`, [userId]);
+  if (!row!.allowed) throw new HttpError(403, notAvailable.code, notAvailable.message);
+  if (row!.paused && !reading) throw remoteAccessPaused();
 };
 
 /**
  * Every route of `app` asks for the role first, but those in `ending`, which only take something away: whoever lost the
- * role can still do that. A route that is added later asks too. The role is read each time: a sign-in's verdict may be
+ * role can still do that, and so can everybody while connections are paused. Then only reading stays open beside it. A
+ * route that is added later asks too. The role is read each time: a sign-in's verdict may be
  * cached, and a machine's pass names none.
  */
 export function staffOnly(pool: pg.Pool, app: Hono, ending: readonly string[]): Hono {
   const guarded = new Hono(), left = new Set(ending);
   const ask: MiddlewareHandler = async (c, next) => {
-    const allowed = await withSystemTx(pool, async tx => !!(await tx.query(`SELECT 1 WHERE ${PERSON_MAY_CONNECT("$1")}`, [c.get("user")?.id])).rowCount, { consistentRead: true });
-    if (!allowed) return c.json({ error: notAvailable }, 403, { "Cache-Control": "no-store" });
+    try { await withSystemTx(pool, tx => requireMayConnect(tx, c.get("user")?.id, c.req.method === "GET"), { consistentRead: true }); }
+    catch (error) {
+      if (error instanceof HttpError) return c.json({ error: { code: error.code, message: error.message } }, error.status, { "Cache-Control": "no-store" });
+      throw error;
+    }
     await next();
   };
   const routes = new Set(app.routes.filter(route => route.method !== "ALL").map(route => `${route.method} ${route.path}`));
