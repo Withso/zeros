@@ -2,7 +2,7 @@
  * apps/cloud-worker/package.json. Claude is the Claude Code CLI its Agent SDK
  * ships; Cursor is the SDK itself. A test keeps these equal to the pins. */
 export const CLOUD_AGENT_RUNTIME_VERSIONS: Readonly<Record<string, string>> = {
-  claude: "2.1.353",
+  claude: "2.1.356",
   codex: "0.179.0",
   cursor: "1.7.0",
 };

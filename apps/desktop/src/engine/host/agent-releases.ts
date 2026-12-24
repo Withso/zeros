@@ -39,21 +39,33 @@ export interface AgentRelease extends AgentDownload {
   macosTeamId?: string;
 }
 
-export const CLAUDE = "2.1.353";
 /**
- * `platforms` of https://downloads.claude.ai/claude-code-releases/2.1.353/manifest.json. Its signature was checked with
- * the maker's key 31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE when these were taken over.
+ * The newest first, each with `platforms` of https://downloads.claude.ai/claude-code-releases/<version>/manifest.json. Its
+ * signature was checked with the maker's key 31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE when these were taken over.
  */
-const claude: Record<string, readonly [bytes: number, sha256: string]> = {
-  "darwin-arm64": [337_297_328, "c4b5965ddbc5a048f030e4a4ffc7afe572c85de113ecaf26f1ed1dbe2b125de5"],
-  "darwin-x64": [316_101_392, "3584f9a715d2de3bdcd79a77b593cf44031df376fca2add271a1bb6c1ecfa8f7"],
-  "linux-arm64": [348_186_184, "c0a351036fc325af165946ea617f801764388bfa24adf211f778fcbcefb5b75c"],
-  "linux-x64": [324_371_120, "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399"],
-  "linux-arm64-musl": [339_571_736, "1a7a3e4d4031ab7509dc022bb997682e517eb7ec98ea66e5bfc78ef7c63f8e49"],
-  "linux-x64-musl": [314_995_920, "c9d8ec0b92b337fa34e2ee6a4baebb2f4bef29b0f9ba414ae0257765842a4482"],
-  "win32-arm64": [346_491_040, "13a63afc3a56f497cd1a3b02504a49d8e0462a61ae24ea12da434a95e5fca5ce"],
-  "win32-x64": [326_468_768, "133e0a0bcd1da2ce0184474e050d8976e76b8697e499b46b537adb4af905c9db"],
-};
+const claude: readonly (readonly [version: string, systems: Record<string, readonly [bytes: number, sha256: string]>])[] = [
+  ["2.1.356", {
+    "darwin-arm64": [339_644_816, "6e3536ff43e92a74117c7cd83fabdcbc48e9cabdc95eec742eb73c231e262f7d"],
+    "darwin-x64": [318_165_392, "7ea2cced258ba38229d4dc640c134ab3b3b31e93bb848445cc8509f7544873a6"],
+    "linux-arm64": [350_611_016, "2efbdee23bb8df854289dd31c3a52cb898038fc076142d737e514508b56842b2"],
+    "linux-x64": [326_394_544, "556830751c7013615cc6a1effdffc6fa8b6f7e851ac618426c58cc319fff68bc"],
+    "linux-arm64-musl": [341_931_032, "ba2b2a2b1841fe15bf178e6423c6cd9db467d63d53e482d6bfde2bd7e4433739"],
+    "linux-x64-musl": [317_019_344, "badcee8f86505d1f5a1b98fe6ed9dbdb4a2f8d973ba70c3b9610216e26e00cb1"],
+    "win32-arm64": [348_821_664, "08b3bfa851845718f23ac4a7c1c7fbb945c457002783ab0a968c9ddd78afc948"],
+    "win32-x64": [328_457_888, "3b0d13887fd48acda609da307745b241e334b613016ac55eb976f87202e48bd5"],
+  }],
+  ["2.1.353", {
+    "darwin-arm64": [337_297_328, "c4b5965ddbc5a048f030e4a4ffc7afe572c85de113ecaf26f1ed1dbe2b125de5"],
+    "darwin-x64": [316_101_392, "3584f9a715d2de3bdcd79a77b593cf44031df376fca2add271a1bb6c1ecfa8f7"],
+    "linux-arm64": [348_186_184, "c0a351036fc325af165946ea617f801764388bfa24adf211f778fcbcefb5b75c"],
+    "linux-x64": [324_371_120, "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399"],
+    "linux-arm64-musl": [339_571_736, "1a7a3e4d4031ab7509dc022bb997682e517eb7ec98ea66e5bfc78ef7c63f8e49"],
+    "linux-x64-musl": [314_995_920, "c9d8ec0b92b337fa34e2ee6a4baebb2f4bef29b0f9ba414ae0257765842a4482"],
+    "win32-arm64": [346_491_040, "13a63afc3a56f497cd1a3b02504a49d8e0462a61ae24ea12da434a95e5fca5ce"],
+    "win32-x64": [326_468_768, "133e0a0bcd1da2ce0184474e050d8976e76b8697e499b46b537adb4af905c9db"],
+  }],
+];
+export const CLAUDE = claude[0]![0];
 
 const CODEX = "0.179.0";
 /** `codex-package_SHA256SUMS` of the maker's release `rust-v0.179.0`, and the program each of its packages holds. */
@@ -79,15 +91,20 @@ const npm = (name: string, version: string, bytes: number, sha512: string, files
   url: `https://registry.npmjs.org/${name}/-/${name.split("/").at(-1)}-${version}.tgz`, bytes, digest: ["sha512", Buffer.from(sha512, "base64").toString("hex")],
   npm: { files, into: `node_modules/${name}` },
 });
+const claudeLibrary = (version: string, bytes: number, sha512: string, unpackedBytes: number, executableSha256: string, filesSha256: string): AgentRelease => ({
+  ...npm("@anthropic-ai/claude-agent-sdk", version, bytes, sha512, /^(?:package\.json|LICENSE\.md|sdk\.mjs)$/),
+  version, system: "any", unpackedBytes, executable: "node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs", executableSha256, filesSha256, hosts: ["registry.npmjs.org"],
+});
 /**
  * Claude's library, which starts and drives its program: the release of it that names `CLAUDE` as its own program, so the
  * two move together. A public package holds nothing of an agent's maker, so it loads this from npm. The one before stays
  * usable, as with the programs.
  */
 export const claudeLibraries: readonly AgentRelease[] = [
-  { ...npm("@anthropic-ai/claude-agent-sdk", "0.3.353", 1_648_154, "hdFaGUX33nWSO+jr3wkwv48JOYfmWsyetA6u6HB5P9ig925ImL1qh613YZDW0Ut/dF5Qi1MX9kyrYA5s/fJ6qw==", /^(?:package\.json|LICENSE\.md|sdk\.mjs)$/),
-    version: "0.3.353", system: "any", unpackedBytes: 1_492_392, executable: "node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs", executableSha256: "a6db9677d0a8a90e454565944644b2b6f1ae039a765d357157bcbf2be24abb58",
-    filesSha256: "8406ee59a1ca46f637884eaae42014035149e1a3240368c33260c8cf9596abc1", hosts: ["registry.npmjs.org"] },
+  claudeLibrary("0.3.356", 1_716_730, "bklWFtQNAgtB0ugbsD26PPWIdPSSZ/MErVbVgeQFtErEfYbBE9rl5U/Y0+9iCcBqPn7jDSUgQexOOsnXMbGa9Q==", 1_556_346,
+    "40304e5e9115a3ce35e6ff45ae16b9119d7477ee57bb7af3881a79e296632fe6", "1a70c57191d87560d9c314328f38c98438bfad22c6d0cafaac51911f92f62a9c"),
+  claudeLibrary("0.3.353", 1_648_154, "hdFaGUX33nWSO+jr3wkwv48JOYfmWsyetA6u6HB5P9ig925ImL1qh613YZDW0Ut/dF5Qi1MX9kyrYA5s/fJ6qw==", 1_492_392,
+    "a6db9677d0a8a90e454565944644b2b6f1ae039a765d357157bcbf2be24abb58", "8406ee59a1ca46f637884eaae42014035149e1a3240368c33260c8cf9596abc1"),
 ];
 /** Cursor's SDK as npm has it, with the one package it asks for. Its sandbox helper and command parser stay out: no host uses them. */
 const cursorSdk = (version: string, bytes: number, sha512: string) => npm("@cursor/sdk", version, bytes, sha512,
@@ -144,11 +161,14 @@ function hasGlibc(): boolean {
 export function agentReleases(provider: InstallableAgent, system = agentSystem(), node = process.versions.node): readonly AgentRelease[] {
   const plain = system.replace(/-musl$/, "");
   if (provider === "claude") {
-    const found = claude[system];
-    if (!found) return [];
-    const [bytes, sha256] = found, executable = system.startsWith("win32") ? "claude.exe" : "claude";
-    return [{ version: CLAUDE, system, url: `https://downloads.claude.ai/claude-code-releases/${CLAUDE}/${system}/${executable}`, bytes, digest: ["sha256", sha256],
-      unpackedBytes: 0, executable, executableSha256: sha256, hosts: ["downloads.claude.ai"], macosTeamId: "Q6L2SF6YDW" }];
+    const executable = system.startsWith("win32") ? "claude.exe" : "claude";
+    return claude.flatMap(([version, systems]) => {
+      const found = systems[system];
+      if (!found) return [];
+      const [bytes, sha256] = found;
+      return [{ version, system, url: `https://downloads.claude.ai/claude-code-releases/${version}/${system}/${executable}`, bytes, digest: ["sha256", sha256] as const,
+        unpackedBytes: 0, executable, executableSha256: sha256, hosts: ["downloads.claude.ai"], macosTeamId: "Q6L2SF6YDW" }];
+    });
   }
   if (provider === "codex") {
     const found = codex[plain];
