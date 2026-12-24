@@ -10,7 +10,8 @@ import type { HostGithubAccess } from "./github-access";
 import type { PublishBinding } from "./publish-branch";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { writesCommit } from "./git-author";
-import { hostGitActor, sameGitActor, type HostGitActor } from "./git-actor";
+import { hostGitActor, listedGitAuthor, sameGitActor, type HostGitActor } from "./git-actor";
+import type { GitAuthor } from "./git-author";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { handoverDigest, handoverLevel, handoverMode, type AgentHandoverResult, type HostHandovers } from "./handovers";
@@ -148,14 +149,14 @@ export interface HostEnginePort {
   publishWaits?(id: string): boolean;
   endPublish?(id: string, outcome: PublishOutcome): boolean;
   publishFacts?(native: string, repository: string): Promise<PublishFacts | null>;
-  commitEverything?(native: string, repository: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor): Promise<PublishCommit | null>;
+  commitEverything?(native: string, repository: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor, listed?: GitAuthor): Promise<PublishCommit | null>;
   /** False on a host without terminals, or without the providers' own logins. */
   readonly terminalsEnabled?: boolean;
   readonly fullTerminalsEnabled?: boolean;
   recheckTerminals?(): void;
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
-    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   createChild?(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean): Promise<string | null>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
@@ -207,7 +208,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   /** Ends the closed spaces, with everything in them. */
   stopSpaces?(): Promise<void>;
@@ -1221,7 +1222,7 @@ export class HostAdapter {
     const actor = hostGitActor(access, session.controllerId, repositoryId);
     if (actor === null) return this.endPublish(id, "git-identity-missing");
     const committed = await port.commitEverything!(native, repositoryId, pullRequest.title, facts,
-      () => allowed() && this.maySend(session, workspaceId, facts) && (!actor || sameGitActor(actor, hostGitActor(access, session.controllerId, repositoryId))), actor).catch(() => null);
+      () => allowed() && this.maySend(session, workspaceId, facts) && (!actor || sameGitActor(actor, hostGitActor(access, session.controllerId, repositoryId))), actor, listedGitAuthor(access, session.controllerId, repositoryId)).catch(() => null);
     if (!committed) return this.endPublish(id, !allowed() ? "capability-not-granted" : this.maySend(session, workspaceId, facts) ? "host-operation-failed" : "untracked-files-not-granted");
     if (committed.state !== "committed") return this.endPublish(id, committed.state, "why" in committed ? { why: committed.why } : {});
     const here = facts.files ? { done: "committed" as const } : {};
@@ -2569,6 +2570,7 @@ export class HostAdapter {
       const sender = this.deps.access?.member(session.controllerId, target.repositoryId)?.accountId;
       const actor = writesCommit(operation) ? hostGitActor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
       if (actor === null) throw new HostFailure("git-actor-missing");
+      const gitAuthor = writesCommit(operation) ? listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
         (!this.deps.access || (!!sender && sender === this.deps.access.member(session.controllerId, target.repositoryId)?.accountId)) &&
         (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&
@@ -2578,7 +2580,7 @@ export class HostAdapter {
       const scope = { ...session, workspaceId, bindingGeneration: target.bindingGeneration };
       const change = async (current: () => boolean, publishing?: PublishBinding) =>
         this.deps.port.changeCheckout?.(native, target.repositoryId, request, current, {
-          ...scope, ...(this.deps.access && { enrolled: true }), seen: this.seenIn(session, target.repositoryId), seesNewFiles: this.seesNewFiles(session, this.visibleBinding(session, workspaceId)), ...(actor && { gitActor: actor }), ...(publishing && { publishing }),
+          ...scope, ...(this.deps.access && { enrolled: true }), seen: this.seenIn(session, target.repositoryId), seesNewFiles: this.seesNewFiles(session, this.visibleBinding(session, workspaceId)), ...(actor && { gitActor: actor }), ...(gitAuthor && { gitAuthor }), ...(publishing && { publishing }),
         });
       let result;
       if (this.deps.access && (request.operation === "git.push" || request.operation === "git.fetch")) {
@@ -2735,7 +2737,7 @@ export class HostAdapter {
       try {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
-          nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender, gitActor,
+          nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
           dispatch: dispatch && (() => dispatch(() => {
             if (this.deps.port.macOwner && this.deps.recordPayer) return this.deps.recordPayer(turnId, provider!);
             const identity = { workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId };

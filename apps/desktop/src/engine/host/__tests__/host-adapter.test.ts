@@ -3577,9 +3577,22 @@ describe("shared host turns", () => {
     const merge = request("git.merge", host.destination, { mode: "ff-only", expectedHead: sha, expectedTarget: sha });
     expect.soft(await host.run(merge)).toMatchObject({ ok: true });
     expect.soft(commit.mock.calls.every(call => !("gitActor" in (call[4] as object)))).toBe(true);
-    await host.run(host.send(me, "local author"));
+    const { result } = await host.run(host.send(me, "local author")) as { result: { turnId: string } };
     await flush();
-    expect(host.start.mock.calls[1]?.[0]).toEqual(expect.objectContaining({ gitActor: undefined }));
+    expect(host.start.mock.calls[1]?.[0]).toEqual(expect.objectContaining({ gitActor: undefined, gitAuthor: undefined }));
+    expect(commit.mock.calls.some(call => "gitAuthor" in (call[4] as object))).toBe(false);
+    host.finish(result.turnId);
+    await flush();
+
+    // With GitHub connected, the name goes along as the last choice, never as the actor.
+    const member = host.directory.member, gitAuthor = { name: "Cleo", email: "42+cleo@users.noreply.github.com" };
+    host.directory.member = (...asked) => ({ ...member(...asked)!, git: { githubUserId: "42", ...gitAuthor } });
+    await host.run(request("git.commit", host.destination, { message: "again", expectedIndexFingerprint: "a".repeat(64) }));
+    expect(commit.mock.calls.at(-1)![4]).toMatchObject({ gitAuthor });
+    expect(commit.mock.calls.at(-1)![4]).not.toHaveProperty("gitActor");
+    await host.run(host.send(me, "listed author"));
+    await flush();
+    expect(host.start.mock.calls[2]?.[0]).toEqual(expect.objectContaining({ gitActor: undefined, gitAuthor }));
   });
 
   it("requires the sender's current Git identity and never trusts a supplied name", async () => {
@@ -3604,6 +3617,7 @@ describe("shared host turns", () => {
     expect(await host.run(missing)).toMatchObject({ ok: false, error: { code: "git-actor-missing" } });
     expect(await host.run(request("git.commit", host.destination, params, other))).toMatchObject({ ok: true });
     expect(commit.mock.calls[0]![4]).toMatchObject({ gitActor: { accountId: ownerId, ...actor } });
+    expect(commit.mock.calls[0]![4]).not.toHaveProperty("gitAuthor");
     linked = false;
     expect((commit.mock.calls[0]![3] as () => boolean)()).toBe(false);
   });

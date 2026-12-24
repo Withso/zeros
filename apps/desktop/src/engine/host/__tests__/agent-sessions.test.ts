@@ -1405,6 +1405,23 @@ describe("host session modes and models", () => {
     await h.sessions.stop();
   });
 
+  it("gives an agent a name for commits where Git there has none, and keeps the account's own Git login for it", async () => {
+    const h = harness({ bindings: bindingStore() }), gitAuthor = { name: "Cleo", email: "cleo@example.invalid" };
+    h.gateway.newBinding = () => binding("native-1");
+    await turn(h, { gitAuthor });
+    await turn(h, { gitAuthor: { ...gitAuthor } });
+    // Somebody set one there since.
+    await turn(h, {});
+    const [named, set] = h.gateway.sessions.map(({ opts }) => opts.env);
+    expect(h.gateway.sessions).toHaveLength(2);
+    expect(named).toMatchObject({ GIT_AUTHOR_NAME: "Cleo", GIT_AUTHOR_EMAIL: gitAuthor.email, GIT_COMMITTER_NAME: "Cleo", GIT_COMMITTER_EMAIL: gitAuthor.email });
+    for (const name of Object.keys(withoutOwnGitLogin())) expect(named).not.toHaveProperty([name]);
+    expect(Object.keys(set!).filter(name => name.startsWith("GIT_"))).toEqual([]);
+    await turn(h, { chatId: "unlinked", gitActor: null, gitAuthor });
+    expect(h.gateway.sessions[2]!.opts.env).toMatchObject({ GIT_AUTHOR_NAME: "", ...withoutOwnGitLogin() });
+    await h.sessions.stop();
+  });
+
   it("keeps the computer's own Git and GitHub logins from agents on an organization's computer, and changes nothing on one's own", async () => {
     const h = harness();
     await turn(h, { chatId: "organization", gitActor: { accountId: randomUUID(), githubUserId: "42", name: "First", email: "first@users.noreply.github.com" } });

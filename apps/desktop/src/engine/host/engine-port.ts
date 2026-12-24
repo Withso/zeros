@@ -1,6 +1,6 @@
 import { withHostGitActor } from "../git/host-git-environment";
 import type { HostGitActor } from "./git-actor";
-import { accountGitAuthor, hasGitAuthor, writesCommit } from "./git-author";
+import { accountGitAuthor, hasGitAuthor, missingGitAuthor, writesCommit, type GitAuthor } from "./git-author";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { TerminalIsolation } from "./launch-decision";
 import { accountShell } from "./account-shell";
@@ -827,12 +827,13 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!proof) return false;
     const mayRunCommand = input.mayRunCommand;
     const authorize = () => input.authorize() && mayRunCommand() && this.sameWorktree(proof);
+    const gitAuthor = await missingGitAuthor(proof.path, input.gitAuthor);
     // A cache miss probes installed providers before the session starts.
     if (!authorize()) return false;
     try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
-      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, choice: input.choice, controllerId: input.scope?.controllerId,
+      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, controllerId: input.scope?.controllerId,
       authorize, dispatch: input.dispatch,
     });
   }
@@ -1025,10 +1026,10 @@ export class RealHostEnginePort implements HostEnginePort {
     return proof && !proof.detached && base ? publishFacts(proof.path, base) : null;
   }
 
-  async commitEverything(nativeWorkspaceId: string, repositoryId: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor): Promise<PublishCommit | null> {
+  async commitEverything(nativeWorkspaceId: string, repositoryId: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor, listed?: GitAuthor): Promise<PublishCommit | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof || proof.detached) return null;
-    return withHostGitActor(actor ?? await accountGitAuthor(proof.path), () => withWorkspaceGitMutation(proof.path, async () => {
+    return withHostGitActor(actor ?? await accountGitAuthor(proof.path, listed), () => withWorkspaceGitMutation(proof.path, async () => {
       const index = worktreeIndexIdentity(proof);
       if (!index || !this.stillOwned(proof) || !authorize()) return null;
       if (!await hasGitAuthor(proof.path)) return { state: "git-identity-missing" };
@@ -1038,13 +1039,13 @@ export class RealHostEnginePort implements HostEnginePort {
     }));
   }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
     if (!proof) return null;
     if (proof.detached && ["git.commit", "git.merge", "git.push", "git.rebase", "git.revert", "git.cherryPick", "git.reset"].includes(request.operation)) return null;
-    const author = scope?.gitActor ?? (writesCommit(request.operation) ? await accountGitAuthor(proof.path) : undefined);
+    const author = scope?.gitActor ?? (writesCommit(request.operation) ? await accountGitAuthor(proof.path, scope?.gitAuthor) : undefined);
     return withHostGitActor(author, () => withWorkspaceGitMutation(proof.path, async () => {
       if (!this.stillOwned(proof) || !authorize()) return null;
       if (request.operation === "checkout.write") {
