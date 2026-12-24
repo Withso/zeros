@@ -17,10 +17,12 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "../../shared/ui/primitives";
+import { OptionRangeRow, OptionRowLookProvider } from "../../shared/ui/primitives/option-row";
 import { useDesignSectionHidden } from "./design-addable-sections";
 import { DesignColorField } from "./design-color-picker";
 import {
   DesignCardRow,
+  DesignPropertyPopover,
   InspectorIconButton,
   InspectorSection,
   InspectorSelect,
@@ -519,7 +521,6 @@ function EffectRow({
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string>, label: string) => void;
 }) {
-  const popoverSide = useDesignPopoverSide();
   const [open, setOpen] = useState(false);
   const label = designEffectLabel(entry, textLayer);
   const EffectIcon = entry.kind === "inner-shadow" ? InnerShadow : entry.kind !== "drop-shadow" ? Blur
@@ -535,6 +536,30 @@ function EffectRow({
     onPreview?.(designEffectsUpdateShadow(state, entry, shadow));
   const commitShadow = (shadow: DesignShadowValue) =>
     onCommit(designEffectsUpdateShadow(state, entry, shadow), label);
+
+  const remove = () => {
+    const styles = designEffectsRemove(state, entry);
+    onPreview?.(styles);
+    onCommit(styles, label);
+  };
+  const kindSelect = (
+    <InspectorSelect
+      label={`${label} type`}
+      value={entry.kind}
+      disabled={disabled || kinds.length === 1}
+      options={kinds.map((kind) => ({
+        ...kind,
+        disabled: !designEffectKindAvailable(state, entry, kind.value),
+      }))}
+      onChange={(kind) => {
+        if (!designEffectKindAvailable(state, entry, kind)) return;
+        const styles = designEffectsChangeKind(state, entry, kind, textLayer);
+        if (Object.keys(styles).length === 0) return;
+        onPreview?.(styles);
+        onCommit(styles, "effect type");
+      }}
+    />
+  );
 
   const editor = (
     <Popover open={open} onOpenChange={setOpen}>
@@ -554,52 +579,51 @@ function EffectRow({
         )}
       </PopoverTrigger>
       <InspectorPopoverAnchor />
-      <PopoverContent
-        data-design-popover=""
-        onOpenAutoFocus={focusDesignPopoverSurface}
-        side={popoverSide}
-        align="start"
-        sideOffset={8}
-        padding="none"
+      <DesignPropertyPopover
+        title={label}
         className="w-60"
+        disabled={disabled}
+        rows
+        onRemove={remove}
         onEscapeKeyDown={(event) => {
           if (keepDesignPopoverWhileEditing(event)) return;
           onCancelPreview?.();
         }}
       >
-        <div className="zd-popover">
-          <div className="zd-popover-header">
-            <span className="zd-popover-title">{label}</span>
-          </div>
-          {blur ? (
-            <EffectNumberField
-              label="B"
-              name={`${label} radius`}
-              value={entry.radius ?? 0}
-              minimum={0}
-              suffix="px"
-              disabled={disabled}
-              onCancelPreview={onCancelPreview}
-              onPreview={(radius) =>
-                onPreview?.(designEffectsUpdateBlur(entry, radius))
-              }
-              onCommit={(radius) =>
-                onCommit(designEffectsUpdateBlur(entry, radius), label)
-              }
-            />
-          ) : entry.shadow ? (
-            <ShadowSettings
-              label={label}
-              shadow={entry.shadow}
-              spread={entry.property === "box-shadow"}
-              disabled={disabled}
-              onPreview={previewShadow}
-              onCancelPreview={onCancelPreview}
-              onCommit={commitShadow}
-            />
-          ) : null}
-        </div>
-      </PopoverContent>
+        {card && kinds.length > 1 ? <DesignCardRow label="Type">{kindSelect}</DesignCardRow> : null}
+        {blur && card ? (
+          <EffectRangeRow label="Blur" name={`${label} radius`} value={entry.radius ?? 0} ends={EFFECT_ENDS.blur} floor={0} disabled={disabled}
+            onPreview={(radius) => onPreview?.(designEffectsUpdateBlur(entry, radius))} onCancelPreview={onCancelPreview}
+            onCommit={(radius) => onCommit(designEffectsUpdateBlur(entry, radius), label)} />
+        ) : blur ? (
+          <EffectNumberField
+            label="B"
+            name={`${label} radius`}
+            value={entry.radius ?? 0}
+            minimum={0}
+            suffix="px"
+            disabled={disabled}
+            onCancelPreview={onCancelPreview}
+            onPreview={(radius) =>
+              onPreview?.(designEffectsUpdateBlur(entry, radius))
+            }
+            onCommit={(radius) =>
+              onCommit(designEffectsUpdateBlur(entry, radius), label)
+            }
+          />
+        ) : entry.shadow ? (
+          <ShadowSettings
+            card={card}
+            label={label}
+            shadow={entry.shadow}
+            spread={entry.property === "box-shadow"}
+            disabled={disabled}
+            onPreview={previewShadow}
+            onCancelPreview={onCancelPreview}
+            onCommit={commitShadow}
+          />
+        ) : null}
+      </DesignPropertyPopover>
     </Popover>
   );
   if (card) return <DesignCardRow label={label}>{editor}</DesignCardRow>;
@@ -610,31 +634,12 @@ function EffectRow({
       data-design-effect={entry.kind}
     >
       {editor}
-      <InspectorSelect
-        label={`${label} type`}
-        value={entry.kind}
-        disabled={disabled || kinds.length === 1}
-        options={kinds.map((kind) => ({
-          ...kind,
-          disabled: !designEffectKindAvailable(state, entry, kind.value),
-        }))}
-        onChange={(kind) => {
-          if (!designEffectKindAvailable(state, entry, kind)) return;
-          const styles = designEffectsChangeKind(state, entry, kind, textLayer);
-          if (Object.keys(styles).length === 0) return;
-          onPreview?.(styles);
-          onCommit(styles, "effect type");
-        }}
-      />
+      {kindSelect}
       <div className="flex items-center">
         <InspectorIconButton
           label={`Remove ${label.toLocaleLowerCase()}`}
           disabled={disabled}
-          onClick={() => {
-            const styles = designEffectsRemove(state, entry);
-            onPreview?.(styles);
-            onCommit(styles, label);
-          }}
+          onClick={remove}
         >
           <Minus />
         </InspectorIconButton>
@@ -643,7 +648,25 @@ function EffectRow({
   );
 }
 
+/** Where the sliders of an effect end; a typed number may go past them. */
+const EFFECT_ENDS = { x: [-100, 100], y: [-100, 100], blur: [0, 100], spread: [-50, 50] } as const;
+
+/** An effect's number as a row of the style card. */
+function EffectRangeRow({ label, name, value, ends: [min, max], floor, disabled, onPreview, onCancelPreview, onCommit }: {
+  label: string; name: string; value: number; ends: readonly [number, number]; floor?: number; disabled?: boolean;
+  onPreview: (value: number) => void; onCancelPreview?: () => void; onCommit: (value: number) => void;
+}) {
+  return (
+    <OptionRowLookProvider value="quiet">
+      <OptionRangeRow label={label} name={name} value={value} min={Math.min(min, value)} max={Math.max(max, value)} step={1} unit="px" openEnded
+        disabled={disabled} onPreview={onPreview} onCancel={onCancelPreview}
+        onCommit={(next) => onCommit(floor === undefined ? next : Math.max(floor, next))} />
+    </OptionRowLookProvider>
+  );
+}
+
 function ShadowSettings({
+  card = false,
   label,
   shadow,
   spread,
@@ -652,6 +675,8 @@ function ShadowSettings({
   onCancelPreview,
   onCommit,
 }: {
+  /** As rows of the style card. */
+  card?: boolean;
   label: string;
   shadow: DesignShadowValue;
   spread: boolean;
@@ -693,6 +718,34 @@ function ShadowSettings({
       onCommit={(value) => commit({ ...draftRef.current, [key]: value })}
     />
   );
+  const colorField = (
+    <DesignColorField
+      value={draft.color}
+      label={`${label} color`}
+      disabled={disabled}
+      // The shadow rows compose this color into one value they parse back.
+      tokenPicker={false}
+      onPreview={(next) => preview({ ...draftRef.current, color: next })}
+      onCancelPreview={onCancelPreview}
+      onCommit={(next) => commit({ ...draftRef.current, color: next })}
+    />
+  );
+  if (card) {
+    const row = (key: keyof typeof EFFECT_ENDS, name: string, floor?: number) => (
+      <EffectRangeRow label={name} name={`${label} ${name.toLocaleLowerCase()}`} value={draft[key]} ends={EFFECT_ENDS[key]} floor={floor} disabled={disabled}
+        onPreview={(value) => preview({ ...draftRef.current, [key]: value })} onCancelPreview={onCancelPreview}
+        onCommit={(value) => commit({ ...draftRef.current, [key]: value })} />
+    );
+    return (
+      <>
+        <DesignCardRow label="Color">{colorField}</DesignCardRow>
+        {row("x", "X")}
+        {row("y", "Y")}
+        {row("blur", "Blur", 0)}
+        {spread ? row("spread", "Spread") : null}
+      </>
+    );
+  }
   return (
     <>
       <div className="grid grid-cols-2 gap-2">
@@ -701,16 +754,7 @@ function ShadowSettings({
         {field("blur", "B", "blur", 0)}
         {spread ? field("spread", "S", "spread") : null}
       </div>
-      <DesignColorField
-        value={draft.color}
-        label={`${label} color`}
-        disabled={disabled}
-        // The shadow rows compose this color into one value they parse back.
-        tokenPicker={false}
-        onPreview={(next) => preview({ ...draftRef.current, color: next })}
-        onCancelPreview={onCancelPreview}
-        onCommit={(next) => commit({ ...draftRef.current, color: next })}
-      />
+      {colorField}
     </>
   );
 }

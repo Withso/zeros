@@ -2258,6 +2258,27 @@
   max-height: calc(var(--design-card-room, 100vh) - 40px);
 }
 
+/* What one of its rows opens is a page in the place of all of them. */
+[data-design-card-page] {
+  --zd-field-rest: var(--bg2);
+}
+
+.zd-card-page {
+  max-height: calc(var(--design-card-room, 100vh) - 40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.zd-popover.zd-card-page {
+  padding-top: 4px;
+}
+
+/* A list in a page leaves the page itself no reason to scroll. */
+.zd-card-list {
+  max-height: clamp(84px, calc(var(--design-card-room, 100vh) - 132px), 288px);
+  overscroll-behavior: contain;
+}
+
 .zd-card-rows {
   display: flex;
   flex-direction: column;

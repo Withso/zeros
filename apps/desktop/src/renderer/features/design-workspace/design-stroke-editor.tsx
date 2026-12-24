@@ -246,7 +246,7 @@ export function DesignStrokeSection({
   if (card) {
     return strokes.map((kind) => (
       <StrokeCardRow key={kind} kind={kind} details={shown} selection={selection} selectionCount={selectionCount} disabled={disabled}
-        renderField={renderField} onPreview={onPreview} onCancelPreview={onCancelPreview} onCommit={onCommit} />
+        renderField={renderField} onPreview={onPreview} onCancelPreview={onCancelPreview} onCommit={onCommit} onRemove={() => remove(kind)} />
     ));
   }
   return (
@@ -286,9 +286,10 @@ export function DesignStrokeSection({
 }
 
 function StrokeCardRow({
-  kind, details, selection, selectionCount, disabled, renderField, onPreview, onCancelPreview, onCommit,
+  kind, details, selection, selectionCount, disabled, renderField, onPreview, onCancelPreview, onCommit, onRemove,
 }: Omit<DesignStrokeSectionProps, "card" | "selection" | "selectionCount"> & {
   kind: StrokeKind;
+  onRemove: () => void;
   selection: readonly DesignRuntimeNodeDetails[];
   selectionCount: number;
 }) {
@@ -302,6 +303,7 @@ function StrokeCardRow({
         disabled={disabled}
         {...useDesignStyleToken(details, color)}
         mixed={designStyleMixed(selection, selectionCount, color)}
+        onRemove={onRemove}
         onPreview={(value) => onPreview?.({ [color]: value })}
         onCancelPreview={onCancelPreview}
         onCommit={async (value) => {

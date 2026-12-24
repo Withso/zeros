@@ -10,15 +10,22 @@ import React from "react";
 
 import { cn } from "../../shared/ui/cn";
 import { Checkbox } from "../../shared/ui/primitives/checkbox";
+import type { PopoverContentProps } from "../../shared/ui/primitives/popover";
 import { getLastInputModality } from "../../shared/ui/overlay-focus";
-import { DesignGlyph } from "./design-icons";
+import { ArrowLeft, DesignGlyph, Minus } from "./design-icons";
 import type { InspectorGlyphName } from "./design-layout-values";
 import {
   useDesignSectionHidden,
   type DesignAddableSection,
 } from "./design-addable-sections";
 import {
+  IconButton,
+  PanelHeader,
+  PanelHeaderActions,
+  PanelHeaderTitle,
   PopoverAnchor,
+  PopoverClose,
+  PopoverContent,
   Select,
   SelectContent,
   SelectItem,
@@ -628,6 +635,83 @@ export const DesignCardContext = React.createContext(false);
 
 export const useDesignPopoverSide = (): "left" | "right" => React.useContext(DesignCardContext) ? "right" : "left";
 
+/** From the keyboard a page starts at its first value, not at the way back. */
+function focusDesignCardPage(event: Event): void {
+  focusDesignPopoverSurface(event);
+  if (event.defaultPrevented || !(event.target instanceof HTMLElement)) return;
+  const first = event.target.querySelector<HTMLElement>('.zd-card-page :is(button, input, [tabindex="0"]):not(:disabled, [tabindex="-1"])');
+  if (!first) return;
+  event.preventDefault();
+  first.focus({ preventScroll: true });
+}
+
+/** Where the style card's own popovers open as its pages; null in the panel. */
+export const DesignCardPagesContext = React.createContext<HTMLElement | null>(null);
+
+interface DesignPropertyPopoverProps extends Omit<PopoverContentProps, "title" | "surface" | "container" | "padding"> {
+  /** The property it edits. Without one the panel shows no header. */
+  title?: string;
+  /** Its name in the card, where a page always has a head. */
+  cardTitle?: string;
+  actions?: React.ReactNode;
+  /** In the card: what takes this property off the layer again. The panel has
+   * that beside the row. */
+  onRemove?: () => void;
+  disabled?: boolean;
+  /** In the card its children are rows like the card's own. */
+  rows?: boolean;
+}
+
+/** What a property opens: a popover beside the panel, or in the style card a
+ * page in the place of its rows, with the way back in its head. */
+export const DesignPropertyPopover = React.forwardRef<HTMLDivElement, DesignPropertyPopoverProps>(function DesignPropertyPopover(
+  { title, cardTitle = title, actions, onRemove, disabled, rows = false, side = "left", children, onInteractOutside, ...props }, ref,
+) {
+  const pages = React.useContext(DesignCardPagesContext);
+  const shared = { ref, "data-design-popover": "", onOpenAutoFocus: pages ? focusDesignCardPage : focusDesignPopoverSurface, ...props };
+  if (!pages) {
+    return (
+      <PopoverContent {...shared} side={side} align={props.align ?? "start"} sideOffset={8} padding="none" onInteractOutside={onInteractOutside}>
+        <div className="zd-popover">
+          {title ? (
+            <div className="zd-popover-header">
+              <span className="zd-popover-title">{title}</span>
+              {actions}
+            </div>
+          ) : null}
+          {children}
+        </div>
+      </PopoverContent>
+    );
+  }
+  return (
+    <PopoverContent {...shared} surface="page" container={pages} className={undefined} data-design-card-page="" aria-label={props["aria-label"] ?? cardTitle}
+      onInteractOutside={(event) => {
+        // The page a page opened is still part of it.
+        if (event.target instanceof Node && pages.contains(event.target)) event.preventDefault();
+        else onInteractOutside?.(event);
+      }}>
+      <PanelHeader size="panel" divider={false} className="pl-1.5">
+        <PopoverClose asChild>
+          <IconButton label="Back"><ArrowLeft /></IconButton>
+        </PopoverClose>
+        <PanelHeaderTitle>{cardTitle}</PanelHeaderTitle>
+        <PanelHeaderActions>
+          {actions}
+          {onRemove ? (
+            <Tooltip label="Remove">
+              <PopoverClose asChild>
+                <IconButton label={`Remove ${cardTitle?.toLocaleLowerCase()}`} disabled={disabled} onClick={onRemove}><Minus /></IconButton>
+              </PopoverClose>
+            </Tooltip>
+          ) : null}
+        </PanelHeaderActions>
+      </PanelHeader>
+      <div className={cn("zd-card-page", rows ? "zd-card-rows" : "zd-popover")}>{children}</div>
+    </PopoverContent>
+  );
+});
+
 /** A row of the style card: its name and one or more values. A single number
  * is a field of its own with `row`, whose name scrubs. */
 export function DesignCardRow({ label, children }: { label: string; children: React.ReactNode }) {
@@ -640,6 +724,7 @@ export function DesignCardRow({ label, children }: { label: string; children: Re
 }
 
 export function InspectorPopoverAnchor() {
+  if (React.useContext(DesignCardPagesContext)) return null;
   return (
     <PopoverAnchor asChild>
       <span aria-hidden="true" className="zd-popover-edge-anchor" />
