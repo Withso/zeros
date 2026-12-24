@@ -55,7 +55,8 @@ class AccessTest {
                     isBusy = isBusy,
                     onContinue = { done += "continue" },
                     onRetry = { done += "retry" },
-                    onStartOver = { done += "start over" },
+                    onSignOut = { done += "sign out" },
+                    onSignInAgain = { done += "sign in again" },
                     onUpdate = { done += "update" },
                     onLeave = { done += "leave" },
                 ) { person -> ZerosQuiet(person.email, action = "Go on", onAction = { done += "go on" }) }
@@ -120,13 +121,28 @@ class AccessTest {
     fun aSignInThatDoesNotOpenHasAWayOn() {
         state = SignInState.Closed(AuthFailure(AuthFailure.Reason.Unavailable))
         show()
-        save("access-not-checked")
+        compose.onNodeWithText("Couldn’t check your account").assertIsDisplayed()
+        save("access-14-not-checked")
         compose.onNodeWithText("Try again").performClick()
-        state = SignInState.Closed(AuthFailure(AuthFailure.Reason.Refused))
-        compose.onNodeWithText("Sign in again").performClick()
-        assertEquals(listOf("retry", "start over"), done)
+        compose.onNodeWithText("Sign out").performClick()
+        assertEquals(listOf("retry", "sign out"), done)
         isBusy = true
-        compose.onNodeWithText("Sign in again").assertIsNotEnabled()
+        compose.onNodeWithText("Try again").assertIsNotEnabled()
+        compose.onNodeWithText("Sign out").assertIsNotEnabled()
+        isBusy = false
+        isOnline = false
+        compose.onNodeWithText("Offline").assertIsDisplayed()
+    }
+
+    @Test
+    fun aSignInThatTheServerTurnedDownStartsAgain() {
+        state = SignInState.Closed(AuthFailure(AuthFailure.Reason.Refused))
+        show()
+        compose.onNodeWithText("Couldn’t check your account").assertIsDisplayed()
+        compose.onNodeWithText("Privacy").assertIsDisplayed()
+        save("access-15-sign-in-again")
+        compose.onNodeWithText("Sign in again").performClick()
+        assertEquals(listOf("sign in again"), done)
     }
 
     @Test

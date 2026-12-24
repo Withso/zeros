@@ -49,15 +49,25 @@ class AccessModel(
         run { session.signOut(SignOutScope.Current) }
     }
 
-    /** Leaves a sign-in that can't be opened any more, so that the person can sign in again. */
-    fun startOver() {
+    /** Leaves a sign-in that doesn't open. */
+    fun leave() {
+        run { startOver() }
+    }
+
+    fun signInAgain() {
         run {
-            try {
-                session.signOut(SignOutScope.Current)
-            } catch (failure: AuthFailure) {
-                // The phone can't read who is signed in, so there is no one to sign out at the server.
-                if (failure.reason == AuthFailure.Reason.Storage) session.startOver()
-            }
+            startOver()
+            signIn.start()
+        }
+    }
+
+    private suspend fun startOver() {
+        try {
+            session.signOut(SignOutScope.Current)
+        } catch (failure: AuthFailure) {
+            // The phone can't read who is signed in, so there is no one to sign out at the server.
+            if (failure.reason != AuthFailure.Reason.Storage) throw failure
+            session.startOver()
         }
     }
 

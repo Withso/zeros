@@ -1,6 +1,5 @@
 package build.zeros.android
 
-import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -16,7 +15,6 @@ import build.zeros.core.auth.AuthFailure.Reason
 import build.zeros.core.auth.SignInFlow.Step
 import build.zeros.core.auth.SignInState
 import build.zeros.design.ZerosMark
-import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosStart
 
 /** The whole app for each state of the sign-in. */
@@ -29,16 +27,23 @@ fun ZerosRoot(
     isBusy: Boolean,
     onContinue: () -> Unit,
     onRetry: () -> Unit,
-    onStartOver: () -> Unit,
+    onSignOut: () -> Unit,
+    onSignInAgain: () -> Unit,
     onUpdate: () -> Unit,
     onLeave: () -> Unit,
     /** The screens of the person who is signed in. */
     account: @Composable (AccountUser) -> Unit,
 ) {
+    val hasMark =
+        when (state) {
+            is SignInState.SignedOut -> true
+            is SignInState.Closed -> state.failure.reason != Reason.UpgradeRequired
+            else -> false
+        }
     ZerosStart(
         plays = isFresh,
         isReady = state != SignInState.Starting,
-        keepsMark = state is SignInState.SignedOut && LocalWindowInfo.current.containerDpSize.height >= TALL,
+        keepsMark = hasMark && LocalWindowInfo.current.containerDpSize.height >= TALL,
     ) { isOver ->
         when (state) {
             SignInState.Starting -> {
@@ -46,10 +51,12 @@ fun ZerosRoot(
             }
 
             is SignInState.SignedOut -> {
+                val isSigningIn = step != Step.Idle && step != Step.Failed
                 WelcomeScreen(
                     notice = signInNotice(state, step, isOnline),
-                    isBusy = step != Step.Idle && step != Step.Failed,
-                    onContinue = onContinue,
+                    action = stringResource(if (isSigningIn) R.string.access_signing_in else R.string.access_continue),
+                    isBusy = isSigningIn,
+                    onAction = onContinue,
                 )
             }
 
@@ -65,31 +72,29 @@ fun ZerosRoot(
                     }
 
                     Reason.Unavailable -> {
-                        NotChecked(R.string.access_try_again, isBusy, onRetry)
+                        WelcomeScreen(
+                            notice =
+                                stringResource(if (isOnline) R.string.access_not_checked else R.string.access_offline),
+                            action = stringResource(R.string.access_try_again),
+                            isBusy = isBusy,
+                            onAction = onRetry,
+                            onSignOut = onSignOut,
+                        )
                     }
 
                     // The server turned the saved sign-in down, or the phone can't read it.
                     else -> {
-                        NotChecked(R.string.access_sign_in_again, isBusy, onStartOver)
+                        WelcomeScreen(
+                            notice = stringResource(R.string.access_not_checked),
+                            action = stringResource(R.string.access_sign_in_again),
+                            isBusy = isBusy,
+                            onAction = onSignInAgain,
+                        )
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun NotChecked(
-    @StringRes action: Int,
-    isBusy: Boolean,
-    onAction: () -> Unit,
-) {
-    ZerosQuiet(
-        text = stringResource(R.string.access_not_checked),
-        action = stringResource(action),
-        busy = isBusy,
-        onAction = onAction,
-    )
 }
 
 @Composable

@@ -56,7 +56,8 @@ class MainActivity : ComponentActivity() {
                     isBusy = isBusy,
                     onContinue = model::startSignIn,
                     onRetry = model::check,
-                    onStartOver = model::startOver,
+                    onSignOut = model::leave,
+                    onSignInAgain = model::signInAgain,
                     onUpdate = update::start,
                     onLeave = { moveTaskToBack(true) },
                 ) { person ->
