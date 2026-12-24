@@ -93,5 +93,57 @@ describe("an agent's work for another computer in the chat that sent it", () => 
     expect(says(call({ operation: "session.wait", input: { sessionId: cloud } }, "completed", ok({ state: "idle" })))).toBe("Waited for Cloud");
     expect(says(call({ operation: "message.list", input: { sessionId: cloud } }, "completed", ok({ items: [] })))).toBe("Read chat in Cloud");
     expect(says(call(start, "failed", no("OUTCOME_UNKNOWN", "No answer came.")))).toBe("Work may have started in Cloud. Look there before sending it again.");
+    const stop = { operation: "session.cancel", input: { sessionId: cloud } }, ended = (outcome: string) => says(call(stop, "completed", ok({ sessionId: cloud, outcome })));
+    expect([says(call(stop, "in_progress")), ...["stopped", "already-ended", "goes-on-for-a-person"].map(ended), says(call(stop, "completed", no("UNAVAILABLE", "No answer came.")))])
+      .toEqual(["Stopping work in Cloud", "Stopped work in Cloud", "Work in Cloud had already ended", "Work in Cloud goes on · You wrote there", "Work in Cloud not stopped"]);
+  });
+});
+
+describe("the same in a chat on a connected computer, whose rows never hold the call", () => {
+  const TITLES = ["mcp__zeros__CallWorkspaceTool", "zeros:CallWorkspaceTool", "MCP CallWorkspaceTool", "zeros_CallWorkspaceTool"];
+  const reply = (operation: string, rest: object, computer: string | null = HOST) => JSON.stringify({ version: 1, placement: "local", ...(computer && { computer }), ok: !("error" in rest), operation, ...rest });
+  const row = (text?: string, status: AgentToolMessage["status"] = "completed", title = TITLES[0]) => ({ ...call({}, status, text, title), rawInput: undefined }) as AgentToolMessage;
+  const refused = (message: string, code = "UNAVAILABLE") => ({ error: { code, message, retryable: false } });
+
+  it("says from its answer what the call did, for each agent's name of the tool, with the chat there", () => {
+    const done = reply("session.create", { presentation: "session", requestId: "r", data: { sessionId: there, workspaceId: "w", name: "Benchmarks", agent: "claude", link: null } });
+    for (const title of TITLES) {
+      expect(says(row(done, "completed", title))).toBe("Handed work to Server");
+      expect(handoverRow(row(done, "completed", title))).toMatchObject({ computer: HOST, chatId: there, name: "Benchmarks", agentId: "claude" });
+    }
+    expect(html(row(done))).toMatch(/Handed work to Server.*data-local-link-label[^>]*>Benchmarks</s);
+    expect(html(row(done))).not.toMatch(/CallWorkspaceTool/);
+  });
+
+  it.each<[string, object, string]>([
+    ["message.send", { data: { sessionId: there, messageId: "m", delivery: "starting" } }, "Message sent to Server"],
+    ["session.status", { data: { sessionId: there } }, "Checked Server"], ["session.wait", { data: { sessionId: there } }, "Waited for Server"],
+    ["message.list", { data: { items: [{ senderSessionId: there }] } }, "Read chat on Server"],
+    ["session.cancel", { data: { sessionId: there, outcome: "stopped" } }, "Stopped work on Server"], ["session.cancel", { data: { sessionId: there, outcome: "already-ended" } }, "Work on Server had already ended"],
+    ["session.cancel", { data: { sessionId: there, outcome: "goes-on-for-a-person" } }, "Work on Server goes on · You wrote there"], ["session.cancel", refused("x"), "Work on Server not stopped"],
+    ["session.create", refused("The user didn't agree to this work on Server. Do it here, or say what is open and end your turn."), "Work not handed to Server · You said no"],
+    ["session.create", refused("x", "OUTCOME_UNKNOWN"), "Work may have started on Server. Look there before sending it again."],
+  ])("%s %j", (operation, rest, words) => {
+    const tool = row(reply(operation, rest));
+    expect(says(tool)).toBe(words);
+    expect(handoverRow(tool)?.chatId).toBe("error" in rest ? undefined : there);
+  });
+
+  it("has a plain sentence while it runs, for the list of tools, and for a call that never got anywhere", () => {
+    expect(["pending", "in_progress"].map(status => says(row(undefined, status as "pending")))).toEqual(Array(2).fill("Asking another computer"));
+    expect(says(row("[]", "completed", "zeros_ListWorkspaceTools"))).toBe("Tools for other computers listed");
+    expect(says(row(reply("computer.list", { data: { items: [] } }, null)))).toBe("Computers listed");
+    expect(says(row(reply("computer.list", refused("Zeros has to be open on one of the person's devices to hand work over."), null)))).toBe("Computers couldn’t be listed");
+    expect([says(row("This turn is over.")), says(row(undefined, "failed")), says(row(reply("session.create", refused("Invalid session.create input at computer.", "USAGE"), null)))]).toEqual(Array(3).fill("Another computer wasn’t reached"));
+  });
+
+  it("reads an answer that was cut, and leaves another server's tool of that name alone", () => {
+    const long = reply("message.list", { presentation: "list", data: { items: [{ senderSessionId: there, text: "x".repeat(5_000) }] } }).slice(0, 2_000);
+    expect(says(row(long))).toBe("Read chat on Server");
+    // OpenCode's own note comes first.
+    const noted = { ...row(reply("session.wait", { data: { sessionId: there } }), "completed", "zeros_CallWorkspaceTool") } as { content: object[] }; noted.content.unshift({ type: "text", text: "<tool-repair>\nCall it there next time.\n</tool-repair>" });
+    expect([says(noted as never), handoverRow(noted as never)?.chatId]).toEqual(["Waited for Server", there]);
+    for (const title of ["mcp__other__CallWorkspaceTool", "CallWorkspaceTool", "zeros_other"]) expect(handoverRow(row(long, "completed", title))).toBeNull();
+    expect(handoverRow(call({}, "completed", long, TITLES[0], { operation: "session.create" }))).toBeNull();
   });
 });

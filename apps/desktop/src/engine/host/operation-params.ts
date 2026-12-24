@@ -1,5 +1,5 @@
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
-import { HANDOUT_READS } from "../../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
@@ -153,6 +153,8 @@ export const HOST_READ_PARAMS = {
   "handout.open": HANDOUT_READS["handout.open"].params,
   "handout.press": HANDOUT_READS["handout.press"].params,
   "handout.answer": HANDOUT_READS["handout.answer"].params,
+  "agent.handoverState": HANDED_WORK_READS["agent.handoverState"].params,
+  "agent.handoverStop": HANDED_WORK_READS["agent.handoverStop"].params,
   "workspace.setupInfo": REMOTE_SCRIPT_READS["workspace.setupInfo"].params,
   "workspace.runInfo": REMOTE_SCRIPT_READS["workspace.runInfo"].params,
   "workspace.runLog": REMOTE_SCRIPT_READS["workspace.runLog"].params,
@@ -197,4 +199,4 @@ export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
 export type HostReadName = keyof typeof HOST_READ_PARAMS;
 
 /** Reads about the whole computer. They name it, and no workspace. */
-export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HANDOUT_READS].flatMap(reads => Object.keys(reads)));
+export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HANDOUT_READS, HANDED_WORK_READS].flatMap(reads => Object.keys(reads)));

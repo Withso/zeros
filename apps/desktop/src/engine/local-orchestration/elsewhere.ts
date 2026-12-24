@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto";
-import { AGENT_HANDOVER_REFUSALS } from "@zeros/protocol/agent-handover";
 import { LocalOrchestrationError, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
 import type { ElsewhereAction, WorkspaceMessages, WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
 import { CLOUD, type AgentHandoverDraft, type HandoverSent } from "../../../shared/agent-handover";
+import { handoverId, notAgreed, notBegun, type HandedOverFailure } from "../agents/handed-over";
 import { localLastElsewhere, localNameElsewhere, localRequestedElsewhere, updateLocalRequest } from "../db/local-orchestration";
 import type { LocalHandOns } from "./hand-ons";
 import type { LocalElsewherePort } from "./types";
@@ -17,13 +16,8 @@ const POLL_MS = 3_000, LISTED = 20, UNNAMED = "Untitled";
 export const elsewhereId = (sessionId: string): boolean => sessionId.startsWith("remote:") || sessionId.startsWith("cloud:");
 /** What an agent hears about a stop, in the same words as one on a connected computer: the chat's row reads them. */
 const STOPPED = { ended: "stopped", over: "already-ended", "person-since": "goes-on-for-a-person" } as const;
+const failed = ({ code, message, retryable }: HandedOverFailure) => new LocalOrchestrationError(code, message, { retryable });
 const notFound = () => new LocalOrchestrationError("NOT_FOUND", "That session isn't visible from this chat.");
-
-/** One number for one request of one chat, so that asking again never begins it twice. */
-function handoverId(chatId: string, requestId: string): string {
-  const hex = createHash("sha256").update(JSON.stringify(["agent-handover", chatId, requestId])).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
 
 /** Work of a Local chat on another of the person's computers. That computer decides; here is what holds before that, and the question. */
 export class LocalElsewhere {
@@ -63,16 +57,12 @@ export class LocalElsewhere {
       const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, chat: chat === UNNAMED ? null : chat, draft }, signal);
       // The card can stay open for long: the turn, a Stop and the bounds count as they are now.
       allowed();
-      if (!yes) throw new LocalOrchestrationError("UNAVAILABLE", `The user didn't agree to this work on ${computer}. Do it here, or say what is open and end your turn.`);
+      if (!yes) throw failed(notAgreed(computer));
       sent = await this.port.send(draft, true, signal);
-      if (sent.state === "ask") throw new LocalOrchestrationError("STALE", `${computer} asks again. Send this work once more under a new requestId.`, { retryable: true });
+      if (sent.state === "ask") throw failed(notBegun(sent, computer)!);
     }
     if (sent.state === "refused" && sent.reason === "without-person") this.handOns.held(from.chatId);
-    if (sent.state === "refused")
-      throw new LocalOrchestrationError(sent.reason === "busy" ? "BUSY" : sent.reason === "stopped-by-person" ? "STOPPED_BY_USER" : "UNAVAILABLE", AGENT_HANDOVER_REFUSALS[sent.reason], { retryable: sent.reason === "busy" });
-    if (sent.state === "failed") throw new LocalOrchestrationError("UNAVAILABLE", sent.message);
-    if (sent.state === "unknown") throw new LocalOrchestrationError("OUTCOME_UNKNOWN", "No answer came from the other computer, so this work may have started there. Tell the user; don't send it again.");
-    if (sent.state === "dropped") throw new LocalOrchestrationError("UNAVAILABLE", "The other computer took this work and then dropped it. Nothing runs there.");
+    if (!("chatId" in sent) || sent.state === "dropped") throw failed(notBegun(sent, "")!);
     this.handOns.sendElsewhere();
     return sent;
   }

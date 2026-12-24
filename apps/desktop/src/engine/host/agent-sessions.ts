@@ -9,7 +9,8 @@ import { sameGitActor, type HostGitActor } from "./git-actor";
 import type { GitAuthor } from "./git-author";
 import { createHash, randomUUID } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
-import { PUBLISH_SERVER, PUBLISH_TOOL, type PublishAsk, type PublishOutcome } from "./publish-tool";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { catalogModelName, catalogModels } from "./catalog-models";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
@@ -174,6 +175,9 @@ export interface HostSessionEvents {
   /** Whether an agent here may ask for a pull request, and its call, which waits until that ended. */
   publishing(): boolean;
   onPublishRequest(sessionId: string, ask: PublishAsk, signal: AbortSignal): Promise<PublishOutcome>;
+  /** Whether an agent here may hand work to its person's other computers, and its call. */
+  handing(): boolean;
+  onHandingTool(sessionId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult>;
 }
 
 /** Turns running at once on the host, and for one controller. A chat runs one. */
@@ -250,10 +254,10 @@ export interface HostSessionTripwire {
   useRuntime?(folder: string): void;
 }
 
-/** Whether a provider asks for the host's own tool. A host's sessions have no other server that could use the name. */
-const isPublishTool = ({ mcpTool, toolCall }: RequestPermissionRequest) => mcpTool
-  ? mcpTool.server === PUBLISH_SERVER && mcpTool.tool === PUBLISH_TOOL
-  : [`mcp__${PUBLISH_SERVER}__${PUBLISH_TOOL}`, `${PUBLISH_SERVER}_${PUBLISH_TOOL}`].includes(toolCall.title ?? "");
+/** Whether a provider asks for one of the host's own tools. A host's sessions have no other server that could use the names. */
+const isHostTool = ({ mcpTool, toolCall }: RequestPermissionRequest) => mcpTool
+  ? mcpTool.server === PUBLISH_SERVER && HOST_TOOL_NAMES.has(mcpTool.tool)
+  : [...HOST_TOOL_NAMES].some(name => toolCall.title === `mcp__${PUBLISH_SERVER}__${name}` || toolCall.title === `${PUBLISH_SERVER}_${name}`);
 
 type TextKind = "agent_message_chunk" | "agent_thought_chunk";
 /** Reply or thinking text not yet published, kept with the message it belongs to. */
@@ -402,9 +406,13 @@ export class HostAgentSessions {
     onAgentExit: (_agentId, code, _signal, sessionId) => { if (sessionId) this.onExit(sessionId, code); },
     publishing: () => this.publishing(),
     onPublishRequest: (sessionId, ask, signal) => this.onPublish(sessionId, ask, signal),
+    handing: () => !!this.handing?.offered(),
+    onHandingTool: (sessionId, name, raw, signal) => this.onHandingTool(sessionId, name, raw, signal),
   };
   /** Set by the host that serves this port, once it can publish for a person. */
   publishing: () => boolean = () => false;
+  /** Set by the host that serves this port, once its agents can hand work on: a call of the turn with this id. */
+  handing?: { offered(): boolean; call(turnId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult> };
   private readonly publishes = new Map<string, { turnId: string; end(outcome: PublishOutcome): void }>();
 
   /** The gateway is created with the first turn, so a host whose controllers never run an agent starts none. */
@@ -1496,6 +1504,18 @@ export class HostAgentSessions {
     });
   }
 
+  /** It ends with its turn too. What it says leaves this computer, as a reply does. */
+  private async onHandingTool(sessionId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult> {
+    const turn = this.activeTurn(sessionId);
+    if (!turn || signal.aborted || !this.handing) return { isError: true, content: [{ type: "text", text: "This turn is over." }] };
+    const match = this.matches([JSON.stringify(raw ?? {})]);
+    if (match) {
+      this.trip(turn, match);
+      return { isError: true, content: [{ type: "text", text: "This turn is over." }] };
+    }
+    return this.handing.call(turn.turnId, name, raw, AbortSignal.any([signal, turn.abort.signal]));
+  }
+
   /** False: nobody waits for it any more. */
   endPublish(id: string, outcome: PublishOutcome): boolean {
     const asked = this.publishes.get(id);
@@ -1510,8 +1530,8 @@ export class HostAgentSessions {
     // Already decided by the provider's own rules: nothing to ask.
     if (request.autoResolution) return;
     const turn = this.activeTurn(request.sessionId);
-    if (turn && isPublishTool(request)) {
-      // The tool itself asks the person, with the words that will be on GitHub.
+    if (turn && isHostTool(request)) {
+      // The tool itself asks the person: with the words that will be on GitHub, or for another computer in their own app.
       const optionId = remoteDecisionOption(request.options, "allow");
       this.gateway?.answerPermission(permissionId, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
       return;

@@ -254,6 +254,43 @@ describe("host agent sessions", () => {
     expect(signal!.aborted).toBe(true);
   });
 
+  describe("work that an agent hands on", () => {
+    const text = (reply: { content: { text?: string }[] }) => reply.content[0]!.text;
+
+    it("goes to the host with its turn, and ends with it", async () => {
+      const h = harness(), { turnId } = h.start(), sessionId = await h.session(), none = new AbortController().signal;
+      expect([h.gateway.events.handing(), text(await h.gateway.events.onHandingTool(sessionId, "CallWorkspaceTool", {}, none) as never)]).toEqual([false, "This turn is over."]);
+      let signal!: AbortSignal; let on = true;
+      const call = vi.fn((_turn: string, _name: string, _raw: unknown, given: AbortSignal) => { signal = given; return new Promise<never>((_, reject) => given.addEventListener("abort", () => reject(new Error("ended")))); });
+      h.sessions.handing = { offered: () => on, call };
+      expect(h.gateway.events.handing()).toBe(true);
+      const input = { operation: "computer.list" }, waiting = h.gateway.events.onHandingTool(sessionId, "CallWorkspaceTool", input, none);
+      expect(call).toHaveBeenCalledExactlyOnceWith(turnId, "CallWorkspaceTool", input, expect.any(AbortSignal));
+      expect(text(await h.gateway.events.onHandingTool("another", "CallWorkspaceTool", input, none) as never)).toBe("This turn is over.");
+      h.sessions.cancel("chat-1", turnId);
+      await expect(waiting).rejects.toThrow("ended"); expect(signal.aborted).toBe(true);
+      on = false; expect(h.gateway.events.handing()).toBe(false);
+    });
+
+    it("never takes a login to another computer", async () => {
+      const tripwire = new CredentialTripwire();
+      tripwire.add("made up", "planted-login-value-123456");
+      const h = harness({ tripwire: Object.assign(tripwire, { refresh() {} }) as never }), { turnId } = h.start(), sessionId = await h.session(), call = vi.fn();
+      h.sessions.handing = { offered: () => true, call };
+      await h.gateway.events.onHandingTool(sessionId, "CallWorkspaceTool", { operation: "session.create", input: { text: "Use planted-login-value-123456" } }, new AbortController().signal);
+      expect(call).not.toHaveBeenCalled();
+      await h.done(turnId);
+    });
+
+    it("needs no yes for the tool itself: the person answers for the work", async () => {
+      const h = harness(); h.start();
+      const sessionId = await h.session(), ask = (title: string, mcpTool?: object) => h.gateway.permission(sessionId, { toolCall: { toolCallId: "t", title, kind: "other" }, ...(mcpTool && { mcpTool }) } as never);
+      const own = [ask("mcp__zeros__CallWorkspaceTool"), ask("zeros_ListWorkspaceTools"), ask("x", { server: "zeros", tool: "CallWorkspaceTool" })];
+      ask("mcp__other__CallWorkspaceTool"); ask("CallWorkspaceTool"); ask("y", { server: "zeros", tool: "Other" });
+      expect(h.gateway.permissionAnswers).toEqual(own.map(id => [id, { outcome: { outcome: "selected", optionId: "yes" } }]));
+    });
+  });
+
   describe("a request for a pull request", () => {
     const ask = { title: "Fix the login", body: "Why.", draft: false };
     const asked = (h: ReturnType<typeof harness>) => h.events.filter(event => event.kind === "publish");

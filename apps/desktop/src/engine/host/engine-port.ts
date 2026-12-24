@@ -1026,6 +1026,8 @@ export class RealHostEnginePort implements HostEnginePort {
 
   /** Whether this host can open pull requests for its people. Its sessions offer the tool only then. */
   offerPublishing(offered: () => boolean) { if (this.sessions) this.sessions.publishing = offered; }
+  /** Whether this host's agents can hand work to their person's other computers, and what their calls do. */
+  offerHanding(handing: NonNullable<HostAgentSessions["handing"]>) { if (this.sessions) this.sessions.handing = handing; }
   publishWaits(id: string) { return this.sessions?.publishWaits(id) ?? false; }
   endPublish(id: string, outcome: PublishOutcome) { return this.sessions?.endPublish(id, outcome) ?? false; }
 

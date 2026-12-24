@@ -1,4 +1,4 @@
-import { HANDOUT_LIMITS, HANDOUT_READS, HandoutFrameSchema, handoutHandover, type HandoutAsk, type HandoutCard, type HandoutDraft, type HandoutPlaces, type HandoutPressed, type HandoutRead, type HandoutSent } from "../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_LIMITS, HANDOUT_READS, HandoutFrameSchema, handoutHandover, type HandoutAnswer, type HandoutAsk, type HandoutCard, type HandoutDraft, type HandoutPlaces, type HandoutPressed, type HandoutRead, type HandoutSent } from "../../shared/agent-handout";
 import type { HandoverSent } from "../../shared/agent-handover";
 import type { AgentHandoverControl, HandoverHosts } from "./agent-handover-control";
 
@@ -6,8 +6,8 @@ export interface HandoutCarrierDeps {
   control: Pick<AgentHandoverControl, "computers" | "deliver">;
   hosts: Pick<HandoverHosts, "list" | "read">;
   person(): { accountId: string } | null;
-  /** Whether that computer asks apps to carry work: an older one doesn't. */
-  offers(hostId: string): Promise<boolean>;
+  /** Whether that computer asks apps to carry work: an older one doesn't. `follows`: also how that work stands, and to stop it. */
+  offers(hostId: string): Promise<{ follows: boolean } | null>;
   /** Whose the person's computers are, by Zeros' own list and never by what a computer says: an organization's, or null for their
    * own. One that Zeros doesn't list is missing. */
   owners(): Promise<Owners | undefined>;
@@ -20,7 +20,7 @@ const AT_ONCE = 16;
  * after ten seconds: a person may ask only so often, and a computer that asks without end must not use that up. */
 const OWNERS_MS = 60_000, OWNERS_AGAIN_MS = 10_000;
 type Owners = ReadonlyMap<string, string | null>;
-type Open = { account: string; asking: number; places?: Promise<HandoutPlaces>; cards: Map<string, { draft: HandoutDraft; pressed: boolean }> };
+type Open = { account: string; follows: boolean; asking: number; places?: Promise<HandoutPlaces>; cards: Map<string, { draft: HandoutDraft; pressed: boolean }> };
 
 /**
  * Carries work between the person's computers for agents on one of them. It takes nothing on the sending computer's word: the
@@ -36,8 +36,9 @@ export class HandoutCarrier {
   async connected(hostId: string): Promise<void> {
     this.gone(hostId);
     const account = this.deps.person()?.accountId;
-    if (!account || !await this.deps.offers(hostId) || this.deps.person()?.accountId !== account) return;
-    const open: Open = { account, asking: 0, cards: new Map() };
+    const offers = account ? await this.deps.offers(hostId) : null;
+    if (!account || !offers || this.deps.person()?.accountId !== account) return;
+    const open: Open = { account, follows: offers.follows, asking: 0, cards: new Map() };
     this.open.set(hostId, open);
     await this.again(hostId);
   }
@@ -46,7 +47,7 @@ export class HandoutCarrier {
   async again(hostId: string): Promise<void> {
     const open = this.open.get(hostId);
     if (!open) return;
-    const reply = await this.ask(hostId, "handout.open", {});
+    const reply = await this.ask(hostId, "handout.open", open.follows ? { follows: true } : {});
     if (this.open.get(hostId) !== open) return;
     if (!reply) return void this.gone(hostId);
     for (const ask of reply.asks) void this.take(hostId, open, ask);
@@ -89,6 +90,11 @@ export class HandoutCarrier {
     open.asking += 1;
     try {
       if (ask.kind === "send") return await this.send(hostId, open, ask.askId, ask.draft, false);
+      if (ask.kind !== "places") {
+        const answer = await this.about(hostId, open, ask);
+        if (this.open.get(hostId) === open) await this.ask(hostId, "handout.answer", { askId: ask.askId, answer });
+        return;
+      }
       const places = await (open.places ??= this.places(hostId, open).finally(() => { open.places = undefined; }));
       if (this.open.get(hostId) === open) await this.ask(hostId, "handout.answer", { askId: ask.askId, answer: { places } });
     } finally { open.asking -= 1; }
@@ -110,6 +116,16 @@ export class HandoutCarrier {
     else if (!handover) sent = { state: "failed", message: "That work can't be handed over like this." };
     else sent = plain(await this.deps.control.deliver(handover, agreed, { own }).catch(() => ({ state: "unknown" as const })));
     if (this.open.get(hostId) === open) await this.ask(hostId, "handout.answer", { askId, answer: { sent } });
+  }
+
+  /** How that computer's own work stands on another one, or to stop it. The other one answers only for the sender that this app names. */
+  private async about(hostId: string, open: Open, { computerId, handoverId, ...ask }: Extract<HandoutAsk, { kind: "state" | "stop" }>): Promise<HandoutAnswer> {
+    const { may } = await this.reach(hostId, open, computerId);
+    if (!may(computerId) || !this.deps.hosts.list().some(row => row.hostId === computerId && row.online)) return { away: true };
+    const from = { handoverId, from: hostId }, [operation, params] = ask.kind === "stop" ? ["agent.handoverStop" as const, from] : ["agent.handoverState" as const, { ...from, known: ask.known, waitMs: ask.waitMs }];
+    const reply = await this.deps.hosts.read(computerId, operation, { kind: "host", hostId: computerId }, params).catch(() => null);
+    const said = reply?.ok ? HANDED_WORK_READS[operation].result.safeParse(reply.result).data : undefined;
+    return said ?? { away: true };
   }
 
   /** Everything that this app reaches, but that computer itself. From an organization's computer only its other computers: not even the names of others. */
