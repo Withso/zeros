@@ -3,7 +3,7 @@
  * Each takes the destination `{ kind: 'host' }`. A person reads and changes only their own choice, and needs Run agent.
  */
 import { z } from 'zod';
-import { RemoteAutomationSchema } from './agent-handover';
+import { RemoteAutomationSchema, type RemoteAutomation } from './agent-handover';
 
 export const HostAutomationSchema = z.strictObject({
   /** Null: they never chose, so each piece of work asks. */
@@ -27,3 +27,22 @@ export const HOST_AUTOMATION_CHANGES = {
 export const HOST_AUTOMATION_READS = {
   'hostAutomation.show': { params: z.strictObject({}), result: HostAutomationSchema },
 } as const;
+
+/** How a piece of work came to that computer: from the person's own app there, passed on by Zeros' server, or carried for another computer. */
+export type HandoverWay = 'app' | 'server' | 'carried';
+/**
+ * The setting after "Always allow in <project>" on a card, to be saved with `hostAutomation.set`. Null: the card doesn't offer it.
+ * One press opens what the button names and nothing beside it: this project, for work that comes this way (and from the person's
+ * own app, which "Always" covers everywhere). The switches for the other ways belong to the whole list, so where turning one on
+ * would open more projects, or one that is on would open this project to it too, the person chooses in Settings.
+ */
+export function automationAllowing({ setting, projects, administrator, fromServer, fromComputers }: HostAutomation, projectId: string, way: HandoverWay): RemoteAutomation | null {
+  const project = projects.find(row => row.projectId === projectId);
+  if (!project || administrator === 'disabled' || setting?.agents === 'disabled' || (way === 'server' && !fromServer) || (way === 'carried' && !fromComputers)) return null;
+  const before = setting?.agents === 'always' ? setting : { cloud: false, computers: false, projects: [] };
+  const others = before.projects.filter(row => row.projectId !== projectId), known = before.projects.some(row => row.projectId === projectId && row.revision === project.revision);
+  const cloud = way === 'server', computers = way === 'carried';
+  if (others.length >= 200 || (others.length > 0 && ((cloud && !before.cloud) || (computers && !before.computers)))) return null;
+  if (!known && ((before.cloud && !cloud) || (before.computers && !computers))) return null;
+  return { agents: 'always', cloud: before.cloud || cloud, computers: before.computers || computers, projects: [...others, { projectId, revision: project.revision }] };
+}
