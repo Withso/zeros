@@ -326,6 +326,12 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     return { id: body.user.id, ends };
   };
   const identify = async (access: string) => (await confirmed(await me(access))).id;
+  /** Every use of a released program needs this, so somebody without it hears so before anything is kept here. */
+  const mayConnect = async (access: string) => {
+    const reply = await request(base + "/v1/remote-hosts/machines", { headers: { authorization: "Bearer " + access } });
+    const code = reply.status === 403 ? errorCode.safeParse(await json(reply).catch(() => null)) : undefined;
+    if (code?.success && code.data.error.code === "remote_machines_not_available") throw new Refused("Your account can't connect computers yet.");
+  };
   const revoke = async (access: string) => {
     const reply = await request(base + "/v1/auth/sessions/end-current", {
       method: "POST", headers: { authorization: "Bearer " + access },
@@ -449,6 +455,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       const { verified, expired } = await login();
       try {
         const account = await identify(verified.accessToken);
+        if (builtPlace) await mayConnect(verified.accessToken);
         if (expired() || verified.expiresAt <= now()) throw new Refused("Device code expired. Run login again.");
         await locked(async vault => {
           if (vault.exists()) throw new Refused("A CLI login already exists. Run whoami or logout first.");

@@ -13,6 +13,7 @@ import { HostReceiptLedger } from "../receipt-ledger";
 import { RelayRoutes } from "../relay-routes";
 import { generateDeviceKey } from "../device-keys";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb, reserveRelayGeneration } from "../host-db";
+import { HOST_RELAY_ENVIRONMENTS } from "@zeros/protocol/relay/environments";
 
 const dirs: string[] = [];
 const handles: Database.Database[] = [];
@@ -129,8 +130,8 @@ describe("host.db upgrades from every schema version", () => {
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(22);
-    for (const older of [18, 19, 20, 21]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 22 });
+    expect(latestHostSchemaVersion()).toBe(23);
+    for (const older of [18, 19, 20, 21, 22]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 23 });
   });
 
   it("keeps a schema 19 device's permission and what it brought, and lets it change without a new epoch", () => {
@@ -472,7 +473,8 @@ describe("host Relay key generations", () => {
     const next = open();
     expect(() => reserveRelayGeneration(next, room, 100)).toThrow();
     expect(reserveRelayGeneration(next, room, 101)).toBe(3);
-    expect(reserveRelayGeneration(next, { ...room, environment: "staging" }, 101)).toBe(1);
+    // The table has its own copy of the list.
+    for (const environment of HOST_RELAY_ENVIRONMENTS) if (environment !== room.environment) expect(reserveRelayGeneration(next, { ...room, environment }, 101)).toBe(1);
     expect(reserveRelayGeneration(next, { ...room, roomId: randomToken(16) }, 101)).toBe(1);
   });
 
