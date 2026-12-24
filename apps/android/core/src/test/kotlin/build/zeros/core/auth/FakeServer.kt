@@ -3,13 +3,14 @@ package build.zeros.core.auth
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.HttpTransport
+import build.zeros.core.Organization
 import build.zeros.core.WireJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.IOException
 import java.security.MessageDigest
@@ -51,6 +52,10 @@ internal class FakeServer(
     var wrongSubject = false
     var wrongSession = false
     var email = "Fixture@example.invalid"
+    var organizations = emptyList<Organization>()
+
+    /** The status that every list of workspaces is refused with. */
+    var refusedLists: Int? = null
 
     class Answer(
         val status: Int,
@@ -75,10 +80,14 @@ internal class FakeServer(
         held[path]?.await()
         val reply = answers[path]?.removeFirstOrNull()
         if (reply != null) return HttpResponse(reply.status, reply.headers, reply.body.encodeToByteArray())
+        if (path.startsWith("$LIST?")) {
+            return refusedLists?.let { ok("{}", it) } ?: withSession(request) { """{"workspaces":[]}""" }
+        }
         return when (path) {
             AUTHENTICATE -> grant(request.fields())
             REVOKE -> revoke(request)
             ME -> withSession(request) { me() }
+            SNAPSHOT -> withSession(request) { """{"cursor":7}""" }
             else -> withSession(request) { "{}" }
         }
     }
@@ -155,7 +164,7 @@ internal class FakeServer(
                 put("id", account)
                 put("email", email)
             }
-            putJsonArray("organizations") {}
+            put("organizations", WireJson.encodeToJsonElement(organizations))
         }.toString()
 
     fun endEverySession() = sessions.clear()
