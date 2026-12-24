@@ -44,6 +44,7 @@ dependencies {
 }
 
 val tokens = layout.settingsDirectory.file("../../styles/tokens/base.tokens.json")
+val puzzles = layout.settingsDirectory.file("../ios/AppTests/PuzzleVectors.json")
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
@@ -53,5 +54,7 @@ tasks.withType<Test>().configureEach {
             "src/main/res/values/colors.xml",
         ).withPropertyName("splashColor")
         .withPathSensitivity(PathSensitivity.NONE)
+    inputs.file(puzzles).withPropertyName("puzzles").withPathSensitivity(PathSensitivity.NONE)
     systemProperty("zeros.tokens", tokens.asFile.path)
+    systemProperty("zeros.puzzles", puzzles.asFile.path)
 }

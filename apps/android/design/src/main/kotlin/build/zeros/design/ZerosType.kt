@@ -13,6 +13,8 @@ public object ZerosType {
     public val text: TextStyle = style(size = 15, line = 20)
     public val small: TextStyle = style(size = 14, line = 20)
     public val smallLabel: TextStyle = small.copy(fontWeight = FontWeight.Medium)
+    public val part: TextStyle = style(size = 13, line = 20, FontWeight.Medium)
+    public val caption: TextStyle = style(size = 12, line = 16, FontWeight.Medium)
 
     /** Every line has its full height, the first and the last too, as in the drawings. */
     private fun style(
