@@ -15,7 +15,7 @@ import { ClientCompatibility, createClientCompatibilityMiddleware } from "./clie
 import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
 import { relayIssuer, type RelayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
-import { githubRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
+import { githubRoute, githubSwitchRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
 import type { AgentHandoverDelivery } from "./remote-hosts/handover-delivery.js";
 import { createHandoverAppRoutes } from "./remote-hosts/handover-routes.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./remote-hosts/machine-routes.js";
@@ -509,7 +509,10 @@ export function createApp(
     app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay));
     app.route("/", createRemotePauseRoutes(pool));
     if (dependencies.agentHandovers) app.route("/", createHandoverAppRoutes(dependencies.agentHandovers));
-    if (dependencies.remoteGithub) app.route("/", pullRequestRoute(dependencies.remoteGithub));
+    if (dependencies.remoteGithub) {
+      app.route("/", pullRequestRoute(dependencies.remoteGithub));
+      app.route("/", githubSwitchRoute(dependencies.remoteGithub));
+    }
   }
   app.route("/", createFeedbackRoutes(config.feedback));
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
