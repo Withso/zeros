@@ -87,20 +87,32 @@ export function enrichAntigravityUpdate(
   ];
 }
 
+const mcpCall = z.object({ ServerName: z.string(), ToolName: z.string().min(1), Arguments: z.record(z.string(), z.unknown()) });
+
 /** agy names an MCP tool `mcp_<server>_<tool>` and reports its calls as kind
- * other. Mark one an MCP call, titled by the server it reached as the shared
- * reader spells it (`mcp__<server>__<tool>`), so its row reads as one and a
- * failed call earns the chat's notice (B1). `servers`: the MCP servers this
- * chat gave agy, by name; the longest that fits wins. */
+ * other; 1.6 calls each by `call_mcp_tool`, as kind execute. Mark one an MCP
+ * call, titled by the server it reached as the shared reader spells it
+ * (`mcp__<server>__<tool>`), so its row reads as one and a failed call earns
+ * the chat's notice (B1). `servers`: the MCP servers this chat gave agy, by
+ * name; the longest that fits wins. */
 export function markAntigravityMcpCall(update: Record<string, unknown>, servers: readonly string[]): void {
   if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return;
+  const names = [...new Set([MCP_LOCAL_GATEWAY, ...servers])];
+  const mark = (server: string, tool: string) => {
+    update.kind = "mcp";
+    update.title = `mcp__${mcpGatewayServerKey(server)}__${tool}`;
+  };
+  const call = update.name === "call_mcp_tool" ? mcpCall.safeParse(update.rawInput) : undefined;
+  if (call?.success && names.includes(call.data.ServerName)) {
+    mark(call.data.ServerName, call.data.ToolName);
+    update.rawInput = call.data.Arguments;
+    return;
+  }
   if (typeof update.name !== "string" || !update.name.startsWith("mcp_")) return;
   const native = update.name.slice("mcp_".length);
-  const server = [...new Set([MCP_LOCAL_GATEWAY, ...servers])].sort((a, b) => b.length - a.length)
+  const server = names.sort((a, b) => b.length - a.length)
     .find((name) => native.length > name.length + 1 && native.startsWith(`${name}_`));
-  if (!server) return;
-  update.kind = "mcp";
-  update.title = `mcp__${mcpGatewayServerKey(server)}__${native.slice(server.length + 1)}`;
+  if (server) mark(server, native.slice(server.length + 1));
 }
 
 // agy reports a turn it could not start as an ordinary agent message, e.g.

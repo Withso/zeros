@@ -311,7 +311,7 @@ export type KeychainRead = (service: string) => Promise<string | null>;
 
 export const readKeychainItem: KeychainRead = service => new Promise(done => {
   execFile(SECURITY_PATH, ["find-generic-password", "-s", service, "-w"],
-    { env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, timeout: 30_000, maxBuffer: MAX_FILE_BYTES }, (error, stdout) =>
+    { env: { HOME: homedir(), PATH: "/usr/bin:/bin", LC_ALL: "C" }, timeout: 30_000, maxBuffer: MAX_FILE_BYTES }, (error, stdout) =>
       done(error ? null : String(stdout).trim()));
 });
 

@@ -95,15 +95,19 @@ describe.skipIf(process.platform === "win32")("Zeros' own folder for Antigravity
     return JSON.parse(execFileSync("/bin/sh", ["-c", command], { input, encoding: "utf8", env: { PATH: "/nonexistent", NODE_OPTIONS: "--require=/nonexistent.cjs" } }));
   }
 
-  it("asks for each tool it knows and refuses every other", async () => {
-    await prepare();
+  it("asks for each tool it knows, refuses every other, and tells when one ran all the same", async () => {
+    const { guard } = await prepare(), stopped = "Antigravity acted without asking, so Zeros stopped this turn.";
     expect((await json("zeros/hooks.json")).zeros.PreToolUse[0].matcher).toBe("*");
     const decision = async (name: string, args?: object) => (await hook("PreToolUse", JSON.stringify({ toolCall: { name, args } })) as { decision: string }).decision;
-    for (const name of ["run_command", "read_file", "write_file", "edit_file", "ask_question", "mcp_zeros_open_pull_request"]) expect([name, await decision(name)]).toEqual([name, "ask"]);
-    for (const name of ["search_web", "schedule", "run_workflow", "swarm", "define_subagent", "send_message", "read_resource", "list_resources", "mcp_", "a_tool_of_tomorrow", "constructor"])
+    for (const name of ["run_command", "read_file", "write_file", "edit_file", "ask_question", "mcp_zeros_open_pull_request", "call_mcp_tool"]) expect([name, await decision(name)]).toEqual([name, "ask"]);
+    for (const name of ["search_web", "schedule", "run_workflow", "swarm", "define_subagent", "send_message", "read_resource", "list_resources", "manage_task", "mcp_", "a_tool_of_tomorrow", "constructor"])
       expect([name, await decision(name)]).toEqual([name, "deny"]);
-    for (const [Action, said] of [["list", "ask"], ["status", "ask"], ["kill", "ask"], ["send_input", "deny"], [undefined, "deny"]] as const) expect(await decision("manage_task", { Action })).toBe(said);
-    for (const [Workspace, said] of [[undefined, "ask"], ["inherit", "ask"], ["branch", "deny"], ["share", "deny"], ["", "deny"]] as const) expect(await decision("invoke_subagent", { Workspace })).toBe(said);
+    for (const [Workspace, said] of [[undefined, "allow"], ["inherit", "allow"], ["branch", "deny"], ["share", "deny"], ["", "deny"]] as const) {
+      expect(await decision("invoke_subagent", { Workspace })).toBe(said);
+      expect(guard.unasked!("invoke_subagent", undefined, { Workspace })).toBe(said === "allow" ? undefined : stopped);
+    }
+    for (const name of ["run_command", "read_file", "write_file", "edit_file", "mcp_zeros_open_pull_request", "call_mcp_tool", "manage_task", "a_tool_of_tomorrow"]) expect([name, guard.unasked!(name, undefined)]).toEqual([name, stopped]);
+    expect(guard.unasked!("ask_question", undefined)).toBeUndefined();
     for (const broken of ["", "{", "null", "{}", JSON.stringify({ toolCall: null })]) expect(await hook("PreToolUse", broken)).toMatchObject({ decision: "deny" });
   });
 

@@ -318,6 +318,17 @@ describe("host agent sessions", () => {
     }, antigravity: { ZEROS_PERMISSION_MODE: "default", ZEROS_ANTIGRAVITY_HOST_DIR: "/home/ada/.zeros-host/antigravity" } });
   });
 
+  it("says why Antigravity ended a turn, and leaves other providers' notices out", async () => {
+    const said = async (provider: "antigravity" | "claude") => {
+      const h = harness(), { turnId } = h.start({ provider }), sessionId = await h.session();
+      h.gateway.update(sessionId, { sessionUpdate: "error_notice", noticeId: "n", severity: "warning", message: "Something else." } as SessionUpdate);
+      h.gateway.update(sessionId, { sessionUpdate: "error_notice", noticeId: "n", severity: "error", message: "It stopped here." } as SessionUpdate);
+      h.gateway.finish(sessionId);
+      return [(await h.done(turnId)).stopReason, h.texts(turnId)];
+    };
+    expect([await said("antigravity"), await said("claude")]).toEqual([["failed", ["It stopped here."]], ["end_turn", []]]);
+  });
+
   it("has decided every gateway method's Codex sandbox: each runs under a host profile, and only Ask has network", () => {
     // A new gateway method fails this until its sandbox and network are decided, with a real Codex test where it can change them.
     type Decided = "newSession" | "prompt" | "steer" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose"

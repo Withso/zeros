@@ -1348,7 +1348,7 @@ describe("a session with a guard", () => {
   });
 
   it("stops the turn at the first tool that ran without a question where its mode asks", async () => {
-    const unasked = vi.fn((_tool: string, _modeId: string | undefined): string | undefined => "It didn't ask.");
+    const unasked = vi.fn((_tool: string, _modeId: string | undefined, _input?: unknown): string | undefined => "It didn't ask.");
     const { adapter, opts, prompt, updates } = guarded({ decide: () => "allow", check: async () => {}, unasked });
     await adapter.newSession(opts);
     const said = () => updates().filter(update => update.sessionUpdate === "error_notice").map(update => update.message);
@@ -1359,6 +1359,7 @@ describe("a session with a guard", () => {
     await prompt("matrix", { turnId: "turn-b" });
     // The agent may end its turn before it has read the cancel.
     await vi.waitFor(async () => expect([said(), await cancelled()]).toEqual([["It didn't ask."], 1]));
+    expect(unasked.mock.calls[0]).toEqual(["read_file", "build", { path: "notes.md" }]);
     unasked.mockReturnValue(undefined);
     await prompt("matrix", { turnId: "turn-c" });
     unasked.mockClear();

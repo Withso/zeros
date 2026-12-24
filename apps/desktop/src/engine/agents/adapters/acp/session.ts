@@ -549,7 +549,7 @@ export class AcpSession {
         this.nativeTools.delete(scopedId);
     }
     if (nativeId && (raw.status === "completed" || raw.status === "failed") && !this.askedTools.delete(nativeId) && raw.status === "completed")
-      this.stopUnasked(String(raw.name));
+      this.stopUnasked(String(raw.name), raw.rawInput);
     if (
       this.descriptor.onSessionUpdate?.(
         raw,
@@ -636,10 +636,10 @@ export class AcpSession {
 
   /** A started tool looks the same whether it will ask or not, so this comes only once it has ended: the first one has
    * already acted, and nothing after it does. */
-  private stopUnasked(tool: string) {
+  private stopUnasked(tool: string, input: unknown) {
     // Before the first turn it is only what a resumed chat did earlier.
     if (this.settings.posture !== "ask" || this.cancelTimer || !this.lastTurn) return;
-    const message = this.guard?.unasked?.(tool, this.modeId());
+    const message = this.guard?.unasked?.(tool, this.modeId(), input);
     if (!message) return;
     this.emit({ sessionUpdate: "error_notice", noticeId: randomUUID(), severity: "error", message });
     this.cancel();
