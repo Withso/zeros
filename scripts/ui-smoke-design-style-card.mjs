@@ -40,6 +40,30 @@ export async function runDesignStyleCardSmoke({ page, check }) {
     await page.waitForTimeout(400);
   };
 
+  /** A click that reaches the layer itself, not the one around it. */
+  const pick = async (at) => {
+    await page.keyboard.down("Control");
+    await page.mouse.click(at.x + 8, at.y + 8);
+    await page.keyboard.up("Control");
+    await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe(HEADING.layer);
+  };
+  /** Every different picture of the card while something happens. */
+  const looksOf = async (action) => {
+    await page.evaluate(() => {
+      const looks = window.__cardLooks = [];
+      const watch = () => {
+        const card = document.querySelector('[data-design-card="style"]'), { y, height } = card.getBoundingClientRect();
+        const look = `${card.querySelector("[data-design-inspector-title]").textContent} ${Math.round(y)} ${Math.round(height)}`;
+        if (looks.at(-1) !== look) looks.push(look);
+        if (window.__cardLooks) requestAnimationFrame(watch);
+      };
+      watch();
+    });
+    await action();
+    await settled();
+    return page.evaluate(() => { const seen = window.__cardLooks; window.__cardLooks = null; return seen; });
+  };
+
   await open("newDesignTab&panelClosed");
   await surface(page, "view", { zoom: 0.45, panX: 640, panY: 90 });
   await surface(page, "select", { frame: HOME });
@@ -67,24 +91,8 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   const heading = await outline();
   await surface(page, "select", { frame: HOME });
   await settled();
-  const pictures = await page.evaluate(() => {
-    const looks = window.__cardLooks = [];
-    const watch = () => {
-      const card = document.querySelector('[data-design-card="style"]'), { y, height } = card.getBoundingClientRect();
-      const look = `${card.querySelector("[data-design-inspector-title]").textContent} ${Math.round(y)} ${Math.round(height)}`;
-      if (looks.at(-1) !== look) looks.push(look);
-      if (window.__cardLooks) requestAnimationFrame(watch);
-    };
-    watch();
-    return looks.length;
-  });
-  await page.keyboard.down("Control");
-  await page.mouse.click(heading.x + 8, heading.y + 8);
-  await page.keyboard.up("Control");
-  await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe(HEADING.layer);
-  await settled();
-  const looks = await page.evaluate(() => { const seen = window.__cardLooks; window.__cardLooks = null; return seen; });
-  check("a click on a layer moves the card and changes its rows in one picture", pictures === 1 && looks.length === 2, JSON.stringify(looks));
+  const looks = await looksOf(() => pick(heading));
+  check("a click on a layer moves the card and changes its rows in one picture", looks.length === 2, JSON.stringify(looks));
 
   const stands = await box(card);
   const size = card.locator('input[aria-label="Size"]');
