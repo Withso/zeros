@@ -3,9 +3,10 @@ SET LOCAL lock_timeout = '5s';
 
 -- Work that an agent on a person's own computer hands to Cloud (AgentHandoverSchema). It is a message like any other. Its
 -- sender is the work's number, given by the computer it comes from, so the same work never begins twice.
-ALTER TABLE cloud_v2_prompt_outbox DROP CONSTRAINT cloud_v2_prompt_outbox_sender_credential_kind_check;
-ALTER TABLE cloud_v2_prompt_outbox ADD CONSTRAINT cloud_v2_prompt_outbox_sender_credential_kind_check
-  CHECK (sender_credential_kind IN ('api_key','workspace_token','agent_handover')) NOT VALID;
+-- zeros-expand-exception: widen-check A message can also come from work that an agent elsewhere handed over
+ALTER TABLE cloud_v2_prompt_outbox
+  DROP CONSTRAINT cloud_v2_prompt_outbox_sender_credential_kind_check,
+  ADD CONSTRAINT cloud_v2_prompt_outbox_sender_credential_kind_check CHECK (sender_credential_kind IN ('api_key','workspace_token','agent_handover')) NOT VALID;
 CREATE UNIQUE INDEX cloud_v2_prompts_handed_over ON cloud_v2_prompt_outbox(sender_credential_id) WHERE sender_credential_kind = 'agent_handover';
 -- What agents elsewhere sent for one person within the last hour.
 CREATE INDEX cloud_v2_prompts_from_elsewhere ON cloud_v2_prompt_outbox(creator_user_id, created_at) WHERE sender_credential_kind = 'agent_handover';
