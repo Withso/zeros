@@ -204,6 +204,7 @@ struct ChatComposerArea: View {
 }
 
 private struct ChatComposer: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Bindable var store: ChatStore
     let agentOptions: AgentOptionsRead?
     let canSend: Bool
@@ -284,6 +285,8 @@ private struct ChatComposer: View {
         TextField(placeholder, text: $store.draft, axis: .vertical)
             .lineLimit(1...8)
             .focused($focused)
+            // Made again for each text size: a field that has grown with one keeps that height with a smaller one.
+            .id(typeSize)
             .accessibilityIdentifier("composer")
     }
 

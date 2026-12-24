@@ -94,7 +94,7 @@ final class ScreenTourTests: XCTestCase {
             app.buttons["View options"].tap()
             for title in path {
                 let option = app.buttons[title].firstMatch
-                guard option.waitForExistence(timeout: 5) else { return }
+                guard option.waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
                 option.tap()
             }
             dismissMenu(app)
@@ -108,7 +108,7 @@ final class ScreenTourTests: XCTestCase {
         app.buttons["View options"].tap()
         app.buttons["Group"].firstMatch.tap()
         app.buttons["Reorder sections"].tap()
-        guard app.buttons["Done"].waitForExistence(timeout: 5) else { return }
+        guard app.buttons["Done"].waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         shoot(app, "home-25-reorder-sections")
         app.buttons["Done"].tap()
         var search: XCUIElement { app.shownButton("menu-search") }
@@ -116,7 +116,7 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "home-07-search")
         search.tap()
         let field = app.textFields["search-field"]
-        guard app.buttons["search-close"].waitForExistence(timeout: 5) else { return }
+        guard app.buttons["search-close"].waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         type("co", into: field)
         shoot(app, "home-08-search-typing")
         field.typeText("zz")
@@ -223,11 +223,12 @@ final class ScreenTourTests: XCTestCase {
         let planning = app.buttons["Planning session"]
         XCTAssertTrue(planning.waitForExistence(timeout: 10))
         planning.tap()
-        guard app.descendants(matching: .any)["turn-footer"].firstMatch.waitForExistence(timeout: 20) else { return }
+        let footer = app.descendants(matching: .any)["turn-footer"].firstMatch
+        guard footer.waitForExistence(timeout: 20) else { return XCTFail("The tour stopped here") }
         shoot(app, "chat-10-answer-footer")
         let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Here’s the result")).firstMatch
         answer.press(forDuration: 1.2)
-        guard app.buttons["Select text"].waitForExistence(timeout: 5) else { return }
+        guard app.buttons["Select text"].waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         shoot(app, "chat-11-message-menu")
         app.buttons["Select text"].tap()
         if app.textViews["select-text"].waitForExistence(timeout: 5) { shoot(app, "chat-12-select-text") }
@@ -237,7 +238,7 @@ final class ScreenTourTests: XCTestCase {
         let app = launch()
         try writable(app)
         let session = app.buttons["Plan review"]
-        guard session.waitForExistence(timeout: 10) else { return }
+        guard session.waitForExistence(timeout: 10) else { return XCTFail("The tour stopped here") }
         session.tap()
         let plan = app.descendants(matching: .any)["plan-card"].firstMatch
         if plan.waitForExistence(timeout: 10) { shoot(app, "chat-13-plan-review", settled: plan) }
@@ -248,7 +249,7 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
         workspace(app, example).tap()
         let run = app.buttons["List every MCP server and where it is declared"]
-        guard run.waitForExistence(timeout: 10) else { return }
+        guard run.waitForExistence(timeout: 10) else { return XCTFail("The tour stopped here") }
         run.tap()
         if app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20) {
             shoot(app, "chat-16-finished")
@@ -278,14 +279,14 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(chat.waitForExistence(timeout: 10))
         chat.tap()
         let table = app.buttons["Expand table"]
-        guard table.waitForExistence(timeout: 20) else { return }
+        guard table.waitForExistence(timeout: 20) else { return XCTFail("The tour stopped here") }
         // The chat opens at its end; bring the code above the tables down from under the bar.
         let code = app.buttons["Expand code"]
         let timeline = app.scrollViews["transcript-timeline"]
         let bar = app.navigationBars.firstMatch
         for _ in 0..<4 where code.exists && code.frame.minY < bar.frame.maxY + 8 { timeline.swipeDown(velocity: .slow) }
         shoot(app, "chat-21-code-and-tables", settled: table)
-        guard table.isHittable else { return }
+        guard table.isHittable else { return XCTFail("The tour stopped here") }
         table.tap()
         let close = app.buttons["Close"]
         if close.waitForExistence(timeout: 5) {
@@ -304,13 +305,13 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(chat.waitForExistence(timeout: 10))
         chat.tap()
         let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored")).firstMatch
-        guard run.waitForExistence(timeout: 20) else { return }
+        guard run.waitForExistence(timeout: 20) else { return XCTFail("The tour stopped here") }
         let timeline = app.scrollViews["transcript-timeline"]
         let bar = app.navigationBars.firstMatch
         for _ in 0..<10 where !(run.isHittable && run.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
         run.tap()
         let edit = app.buttons["tool-run-7"]
-        guard edit.waitForExistence(timeout: 5) else { return }
+        guard edit.waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         for _ in 0..<4 where edit.frame.maxY > app.frame.height * 0.6 { timeline.swipeUp(velocity: .slow) }
         shoot(app, "a11y-01-session-large-text", settled: edit)
     }
@@ -356,10 +357,10 @@ final class ScreenTourTests: XCTestCase {
         let app = launch()
         try writable(app)
         let session = app.buttons["Needs you"]
-        guard session.waitForExistence(timeout: 10) else { return }
+        guard session.waitForExistence(timeout: 10) else { return XCTFail("The tour stopped here") }
         session.tap()
         let approval = app.descendants(matching: .any)["approval-card"].firstMatch
-        guard approval.waitForExistence(timeout: 10) else { return }
+        guard approval.waitForExistence(timeout: 10) else { return XCTFail("The tour stopped here") }
         shoot(app, "chat-14-approval", settled: approval)
         app.buttons["Allow once"].tap()
         let question = app.descendants(matching: .any)["question-card"].firstMatch
@@ -403,7 +404,7 @@ final class ScreenTourTests: XCTestCase {
         type("Then open a PR", into: composer)
         app.buttons["send"].tap()
         let card = app.buttons["queue-card"]
-        guard card.waitForExistence(timeout: 5) else { return }
+        guard card.waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         shoot(app, "send-05-queued")
         app.scrollViews["transcript-timeline"].swipeUp()
         card.tap()
@@ -475,14 +476,14 @@ final class ScreenTourTests: XCTestCase {
 
         let app = launch()
         XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
-        guard app.buttons["Organization"].waitForExistence(timeout: 5) else { return }
+        guard app.buttons["Organization"].waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         app.buttons["Organization"].tap()
         if app.buttons["Local-only organization"].waitForExistence(timeout: 5) {
             app.buttons["Local-only organization"].tap()
             _ = app.descendants(matching: .any)["cloud-off"].firstMatch.waitForExistence(timeout: 5)
             shoot(app, "home-51-cloud-off")
         }
-        guard app.buttons["Organization"].waitForExistence(timeout: 5) else { return }
+        guard app.buttons["Organization"].waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         app.buttons["Organization"].tap()
         if app.buttons["Empty organization"].waitForExistence(timeout: 5) {
             app.buttons["Empty organization"].tap()
