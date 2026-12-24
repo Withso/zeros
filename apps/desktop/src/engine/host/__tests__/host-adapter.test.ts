@@ -5,7 +5,8 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentHandover } from "@zeros/protocol/agent-handover";
+import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
+import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
@@ -30,6 +31,7 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixtu
 import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
+import { HostAutomationChoices } from "../automation";
 import { HostHandovers } from "../handovers";
 import type { HostPromptChoice } from "../agent-sessions";
 import { WorkspaceLimitReached } from "../host-directory";
@@ -243,7 +245,7 @@ function setup(
   const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
     github,
-    promptStore: queue ? new SqlitePromptStore(db) : undefined, handovers: queue ? new HostHandovers(db) : undefined,
+    promptStore: queue ? new SqlitePromptStore(db) : undefined, handovers: queue ? new HostHandovers(db) : undefined, automation: queue ? new HostAutomationChoices(db) : undefined,
     hostId: HOST, profileId: PROFILE, ledger, bindings, port, workspaceScope, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
     digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
@@ -291,7 +293,7 @@ describe("host adapter", () => {
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
       "git.unstageHunk", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
-      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
+      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostAutomation.set", "hostAutomation.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
       "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
       "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
@@ -2545,7 +2547,7 @@ describe("shared host turns", () => {
         return { accountId, epoch: grants[controllerId]!.epoch, projectId: uuid(11), otherWorkspaces: true,
           trustedMachine: true, capabilities: COMMAND };
       },
-      refusal: () => null,
+      refusal: () => null, projects: () => [{ projectId: uuid(11), revision: 3, name: "Website" }],
       launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false }),
       sharing: () => ({ projectId: uuid(11), owner: ownerId, visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } }),
     };
@@ -2618,6 +2620,82 @@ describe("shared host turns", () => {
       expect(await host.hand({ ...work, text: "Delete the benchmarks" }, true)).toMatchObject({ state: "failed", reason: "invalid-params" });
       expect(await host.hand(work, true, second)).toMatchObject({ state: "started" });
       expect(host.start).toHaveBeenCalledTimes(1);
+    });
+
+    const always: Extract<RemoteAutomation, { agents: "always" }> = { agents: "always", cloud: false, computers: false, projects: [{ projectId: uuid(11), revision: 3 }] };
+    const choose = (host: Awaited<ReturnType<typeof handing>>, setting: RemoteAutomation, principal = me) =>
+      host.run(request("hostAutomation.set", { kind: "host", hostId: HOST }, { setting }, principal));
+    const chosen = async (host: Awaited<ReturnType<typeof handing>>, principal = me) => {
+      const read = await host.adapter.read(principal, { principal, operation: "hostAutomation.show", destination: { kind: "host", hostId: HOST } });
+      return read.ok ? read.result as HostAutomation : read.reason;
+    };
+
+    it("starts without a question what its person always allows, for all their apps and for nobody else", async () => {
+      const host = await handing();
+      expect(await chosen(host)).toEqual({ setting: null, kind: "projects", projects: [{ projectId: uuid(11), revision: 3, name: "Website" }], administrator: null, fromServer: false, fromComputers: false });
+      expect(await choose(host, always)).toEqual({ ok: true, result: { saved: true } });
+      expect((await host.hand(host.handover())).state).toBe("started");
+      expect((await host.hand(host.handover(), false, second)).state).toBe("started");
+      expect([await chosen(host, second), await chosen(host, other)]).toMatchObject([{ setting: always }, { setting: null }]);
+      expect((await host.hand(host.handover({ startedBy: { accountId: ownerId, name: null, chat: host.handover().startedBy.chat } }), false, other)).state).toBe("ask");
+      expect(await choose(host, { agents: "ask" }, second)).toMatchObject({ ok: true });
+      expect((await host.hand(host.handover())).state).toBe("ask");
+    });
+
+    it("starts nothing more once it is off: what runs goes on, what waits is dropped, and an open question counts for nothing later", async () => {
+      const host = await handing(), first = await host.begin(host.handover()), open = host.handover();
+      const waiting = host.handover({ to: host.toChat(first.chatId!), handOns: 2, text: "Second" });
+      expect((await host.begin(waiting)).state).toBe("queued");
+      await host.run(request("AGENT_PROMPT", host.destination, { chatId: first.chatId, prompt: "My own" }));
+      await host.hand(open);
+      expect(await choose(host, { agents: "disabled" })).toMatchObject({ ok: true });
+      expect([(await host.hand(waiting)).state, (await host.hand(host.handover())).reason, (await host.hand(open, true)).reason]).toEqual(["dropped", "disabled", "disabled"]);
+      expect((await host.hand(host.handover({ handoverId: first.chatId! }))).state).toBe("running");
+      host.port.provider.cancel(first.chatId!, host.start.mock.calls.at(-1)![0].turnId); await flush();
+      expect(host.prompts().at(-1)).toBe("My own");
+      await choose(host, { agents: "ask" });
+      expect((await host.hand(open, true)).state).toBe("ask");
+    });
+
+    it.each(["disabled", "administrator"])("starts nothing in a workspace it was still making when it was turned off: %s", async reason => {
+      const host = await handing(), work = apart(host), make = host.port.createWorkspace.bind(host.port);
+      await host.hand(work);
+      vi.spyOn(host.port, "createWorkspace").mockImplementationOnce(async input => {
+        const made = await make(input);
+        if (reason === "disabled") await choose(host, { agents: "disabled" }, second); else host.directory.elsewhere = "disabled";
+        return made;
+      });
+      expect(await host.hand(work, true)).toEqual({ state: "refused", reason });
+      await flush(); expect(host.start).not.toHaveBeenCalled();
+    });
+
+    it("keeps no choice for a project this person may run no agent in, and shows none to somebody who may run none", async () => {
+      const host = await handing();
+      for (const row of [{ projectId: uuid(12), revision: 3 }, { projectId: uuid(11), revision: 2 }, { projectId: "web", revision: null }])
+        expect(await choose(host, { ...always, projects: [row] })).toMatchObject({ ok: false, reason: "capability-not-granted" });
+      const member = host.directory.member;
+      host.directory.member = (id, repository) => ({ ...member(id, repository)!, capabilities: ["read", "edit"] });
+      expect([await chosen(host), (await choose(host, { agents: "ask" })).ok]).toEqual(["capability-not-granted", false]);
+      expect(await host.adapter.operationCatalog().operations.find(row => row.operation === "hostAutomation.show")).toMatchObject({ state: "available" });
+      host.directory.member = member;
+      expect(await chosen(host)).toMatchObject({ setting: null });
+    });
+
+    it("offers no choice on a computer that nobody enrolled", async () => {
+      const host = await handing(false);
+      expect([await chosen(host), (await choose(host, { agents: "ask" }))]).toEqual(["not-available", expect.objectContaining({ ok: false, reason: "not-available" })]);
+    });
+
+    it("lets work from Cloud in only while the app that allowed it may start work here itself", async () => {
+      const host = await handing(), open = { ...always, cloud: true };
+      await choose(host, open);
+      expect(await chosen(host, second)).toMatchObject({ setting: open });
+      host.grants[ME] = { ...host.grants[ME]!, revokedAt: NOW };
+      expect(await chosen(host, second)).toMatchObject({ setting: always });
+      // The rest of the choice is the person's, whichever app it came from.
+      expect((await host.hand(host.handover(), false, second)).state).toBe("started");
+      await choose(host, open, second);
+      expect(await chosen(host, second)).toMatchObject({ setting: open });
     });
 
     /** Work for a workspace of its own, as this host makes them. */

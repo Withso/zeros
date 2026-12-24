@@ -86,6 +86,11 @@ describe("host.db upgrades from every schema version", () => {
     expect(schema(db)).toEqual(fresh);
   });
 
+  // A host runs only what is above its newest version: with 28 on it before 27 came, 27 would never run there, and nothing says so.
+  it("numbers its versions one after another, so whichever merges first has the lower one", () => {
+    expect(hostMigrations().map(m => m.version)).toEqual(hostMigrations().map((_, i) => i + 1));
+  });
+
   it("keeps a paired device and its repository access after an interrupted schema 17 upgrade", () => {
     const target = file();
     hostDbAt(target, 17);
@@ -131,8 +136,8 @@ describe("host.db upgrades from every schema version", () => {
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(25);
-    for (const older of [18, 19, 20, 21, 22, 23, 24]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 25 });
+    expect(latestHostSchemaVersion()).toBe(26);
+    for (const older of [18, 19, 20, 21, 22, 23, 24, 25]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 26 });
   });
 
   it("keeps an enrolled schema 23 host as it was, with connections not paused", () => {

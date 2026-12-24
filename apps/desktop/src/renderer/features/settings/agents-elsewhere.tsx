@@ -1,0 +1,152 @@
+import { ChevronDown, Server } from "lucide-react";
+import { useCallback, useEffect, useId, useState } from "react";
+import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
+import type { HostAutomation } from "@zeros/protocol/remote-host-automation";
+import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import { remoteUnavailableError } from "../../platform/bridge/remote-unavailable";
+import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
+import { Button } from "../../shared/ui/primitives/button";
+import { Checkbox } from "../../shared/ui/primitives/checkbox";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
+import { toast } from "../../shared/ui/primitives/elements";
+import { Switch } from "../../shared/ui/primitives/switch";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
+import { useRecoveringRead } from "../../state/use-recovering-read";
+import { NOT_CONNECTED } from "../remote-hosts/remote-chat-words";
+import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
+import { getOrganizationStoreGeneration } from "../team/team-store";
+import { agentsRefusalText } from "./machine-agents-model";
+import { machineName } from "./machine-text";
+import { SettingsGroup, SettingsRow } from "./settings-ui";
+
+const settings = new KeyedAsyncCache<HostAutomation | "none">({ maxEntries: 32 });
+type Always = Extract<RemoteAutomation, { agents: "always" }>;
+const same = (a: { projectId: string; revision: number | null }, b: typeof a) => a.projectId === b.projectId && a.revision === b.revision;
+const sameSetting = (a: RemoteAutomation, b: RemoteAutomation | null) => a.agents === "always" && b?.agents === "always"
+  ? a.cloud === b.cloud && a.computers === b.computers && a.projects.length === b.projects.length && a.projects.every(row => b.projects.some(other => same(row, other))) : a.agents === (b?.agents ?? "ask");
+
+export function automationLabel(setting: RemoteAutomation | null, { kind, projects }: Pick<HostAutomation, "kind" | "projects">): string {
+  if (setting?.agents === "disabled") return "Off";
+  if (setting?.agents !== "always") return "Ask each time";
+  const only = setting.projects.length === 1 ? projects.find(row => same(row, setting.projects[0]!)) : undefined;
+  if (only) return `Always in ${only.name}`;
+  return `Always in ${setting.projects.length} ${setting.projects.length === 1 ? kind === "projects" ? "project" : "repository" : kind}`;
+}
+
+function AlwaysAllow({ computer, shown, busy, onSave, onClose }: {
+  computer: string; shown: HostAutomation; busy: boolean; onSave(setting: RemoteAutomation): void; onClose(): void;
+}) {
+  const { kind, projects, setting } = shown, before = setting?.agents === "always" ? setting : null, cloudId = useId(), cloudHint = useId();
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(projects.filter(row => before?.projects.some(other => same(row, other))).map(row => row.projectId)));
+  const [cloud, setCloud] = useState(before?.cloud ?? false);
+  // Chosen on another device, for something that this one can't choose. They stay.
+  const others = (before?.projects ?? []).filter(row => !projects.some(other => same(row, other)));
+  const save = () => {
+    const rows: Always["projects"] = [...others, ...projects.filter(row => chosen.has(row.projectId)).map(({ projectId, revision }) => ({ projectId, revision }))];
+    onSave(rows.length ? { agents: "always", cloud, computers: before?.computers ?? false, projects: rows } : { agents: "ask" });
+  };
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+      <DialogContent className="max-w-md" onSubmitShortcut={save} submitDisabled={busy}>
+        <DialogHeader>
+          <DialogTitle>Always allow on <bdi>{computer}</bdi></DialogTitle>
+          <DialogDescription>Agents on your other machines start work in these {kind} without asking. In Full access they still ask.</DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          <fieldset className="m-0 min-w-0 border-0 p-0">
+            <legend className="text-fg1 mb-2 text-xs font-medium">{kind === "projects" ? "Projects" : "Repositories"}</legend>
+            <div className="flex max-h-64 flex-col gap-2 overflow-y-auto">
+              {projects.map(({ projectId, name }) => (
+                <Checkbox key={projectId} label={<bdi>{name}</bdi>} checked={chosen.has(projectId)} disabled={busy} onChange={() => setChosen(previous => {
+                  const next = new Set(previous);
+                  if (!next.delete(projectId)) next.add(projectId);
+                  return next;
+                })} />
+              ))}
+            </div>
+            {others.length > 0 && <p className="text-fg3 text-3xxs mt-2 mb-0">And {others.length} more, chosen on another device.</p>}
+          </fieldset>
+          {shown.fromServer && <SettingsRow label="Also from Cloud" htmlFor={cloudId} hint={<span id={cloudHint}>Zeros’ server passes this on without your app confirming it.</span>}>
+            <Switch id={cloudId} aria-describedby={cloudHint} checked={cloud} disabled={busy} onCheckedChange={setCloud} />
+          </SettingsRow>}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" loading={busy} onClick={save}>Save</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ElsewhereRow({ machine, surfaceActive, onShown }: { machine: RemoteMachine; surfaceActive: boolean; onShown(pairing: string, shown: boolean): void }) {
+  const { hostId, pairing, connected } = machine, key = JSON.stringify([getOrganizationStoreGeneration(), hostId, pairing]);
+  const ask = async () => {
+    const bridge = activeRemoteHostBridge();
+    if (!bridge) throw remoteUnavailableError();
+    return bridge.hostAutomation.show(hostId);
+  };
+  const read = useRecoveringRead(settings, key, ask, { enabled: surfaceActive, connected, maxAgeMs: 1_000 });
+  const shown = typeof read.data === "object" ? read.data : undefined, visible = !!shown;
+  /** Chosen here and on its way. */
+  const [asked, setAsked] = useState<RemoteAutomation | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  useEffect(() => {
+    onShown(pairing, visible);
+    return () => onShown(pairing, false);
+  }, [onShown, pairing, visible]);
+  if (!shown) return null;
+
+  const name = machineName(machine.name), forbidden = shown.administrator === "disabled";
+  const save = async (setting: RemoteAutomation) => {
+    setAsked(setting);
+    const failed = await activeRemoteHostBridge()!.hostAutomation.set(hostId, setting).then(() => undefined, (error: unknown) => ({ error }));
+    const now = await settings.load(key, ask, { force: true }).catch(() => undefined);
+    setAsked(null);
+    // An answer that was lost on its way changed it all the same.
+    if (!failed || (typeof now === "object" && sameSetting(setting, now.setting))) setChoosing(false);
+    else toast.error((failed.error as { reason?: string }).reason === "capability-not-granted" && typeof now === "object" ? "Your access there changed. Choose again." : agentsRefusalText(failed.error));
+  };
+  const button = (
+    <Button variant="secondary" className="font-normal" aria-label={`Agents from elsewhere on ${name}: ${automationLabel(asked ?? shown.setting, shown)}`} disabled={!!asked} aria-disabled={!connected || undefined}>
+      {automationLabel(asked ?? shown.setting, shown)}<ChevronDown className="text-fg2 size-3" aria-hidden />
+    </Button>
+  );
+  return (
+    <SettingsRow leading={<Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />} label={<bdi>{name}</bdi>}
+      hint={forbidden ? "Turned off by its administrator" : connected ? undefined : "Offline"}>
+      {forbidden ? <span className="text-fg3 text-xs">Off</span> : !connected ? <Tooltip label={NOT_CONNECTED}>{button}</Tooltip> : (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>{button}</DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuRadioGroup value={shown.setting?.agents ?? "ask"}>
+              <DropdownMenuRadioItem value="disabled" onSelect={() => void save({ agents: "disabled" })}>Off</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="ask" onSelect={() => void save({ agents: "ask" })}>Ask each time</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="always" onSelect={() => setChoosing(true)}>Always allow in…</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      {surfaceActive && choosing && <AlwaysAllow computer={name} shown={shown} busy={!!asked} onSave={setting => void save(setting)} onClose={() => setChoosing(false)} />}
+    </SettingsRow>
+  );
+}
+
+/** What agents on other machines may start on each of them. Nothing at all while no machine takes such work. */
+export function AgentsElsewhere({ machines, surfaceActive }: { machines: readonly RemoteMachine[]; surfaceActive: boolean }) {
+  const [rows, setRows] = useState<ReadonlySet<string>>(new Set());
+  const onShown = useCallback((pairing: string, shown: boolean) => setRows(previous => {
+    if (previous.has(pairing) === shown) return previous;
+    const next = new Set(previous);
+    if (shown) next.add(pairing); else next.delete(pairing);
+    return next;
+  }), []);
+  return (
+    <div hidden={!rows.size}>
+      <SettingsGroup title="Agents from elsewhere" description="Agents on one machine can hand work to agents on another. You choose what each one accepts.">
+        {machines.map(machine => <ElsewhereRow key={machine.pairing} machine={machine} surfaceActive={surfaceActive} onShown={onShown} />)}
+      </SettingsGroup>
+    </div>
+  );
+}

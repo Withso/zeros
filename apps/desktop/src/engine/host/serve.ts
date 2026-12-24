@@ -14,6 +14,7 @@ import { DesktopAttachment } from "./desktop-attachment";
 import type { DirectoryClock } from "./directory-age";
 import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
 import { HostEnrollments } from "./enrollment";
+import { HostAutomationChoices } from "./automation";
 import { HostHandovers } from "./handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
 import { askGithubAt, HostGithubAccess } from "./github-access";
@@ -379,7 +380,7 @@ export function composeHostServices(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
-    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db),
+    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });
@@ -414,7 +415,7 @@ export function composeHostServices(
     catch { console.error("This host could not save whether it may update by itself. Check its free space and permissions."); }
   };
   updates();
-  if (directory) directory.onTaken = updates;
+  if (directory) directory.onTaken = () => { updates(); adapter.elsewhereChecked(); };
   if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
   if (spaces && port instanceof RealHostEnginePort) {

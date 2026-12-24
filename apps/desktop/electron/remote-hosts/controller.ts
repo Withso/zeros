@@ -70,6 +70,7 @@ import {
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
@@ -510,6 +511,7 @@ const OPERATION_RESULTS = {
   "hostAgents.cancel": HOST_AGENT_CHANGES["hostAgents.cancel"].result,
   "hostUpdate.start": HOST_UPDATE_CHANGES["hostUpdate.start"].result,
   "hostUpdate.cancel": HOST_UPDATE_CHANGES["hostUpdate.cancel"].result,
+  "hostAutomation.set": HOST_AUTOMATION_CHANGES["hostAutomation.set"].result,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const MAKES_WORKSPACE: ReadonlySet<string> = new Set(["workspace.create", "workspace.createFromBranch", "agent.handoverApart"]);
@@ -545,6 +547,7 @@ const READ_RESULTS = {
   "agents.signIn": RemoteAgentSignInStateSchema,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
+  "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,

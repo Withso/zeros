@@ -102,6 +102,11 @@ export class HostDirectory implements HostAccessDirectory {
   /** Whether Zeros may install its new versions here by itself. */
   get updatesItself(): boolean { return this.held?.machine.automaticUpdates !== false; }
 
+  /** An administrator's word on work from agents elsewhere. A yes opens nothing: each person decides. Null on a personal machine. */
+  get elsewhere(): "allowed" | "disabled" | null {
+    return this.held?.machine.kind !== "organization" ? null : this.held.machine.agentsFromElsewhere === false ? "disabled" : "allowed";
+  }
+
   /** No device is let in here by Zeros. */
   get unlisted(): boolean { return this.held !== null && this.people.size === 0; }
 
@@ -132,6 +137,12 @@ export class HostDirectory implements HostAccessDirectory {
       const capabilities = allowed.get(project);
       return capabilities ? [[id, [...capabilities]]] : [];
     }));
+  }
+
+  projects(controllerId: string) {
+    if (this.held?.machine.kind !== "organization") return null;
+    const { projects } = this.held, name = (id: string) => projects.find(row => row.projectId === id)!.name;
+    return (this.person(controllerId)?.projects ?? []).map(({ projectId, revision }) => ({ projectId, revision, name: name(projectId) }));
   }
 
   member(controllerId: string, repositoryId: string): HostMember | undefined {
@@ -286,11 +297,14 @@ export class HostDirectory implements HostAccessDirectory {
 
   /**
    * Someone who lost a project loses what was shared with them in it, so being
-   * let in again never brings it back. Its owner may share it again.
+   * let in again never brings it back. Its owner may share it again. Someone
+   * taken off the machine also loses what they let agents from elsewhere do.
    */
   dropLostShares(): void {
     const { db } = this.deps;
     withImmediate(db, () => {
+      const chose = db.prepare("SELECT account_id FROM host_automation").pluck().all() as string[];
+      for (const id of chose) if (!this.held?.members.some(member => member.accountId === id)) db.prepare("DELETE FROM host_automation WHERE account_id = ?").run(id);
       const rows = db.prepare(`SELECT s.workspace_id, s.account_id, p.project_id FROM remote_workspace_shares s
         JOIN remote_workspace_bindings b ON b.workspace_id = s.workspace_id JOIN host_repository_projects p ON p.repository_id = b.repository_id`).all() as
         { workspace_id: string; account_id: string; project_id: string }[];

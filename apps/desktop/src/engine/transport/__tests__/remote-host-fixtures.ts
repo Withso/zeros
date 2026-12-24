@@ -21,6 +21,7 @@ import {
   HostAdapter,
   type HostAgentEvent, type HostAnswerResponse, type HostChatView, type HostEnginePort, type RemoteHostEvent,
 } from "../../host/adapter";
+import { HostAutomationChoices } from "../../host/automation";
 import { HostHandovers } from "../../host/handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../../host/prompt-store";
 import { HostTranscript } from "../../host/transcript";
@@ -344,7 +345,7 @@ export async function startHarness(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
-    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined,
+    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined,
     access: directory ?? options.access,
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });

@@ -20,6 +20,8 @@ import {
 } from "@zeros/protocol/remote-host";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
+import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
+import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { listsHostRead, RemoteHostUpdate } from "./remote-host-update";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
@@ -246,6 +248,7 @@ const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   "agents.list": RemoteAgentsListResultSchema,
+  "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
@@ -433,6 +436,23 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!listsHostRead(await this.deps.commands.operations(hostId), "hostSpaces.show")) return null;
     return (await this.prepareRead("hostSpaces.show", hostId, { kind: "host", hostId }))().state;
   }
+  /** What agents from elsewhere may start on a computer, by this person's own choice. */
+  readonly hostAutomation = {
+    /** "none": it takes no such work, or none that this person may give it. */
+    show: async (hostId: string): Promise<HostAutomation | "none"> => {
+      if (!listsHostRead(await this.deps.commands.operations(hostId), "hostAutomation.show")) return "none";
+      const read = await this.prepareRead("hostAutomation.show", hostId, { kind: "host", hostId });
+      try { return read(); }
+      catch (error) {
+        if (error instanceof RemoteRefusedError && error.reason === "capability-not-granted") return "none";
+        throw error;
+      }
+    },
+    set: async (hostId: string, setting: RemoteAutomation): Promise<void> => {
+      const answer = await this.operate({ kind: "host", hostId }, "hostAutomation.set", { setting });
+      if (!answer.ok) throw refusedBy(answer);
+    },
+  };
   readonly terminals = new RemoteTerminals(this);
   private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
   private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
@@ -1076,7 +1096,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private async prepareRead<R extends RemoteRead>(
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
   ): Promise<() => z.infer<(typeof READ_RESULTS)[R]>> {
-    if (Object.hasOwn(HOST_AGENT_READS, operation) || Object.hasOwn(HOST_UPDATE_READS, operation) || Object.hasOwn(HOST_SPACES_READS, operation)) this.reachable(hostId);
+    if (Object.hasOwn(HOST_AGENT_READS, operation) || Object.hasOwn(HOST_UPDATE_READS, operation) || Object.hasOwn(HOST_SPACES_READS, operation) || Object.hasOwn(HOST_AUTOMATION_READS, operation)) this.reachable(hostId);
     else this.dispatchable(hostId);
     const deliver = await this.prepareReply(() => destination?.kind === "workspace"
       ? this.connection(destination).read(operation, params)
@@ -1199,7 +1219,7 @@ export class RemoteHostBridge implements RemoteRouter {
 
   /** For remote-aware callers: one host operation, with the same checks. */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
-    if (Object.hasOwn(HOST_AGENT_CHANGES, operation) || Object.hasOwn(HOST_UPDATE_CHANGES, operation)) this.reachable(destination.hostId);
+    if (Object.hasOwn(HOST_AGENT_CHANGES, operation) || Object.hasOwn(HOST_UPDATE_CHANGES, operation) || Object.hasOwn(HOST_AUTOMATION_CHANGES, operation)) this.reachable(destination.hostId);
     else this.dispatchable(destination.hostId);
     const deliver = await this.prepareReply(() => destination.kind === "workspace"
       ? this.connection(destination).operate(operation, params)

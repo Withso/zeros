@@ -149,6 +149,21 @@ it("lets an administrator turn updates by themselves off, where Zeros knows that
   expect(rule().getAttribute("aria-checked")).toBe("false");
 });
 
+it("lets an administrator turn work from agents elsewhere off, where Zeros knows that rule", async () => {
+  const label = () => byText("Agents from elsewhere", "label") as HTMLLabelElement | undefined;
+  await open();
+  expect(label()).toBeUndefined();
+  document.body.innerHTML = "";
+  generation++;
+  detail.settings.agentsFromElsewhere = true;
+  api.setMachineRules.mockImplementation(async () => { detail.settings.agentsFromElsewhere = false; });
+  const page = await open(), rule = () => document.getElementById(label()!.htmlFor)!;
+  expect(page.textContent).toContain("Members’ agents on other machines and in Cloud can hand work to agents here.");
+  await click(rule());
+  expect(api.setMachineRules).toHaveBeenCalledWith("m", { agentsFromElsewhere: false, expected: { agentsFromElsewhere: true } });
+  expect(rule().getAttribute("aria-checked")).toBe("false");
+});
+
 it("adds someone with at least one project, as Limited, and keeps the choices when refused", async () => {
   await open();
   await click(byText("Add person"));

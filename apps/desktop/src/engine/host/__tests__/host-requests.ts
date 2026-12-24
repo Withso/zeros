@@ -10,7 +10,7 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 /** Valid params for everything a device may name a workspace in: what the host refuses is then the workspace, not the request. */
 export function requests(at: { head: string; chatId: string; terminalId: string }) {
   const { head, chatId, terminalId } = at, digest = sha("x"), turnId = randomUUID();
-  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead>, unknown> = {
+  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show">, unknown> = {
     "workspace.setupInfo": {}, "workspace.runInfo": {}, "workspace.runLog": { actionId: "run", operationId: randomUUID() },
     "mcp.resolveComposed": {}, "mcp.gateway.status": {},
     AGENT_BACKGROUND_TASK_OUTPUT: { chatId, turnId, taskId: "task" },
@@ -29,7 +29,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
   const history = { expectedHead: head, expectedTarget: head, ...index };
   const stash = { expectedStash: head, expectedHead: head, ...index };
   const ref = { name: "topic", expectedTarget: head };
-  const operations: Record<Exclude<HostOperationName, "workspace.create" | "agent.handoverApart" | "workspace.createFromBranch" | "repository.prepare" | "repository.cancelPrepare" | HostAgentChange | HostUpdateChange>, unknown> = {
+  const operations: Record<Exclude<HostOperationName, "workspace.create" | "agent.handoverApart" | "workspace.createFromBranch" | "repository.prepare" | "repository.cancelPrepare" | HostAgentChange | HostUpdateChange | "hostAutomation.set">, unknown> = {
     "workspace.rerunSetup": {}, "workspace.startRun": { actionId: "run" },
     "workspace.stopRun": { actionId: "run", operationId: randomUUID() }, "workspace.stopSetup": { operationId: randomUUID() },
     "workspace.share": { visibility: "private", accounts: [], expectedRevision: 1 },

@@ -20,10 +20,10 @@ const handover = (change: Partial<AgentHandover> = {}): AgentHandover => AgentHa
 });
 const destination = (change: Partial<AgentHandoverDestination> = {}): AgentHandoverDestination => ({
   place: { at: "computer", computerId: SERVER }, accountId: PERSON, now: NOW, project: { projectId: "project", revision: 4, runAgents: true, createWorkspace: true },
-  administrator: null, setting: null, ownCloud: false, arrived: 0, chainWorking: 0, chat: null, ...change,
+  administrator: null, setting: null, ownCloud: false, passedOn: false, arrived: 0, chainWorking: 0, chat: null, ...change,
 });
 const chat = { mode: "auto", working: false, answers: false, stoppedByPerson: false } as const;
-const always: RemoteAutomation = { agents: "always", projects: [{ projectId: "project", revision: 4 }] };
+const always: RemoteAutomation = { agents: "always", cloud: false, computers: false, projects: [{ projectId: "project", revision: 4 }] };
 const decide = (work: Partial<AgentHandover> = {}, here: Partial<AgentHandoverDestination> = {}) => {
   const answer = decideAgentHandover(handover(work), destination(here));
   return answer.decision === "no" ? answer.reason : answer.decision;
@@ -91,13 +91,28 @@ describe("the decision about a handover", () => {
     const setting = always, project = destination().project;
     expect(decide({ to: { ...newChat, projectId: "other" } }, { setting, project: { ...project, projectId: "other" } })).toBe("ask");
     expect(decide({}, { setting, project: { ...project, revision: 5 } })).toBe("ask");
-    expect(decide({}, { setting: { agents: "always", projects: [{ projectId: "project", revision: null }] }, project: { ...project, revision: null } })).toBe("yes");
+    expect(decide({}, { setting: { ...always, projects: [{ projectId: "project", revision: null }] }, project: { ...project, revision: null } })).toBe("yes");
     expect(decide({ from: { ...handover().from, mode: "full" }, to: { ...newChat, mode: "full" } }, { setting })).toBe("ask");
     // A chat that is there already keeps its own mode.
     expect(decide({ to: there }, { setting, chat })).toBe("yes");
     expect(decide({ to: there, from: { ...handover().from, mode: "full" } }, { setting, chat: { ...chat, mode: "full" } })).toBe("ask");
     expect(decide({ to: there, from: { ...handover().from, mode: "plan" } }, { setting, chat })).toBe("ask");
-    expect(RemoteAutomationSchema.safeParse({ agents: "always", projects: [] }).success).toBe(false);
+    expect(RemoteAutomationSchema.safeParse({ ...always, projects: [] }).success).toBe(false);
+  });
+
+  it("asks for what only Zeros' server passed on, also under Always, until the person lets that in too", () => {
+    const cloud = { ...handover().from, chat: { at: "cloud" as const, workspaceId: CLOUD, chatId: "lead" } }, open = { ...always, cloud: true };
+    // What it says of its sender changes nothing: a server that lies would name a computer.
+    for (const from of [cloud, handover().from]) for (const to of [newChat, there]) {
+      const ask = (setting: RemoteAutomation | null, passedOn = true) => decide({ from, to }, { setting, passedOn, chat: to === there ? chat : null });
+      expect([ask(null), ask({ agents: "ask" }), ask(always), ask(open), ask(always, false), ask({ agents: "disabled" })]).toEqual(["ask", "ask", "ask", "yes", "yes", "disabled"]);
+    }
+    // It opens nothing else: the projects chosen, never Full access, and each bound as before.
+    const project = destination().project, here = { setting: open, passedOn: true };
+    expect(decide({}, { ...here, project: { ...project, revision: 5 } })).toBe("ask");
+    expect(decide({ from: { ...cloud, mode: "full" }, to: { ...newChat, mode: "full" } }, here)).toBe("ask");
+    expect([decide({}, { ...here, administrator: "disabled" }), decide({}, { ...here, arrived: 300 }), decide({}, { ...here, chainWorking: 8 })]).toEqual(["administrator", "too-many", "busy"]);
+    for (const missing of ["cloud", "computers"]) expect(RemoteAutomationSchema.safeParse({ ...always, [missing]: undefined }).success, missing).toBe(false);
   });
 
   it("needs the person's right to run agents there, whatever they chose", () => {

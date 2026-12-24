@@ -15,6 +15,7 @@ import { AddMachine, ForgetMachine, RemoveDevice, RemoveMachine } from "./machin
 import { lastSeen, machineName } from "./machine-text";
 import { connectMachine, disconnectMachine, useOwnHosts, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
+import { AgentsElsewhere } from "./agents-elsewhere";
 import { MachineAgents } from "./machine-agents";
 import { MachineUpdate } from "./machine-update";
 import { MachinePeoplePage } from "./machine-people-page";
@@ -278,6 +279,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       </SettingsGroup>
       <PairedMachines surfaceActive={surfaceActive} />
       <OfflineChats surfaceActive={surfaceActive} />
+      <AgentsElsewhere machines={machines} surfaceActive={surfaceActive} />
       {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
       {surfaceActive && dialog && dialog !== "add" && machines.some(item => item.pairing === dialog.pairing) &&
         <ForgetMachine machine={dialog} onClose={close} />}

@@ -29,9 +29,9 @@ export const REMOTE_DIRECTORY_CONTEXTS = Object.freeze({
  * cannot say, it leaves out as less access: a host is never sent a permission
  * without the limit that came with it.
  *
- * Format 2 adds `automaticUpdates` and `agentsMayControl`. Anything after that is format 3.
+ * Format 2 adds `automaticUpdates` and `agentsMayControl`, format 3 `agentsFromElsewhere`. Anything after that is format 4.
  */
-export const REMOTE_DIRECTORY_FORMATS = Object.freeze({ oldest: 1, newest: 2 });
+export const REMOTE_DIRECTORY_FORMATS = Object.freeze({ oldest: 1, newest: 3 });
 /** Two hundred people in twenty projects each take about 900 KB. An edit that would pass this is refused to the administrator. */
 export const REMOTE_DIRECTORY_MAX_BYTES = 2 * 1024 * 1024;
 export const REMOTE_DIRECTORY_MIN_AGE_MS = 15 * 60_000;
@@ -63,15 +63,15 @@ const member = z.strictObject({
   })).max(200),
 });
 
-/** Whether something in it can only be said in format 2. */
-export const needsFormatTwo = ({ machine, members }: {
-  machine: { automaticUpdates?: boolean | undefined };
+/** The oldest format that says everything in it. */
+export const directoryFormatFor = ({ machine, members }: {
+  machine: { automaticUpdates?: boolean | undefined; agentsFromElsewhere?: boolean | undefined };
   members: readonly { agentsMayControl?: boolean | undefined; projects: readonly { agentsMayControl?: boolean | undefined }[] }[];
-}): boolean => machine.automaticUpdates !== undefined ||
-  members.some(person => person.agentsMayControl !== undefined || person.projects.some(project => project.agentsMayControl !== undefined));
+}): 1 | 2 | 3 => machine.agentsFromElsewhere !== undefined ? 3 : machine.automaticUpdates !== undefined ||
+  members.some(person => person.agentsMayControl !== undefined || person.projects.some(project => project.agentsMayControl !== undefined)) ? 2 : 1;
 
 export const RemoteDirectorySchema = z.strictObject({
-  format: z.union([z.literal(1), z.literal(2)]),
+  format: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   audience: z.strictObject({ hostId: uuid, profileId: uuid, hostKey: RemoteDeviceKeySchema }),
   /** Moves with every change to what follows it, and never back. */
   revision: positive,
@@ -91,6 +91,9 @@ export const RemoteDirectorySchema = z.strictObject({
     offlineHistory: z.enum(['allowed', 'prohibited']),
     /** Format 2: whether it installs new versions of Zeros by itself. Absent: yes. */
     automaticUpdates: z.boolean().optional(),
+    /** Format 3, on an organization machine: whether agents on other machines and in Cloud may hand work to agents here. It can
+     * only forbid. Absent: each person decides for themselves. */
+    agentsFromElsewhere: z.boolean().optional(),
   }),
   projects: z.array(z.strictObject({ projectId: uuid, name: label })).max(200),
   members: z.array(member).max(200),
@@ -107,7 +110,8 @@ export const RemoteDirectorySchema = z.strictObject({
   'An organization machine has an age limit, and a personal one only its owner and no projects')
   .refine(({ machine, members }) => machine.kind === 'personal' ? members.every(person => person.projects.length === 0)
     : members.every(person => person.agentsMayControl === undefined), 'Agents are allowed per project on an organization machine')
-  .refine(directory => directory.format === 2 || !needsFormatTwo(directory), 'Format 1 has no such field');
+  .refine(({ machine }) => machine.kind === 'organization' || machine.agentsFromElsewhere === undefined, 'A personal machine has no administrator')
+  .refine(directory => directory.format >= directoryFormatFor(directory), 'This format has no such field');
 export type RemoteDirectory = z.infer<typeof RemoteDirectorySchema>;
 
 /** Exact text, the key that signed it, and an Ed25519 signature over `<context>\0<text>`. */
