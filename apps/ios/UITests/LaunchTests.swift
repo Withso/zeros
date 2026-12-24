@@ -210,6 +210,26 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(app.buttons["Settings"].exists)
     }
 
+    /// At the largest text a card is longer than the screen. A tap on the strip under it closes the menu and chooses none
+    /// of the rows that run on below the card's edge.
+    @MainActor
+    func testATapUnderAMenuLongerThanTheScreenClosesIt() {
+        let app = fixtureApp()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        waitForHome(app)
+        app.buttons["View options"].tap()
+        let filter = app.buttons["Filter"].firstMatch, unread = app.buttons["Unread only"].firstMatch
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        filter.tap()
+        XCTAssertTrue(unread.waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 17)).tap()
+        XCTAssertTrue(unread.waitForNonExistence(timeout: 5), "The tap chose a hidden row")
+        XCTAssertTrue(heading(app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["No workspaces match these filters"].exists)
+    }
+
     /// The bottom menu: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
     /// scrolled it. The menu leaves with the keyboard and inside a workspace.
     @MainActor
