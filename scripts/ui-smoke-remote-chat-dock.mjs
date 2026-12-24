@@ -98,6 +98,8 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(page.getByText("That computer doesn’t offer this now. Choose another.")).toBeVisible();
   await expect(mode("Default")).toBeVisible();
   check("A refused choice goes back and says why", true);
+  const font = await page.locator("[data-sonner-toast]").first().evaluate(card => getComputedStyle(card).fontFamily);
+  check("A toast has the app's font", font === await page.evaluate(() => getComputedStyle(document.body).fontFamily) && font.includes("Geist"), font);
   await drive("refuse", false);
   await drive("elsewhere");
   await expect(model("Default model")).toBeVisible();

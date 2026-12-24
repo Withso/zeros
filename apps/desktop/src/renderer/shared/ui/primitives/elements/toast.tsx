@@ -351,6 +351,8 @@ export function Toaster() {
       offset={TOAST_OFFSET_PX}
       gap={10}
       visibleToasts={3}
+      // Its stylesheet brings the system's font.
+      className="!font-sans"
       // We render custom JSX; suppress sonner's default chrome so our
       // card is the ONLY visual.
       toastOptions={{
