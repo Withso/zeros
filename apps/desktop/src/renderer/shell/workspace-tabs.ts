@@ -187,7 +187,7 @@ export function workspaceLabel(workspace: Workspace): string {
   const title = workspace.title?.trim();
   if (title) return title;
   // As its row in the sidebar.
-  if (workspace.placement === "remote" && workspace.branch) return workspace.branch;
+  if (workspace.placement === "remote") return workspace.branch || "Workspace";
   return workspace.parentWorkspaceId
     ? branchDisplayName(workspace.branch)
     : UNTITLED_WORKSPACE_TITLE;

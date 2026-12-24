@@ -285,7 +285,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -2632,7 +2632,7 @@ describe("shared host turns", () => {
 
     it("starts without a question what its person always allows, for all their apps and for nobody else", async () => {
       const host = await handing();
-      expect(await chosen(host)).toEqual({ setting: null, kind: "projects", projects: [{ projectId: uuid(11), revision: 3, name: "Website" }], administrator: null, fromServer: false, fromComputers: false });
+      expect(await chosen(host)).toEqual({ setting: null, kind: "projects", projects: [{ projectId: uuid(11), revision: 3, name: "Website" }], administrator: null, fromServer: false, fromComputers: true });
       expect(await choose(host, always)).toEqual({ ok: true, result: { saved: true } });
       expect((await host.hand(host.handover())).state).toBe("started");
       expect((await host.hand(host.handover(), false, second)).state).toBe("started");
@@ -2690,7 +2690,8 @@ describe("shared host turns", () => {
       expect([await hand(), await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask", "ask"]);
       await choose(host, { ...always, computers: true });
       expect([await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask"]);
-      expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => row.revision)).toEqual([2, 2]);
+      expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => [row.operation, row.revision, row.state])).toEqual([
+        ["agent.handover", 2, "available"], ["agent.handoverApart", 2, "available"], ["agent.handoverState", 1, "available"], ["agent.handoverStop", 1, "available"]]);
     });
 
     it("lets another computer send more only to a chat in which its own work began", async () => {

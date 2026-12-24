@@ -63,6 +63,12 @@ public data class Workspace(
     val updatedAt: String,
     val setup: WorkspaceSetup?,
     val github: WorkspacePullRequest?,
+    /** Its pull requests count instead of [github] where the workspace has more than one repository. */
+    val repositories: List<WorkspaceRepository>?,
+    val project: WorkspaceProject?,
+    /** Whether this account follows the workspace of someone else, or pinned it. Null where nobody shares. */
+    val following: Boolean?,
+    val pinned: Boolean?,
     val readOnly: Boolean?,
     val canExecute: Boolean?,
     val canManage: Boolean?,
@@ -106,6 +112,18 @@ public data class WorkspacePullRequest(
     @SerialName("prNumber") val number: Int?,
     @SerialName("prState") val state: String?,
     @SerialName("prUrl") val url: String?,
+)
+
+@Serializable
+public data class WorkspaceRepository(
+    val repository: String,
+    val github: WorkspacePullRequest?,
+)
+
+@Serializable
+public data class WorkspaceProject(
+    val id: String,
+    val name: String,
 )
 
 @Serializable

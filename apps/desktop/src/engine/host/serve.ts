@@ -17,6 +17,7 @@ import { HostEnrollments } from "./enrollment";
 import { HostAutomationChoices } from "./automation";
 import { askHandoversAt, HandoverRequests, type AskHandovers, type HandoverRequestsOptions } from "./handover-requests";
 import { HostHandouts } from "./handouts";
+import { HostSentWork } from "./sent-work";
 import { HostHandovers } from "./handovers";
 import { hostSigned } from "./named-room";
 import { ServerHandovers } from "./server-handovers";
@@ -382,6 +383,7 @@ export function composeHostServices(
   }) : undefined;
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
   const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;
+  let heard = () => false;
   const adapter = sink.adapter = new HostAdapter({
     update,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
@@ -396,7 +398,7 @@ export function composeHostServices(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
-    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), fromServer: !!fromServer,
+    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });
@@ -416,8 +418,9 @@ export function composeHostServices(
       },
     } : {}),
   });
-  if (directory) bindings.onChange = workspaceId => {
-    try {
+  bindings.onChange = workspaceId => {
+    adapter.workspaceChanged();
+    if (directory) try {
       const binding = bindings.get(workspaceId);
       transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
     } catch { /* A failed notification cannot undo a committed workspace change. */ }
@@ -431,7 +434,12 @@ export function composeHostServices(
     catch { console.error("This host could not save whether it may update by itself. Check its free space and permissions."); }
   };
   updates();
-  if (directory) directory.onTaken = () => { updates(); adapter.elsewhereChecked(); };
+  if (directory) directory.onTaken = () => {
+    updates();
+    // The new list decides already, and refuses what can't be ended here. Everything else about it goes on.
+    try { adapter.elsewhereChecked(); }
+    catch { console.error("This host could not end what waits here from agents elsewhere. Check its free space and permissions."); }
+  };
   if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
   if (spaces && port instanceof RealHostEnginePort) {
@@ -465,7 +473,16 @@ export function composeHostServices(
     fromServer.options.ask ?? askHandoversAt(fromServer.directory.origin), (context, value) => hostSigned(fromServer.signer, context, value),
     { ...fromServer.options, identity: { hostId: options.hostId, profileId: options.profileId }, takes: () => adapter.takesHandovers(), clock: () => options.directory?.clock?.wall() ?? now() },
   );
-  if (inbox && handoverRequests) adapter.onHandoversEnd = (reason, accountId) => { if (inbox.end(reason, accountId)) handoverRequests.askNow(); };
+  if (inbox && handoverRequests) {
+    heard = () => handoverRequests.heard;
+    adapter.onHandoversEnd = (reason, accountId) => {
+      // Even when its questions to Zeros can't end, what waits here does.
+      try { if (inbox.end(reason, accountId)) handoverRequests.askNow(); }
+      catch { handoverRequests.broken(); }
+    };
+    adapter.watchHandovers(handoverId => { if (inbox.refresh(handoverId)) handoverRequests.askNow(); });
+    inbox.onChange = () => handoverRequests.askNow();
+  }
   if (directory && handoverRequests) {
     // What waited because this host couldn't tell who may do what.
     const renewed = directory.onRenewed;
@@ -495,6 +512,8 @@ export function hostServeSteps(options: {
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
   directory?: HostDirectoryOptions;
+  /** For an enrolled host: it asks Zeros for work that agents hand to it, and Zeros' own switch decides whether any comes. */
+  handovers?: HostHandoverOptions;
   mayAdmit?: () => Promise<void>;
   /** The host's own log of why operations failed (never sent to controllers). */
   diagnostic?: (entry: HostDiagnostic) => void;
@@ -531,6 +550,7 @@ export function hostServeSteps(options: {
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
       directory: options.directory,
+      ...(options.handovers ? { handovers: options.handovers } : {}),
       ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
     }),
   };

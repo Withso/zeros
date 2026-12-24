@@ -11,7 +11,7 @@
 // (17 Dec: duplicate tabs are fine; jumping to another tab was not).
 
 import type { SidebarDestination } from "./sidebar-navigation-history";
-import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { keepsDestination } from "../state/remote-workspace-catalog";
 
 export type ShellTabDestination = SidebarDestination | { readonly kind: "settings" };
 
@@ -254,8 +254,7 @@ function validDestination(value: unknown): ShellTabDestination | null {
     case "repo":
       return typeof record.projectId === "string" ? { kind: "repo", projectId: record.projectId } : null;
     case "workspace":
-      // A remote host's workspace is never reopened from saved tabs as Local.
-      return typeof record.folder === "string" && record.folder && !isRemoteDestinationValue(record.folder)
+      return typeof record.folder === "string" && record.folder && keepsDestination(record.folder)
         ? { kind: "workspace", folder: record.folder } : null;
     default:
       return null;
@@ -296,7 +295,7 @@ export function parseShellTabs(raw: string | null): ShellTabsState {
 export function serializeShellTabs(state: ShellTabsState): string {
   const tabs = state.tabs.flatMap((tab) => {
     const destination = tab.destination.kind === "settings" ? tab.beforeSettings : tab.destination;
-    if (!destination || (destination.kind === "workspace" && isRemoteDestinationValue(destination.folder))) return [];
+    if (!destination || (destination.kind === "workspace" && !keepsDestination(destination.folder))) return [];
     return [{ id: tab.id, destination, layout: tab.layout }];
   });
   const activeId = tabs.some((tab) => tab.id === state.activeId) ? state.activeId : tabs[tabs.length - 1]?.id ?? null;

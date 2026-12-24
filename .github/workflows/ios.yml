@@ -1,5 +1,7 @@
 name: iOS Simulator
 
+# Not a pull request check: about an hour on this runner. The author runs these steps on a Mac, or this workflow by
+# hand on the branch, before merging. `main` and every TestFlight build still run it.
 on:
   workflow_call:
   workflow_dispatch:

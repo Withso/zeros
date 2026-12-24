@@ -48,6 +48,9 @@ export interface DesignWorkspaceViewState {
   selectedNodeIds: string[];
   selectedTargets: readonly DesignSelectionTarget[];
   selectionEvent?: number;
+  /** Nothing is selected because it was deleted, not because a person cleared
+   * the selection: the frame is still the one at hand. */
+  selectionRemoved?: boolean;
   focusSelectionEvent?: number;
   ownerRevision?: number;
   /** Runtime-only count of explicit user page navigation during this app run. */
@@ -309,7 +312,7 @@ function pruneViews(
 function writeViews(views: Record<string, DesignWorkspaceViewState>): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(views, (key, value) => key === "focusSelectionEvent" || key === "selectionEvent" || key === "ownerRevision" || key === "directoryRevision" || key === "pageNavigationEvent" ? undefined : value));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(views, (key, value) => key === "focusSelectionEvent" || key === "selectionEvent" || key === "selectionRemoved" || key === "ownerRevision" || key === "directoryRevision" || key === "pageNavigationEvent" ? undefined : value));
   } catch {
     // Navigation persistence is best-effort in private/quota-limited storage.
   }
@@ -357,7 +360,7 @@ interface DesignWorkspaceUiStore {
     frame: string,
     nodeId: string | null,
     nodeIds?: readonly string[],
-    options?: { frameSelected?: boolean; owner?: DesignPageOwner; additive?: boolean; toggle?: boolean; explicit?: boolean },
+    options?: { frameSelected?: boolean; owner?: DesignPageOwner; additive?: boolean; toggle?: boolean; explicit?: boolean; removed?: boolean },
   ): void;
   consumeSelectionFocus(workspaceId: string, event: number): void;
   setSelectedTargets(workspaceId: string, targets: readonly DesignSelectionTarget[], options?: { owner?: DesignPageOwner; activeFrame?: string | null; explicit?: boolean; focusCanvas?: boolean }): void;
@@ -376,6 +379,9 @@ interface DesignWorkspaceUiStore {
   forgetWorkspace(workspaceId: string): void;
 }
 
+export const hasDesignSelection = (view: Pick<DesignWorkspaceViewState, "frameSelected" | "selectedNodeIds">): boolean =>
+  view.frameSelected || view.selectedNodeIds.length > 0;
+
 function updateWorkspaceView(
   current: Record<string, DesignWorkspaceViewState>,
   workspaceId: string,
@@ -392,6 +398,8 @@ function updateWorkspaceView(
   });
   next.focusSelectionEvent = patch.focusSelectionEvent ?? previous.focusSelectionEvent;
   next.selectionEvent = patch.selectionEvent ?? previous.selectionEvent;
+  next.selectionRemoved = !hasDesignSelection(next) && next.selectedFrame === previous.selectedFrame &&
+    (patch.selectionRemoved ? hasDesignSelection(previous) || previous.selectionRemoved : patch.selectionRemoved ?? previous.selectionRemoved) || undefined;
   next.pageNavigationEvent = patch.pageNavigationEvent ?? previous.pageNavigationEvent;
   next.directoryRevision = previous.directoryId !== next.directoryId
     ? ++nextDirectoryRevision : previous.directoryRevision;
@@ -501,6 +509,7 @@ export const useDesignWorkspaceUiStore = create<DesignWorkspaceUiStore>(
         return { byWorkspace: updateWorkspaceView(state.byWorkspace, workspaceId, {
           ...designSelectionPatch(targets, selectedFrame),
           selectionEvent: options?.explicit === false ? previous?.selectionEvent : ++nextSelectionEvent,
+          selectionRemoved: options?.removed ?? options?.explicit === false,
         }) };
       });
     },
@@ -518,6 +527,7 @@ export const useDesignWorkspaceUiStore = create<DesignWorkspaceUiStore>(
       set(state => ({ byWorkspace: updateWorkspaceView(state.byWorkspace, workspaceId, {
         ...designSelectionPatch(targets, options?.activeFrame ?? state.byWorkspace[workspaceId]?.selectedFrame ?? null),
         selectionEvent: options?.explicit === false ? state.byWorkspace[workspaceId]?.selectionEvent : ++nextSelectionEvent,
+        selectionRemoved: options?.explicit === false,
         ...(options?.focusCanvas ? { focusSelectionEvent: nextSelectionEvent } : {}),
       }) }));
     },
