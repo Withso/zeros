@@ -94,6 +94,7 @@ function ShownLayersCard({ workspaceId, active, zoomActionsRef, frameBounds, chi
 
     const leftWithFrame = followDesignCardFrame(card, settledIn.has(card), canvas, () => frame === null ? undefined : measure.frame(frame));
     const stopRest = observeDesignSelectionRest(surface, (state) => {
+      if (state === "value") return;
       if (frame !== null && state !== "rest" || leftWithFrame()) {
         // What the card itself changes must not take it from under the pointer.
         if (state === "changing" && element.matches(":hover")) return;

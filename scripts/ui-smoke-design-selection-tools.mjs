@@ -64,10 +64,10 @@ async function crowded({ page, check, tools, panel, back, shot }) {
   for (let step = 1; step <= 3; step += 1) {
     await page.mouse.move(field.x - 8 + step * 6, field.y + field.height / 2);
     await page.waitForTimeout(450);
-    steady.push(await tools.getAttribute("data-aside") === "" && await page.locator(SIZES).first().isVisible());
+    steady.push(await tools.getAttribute("data-aside") === "" && !await page.locator(SIZES).first().isVisible());
   }
   await page.keyboard.press("s");
-  check("a value pulled slowly keeps them away and shows the size, and S waits", steady.every(Boolean) && await panel.isVisible(), JSON.stringify(steady));
+  check("a value pulled slowly keeps them and the size away, and S waits", steady.every(Boolean) && await panel.isVisible(), JSON.stringify(steady));
   await page.mouse.up();
   await back();
 
@@ -223,7 +223,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     check("on a closed menu too", await layers.isVisible());
     await width.focus();
     await page.keyboard.press("Shift+ArrowUp");
-    check("a step in a field shows the size instead", await away() && await page.locator(SIZES).first().isVisible());
+    check("a step in a field puts them and the size away", await away() && !await page.locator(SIZES).first().isVisible());
     await back();
     await width.focus();
     selected = await outline();

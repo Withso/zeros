@@ -208,6 +208,7 @@ import {
   scrubDesignSteppedValue,
   withDesignPositionContext,
 } from "./design-style-values";
+import { tellDesignValueChange } from "./design-value-change";
 import { designPullRange, type DesignPullRange } from "./design-value-pull";
 import { designFieldMixed, designValuesMixed } from "./design-style-mixed";
 import { dispatchDesignWorkspaceShortcut } from "./design-workspace-shortcuts";
@@ -2540,6 +2541,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     ) => {
       const context = styleOwner.contextRef.current;
       if (currentStyleOwnerRef.current !== styleOwner) return;
+      if (context.workspaceId) tellDesignValueChange(context.workspaceId, "tried");
       const request: DesignStylePreviewRequest = { styles, perNode };
       const generation = context.active ? context.elementDetails?.sourceVersion ?? null : null;
       styleOwner.gesturePreview.ask(request, generation);
@@ -2745,12 +2747,14 @@ export const DesignInspector = React.memo(function DesignInspector({
    * the source was never written. A commit landing mid-cancel makes the runtime
    * reject the clear, and that must not surface as a page error. */
   const clearSelectedStylePreview = useCallback(async () => {
+    const { workspaceId } = styleOwner.contextRef.current;
+    if (workspaceId) tellDesignValueChange(workspaceId, "settled");
     try {
       await restoreSelectedStylePreview();
     } catch {
       // Speculative cleanup only.
     }
-  }, [restoreSelectedStylePreview]);
+  }, [restoreSelectedStylePreview, styleOwner]);
 
   const commitSelectedStyles = useCallback(
     (
@@ -2769,6 +2773,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       // prepares the rest at its turn. Other edits wait for current details.
       if (currentStyleOwnerRef.current !== styleOwner || !(context.active || (options?.gesture && context.editable)))
         return Promise.resolve();
+      if (context.workspaceId) tellDesignValueChange(context.workspaceId, "settled");
       styleOwner.gesturePreview.clear();
       // A held state is view only, answered or not: no value reaches the source.
       if (context.workspaceId && context.frame && designHeldStateHolds(context.workspaceId, context.frame.file, context.styleNodeIds))
@@ -3021,6 +3026,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       );
       const historyPending = () => (pendingHistoryByOwnerRef.current.get(historyOwnerKey) ?? 0) > 0;
       if (!isCurrentDesignPageOwner(owner) || historyPending()) return;
+      tellDesignValueChange(context.workspaceId, "tried");
       const intent = ++stylePreviewIntentRef.current;
       const runtimeState =
         useDesignRuntimeStore.getState().byWorkspace[context.workspaceId]
@@ -3076,6 +3082,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       const styleNodeIds = [...(options?.nodeIds ?? currentContext.styleNodeIds)];
       if (!workspaceId || !frame || styleNodeIds.length === 0)
         return Promise.resolve();
+      tellDesignValueChange(workspaceId, "settled");
       if (designHeldStateHolds(workspaceId, frame.file, styleNodeIds))
         return Promise.resolve();
       const capturedFrame = { ...frame };
