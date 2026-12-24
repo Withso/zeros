@@ -104,6 +104,16 @@ export async function runDesignCanvasMarksSmoke({ page, check }) {
   await expect(page.locator("[data-design-canvas-viewport]")).toBeFocused();
   check("a click opens the number, Enter keeps it and the canvas has the keyboard", true);
 
+  await expect(point("top-left")).toHaveAttribute("aria-valuenow", "12");
+  await point("top-left").focus();
+  for (const key of ["ArrowUp", "Shift+ArrowUp", "ArrowUp", "ArrowDown"]) await page.keyboard.press(key);
+  await expect.poll(() => radii()).toBe("23px 23px 23px 23px");
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => radii()).toBe("12px 12px 12px 12px");
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => radii()).toBe("0px 0px 0px 0px");
+  check("quick steps with the arrow keys are one undo", true);
+
   // 120 px from one gap to the next: close together at 30%.
   await view({ zoom: 0.3, panX: 200, panY: 200 });
   await page.waitForTimeout(500);
@@ -115,6 +125,19 @@ export async function runDesignCanvasMarksSmoke({ page, check }) {
   };
   const near = [await gaps(0.2), await gaps(0.6)];
   check("of gaps close together only the nearest has a mark", near.every((names) => names.length === 1) && near[0][0] !== near[1][0], JSON.stringify(near));
+
+  // A layer of 80 px has points, and still room to take hold of it.
+  const short = (await node("home-hero").evaluate((element) => Math.min(element.offsetWidth, element.offsetHeight)));
+  await view({ zoom: 82 / short, panX: 200, panY: 200 });
+  await page.waitForTimeout(500);
+  const slight = await outline("home-hero").boundingBox();
+  await page.mouse.move(slight.x + slight.width / 2, slight.y + slight.height / 2);
+  await expect(points).toHaveCSS("opacity", "1");
+  const free = await page.evaluate(({ x, y, height }) => [0.4, 0.5, 0.6].every((share) => !document.elementFromPoint(x + 16, y + height * share)?.closest("[data-design-radius-handle]")), slight);
+  check("on a small layer the points leave its middle free", free && await point("top-left").evaluate((dot) => Math.round(dot.getBoundingClientRect().width)) === 14, JSON.stringify(slight));
+  await view({ zoom: 78 / short, panX: 200, panY: 200 });
+  await expect(points).toHaveCount(0);
+  check("a layer that is smaller still has none", true);
 
   await view({ zoom: 0.6, panX: 300, panY: 90 });
   await page.waitForTimeout(500);

@@ -7,8 +7,8 @@ import { designResizeCursor } from "./design-canvas-cursors";
 import { designOverlayCounterTransform, designSelectionLocalDelta, type DesignSelectionBox, type DesignSelectionOverlayFrame } from "./design-canvas-math";
 import { createDesignGestureLoop } from "./design-gesture-loop";
 import {
-  DESIGN_RADIUS_CORNERS, designCornerPointsFit, designCornerPreviewStyles, designCornersHeld, designCornerStyles, designDrawnRadius,
-  designLayoutPixels, designRadiusBase, designRadiusCornerDelta, designRadiusDragValue, designSpacingEntryValue, type DesignRadiusCorner,
+  DESIGN_RADIUS_CORNERS, designCornerPreviewStyles, designCornersHeld, designCornerStyles, designDrawnRadius,
+  designRadiusBase, designRadiusCornerDelta, designRadiusDragValue, designRadiusHandleFits, designSpacingEntryValue, type DesignRadiusCorner,
 } from "./design-layout-tools";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { releaseDesignNodeStateOn } from "./state/design-held-state";
@@ -19,6 +19,12 @@ import { clearDesignNodeStylePreviewTransient, previewDesignNodeStylesTransient 
 /** A press that moves less than this is a click, which opens the number. */
 const PULL_THRESHOLD = 3;
 const LONGEST_ENTRY = 9999;
+/** Arrow keys on a point are one change until they rest for this long. */
+const STEPS_REST_MS = 500;
+/** Below this short side on the screen the points take less room for a press. */
+const ROOMY = 160;
+/** A row of the card lights them up on a layer that is too small to pull them. */
+const ROOM_TO_POINT = 52;
 const FALLING = designResizeCursor(45);
 const RISING = designResizeCursor(135);
 
@@ -38,7 +44,7 @@ const heldBy = (event: { altKey: boolean; shiftKey: boolean; metaKey: boolean; c
 
 /** The selected layer's four corner points. Each has one place inside its own
  * corner, for every radius and while it is pulled; only its color changes. */
-export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, wholeFrame, box, overlay, styles, spacingMarks, zoom, active, liveZoom, gestureCancelRef, canPull, onCommit }: {
+export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, wholeFrame, box, overlay, styles, zoom, active, liveZoom, gestureCancelRef, canPull, onCommit }: {
   workspaceId: string;
   frame: string;
   sourceVersion: string;
@@ -48,8 +54,6 @@ export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, 
   box: DesignSelectionBox;
   overlay: DesignSelectionOverlayFrame;
   styles: Record<string, string>;
-  /** The layer also shows marks for its padding. */
-  spacingMarks: boolean;
   zoom: number;
   active: boolean;
   /** The zoom as painted, ahead of `zoom` while the canvas moves. */
@@ -64,16 +68,33 @@ export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, 
   const [pull, setPull] = useState<{ corner: DesignRadiusCorner; corners: readonly DesignRadiusCorner[]; value: number } | null>(null);
   const [entry, setEntry] = useState<{ corner: DesignRadiusCorner; corners: readonly DesignRadiusCorner[]; draft: string; invalid?: boolean } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  /** What a key typed last, until the saved value arrives. */
-  const steppedRef = useRef<{ styles: Record<string, string>; corner: DesignRadiusCorner; value: number } | null>(null);
+  const closedRef = useRef<typeof entry>(null);
+  /** What the arrow keys reached last, until it is saved. */
+  const steppedRef = useRef<Record<DesignRadiusCorner, string> | null>(null);
+  /** Arrow keys that show on the canvas and are not saved yet. */
+  const stepsRef = useRef<{ timer: number; corner: DesignRadiusCorner; alone: boolean; save(): void } | null>(null);
+  const saveSteps = () => {
+    const steps = stepsRef.current;
+    if (!steps) return;
+    stepsRef.current = null;
+    window.clearTimeout(steps.timer);
+    steps.save();
+  };
+  const saveStepsRef = useRef(saveSteps);
+  saveStepsRef.current = saveSteps;
+  useEffect(() => () => saveStepsRef.current(), []);
   const emphasis = useDesignLayoutToolsEmphasis(designLayoutToolsKey(workspaceId, frame, nodeId));
 
   useEffect(() => {
     if (!active) return;
-    const hear = (event: globalThis.KeyboardEvent) => setHeld((before) => {
-      const next = heldBy(event);
-      return next.alt === before.alt && next.shift === before.shift && next.reach === before.reach ? before : next;
-    });
+    const hear = (event: globalThis.KeyboardEvent) => {
+      // Undo takes back what the arrows did, so it has to be saved by then.
+      if (event.type === "keydown" && !/^(Arrow|Shift|Alt)/.test(event.key)) saveStepsRef.current();
+      setHeld((before) => {
+        const next = heldBy(event);
+        return next.alt === before.alt && next.shift === before.shift && next.reach === before.reach ? before : next;
+      });
+    };
     const release = () => setHeld(NOTHING_HELD);
     window.addEventListener("keydown", hear, true);
     window.addEventListener("keyup", hear, true);
@@ -99,13 +120,8 @@ export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, 
   const pointed = DESIGN_RADIUS_CORNERS.filter((corner) =>
     emphasis?.some((name) => name === "border-radius" || name === `border-${corner}-radius`));
 
-  const screen = { width: overlay.width * zoom, height: overlay.height * zoom };
-  const padding = (side: "Top" | "Right" | "Bottom" | "Left", scale: number) =>
-    (designLayoutPixels(styles[`padding${side}`]) ?? 0) * scale * zoom;
-  const roomFor = designCornerPointsFit(screen.width, screen.height, spacingMarks && !pointed.length ? {
-    top: padding("Top", box.scaleY), right: padding("Right", box.scaleX),
-    bottom: padding("Bottom", box.scaleY), left: padding("Left", box.scaleX),
-  } : null);
+  const screen = Math.min(overlay.width, overlay.height) * zoom;
+  const roomFor = designRadiusHandleFits(overlay.width, overlay.height, zoom) || (pointed.length > 0 && screen >= ROOM_TO_POINT);
   if (!roomFor && !pull && !entry) return null;
 
   const lit = pull?.corners ?? entry?.corners ?? (over ? designCornersHeld(over, held) : pointed);
@@ -117,6 +133,7 @@ export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, 
     event.preventDefault();
     event.stopPropagation();
     gestureCancelRef.current?.();
+    saveSteps();
     setEntry(null);
     const base = designDrawnRadius(corner, radii, box.width, box.height), from = { x: event.clientX, y: event.clientY };
     const node = { workspaceId, frame, sourceVersion, nodeId };
@@ -183,18 +200,32 @@ export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, 
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
     event.stopPropagation();
-    const last = steppedRef.current, before = last?.styles === styles && last.corner === corner ? last.value : radii[corner];
+    const alone = event.altKey, steps = stepsRef.current;
+    if (steps && (steps.corner !== corner || steps.alone !== alone)) saveSteps();
+    const from = steppedRef.current ?? current;
+    const before = designRadiusBase(from[corner], box.width, box.height);
     const by = (event.shiftKey ? 10 : 1) * (["ArrowLeft", "ArrowDown"].includes(event.key) ? -1 : 1);
     const value = designRadiusDragValue(before, { x: by, y: by }, box.width, box.height);
     if (value === before) return;
-    steppedRef.current = { styles, corner, value };
-    void onCommit(designCornerStyles(designCornersHeld(corner, { alt: event.altKey, shift: false }), value, current));
+    const corners = designCornersHeld(corner, { alt: alone, shift: false }), preview = designCornerPreviewStyles(corners, value, from);
+    const reached = Object.fromEntries(DESIGN_RADIUS_CORNERS.map((name) => [name, preview[`border-${name}-radius`]])) as Record<DesignRadiusCorner, string>;
+    steppedRef.current = reached;
+    releaseDesignNodeStateOn(workspaceId, frame, nodeId);
+    publishDesignGestureLivePreview(workspaceId, frame, nodeId, preview);
+    void previewDesignNodeStylesTransient({ workspaceId, frame, sourceVersion, nodeId, styles: preview }).catch(() => {});
+    window.clearTimeout(stepsRef.current?.timer);
+    stepsRef.current = { timer: window.setTimeout(() => saveStepsRef.current(), STEPS_REST_MS), corner, alone,
+      save: () => void onCommit(designCornerStyles(corners, value, from)).finally(() => {
+        if (steppedRef.current === reached) steppedRef.current = null;
+      }) };
   };
 
   const closeEntry = (save: boolean, back?: HTMLElement) => {
-    if (!entry) return;
+    // Handing the keyboard back blurs the field, which asks again.
+    if (!entry || closedRef.current === entry) return;
     const value = save ? designSpacingEntryValue(entry.draft) : null;
     if (save && value === null) { setEntry({ ...entry, invalid: true }); return; }
+    closedRef.current = entry;
     setEntry(null);
     back?.closest<HTMLElement>("[data-design-canvas-viewport]")?.focus({ preventScroll: true });
     if (value === null) return;
@@ -209,6 +240,7 @@ export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, 
       data-pointed={pointed.length ? "" : undefined}
       data-busy={pull || entry ? "" : undefined}
       data-reach={held.reach && !pull && !entry ? "" : undefined}
+      data-tight={screen < ROOMY ? "" : undefined}
       className="zd-design-corner-points pointer-events-none absolute inset-0"
     >
       {DESIGN_RADIUS_CORNERS.map((corner) => {
@@ -235,6 +267,7 @@ export function DesignCornerPoints({ workspaceId, frame, sourceVersion, nodeId, 
             onPointerDown={(event) => press(event, corner)}
             onDoubleClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => step(event, corner)}
+            onBlur={saveSteps}
           >
             {entry?.corner === corner ? (
               <Input

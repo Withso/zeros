@@ -116,10 +116,6 @@ export function designSpacingEntryValue(draft: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-/** How far a corner point of the new Design tab stands inside its corner, in
- * screen pixels, whatever the radius. */
-export const DESIGN_CORNER_POINT = 16;
-
 /** The radius as it is drawn: corners that don't fit their side together are
  * all drawn smaller, so a pill written as 999 px is pulled from its real edge. */
 export function designDrawnRadius(corner: DesignRadiusCorner, radii: Record<DesignRadiusCorner, number>, width: number, height: number): number {
@@ -150,16 +146,6 @@ export function designCornerStyles(corners: readonly DesignRadiusCorner[], value
   const next = `${value}px`;
   if (DESIGN_RADIUS_CORNERS.every(corner => corners.includes(corner) || current[corner] === next)) return designUniformRadiusStyles(next);
   return Object.fromEntries(corners.map(corner => [`border-${corner}-radius`, next]));
-}
-
-/** Corner points leave the middle of the layer to move it, and on a small one
- * the marks of its padding come first. Sizes and padding in screen pixels. */
-export function designCornerPointsFit(width: number, height: number, padding: Record<"top" | "right" | "bottom" | "left", number> | null): boolean {
-  if (Math.min(width, height) < 2 * DESIGN_CORNER_POINT + 20) return false;
-  if (!padding) return true;
-  const mark = (value: number) => Math.max(value / 2, 12) - DESIGN_CORNER_POINT;
-  const clear = (across: number, value: number) => Math.hypot(across / 2 - DESIGN_CORNER_POINT, mark(value)) >= 24;
-  return clear(width, padding.top) && clear(width, padding.bottom) && clear(height, padding.left) && clear(height, padding.right);
 }
 
 /** A computed length in pixels, or null for anything that is not one (`auto`,

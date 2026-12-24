@@ -98,6 +98,15 @@
   z-index: var(--z-dropdown);
 }
 
+.zd-design-corner-points[data-tight] > .zd-design-corner-point {
+  margin: calc(9px * var(--design-canvas-inverse-zoom));
+  width: 14px;
+  height: 14px;
+}
+.zd-design-corner-points[data-tight] > .zd-design-corner-point::before {
+  inset: 3px;
+}
+
 .zd-design-corner-point:is([data-design-radius-handle="top-right"], [data-design-radius-handle="bottom-left"]) {
   cursor: var(--design-radius-nesw-cursor, nesw-resize);
 }
@@ -133,6 +142,10 @@
   background: var(--design-selection-label-bg);
   color: var(--design-selection-label-fg);
   pointer-events: none;
+}
+
+.zd-design-corner-points[data-tight] .zd-design-corner-value {
+  bottom: 17px;
 }
 
 .zd-design-corner-value:is(input) {
