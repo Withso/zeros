@@ -142,6 +142,72 @@ struct StoreTests {
         #expect(await launch(journal).status(of: row) == .idle)
     }
 
+    /// Someone renamed a workspace elsewhere: its document alone is read, once for a burst.
+    @Test func aChangeElsewhereReadsThatWorkspaceAlone() async throws {
+        let (owner, transport, store) = try await listed()
+        let row = try #require(store.documents.last), before = await transport.queries.count
+        await store.openWorkspace(owner.workspace(row.id))
+        let opened = await transport.detailReads.count
+        await transport.rename(row.id, to: "Renamed on the Mac")
+        for _ in 0..<3 { store.hinted(WorkspaceHint(organizationID: owner.organizationID, workspaceID: row.id.uppercased())) }
+        await store.hintsRead()
+        #expect(store.documents.first { $0.id == row.id }?.name == "Renamed on the Mac")
+        guard case .available(let open) = store.detail(owner.workspace(row.id))?.value else { Issue.record("not open"); return }
+        #expect(open.name == "Renamed on the Mac")
+        let after = await transport.queries.count, details = await transport.detailReads.count
+        #expect(after == before && details == opened + 1)
+    }
+
+    /// A workspace made elsewhere joins the list, and one of another organization or after the account left reads nothing.
+    @Test func aWorkspaceMadeElsewhereJoinsTheList() async throws {
+        let fixture = FixtureTransport()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let new = try #require(try await fixture.workspaces(owner, query: .init(organizationId: owner.organizationID)).workspaces.first?.id)
+        let transport = ListTransport { _, _ in try Self.noWorkspaces() }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
+        store.gathering = .zero
+        await store.load()
+        #expect(store.documents.isEmpty)
+        store.hinted(WorkspaceHint(organizationID: "other", workspaceID: new))
+        await store.hintsRead()
+        #expect(await transport.detailReads.isEmpty)
+        store.hinted(WorkspaceHint(organizationID: owner.organizationID, workspaceID: new))
+        await store.hintsRead()
+        #expect(store.documents.map(\.id) == [new])
+        store.invalidate()
+        store.hinted(WorkspaceHint(organizationID: owner.organizationID, workspaceID: new))
+        await store.hintsRead()
+        #expect(await transport.detailReads.count == 1)
+    }
+
+    /// More than one change, a deleted workspace, and a document that can't be read all ask the list, once.
+    @Test func otherChangesElsewhereReadTheList() async throws {
+        let (owner, transport, store) = try await listed()
+        let ids = store.documents.map(\.id)
+        func reads(_ hints: [WorkspaceHint]) async -> (lists: Int, details: Int) {
+            let lists = await transport.lists, details = await transport.detailReads.count
+            for hint in hints { store.hinted(hint) }
+            await store.hintsRead()
+            return (await transport.lists - lists, await transport.detailReads.count - details)
+        }
+        #expect(await reads(ids.prefix(2).map { WorkspaceHint(organizationID: owner.organizationID, workspaceID: $0) }) == (1, 0))
+        #expect(await reads([WorkspaceHint(organizationID: owner.organizationID, workspaceID: ids[0], deleted: true)]) == (1, 0))
+        await transport.failDetails(true)
+        #expect(await reads([WorkspaceHint(organizationID: owner.organizationID, workspaceID: ids[0])]) == (1, 1))
+    }
+
+    private func listed() async throws -> (OrganizationKey, ListTransport, WorkspaceStore) {
+        let fixture = FixtureTransport()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let transport = ListTransport { try await fixture.workspaces($0, query: $1) }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
+        store.gathering = .zero
+        await store.load()
+        return (owner, transport, store)
+    }
+
     /// The turn ended and the machine went to sleep while the stream was away: a list read since then says so.
     @Test func aMachineReadAsStoppedEndsTheWorkKnownBefore() async throws {
         let fixture = FixtureTransport()
@@ -1967,6 +2033,8 @@ private actor ListTransport: ShellTransport {
     }
     let list: @Sendable (OrganizationKey, CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse
     var queries: [CloudWorkspaceListQuery] = []
+    /// How often a list was read, whatever its number of pages.
+    var lists: Int { queries.count { $0.cursor == nil } }
 
     init(list: @escaping @Sendable (OrganizationKey, CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse) {
         self.list = list
@@ -2025,9 +2093,21 @@ private actor ListTransport: ShellTransport {
     }
 
     var detailReads: [ChatCacheKey.Workspace] = []
+    /// Another name for the workspace in its own document, whose list still gives the old one.
+    private var renamed: [String: String] = [:]
+    func rename(_ id: String, to name: String) { renamed[id] = name }
+    private var detailsFail = false
+    func failDetails(_ fails: Bool) { detailsFail = fails }
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
         detailReads.append(key)
-        return try await FixtureTransport().detail(key)
+        if detailsFail { throw CloudReadFailure.transient }
+        let reply = try await FixtureTransport().detail(key)
+        guard let name = renamed[key.workspaceID] else { return reply }
+        var body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(reply)) as? [String: Any])
+        var row = try #require(body["workspace"] as? [String: Any])
+        row["name"] = name
+        body["workspace"] = row
+        return try JSONDecoder().decode(CloudWorkspaceResponse.self, from: JSONSerialization.data(withJSONObject: body))
     }
 
     func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing {

@@ -48,6 +48,28 @@ struct AccountStreamTests {
         #expect(foreign.end.ready && foreign.end.accountStream == nil)
     }
 
+    @Test func aChangeNamesItsWorkspaceOnceAndOtherDataNamesNone() {
+        func hint(_ payload: String, after cursor: Int64 = 0) -> WorkspaceHint? {
+            var parser = SecurityEventParser(cursor: cursor)
+            for line in ["id: 8", "event: organization.data_changed", #"data: {"organizationId":"org","payload":\#(payload)}"#, ""] {
+                parser.consume(line)
+            }
+            return parser.end.hint
+        }
+        let renamed = #"{"resource":"cloud_workspace","workspaceId":"ws","change":"updated"}"#
+        #expect(hint(renamed) == WorkspaceHint(organizationID: "org", workspaceID: "ws"))
+        #expect(hint(renamed, after: 8) == nil)
+        #expect(hint(#"{"resource":"cloud_workspace","workspaceId":"ws","change":"deleted"}"#)?.deleted == true)
+        #expect(hint(#"{"resource":"cloud_workspace","workspaceId":"ws","change":"updated","detail":false}"#) == nil)
+        #expect(hint(#"{"resource":"repository_icon","workspaceId":"ws"}"#) == nil)
+        #expect(hint("{") == nil)
+
+        var parser = SecurityEventParser()
+        for line in ["id: 8", "event: organization.data_changed", #"data: {"organizationId":"org","payload":\#(renamed)}"#, "",
+                     "id: 9", "event: other", "data: {}", ""] { parser.consume(line) }
+        #expect(parser.end.hint == nil)
+    }
+
     @Test func nothingIsAskedBeforeReadyAndLiveIsRequestedOnlyWhenOffered() throws {
         let (_, effects) = try readyFollower()
         let frames = try sent(effects)

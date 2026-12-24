@@ -83,6 +83,10 @@ final class WorkspaceStore {
     private var savedPages: Set<ListFilter> = []
     private var savedDetails: Set<ChatCacheKey.Workspace> = []
     private var savedSessions: Set<ChatCacheKey.Workspace> = []
+    /// Changes the server spoke of that aren't read yet, and how long a burst of them gathers.
+    @ObservationIgnored private var hints: [WorkspaceHint] = []
+    @ObservationIgnored private var hintRead: Task<Void, Never>?
+    @ObservationIgnored var gathering = Duration.seconds(1)
     /// The account's saved View menu, read before Home's first read so that read asks for what it shows.
     @ObservationIgnored private var viewRead: Task<Void, Never>?
     /// With nothing active, Home says there are no workspaces only once the archived list was read too: unknown is never
@@ -271,13 +275,59 @@ final class WorkspaceStore {
             // Removed again while its data reopened: the later removal stands.
             if revoked[id]?.removal == removed.removal { revoked[id] = nil }
         }
-        for item in rows where confirmed[item.id].map({ $0.order <= order }) ?? true {
-            let creation = CloudWorkspaceDocument.instant(item.createdAt) ?? .distantPast
-            confirmed[item.id] = Record(order: order, document: item,
-                                        activity: CloudWorkspaceDocument.instant(item.activeAt) ?? creation,
-                                        creation: creation)
-        }
+        for item in rows { confirm(item, order) }
         return (rows, isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor)
+    }
+
+    private func confirm(_ row: CloudWorkspaceDocument, _ order: UInt64) {
+        guard confirmed[row.id].map({ $0.order <= order }) ?? true else { return }
+        let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? .distantPast
+        confirmed[row.id] = Record(order: order, document: row, activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation,
+                                   creation: creation)
+    }
+
+    /// The server says that a workspace changed. As on the Mac, what a burst of hints names is read once: the workspace
+    /// alone, or the list where more than one changed, one is gone, or its own read fails.
+    func hinted(_ hint: WorkspaceHint) {
+        guard valid, hint.organizationID.lowercased() == owner.organizationID.lowercased() else { return }
+        hints.append(hint)
+        guard hintRead == nil else { return }
+        hintRead = Task { [gathering] in
+            defer { hintRead = nil }
+            while !hints.isEmpty {
+                do { try await Task.sleep(for: gathering) } catch { return }
+                let burst = hints
+                hints = []
+                let named = Set(burst.map { $0.workspaceID.lowercased() })
+                // A list on its way may have left before the change: it is waited for, then read again.
+                let reading = page?.loading == true
+                if !reading, named.count == 1, let only = named.first, !burst.contains(where: \.deleted), await reread(only) { continue }
+                if reading { await load() }
+                await openHome(refresh: true)
+            }
+        }
+    }
+
+    /// Finishes once every hint so far is read.
+    func hintsRead() async { await hintRead?.value }
+
+    /// Reads one workspace's document into every list that is there. False where the list has to say what became of it.
+    private func reread(_ id: String) async -> Bool {
+        guard valid, revoked[id] == nil else { return false }
+        let key = owner.workspace(workspaceID(matching: id) ?? id)
+        order += 1
+        let order = order
+        guard let row = try? await transport.detail(key).workspace, row.id == key.workspaceID,
+              row.organizationId == owner.organizationID, valid, revoked[id] == nil else { return false }
+        confirm(row, order)
+        for (filter, list) in pages {
+            // Each list shows only the archived or active ones of its ids.
+            guard let page = list.value, !page.ids.contains(row.id), !filter.mine || row.creatorUserId == owner.account.accountID
+            else { continue }
+            list.retain(WorkspacePage(ids: page.ids + [row.id], confirmedAt: page.confirmedAt))
+        }
+        if case .available = details[key]?.value { details[key]?.retain(.available(row)) }
+        return true
     }
 
     /// Rows from the saved copy, under any row a read of this launch confirmed. A workspace whose access ended in

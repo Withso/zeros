@@ -23,6 +23,7 @@ final class NativeAccount {
     @ObservationIgnored private var verifying: Task<Void, Never>?
     @ObservationIgnored private var pathWatch: Task<Void, Never>?
     @ObservationIgnored private var onGap: (@Sendable () async -> Void)?
+    @ObservationIgnored private var onHint: (@Sendable (WorkspaceHint) async -> Void)?
     private(set) var auth: AuthSession?
     private(set) var live: LiveTransport?
     @ObservationIgnored private var eventTask: Task<Void, Never>?
@@ -78,9 +79,11 @@ final class NativeAccount {
         eventTask = nil
     }
 
-    func visibility(_ scene: ScenePhase, onGap: @escaping @Sendable () async -> Void) {
+    func visibility(_ scene: ScenePhase, onGap: @escaping @Sendable () async -> Void,
+                    onHint: @escaping @Sendable (WorkspaceHint) async -> Void) {
         guard phase == .signedIn, auth != nil else { stopEvents(); return }
         self.onGap = onGap
+        self.onHint = onHint
         if scene == .background {
             active = false
             // The account socket closes at once; only the security stream keeps its short grace.
@@ -102,10 +105,10 @@ final class NativeAccount {
 
     /// The security stream, which needs a checked sign-in.
     private func startEvents() {
-        guard phase == .signedIn, !unverified, active, let auth, let onGap, eventTask == nil else { return }
+        guard phase == .signedIn, !unverified, active, let auth, let onGap, let onHint, eventTask == nil else { return }
         eventTask = Task {
             await auth.monitorForeground(onFailure: { [weak self] error in await self?.stop(error) },
-                                         onGap: onGap, onOffer: { [weak self] url in await self?.stream?.offer(url) },
+                                         onGap: onGap, onHint: onHint, onOffer: { [weak self] url in await self?.stream?.offer(url) },
                                          canConnect: { [weak self] in await self?.active == true })
             if !Task.isCancelled { eventTask = nil }
         }

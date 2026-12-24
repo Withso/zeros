@@ -213,7 +213,9 @@ struct LiveTransportTests {
         let (_, native, _, _) = try await login(now: { clock.withLock { $0 } })
         let auth = try #require(native.auth)
         let url = "/v1/auth/events", headers = ["Content-Type": "text/event-stream"]
-        let first = "event: ready\ndata: {\"cursor\":0}\n\nid: 9\nevent: organization.data_changed\ndata: {}\n\nid: 10\n"
+        let hints = OSAllocatedUnfairLock(initialState: [WorkspaceHint]())
+        let change = #"{"organizationId":"\#(org)","payload":{"resource":"cloud_workspace","workspaceId":"\#(ws)","change":"updated"}}"#
+        let first = "event: ready\ndata: {\"cursor\":0}\n\nid: 9\nevent: organization.data_changed\ndata: \(change)\n\nid: 10\n"
         CloudProtocol.expect(url, Data(first.utf8), headers: headers) { request in
             #expect(request.value(forHTTPHeaderField: "Last-Event-ID") == nil)
         }
@@ -223,11 +225,13 @@ struct LiveTransportTests {
             #expect(request.value(forHTTPHeaderField: "Last-Event-ID") == "9")
         }
         await auth.monitorForeground(onFailure: { _ in Issue.record("Unexpected terminal failure") },
-                                     onGap: { Issue.record("Clean renewal is not a gap") }, canConnect: {
+                                     onGap: { Issue.record("Clean renewal is not a gap") },
+                                     onHint: { hint in hints.withLock { $0.append(hint) } }, canConnect: {
             let attempt = connections.withLock { $0 += 1; return $0 }
             if attempt == 2 { clock.withLock { $0.addTimeInterval(3550) } }
             return attempt <= 2
         })
+        #expect(hints.withLock { $0 } == [WorkspaceHint(organizationID: org, workspaceID: ws)])
         #expect(auth.diagnostics.screenCounts["Account events"] == 2)
         #expect(auth.diagnostics.screenCounts["Home"] == 1)
     }

@@ -633,6 +633,7 @@ public actor AuthSession {
 
     public func monitorForeground(onFailure: @Sendable (AuthFailure) async -> Void = { _ in },
                                   onGap: @escaping @Sendable () async -> Void = {},
+                                  onHint: @escaping @Sendable (WorkspaceHint) async -> Void = { _ in },
                                   onOffer: @escaping @Sendable (URL?) async -> Void = { _ in },
                                   canConnect: @Sendable () async -> Bool = { true }) async {
         guard let events, current != nil else { return }
@@ -646,9 +647,10 @@ public actor AuthSession {
                 var request = wire.config.prepare(URLRequest(url: wire.config.api.appending(path: "v1/auth/events")), bearer: issued.bearer)
                 request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 if let cursor { request.setValue(String(cursor), forHTTPHeaderField: "Last-Event-ID") }
-                let consumed: @Sendable (Int64, Bool) async -> Void = { [weak self] cursor, gap in
+                let consumed: @Sendable (Int64, Bool, WorkspaceHint?) async -> Void = { [weak self] cursor, gap, hint in
                     guard let self, await self.consume(cursor, generation: started) else { return }
                     if gap { await onGap() }
+                    if let hint { await onHint(hint) }
                 }
                 #if DEBUG
                 let observer = EventObserver(consumed: consumed, offered: onOffer, diagnostics: wire.diagnostics)

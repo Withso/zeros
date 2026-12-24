@@ -212,7 +212,7 @@ struct NativeAuthNetwork: Sendable {
                 let previous = stream.end.cursor
                 stream.consume(String(decoding: line, as: UTF8.self))
                 if stream.end.cursor != previous, let cursor = stream.end.cursor {
-                    await observer.consumed(cursor, stream.end.gap)
+                    await observer.consumed(cursor, stream.end.gap, stream.end.hint)
                 }
                 if stream.end.ready && !announced {
                     announced = true
@@ -236,10 +236,33 @@ struct SecurityEventEnd: Sendable {
     var accountStream: URL?
     var authorityHint = false
     var gap = false
+    var hint: WorkspaceHint?
+}
+
+/// The server's word that a workspace changed, which leaves out how. Its document says so, or without one the list.
+public struct WorkspaceHint: Sendable, Equatable {
+    public let organizationID: String
+    public let workspaceID: String
+    public let deleted: Bool
+
+    public init(organizationID: String, workspaceID: String, deleted: Bool = false) {
+        self.organizationID = organizationID
+        self.workspaceID = workspaceID
+        self.deleted = deleted
+    }
+
+    /// Nil for other data, and for a change that isn't in the workspace's document.
+    init?(_ data: Data) {
+        guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let organization = event["organizationId"] as? String, let payload = event["payload"] as? [String: Any],
+              payload["resource"] as? String == "cloud_workspace", let workspace = payload["workspaceId"] as? String,
+              payload["detail"] as? Bool != false else { return nil }
+        self.init(organizationID: organization, workspaceID: workspace, deleted: payload["change"] as? String == "deleted")
+    }
 }
 
 struct EventObserver: Sendable {
-    var consumed: @Sendable (Int64, Bool) async -> Void
+    var consumed: @Sendable (Int64, Bool, WorkspaceHint?) async -> Void
     var offered: @Sendable (URL?) async -> Void = { _ in }
     #if DEBUG
     var diagnostics: RequestDiagnostics
@@ -249,6 +272,7 @@ struct EventObserver: Sendable {
 struct SecurityEventParser {
     private(set) var end = SecurityEventEnd()
     private var event = ""
+    private var data = ""
     private var id: Int64?
     private var readyCursor: Int64?
     private var readyStream: String?
@@ -257,8 +281,9 @@ struct SecurityEventParser {
 
     mutating func consume(_ line: String) {
         if line.isEmpty {
-            defer { event = ""; id = nil; readyCursor = nil; readyStream = nil }
+            defer { event = ""; data = ""; id = nil; readyCursor = nil; readyStream = nil }
             end.gap = false
+            end.hint = nil
             if let id, let cursor = end.cursor, id <= cursor { return }
             if let id { end.cursor = id }
             if event == "ready" {
@@ -269,6 +294,7 @@ struct SecurityEventParser {
                     end.cursor = readyCursor
                 }
             }
+            if event == "organization.data_changed" { end.hint = WorkspaceHint(Data(data.utf8)) }
             if event == "session.revoked" || event == "account.revoked" { end.authorityHint = true }
             return
         }
@@ -280,6 +306,7 @@ struct SecurityEventParser {
             let body = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any]
             if let next = body?["cursor"] as? Int64, next >= 0 { readyCursor = next }
             readyStream = body?["accountStreamUrl"] as? String
+        case "data": data = value
         case "id":
             if let next = Int64(value), next >= 0 { id = next }
         default: break
