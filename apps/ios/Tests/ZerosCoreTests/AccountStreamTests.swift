@@ -236,6 +236,19 @@ struct AccountStreamTests {
         #expect(counts == [1, 256, 256])
     }
 
+    @Test func aWorkspaceWantedAgainBeforeItWasDroppedIsAskedForAnew() throws {
+        var (follower, _) = try readyFollower()
+        let target = AccountStreamTarget(organizationId: org, workspaceId: one)
+        #expect(follower.follow([], now: start.addingTimeInterval(1)) == [.followAt(start.addingTimeInterval(3))])
+        #expect(follower.follow([target], now: start.addingTimeInterval(2)) == [.followAt(start.addingTimeInterval(3))])
+        let frames = try sent(follower.resumeFollow(now: start.addingTimeInterval(3)))
+        #expect(frames.map { $0["type"] } == [.string("unsubscribe"), .string("subscribe")])
+        guard case .string(let id)? = frames.last?["id"] else { Issue.record("no id"); return }
+        let answer = #"{"type":"subscribed","id":"\#(id)","workspaces":[{"workspaceId":"\#(one)","history":true,"receipts":true,"#
+            + #""chats":[{"chatId":"chat","revision":0,"live":{"revision":2,"state":"working"}}]}],"refused":[],"more":false}"#
+        #expect(follower.receive(try frame(answer), now: start) == [.live([one: ["chat": .working]])])
+    }
+
     @Test func expiringRenewsOnlyWhenOfferedAndOnlyWithAFreshToken() throws {
         var (plain, _) = try readyFollower()
         #expect(plain.receive(.expiring, now: start).isEmpty)

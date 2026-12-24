@@ -156,6 +156,8 @@ public enum AccountStreamEffect: Sendable, Equatable {
 public struct AccountStreamFollower: Sendable {
     private var wanted: [String: String] = [:]
     private var excluded: Set<String> = []
+    /// Still sent by the server, but not taken: one wanted again before it was told is asked for anew.
+    private var leaving: Set<String> = []
     private var asked: Set<String> = []
     private var pages: [String: (workspaces: [String], answers: [String: AccountStreamAnswer?])] = [:]
     private var answered: Set<String> = []
@@ -185,7 +187,10 @@ public struct AccountStreamFollower: Sendable {
             next[target.workspaceId] = target.organizationId
         }
         guard next != wanted else { return [] }
-        for (id, org) in wanted where next[id] != org { forget(id) }
+        for (id, org) in wanted where next[id] != org {
+            forget(id)
+            if asked.remove(id) != nil { leaving.insert(id) }
+        }
         wanted = next
         excluded.removeAll()
         guard ready else { return [] }
@@ -233,6 +238,7 @@ public struct AccountStreamFollower: Sendable {
         case .state("resync"):
             live = true
             asked.removeAll()
+            leaving.removeAll()
             pages.removeAll()
             answered.removeAll()
             proven.removeAll()
@@ -364,12 +370,12 @@ public struct AccountStreamFollower: Sendable {
         sentAt.removeAll { $0 <= now.addingTimeInterval(-60) }
         var room = AccountStreamContract.requestsPerMinute - sentAt.count
         let add = wanted.keys.filter { !asked.contains($0) && !excluded.contains($0) }.sorted()
-        let remove = asked.filter { wanted[$0] == nil }.sorted()
+        let remove = leaving.sorted()
         var effects: [AccountStreamEffect] = []
         for batch in remove.chunks(AccountStreamContract.idsPerRequest) where room > 0 {
             room -= 1
             requests += 1
-            for workspace in batch { asked.remove(workspace); forget(workspace) }
+            leaving.subtract(batch)
             sentAt.append(now)
             effects.append(.send(Self.encode(["type": "unsubscribe", "id": "u\(requests)", "workspaces": batch])))
         }

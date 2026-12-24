@@ -89,6 +89,25 @@ struct StoreTests {
         #expect(await launch().status(of: row) == .idle)
     }
 
+    /// The turn ended and the machine went to sleep while the stream was away: a list read since then says so.
+    @Test func aMachineReadAsStoppedEndsTheWorkKnownBefore() async throws {
+        let fixture = FixtureTransport()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let store = WorkspaceStore(owner: owner, transport: ListTransport { try await fixture.workspaces($0, query: $1) }, now: { .now })
+        await store.load()
+        let row = try #require(store.documents.first { $0.machineAtRest && !$0.setupFailed })
+        let id = row.id.lowercased()
+        // Woken after that read, so the read says nothing about this turn.
+        store.setLive([id: ["chat": .working]])
+        store.setLive([:])
+        #expect(store.status(of: row) == .working && !store.stoppedSince(row.id))
+        await store.load()
+        #expect(store.status(of: row) == .idle && store.stoppedSince(row.id))
+        store.setLive([id: ["chat": .working]])
+        #expect(store.status(of: row) == .working)
+    }
+
     @Test func switchingOrganizationsReplacesScopeEvenWhenReturningToFirst() async throws {
         let app = AppDependencies.fixture()
         await app.session.open()
@@ -1415,6 +1434,9 @@ struct StoreTests {
         #expect(open.sender.busy && open.sender.atWork)
         registry.setLive([:]) { $0 }
         #expect(!open.sender.busy && open.sender.atWork && open.sender.canStop)
+        registry.machineStopped = { $0 == "workspace" }
+        #expect(!open.sender.atWork && !open.sender.canStop)
+        registry.machineStopped = { _ in false }
         // A chat opened meanwhile shows it too.
         let later = try #require(registry.store(for: ChatCacheKey(workspace: workspace, chatID: "other")))
         #expect(!later.sender.busy && later.sender.shownLive == .waiting)

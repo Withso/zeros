@@ -42,6 +42,9 @@ final class WorkspaceStore {
     /// live-v1 turn states of the chats that are not idle, by workspace then chat, as the account stream last knew them:
     /// while it is away an agent at work stays at work. Empty for a workspace at rest, nil for one never heard of.
     private(set) var live: [String: [String: AccountStreamLiveState]] = [:]
+    /// The workspaces the account stream speaks for now, and for those it left, the read order at that time.
+    private var spoken: Set<String> = []
+    @ObservationIgnored private var left: [String: UInt64] = [:]
     private var agentOptions: [ChatCacheKey.Workspace: Resource<AgentOptionsRead>] = [:]
     /// Workspaces whose access ended, by lowercase id, with the read order at removal. Only a list read sent after
     /// that can name one again.
@@ -326,6 +329,9 @@ final class WorkspaceStore {
 
     func setLive(_ snapshot: [String: [String: AccountStreamLiveState]]) {
         guard valid else { return }
+        let speaksFor = Set(snapshot.keys)
+        for id in spoken.subtracting(speaksFor) { left[id] = order }
+        if spoken != speaksFor { spoken = speaksFor }
         let changed = snapshot.filter { live[$0.key] != $0.value }
         guard !changed.isEmpty else { return }
         live.merge(changed) { $1 }
@@ -367,9 +373,17 @@ final class WorkspaceStore {
 
     /// The Mac sidebar's status for a row: failures and questions, then work, then a finish nobody has seen.
     func status(of row: CloudWorkspaceDocument) -> WorkspaceAgentStatus {
-        let id = row.id.lowercased()
+        let id = row.id.lowercased(), stopped = stoppedSince(row.id)
         return .of(machineFailed: row.machineFailed, setupFailed: row.setupFailed,
-                   live: live[id].map { Array($0.values) } ?? [], unread: unread.contains(id))
+                   live: (live[id] ?? [:]).values.filter { !stopped || $0 != .working }, unread: unread.contains(id))
+    }
+
+    /// Whether the machine was read as stopped after the stream last spoke for the workspace: the agent it knew at work
+    /// has ended then.
+    func stoppedSince(_ workspaceID: String) -> Bool {
+        let id = workspaceID.lowercased()
+        guard !spoken.contains(id), let record = confirmed[workspaceID], record.document.machineAtRest else { return false }
+        return record.order > left[id] ?? 0
     }
 
     /// Opening a workspace reads its finished turns, as bringing a chat on screen does on the Mac.

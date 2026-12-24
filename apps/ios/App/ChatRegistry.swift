@@ -201,6 +201,8 @@ final class ChatRegistry {
     private var places: [ChatCacheKey: String] = [:]
     /// Whether the account stream proves a workspace's live states now; nothing without one.
     var provesLive: @MainActor (String) -> Bool = { _ in false }
+    /// Whether a workspace's machine was seen stopped after the stream last spoke for it.
+    var machineStopped: @MainActor (String) -> Bool = { _ in false }
     /// Whether the phone has a usable network path. Observed, so Home's offline notice and its spoken line follow the
     /// path even while no chat is open.
     var online: Bool { path.online }
@@ -247,6 +249,7 @@ final class ChatRegistry {
             self.places[key] = place
         }
         store.sender.liveProven = { [weak self] in self?.provesLive(key.workspace.workspaceID) ?? false }
+        store.sender.machineStopped = { [weak self] in self?.machineStopped(key.workspace.workspaceID) ?? false }
         return store
     }
 

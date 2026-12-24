@@ -37,9 +37,8 @@ public struct WorkspaceUnread: Codable, Equatable, Sendable {
         let running = Set(chats.filter { $0.value == .working || $0.value == .waiting }.keys)
         let now = running.union(before.filter { chats[$0] == .queued })
         atWork[workspace] = now.isEmpty ? nil : now
-        // A new turn means someone went on from there.
-        if onScreen || !now.isSubset(of: before) { read(workspace) }
-        if !onScreen, before.subtracting(now).contains(where: { chats[$0] != .stopping }) { mark(workspace) }
+        if onScreen { return read(workspace) }
+        if before.subtracting(now).contains(where: { chats[$0] != .stopping }) { mark(workspace) }
     }
 
     public mutating func read(_ workspace: String) { unread.removeAll { $0 == workspace } }
@@ -71,6 +70,9 @@ extension CloudWorkspaceDocument {
         if case .known(.failed) = state { return true }
         return false
     }
+
+    /// Nothing runs on a machine that is stopped or on its way there.
+    public var machineAtRest: Bool { state == .known(.stopped) || state == .known(.stopping) }
 
     public var setupFailed: Bool { setup?.state == "failed" }
 }

@@ -49,8 +49,8 @@ struct WorkspaceStatusTests {
         // Stopped, parked on you, more waiting behind it, or never started.
         #expect(!after([.working, .stopping, nil]) && !after([.working, .waiting]) && !after([.working, .queued]))
         #expect(!after([.queued, nil]))
-        // A new turn means someone went on from there.
-        #expect(!after([.working, nil, .working]))
+        // A finish nobody saw stays unread, whatever comes after it.
+        #expect(after([.working, nil, .working]) && after([.working, nil, .working, .stopping, nil]))
     }
 
     @Test func oneAgentsFinishStaysUnreadWhileAnotherWorksOn() {

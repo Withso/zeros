@@ -88,7 +88,7 @@ final class ChatSender {
     /// The turn as the account stream last knew it, for the screen while the stream is away: an agent at work doesn't
     /// look idle for it. Only `live` decides what may be sent.
     var lastLive: AccountStreamLiveState?
-    var shownLive: AccountStreamLiveState? { live ?? lastLive }
+    var shownLive: AccountStreamLiveState? { live ?? (machineStopped() ? nil : lastLive) }
     /// The last post never reached the server.
     private(set) var unreachable = false
     /// The phone has a network path.
@@ -117,6 +117,8 @@ final class ChatSender {
     /// Whether the account stream proves this chat's live state now. While it is away an idle chat and one at work
     /// look the same, so only a proven idle turn counts as already finished.
     @ObservationIgnored var liveProven: @MainActor () -> Bool = { true }
+    /// Whether the machine was seen stopped after `lastLive`, which ends the turn it tells of.
+    @ObservationIgnored var machineStopped: @MainActor () -> Bool = { false }
     /// The post a send started, which a later send's may replace.
     @ObservationIgnored private(set) var posting: Task<Void, Never>?
 
