@@ -2,7 +2,7 @@ import * as React from "react";
 
 import { cn } from "@/renderer/shared/ui/cn";
 import { ControlIcon } from "@/renderer/shared/ui/control-icons";
-import { PullTrack, pullPast, pullRate, pullTo, type PullTrackProps } from "./pull-track";
+import { PullTrack, pullPast, pullRate, pullReach, type PullTrackProps } from "./pull-track";
 import { SegmentedControl } from "./segmented-control";
 import { Switch } from "./switch";
 
@@ -209,17 +209,18 @@ function PulledRangeRow({ label, value, min, max, step, unit, disabled = false, 
     letGo.current?.();
     const row = event.currentTarget, pointer = event.pointerId, began = event.clientX;
     const range = { min, max, rate: pullRate(row.clientWidth, min, max) };
-    let x = began, at = value, next = value, moved = false;
+    let before = 0, at = value, next = value, moved = false;
     const move = (point: PointerEvent) => {
       if (point.pointerId !== pointer) return;
       if (!moved) {
         if (Math.abs(point.clientX - began) < 3) return;
         moved = true;
-        x += Math.sign(point.clientX - began) * 3;
       }
-      at = pullTo(at, (point.clientX - x) * (point.altKey ? 0.1 : 1), range);
-      x = point.clientX;
-      const reached = stepped(at, min, max, point.shiftKey ? (step && step > 0 ? step : 1) * 10 : step);
+      const reach = pullReach(point.clientX - began);
+      at += (reach - before) * (point.altKey ? 0.1 : 1) * range.rate;
+      before = reach;
+      const back = Math.abs(at - value) < range.rate / 100;
+      const reached = back ? value : stepped(at, min, max, point.shiftKey ? (step && step > 0 ? step : 1) * 10 : step);
       setTrack({ from: value, value: reached, min, max, past: pullPast(at, range) });
       if (reached === next) return;
       next = reached;
