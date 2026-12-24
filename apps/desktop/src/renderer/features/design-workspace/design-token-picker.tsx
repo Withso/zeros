@@ -3,7 +3,7 @@
 // offers only the tokens of the field's own type, grouped by role.
 
 import React, { useMemo, useState } from "react";
-import { Check, Unlink } from "lucide-react";
+import { Check, Unlink } from "./design-icons";
 
 import { cn } from "../../shared/ui/cn";
 import {

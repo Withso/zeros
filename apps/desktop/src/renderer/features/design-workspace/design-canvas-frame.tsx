@@ -1,4 +1,3 @@
-import { Component as ComponentGlyph, Diamond } from "lucide-react";
 import React, { useCallback, useLayoutEffect } from "react";
 
 import type { DesignCanvasFrameWire } from "../../platform/git";
@@ -10,6 +9,7 @@ import { DESIGN_CANVAS_INVERSE_ZOOM, designCanvasScreenPixels } from "./design-c
 import type { DesignHighResolutionViewportTile } from "./design-canvas-math";
 import { DesignFrameLoadError, DesignFrameProblemLabel, DesignFrameProblemMark } from "./design-frame-load-error";
 import { DesignFrameCover, DesignFrameRenderSurface } from "./design-frame-render-surface";
+import { Component as ComponentGlyph, Diamond } from "./design-icons";
 import { DesignLayerHoverOverlay, designStrokeWidth } from "./design-workspace-overlays";
 import { designFrameMissingComponents, designFrameOptionsProblem } from "./state/design-component-parts";
 import type { DesignPreviewLevel, DesignPreviewOwner } from "./state/design-frame-previews";

@@ -6,7 +6,7 @@
 // no canvas mark.
 
 import { useEffect } from "react";
-import { Sparkles } from "lucide-react";
+import { Sparkles } from "./design-icons";
 
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { openFilePill, warmFilePill } from "../../shell/workbench/file-pill-navigation";

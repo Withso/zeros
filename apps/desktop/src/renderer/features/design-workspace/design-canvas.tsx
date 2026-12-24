@@ -18,12 +18,7 @@ import {
 
 // --- IMPORTS ---
 
-import {
-  Frame,
-  Image as ImageIcon,
-  SwatchBook,
-  Type,
-} from "lucide-react";
+import { Frame, Image as ImageIcon, SwatchBook, Type } from "./design-icons";
 import React, {
   useCallback,
   useEffect,

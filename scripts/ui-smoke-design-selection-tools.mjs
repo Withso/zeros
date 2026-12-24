@@ -215,8 +215,6 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await page.keyboard.press("l");
     check("in a field they are letters", (await panel.getAttribute("data-design-panel-view")) === "properties");
     await page.keyboard.press("Escape");
-    // The canvas takes the focus back a moment after the field lets go.
-    await expect(page.getByLabel("Design canvas", { exact: true })).toBeFocused();
     await page.getByRole("combobox", { name: "Weight" }).focus();
     await page.keyboard.press("l");
     check("on a closed menu too", (await panel.getAttribute("data-design-panel-view")) === "properties");

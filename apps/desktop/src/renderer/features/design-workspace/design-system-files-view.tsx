@@ -8,7 +8,18 @@
 // ============================================
 
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowRight, ArrowUpRight, Braces, ChevronRight, FileCode, FileImage, FileText, Folder, FolderOpen, Palette } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Braces,
+  ChevronRight,
+  FileCode,
+  FileImage,
+  FileText,
+  Folder,
+  FolderOpen,
+  Palette,
+} from "./design-icons";
 
 import { Button, ListRow, type ListRowProps } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";

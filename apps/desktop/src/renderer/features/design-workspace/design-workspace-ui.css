@@ -1958,6 +1958,15 @@
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 3v18'/%3E%3C/svg%3E");
 }
 
+/* The same two marks from the new tab's icon set (design-icons.tsx). */
+:root[data-design-icons] .zd-field:is([data-design-origin="forced"], [data-design-origin="control"])::after {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2 2 12 12'%3E%3Cpath d='M7.5 10.5v-2a.5.5 0 0 1 1 0v2a.5.5 0 0 1-1 0m.5-8a2 2 0 0 1 2 2v1.517l.126.005c.281.023.54.072.782.196a2 2 0 0 1 .874.874c.124.242.173.501.195.782C12 8.149 12 8.489 12 8.9v1.2c0 .411 0 .75-.023 1.026-.022.281-.071.54-.195.782a2 2 0 0 1-.874.874c-.242.124-.501.173-.782.195C9.851 13 9.511 13 9.1 13H6.9c-.411 0-.75 0-1.026-.023-.281-.022-.54-.071-.782-.195a2 2 0 0 1-.874-.874c-.124-.242-.173-.501-.196-.782C4 10.851 4 10.511 4 10.1V8.9c0-.411 0-.75.022-1.026.023-.281.072-.54.196-.782a2 2 0 0 1 .874-.874c.242-.124.501-.173.782-.196L6 6.017V4.5a2 2 0 0 1 2-2M6.9 7c-.428 0-.72 0-.945.019-.219.017-.33.05-.41.09a1 1 0 0 0-.436.437c-.04.078-.073.19-.09.41C5 8.18 5 8.471 5 8.9v1.2c0 .428 0 .72.019.945.017.219.05.331.09.41.096.187.249.34.437.436.078.04.19.072.41.09.224.019.516.019.944.019h2.2c.428 0 .72 0 .945-.019.219-.018.331-.05.41-.09a1 1 0 0 0 .436-.437c.04-.078.072-.19.09-.41.019-.224.019-.516.019-.944V8.9c0-.428 0-.72-.019-.945-.018-.219-.05-.33-.09-.41a1 1 0 0 0-.437-.436c-.078-.04-.19-.073-.41-.09A13 13 0 0 0 9.1 7zM8 3.5a1 1 0 0 0-1 1V6h2V4.5a1 1 0 0 0-1-1'/%3E%3C/svg%3E");
+}
+
+:root[data-design-icons] .zd-field[data-design-theme-mark]::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2 2 12 12'%3E%3Cpath d='M13 8a5 5 0 0 0-5-5v10a5 5 0 0 0 5-5m1 0A6 6 0 1 1 2 8a6 6 0 0 1 12 0'/%3E%3C/svg%3E");
+}
+
 .zd-field:is([data-design-origin="forced"], [data-design-origin="control"])[data-design-theme-mark]::before {
   right: calc(var(--zd-field-mark-size) + 10px);
 }

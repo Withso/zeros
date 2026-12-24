@@ -12,7 +12,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { MessageSquarePlus, RotateCcw } from "lucide-react";
+import { MessageSquarePlus, RotateCcw } from "./design-icons";
 
 import { cn } from "../../shared/ui/cn";
 import { isKeyboardNavigationActive } from "../../shared/ui/focus-navigation";

@@ -21,7 +21,7 @@ import { DesignPageTools, useDesignCanvasAsk } from "./design-page-tools";
 import { DesignInlineTextEditor, type NewInlineTextEdit } from "./design-inline-text-editor";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Button } from "../../shared/ui/primitives";
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { Check, Component, Maximize, Pencil, RefreshCw } from "lucide-react";
+import { Check, Component, FitView, Pencil, RefreshCw } from "./design-icons";
 import type { DesignPreviewClient, PreviewDirectory, PreviewPage } from "./design-preview-client";
 import { SceneSheetCache } from "./design-scene-cache";
 import { DesignPictureSelection } from "./design-picture-selection";
@@ -454,7 +454,7 @@ export function DesignPictureCanvas({
               askRequested={ask.askRequested} toggleAsk={ask.toggleAsk} /> : <>
             <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
             <DesignToolbarButton label="Fit all frames" shortcut="⇧1" tooltipSide="top"
-              onClick={() => actions.current?.zoomToFit()}><Maximize /></DesignToolbarButton>
+              onClick={() => actions.current?.zoomToFit()}><FitView /></DesignToolbarButton>
             </>}
           </DesignCanvasTools>
         )}

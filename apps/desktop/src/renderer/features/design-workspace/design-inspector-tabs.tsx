@@ -1,4 +1,4 @@
-import { Play, Square } from "lucide-react";
+import { Play, Stop } from "./design-icons";
 import type { ReactNode } from "react";
 import { IconButton, Tooltip, PanelHeader, TabsList, TabsTrigger } from "../../shared/ui/primitives";
 import { PanelHeaderActions } from "../../shared/ui/primitives/panel-header";
@@ -83,7 +83,7 @@ export function DesignPlaybackButton({ file, label, stop, disabled, toggle }: {
           follow(10);
         }}
       >
-        {stop ? <Square className="fill-current" /> : <Play />}
+        {stop ? <Stop className="fill-current" /> : <Play />}
       </IconButton>
     </Tooltip>
   );

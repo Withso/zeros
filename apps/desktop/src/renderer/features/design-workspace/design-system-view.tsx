@@ -11,9 +11,10 @@
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, ArrowUpRight, Bold, BookOpen, CircleAlert, Box, Folder, Hash, Image as ImageIcon, Layers, Layers2, Palette, Plus,
-  RectangleHorizontal, RefreshCw, Ruler, Search, Sparkles, SquareRoundCorner, StickyNote, Timer, Type, X, type LucideIcon,
-} from "lucide-react";
+  ArrowLeft, ArrowUpRight, Bold, BookOpen, CircleAlert, ComponentsSection, ControlSizeSection, Folder, Hash,
+  Image as ImageIcon, Palette, Plus, RefreshCw, Search, ShadowSection, SpacingSection, Sparkles, SquareRoundCorner,
+  StickyNote, Timer, Type, X, ZIndexSection, type DesignIcon,
+} from "./design-icons";
 
 import { renderMarkdown } from "../agent/markdown";
 import { Button, IconButton, Input, ListRow, Tooltip, toast } from "../../shared/ui/primitives";
@@ -64,19 +65,19 @@ const SCALE_LABELS: Readonly<Record<(typeof SCALE_ORDER)[number], string>> = {
   zIndex: "Z index",
   duration: "Duration",
 };
-const SECTION_ICONS: Readonly<Record<string, LucideIcon>> = {
+const SECTION_ICONS: Readonly<Record<string, DesignIcon>> = {
   overview: BookOpen,
   color: Palette,
   colors: Palette,
   typography: Type,
-  spacing: Ruler,
+  spacing: SpacingSection,
   radius: SquareRoundCorner,
-  shadow: Layers2,
+  shadow: ShadowSection,
   fontWeight: Bold,
-  controlSize: RectangleHorizontal,
-  zIndex: Layers,
+  controlSize: ControlSizeSection,
+  zIndex: ZIndexSection,
   duration: Timer,
-  components: Box,
+  components: ComponentsSection,
   assets: ImageIcon,
   files: Folder,
 };

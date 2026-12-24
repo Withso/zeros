@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { Frame, Square, Type, ChevronDown, Hand, MousePointer2, SlidersHorizontal } from "lucide-react";
+import { Frame, Square, Type, ChevronDown, Hand, MousePointer2, StylePanel } from "./design-icons";
 import { cn } from "../../shared/ui/cn";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
@@ -196,7 +196,7 @@ export function DesignPanelToggle({ active, panelVisible, workspaceId, findings,
         aria-keyshortcuts={"Meta+\\ Control+\\"}
         onClick={onTogglePanel}
       >
-        <SlidersHorizontal />
+        <StylePanel />
         {findings?.total ? (
           <span
             data-design-page-findings={findings.errors ? "error" : "warning"}

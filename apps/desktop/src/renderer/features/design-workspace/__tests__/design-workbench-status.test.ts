@@ -51,6 +51,7 @@ vi.mock("../../../state/local-main-workspace", () => ({
 vi.mock("../../../state/use-projects", () => ({
   useProjectForFolder: () => ({ id: "repo", isGitRepository: true }),
 }));
+vi.mock("../../settings/internal-features", () => ({ useInternalFeatureActive: () => false }));
 vi.mock("../design-workspace", () => ({
   DesignWorkspaceColumn: () => createElement("div", null, "Confirmed canvas"),
 }));
