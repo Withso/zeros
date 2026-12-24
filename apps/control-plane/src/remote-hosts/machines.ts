@@ -18,6 +18,7 @@ import {
   type RemoteMachinePersonSchema, type RemoteMachineProjectSchema, type RemoteMachineSettingsSchema,
 } from "./machine-contract.js";
 import type { MachineScope, RemoteMachineSignals } from "./machine-signals.js";
+import { requireNotPaused } from "./pause.js";
 import { MAY_CONNECT } from "./staff.js";
 
 type Input<T extends z.ZodType> = z.infer<T>;
@@ -211,6 +212,8 @@ export class RemoteMachines {
     return withSystemTx(this.pool, async tx => {
       const machine = (await tx.query<MachineRow>("SELECT * FROM remote_machines WHERE id = $1 FOR NO KEY UPDATE", [machineId])).rows[0];
       if (!machine) throw proofInvalid();
+      // One that was removed is still told so.
+      if (!machine.released_at) await requireNotPaused(tx);
       const all = await factsOf(tx, machine), facts = formats.newest < 2 ? inFormatOne(all) : all, format = needsFormatTwo(facts) || formats.oldest > 1 ? 2 : 1;
       // Of what this host is told, so a host that begins to read more is told more under a new number.
       const digest = createHash("sha256").update(JSON.stringify(format === 1 ? facts : [format, facts])).digest();

@@ -39,6 +39,8 @@ const ENDING = [
   "POST /v1/remote-hosts/machines/:machine/release",
   "POST /v1/remote-hosts/relay/remove",
 ];
+/** The switch for everybody, for a platform owner alone. */
+const SWITCH = ["GET /v1/remote-hosts/pause", "PUT /v1/remote-hosts/pause"];
 
 const database = process.env.TEST_DATABASE_URL;
 describe.skipIf(!database)("connected computers in Alpha", () => {
@@ -57,15 +59,15 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
   afterAll(async () => { await pool.end(); await new Promise(done => jwks.close(done)); });
   beforeEach(async () => { await resetMigratedTestDatabase(pool); });
 
-  function service() {
+  function service(on = pool) {
     const config = loadConfig(env), keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
-    const devices = new CloudLocalDevices(pool), requests = new CloudLocalCommands(pool, keys, devices), machines = new CloudDeviceMachines(pool);
+    const devices = new CloudLocalDevices(on), requests = new CloudLocalCommands(on, keys, devices), machines = new CloudDeviceMachines(on);
     requests.machineTargets = requests.workspaceTargets = true;
-    return createApp(config, pool, { from: null, token: null, apiUrl: "", inviteLinkBase: "" }, {
-      remoteMachines: new RemoteMachines(pool, directorySigner(config.remoteMachines!.secrets), new RemoteMachineSignals(pool)),
-      remoteGithub: new RemoteGithubAccess(pool, keys, { appId: 1, apiBaseUrl: "https://github.example.test", clientId: "id", clientSecret: "secret" }, async () => null),
-      cloudV2: { routes: { store: new CloudV2Store(pool), computers: {}, bridgeBaseUrl: "wss://api.example.test", promptOutbox: true, machinePasses: new CloudMachinePasses(pool),
-        deviceMachines: machines, devicePairings: new CloudDevicePairings(pool, devices), fileLinks: new CloudFileLinks(pool),
+    return createApp(config, on, { from: null, token: null, apiUrl: "", inviteLinkBase: "" }, {
+      remoteMachines: new RemoteMachines(on, directorySigner(config.remoteMachines!.secrets), new RemoteMachineSignals(on)),
+      remoteGithub: new RemoteGithubAccess(on, keys, { appId: 1, apiBaseUrl: "https://github.example.test", clientId: "id", clientSecret: "secret" }, async () => null),
+      cloudV2: { routes: { store: new CloudV2Store(on), computers: {}, bridgeBaseUrl: "wss://api.example.test", promptOutbox: true, machinePasses: new CloudMachinePasses(on),
+        deviceMachines: machines, devicePairings: new CloudDevicePairings(on, devices), fileLinks: new CloudFileLinks(on),
         deviceApprovals: { requests, machines, workspaces: new CloudWorkspaceCommands(requests, async () => {}) } },
       workers: { store: {} }, proxy: { store: {}, logins: () => {} } },
     } as unknown as CreateAppDependencies);
@@ -74,33 +76,80 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
     const subject = "user_" + randomUUID();
     const bearer = await new SignJWT({ sid: randomUUID(), client_id: env.AUTH_DESKTOP_CLIENT_ID, "https://zeros.build/email": `${subject}@example.test`, "https://zeros.build/email_verified": true })
       .setProtectedHeader({ alg: "RS256", kid: "fixture" }).setIssuer(env.AUTH_ISSUER!).setAudience(env.AUTH_AUDIENCE!).setSubject(subject).setJti(randomUUID()).setIssuedAt().setExpirationTime("1h").sign(privateKey);
-    const call = async (method: string, path: string) => {
-      const reply = await app.request(path, { method, headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }) });
+    const call = async (method: string, path: string, body: unknown = {}) => {
+      const reply = await app.request(path, { method, headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, ...(method === "GET" ? {} : { body: JSON.stringify(body) }) });
       return { status: reply.status, body: await reply.json().catch(() => null) as { error?: { code?: string }; user?: { id: string } } | null };
     };
     return { call, id: (await call("GET", "/v1/me")).body!.user!.id };
   }
 
+  const routesOf = (app: ReturnType<typeof service>) =>
+    [...new Set(app.routes.filter(route => route.method !== "ALL" && OURS.test(route.path)).map(route => `${route.method} ${route.path}`))].sort();
+  /** Which routes answer this person with `code`. */
+  async function answering(app: ReturnType<typeof service>, role: string | null, code: string) {
+    const { id, call } = await person(app), found: string[] = [], statuses = new Set<number>();
+    await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [id, role]);
+    for (const route of routesOf(app)) {
+      const [method, path] = route.split(" ") as [string, string];
+      const { status, body } = await call(method, path.replace(/:[a-z]+/gi, () => randomUUID()));
+      if (body?.error?.code === code) { statuses.add(status); found.push(route); }
+    }
+    return { found, statuses: [...statuses] };
+  }
+
   it("ask for the staff role on every route, except where something is only taken away", async () => {
-    const app = service(), routes = [...new Set(app.routes.filter(route => route.method !== "ALL" && OURS.test(route.path)).map(route => `${route.method} ${route.path}`))].sort();
-    expect(routes).toEqual(expect.arrayContaining([...BY_KEY, ...ENDING, "GET /v1/remote-hosts/machines", "GET /v1/remote-hosts/relay/issuer", "POST /v1/remote-hosts/pull-request",
+    const app = service(), routes = routesOf(app);
+    expect(routes).toEqual(expect.arrayContaining([...BY_KEY, ...ENDING, ...SWITCH, "GET /v1/remote-hosts/machines", "GET /v1/remote-hosts/relay/issuer", "POST /v1/remote-hosts/pull-request",
       "GET /v1/cloud-v2/machines", "GET /v1/cloud-v2/device-approvals", "GET /v1/cloud-v2/file-links", "POST /v1/cloud-v2/device-pairings/redeem"]));
-    const refused = async (role: string | null) => {
-      const { id, call } = await person(app);
-      await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [id, role]);
-      const found: string[] = [];
-      for (const route of routes) {
-        const [method, path] = route.split(" ") as [string, string];
-        const { status, body } = await call(method, path.replace(/:[a-z]+/gi, () => randomUUID()));
-        if (body?.error?.code === "remote_machines_not_available") { expect(status).toBe(403); found.push(route); }
-      }
-      return found;
-    };
-    const asking = routes.filter(route => !BY_KEY.includes(route) && !ENDING.includes(route));
+    const refused = (role: string | null) => answering(app, role, "remote_machines_not_available");
+    const asking = { found: routes.filter(route => ![...BY_KEY, ...ENDING, ...SWITCH].includes(route)), statuses: [403] };
     expect(await refused(null)).toEqual(asking);
     expect(await refused("support_admin")).toEqual(asking);
-    expect(await refused("developer")).toEqual([]);
-    expect(await refused("platform_owner")).toEqual([]);
+    expect(await refused("developer")).toEqual({ found: [], statuses: [] });
+    expect(await refused("platform_owner")).toEqual({ found: [], statuses: [] });
+  }, 60_000);
+
+  it("are paused for everybody by one switch of a platform owner's: reading and taking away stay open, on every route", async () => {
+    const app = service(), routes = routesOf(app), owner = await person(app), other = await person(app), path = "/v1/remote-hosts/pause";
+    await pool.query("UPDATE users SET staff_role='platform_owner', display_name='Arun' WHERE id=$1", [owner.id]);
+    for (const role of [null, "support_admin", "developer"]) {
+      await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [other.id, role]);
+      expect([(await other.call("GET", path)).status, (await other.call("PUT", path, { paused: true, reason: null })).status]).toEqual([404, 404]);
+    }
+    expect((await owner.call("GET", path)).body).toEqual({ paused: false, byServer: false, changedAt: null, changedBy: null, reason: null });
+    expect((await owner.call("PUT", path, { paused: true })).status).toBe(400);
+
+    const paused = await owner.call("PUT", path, { paused: true, reason: "A rehearsal" });
+    expect(paused).toMatchObject({ status: 200, body: { paused: true, byServer: false, changedAt: expect.any(String), changedBy: "Arun", reason: "A rehearsal" } });
+    const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
+    const protocol = await import(new URL("remote-machines.ts", root).href) as { RemoteAccessPauseSchema: { parse(value: unknown): unknown } };
+    expect(protocol.RemoteAccessPauseSchema.parse(paused.body)).toEqual(paused.body);
+    // Pressed again, it still says who paused it first, and since when.
+    expect((await owner.call("PUT", path, { paused: true, reason: "Again" })).body).toEqual(paused.body);
+    // A paired computer's own reading waits too, as its stream does.
+    const own = "GET /v1/cloud-v2/machines/:machineId/approver-revocations";
+    const still = { found: routes.filter(route => (route === own || !route.startsWith("GET ")) && ![...BY_KEY, ...ENDING, ...SWITCH].includes(route)), statuses: [503] };
+    expect(still.found).toEqual(expect.arrayContaining(["POST /v1/remote-hosts/relay/ticket", "POST /v1/cloud-v2/device-pairings/redeem", "POST /v1/cloud-v2/file-links/:id/resume"]));
+    expect(await answering(app, "developer", "remote-access-paused")).toEqual(still);
+    expect(await answering(app, "platform_owner", "remote-access-paused")).toEqual(still);
+    expect((await answering(app, null, "remote-access-paused")).found).toEqual([]);
+
+    expect((await owner.call("PUT", path, { paused: false, reason: null })).body).toMatchObject({ paused: false, reason: null });
+    expect((await answering(app, "developer", "remote-access-paused")).found).toEqual([]);
+  }, 60_000);
+
+  it("are paused by the server's own setting too, which the switch can't end", async () => {
+    const open = service();
+    env.REMOTE_MACHINES_ENABLED = "paused";
+    const own = new pg.Pool({ connectionString: database, max: 2 });
+    try {
+      const app = service(own), owner = await person(app);
+      await pool.query("UPDATE users SET staff_role='platform_owner' WHERE id=$1", [owner.id]);
+      expect((await owner.call("PUT", "/v1/remote-hosts/pause", { paused: false, reason: null })).body).toMatchObject({ paused: false, byServer: true });
+      expect((await owner.call("POST", "/v1/remote-hosts/relay/ticket")).body).toMatchObject({ error: { code: "remote-access-paused" } });
+      // A service without the setting isn't.
+      expect((await answering(open, "developer", "remote-access-paused")).found).toEqual([]);
+    } finally { env.REMOTE_MACHINES_ENABLED = "on"; await own.end(); }
   }, 60_000);
 
   it("read the role at each request, and have an issuer that calls itself Alpha's", async () => {

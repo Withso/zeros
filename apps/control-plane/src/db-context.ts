@@ -59,10 +59,21 @@ function personalDatabaseContext(context: string, enabled: boolean): string {
   // ownership: an inherited connection setting never turns it on.
   return `${context}, set_config('app.cloud_personal', '${enabled ? "1" : "0"}', true)`;
 }
+
+const paused = new WeakSet<object>();
+/** REMOTE_MACHINES_ENABLED=paused: this process's own half of remote_access_paused() (0361). */
+export function configureRemoteAccessPaused(pool: object, enabled: boolean) {
+  if (enabled) paused.add(pool); else paused.delete(pool);
+}
+const pausedDatabaseContext = (context: string) => `${context}, set_config('app.remote_access_paused', '1', true)`;
 export const DATABASE_CONTEXT_STATEMENTS: ReadonlySet<string> = new Set(
   [SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, PROTOCOL_DATABASE_CONTEXT].flatMap(context =>
     [context, ownershipDatabaseContext(context, false), ownershipDatabaseContext(context, true),
-      ...[false, true].flatMap(owned => [false, true].map(enabled => personalDatabaseContext(ownershipDatabaseContext(context, owned), enabled)))]));
+      ...[false, true].flatMap(owned => [false, true].flatMap(enabled => {
+        const configured = personalDatabaseContext(ownershipDatabaseContext(context, owned), enabled);
+        return [configured, pausedDatabaseContext(configured)];
+      }))]));
 export function configuredDatabaseContext(pool: object, context: string): string {
-  return personalDatabaseContext(ownershipDatabaseContext(context, ownership.has(pool)), personal.has(pool));
+  const configured = personalDatabaseContext(ownershipDatabaseContext(context, ownership.has(pool)), personal.has(pool));
+  return paused.has(pool) ? pausedDatabaseContext(configured) : configured;
 }

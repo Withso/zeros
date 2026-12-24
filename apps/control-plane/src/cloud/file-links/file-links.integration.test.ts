@@ -807,6 +807,23 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(t.fake(t.destination).files.get("a.md")).toBe("a");
   });
 
+  it("stands still while connections are paused, and goes on by itself afterwards", async () => {
+    const t = await setup(), pause = (paused: boolean) => pool.query("INSERT INTO remote_access_pause(paused) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET paused=excluded.paused", [paused]);
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("a.md", "a");
+    const { body } = await t.create(["a.md"]);
+    await t.again(body.id);
+    t.fake(t.source).files.set("a.md", "b");
+    await pause(true);
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.get("a.md")).toBe("a");
+    expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active" });
+    expect((await t.call(`/${body.id}/paths`, "POST", { add: ["b.md"] })).status).toBe(503);
+    await pause(false);
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.get("a.md")).toBe("b");
+  });
+
   it("a link never wakes a workspace, and its passes don't count as activity", async () => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);

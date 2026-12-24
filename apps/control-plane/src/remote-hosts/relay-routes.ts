@@ -9,6 +9,7 @@ import { SECURITY_STREAM_AUTHORITY, securityStreamParameters } from "../security
 import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { admitMachineToRelay, type MachineRoom } from "./machines.js";
 import { roomId, roomKey, slot, TICKET_LIFE_MS, type RelayIssuer } from "./relay-issuer.js";
+import { requireNotPaused } from "./pause.js";
 import { PERSON_MAY_CONNECT, staffOnly } from "./staff.js";
 
 const PATH = "/v1/remote-hosts/relay/";
@@ -27,6 +28,7 @@ async function stillEntitled(pool: pg.Pool, user: AuthedUser, named: z.infer<typ
     const row = (await tx.query<{ entitled: boolean }>(
       `SELECT (${SECURITY_STREAM_AUTHORITY}) AND ${PERSON_MAY_CONNECT("$1")} AS entitled`, securityStreamParameters(user))).rows[0];
     if (row?.entitled !== true) return false;
+    await requireNotPaused(tx);
     // In the same transaction: a release either sees this room or refuses it.
     if (named) await admitMachineToRelay(tx, user.id, named, room);
     return true;
