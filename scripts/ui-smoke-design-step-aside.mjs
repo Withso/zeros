@@ -82,6 +82,17 @@ export async function runDesignStepAsideSmoke({ page, check }) {
   await page.keyboard.press("Enter");
   await expect.poll(shown).toBe(RESTING);
 
+  await page.mouse.click(field.x, field.y);
+  await page.waitForTimeout(100);
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(shown).toBe("card");
+  await drag(inside, 40, 30);
+  await expect.poll(shown).toBe("");
+  check("a layer dragged right after such a step takes the card away too", true);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(shown).toBe(RESTING);
+
   await page.locator("[data-design-canvas-viewport]").focus();
   await page.keyboard.press("s");
   await expect(card).toHaveCount(0);
