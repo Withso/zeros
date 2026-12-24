@@ -6,7 +6,7 @@ import {
   AlignVerticalJustifyStart,
   AlignVerticalJustifyCenter,
   AlignVerticalJustifyEnd,
-  RotateCw,
+  RotateQuarter,
   FlipHorizontal,
   FlipVertical,
   Ellipsis,
@@ -15,7 +15,7 @@ import {
   Maximize,
   Minimize,
   Shrink,
-} from "lucide-react";
+} from "./design-icons";
 import type {
   DesignRuntimeChildrenLayout,
   DesignRuntimeNodeDetails,
@@ -67,7 +67,7 @@ const ALIGNMENTS = [
 ] as const;
 
 const ROTATE_AND_FLIP = [
-  ["Rotate 90° clockwise", RotateCw, { type: "rotate", delta: 90 }],
+  ["Rotate 90° clockwise", RotateQuarter, { type: "rotate", delta: 90 }],
   ["Flip horizontal", FlipHorizontal, { type: "flip", axis: "x" }],
   ["Flip vertical", FlipVertical, { type: "flip", axis: "y" }],
 ] as const;

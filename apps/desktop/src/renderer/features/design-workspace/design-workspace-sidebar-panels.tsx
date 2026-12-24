@@ -35,7 +35,7 @@ import {
   StretchHorizontal,
   StretchVertical,
   Type,
-} from "lucide-react";
+} from "./design-icons";
 import { useShallow } from "zustand/react/shallow";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import type { Workspace } from "../../platform/git";

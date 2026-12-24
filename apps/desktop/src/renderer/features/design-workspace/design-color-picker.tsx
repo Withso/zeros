@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Pipette } from "lucide-react";
+import { Pipette } from "./design-icons";
 
 import {
   Popover,

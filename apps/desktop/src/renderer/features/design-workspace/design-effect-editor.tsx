@@ -6,7 +6,7 @@
 // ============================================
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Box, Minus, Plus, RotateCcw, Sun } from "lucide-react";
+import { Blur, Box, DropShadow, InnerShadow, Minus, Plus, RotateCcw, TextShadow } from "./design-icons";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
@@ -496,6 +496,8 @@ function EffectRow({
 }) {
   const [open, setOpen] = useState(false);
   const label = designEffectLabel(entry, textLayer);
+  const EffectIcon = entry.kind === "inner-shadow" ? InnerShadow : entry.kind !== "drop-shadow" ? Blur
+    : entry.property === "text-shadow" ? TextShadow : DropShadow;
   // A row changes kind only within its own section.
   const kinds =
     entry.property === "text-shadow" && !textLayer
@@ -520,7 +522,7 @@ function EffectRow({
             tooltip={`${label} settings`}
             disabled={disabled}
           >
-            <Sun />
+            <EffectIcon />
           </InspectorIconButton>
         </PopoverTrigger>
         <InspectorPopoverAnchor />

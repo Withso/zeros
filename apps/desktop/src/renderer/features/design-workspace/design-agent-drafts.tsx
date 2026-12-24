@@ -14,7 +14,7 @@
 // canvas chrome names every file being written, including stylesheets and the
 // canvas document, reveals it on request and can follow the agent.
 
-import { Check, ChevronUp, LocateFixed, ScanSearch } from "lucide-react";
+import { Check, ChevronUp, LocateFixed, ScanSearch } from "./design-icons";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { DesignPageSummary } from "@zeros/protocol/design-pages";
 

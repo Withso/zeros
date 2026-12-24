@@ -1,20 +1,23 @@
 import React, { useState } from "react";
 import {
-  ArrowDown,
-  ArrowRight,
+  FlowColumn,
+  FlowRow,
   Columns3,
   Grid2X2,
-  Maximize2,
-  Minimize2,
+  FixedWidth,
+  FixedHeight,
+  HugWidth,
+  HugHeight,
   Minus,
   MoveHorizontal,
   Percent,
   Rows3,
-  Scan,
+  FillWidth,
+  FillHeight,
   SlidersHorizontal,
-  Square,
+  FlowNone,
   WrapText,
-} from "lucide-react";
+} from "./design-icons";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import {
   DropdownMenu,
@@ -118,9 +121,9 @@ function customSizingWord(value: string): string {
 }
 
 const FLOWS = [
-  ["none", "None", Square],
-  ["column", "Vertical", ArrowDown],
-  ["row", "Horizontal", ArrowRight],
+  ["none", "None", FlowNone],
+  ["column", "Vertical", FlowColumn],
+  ["row", "Horizontal", FlowRow],
   ["grid", "Grid", Grid2X2],
 ] as const;
 
@@ -370,7 +373,7 @@ export function DesignAutoLayoutControls({
                 </DropdownMenuRadioItem>
               )}
               <DropdownMenuRadioItem value="fixed">
-                <Maximize2 />
+                {axis === "x" ? <FixedWidth /> : <FixedHeight />}
                 Fixed
               </DropdownMenuRadioItem>
               {!relativeAllowed && mode === "relative" && !modeMixed && (
@@ -387,13 +390,13 @@ export function DesignAutoLayoutControls({
               )}
               {hugAllowed && (
                 <DropdownMenuRadioItem value="hug">
-                  <Minimize2 />
+                  {axis === "x" ? <HugWidth /> : <HugHeight />}
                   Hug
                 </DropdownMenuRadioItem>
               )}
               {fillAllowed && (
                 <DropdownMenuRadioItem value="fill">
-                  <Scan />
+                  {axis === "x" ? <FillWidth /> : <FillHeight />}
                   Fill
                 </DropdownMenuRadioItem>
               )}

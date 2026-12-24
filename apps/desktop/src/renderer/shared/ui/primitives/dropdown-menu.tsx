@@ -1,8 +1,8 @@
 import * as React from "react";
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
-import { Check, ChevronRight, Search } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 import { ANCHORED_OVERLAY_MOTION } from "@/renderer/shared/ui/anchored-overlay-motion";
 import {
   MENU_ITEM_BOX,
@@ -107,7 +107,7 @@ const DropdownMenuSubTrigger = React.forwardRef<
     {...props}
   >
     {children}
-    <ChevronRight className="ml-auto" />
+    <ControlIcon name="chevron-right" className="ml-auto" />
   </DropdownMenuPrimitive.SubTrigger>
 ));
 DropdownMenuSubTrigger.displayName =
@@ -365,7 +365,7 @@ const DropdownMenuCheckboxItem = React.forwardRef<
       )}
     >
       <DropdownMenuPrimitive.ItemIndicator>
-        <Check className="text-fg1 size-3.5" />
+        <ControlIcon name="check" className="text-fg1 size-3.5" />
       </DropdownMenuPrimitive.ItemIndicator>
     </span>
     {children}
@@ -405,7 +405,7 @@ const DropdownMenuRadioItem = React.forwardRef<
       {indicator === "check" ? (
         <span className="absolute right-2 flex size-3.5 items-center justify-center">
           <DropdownMenuPrimitive.ItemIndicator>
-            <Check className="text-fg1 size-3.5" />
+            <ControlIcon name="check" className="text-fg1 size-3.5" />
           </DropdownMenuPrimitive.ItemIndicator>
         </span>
       ) : null}
@@ -501,7 +501,7 @@ function DropdownMenuSearch({
   }, []);
   return (
     <div data-slot="dropdown-menu-search-wrapper" className="border-border2 flex h-9 shrink-0 items-center gap-2 border-b px-3">
-      <Search className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
+      <ControlIcon name="search" className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
       <input
         ref={inputRef}
         type="text"

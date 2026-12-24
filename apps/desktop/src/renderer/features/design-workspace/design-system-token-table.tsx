@@ -9,7 +9,7 @@
 // ============================================
 
 import React, { useEffect, useId, useRef, useState } from "react";
-import { Plus, StickyNote, Trash2, X } from "lucide-react";
+import { Plus, StickyNote, Trash2, X } from "./design-icons";
 
 import { Button, IconButton, Input, Popover, PopoverContent, PopoverTrigger, Textarea, Tooltip } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";

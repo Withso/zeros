@@ -19,14 +19,7 @@ import {
 
 // --- IMPORTS ---
 
-import {
-  Component as ComponentGlyph,
-  Diamond,
-  Frame,
-  Image as ImageIcon,
-  SwatchBook,
-  Type,
-} from "lucide-react";
+import { Component as ComponentGlyph, Diamond, Frame, Image as ImageIcon, SwatchBook, Type } from "./design-icons";
 import React, {
   useCallback,
   useEffect,

@@ -17,7 +17,7 @@
 
 import { designLayerBoundStyles } from "./state/design-component-bindings";
 import { useEffect, useMemo, useState } from "react";
-import { MoreHorizontal, Plus, RotateCcw, Sparkles } from "lucide-react";
+import { MoreHorizontal, Plus, RotateCcw, Sparkles } from "./design-icons";
 import { COMPONENT_STATE_PRESETS, componentInheritedValues } from "@zeros/design-core/component-options";
 import type { DesignFrameComponent, DesignFrameInstances } from "@zeros/protocol/design-catalog";
 import type { ComponentEasing, ComponentOption, ComponentOptionValue } from "@zeros/design-core/component-options";

@@ -15,10 +15,10 @@ import {
   File,
   Frame as FrameIcon,
   Image as ImageIcon,
-  Layers,
+  SeveralLayers,
   Spline,
   Type,
-} from "lucide-react";
+} from "./design-icons";
 import React, {
   useCallback,
   useEffect,
@@ -3750,7 +3750,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   };
   const SelectionGlyph =
     styleNodeIds.length > 1
-      ? Layers
+      ? SeveralLayers
       : selectionName === "Text"
         ? Type
         : selectionName === "Image"

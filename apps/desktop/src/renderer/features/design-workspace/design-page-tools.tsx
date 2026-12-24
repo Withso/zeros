@@ -1,7 +1,7 @@
 import { stageSelectedElementsInComposer } from "../browser/element-composer-staging";
 import type { DesignLiveAskAgent } from "./design-canvas-live-page";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, StickyNote, Sparkles } from "lucide-react";
+import { AppWindow, Sparkles, StickyNote } from "./design-icons";
 import { DesignToolbarButton } from "./design-inspector-kit";
 import { closeCanvasComposer, openCanvasComposer, useCanvasComposerHostAvailable, useCanvasComposerOpen } from "../agent/canvas-composer-slot";
 

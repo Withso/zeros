@@ -8,7 +8,7 @@
 // ============================================
 
 import React, { useEffect, useState } from "react";
-import { Blend, Minus, Plus } from "lucide-react";
+import { Blend, Minus, Plus } from "./design-icons";
 
 import type { DesignStyleClient } from "./design-workspace-client";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
