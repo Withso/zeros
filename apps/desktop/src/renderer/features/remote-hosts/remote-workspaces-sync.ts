@@ -21,6 +21,7 @@ import { openRemoteWorkspaceKeys } from "../../state/remote-workspace-catalog";
 import { forgetTyped, retainCreates } from "./remote-create-here";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
+import { noteChatsFinished } from "../agent/chat-unread";
 import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, nameSavedRemoteWorkspaces } from "./open-remote-workspace";
 import { isInternalFeatureActive, useInternalFeatureActive, useInternalFeatureRefused } from "../settings/internal-features";
 
@@ -126,6 +127,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   const bridge = new RemoteHostBridge({
     commands: runtime.commands,
     active: () => live && runtime.active(),
+    chatFinished: chatKey => noteChatsFinished([chatKey]),
     hostsChanged(listed) {
       const hosts = [...listed];
       if (activeRemoteHostBridge() !== bridge) return;

@@ -73,7 +73,7 @@ import {
   sidebarStatusDot,
 } from "./sidebar-workspace-row-meta";
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
-import { useAnyChatUnread } from "../features/agent/chat-unread";
+import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
 import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
   useAnyChatWorkingActivity,
@@ -741,9 +741,9 @@ export function SidebarMachineWorkspaceRow({ row, grouped, active, surfaceActive
   row: MachineWorkspace; grouped: boolean; active: boolean; surfaceActive: boolean; onOpen(): void;
 }) {
   const [sharing, setSharing] = useState(false);
-  const activity = useRemoteActivity(row.key), working = activity === "working";
+  const activity = useRemoteActivity(row.key), working = activity === "working", unread = useRemoteWorkspaceUnread(row.key);
   const status = sidebarRowStatus({
-    archiving: false, setupFailed: false, cloudStatus: null, unread: false, working, awaiting: working ? null : activity,
+    archiving: false, setupFailed: false, cloudStatus: null, unread, working, awaiting: working ? null : activity,
   });
   const statusDot = sidebarStatusDot(status);
   const content = (
