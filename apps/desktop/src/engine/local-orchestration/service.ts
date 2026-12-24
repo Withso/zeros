@@ -99,7 +99,7 @@ import {
 import { searchMessages } from "../db/messages";
 import { listTurnsForChat } from "../db/turns";
 import { assertAnswerAllowed, cardKind, parseCardId, projectCard } from "./cards";
-import { LocalElsewhere } from "./elsewhere";
+import { elsewhereId, LocalElsewhere } from "./elsewhere";
 import { LocalHandOns } from "./hand-ons";
 import { FOLDER_WORKSPACE_PREFIX, isWithinPath, LocalOwnerIndex, requireLocalOwner } from "./owners";
 import { chatModeOf, modelChoicesFor, resolveChildSettings } from "./spawn-settings";
@@ -341,10 +341,11 @@ export class LocalOrchestrationService {
         const current = this.context({ ...scope, explicitSharesOnly: true });
         const { operation, input, requestId } = action;
         if (workspaceOperations[operation].effect !== "read") this.assertCanMutate(current);
-        if (elsewhere && "sessionId" in input && input.sessionId.startsWith("remote:")) {
+        if (elsewhere && "sessionId" in input && elsewhereId(input.sessionId)) {
           if (operation === "session.status") return elsewhere.status(scope.chatId, input.sessionId, signal);
           if (operation === "session.wait") return elsewhere.wait(scope.chatId, input.sessionId, input.timeoutMs ?? LOCAL_WAIT_DEFAULT_MS, signal);
           if (operation === "message.list") return elsewhere.messages(scope.chatId, input.sessionId, input, signal);
+          if (operation === "session.cancel") return elsewhere.cancel(scope.chatId, input.sessionId, signal);
           if (operation === "message.send") {
             const { sessionId, text } = input, args = { chat: sessionId, message: text };
             return this.withReceipt(current, "message.send", args, requestId, rid => elsewhere.send(this.senderElsewhere(current), sessionId, text, rid, this.sameTurn(scope), signal));

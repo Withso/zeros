@@ -10,7 +10,7 @@
 // lifecycle operation.
 // ──────────────────────────────────────────────────────────
 
-import type { AgentHandoverDraft, HandoverAsk, HandoverChat, HandoverComputer, HandoverSent } from "../../../shared/agent-handover";
+import type { AgentHandoverDraft, HandoverAsk, HandoverChat, HandoverComputer, HandoverSent, HandoverStopped } from "../../../shared/agent-handover";
 import type { InitializeResponse, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import type { LocalMessageChatRef, LocalMessageNote } from "@zeros/protocol/agent-messages";
@@ -124,8 +124,10 @@ export interface LocalElsewherePort {
   computers(signal?: AbortSignal): Promise<HandoverComputer[]>;
   /** `agreed`: the person's yes to exactly this draft. */
   send(draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal): Promise<HandoverSent>;
-  /** `messages`: false for the state alone. */
-  read(at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal): Promise<HandoverChat>;
+  /** `messages`: false for the state alone. `after`: only later ones. `known`: Cloud answers once the state is another one, or after a while. */
+  read(at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen?: { after?: string | undefined; known?: HandoverChat["state"] | undefined }): Promise<HandoverChat>;
+  /** Ends work in Cloud, by its number. */
+  stop(handoverId: string, signal?: AbortSignal): Promise<HandoverStopped>;
   /** The question in the sending chat. Only the person can say yes, never an agent. */
   confirm(chatId: string, ask: HandoverAsk, signal?: AbortSignal): Promise<boolean>;
 }

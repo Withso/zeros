@@ -305,7 +305,7 @@ export interface RemoteHostsServiceDeps {
   registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf"> & Partial<Pick<DeviceRegistrations, "standing" | "again" | "owners">>;
   notices?: RemoteNotices;
   /** Whether this person has a computer paired. False again once nobody is admitted. */
-  hostsChanged?: (any: boolean) => void;
+  hostsChanged?: (any: boolean | null) => void;
   /** Carries work between the person's computers for agents on them. */
   handouts?: Pick<HandoutCarrier, "connected" | "again" | "gone" | "frame" | "press">;
   consent?: {
@@ -1269,7 +1269,7 @@ export class RemoteHostsService {
       run.answer?.(false);
       run.stop.abort();
     }
-    this.deps.hostsChanged?.(false);
+    this.deps.hostsChanged?.(null);
     controller?.shutdown();
     this.deps.registrations?.stop();
     this.deps.notices?.clear();

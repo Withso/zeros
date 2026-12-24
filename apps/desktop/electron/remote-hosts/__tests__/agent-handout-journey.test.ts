@@ -60,7 +60,7 @@ it("takes an agent's work from one of the person's computers to another through 
     operate: (hostId, name, destination, params) => at(hostId).operate(name, destination as never, params) as never, read: (hostId, ...rest) => at(hostId).read(...rest),
     status: (hostId, operationId) => at(hostId).status(operationId), pending: hostId => at(hostId).client.call("pending", {}) as Promise<Reply>,
   };
-  const cards: HandoutCard[] = [], over: string[] = [], control = new AgentHandoverControl({ hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => randomUUID(), write: () => true });
+  const cards: HandoutCard[] = [], over: string[] = [], control = new AgentHandoverControl({ cloud: { row: async () => null, deliver: async () => ({ state: "failed", message: "" }), read: async () => { throw new Error(); }, stop: async () => { throw new Error(); } }, entitled: () => true, any: () => {}, hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => randomUUID(), write: () => true });
   const carrier = new HandoutCarrier({ control, hosts, person: () => ({ accountId: account }), offers: hostId => at(hostId).offers(["handout.open", "handout.press", "handout.answer"], 1), owners: async () => new Map(all.map(({ hostId }) => [hostId, owner])), now: () => Date.now() + later,
     cards: { show: card => { cards.push(card); }, over: id => { over.push(id); } } });
   let seen = 0;

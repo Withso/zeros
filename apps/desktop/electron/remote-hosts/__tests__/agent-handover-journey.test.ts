@@ -67,7 +67,7 @@ it("hands work from a Local chat to another computer, which starts it once and t
     pending: () => client.call("pending", {}) as ReturnType<HandoverHosts["pending"]>,
   };
   const line: HandoverLine = new HandoverLine(text => { void control.receive(JSON.parse(text)); });
-  const computer = randomUUID(), control = new AgentHandoverControl({ hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => computer, write: text => line.accept(JSON.parse(text)) });
+  const computer = randomUUID(), control = new AgentHandoverControl({ cloud: { row: async () => null, deliver: async () => ({ state: "failed", message: "" }), read: async () => { throw new Error(); }, stop: async () => { throw new Error(); } }, entitled: () => true, any: () => {}, hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => computer, write: text => line.accept(JSON.parse(text)) });
   const asked: string[] = [], handOns = new LocalHandOns(() => false);
   const elsewhere = new LocalElsewhere({ ...line, confirm: async (_chat, { computer: name, draft }) => { asked.push(`${name}: ${draft.text}`); return true; } }, handOns);
   const from = { chatId: "lead", title: "Lead", workspaceId: "ws", mode: "ask" as const, lead: { workspaceId: "ws", chatId: "lead" } };

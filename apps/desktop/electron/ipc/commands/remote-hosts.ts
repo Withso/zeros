@@ -28,6 +28,7 @@ import {
 } from "../../remote-hosts/service";
 import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
 import { AgentHandoverControl } from "../../remote-hosts/agent-handover-control";
+import { CloudHandovers } from "../../remote-hosts/cloud-handovers";
 import { HandoutCarrier } from "../../remote-hosts/handout-carrier";
 import { deviceIdFor, deviceNameFor } from "../../local-commands/device-identity";
 import { attachHandovers } from "../../sidecar";
@@ -91,9 +92,11 @@ let identity: () => RemoteHostsIdentity | null = signedInIdentity;
 /** The system's SSH steps: `ssh-keyscan` and the owner's `.pub` file. Only the signed-in service gets them, never a fixture. */
 const systemSsh = { scanSshHost: systemSshHostScanner(), readSshIdentity };
 
+/** Zeros' server, as the account main holds. */
+const accountRequest = machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch });
 /** Lets Zeros know this device for the enrolled computers it is paired with, as the account main holds. */
 const registrations = new DeviceRegistrations({
-  identity: signedInIdentity, request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
+  identity: signedInIdentity, request: accountRequest,
 });
 
 const person = () => { const user = signedInIdentity() && getSessionUserForMain(); return user ? { accountId: user.accountId, name: user.name ?? null } : null; };
@@ -103,6 +106,7 @@ const handovers = new AgentHandoverControl({
     status: (...input) => service.handoverHosts().status(...input) },
   person,
   computerId: accountId => deviceIdFor({ get: getAppSetting, set: setAppSetting }, accountId),
+  cloud: new CloudHandovers(accountRequest), entitled: () => { const owner = signedInIdentity(); return !!owner && entitlements.entitled(owner); }, any: any => handoverPipe.any(any),
   write: line => handoverPipe.write(line),
 });
 const handoverPipe = attachHandovers(message => { void handovers.receive(message); });
@@ -129,7 +133,7 @@ service = new RemoteHostsService({
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
   deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, hostsChanged: any => handoverPipe.any(any), ...systemSsh,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
   signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),
   // Every build: a sign-out also clears what an earlier build with other computers left there.
   forgetSaved: account => { if (app.isReady()) forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); },

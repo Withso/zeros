@@ -14,7 +14,7 @@ export type RegisteredHost = Pick<PairedHost, "hostId" | "profileId" | "hostKey"
 /** The pairing's own key signs for this account and computer. Null once the pairing ended or its key can't be read. */
 export type ProveDevice = (input: { accountId: string; machineId: string; at: number }) => Promise<string | null>;
 /** One request as the session main holds now. It rejects when signed out or when Zeros can't be reached. */
-export type MachineRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<{ status: number; code?: string; data: unknown }>;
+export type MachineRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<{ status: number; code?: string; data: unknown }>;
 
 /** By computer, as Zeros lists them for one person. */
 export interface Standing { gone: string[]; confirmed: string[]; projects: Record<string, string[]> }
@@ -191,11 +191,11 @@ const keyOf = (owner: RemoteHostsIdentity, host: RegisteredHost) => JSON.stringi
 
 /** {@link MachineRequest} over main's own sign-in and control plane. */
 export function machineRequest(deps: { token: () => Promise<string | null>; base: () => string; fetch: (url: string, init: RequestInit) => Promise<Response> }): MachineRequest {
-  return async (method, path, body) => {
+  return async (method, path, body, { timeoutMs = 15_000, signal } = {}) => {
     const token = await deps.token();
     if (!token) throw new Error("signed out");
     const reply = await deps.fetch(deps.base() + path, {
-      method, redirect: "error", signal: AbortSignal.timeout(15_000),
+      method, redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       headers: { authorization: "Bearer " + token, ...(body === undefined ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });

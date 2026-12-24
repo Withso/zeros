@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
-import { handoverFrom, type AgentHandoverDraft } from "../../../shared/agent-handover";
+import { AgentHandoverSchema, type AgentHandover } from "@zeros/protocol/agent-handover";
+import { handoverFrom, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverSent, type HandoverStopped } from "../../../shared/agent-handover";
 import { AgentHandoverControl, type HandoverHosts } from "../agent-handover-control";
 
-const ACCOUNT = randomUUID(), THIS = randomUUID(), HOST = randomUUID(), AWAY = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID();
+const ACCOUNT = randomUUID(), THIS = randomUUID(), HOST = randomUUID(), AWAY = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), ORGANIZATION = randomUUID();
 const draft = (change: Partial<AgentHandoverDraft> = {}): AgentHandoverDraft => ({
   handoverId: randomUUID(), lead: { workspaceId: "ws", chatId: "lead" }, from: { workspaceId: "ws", chatId: "middle", title: "Middle", depth: 1, mode: "auto" },
   handOns: 2, personAt: 1, text: "Run the tests",
@@ -26,13 +26,15 @@ function setup() {
     pending: vi.fn(async () => ({ ok: true, result: { requests: [] } })),
     status: vi.fn(async () => ({ ok: false, reason: "not-connected" })),
   };
-  let room = Infinity;
-  const control = new AgentHandoverControl({ hosts, person: () => person, computerId: () => THIS, write: line => { if (line.length > room) return false; lines.push(JSON.parse(line)); return true; } });
+  let room = Infinity, entitled = true;
+  const cloud = { row: vi.fn(async (): Promise<HandoverComputer | null> => null), deliver: vi.fn(async (): Promise<HandoverSent> => ({ state: "started", organizationId: ORGANIZATION, workspaceId: WORKSPACE, chatId: CHAT, computer: "Cloud" })),
+    read: vi.fn(async (): Promise<HandoverChat> => ({ state: "idle", revision: "1", messages: [] })), stop: vi.fn(async (): Promise<HandoverStopped> => ({ result: "person-since" })) }, told: boolean[] = [];
+  const control = new AgentHandoverControl({ hosts, cloud, entitled: () => entitled, any: any => { told.push(any); }, person: () => person, computerId: () => THIS, write: line => { if (line.length > room) return false; lines.push(JSON.parse(line)); return true; } });
   const ask = async (request: object) => {
     const requestId = randomUUID(); await control.receive({ type: "handover.request", requestId, ...request });
     return lines.find(line => line.requestId === requestId);
   };
-  return { hosts, control, ask, lines, narrow: (length: number) => { room = length; }, signOut: () => { person = null; }, switchTo: (next: typeof person) => { person = next; } };
+  return { hosts, cloud, told, control, ask, lines, narrow: (length: number) => { room = length; }, signOut: () => { person = null; }, loseRole: () => { entitled = false; }, switchTo: (next: typeof person) => { person = next; } };
 }
 
 describe("the way from the engine to another computer", () => {
@@ -184,6 +186,81 @@ describe("the way from the engine to another computer", () => {
     expect(await read(false)).toMatchObject({ state: "idle", messages: [] });
     expect(vi.mocked(hosts.read).mock.calls[0]!.slice(1)).toEqual(["messages.window", { kind: "workspace", hostId: HOST, workspaceId: WORKSPACE }, { chatId: CHAT, limit: 1 }]);
     for (const end of [{ kind: "done", stopReason: "interrupted" }, { kind: "gap", missing: 1 }]) { entries.push({ seq: 6, turnId, recordedAt: at, ...end }); expect((await read(false)).state).toBe("error"); }
+  });
+
+  it("hands work for Cloud to Zeros' server as this person's, and never what it only carries", async () => {
+    const { ask, cloud, hosts, control } = setup(), { to } = draft();
+    if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+    const goal = { ...to, at: { at: "cloud" as const }, projectId: `${ORGANIZATION}/${randomUUID()}` };
+    expect((await ask({ action: "send", draft: draft({ to: goal }), agreed: true }))?.data).toMatchObject({ state: "started", computer: "Cloud" });
+    const [work, agreed] = cloud.deliver.mock.calls[0] as unknown as [AgentHandover, boolean];
+    expect([agreed, AgentHandoverSchema.parse(work)]).toMatchObject([true, { startedBy: { accountId: ACCOUNT, chat: { computerId: THIS } }, to: { at: { at: "cloud" } } }]);
+    expect((await ask({ action: "stop", handoverId: CHAT }))?.data).toEqual({ result: "person-since" });
+    // An agent on another computer: neither the list nor the way there. From an organization's computer it could reach others' places.
+    expect(await control.deliver(work, true, { own: true })).toMatchObject({ state: "failed" });
+    expect((await control.computers({ own: true, may: () => true })).map(({ computer }) => computer)).not.toContain("cloud");
+    expect(cloud.row).not.toHaveBeenCalled();
+    expect(cloud.deliver).toHaveBeenCalledTimes(1); expect(hosts.operate).not.toHaveBeenCalled();
+  });
+
+  it("lists Cloud beside the computers, and tells the engine of other places only where there is one", async () => {
+    const row: HandoverComputer = { computer: "cloud", name: "Cloud", online: true, takesWork: "asks", repositories: [], agents: ["claude"] }, { ask, cloud, control, told, switchTo, signOut } = setup();
+    expect((await ask({ action: "computers" }))?.data).toHaveLength(2);
+    await control.reaches(false); await control.reaches(false);
+    // Asked once: that there is none stays true for a while.
+    expect([told, cloud.row.mock.calls.length]).toEqual([[false, false], 2]);
+    cloud.row.mockResolvedValue(row);
+    expect(((await ask({ action: "computers" }))?.data as HandoverComputer[]).map(({ computer }) => computer)).toEqual([HOST, AWAY, "cloud"]);
+    switchTo({ accountId: randomUUID(), name: null });
+    await control.reaches(false);
+    expect(told.slice(2)).toEqual([false, true]);
+    await control.reaches(null); signOut(); await control.reaches(true);
+    expect(told.slice(4)).toEqual([false, false]);
+  });
+
+  it("asks Zeros for nothing where the account may not use other places, or that isn't known", async () => {
+    const { ask, cloud, control, told, loseRole } = setup(), { to } = draft();
+    if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+    loseRole();
+    await control.reaches(false); await control.reaches(true);
+    expect(told).toEqual([false, true]);
+    expect((await ask({ action: "computers" }))?.data).toHaveLength(2);
+    for (const request of [{ action: "send", draft: draft({ to: { ...to, at: { at: "cloud" }, projectId: "x" } }), agreed: true }, { action: "read", hostId: "cloud", workspaceId: WORKSPACE, chatId: CHAT, messages: false }, { action: "stop", handoverId: CHAT }])
+      expect((await ask(request))?.refused).toBe("This account can't hand work to Cloud yet.");
+    for (const way of Object.values(cloud)) expect(way).not.toHaveBeenCalled();
+  });
+
+  it("asks again soon when Zeros couldn't be asked, and counts Cloud only where work can start there", async () => {
+    vi.useFakeTimers(); onTestFinished(() => { vi.useRealTimers(); });
+    const { cloud, control, told, switchTo } = setup(), row: HandoverComputer = { computer: "cloud", name: "Cloud", online: true, takesWork: "asks", repositories: [], agents: ["claude"] };
+    cloud.row.mockRejectedValue(new Error("offline"));
+    await control.reaches(false);
+    await vi.advanceTimersByTimeAsync(125_000);
+    expect([cloud.row.mock.calls.length, told]).toEqual([3, [false, false, false]]);
+    // Somebody without a computer has no other event that would make the app ask.
+    cloud.row.mockResolvedValue(row);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(told.at(-1)).toBe(true);
+    // Nobody is admitted any more: nothing is asked for them.
+    switchTo({ accountId: randomUUID(), name: null }); cloud.row.mockReset().mockRejectedValue(new Error("offline"));
+    await control.reaches(false); await control.reaches(null);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(cloud.row).toHaveBeenCalledTimes(1);
+    cloud.row.mockReset().mockResolvedValue({ ...row, takesWork: "no" }); told.length = 0;
+    await control.reaches(false);
+    expect(told).toEqual([false]);
+  });
+
+  it("lets Cloud hold a question without keeping others from asking, and ends it when nobody waits", async () => {
+    const { ask, cloud, control, lines } = setup(), signals: AbortSignal[] = [];
+    cloud.read.mockImplementation((async (_at: object, _whole: boolean, { signal }: { signal: AbortSignal }) => { signals.push(signal); await new Promise(resolve => signal.addEventListener("abort", resolve)); throw new Error("ended"); }) as never);
+    const ids = Array.from({ length: 20 }, () => randomUUID()), held = ids.map(requestId => control.receive({ type: "handover.request", requestId, action: "read", hostId: "cloud", workspaceId: WORKSPACE, chatId: CHAT, messages: false, known: "working" }));
+    expect((await ask({ action: "send", draft: draft(), agreed: false }))?.data).toMatchObject({ state: "ask" });
+    await control.receive({ type: "handover.cancel", requestId: ids[0] });
+    await held[0];
+    expect([signals.length, signals.filter(signal => signal.aborted).length, lines.filter(line => line.requestId === ids[0]).length]).toEqual([20, 1, 1]);
+    for (const requestId of ids.slice(1)) await control.receive({ type: "handover.cancel", requestId });
+    await Promise.all(held);
   });
 
   it("says so when an answer doesn't fit the pipe", async () => {
