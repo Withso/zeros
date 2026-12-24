@@ -96,7 +96,7 @@ export function protectionTexts(words: SealedKeySpec["words"]): Readonly<Record<
     dpapi: `${the} is sealed by Windows for your account. Any program running as you on this computer can ${act}; a copy of the disk or a backup cannot.`,
     "systemd-creds-tpm2": `${the} is sealed by this machine's TPM for your account. Any program running as you on this machine can ${act}; a copy of the disk or a backup cannot.`,
     "systemd-creds-host": `${the} is sealed by this machine's systemd host key for your account. Any program running as you on this machine can ${act}; a copy of your files cannot, but a full copy of the machine's disk can.`,
-    "user-file": `${the} is kept in a file only your account can read, because this machine cannot seal it. Any program running as you, an administrator, or anyone with a copy of the disk or a backup can ${act}.`,
+    "user-file": `${the} is kept in a file only your account can read, because this computer has no safer place for it. Any program running as you, an administrator, or anyone with a copy of the disk or a backup can ${act}.`,
   };
 }
 
