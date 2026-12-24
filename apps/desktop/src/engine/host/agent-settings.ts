@@ -22,6 +22,9 @@ export function hostAgentSettingsFile(home: string) {
   return join(home, ".zeros-host", "agents.json");
 }
 
+/** Zeros' own folder for this account's Antigravity sessions, which never use the account's own. */
+export const antigravityHostFolder = (home: string) => join(dirname(hostAgentSettingsFile(home)), "antigravity");
+
 /** Far larger than any saved choice. */
 const MAX_SETTINGS_BYTES = 64 * 1024;
 

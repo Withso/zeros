@@ -8,7 +8,7 @@ import { publishTools } from "./publish-tool";
 import type { HostSessionEvents, HostSessionGateway, HostSessionTripwire } from "./agent-sessions";
 import { HostCredentialTripwire } from "./credential-sources";
 import { hostSandboxDenied } from "./sandbox-paths";
-import { hostCursorFiles, missingHostCursorFile } from "./host-cursor-files";
+import { hostCursorFiles, installedCursorFiles, missingHostCursorFile } from "./host-cursor-files";
 
 import { hostSupervisorScript } from "./supervisor-path";
 export { hostSupervisorScript, HOST_SUPERVISOR_FILE } from "./supervisor-path";
@@ -58,7 +58,7 @@ export function hostSessionGatewayWith(supervisorScript: string, cursorHost?: Cu
     // Named here, not found beside whatever file the gateway was bundled into.
     executionBoundary: new RoutingExecutionBoundary({ host: new HostExecutionBoundary({ projectRoot: profileRoot, supervisorScript }) }),
     // Cursor's session host, its SDK and helpers, named the same way.
-    ...(cursorHost ? { cursorHost } : {}),
+    cursorHost: entry => entry && entry !== cursorHost?.sdkEntry ? installedCursorFiles(entry) : cursorHost,
   });
 }
 

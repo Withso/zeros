@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { PUBLISH_SERVER, PUBLISH_TOOL, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import type {
   AgentSessionConfigOption, ContentBlock, InitializeResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
   RequestPermissionResponse, SessionModeState, SessionNotification, StopReason,
@@ -23,11 +24,16 @@ import type { HostAgentEvent, HostAnswerResponse } from "./adapter";
 import type { HostAgentRuntime } from "./agent-inventory";
 import { remoteToolUpdate } from "./agent-updates";
 import { HOST_TRIPWIRE_TEXT, type TripwireStream } from "./credential-tripwire";
-import { verifiedExecutable } from "./pinned-executable";
+import { zerosDataDir } from "../db/paths";
+import { verifiedRuntime, type HostAgentFiles } from "./installed-files";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { bounded, hostPathProjector, permissionText } from "./permission-text";
 import { SessionCommands } from "./session-commands";
 import { type SessionCommand, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { savedCursorLogin } from "./host-cli-login";
+import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
+import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
+import { antigravityHostFolder } from "./agent-settings";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
 import { OPENCODE_HOST_QUESTIONS_ENV } from "../agents/adapters/opencode/permission-defaults";
 
@@ -66,14 +72,17 @@ const OPENCODE_HOST_ENV = {
  * model. `env`, the variable its Local adapter reads it from when the session
  * opens, listed by the adapter's account-level metadata; `option`, the
  * session's own ACP model option, listed by the sessions it opens.
- * `planExit`: its prompt to leave planning.
+ * `planExit`: its prompt to leave planning. `errorsEnd`: what it notes as an
+ * error ends the turn, and nothing else says why.
  */
 const PROVIDER_SESSIONS: Record<HostSessionProvider, {
-  model: { env: string } | "option"; planExit?: (request: RequestPermissionRequest) => boolean; env?: Readonly<Record<string, string>>;
+  model: { env: string } | "option"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; env?: Readonly<Record<string, string>>;
 }> = {
   claude: { model: { env: "ANTHROPIC_MODEL" }, planExit: request => request.toolCall?.title === "ExitPlanMode" },
   codex: { model: { env: "OPENAI_MODEL" } },
   opencode: { model: "option", env: OPENCODE_HOST_ENV },
+  antigravity: { model: "option", errorsEnd: true },
+  cursor: { model: { env: "CURSOR_MODEL" }, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
 };
 
 /** The model option a session reports, flattened by its adapter: its choices and the one it runs on. */
@@ -288,6 +297,8 @@ interface Turn {
   tripped: boolean;
   /** Set when more updates waited than the host may hold: the turn ends as failed, after what waited. */
   overflowed: boolean;
+  /** Why the provider ended the turn, in its adapter's words. */
+  notice?: string;
   /** Whether the agent has replied, and how its process ended when it did so during the turn. */
   replied?: boolean;
   exit?: { sessionId?: string; code: number | null };
@@ -295,7 +306,8 @@ interface Turn {
 
 function sameRuntime(pinned: HostAgentRuntime, current: HostAgentRuntime | undefined): boolean {
   return !!current && pinned.executable === current.executable && pinned.sha256 === current.sha256 &&
-    pinned.interpreter?.executable === current.interpreter?.executable && pinned.interpreter?.sha256 === current.interpreter?.sha256;
+    pinned.interpreter?.executable === current.interpreter?.executable && pinned.interpreter?.sha256 === current.interpreter?.sha256 &&
+    pinned.files?.sha256 === current.files?.sha256;
 }
 
 type OpenSession = {
@@ -392,7 +404,7 @@ export class HostAgentSessions {
     private readonly createGateway: (events: HostSessionEvents) => HostSessionGateway,
     private readonly runtime: (provider: HostSessionProvider) => HostAgentRuntime | undefined,
     private readonly emit: (event: HostAgentEvent) => void,
-    private readonly verify: (file: { executable: string; sha256: string }) => void = file => { verifiedExecutable(file); },
+    private readonly verify: (file: { executable: string; sha256: string; files?: HostAgentFiles }) => void = verifiedRuntime,
     private readonly home: string = homedir(),
     private readonly tripwire?: HostSessionTripwire,
     private readonly bindings?: HostSessionBindings,
@@ -590,6 +602,14 @@ export class HostAgentSessions {
     this.tripwire?.zero();
   }
 
+  /** Ends the open sessions of a workspace's chats, with whatever they left running. A running turn ends by its own check. */
+  async endIn(native: string): Promise<void> {
+    const gateway = this.gateway;
+    if (!gateway) return;
+    await Promise.all([...this.sessions].filter(([chatId, session]) => session.nativeWorkspaceId === native && !this.turns.has(chatId))
+      .map(([chatId, session]) => { this.sessions.delete(chatId); return this.retireIdle(gateway, chatId, session); }));
+  }
+
   private allowed(turn: Turn): boolean {
     if (turn.abort.signal.aborted) return false;
     if (authorized(turn.authorize)) return true;
@@ -656,9 +676,9 @@ export class HostAgentSessions {
         this.releaseHeld(turn);
         this.flushAll(turn);
         if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
-        else if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: reason });
+        else if (turn.notice || failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: turn.notice ?? reason });
       }
-      const stopReason = turn.tripped || failed || turn.overflowed ? "failed" : complete ? "end_turn" : "cancelled";
+      const stopReason = turn.tripped || failed || turn.overflowed || turn.notice ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
       const session = this.sessions.get(turn.chatId);
       if (turn.exit && session && this.gateway) void this.letGo(this.gateway, turn.chatId, session);
@@ -1035,6 +1055,10 @@ export class HostAgentSessions {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
+        // Empty when nobody is signed in, so that no key of the account's environment is used instead.
+        // Its transcripts of the chat stay in Zeros' own data; its sign-in is found without this.
+        ...(turn.provider === "cursor" && { CURSOR_API_KEY: savedCursorLogin(this.home).apiKey ?? "", CURSOR_DATA_DIR: join(zerosDataDir(), "provider-state", "cursor-data") }),
+        ...(turn.provider === "antigravity" && { [ANTIGRAVITY_HOST_DIR_ENV]: antigravityHostFolder(this.home) }),
         // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
         ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),
         ...gitActorEnvironment(input.gitActor),
@@ -1351,6 +1375,12 @@ export class HostAgentSessions {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
       this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
         update.parentToolId ?? undefined);
+      return;
+    }
+    if (update.sessionUpdate === "error_notice" && update.severity === "error" && PROVIDER_SESSIONS[turn.provider].errorsEnd) {
+      const match = this.matches([update.message]);
+      if (match) this.trip(turn, match);
+      else turn.notice ??= update.message;
       return;
     }
     // A tool still running shows less of its output: its completion shows it all.

@@ -22,6 +22,7 @@ import { boundedStructuredOutput } from "../shared/tool-content";
 // ──────────────────────────────────────────────────────────
 
 import { createHash, randomUUID } from "node:crypto";
+import { CURSOR_HOST_COMMAND } from "./host-calls";
 import { CursorTextReconciliation } from "./text-reconciliation";
 
 import type {
@@ -696,10 +697,11 @@ export class CursorSdkTranslator {
     }
   }
 
-  private onToolCall(msg: SdkMsg, partialArgs = false): void {
-    const callId = typeof msg.call_id === "string" ? msg.call_id : null;
+  private onToolCall(reported: SdkMsg, partialArgs = false): void {
+    const callId = typeof reported.call_id === "string" ? reported.call_id : null;
     if (!callId) return;
     const previous = this.toolRecords.get(callId);
+    const msg = hostCommandCall(reported, previous?.name);
     const name = typeof msg.name === "string" ? msg.name : previous?.name ?? "tool";
     const args = msg.args ?? null;
     const result = msg.result;
@@ -736,6 +738,7 @@ export class CursorSdkTranslator {
         this.emit({ sessionId: this.sessionId, update: {
           sessionUpdate: "tool_call_update", toolCallId: this.ensureToolCallId(callId),
           title: describeTool(name, args), rawInput,
+          ...(name === CURSOR_HOST_COMMAND.name ? { kind: mapToolKind(name) } : {}),
         } });
       }
       // A native child ID permits live checkpoints. Prompt/recency hints do
@@ -1303,6 +1306,15 @@ function withTruncation(value: unknown, truncated: boolean): unknown {
     value,
     zerosTransport: { truncated: true },
   };
+}
+
+/** A host session's command tool is one of the SDK's custom tools, reported as an MCP call: shown as the command it runs. */
+function hostCommandCall(msg: SdkMsg, previousName: string | undefined): SdkMsg {
+  if (typeof msg.name !== "string" || mapToolKind(msg.name) !== "mcp") return msg;
+  const args = isObj(msg.args) ? msg.args : {};
+  const named = args.providerIdentifier === "custom-user-tools" && args.toolName === CURSOR_HOST_COMMAND.name;
+  if (!named && previousName !== CURSOR_HOST_COMMAND.name) return msg;
+  return { ...msg, name: CURSOR_HOST_COMMAND.name, args: named ? args.args ?? null : null };
 }
 
 function safeToolInput(

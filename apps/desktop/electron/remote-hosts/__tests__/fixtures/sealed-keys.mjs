@@ -3,9 +3,9 @@
 // keys encrypts them for that run only. Once the run ends, or after five
 // minutes, nobody can open the file any more.
 //
-//   node sealed-keys.mjs <public half> <its check> <file to write> <claude key variable> <codex key variable>
+//   node sealed-keys.mjs <public half> <its check> <file to write> <agent>=<its key variable> …
 //
-// The variables are given by name. Nothing here prints a key.
+// The variables are given by name, as in claude=MY_KEY. Nothing here prints a key.
 import { createCipheriv, createDecipheriv, createHash, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -55,8 +55,8 @@ export async function receiveSealed(file, waiting, limit = SEALED_FOR_MS) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [publicHalf, check, file, ...names] = process.argv.slice(2), [claude, codex] = names.map(name => process.env[name]);
-  if (!claude || !codex) throw new Error("Name two variables that hold a key.");
-  writeFileSync(file, seal(publicHalf, check, { claude, codex }), { flag: "wx", mode: 0o600 });
+  const [publicHalf, check, file, ...names] = process.argv.slice(2), keys = Object.fromEntries(names.map(name => name.split("=")).map(([agent, variable]) => [agent, process.env[variable]]));
+  if (!names.length || !Object.values(keys).every(Boolean)) throw new Error("Name each agent with a variable that holds its key.");
+  writeFileSync(file, seal(publicHalf, check, keys), { flag: "wx", mode: 0o600 });
   console.log("Encrypted, for the next five minutes.");
 }

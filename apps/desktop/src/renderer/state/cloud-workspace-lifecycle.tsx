@@ -7,6 +7,7 @@ import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-cli
 import { cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { requestCloudWorkspaceOpen, subscribeCloudWorkspaceOpens } from "./cloud-workspace-open-intent";
+import { watchFirstOrganization } from "./first-organization";
 import { startAccountStream } from "./cloud-account-stream";
 import type { AccountStreamLiveSnapshot, AccountStreamState } from "../../../shared/cloud-account-stream";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
@@ -190,6 +191,7 @@ function ActiveCloudWorkspaceLifecycle() {
     };
     const offAuth = onAuthStateChange(session => { authVersion++; install(session); });
     const offIdentity = onStoredIdentityChange(() => { authVersion++; install(null); });
+    const offFirst = watchFirstOrganization();
     let memberships = catalogMembershipKey(getTeamStoreState().me);
     const offOrganizations = subscribeOrganizationSnapshots(() => {
       const next = catalogMembershipKey(getTeamStoreState().me);
@@ -240,7 +242,7 @@ function ActiveCloudWorkspaceLifecycle() {
     return () => {
       alive = false;
       if (timer !== undefined) window.clearTimeout(timer);
-      offSchedule(); offRows(); offAuth(); offIdentity(); offOrganizations(); catalogEvents.stop(); stopAccountStream();
+      offSchedule(); offRows(); offAuth(); offIdentity(); offOrganizations(); offFirst(); catalogEvents.stop(); stopAccountStream();
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("blur", blur);
       window.removeEventListener("focus", focus);

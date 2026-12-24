@@ -8,8 +8,9 @@ import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
-import { agentReleases, type AgentRelease, type InstallableAgent } from "./agent-releases";
+import { agentReleases, installedCursorRipgrep, type AgentDownload, type AgentRelease, type InstallableAgent } from "./agent-releases";
 import { hostAgentSettingsFile } from "./agent-settings";
+import { filesDigest, type HostAgentFiles } from "./installed-files";
 import { trustedExecutable, trustedPath } from "./trusted-executable";
 import { prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
 
@@ -53,10 +54,11 @@ export async function installedReleases(home: string, provider: InstallableAgent
 }
 
 /** The copy of Zeros' own that this host uses: the newest whose folder is there, whatever became of its content. */
-export async function managedAgent(home: string, provider: InstallableAgent): Promise<{ executable: string; sha256: string; release: AgentRelease } | undefined> {
+export async function managedAgent(home: string, provider: InstallableAgent): Promise<{ executable: string; sha256: string; files?: HostAgentFiles; release: AgentRelease } | undefined> {
   for (const release of agentReleases(provider)) {
     const there = await lstat(agentFolder(home, provider, release)).then(() => true, (error: NodeJS.ErrnoException) => error.code !== "ENOENT");
-    if (there) return { executable: agentExecutable(home, provider, release), sha256: release.executableSha256, release };
+    if (there) return { executable: agentExecutable(home, provider, release), sha256: release.executableSha256, release,
+      ...(release.filesSha256 && { files: { folder: agentFolder(home, provider, release), sha256: release.filesSha256 } }) };
   }
   return undefined;
 }
@@ -65,6 +67,18 @@ async function digestOf(file: string, algorithm = "sha256"): Promise<string | nu
   const hash = createHash(algorithm);
   try { await pipeline(createReadStream(file), hash); } catch { return null; }
   return hash.digest("hex");
+}
+
+/** Whether only this account or root can change the program. Cursor's is a file that Node loads, with a search beside it that is started. */
+export async function trustedAgentFile(executable: string, provider: InstallableAgent): Promise<boolean> {
+  return provider === "cursor" ? await trustedPath(executable).catch(() => false) && await trustedExecutable(installedCursorRipgrep(executable), "rg")
+    : trustedExecutable(executable, provider);
+}
+
+/** Whether `folder` holds exactly what the release names. */
+async function isRelease(folder: string, release: AgentRelease): Promise<boolean> {
+  return await digestOf(join(folder, ...release.executable.split("/"))) === release.executableSha256 &&
+    (!release.filesSha256 || filesDigest(folder) === release.filesSha256);
 }
 
 /** Installs the newest version Zeros has, or replaces a damaged copy of it. What was there stays until the new one runs. */
@@ -77,7 +91,7 @@ export async function installAgent(provider: InstallableAgent, options: InstallO
     await prepareFolder(home, dirname(root));
     unlock = await turn(join(runtimes(home), `${provider}.lock`), signal);
     const before = (await installedReleases(home, provider, releases)).find(({ version }) => version !== release.version)?.version ?? null;
-    const whole = await trustedExecutable(executable, provider) && await digestOf(executable) === release.executableSha256;
+    const whole = await trustedAgentFile(executable, provider) && await isRelease(root, release);
     if (!whole) await place(provider, release, root, options);
     await removeOthers(provider, releases, options);
     return { release, replaced: before };
@@ -121,21 +135,26 @@ async function place(provider: InstallableAgent, release: AgentRelease, root: st
   // Only the holder of the lock works here, so any other scratch folder was left by a run that was killed.
   for (const name of await readdir(parent)) if (name.startsWith(SCRATCH)) await discard(join(parent, name));
   const { bavail, bsize } = options.freeBytes ? { bavail: await options.freeBytes(parent), bsize: 1 } : await statfs(parent);
-  if (bavail * bsize < release.bytes + release.unpackedBytes + SPARE_BYTES) throw new AgentInstallError("no-space");
+  const downloads = [release, ...release.also ?? []], bytes = downloads.reduce((sum, one) => sum + one.bytes, 0);
+  if (bavail * bsize < bytes + release.unpackedBytes + SPARE_BYTES) throw new AgentInstallError("no-space");
   // Renamed as a whole at the end. A folder made read-only can still be renamed inside the same parent.
   const stage = await mkdtemp(join(parent, SCRATCH)), executable = join(stage, ...release.executable.split("/"));
   try {
-    const download = join(stage, release.members ? ".download" : release.executable);
-    await fetchTo(download, release, options);
-    options.progress?.(null);
-    if (release.members) {
-      await unpack(download, stage, release.members, options.signal);
-      await unlink(download);
+    let before = 0;
+    for (const one of downloads) {
+      const download = join(stage, one.members || one.npm ? ".download" : release.executable);
+      await fetchTo(download, one, release.hosts, { ...options, progress: percent => options.progress?.(percent === null ? null : Math.floor((before + one.bytes * percent / 100) / bytes * 100)) });
+      before += one.bytes;
+      if (one === downloads.at(-1)) options.progress?.(null);
+      if (one.members || one.npm) {
+        await unpack(download, stage, one, options.signal);
+        await unlink(download);
+      }
     }
-    if (await digestOf(executable) !== release.executableSha256) throw new AgentInstallError("download-failed");
+    if (!await isRelease(stage, release)) throw new AgentInstallError("download-failed");
     if (process.platform === "darwin" && release.macosTeamId) await signedBy(executable, release.macosTeamId);
-    if (!windows) await readOnly(stage);
-    if (!await starts(executable, release, parent, options.signal) || !await (options.check?.(executable, release) ?? true)) throw new AgentInstallError("not-started");
+    if (!windows) await readOnly(stage, !!release.filesSha256);
+    if (!await starts(provider, executable, release, parent, options.signal) || !await (options.check?.(executable, release) ?? true)) throw new AgentInstallError("not-started");
     options.signal?.throwIfAborted();
     const damaged = await lstat(root).then(() => join(parent, SCRATCH + randomUUID()), () => null);
     if (damaged) await rename(root, damaged);
@@ -144,13 +163,13 @@ async function place(provider: InstallableAgent, release: AgentRelease, root: st
   } finally { await discard(stage); }
 }
 
-async function fetchTo(file: string, release: AgentRelease, { signal, progress, silentMs = SILENT_MS }: InstallOptions): Promise<void> {
+async function fetchTo(file: string, release: AgentDownload, hosts: readonly string[], { signal, progress, silentMs = SILENT_MS }: InstallOptions): Promise<void> {
   const silent = new AbortController(), either = signal ? AbortSignal.any([signal, silent.signal]) : silent.signal;
   let timer = setTimeout(() => silent.abort(), silentMs);
   const heard = () => { clearTimeout(timer); timer = setTimeout(() => silent.abort(), silentMs); };
   const [algorithm, digest] = release.digest, hash = createHash(algorithm);
   try {
-    const response = await followed(release, either);
+    const response = await followed(release.url, hosts, either);
     heard();
     let bytes = 0, told = -1;
     await pipeline(Readable.fromWeb(response.body as never), async function* (chunks: AsyncIterable<Buffer>) {
@@ -172,9 +191,9 @@ async function fetchTo(file: string, release: AgentRelease, { signal, progress, 
 }
 
 /** A redirect leads only to addresses the maker itself uses. */
-async function followed(release: AgentRelease, signal: AbortSignal): Promise<Response> {
-  for (let url = new URL(release.url), hops = 0; hops < 6; hops++) {
-    if (url.protocol !== "https:" || !release.hosts.includes(url.hostname) || url.username || url.port) break;
+async function followed(address: string, hosts: readonly string[], signal: AbortSignal): Promise<Response> {
+  for (let url = new URL(address), hops = 0; hops < 6; hops++) {
+    if (url.protocol !== "https:" || !hosts.includes(url.hostname) || url.username || url.port) break;
     const response = await fetch(url.href, { signal, redirect: "manual" });
     const next = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
     if (!next) {
@@ -189,10 +208,20 @@ async function followed(release: AgentRelease, signal: AbortSignal): Promise<Res
 }
 
 /** Only the members named here, from an archive whose digest was already checked. */
-async function unpack(archive: string, folder: string, members: readonly string[], signal?: AbortSignal): Promise<void> {
-  const { tar, env } = windows ? windowsTar() : { tar: "/usr/bin/tar", env: { PATH: "/usr/bin:/bin" } };
-  await run(tar, ["-xzf", archive, "-C", folder, ...(windows ? [] : ["--no-same-owner"]), ...members], { cwd: folder, env, signal, killSignal: "SIGKILL", windowsHide: true });
-  for (const member of members) if (!(await lstat(join(folder, ...member.split("/")))).isFile()) throw new AgentInstallError("download-failed");
+async function unpack(archive: string, stage: string, { members, npm }: AgentDownload, signal?: AbortSignal): Promise<void> {
+  const { tar, env } = windows ? windowsTar() : { tar: "/usr/bin/tar", env: { PATH: "/usr/bin:/bin" } }, folder = npm ? join(stage, ...npm.into.split("/")) : stage;
+  const call = (args: string[]) => run(tar, args, { cwd: stage, env, signal, killSignal: "SIGKILL", windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+  if (npm) {
+    // npm puts everything into one folder of its own, which is taken off again.
+    members = (await call(["-tzf", archive])).stdout.split(/\r?\n/).filter(name => name.startsWith("package/") && npm.files.test(name.slice("package/".length)));
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+  }
+  if (!members?.length) throw new AgentInstallError("download-failed");
+  await call(["-xzf", archive, "-C", folder, ...(windows ? [] : ["--no-same-owner"]), ...(npm ? ["--strip-components=1"] : []), ...members]);
+  for (const member of members) {
+    const file = await lstat(join(folder, ...member.split("/").slice(npm ? 1 : 0)));
+    if (!file.isFile() || file.nlink !== 1) throw new AgentInstallError("download-failed");
+  }
 }
 
 async function signedBy(file: string, team: string): Promise<void> {
@@ -201,25 +230,30 @@ async function signedBy(file: string, team: string): Promise<void> {
     .catch(() => { throw new AgentInstallError("download-failed"); });
 }
 
-async function readOnly(folder: string): Promise<void> {
+/** `marked`: only what its maker marked can be started. */
+async function readOnly(folder: string, marked: boolean): Promise<void> {
   for (const entry of await readdir(folder, { withFileTypes: true })) {
     const path = join(folder, entry.name);
-    if (entry.isDirectory()) await readOnly(path);
-    else await chmod(path, 0o555);
+    if (entry.isDirectory()) await readOnly(path, marked);
+    else await chmod(path, marked && !((await lstat(path)).mode & 0o100) ? 0o444 : 0o555);
   }
   await chmod(folder, 0o555);
 }
+
+/** Cursor is a package for Node: it has to load, and says its version in its own file. */
+const CURSOR_VERSION = `if (typeof require(process.argv[1]).Agent.create === "function") console.log(require(require("node:path").join(process.argv[1], "../../../package.json")).version)`;
 
 /**
  * Its own version check, with nothing of this host's environment, no login and no update of itself. What it writes on the way
  * goes into a folder that is removed. A virus scanner can read all of it before it starts.
  */
-async function starts(executable: string, { version }: AgentRelease, parent: string, signal?: AbortSignal): Promise<boolean> {
+async function starts(provider: InstallableAgent, executable: string, { version }: AgentRelease, parent: string, signal?: AbortSignal): Promise<boolean> {
   const own = await mkdtemp(join(parent, SCRATCH));
   // Codex and Claude Code ask Windows for the real profile unless their own folder is named.
   const folders = Object.fromEntries(["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMPDIR", "TEMP", "TMP", "CODEX_HOME", "CLAUDE_CONFIG_DIR"].map(name => [name, own]));
   const env = { ...folders, ...(windows ? { SystemRoot: process.env.SystemRoot ?? "" } : { PATH: "/usr/bin:/bin" }), DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
-  const said = await run(executable, ["--version"], { cwd: dirname(executable), env, signal, timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 32_768, windowsHide: true })
+  const [program, ...args] = provider === "cursor" ? [process.execPath, "--no-global-search-paths", "-e", CURSOR_VERSION, executable] : [executable, "--version"];
+  const said = await run(program!, args, { cwd: dirname(executable), env, signal, timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 32_768, windowsHide: true })
     .then(({ stdout }) => stdout, () => "");
   await discard(own).catch(() => undefined);
   return said.split(/\s+/).some(word => word.replace(/^v/, "") === version);

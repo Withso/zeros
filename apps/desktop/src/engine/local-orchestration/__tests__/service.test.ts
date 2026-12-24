@@ -1434,3 +1434,124 @@ describe("Local prompts under the workspace task contract", () => {
     });
   });
 });
+
+describe("rounds between agents without a person", () => {
+  const scope = (chatId: string): LocalCallerScope => ({ executionId: `exec-${chatId}`, chatId, agentId: "claude", surface: "cli" });
+  const minutes = (count: number) => vi.setSystemTime(Date.now() + count * 60_000);
+  const person = (chatId: string) => service.onUserMessagePersisted({ chatId, messageId: "m", text: "Go on", human: true });
+  const end = (chatId: string) => {
+    const { turnId } = ports.live.get(chatId)!.activeTurn!;
+    ports.setLive(chatId, null);
+    service.onTurnTerminal({ chatId, turnId, status: "completed" });
+  };
+  /** One sends to the other in its own turn, which then ends. */
+  const send = async (from: string, to: string, args: object = {}) => {
+    if (!ports.live.get(from)?.activeTurn) ports.setLive(from, `turn-${from}`);
+    return call(scope(from), "message.send", { chat: to, message: "Your turn", ...args });
+  };
+  /** How many go through before Zeros says stop, `apart` minutes from each other. */
+  async function rounds(chats: string[], apart: number, most = 600) {
+    for (let count = 0; count < most; count++) {
+      const [from, to] = [chats[count % chats.length]!, chats[(count + 1) % chats.length]!], sent = await send(from, to);
+      if (!sent.ok) return { count, message: sent.error.message };
+      end(from);
+      minutes(apart);
+    }
+    return { count: most };
+  }
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); person("p"); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("stops quick rounds of two and of three chats, and says what to do", async () => {
+    ports.upsertChat(chat("t", WS_A, { title: "Third tab" }));
+    expect(await rounds(["p", "s"], 0)).toEqual({ count: 20, message: "Zeros stopped this message: agents have handed work on 20 times within a minute without a person. " +
+      "Say what is open and end your turn. It goes on when the person writes." });
+    for (const id of ["p", "s", "t"]) person(id);
+    expect(await rounds(["p", "s", "t"], 0)).toMatchObject({ count: 20 });
+    for (const id of ["p", "s"]) person(id);
+    // Ten seconds each: a few more, as time passes.
+    expect(await rounds(["p", "s"], 1 / 6)).toMatchObject({ count: 23, message: expect.stringContaining("23 times in 3 minutes") });
+  });
+
+  it("lets a night of honest work go on, and ends it at 500", async () => {
+    expect(await rounds(["p", "s"], 3, 400)).toEqual({ count: 400 });
+    person("p");
+    expect(await rounds(["p", "s"], 3)).toMatchObject({ count: 500 });
+  });
+
+  it("goes on when a person writes, also during the turn", async () => {
+    await rounds(["p", "s"], 0);
+    expect(code(await send("p", "s"))).toBe("UNAVAILABLE");
+    person("p");
+    expect((await send("p", "s")).ok).toBe(true);
+  });
+
+  it("goes on when a person writes, though another chat still works for the round before", async () => {
+    ports.upsertChat(chat("t", WS_A, { title: "Third tab" }));
+    await rounds(["p", "s"], 0);
+    minutes(1 / 60);
+    person("p");
+    minutes(1 / 60);
+    // It answers what it was given before the person wrote.
+    expect((await send("s", "p")).ok).toBe(true);
+    expect((await send("p", "s")).ok).toBe(true);
+    // Its running turn answers what comes from the person now.
+    expect((await send("s", "p")).ok).toBe(true);
+    // The rounds after that end as ever, wherever they lead.
+    for (const id of ["p", "s"]) end(id);
+    const more = await rounds(["p", "s", "t"], 0);
+    expect(more.count).toBeLessThanOrEqual(20);
+  });
+
+  it("carries the number on through Zeros' own note", async () => {
+    ports.startOutcome = input => { ports.setLive(input.chatId, input.turnId); return { kind: "accepted", executionId: `exec-${input.chatId}`, turnId: input.turnId }; };
+    let count = 0;
+    for (; count < 100; count++) {
+      if (!(await send("p", "s", { notify: true })).ok) break;
+      end("p");
+      end("s");
+      // The note starts the first chat's next turn.
+      await vi.waitFor(() => expect(ports.live.get("p")?.activeTurn).toBeTruthy());
+    }
+    expect(count).toBe(10);
+  });
+
+  it("gives a turn the higher number of what joins it", async () => {
+    await rounds(["p", "s"], 0, 19);
+    // The third chat's turn is a person's own, until the work of the other two joins it.
+    ports.upsertChat(chat("t", WS_A));
+    person("t");
+    ports.setLive("t", "turn-t");
+    expect((await send("s", "t")).ok).toBe(true);
+    expect(code(await send("t", "p"))).toBe("UNAVAILABLE");
+    // A low number doesn't lower it.
+    person("x");
+    ports.setLive("p", "turn-p");
+    person("p");
+    expect((await send("p", "t")).ok).toBe(true);
+    expect(code(await send("t", "p"))).toBe("UNAVAILABLE");
+  });
+
+  it("counts a new chat and a new workspace with a first message, and makes neither when it refuses", async () => {
+    await rounds(["p", "s"], 0);
+    const [chats, workspaces] = [ports.chats.size, ports.createdWorkspaces.length];
+    expect(code(await call(scope("p"), "chat.create", { message: "Work" }))).toBe("UNAVAILABLE");
+    expect(code(await call(scope("p"), "workspace.create", { repo: "current", chat: { message: "Work" } }))).toBe("UNAVAILABLE");
+    expect([ports.chats.size, ports.createdWorkspaces.length]).toEqual([chats, workspaces]);
+    person("p");
+    const made = ok<{ chatId: string }>(await call(scope("p"), "chat.create", { message: "Work" }));
+    expect(await rounds([made.chatId, "s"], 0)).toMatchObject({ count: 19 });
+  });
+
+  it("lets agents on this computer send 300 messages within an hour, whoever sends them", async () => {
+    let sent = 0;
+    for (; sent < 400; sent++) if (!(await send("p", "s", sent % 2 ? { delivery: "steer" } : {})).ok) break;
+    expect(sent).toBe(300);
+    minutes(59);
+    const refused = await send("p", "s");
+    expect(refused.ok ? "" : refused.error.message).toBe("Zeros stopped this message: agents on this computer have sent 300 messages within an hour. Say what is open and end your turn. The next one can go out in 1 minute.");
+    minutes(1);
+    expect((await send("p", "s")).ok).toBe(true);
+  });
+});

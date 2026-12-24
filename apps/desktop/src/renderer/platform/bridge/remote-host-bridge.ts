@@ -19,8 +19,9 @@ import {
   type RemoteDestination, type RemoteWorkspaceTarget,
 } from "@zeros/protocol/remote-host";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
-import { RemoteHostUpdate } from "./remote-host-update";
+import { listsHostRead, RemoteHostUpdate } from "./remote-host-update";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { PendingPanelChange, panelFailure, RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import { reviewedStatus, remotePanelAction, type PanelActions } from "./remote-panel-actions";
@@ -78,6 +79,8 @@ export interface RemoteHostView {
   expired?: true;
   /** Nobody confirmed this person there within its limit: not even the names of its workspaces may be shown. */
   unconfirmed?: true;
+  /** Its organization gives this person no access any more. */
+  noAccess?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
 }
@@ -90,6 +93,9 @@ export type RemoteHostsMessage =
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
   /** What is held of these workspaces is no longer valid. The removed ones can't be seen any more. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
+  /** An administrator took this person's access there, or added them again: each said once. */
+  | { kind: "access-ended"; hostId: string }
+  | { kind: "access-back"; hostId: string }
   /** What this device keeps for one chat, for {@link RemoteChatQueues}. */
   | { kind: "prompts"; hostId: string; workspaceId: string; chatId: string; prompts: readonly unknown[]; failed: readonly unknown[]; problem?: string; deviceId: string }
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
@@ -237,6 +243,7 @@ const READ_RESULTS = {
   PTY_LIST: terminalView,
   "agents.list": RemoteAgentsListResultSchema,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
+  "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
@@ -414,6 +421,11 @@ export class RemoteHostBridge implements RemoteRouter {
       if (!answer.ok) throw refusedBy(answer);
     },
   });
+  /** What an organization's computer says of closed spaces: `ready`, or what is missing there. Null: it is from before there were any. */
+  async hostSpaces(hostId: string): Promise<string | null> {
+    if (!listsHostRead(await this.deps.commands.operations(hostId), "hostSpaces.show")) return null;
+    return (await this.prepareRead("hostSpaces.show", hostId, { kind: "host", hostId }))().state;
+  }
   readonly terminals = new RemoteTerminals(this);
   private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
   private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
@@ -717,6 +729,7 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     if (message.kind === "access") return this.accessMoved(message);
     if (message.kind === "answered") return this.answered(message);
+    if (message.kind === "access-ended" || message.kind === "access-back") return;
     if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
     if (!message.enabled) this.epoch += 1;
@@ -1039,7 +1052,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private async prepareRead<R extends RemoteRead>(
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
   ): Promise<() => z.infer<(typeof READ_RESULTS)[R]>> {
-    if (Object.hasOwn(HOST_AGENT_READS, operation) || Object.hasOwn(HOST_UPDATE_READS, operation)) this.reachable(hostId);
+    if (Object.hasOwn(HOST_AGENT_READS, operation) || Object.hasOwn(HOST_UPDATE_READS, operation) || Object.hasOwn(HOST_SPACES_READS, operation)) this.reachable(hostId);
     else this.dispatchable(hostId);
     const deliver = await this.prepareReply(() => destination?.kind === "workspace"
       ? this.connection(destination).read(operation, params)

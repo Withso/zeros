@@ -1,13 +1,11 @@
 // What a window may ask main to read or do on another computer. The rehearsals that stand in for main check with these
 // too: a call they let through and the installed app refuses is one nobody has tried.
 import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/protocol/remote-host";
-import { HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
-import { HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { z } from "zod";
 import { unsignedFetch } from "../../../shared/remote-checkout-contract";
-import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
 import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carrier";
 import { SSH_HOST_PATTERN } from "../../remote-hosts/ssh-enrollment";
@@ -34,7 +32,7 @@ export const ReadArgs = z.object({
   hostId: uuid, operation: z.enum(readNames), destination: RemoteDestinationSchema.optional(), params: z.record(z.string(), z.unknown()),
 }).strict().superRefine((args, context) => {
   const listed = args.operation === "workspace.list" || args.operation === "agents.list";
-  const kind = Object.hasOwn(HOST_AGENT_READS, args.operation) || Object.hasOwn(HOST_UPDATE_READS, args.operation) ? "host" : "workspace";
+  const kind = HOST_WIDE_READS.has(args.operation) ? "host" : "workspace";
   if (listed ? args.destination !== undefined : args.destination?.kind !== kind) context.addIssue({ code: "custom", message: "destination" });
   if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });

@@ -31,7 +31,8 @@ export interface EditableWorkspace { workspaceId: string; repositoryId: string }
 /** Null `owner`: made before this host was enrolled. `here`: still one of its people. Never a title, branch or path. */
 export interface OwnedWorkspace extends EditableWorkspace { owner: { accountId: string; name: string | null; here: boolean } | null }
 /** `trusted`: whoever had it last is trusted here, so what they left needs no second look. */
-export interface Assigned { name: string; trusted: boolean }
+/** `isolated`: only a closed space keeps them apart here, and that shows them the whole folder. */
+export interface Assigned { name: string; trusted: boolean; isolated?: true }
 
 /** The enrollment as `host.db` records it, for a host that is running or not. */
 export class HostEnrollments {
@@ -115,7 +116,8 @@ export class HostEnrollments {
       this.db.prepare("DELETE FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?").run(workspaceId, accountId);
     });
     this.onChanged();
-    return { name: person.name, trusted: workspace.owner?.accountId === accountId || before?.trusted === true };
+    return { name: person.name, trusted: workspace.owner?.accountId === accountId || before?.trusted === true,
+      ...(!person.trusted && person.projects.some(row => row.projectId === project && row.capabilities.includes("terminal")) && { isolated: true as const }) };
   }
 
   private enrolledHost() {

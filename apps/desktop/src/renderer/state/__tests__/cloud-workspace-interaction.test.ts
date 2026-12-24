@@ -22,6 +22,7 @@ beforeAll(async () => {
     "platform/cloud-capability": `export const cloudWorkspaceCapability = async () => ({ enabled: true });`,
     "state/use-projects": `export const notifyProjectsChanged = () => {}; export const notifyWorkspacesChanged = () => {};
       export const pruneCloudWorkspaceCollections = () => {};`,
+    "state/first-organization": `export const watchFirstOrganization = () => () => {};`,
     "state/pending-workspaces": `export const clearWorkspaceSettling = () => {};`,
     "features/agent/sessions-store": `export const useSessionsStore = { getState: () => ({ removeSession: () => {} }) };`,
     "state/cloud-workspace-warmup": `export const warmCloudWorkspaceDestination = async () => {};`,

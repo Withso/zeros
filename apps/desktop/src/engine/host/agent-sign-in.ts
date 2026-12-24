@@ -12,7 +12,7 @@ import { knowsOpenCode } from "./agent-releases";
 import { HOST_LOGIN_COMMANDS } from "./agent-cli";
 import type { HostSignInTarget } from "./agent-inventory";
 import { HOST_LINK_SIGN_INS, type LinkCeremony, type LinkDriver } from "./agent-link-sign-in";
-import { verifiedExecutable } from "./pinned-executable";
+import { verifiedRuntime } from "./installed-files";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import type { HostLinkSignInProvider, HostSignInProvider } from "./operation-params";
 import { HostTerminals, type HostTerminalScope, type IsolatedShell } from "./terminals";
@@ -169,7 +169,7 @@ export async function prepareHostSignIn(provider: HostSignInProvider, target: Ho
   const folder = await signInFolder(target, options.platform ?? process.platform, options.exists);
   if (!folder) return null;
   const { directory, env, cleanup } = folder;
-  const verify = options.verify ?? (file => { verifiedExecutable(file); });
+  const verify = options.verify ?? verifiedRuntime;
   const spawn = options.spawn ?? ptySpawn;
   const args = [...HOST_SIGN_IN_ARGS[provider]];
   const observed: Observed = { started: false, refused: false };
@@ -356,7 +356,7 @@ export class HostSignIns {
       const target = found?.runtime.provider === provider ? found : undefined;
       if (target && authorized() && !this.stopped) folder = await signInFolder(target, this.platform, this.options.exists);
       if (target && folder && authorized() && !this.stopped) {
-        const verify = this.options.verify ?? (file => { verifiedExecutable(file); });
+        const verify = this.options.verify ?? verifiedRuntime;
         ceremony = (this.options.links?.[provider] ?? HOST_LINK_SIGN_INS[provider])({ target, directory: folder.directory, env: folder.env, verify });
       }
     } catch {

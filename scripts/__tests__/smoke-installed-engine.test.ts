@@ -8,6 +8,7 @@ import {
   checkOwner,
   isolatedEnvironment,
   readOwnerHealth,
+  refuseRealSignIn,
   reserveMacProfile,
   reserveSafeStorage,
   storedWorkspace,
@@ -135,6 +136,37 @@ describe("installed Mac engine rehearsal", () => {
     expect(existsSync(join(callbacks, "secrets.json"))).toBe(false);
     writeFileSync(join(callbacks, "secrets.json"), "from an item removed since");
     expect(() => reserveSafeStorage(home, security)).toThrow("sign-in routing data");
+  });
+
+  it("doesn't start the app on a computer that has a real Antigravity sign-in", () => {
+    const home = profile().env.HOME;
+    const calls: string[][] = [];
+    const check = (platform: string, status: number | null) => refuseRealSignIn(home, args => { calls.push(args); return status; }, platform);
+    expect(() => check("darwin", 0)).toThrow("This computer has a real Antigravity sign-in");
+    // A locked Keychain or a missing tool is not proof that there is none.
+    expect(() => check("darwin", null)).toThrow("couldn't be checked");
+    expect(() => check("darwin", 44)).not.toThrow();
+    // Only whether the entry exists: -w would print its value.
+    expect(calls).toEqual(Array(3).fill(["find-generic-password", "-s", "gemini", "-a", "antigravity"]));
+    expect(() => check("linux", null)).not.toThrow();
+    const folder = join(home, ".gemini", "antigravity-cli");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "antigravity-oauth-token"), "made-up");
+    for (const platform of ["linux", "darwin"]) expect(() => check(platform, 44)).toThrow("This computer has a real Antigravity sign-in");
+  });
+
+  it("is asked before the app starts, wherever a test gives it the account's own home or Keychain", () => {
+    const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+    for (const [file, start] of [
+      ["../smoke-installed-engine.mjs", "async function smoke(bundle) {"],
+      ["../../apps/desktop/electron/remote-hosts/__tests__/installed-desktop.test.ts", "async function installedApp("],
+      ["../internal-release/mac-speed/run.mjs", "const { action, target } = argumentsFor("],
+    ] as const) {
+      const [, after] = read(file).split(start);
+      const asked = after!.indexOf("refuseRealSignIn()"), started = after!.search(/\.launch\(|desktop\(join|runTrials\(/);
+      expect(asked, file).toBeGreaterThan(-1);
+      expect(started, file).toBeGreaterThan(asked);
+    }
   });
 
   it("requires matching service lock, discovery, health and renderer identity", () => {

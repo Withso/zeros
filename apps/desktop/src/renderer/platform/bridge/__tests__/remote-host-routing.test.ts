@@ -7,6 +7,7 @@ import { cloudScopedId, cloudWorkspaceKey, type CloudWorkspaceTarget } from "../
 import { activeRemoteHostBridge, RemoteHostBridge, RemoteRefusedError, remoteRequestTarget, type RemoteHistoryAction, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import { bridgeChatSummaries, bridgeChatTitleSeeds, bridgeChatTitleSeedsByOwner, bridgeGitDiff, bridgeWorkspaceGet } from "../workspace-bridge";
 import { onRemoteRouterChange, remoteRouter, setRemoteRouter } from "../remote-router";
+import { toast } from "../../../shared/ui/primitives/elements";
 import { remoteMachines, connectMachine, disconnectMachine, startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
 import type { BridgeMessage } from "../messages";
 
@@ -918,6 +919,27 @@ describe("routing follows the effective gate", () => {
       expect(remoteMachines()).toEqual([]);
     } finally { stop(); }
     expect(remoteMachines()).toEqual([]);
+  });
+
+  it("says that an administrator took the access, then that they were added again, until the person closes it or adds the computer", async () => {
+    const rt = runtime(), info = vi.spyOn(toast, "info"), dismiss = vi.spyOn(toast, "dismiss").mockImplementation(() => {});
+    const stop = startRemoteWorkspaces(rt.value);
+    try {
+      await vi.waitFor(() => expect(remoteMachines()).toHaveLength(1));
+      const host = hostView({ connected: true });
+      rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...host, noAccess: true }] });
+      rt.emit({ kind: "access-ended", hostId: HOST_A });
+      expect(info).toHaveBeenCalledExactlyOnceWith(`Your account no longer has access to ${host.name}. Ask its administrator.`, { id: `remote-access:${HOST_A}`, duration: Infinity });
+      expect(remoteMachines()[0]).toMatchObject({ connected: true, noAccess: true });
+      rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...host, noAccess: true }] });
+      rt.emit({ kind: "access-back", hostId: HOST_A });
+      // In place of the first one.
+      expect(info).toHaveBeenLastCalledWith(`You have access to ${host.name} again. Ask its administrator for a new invitation, then add it in Settings.`, { id: `remote-access:${HOST_A}`, duration: Infinity });
+      expect(dismiss).not.toHaveBeenCalled();
+      rt.emit({ kind: "hosts", enabled: true, hosts: [host] });
+      expect(dismiss).toHaveBeenCalledExactlyOnceWith(`remote-access:${HOST_A}`);
+      expect(remoteMachines()[0]).not.toHaveProperty("noAccess");
+    } finally { stop(); info.mockRestore(); dismiss.mockRestore(); }
   });
 
   it("disconnects a machine that is connected or would connect by itself, and no other", async () => {

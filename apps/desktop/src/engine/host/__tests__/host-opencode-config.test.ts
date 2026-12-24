@@ -60,16 +60,16 @@ async function writable(dir: string): Promise<void> {
     if (entry.isDirectory()) await writable(path.join(dir, entry.name));
 }
 
-async function pinned(executable: string) {
+async function pinned(executable: string, provider: "opencode" | "antigravity" = "opencode", version = "2.4.4") {
   return {
-    provider: "opencode", source: "installed", executable, version: "2.4.4",
+    provider, source: "installed", executable, version,
     sha256: createHash("sha256").update(await readFile(executable)).digest("hex"),
   } as const;
 }
 
-function start(sessions: HostAgentSessions, prompt: string): string {
+function start(sessions: HostAgentSessions, prompt: string, provider: "opencode" | "antigravity" = "opencode"): string {
   const turnId = randomUUID();
-  expect(sessions.start({ chatId: "chat-1", turnId, provider: "opencode", cwd: checkout, nativeWorkspaceId: "ws-1", prompt, authorize: () => true }))
+  expect(sessions.start({ chatId: "chat-1", turnId, provider, cwd: checkout, nativeWorkspaceId: "ws-1", prompt, authorize: () => true }))
     .toBe(true);
   return turnId;
 }
@@ -103,6 +103,31 @@ describe("an OpenCode session on a host", () => {
       ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1" });
   });
 });
+
+// Windows makes no symbolic links without a right of its own.
+it.skipIf(process.platform === "win32").each([["opencode", "OpenCode", "2.4.4"], ["antigravity", "Antigravity", "1.6.3"]] as const)(
+  "says in the turn which instruction file keeps %s from starting", async (provider, name, version) => {
+    vi.stubEnv("HOME", path.join(root, "home"));
+    await mkdir(path.join(root, "home"));
+    await writeFile(path.join(root, "outside.md"), "OUTSIDE-TEXT");
+    await symlink(path.join(root, "outside.md"), path.join(checkout, "AGENTS.md"));
+    await writeFile(path.join(root, "agent"), `#!/bin/sh\n[ "$1" = --version ] && echo ${version} || : > '${path.join(root, "STARTED")}'\n`, { mode: 0o755 });
+    const runtime = await pinned(path.join(root, "agent"), provider, version), published: HostAgentEvent[] = [];
+    const sessions = new HostAgentSessions(events => hostSessionGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events }),
+      () => runtime, event => published.push(event), undefined, path.join(root, "home"), new CredentialTripwire(() => {}));
+    stops.push(() => sessions.stop());
+    const turn = async () => {
+      const turnId = start(sessions, "hello", provider);
+      await vi.waitFor(() => expect(published).toContainEqual({ kind: "done", turnId, stopReason: "failed" }), { timeout: 20_000 });
+    };
+    await turn();
+    expect(published.flatMap(event => event.kind === "text" ? [event.text] : [])).toEqual([
+      `${name} can't run in this checkout: "AGENTS.md" links outside it, and ${name} would read that file as instructions. Replace the link with a plain file.`]);
+    expect(existsSync(path.join(root, "STARTED"))).toBe(false);
+    await rm(path.join(checkout, "AGENTS.md"));
+    await turn();
+    expect(existsSync(path.join(root, "STARTED"))).toBe(true);
+  }, 45_000);
 
 /**
  * Opt-in: ZEROS_TEST_OPENCODE_BINARY names the pinned OpenCode 2.4.4. The

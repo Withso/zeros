@@ -161,11 +161,12 @@ async function waitForProcessDomain(pid: number, timeoutMs: number) {
   return true;
 }
 
-async function signalProcessDomain(
+export async function signalProcessDomain(
   pid: number,
   signal: NodeJS.Signals,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     try {
       await execFileAsync("taskkill", [
         "/pid",
@@ -184,7 +185,10 @@ async function signalProcessDomain(
   try {
     process.kill(-pid, signal);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    // macOS refuses a signal to a group whose processes have all just ended
+    // and aren't collected yet. The wait after the signal decides there.
+    if (code !== "ESRCH" && !(platform === "darwin" && code === "EPERM")) throw error;
   }
 }
 

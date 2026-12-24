@@ -10,7 +10,7 @@ import { requestMachineSettings } from "../settings-navigation";
 
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
-  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; organizationId?: string | null }[],
+  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; noAccess?: true; organizationId?: string | null }[],
   disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0, ownHosts: [] as string[],
 }));
 // Each test signs in anew, so none sees the list another one read.
@@ -409,6 +409,13 @@ it("lists the person's own computers that this Mac doesn't have, after the ones 
   expect([...document.querySelectorAll("bdi")].map(row => row.textContent)).toEqual(["studio-linux", "old-mac", "tower", "den", "new-box"]);
   expect(["studio-linux", "old-mac", "tower", "den", "new-box"].map(rowOf)).toEqual(["studio-linuxOffline", "old-macNot added on this Mac · Last seen 3 days ago",
     "towerNot added on this Mac · Online", "denNot added on this Mac · Last seen 10 minutes ago", "new-boxNot added on this Mac"]);
+});
+
+it.each([true, false])("says that there is no access any more, connected or not: %s", async connected => {
+  state.machines = [{ ...machine, connected, noAccess: true }];
+  mount();
+  await settle();
+  expect(rowOf("studio-linux")).toBe("studio-linuxNo access");
 });
 
 it.each([["hasn't said which computer it is", undefined, 0], ["can't be reached itself", null, 1]])("while this Mac %s, shows its other computers: %s", async (_, view, shown) => {

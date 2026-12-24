@@ -7,6 +7,8 @@ const ROOT = "/v1/remote-hosts/machines";
 const RETRY_MS = [5_000, 30_000, 120_000, 300_000];
 /** An hour of trying. After that the next Connect starts again. */
 const TRIES = 16;
+/** Somebody who lost their access waits for the word that they were added again. An hour as well. */
+const AGAIN_MS = [5_000, 30_000, 60_000], AGAIN_TRIES = 60;
 
 export type RegisteredHost = Pick<PairedHost, "hostId" | "profileId" | "hostKey" | "controllerKey">;
 /** The pairing's own key signs for this account and computer. Null once the pairing ended or its key can't be read. */
@@ -32,7 +34,7 @@ export interface DeviceRegistrationDeps {
  * so the device must be paired anew. `later`: nothing is known yet.
  */
 type Outcome = "listed" | "held" | "refused" | "later";
-type Run = { stop: AbortController; first: Promise<Outcome> };
+type Run = { stop: AbortController; first: Promise<Outcome>; last: Promise<Outcome> };
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
@@ -58,17 +60,34 @@ export class DeviceRegistrations {
   start(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice): Promise<Outcome> {
     const key = keyOf(owner, host), known = this.settled.get(key);
     if (known) return Promise.resolve(known);
-    const running = this.runs.get(key);
-    if (running) return running.first;
+    return (this.runs.get(key) ?? this.run(key, host, owner, prove)).first;
+  }
+
+  /**
+   * Asks from the first try, whatever was said before, and answers with what came of it, up to an hour later. For
+   * somebody an administrator took off that computer: `refused` says that they are on it again, since Zeros answers
+   * only its people but never takes back a removed key.
+   */
+  again(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice): Promise<Outcome> {
+    const key = keyOf(owner, host);
+    this.runs.get(key)?.stop.abort();
+    this.settled.delete(key);
+    return this.run(key, host, owner, prove, AGAIN_MS, AGAIN_TRIES).last;
+  }
+
+  private run(key: string, host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, waits = RETRY_MS, most = TRIES): Run {
     const stop = new AbortController();
     let answered!: (outcome: Outcome) => void;
-    const run: Run = { stop, first: new Promise(resolve => { answered = resolve; }) };
-    this.runs.set(key, run);
-    void this.keepTrying(host, owner, prove, stop.signal, answered).then(outcome => {
+    const first = new Promise<Outcome>(resolve => { answered = resolve; });
+    const last = this.keepTrying(host, owner, prove, stop.signal, answered, waits, most).then(outcome => {
       if (this.runs.get(key) === run) this.runs.delete(key);
-      if ((outcome === "listed" || outcome === "refused") && !stop.signal.aborted) this.settled.set(key, outcome);
+      if (stop.signal.aborted) return "later" as const;
+      if (outcome === "listed" || outcome === "refused") this.settled.set(key, outcome);
+      return outcome;
     });
-    return run.first;
+    const run: Run = { stop, first, last };
+    this.runs.set(key, run);
+    return run;
   }
 
   /** The owner forgot this host: its key is of no more use there. Best effort, since the host ends the access itself. */
@@ -108,10 +127,10 @@ export class DeviceRegistrations {
     this.settled.clear();
   }
 
-  private async keepTrying(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, answered: (outcome: Outcome) => void): Promise<Outcome> {
+  private async keepTrying(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, answered: (outcome: Outcome) => void, waits: readonly number[], most: number): Promise<Outcome> {
     let outcome: Outcome = "later";
-    for (let tries = 0; tries < TRIES && outcome === "later" && !signal.aborted && this.holds(owner); tries++) {
-      if (tries) await (this.deps.wait ?? pause)(RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]!, signal);
+    for (let tries = 0; tries < most && outcome === "later" && !signal.aborted && this.holds(owner); tries++) {
+      if (tries) await (this.deps.wait ?? pause)(waits[Math.min(tries, waits.length) - 1]!, signal);
       if (!signal.aborted) outcome = await this.once(host, owner, prove, signal).catch(() => "later" as const);
       answered(outcome);
     }

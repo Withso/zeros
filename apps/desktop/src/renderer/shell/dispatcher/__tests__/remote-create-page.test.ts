@@ -193,7 +193,7 @@ it("goes on with the workspace it has when only the chat was refused", async () 
   await show();
   await write("Fix the menu");
   await click("Create");
-  expect(refused()).toContain("only people its administrator trusts");
+  expect(refused()).toContain("Only people this computer’s administrator trusts");
   expect([prompt().value, offered(), off()]).toEqual(["Fix the menu", "Open workspace", false]);
   c.answers["chats.upsert"] = made;
   await write("Fix the menu and the tab");
@@ -270,7 +270,8 @@ it("greys out what the computer can't do, with why", async () => {
   c.host.grant.repositories.hidden = ["read"];
   await show();
   const repositories = await menu("Choose repository");
-  expect(repositories.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["tools", null], ["Website", "true"]]);
+  // In one without agents an empty workspace can still be made.
+  expect(repositories.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["tools", null], ["Website", null]]);
   await act(async () => repositories[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   await closed("Choose repository");
   await click("Model: OpenCode, Default model");
@@ -350,4 +351,52 @@ it("names a repository by this person's project only through its GitHub name", (
   const named = (github: string | null) => remoteRepositories({ grant: { repositories: { web: EVERYTHING } } as never, repositoryLabels: {} },
     [{ key: "k", github, repository: { repositoryId: "web", name: "their-web" } }], [{ name: "Website", originUrl: "https://github.com/acme/web" }, { name: "their-web", originUrl: null }])[0]!.name;
   expect([named("acme/web"), named("acme/other"), named(null)]).toEqual(["Website", "their-web", "their-web"]);
+});
+
+const FILES = ["read", "edit", "create-workspace", "commit-local"];
+
+it("makes an empty workspace for somebody who may run no agent there, and opens its files", async () => {
+  c.host.grant.repositories = { web: FILES };
+  await show();
+  expect(line()).toBe("You can’t run agents on studio. Create opens an empty workspace.");
+  expect([prompt().disabled, prompt().placeholder, prompt().value, off()]).toEqual([true, "", "", false]);
+  // Enter works at once, as the button says.
+  expect(document.activeElement).toBe(button("Create"));
+  expect(button("Model")!.disabled || button("Model")!.getAttribute("aria-disabled") === "true").toBe(true);
+  await click("Create");
+  expect(c.calls).toMatchObject([{ operation: "workspace.create", destination: { kind: "repository", repositoryId: "web" }, params: {} }]);
+  expect(c.calls[0]!.params).not.toHaveProperty("agentId");
+  expect(h.open).toHaveBeenCalledExactlyOnceWith(`remote://${HOST}/${WORKSPACE}`);
+  expect([c.saved, h.toast.error.mock.calls]).toEqual([[], []]);
+});
+
+it("doesn't say that no agent can start to somebody who may start none", async () => {
+  c.host.grant.repositories = { web: FILES };
+  c.agents.length = 0;
+  await show();
+  expect(line()).toBe("You can’t run agents on studio. Create opens an empty workspace.");
+  expect(off()).toBe(false);
+});
+
+it("starts in a repository with agents, and keeps what was typed there when another one has none", async () => {
+  c.host.grant.repositories = { archive: FILES, web: EVERYTHING };
+  await show();
+  expect(button("Choose repository")!.textContent).toBe("Website");
+  await write("Fix the menu");
+  const archive = (await menu("Choose repository")).find(item => item.textContent === "archive")!;
+  await act(async () => archive.click());
+  await closed("Choose repository");
+  expect([prompt().value, prompt().disabled]).toEqual(["", true]);
+  const website = (await menu("Choose repository")).find(item => item.textContent === "Website")!;
+  await act(async () => website.click());
+  expect([prompt().value, prompt().disabled, line()]).toEqual(["Fix the menu", false, ""]);
+});
+
+it("says why an empty workspace was refused", async () => {
+  c.host.grant.repositories = { web: FILES };
+  c.answers["workspace.create"] = () => ({ ok: false, reason: "failed", operationId: "op-1", error: { code: "workspace-limit" } });
+  await show();
+  await click("Create");
+  expect(refused()).toContain("You have reached the number of workspaces");
+  expect(off()).toBe(false);
 });

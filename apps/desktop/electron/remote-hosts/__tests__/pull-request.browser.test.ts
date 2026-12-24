@@ -6,6 +6,8 @@
 //   ZEROS_TEST_PULL_REQUEST=<private folder> ZEROS_TEST_PREVIEW=<slot>/<lease> ZEROS_TEST_RELAY=<origin>
 //   ZEROS_TEST_PROJECT=<owner/name> ZEROS_TEST_CLONE=<a clone of it> [ZEROS_TEST_BWRAP=<file>]
 //   npx vitest run apps/desktop/electron/remote-hosts/__tests__/pull-request.browser.test.ts
+// The computer is the person's own. With ZEROS_TEST_ORGANIZATION=<id> it is that
+// organization's, which they administer: its commits carry their GitHub name.
 //
 // It hands over sign-in-app.json and sign-in-computer.json in that folder, each
 // with an address and a code. Everything slow comes before the Relay: it says
@@ -13,7 +15,8 @@
 // It ends only its own two sign-ins, and leaves GitHub as it is.
 //
 // Without a preview it rehearses against a local one (TEST_DATABASE_URL), the
-// local Relay, and a bare repository in place of github.com.
+// local Relay, and a bare repository in place of github.com. Any
+// ZEROS_TEST_ORGANIZATION then stands for the one there.
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -33,10 +36,10 @@ import { localRelay } from "./recovery-fixture";
 import { handover, PULL, type Answered, type Confirmed, type Pasted } from "./relay-journey-handover";
 import { promptFor } from "./scripted-opencode-model";
 
-const { ZEROS_TEST_PULL_REQUEST: FOLDER, ZEROS_TEST_PREVIEW: LIVE, TEST_DATABASE_URL: DATABASE } = process.env;
+const { ZEROS_TEST_PULL_REQUEST: FOLDER, ZEROS_TEST_PREVIEW: LIVE, ZEROS_TEST_ORGANIZATION: ORGANIZATION, TEST_DATABASE_URL: DATABASE } = process.env;
 const LEASE = LIVE ?? "zd-1/0123456789ab", PRELOAD = join(__dirname, "fixtures/preview-fetch.mjs"), NAME = "computer";
 const say = (line: string) => console.log(`[pull-request] ${line}`);
-interface Summary { ok: boolean; step: string; reason?: string; room: string; released?: boolean; signedOut: boolean; cleaned: boolean; published: object | null }
+interface Summary { ok: boolean; step: string; reason?: string; room: string; released?: boolean; signedOut: boolean; cleaned: boolean; published: { people: string[] } | null }
 
 /** GitHub and Zeros' answers for it, over a bare repository. */
 function rehearsedGithub(root: string, project: string) {
@@ -78,6 +81,7 @@ it.runIf(!!FOLDER && process.platform !== "win32" && (!!LIVE || !!DATABASE))("le
     process.env.ZEROS_JOURNEY_PREVIEW = local.url;
     await import(PRELOAD);
   }
+  const organization = ORGANIZATION ? local?.organization ?? ORGANIZATION as ReturnType<typeof randomUUID> : null;
   const origin = relay?.origin ?? process.env.ZEROS_TEST_RELAY!, clone = github?.clone ?? process.env.ZEROS_TEST_CLONE!;
   let ready = false;
   if (local) void (async () => {
@@ -113,14 +117,14 @@ it.runIf(!!FOLDER && process.platform !== "win32" && (!!LIVE || !!DATABASE))("le
   onTestFinished(() => main.close());
   const person = (id: string) => ({ id, subject: "", email: "tester@example.invalid" });
   const { page } = await appWindow({ main, lease: LEASE, personal: randomUUID(), api: `https://dev-api.zeros.build/p/${LEASE}`,
-    preview: { url: "", organization: randomUUID(), people: { a: person(account), b: person(randomUUID()), c: person(randomUUID()) } } });
+    preview: { url: "", organization: organization ?? randomUUID(), people: { a: person(account), b: person(randomUUID()), c: person(randomUUID()) } } });
   await turnOnRemote(page);
   const clicks = machineClicks(page), picture = picturesOf(page, join(folder, "pictures"));
   page.setDefaultTimeout(20_000);
   await clicks.openMachines();
 
   const child = spawn(process.execPath, ["--import", "tsx", resolve(__dirname, "relay-journey-host.ts"), "--name", NAME, "--relay", origin, "--preview", LEASE, "--handover", folder,
-    "--pull-request", project, "--repository", clone, "--wait-minutes", "50", "--window-seconds", "720"], { cwd: resolve("."), stdio: ["ignore", "pipe", "pipe"],
+    "--pull-request", project, "--repository", clone, ...(organization ? ["--organization", organization] : []), "--wait-minutes", "50", "--window-seconds", "720"], { cwd: resolve("."), stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, ...(local && { HOME: root, ZEROS_JOURNEY_PRELOAD: PRELOAD, ZEROS_JOURNEY_PREVIEW: local.url, ZEROS_JOURNEY_GITHUB: github!.bare }) } });
   onTestFinished(async () => { if (child.exitCode === null) { child.kill("SIGINT"); await Promise.race([ended, sleep(60_000)]); } });
   let printed = "", over = false;
@@ -216,6 +220,9 @@ it.runIf(!!FOLDER && process.platform !== "win32" && (!!LIVE || !!DATABASE))("le
   say(`RESULT ${JSON.stringify(result)}`);
   expect(result).toMatchObject({ ok: true });
   expect(computer).toMatchObject({ room: "removed", released: true, signedOut: true, cleaned: true, published: { repositoryUntouched: true, clean: true } });
+  // An organization's computer never lends a commit its checkout's own name, which is "Test".
+  expect(computer.published!.people).toEqual([!organization ? "Test <test@example.invalid>" : local ? "Tester A <101+tester-a@users.noreply.github.com>"
+    : expect.stringMatching(/^(?!Test <)[^<>]+ <\d+\+[^@<>]+@users\.noreply\.github\.com>$/)]);
   expect(readdirSync(folder).filter(name => name !== "pictures")).toEqual([]);
   if (github) {
     expect(github.opened.size).toBe(1);

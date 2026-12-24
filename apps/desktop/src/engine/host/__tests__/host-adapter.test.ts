@@ -286,7 +286,7 @@ describe("host adapter", () => {
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
       "git.unstageHunk", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
-      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
+      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
       "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
       "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
@@ -544,7 +544,7 @@ describe("host adapter", () => {
     const cases: Array<[string, RemoteDestination, unknown]> = [
       ["workspace.create", repo(), { repoRoot: "/Users/me/web" }],
       ["workspace.create", repo(), { baseBranch: "--upload-pack=x" }],
-      ["workspace.create", repo(), { agentId: "cursor" }],
+      ["workspace.create", repo(), { agentId: "another-agent" }],
       ["chats.upsert", ws(workspaceId), { chat: { chatId: randomUUID(), folder: "/Users/me/web" } }],
       ["chats.upsert", ws(workspaceId), { chat: { chatId: randomUUID().toUpperCase() } }],
       ["AGENT_PROMPT", ws(workspaceId), { chatId: randomUUID(), prompt: "hi", workspaceId: "ws_abc123-web" }],
@@ -2362,7 +2362,7 @@ describe("account-bound host access", () => {
       member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, accountId: "Arun", trustedMachine: true, projectId: "p", capabilities: COMMAND } : member,
       sharing: () => access(),
       launchFacts: id => ({ machine: "organization", person: { trusted: directory.member(id, "web")!.trustedMachine, fullTerminal: false },
-        fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
+        fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false }),
     };
     return { ...setup(grants, undefined, undefined, directory), member, directory, refusals, access };
   }
@@ -2541,7 +2541,7 @@ describe("shared host turns", () => {
           trustedMachine: true, capabilities: COMMAND };
       },
       refusal: () => null,
-      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
+      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false }),
       sharing: () => ({ projectId: uuid(11), owner: ownerId, visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } }),
     };
     const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true, github);
@@ -3301,7 +3301,7 @@ describe("shared host turns", () => {
     host.directory.member = controllerId => ({ accountId: controllerId === ME ? senderId : ownerId, projectId: null,
       trustedMachine: true, otherWorkspaces: true, capabilities });
     host.directory.launchFacts = () => ({ machine: "personal", person: { trusted: true, fullTerminal: false },
-      fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false });
+      fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false });
     host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: null }, visibility: "private", sharedWith: [] });
     host.grants[ME] = grantFor(ME, { web: capabilities });
     for (const operation of ["PTY_CREATE", "checkout.write", "git.push", "git.commit", "workspace.share", "AGENT_SIGN_IN",

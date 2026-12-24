@@ -51,8 +51,8 @@ export class PromptInbox {
   constructor(private readonly store: SessionStore, private readonly agents: Agents, private readonly request: PromptRequest,
     /** chat-edit-v1: acknowledged in history with the chat's row, never on the pull. */
     private readonly acknowledgeChatEdit?: (chatId: string, version: string) => void) {
-    agents.setOutboxDispatch((entry, reuseContextId) => this.dispatch(entry, reuseContextId), async (chatId, throughEpoch) => {
-      const reply = CloudV2PromptStopReplySchema.parse(await this.call("stop", { chatId, throughEpoch }));
+    agents.setOutboxDispatch((entry, reuseContextId) => this.dispatch(entry, reuseContextId), async (chatId, throughEpoch, byPerson) => {
+      const reply = CloudV2PromptStopReplySchema.parse(await this.call("stop", { chatId, throughEpoch, ...(byPerson ? { byPerson } : {}) }));
       if (reply.chatId !== chatId) throw new Error("Invalid conversation Stop receipt.");
       return reply.epoch;
     });

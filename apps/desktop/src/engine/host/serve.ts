@@ -1,4 +1,6 @@
+import { getWorkspaceMeta, listWorkspaces, setWorkspaceMeta } from "../git/state";
 import { HostScripts } from "./scripts";
+import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
 import type Database from "better-sqlite3";
 import { setChatWorkspaceResolver } from "../db/chats";
@@ -32,6 +34,9 @@ import { keepUpdatesOff } from "./update-files";
 import { runningInstallation } from "./installation";
 import { startUpdater, updaterManages } from "./updater-service";
 import { UPDATE_WAIT } from "./update-record";
+
+/** On a workspace in which somebody isolated has run something. */
+const ISOLATED_RAN = "isolated-ran";
 
 /**
  * The services a host profile runs, chosen explicitly rather than inherited
@@ -343,7 +348,7 @@ export function composeHostServices(
     } catch { /* A failed notification cannot undo the owner's choice. */ }
   };
   directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
-    isolatedTerminal: () => port.terminalIsolation ?? "none" }) : null;
+    isolatedTerminal: forSpace => port.terminalIsolation?.(forSpace) ?? "none", isolatedRan: native => getWorkspaceMeta(native, ISOLATED_RAN) !== null }) : null;
   // Its grants alone would say more than its people may do.
   if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");
   const access = options.access ?? directory ?? undefined;
@@ -358,10 +363,11 @@ export function composeHostServices(
   const update = installation ? new HostUpdate({
     installation, idle: () => !!sink.adapter?.idleForUpdate(), managed: updaterManages(installation.root, profile.layout.root), start: () => startUpdater(installation.root),
   }) : undefined;
+  const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
   const adapter = sink.adapter = new HostAdapter({
     update,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
-    scripts: detector && new HostScripts(detector),
+    scripts,
     ...(access ? { access } : {}),
     github: directory && signer ? new HostGithubAccess({
       signer, deviceKey: id => controllers.deviceKey(id), project: id => repositories.github(id), ask: askGithubAt(directory.origin),
@@ -410,6 +416,25 @@ export function composeHostServices(
   if (directory) directory.onTaken = updates;
   if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
+  if (spaces && port instanceof RealHostEnginePort) {
+    const changed = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
+    spaces.onState = changed;
+    void spaces.look();
+    spaces.beforeOpen = async native => {
+      // From here on nothing of this workspace runs outside of a space, and what does so already ends first.
+      if (getWorkspaceMeta(native, ISOLATED_RAN) === null) {
+        setWorkspaceMeta(native, ISOLATED_RAN, new Date(now()).toISOString());
+        changed();
+        for (const row of bindings.list(options.hostId, options.profileId)) if (row.nativeWorkspaceId === native) transport.workspaceChanged(row.workspaceId);
+      }
+      await port.endAgentsIn(native);
+      for (let look = 0; scripts?.outsideIn(native) || port.terminalsIn(native, true) || adapter.runsAgentIn(native); look++) {
+        if (look === 100) throw new SpaceUnavailable("Something from before still runs in this workspace. Try again in a moment.");
+        await new Promise(done => setTimeout(done, 100));
+      }
+    };
+    spaces.forgetAllBut(new Set(listWorkspaces().map(row => row.id)));
+  }
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),

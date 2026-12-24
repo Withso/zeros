@@ -178,7 +178,7 @@ it("does not deliver project names lost while a Relay reply was in flight in the
   let listed = true;
   const machine = randomUUID();
   const { current, invite, requestPair, admit, broker } = fixture(() => ({
-    acceptsOrganization: id => id === machine, organizationProjects: (): Record<string, "read"[]> => listed ? { web: ["read"] } : {},
+    acceptsOrganization: id => id === machine, organizationProjects: (): Record<string, "read"[]> => listed ? { web: ["read"] } : {}, offersFullTerminal: () => listed || undefined,
   }));
   const key = device();
   const grant = current.controllers.register({ repositories: {}, organizationMachine: machine, takesEmptyGrant: true,
@@ -191,7 +191,11 @@ it("does not deliver project names lost while a Relay reply was in flight in the
   const body = c.verify(result.reply);
   if (body.type !== "pair-verdict") throw Error("no verdict");
   expect(body.grant).toEqual({ grantEpoch: 1, repositories: {} });
+  expect(current.controllers.list()[0]).toMatchObject({ organizationProjects: true });
+  expect(current.controllers.list()[0]).not.toHaveProperty("offersFullTerminal");
   listed = true;
+  // Its person's level includes a full terminal, which the owner of the computer is then asked about.
+  expect(current.controllers.list()[0]).toMatchObject({ offersFullTerminal: true });
   broker.issue = issue;
   const next = await admit(body.session, key, grant.controllerId).authenticate();
   listed = false;

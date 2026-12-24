@@ -19,6 +19,7 @@ import { accessSync, constants as fsConstants, realpathSync, statSync } from "no
 import { chmod, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assertPrivateDirectory, createPrivateDirectory, createRunDirectory } from "../env/private-directory";
+import { withoutZshFolder, withZshFolder, writeZshFolder } from "../env/shell-path-front";
 
 export interface GitCredentialRequest {
   contextId: string;
@@ -113,11 +114,18 @@ export function withoutAgentGitCredentialBroker(
 ): Record<string, string> {
   if (agentGitCredentials !== "own") return env;
   const out: Record<string, string> = {};
-  for (const [name, value] of Object.entries(env)) {
+  for (const [name, value] of Object.entries(withoutZshFolder(env))) {
     if (!isCredentialBrokerEnvName(name)) out[name] = value;
   }
   if (out.PATH !== undefined) out.PATH = withoutCredentialShimDirectories(out.PATH);
   return out;
+}
+
+/** Codex runs commands in a login shell, which puts the system's folders in front of the shims. With zsh, a folder of its
+ * own puts them first again after the person's files. Unchanged without the shims. */
+export function withLoginShellShims(env: Record<string, string>): Record<string, string> {
+  const helper = env.ZEROS_GIT_AUTH_HELPER;
+  return helper && process.platform !== "win32" ? withZshFolder(env, path.dirname(helper)) : env;
 }
 
 /** Install the process-local source used by the engine's broker. No credential
@@ -784,6 +792,7 @@ class GitCredentialBroker {
       encoding: "utf8",
       mode: 0o700,
     });
+    await writeZshFolder(helpersDir);
 
     let owner: GitCredentialBroker | null = null;
     const server = createServer(async (req, res) => {

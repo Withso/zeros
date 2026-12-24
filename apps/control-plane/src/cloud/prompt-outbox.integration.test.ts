@@ -274,9 +274,128 @@ suite("durable cloud prompt delivery", () => {
     await outbox.stop(workspace.id, creator, "native-chat", "0");
     const byteBound = prompt(randomUUID(), { prompt: [{ type: "text", text: "x".repeat(1024) }] });
     await expect(outbox.enqueue(workspace.id, creator, byteBound as never)).rejects.toMatchObject({ code: "prompt_outbox_full" });
-    await new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, receipts: 1 }).enqueue(workspace.id, creator, input as never);
-    await expect(new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, receipts: 1 }).enqueue(workspace.id, creator, prompt() as never))
-      .rejects.toMatchObject({ code: "prompt_outbox_full" });
+  });
+
+  it("takes messages in a workspace however many it has finished", async () => {
+    const outbox = new CloudV2PromptOutbox(pool);
+    const first = prompt();
+    await outbox.enqueue(workspace.id, creator, first as never);
+    await outbox.stop(workspace.id, creator, "native-chat", "0");
+    // Without the triggers, which would take seconds for so many rows.
+    await pool.query(`BEGIN; SET LOCAL session_replication_role=replica;
+      INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,state,terminal_at)
+      SELECT workspace_id,'finished-'||n,chat_id,creator_user_id,sequence+n,epoch,access_epoch,payload_hash,0,receipt,'completed',now()
+      FROM cloud_v2_prompt_outbox, generate_series(1,10000) n WHERE workspace_id='${workspace.id}' AND user_message_id='${first.userMessageId}';
+      UPDATE cloud_v2_prompt_chats SET next_sequence=10001 WHERE workspace_id='${workspace.id}'; COMMIT`);
+    expect((await outbox.enqueue(workspace.id, creator, prompt() as never)).replay).toBe(false);
+    // Unfinished ones still count, so a full queue is refused here as well.
+    await expect(new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, pending: 1 }).enqueue(workspace.id, creator, prompt() as never))
+      .rejects.toMatchObject({ code: "prompt_outbox_full", message: "The saved message queue is full. Wait for messages to finish" });
+  });
+
+  it("closes a chat to agents after a person's Stop by either way, and after no other, until a person writes", async () => {
+    const chatId = "native-chat", outbox = store.prompts, token = await store.rotateWorkerToken(workspace.id), bootId = randomUUID();
+    await store.acceptWorkerHello(token, bootId);
+    const send = (kind: "workspace_token" | "api_key") => outbox.enqueueApi(workspace.id, creator, { chatId, userMessageId: randomUUID(), agentId: "codex", message: "Go on",
+      senderCredential: { kind, credentialId: randomUUID() } });
+    const refused = () => expect(send("workspace_token")).rejects.toMatchObject({ status: 409, code: "stopped_by_person" });
+    const epoch = async () => (await pool.query("SELECT epoch::text FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2", [workspace.id, chatId])).rows[0].epoch as string;
+
+    await send("workspace_token");
+    await outbox.stop(workspace.id, creator, chatId, await epoch(), undefined, "agent");
+    await send("workspace_token");
+    await outbox.stopWorker(token, bootId, { chatId, throughEpoch: await epoch() });
+    await send("workspace_token");
+
+    await outbox.stopWorker(token, bootId, { chatId, throughEpoch: await epoch() }, true);
+    await refused();
+    await send("api_key");
+    await send("workspace_token");
+
+    // The person's Stop comes a moment after an agent's.
+    const before = await epoch();
+    await outbox.stop(workspace.id, creator, chatId, before, undefined, "agent");
+    await outbox.stop(workspace.id, creator, chatId, before);
+    await refused();
+    const own = prompt(randomUUID(), { chatId });
+    expect((await submit(own)).status).toBe(201);
+    // Its answer was lost and it is sent again, after the person has written.
+    await outbox.stop(workspace.id, creator, chatId, before);
+    await send("workspace_token");
+  });
+
+  describe("rounds between agents without a person", () => {
+    const send = (from: string | null, to: string) => store.prompts.enqueueApi(workspace.id, creator, { chatId: to, userMessageId: randomUUID(), agentId: "codex", message: "Your turn",
+      createdBySessionId: from, senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: workspace.id } });
+    const end = () => pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE workspace_id=$1 AND state='queued'", [workspace.id]);
+    const person = async (chatId: string) => { expect((await submit(prompt(randomUUID(), { chatId }))).status).toBe(201); await end(); };
+    const later = (minutes: number) => pool.query("UPDATE cloud_v2_prompt_chats SET person_wrote_at=person_wrote_at-make_interval(mins=>$2) WHERE workspace_id=$1", [workspace.id, minutes]);
+    const chat = async (chatId: string) => (await pool.query("SELECT agent_hand_ons AS count FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2", [workspace.id, chatId])).rows[0].count as number;
+    /** How many go through before Zeros says stop. */
+    async function rounds(chats: string[], most = 100) {
+      for (let count = 0; count < most; count++) {
+        const refused = await send(chats[count % chats.length]!, chats[(count + 1) % chats.length]!).then(() => null, (error: HttpError) => error);
+        if (refused) return { count, code: refused.code, message: refused.message };
+        await end();
+      }
+      return { count: most };
+    }
+
+    it("stops quick rounds of two and of three chats, and goes on when a person writes or time has passed", async () => {
+      await person("a");
+      expect(await rounds(["a", "b"])).toEqual({ count: 20, code: "agents_without_person", message: "Zeros stopped this message: agents have handed work on 20 times within a minute without a person. " +
+        "Say what is open and end your turn. It goes on when the person writes." });
+      expect((await store.prompts.list(workspace.id, creator, "b")).items).toHaveLength(10);
+      await later(15);
+      expect(await rounds(["a", "b"])).toMatchObject({ count: 15, message: expect.stringContaining("35 times in 15 minutes") });
+      await person("a");
+      expect(await rounds(["a", "b", "c"])).toMatchObject({ count: 20 });
+      await later(100_000);
+      await pool.query("UPDATE cloud_v2_prompt_chats SET agent_hand_ons=499 WHERE workspace_id=$1", [workspace.id]);
+      expect(await rounds(["a", "b"])).toMatchObject({ count: 1 });
+    });
+
+    it("gives a turn that a message joins the higher number, and lets whoever wrote last count", async () => {
+      await person("a"); await rounds(["a", "b"], 7);
+      expect([await chat("a"), await chat("b")]).toEqual([6, 7]);
+      await send("b", "c"); await send("a", "c");
+      expect(await chat("c")).toBe(8);
+      await end();
+      await send("a", "c");
+      expect(await chat("c")).toBe(7);
+      // A person writes there during the turn, and the second chat still answers what it was given before.
+      expect((await submit(prompt(randomUUID(), { chatId: "c" }))).status).toBe(201);
+      expect(await chat("c")).toBe(0);
+      await send("b", "c");
+      expect(await chat("c")).toBe(1);
+      // Its running turn goes on with the person's work.
+      await send("a", "b");
+      expect(await chat("b")).toBe(7);
+      await send("c", "b");
+      expect(await chat("b")).toBe(2);
+    });
+
+    it("takes the workspace's busiest chat when its shared key names none", async () => {
+      await person("a"); await rounds(["a", "b"]);
+      await expect(send(null, "e")).rejects.toMatchObject({ code: "agents_without_person" });
+      expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id='e'", [workspace.id])).rowCount).toBe(0);
+    });
+
+    it("lets one person's agents send 300 messages within an hour, over all their workspaces", async () => {
+      await person("a"); await send("a", "b");
+      await pool.query(`INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,state,terminal_at,created_at,sender_credential_kind,sender_credential_id)
+        SELECT workspace_id,gen_random_uuid()::text,chat_id,creator_user_id,1000+n,epoch,access_epoch,payload_hash,0,receipt,'completed',now(),now()-interval '40 minutes',sender_credential_kind,sender_credential_id
+        FROM cloud_v2_prompt_outbox,generate_series(1,298) n WHERE workspace_id=$1 AND sender_credential_kind IS NOT NULL`, [workspace.id]);
+      const other = await store.createWorkspace({ id: randomUUID(), organizationId: workspace.organizationId, creatorUserId: creator, name: "Other", repository: workspace.repository, branch: "work", baseBranch: "main", computerBuildId: null });
+      const sendThere = () => store.prompts.enqueueApi(other.id, creator, { chatId: "there", userMessageId: randomUUID(), agentId: "codex", message: "Your turn", createdBySessionId: "a",
+        senderCredential: { kind: "workspace_token", credentialId: randomUUID(), workspaceId: workspace.id } });
+      await sendThere();
+      await expect(sendThere()).rejects.toMatchObject({ code: "agents_without_person", message: "Zeros stopped this message: this person's agents have sent 300 messages within an hour. " +
+        "Say what is open and end your turn. The next one can go out in 20 minutes." });
+      await person("a");
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET created_at=created_at-interval '20 minutes' WHERE workspace_id=$1", [workspace.id]);
+      await sendThere();
+    });
   });
 
   it("compacts old terminal payloads while retaining idempotency and pending payloads", async () => {

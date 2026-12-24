@@ -36,7 +36,9 @@ export interface HostDirectoryDeps {
   devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined };
   clock?: DirectoryClock;
   /** Read when a terminal is asked for, since the host's shell is found after this. */
-  isolatedTerminal?: () => TerminalIsolation;
+  isolatedTerminal?: (forSpace: boolean) => TerminalIsolation;
+  /** Whether somebody isolated has run something in this workspace. */
+  isolatedRan?: (nativeWorkspaceId: string) => boolean;
 }
 /** `age` counts from when it was asked, so an answer held back on the way is as old as its question. */
 export interface DirectoryQuestion { nonce: string; age: DirectoryAge; signed: RemoteSignedText }
@@ -116,6 +118,12 @@ export class HostDirectory implements HostAccessDirectory {
     return this.held?.machine.kind === "organization" && this.machineId === machineId && !this.expired;
   }
 
+  /** Whether its person's level includes a full terminal, in the list held now. The computer's owner still has to allow it. */
+  offersFullTerminal(controllerId: string): boolean | undefined {
+    const person = this.refusal(controllerId) === null && this.held?.machine.kind === "organization" ? this.person(controllerId) : undefined;
+    return person && person.trusted && person.fullTerminal;
+  }
+
   organizationProjects(controllerId: string) {
     if (this.held?.machine.kind !== "organization" || this.refusal(controllerId)) return {};
     const allowed = new Map(this.person(controllerId)!.projects.map(row => [row.projectId, row.capabilities]));
@@ -144,7 +152,7 @@ export class HostDirectory implements HostAccessDirectory {
     const sharedWith = row.visibility !== "shared" ? [] : (this.deps.db.prepare(
       "SELECT account_id FROM remote_workspace_shares WHERE workspace_id = ?").all(binding.workspaceId) as { account_id: string }[]).map(share => share.account_id);
     return { projectId, owner: row.owner_account, visibility: row.visibility, sharedWith,
-      creator: { accountId: row.creator_account, device: row.creator_controller } };
+      creator: { accountId: row.creator_account, device: row.creator_controller }, nativeWorkspaceId: binding.nativeWorkspaceId };
   }
 
   /** `moved`: what the session was shown that it may no longer see, or sees anew. Only its connection knows. */
@@ -197,7 +205,7 @@ export class HostDirectory implements HostAccessDirectory {
       github: this.deps.db.prepare("SELECT project FROM host_repository_github WHERE repository_id = ?").pluck().get(binding.repositoryId) as string | undefined ?? null,
       may: {
         capabilities, share: sharing.owner === actor.accountId && sharing.projectId !== null, agents: decideLaunch("agent", facts).ok,
-        terminal: terminal.ok ? terminal.shell : "none", untrackedFiles: capabilities.includes("read") && this.seesNewFiles(controllerId, binding),
+        terminal: !terminal.ok ? "none" : terminal.shell === "full" ? "full" : "isolated", untrackedFiles: capabilities.includes("read") && this.seesNewFiles(controllerId, binding),
       },
       sharing: {
         projectId: sharing.projectId, creator: this.named(sharing.creator.accountId), owner: this.named(sharing.owner), ownerRevision: row.owner_revision,
@@ -315,10 +323,13 @@ export class HostDirectory implements HostAccessDirectory {
 
   launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities"> {
     const person = this.person(controllerId) ?? null;
+    // Asked only for a workspace this person sees: a hidden one costs as much as one that never was.
+    const isolatedRan = !!sharing?.projectId && !!sharing.nativeWorkspaceId && this.deps.isolatedRan?.(sharing.nativeWorkspaceId) === true;
     return {
       machine: this.held?.machine.kind ?? "organization", person,
       fullTerminalAccepted: this.accepted(controllerId, "full-terminal"),
-      isolatedTerminal: this.deps.isolatedTerminal?.() ?? "none",
+      isolatedTerminal: this.deps.isolatedTerminal?.(person?.trusted === false || isolatedRan) ?? "none", isolatedRan,
+      owns: !!person && sharing?.owner === person.accountId,
       untrustedCanEdit: this.held ? untrustedCanEdit(this.held, sharing) : true,
     };
   }

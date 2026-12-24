@@ -71,6 +71,21 @@ export function reserveMacProfile({ data, project, env }) {
 
 const SAFE_STORAGE = "Zeros Dev Safe Storage";
 const MISSING_ITEM = 44;
+const keychain = args => spawnSync("/usr/bin/security", args, { stdio: "ignore", timeout: 10_000 }).status;
+
+/**
+ * At every start the app reads the models of a signed-in Antigravity, with
+ * the account's own sign-in. A test must not use that. Asks only whether
+ * there is one, never for its value.
+ */
+export function refuseRealSignIn(home = userInfo().homedir, security = keychain, platform = process.platform) {
+  const file = existsSync(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+  const status = platform === "darwin" ? security(["find-generic-password", "-s", "gemini", "-a", "antigravity"]) : MISSING_ITEM;
+  if (file || status === 0)
+    throw new Error("This computer has a real Antigravity sign-in, and the app would use it. Run this on another computer.");
+  if (status !== MISSING_ITEM)
+    throw new Error("This Mac's Keychain couldn't be checked for a real Antigravity sign-in. Unlock it, then run this again.");
+}
 
 /**
  * Chromium keeps one Keychain item for the app's name. Each ad hoc build has
@@ -79,8 +94,7 @@ const MISSING_ITEM = 44;
  * with it, so one is unreadable without the other. Refuses to start with
  * either there, and removes what this run creates.
  */
-export function reserveSafeStorage(home = userInfo().homedir,
-  security = args => spawnSync("/usr/bin/security", args, { stdio: "ignore", timeout: 10_000 }).status) {
+export function reserveSafeStorage(home = userInfo().homedir, security = keychain) {
   const find = () => security(["find-generic-password", "-s", SAFE_STORAGE]);
   const routing = join(home, ".zeros-dev", "callbacks", "secrets.json");
   if (find() !== MISSING_ITEM)
@@ -153,6 +167,7 @@ async function bounded(operation, timeout = 45_000) {
 
 async function smoke(bundle) {
   assert(process.platform === "darwin" && process.arch === "arm64" && process.getuid() !== 0);
+  refuseRealSignIn();
   const { executablePath, engine } = packagedApp(bundle);
   const { _electron } = await import("@playwright/test");
   const { engineBase } = await pickLocalPorts(randomUUID());
@@ -365,7 +380,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } catch (error) {
     const reason = error?.name === "TimeoutError" ? "timed out" : error instanceof assert.AssertionError ? "mismatched state" : "failed";
     const line = error?.stack?.match(/smoke-installed-engine\.mjs:(\d+):/)?.[1];
-    if (error?.message?.includes(SAFE_STORAGE)) console.error("[installed] " + error.message);
+    if (error?.message?.includes(SAFE_STORAGE) || error?.message?.includes("Antigravity")) console.error("[installed] " + error.message);
     console.error(`[installed] ${reason}${line ? " at line " + line : ""}. Use node scripts/smoke-installed-engine.mjs --disposable-mac '<Dev app>.app' on a disposable Apple Silicon Mac.`);
     process.exitCode = 1;
   }

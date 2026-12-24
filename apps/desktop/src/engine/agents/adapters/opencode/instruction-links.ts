@@ -24,6 +24,12 @@ export async function openCodeOutsideInstructionLink(cwd: string): Promise<strin
   return undefined;
 }
 
+/** Why an agent that loads these files itself can't run in a checkout, for a person to read; undefined when it can. */
+export async function outsideInstructionRefusal(agent: string, cwd: string): Promise<string | undefined> {
+  const link = await openCodeOutsideInstructionLink(cwd);
+  return link && `${agent} can't run in this checkout: ${shownPath(link)} links outside it, and ${agent} would read that file as instructions. Replace the link with a plain file.`;
+}
+
 /** Committed links named like an instruction file, at any depth. */
 async function committedLinks(cwd: string): Promise<string[]> {
   let listing: string;

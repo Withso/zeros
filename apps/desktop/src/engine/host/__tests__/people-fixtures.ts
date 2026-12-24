@@ -114,13 +114,11 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     return result.result as T;
   };
   const workspace = async (name: N) => (await must<{ workspaceId: string }>(operate(name, "workspace.create", null, {}))).workspaceId;
-  const checkout = (workspaceId: string) => {
-    const native = db.prepare("SELECT native_workspace_id FROM remote_workspace_bindings WHERE workspace_id = ?").pluck().get(workspaceId) as string;
-    return getWorkspaceById(native)!.path;
-  };
+  const native = (workspaceId: string) => db.prepare("SELECT native_workspace_id FROM remote_workspace_bindings WHERE workspace_id = ?").pluck().get(workspaceId) as string;
+  const checkout = (workspaceId: string) => getWorkspaceById(native(workspaceId))!.path;
   const share = async (name: N, workspaceId: string, visibility: "private" | "shared" | "project", to: readonly N[] = []) => {
     const { sharing } = await must<{ sharing: { revision: number } }>(read(name, "workspace.access", workspaceId));
     await must(operate(name, "workspace.share", workspaceId, { visibility, accounts: to.map(other => people[other].accountId), expectedRevision: sharing.revision }));
   };
-  return { boot, running, services, db, plane, heard, people, principals, member, repo, parent, projectId, read, operate, must, workspace, checkout, share, connect, hostId };
+  return { boot, running, services, db, plane, heard, people, principals, member, repo, parent, projectId, read, operate, must, workspace, native, checkout, share, connect, hostId };
 }

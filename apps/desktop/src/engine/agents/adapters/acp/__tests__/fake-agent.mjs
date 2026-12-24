@@ -60,6 +60,7 @@ function message(text, owner = sessionId) {
 
 async function replayHistory() {
   update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Replayed reasoning" } });
+  if (process.env.FIXTURE_REPLAY_TOOL === "1") update({ sessionUpdate: "tool_call", toolCallId: "earlier", name: "run", kind: "execute", title: "Run check", status: "completed" });
   if (process.env.FIXTURE_REPLAY_PLAN === "1") {
     const { frameCount, paddingBytes = 0 } = JSON.parse(readFileSync(join(cwd, "replay-plan.json"), "utf8"));
     const padding = "é".repeat(Math.floor(paddingBytes / Buffer.byteLength("é")));
@@ -129,7 +130,7 @@ function transcript() {
   update({ sessionUpdate: "session_info_update", title: "Review notes", updatedAt: "2026-01-13T00:00:00.000Z" });
   update({ sessionUpdate: "tool_call", toolCallId: "read", kind: "read", title: "Read notes", status: "in_progress",
     rawInput: { path: "notes.md" }, locations: [{ path: "notes.md", line: 3 }] });
-  update({ sessionUpdate: "tool_call_update", toolCallId: "read", status: "completed" });
+  update({ sessionUpdate: "tool_call_update", toolCallId: "read", name: "read_file", status: "completed", rawInput: { path: "notes.md" } });
   for (const kind of ["read", "mcp"]) {
     update({ sessionUpdate: "tool_call", toolCallId: kind + "-body", kind, title: "Look up note", status: "completed",
       content: [{ type: "content", content: { type: "text", text: "A nested result" } }] });
