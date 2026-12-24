@@ -4,3 +4,4 @@ DerivedData/
 ZerosApp.xcodeproj/
 TestResults.xcresult/
 Screenshots/
+__pycache__/
