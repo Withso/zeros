@@ -137,8 +137,9 @@ function fakeAdapter(events: () => AgentGatewayEvents) {
 describe("host sessions through the Local agent gateway", () => {
   it("hides what is Zeros' own from the agent's commands, but for sessions opened without that", () => {
     const profileRoot = path.join(root, "profile"), policy = (open?: boolean) =>
-      (hostAgentGateway({ profileRoot, privateRoots: () => [profileRoot], events: {} as never }, hostSupervisorScript(), undefined, open) as unknown as { hostPolicy: AgentHostPolicy }).hostPolicy;
+      (hostAgentGateway({ profileRoot, privateRoots: () => [profileRoot], events: { ownRules: (id: string) => id === "mine" } as never }, hostSupervisorScript(), undefined, open) as unknown as { hostPolicy: AgentHostPolicy }).hostPolicy;
     expect([policy().sandboxDenied?.(), policy().privateRoots()]).toEqual([expect.arrayContaining([profileRoot]), [profileRoot]]);
+    expect(["mine", "other"].map(id => policy().ownRules?.(id))).toEqual([true, false]);
     expect([policy(true).sandboxDenied, policy(true).privateRoots()]).toEqual([undefined, [profileRoot]]);
   });
 

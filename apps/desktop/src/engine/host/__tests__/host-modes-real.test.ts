@@ -16,6 +16,7 @@ import type { HostAgentEvent } from "../adapter";
 import { agentCli } from "../agent-cli";
 import { hostSessionGatewayWith } from "../agent-gateway";
 import { HostAgentSessions, type HostSessionProvider } from "../agent-sessions";
+import type { TurnApprovals } from "../kept-approvals";
 import { hostSupervisorScript } from "../supervisor-path";
 import { resolveClaudeCli } from "../../agents/adapters/claude-sdk/binary-resolver";
 import { resolveNpmSandboxRuntimeRoot } from "../../agents/adapters/codex/binary-resolver";
@@ -77,7 +78,7 @@ async function model(commands: string[]) {
 }
 
 /** A chat with one agent, whose person may do everything here. Each turn runs one command in the mode it names. */
-async function chat(provider: HostSessionProvider) {
+async function chat(provider: HostSessionProvider, approvals?: TurnApprovals) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "host-modes-real-"))), home = join(root, "home"), profile = join(root, "profile"), checkout = join(profile, "workspaces", "a"), said = join(checkout, "said.txt");
   // OpenCode's own files there are read-only.
   onTestFinished(() => { execFileSync("chmod", ["-R", "u+w", root]); rmSync(root, { recursive: true, force: true }); });
@@ -104,17 +105,19 @@ async function chat(provider: HostSessionProvider) {
     () => ({ provider, source: "installed", executable: file, sha256: "0".repeat(64), version: null }),
     event => {
       seen.push(event);
-      if (event.kind === "permission") setImmediate(() => sessions.answer(event.providerRequestId, "permission", { decision: "allow" }));
+      if (event.kind === "permission") setImmediate(() => sessions.answer(event.providerRequestId, "permission", event.options ? { optionId: event.options.at(-2)!.optionId } : { decision: "allow" }, "device"));
     }, () => {}, home);
   onTestFinished(() => sessions.stop());
-  return async (modeId: string) => {
+  return async (modeId: string, command = "sh look.sh") => {
     const turnId = randomUUID(), about = () => seen.filter(event => event.turnId === turnId);
     rmSync(said, { force: true });
-    commands.push("sh look.sh");
-    await vi.waitFor(() => expect(sessions.start({ chatId, turnId, provider, cwd: checkout, nativeWorkspaceId: "w", prompt: "Look.", choice: { modeId, modelId: null }, authorize: () => true, mayActFreely: () => true })).toBe(true), { timeout: 10_000 });
+    commands.push(command);
+    await vi.waitFor(() => expect(sessions.start({ chatId, turnId, provider, cwd: checkout, nativeWorkspaceId: "w", prompt: "Look.", choice: { modeId, modelId: null }, authorize: () => true, mayActFreely: () => true, approvals })).toBe(true), { timeout: 10_000 });
     await vi.waitFor(() => expect(about().some(event => event.kind === "done")).toBe(true), { timeout: 100_000, interval: 100 });
     const wrote = existsSync(said) ? readFileSync(said, "utf8") : "";
-    return { asked: about().filter(event => event.kind === "permission").length, ran: wrote.includes("ran"), readsZerosOwn: wrote.includes(SECRET) };
+    // What an agent itself would keep of a longer yes: Claude in the checkout, Codex in its home.
+    const itself = [join(checkout, ".claude"), join(home, ".codex", "rules")].filter(existsSync);
+    return { asked: about().filter(event => event.kind === "permission").length, ran: wrote.includes("ran"), readsZerosOwn: wrote.includes(SECRET), ...(approvals && { made: existsSync(said), itself }) };
   };
 }
 
@@ -144,5 +147,16 @@ describe.runIf(enabled)("a real agent in each mode", () => {
     expect(await run("plan")).toMatchObject({ asked: 1, ran: true });
     expect(await run("bypass")).toEqual(open);
     expect(await run("build")).toMatchObject({ asked: 1, ran: true });
+  }, 200_000);
+
+  // The person answers with the widest choice there is. The computer keeps it, and the agent hears yes for once.
+  it.each([["claude", "default", ["project"], 0], ["codex", "ask", ["project"], 0], ["opencode", "build", ["chat"], 1]] as const)("%s isn't asked again about what its person allowed for longer", async (provider, mode, scopes, forLooking) => {
+    const kept: Parameters<TurnApprovals["keep"]>[0][] = [], run = await chat(provider, { allowed: () => true, rules: () => kept.map(({ rule }) => rule), keep: offer => { kept.push(offer); } });
+    expect(await run(mode, "ls")).toMatchObject({ asked: forLooking });
+    kept.length = 0;
+    expect(await run(mode, "touch said.txt")).toMatchObject({ asked: 1, made: true });
+    expect(kept.map(({ scope }) => scope)).toEqual(scopes);
+    expect(await run(mode, "touch said.txt")).toMatchObject({ asked: 0, made: true, itself: [] });
+    expect(await run(mode, "touch said.txt; date > other.txt")).toMatchObject({ asked: 1, made: true, itself: [] });
   }, 200_000);
 });

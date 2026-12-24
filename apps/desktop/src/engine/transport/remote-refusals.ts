@@ -30,15 +30,24 @@ function earlierStopReason(stopReason: string): "end_turn" | "cancelled" {
 }
 
 /** The forms of a request that only some apps know. */
-export interface RequestForms { publishRequests?: boolean; questions?: boolean }
+export interface RequestForms {
+  publishRequests?: boolean; questions?: boolean;
+  /** Whether this app knows the choices of a request, and its person may take more than once here. */
+  permissionOptions?: (workspaceId: string) => boolean;
+}
 
 /**
  * A request as this session's app knows it: without a pull request it can't sign for, whose Allow the host refuses,
- * and a question by its text alone. Null for several questions, which have no such text.
+ * without choices, which leaves yes and no for once, and a question by its text alone. Null for several questions, which
+ * have no such text.
  */
 function requestForSession<T extends object>(request: T, forms: RequestForms): T | null {
   if ("publish" in request && !forms.publishRequests) {
     const { publish: _publish, ...earlier } = request;
+    return earlier as T;
+  }
+  if ("options" in request && !forms.permissionOptions?.((request as unknown as { workspaceId: string }).workspaceId)) {
+    const { options: _options, ...earlier } = request;
     return earlier as T;
   }
   if ("questions" in request && !forms.questions) {

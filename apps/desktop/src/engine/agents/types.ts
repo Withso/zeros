@@ -326,6 +326,8 @@ export interface AgentAdapterContext {
   hostSandboxDenied?: () => readonly string[];
   /** What Claude's sandbox lets its commands read in there all the same (AgentHostPolicy.sandboxShown). */
   hostSandboxShown?: () => readonly string[];
+  /** Whether Claude's own rules decide what this session asks about on a host without a sandbox for it, as in Local. Asked for each call. */
+  hostOwnRules?: (sessionId: string) => boolean;
   /** The files a Cursor session host runs, named by a remote host for the
    * SDK entry a session was given; unset, Cursor finds them as Local does. */
   cursorHost?: (sdkEntry?: string) => import("./adapters/cursor-sdk/host/host-client").CursorHostFiles | undefined;

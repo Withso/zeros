@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
 import type { HostResult, RemoteHostEvent } from "../../host/adapter";
 import type { HostTranscriptEntry } from "../../host/transcript";
-import { entryForSession, eventForSession, operationForSession, readForSession, snapshotForSession } from "../remote-refusals";
+import { entryForSession, eventForSession, operationForSession, readForSession, requestsForSession, snapshotForSession } from "../remote-refusals";
 
 const base = { workspaceId: "w", chatId: "c", turnId: "t" };
 const at = { turnId: "t", recordedAt: 1 };
@@ -21,6 +21,15 @@ describe("what each session's version is shown", () => {
     // A version 2 session also gets the refusal as text.
     expect(eventForSession({ kind: "refused", ...base, capability: "edit", reason: "capability-not-granted" }, false, false))
       .toEqual({ kind: "text", ...base, text: REMOTE_REFUSAL_FALLBACK_TEXT });
+  });
+
+  it("shows the choices of a request only to an app that knows them, for a person who may take more than once there", () => {
+    const { workspaceId } = base, asked = { kind: "permission", ...base, requestId: "r", resolverEpoch: 1, expiresAt: 1, title: "Run command: npm test" } as const;
+    const event: RemoteHostEvent = { ...asked, options: [{ optionId: "once", name: "Yes", kind: "allow_once" as const }] };
+    expect(eventForSession(event, true, true, true, { permissionOptions: id => id === workspaceId })).toEqual(event);
+    for (const forms of [{}, { permissionOptions: () => false }]) expect(eventForSession(event, true, true, true, forms)).toEqual(asked);
+    const list = (forms: object) => (requestsForSession({ ok: true, result: { requests: [event] } }, forms) as { result: { requests: object[] } }).result.requests;
+    expect([list({}), list({ permissionOptions: () => true })]).toEqual([[asked], [event]]);
   });
 
   it("passes everything through to a session that speaks agent sessions", () => {

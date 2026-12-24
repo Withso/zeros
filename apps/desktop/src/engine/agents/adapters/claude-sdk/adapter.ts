@@ -230,13 +230,13 @@ const claudeOutsideSandboxHook: NonNullable<NonNullable<Options["hooks"]>["PreTo
 };
 
 /**
- * Asks where a host has no sandbox for Claude, even what an allow rule covers. A deny rule still denies. In the modes that
- * a host gives only to a person with its account's own shell, Claude's own rules decide, as in Local.
+ * Asks where a host has no sandbox for Claude, even what an allow rule covers. A deny rule still denies. For a person with
+ * the account's own shell, Claude's own rules decide, as in Local.
  */
-function claudeUnsandboxedHook(cwd: string, mode: () => ClaudeMode | undefined): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
+function claudeUnsandboxedHook(cwd: string, ownRules: () => boolean): NonNullable<NonNullable<Options["hooks"]>["PreToolUse"]>[number] {
   return {
     hooks: [async (input) =>
-      input.hook_event_name === "PreToolUse" && !["accept-edits", "auto"].includes(mode() ?? "") && claudeHostAsksUnsandboxed(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, cwd)
+      input.hook_event_name === "PreToolUse" && !ownRules() && claudeHostAsksUnsandboxed(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, cwd)
         ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "This computer has no sandbox for Claude." } }
         : {}],
   };
@@ -3598,6 +3598,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           ? { title: options.title.trim() }
           : {}),
         ...claudeAutoUncheckedGate(options),
+        ...(this.ctx.onHost && offerProject && { host: { rules: projectRules.flatMap(update => "rules" in update ? update.rules : []) } }),
         nativeRequestId:
           typeof options.requestId === "string" && options.requestId
             ? options.requestId
@@ -4708,7 +4709,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // Restricted actors load no instruction files anywhere.
       instructions: settingSources.length ? claudeHostInstructions(state.cwd) : "",
       sandbox: state.hostSandbox?.available ? claudeHostSandbox(denied(), state.cwd, this.ctx.hostSandboxShown?.()) : undefined,
-      hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), state.hostSandbox?.available ? claudeOutsideSandboxHook : claudeUnsandboxedHook(state.cwd, () => state.permissionMode)],
+      hooks: [claudeHostCheckoutHook, claudeHostReadHook(state.cwd), claudeHostWriteHook(denied, state.cwd), state.hostSandbox?.available ? claudeOutsideSandboxHook : claudeUnsandboxedHook(state.cwd, () => ["accept-edits", "auto"].includes(state.permissionMode ?? "") || this.ctx.hostOwnRules?.(state.zerosSessionId) === true)],
     } : this.ctx.onHost ? { instructions: "", sandbox: undefined, hooks: [claudeHostCheckoutHook] } : undefined;
     // "max" is NOT a Settings.effortLevel — it's only a top-level Options.effort
     // tier. So the top-level `effort` is set ONLY for "max"; every other tier

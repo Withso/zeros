@@ -50,7 +50,7 @@ import {
   setWorkspaceMeta, updateWorkspace,
 } from "../git/state";
 import type {
-  HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
+  HostAgentEvent, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
   HostDiffView, HostEnginePort, HostWorkspaceView,
 } from "./adapter";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
@@ -889,7 +889,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
       prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, controllerId: input.scope?.controllerId,
-      authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely,
+      authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals,
     });
   }
 
@@ -989,8 +989,8 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.terminals.control(scope, command);
   }
 
-  async answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean> {
-    if (this.sessions?.owns(input.providerRequestId)) return this.sessions.answer(input.providerRequestId, input.kind, input.response);
+  async answer(input: Parameters<HostEnginePort["answer"]>[0]): Promise<boolean> {
+    if (this.sessions?.owns(input.providerRequestId)) return this.sessions.answer(input.providerRequestId, input.kind, input.response, input.controllerId);
     return this.provider.answer(input.providerRequestId, input.kind, input.response);
   }
 

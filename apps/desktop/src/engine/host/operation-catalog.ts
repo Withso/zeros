@@ -31,6 +31,7 @@ export const HOST_FEATURE_OPERATIONS = {
   handedWork: { missing: absent, operations: ["agent.handoverState", "agent.handoverStop"] },
   automation: { missing: absent, operations: ["hostAutomation.show", "hostAutomation.set"] },
   standingGithub: { missing: absent, operations: [...Object.keys(HOST_GITHUB_CHANGES), ...Object.keys(HOST_GITHUB_READS)] },
+  approvals: { missing: absent, operations: ["hostApprovals.list", "hostApprovals.remove"] },
   scripts: { missing: absent, operations: [...Object.keys(REMOTE_SCRIPT_CHANGES), ...Object.keys(REMOTE_SCRIPT_READS)] },
   publishing: { missing: notSetUp("github"), operations: ["git.fetch", "git.push", "git.merge"] },
   preparation: { missing: notSetUp("clone-folder"), operations: ["repository.prepare", "repository.cancelPrepare"] },

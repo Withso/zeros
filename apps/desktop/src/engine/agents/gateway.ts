@@ -7955,6 +7955,7 @@ export class AgentGateway {
       ...(this.hostPolicy ? { onHost: true as const } : {}),
       ...(this.hostPolicy?.sandboxDenied ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
       ...(this.hostPolicy?.sandboxShown ? { hostSandboxShown: this.hostPolicy.sandboxShown.bind(this.hostPolicy) } : {}),
+      ...(this.hostPolicy?.ownRules ? { hostOwnRules: this.hostPolicy.ownRules.bind(this.hostPolicy) } : {}),
       ...(this.cursorHost ? { cursorHost: this.cursorHost } : {}),
     };
     const adapter = entry.createAdapter(ctx);

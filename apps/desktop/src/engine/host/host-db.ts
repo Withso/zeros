@@ -1342,6 +1342,36 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ) WITHOUT ROWID;
     `,
   },
+  {
+    version: 34,
+    name: "what people allowed their agents for longer than once",
+    sql: `
+      CREATE TABLE host_kept_approvals (
+        approval_id   TEXT PRIMARY KEY,
+        account_id    TEXT NOT NULL,
+        repository_id TEXT NOT NULL REFERENCES host_repositories(repository_id),
+        provider      TEXT NOT NULL,
+        -- Only in this chat, whose workspace is named too. Without them, in the whole repository.
+        workspace_id  TEXT,
+        chat_id       TEXT,
+        rule          TEXT NOT NULL CHECK (json_valid(rule)),
+        -- What it allows, as the person sees it when they look.
+        shown         TEXT NOT NULL,
+        -- The device they said it on.
+        controller_id TEXT NOT NULL,
+        kept_at       INTEGER NOT NULL,
+        CHECK ((workspace_id IS NULL) = (chat_id IS NULL))
+      );
+      CREATE INDEX host_kept_approvals_of ON host_kept_approvals (account_id, repository_id, provider);
+      -- It lasts no longer than the full terminal of that device, which ends with the device, the workspace of its chat, or the repository.
+      CREATE TRIGGER host_kept_approvals_consent AFTER DELETE ON host_device_consents WHEN OLD.consent = 'full-terminal'
+        BEGIN DELETE FROM host_kept_approvals WHERE controller_id = OLD.controller_id; END;
+      CREATE TRIGGER host_kept_approvals_workspace AFTER INSERT ON remote_workspace_retirements
+        BEGIN DELETE FROM host_kept_approvals WHERE workspace_id = NEW.workspace_id; END;
+      CREATE TRIGGER host_kept_approvals_repository AFTER UPDATE OF retired_at ON host_repositories WHEN NEW.retired_at IS NOT NULL
+        BEGIN DELETE FROM host_kept_approvals WHERE repository_id = NEW.repository_id; END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

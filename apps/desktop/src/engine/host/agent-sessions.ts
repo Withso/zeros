@@ -37,6 +37,7 @@ import { SessionCommands } from "./session-commands";
 import type { SessionMarks } from "./session-marks";
 import { type SessionCommand, type HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS } from "./operation-params";
 import { HOST_ASK_MODES, hostMode, nativeMode, type HostMode } from "./session-modes";
+import { choicesFor, covered, keepable, onlyReads, type Keepable, type TurnApprovals } from "./kept-approvals";
 import { questionResponse, questionTexts, shownQuestion } from "./remote-questions";
 import { savedCursorLogin } from "./host-cli-login";
 import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
@@ -177,6 +178,8 @@ export interface HostSessionEvents {
   onQuestionRequest(agentId: string, questionId: string, request: QuestionRequest): void;
   /** A session's process ended without being asked to. */
   onAgentExit(agentId: string, code: number | null, signal: string | null, sessionId?: string | null): void;
+  /** Whether Claude's own rules decide what this session asks about where the host has no sandbox for it. */
+  ownRules(sessionId: string): boolean;
   /** Whether an agent here may ask for a pull request, and its call, which waits until that ended. */
   publishing(): boolean;
   onPublishRequest(sessionId: string, ask: PublishAsk, signal: AbortSignal): Promise<PublishOutcome>;
@@ -299,6 +302,7 @@ interface Turn {
   authorize: () => boolean;
   /** Whether the person it runs for has the full terminal in this workspace now. */
   mayActFreely: () => boolean;
+  approvals?: TurnApprovals;
   /** It runs in a mode that needs that, so it ends when that ends. */
   free: boolean;
   /** It did at some time. What it leaves running then ends with that right too. */
@@ -386,7 +390,7 @@ type Marked = {
 type Choice = { mode: HostMode; modelId: string | null; notices: string[] };
 
 type Pending =
-  | { turnId: string; chatId: string; kind: "permission"; options: PermissionOption[]; planExit: boolean }
+  | { turnId: string; chatId: string; kind: "permission"; options: PermissionOption[]; planExit: boolean; keepable: Keepable[] }
   | { turnId: string; kind: "question"; request: QuestionRequest };
 
 /** `freed`: also the running turn acts freely now, so what it asked and nobody answered yet is allowed. `full-terminal`: this person may not. */
@@ -406,6 +410,8 @@ export type HostSessionStart = {
   room?: () => boolean;
   /** Whether the person this turn runs for has the full terminal in this workspace, asked again while it runs. */
   mayActFreely?: () => boolean;
+  /** What this person said yes to for longer than once. Absent for work handed over. */
+  approvals?: TurnApprovals;
 };
 
 /**
@@ -449,6 +455,7 @@ export class HostAgentSessions {
     onPermissionRequest: (_agentId, permissionId, request) => this.onPermission(permissionId, request),
     onQuestionRequest: (_agentId, questionId, request) => this.onQuestion(questionId, request),
     onAgentExit: (_agentId, code, _signal, sessionId) => { if (sessionId) this.onExit(sessionId, code); },
+    ownRules: sessionId => this.keeps(this.activeTurn(sessionId)),
     publishing: () => this.publishing(),
     onPublishRequest: (sessionId, ask, signal) => this.onPublish(sessionId, ask, signal),
     handing: () => !!this.handing?.offered(),
@@ -493,7 +500,7 @@ export class HostAgentSessions {
     const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
     const turn: Turn = {
       chatId, turnId, provider, cwd: input.cwd, controllerId,
-      sender: input.sender && { ...input.sender }, choice: input.choice && { ...input.choice },
+      approvals: input.approvals, sender: input.sender && { ...input.sender }, choice: input.choice && { ...input.choice },
       // Runtime changes cancel preparation only. Access checks continue through the running turn.
       authorize: () => input.authorize() && (!turn.free || turn.mayActFreely()) && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
       mayActFreely: () => !!input.mayActFreely && authorized(input.mayActFreely), free: false, wasFree: false, answersItself: false,
@@ -677,27 +684,35 @@ export class HostAgentSessions {
     return this.pending.has(providerRequestId);
   }
 
-  /** Delivers the turn owner's answer to the provider. False when nothing waits for it. */
-  answer(providerRequestId: string, kind: "permission" | "question", response: HostAnswerResponse): boolean {
+  private keeps(turn: Turn | undefined): boolean {
+    return !!turn?.approvals && authorized(turn.approvals.allowed);
+  }
+
+  /** Delivers the turn owner's answer to the provider, from the device `controllerId`. False when nothing waits for it. */
+  answer(providerRequestId: string, kind: "permission" | "question", response: HostAnswerResponse, controllerId?: string): boolean {
     const pending = this.pending.get(providerRequestId);
     if (!pending || pending.kind !== kind || !this.gateway) return false;
     if (pending.kind === "permission") {
-      if (!("decision" in response)) return false;
+      if (!("decision" in response || "optionId" in response)) return false;
       this.pending.delete(providerRequestId);
+      const kept = "optionId" in response ? pending.keepable.find(offer => offer.scope === response.optionId) : undefined;
+      const decision = "decision" in response ? response.decision : kept || response.optionId === "once" ? "allow" : "deny";
+      const turn = this.turns.get(pending.chatId);
+      if (kept && controllerId && turn?.turnId === pending.turnId && this.keeps(turn)) {
+        // Not kept, it counts for once.
+        try { turn.approvals!.keep(kept, controllerId); } catch (error) { this.log(`Host approval not kept: ${error instanceof Error ? error.name : "unknown"}`); }
+      }
       // Only a once-only choice is ever selected: never one that allows more
       // later, for the session or in a rule a provider would write into the
       // checkout. A provider that offered none for this answer is told no.
-      const optionId = remoteDecisionOption(pending.options, response.decision);
+      const optionId = remoteDecisionOption(pending.options, decision);
       const answered = this.gateway.answerPermission(providerRequestId,
         optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
       // Never in a mode the provider offered for after it, and the chat's next turn doesn't plan again.
-      if (answered && optionId && response.decision === "allow" && pending.planExit) {
-        const turn = this.turns.get(pending.chatId);
-        if (turn) this.leavePlan(turn);
-      }
+      if (answered && optionId && decision === "allow" && pending.planExit && turn) this.leavePlan(turn);
       return answered;
     }
-    if ("decision" in response) return false;
+    if ("decision" in response || "optionId" in response) return false;
     this.pending.delete(providerRequestId);
     return this.gateway.answerQuestion(providerRequestId, questionResponse(pending.request, response), pending.request.nativeRequestId);
   }
@@ -1753,12 +1768,12 @@ export class HostAgentSessions {
       this.gateway?.answerPermission(permissionId, { outcome: { outcome: "cancelled" } });
       return;
     }
-    if (turn.answersItself && !request.requiresExplicitApproval) {
-      const optionId = remoteDecisionOption(request.options, "allow");
-      if (optionId) return void this.gateway?.answerPermission(permissionId, { outcome: { outcome: "selected", optionId } });
-    }
+    const roots = { checkout: turn.cwd, home: this.home }, planExit = PROVIDER_SESSIONS[turn.provider].planExit?.(request) === true;
+    const optionId = remoteDecisionOption(request.options, "allow");
+    const allow = () => void this.gateway?.answerPermission(permissionId, { outcome: { outcome: "selected", optionId: optionId! } });
+    if (optionId && turn.answersItself && !request.requiresExplicitApproval) return allow();
     // What the person approves is the action itself, not the model's account of it.
-    const title = permissionText(request, { checkout: turn.cwd, home: this.home }, REMOTE_PROMPT_LIMITS.title);
+    const title = permissionText(request, roots, REMOTE_PROMPT_LIMITS.title);
     // Checked as the provider gave it, before escaping, and as shown.
     const match = this.matches([request.toolCall.title, request.toolCall.rawInput, request.contextItems, request.title, title]);
     if (match) {
@@ -1766,15 +1781,21 @@ export class HostAgentSessions {
       this.trip(turn, match);
       return;
     }
+    if (optionId && !planExit && this.saidYes(turn, request, roots)) return allow();
     this.releaseHeld(turn);
     this.flushAll(turn);
-    this.pending.set(permissionId, {
-      turnId: turn.turnId, chatId: turn.chatId, kind: "permission", options: request.options,
-      planExit: PROVIDER_SESSIONS[turn.provider].planExit?.(request) === true,
-    });
+    const offers = !planExit && this.keeps(turn) ? keepable(request, roots) : [];
+    this.pending.set(permissionId, { turnId: turn.turnId, chatId: turn.chatId, kind: "permission", options: request.options, planExit, keepable: offers });
     this.publish(turn, {
       kind: "permission", turnId: turn.turnId, providerRequestId: permissionId, title, ...(request.requiresExplicitApproval && { explicit: true as const }),
+      ...(offers.length > 0 && { options: choicesFor(offers) }),
     });
+  }
+
+  /** Whether this turn's person needn't be asked: for what they said yes to before, or for a command that only shows files. */
+  private saidYes(turn: Turn, request: RequestPermissionRequest, roots: { checkout: string; home: string }): boolean {
+    if (!this.keeps(turn)) return false;
+    try { return onlyReads(request) || covered(request, roots, turn.approvals!.rules()); } catch { return false; }
   }
 
   private onQuestion(questionId: string, request: QuestionRequest): void {

@@ -130,11 +130,11 @@ describe("a controller's session capabilities", () => {
   });
 
   it("names more than eight in two announcements, sent together, and does without the second on a computer from before", async () => {
-    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions", "agent-modes"]);
+    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions", "agent-modes", "permission-options"]);
     const { h, sent, connect } = await setup();
     const session = await connect({ announce: APP_SESSION_CAPABILITIES });
     expect(capabilityReads(sent).map(frame => (frame.request as { params: { announce: string[] } }).params.announce))
-      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions", "agent-modes"]]);
+      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions", "agent-modes", "permission-options"]]);
     expect(session.agentSessions).toBe(true);
     expect(h.transport.showsQuestions(() => true)).toBe(true);
     session.close();
@@ -164,6 +164,36 @@ describe("a controller's session capabilities", () => {
     expect(sent).toHaveLength(before);
     expect(await session.answer(target, { answers: [{ choices: [1] }, { choices: [0, 1] }] })).toEqual({ ok: true, result: { answered: true } });
     expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: { answers: [{ choices: [1] }, { choices: [0, 1] }] } }]);
+  });
+
+  it("sends only a choice that the request has, and shows choices only where the person may take them", async () => {
+    const { h, sent, connect } = await setup();
+    const events: RemoteHostEventView[] = [];
+    const session = await connect({ announce: APP_SESSION_CAPABILITIES, onEvent: event => events.push(event) });
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const chatId = crypto.randomUUID();
+    await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+    const { turnId } = (await session.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).result as { turnId: string };
+    const options = [{ optionId: "once", name: "Yes", kind: "allow_once" as const }, { optionId: "no", name: "No", kind: "reject_once" as const }];
+    const may = vi.spyOn(h.adapter, "keepsApprovals").mockReturnValue(false);
+    const ask = async () => {
+      h.port.open.set("ask", { turnId, kind: "permission" });
+      h.port.emit({ kind: "permission", turnId, providerRequestId: "ask", title: "Run command: npm test", options });
+      await expect.poll(() => events.at(-1)?.kind).toBe("permission");
+      const { requestId, resolverEpoch, options: shown } = events.at(-1) as Extract<RemoteHostEventView, { kind: "permission" }>;
+      return { target: { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" }, shown };
+    };
+    const plain = await ask(), before = sent.length;
+    expect(plain.shown).toBeUndefined();
+    expect(await session.answer(plain.target, { optionId: "once" })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(sent).toHaveLength(before);
+    expect(await session.answer(plain.target, { decision: "allow" })).toEqual({ ok: true, result: { answered: true } });
+    may.mockReturnValue(true); events.length = 0;
+    const { target, shown } = await ask();
+    expect(shown).toEqual(options);
+    expect(await session.answer(target, { optionId: "chat" })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await session.answer(target, { optionId: "once" })).toEqual({ ok: true, result: { answered: true } });
+    expect(h.port.answers.at(-1)).toMatchObject({ response: { optionId: "once" } });
   });
 
   it.each(["c1", "c2"])("ends the attempt when no answer to an announcement (%s) comes, and accepts everything at the next", async lost => {

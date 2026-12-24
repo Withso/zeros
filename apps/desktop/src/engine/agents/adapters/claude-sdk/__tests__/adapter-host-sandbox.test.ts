@@ -54,12 +54,12 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-async function session(host: boolean | "open", env: Record<string, string> = {}) {
+async function session(host: boolean | "open", env: Record<string, string> = {}, ownRules?: (id: string) => boolean) {
   const asked: RequestPermissionRequest[] = [];
   const stderr: string[] = [];
   const adapter = new ClaudeSdkAdapter({
     projectRoot: root, mcpServers: [],
-    ...(host ? { personAnswersPermissions: true, onHost: true, ...(host !== "open" && { hostSandboxDenied: () => [profile] }) } : {}),
+    ...(host ? { personAnswersPermissions: true, onHost: true, ...(host !== "open" && { hostSandboxDenied: () => [profile] }), hostOwnRules: ownRules } : {}),
     emit: {
       onSessionUpdate: () => {}, onAgentExit: () => {}, onQuestionRequest: () => {},
       onAgentStderr: (_agent: string, line: string) => stderr.push(line),
@@ -148,6 +148,30 @@ describe("Claude on a remote host", () => {
       for (const mode of ["default", "plan"]) expect(await call(mode, tool, input), mode).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
       for (const mode of ["accept-edits", "auto"]) expect(await call(mode, tool, input), mode).toEqual({});
     }
+  });
+
+  it("lets Claude's own rules decide without the sandbox while the host says so for this session", async () => {
+    status = { available: false, reason: "no sandbox" };
+    const mine = new Set<string>();
+    const { options, state } = await session(true, {}, id => mine.has(id)), hook = options().hooks!.PreToolUse!.find(({ matcher }) => matcher === undefined)!.hooks[0]!;
+    const call = () => hook({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "date" }, tool_use_id: "t", session_id: "s", transcript_path: "/t", cwd: checkout } as never, "t", { signal: new AbortController().signal });
+    expect(await call()).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+    mine.add((state as { zerosSessionId: string }).zerosSessionId);
+    expect(await call()).toEqual({});
+  });
+
+  it("names what \"for this project\" would save to the host alone, and saves nothing itself", async () => {
+    const rules = [{ toolName: "Bash", ruleContent: "npm test:*" }], suggestions = [{ type: "addRules", rules, behavior: "allow", destination: "session" }];
+    const ask = async (host: boolean, tool: string, input: object, more: object = {}) => {
+      const { canUseTool, asked } = await session(host);
+      void canUseTool(tool, input as Record<string, unknown>, { signal: new AbortController().signal, toolUseID: "u", ...more } as never);
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      return asked[0]!.host;
+    };
+    expect(await ask(true, "Bash", { command: "npm test" }, { suggestions })).toEqual({ rules });
+    expect((await ask(true, "Write", { file_path: "a", content: "" }))?.rules?.map(rule => rule.toolName)).toEqual(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+    expect(await ask(true, "Bash", { command: "npm test" })).toBeUndefined();
+    expect(await ask(false, "Bash", { command: "npm test" }, { suggestions })).toBeUndefined();
   });
 
   // A hook runs before Claude's rules, so an allow rule for the chat or the account can't let a write through.

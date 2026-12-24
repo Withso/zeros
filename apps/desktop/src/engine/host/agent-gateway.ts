@@ -59,7 +59,7 @@ export function hostAgentGateway({ profileRoot, privateRoots, pathFront, events 
     projectRoot: profileRoot,
     events: { ...events, onAgentStderr: () => {} },
     personAnswersPermissions: true,
-    hostPolicy: { privateRoots, pathFront, ...(!open && { sandboxDenied: () => hostSandboxDenied(profileRoot), sandboxShown: () => sessionShellFiles(hostProfileLayout(profileRoot).runtimeDir) }) },
+    hostPolicy: { privateRoots, pathFront, ...(!open && { sandboxDenied: () => hostSandboxDenied(profileRoot), sandboxShown: () => sessionShellFiles(hostProfileLayout(profileRoot).runtimeDir) }), ownRules: id => events.ownRules(id) },
     // Only what the host itself answers. The gateway gives a host's sessions no other server.
     sessionToolFactory: publishTools(() => events.publishing(), (id, ask, signal) => events.onPublishRequest(id, ask, signal),
       { offered: () => events.handing(), call: (id, name, raw, signal) => events.onHandingTool(id, name, raw, signal) }),

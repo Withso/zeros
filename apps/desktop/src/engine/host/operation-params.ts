@@ -1,5 +1,6 @@
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
+import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
@@ -140,6 +141,7 @@ export const HOST_OPERATION_PARAMS = {
   "hostAutomation.set": HOST_AUTOMATION_CHANGES["hostAutomation.set"].params,
   "hostGithub.allow": HOST_GITHUB_CHANGES["hostGithub.allow"].params,
   "hostGithub.end": HOST_GITHUB_CHANGES["hostGithub.end"].params,
+  "hostApprovals.remove": HOST_APPROVAL_CHANGES["hostApprovals.remove"].params,
 } as const;
 
 export const TRANSCRIPT_WINDOW_LIMIT = 200;
@@ -168,6 +170,7 @@ export const HOST_READ_PARAMS = {
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].params,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].params,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].params,
+  "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].params,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].params,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].params,
@@ -196,4 +199,4 @@ export type HostOperationName = keyof typeof HOST_OPERATION_PARAMS;
 export type HostReadName = keyof typeof HOST_READ_PARAMS;
 
 /** Reads about the whole computer. They name it, and no workspace. */
-export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HOST_GITHUB_READS, HANDOUT_READS, HANDED_WORK_READS].flatMap(reads => Object.keys(reads)));
+export const HOST_WIDE_READS: ReadonlySet<string> = new Set([HOST_AGENT_READS, HOST_UPDATE_READS, HOST_SPACES_READS, HOST_AUTOMATION_READS, HOST_GITHUB_READS, HOST_APPROVAL_READS, HANDOUT_READS, HANDED_WORK_READS].flatMap(reads => Object.keys(reads)));

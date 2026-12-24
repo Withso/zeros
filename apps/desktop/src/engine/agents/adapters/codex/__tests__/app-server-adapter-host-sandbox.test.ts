@@ -109,6 +109,26 @@ describe("a remote host's Codex sandbox", () => {
     expect(args).not.toContain("default_permissions");
   });
 
+  it("asks the person in Approve for me about a patch that Codex asks about", async () => {
+    const asked = async (method: string, params: object) => {
+      const onPermissionRequest = vi.fn(), respondToPermission = vi.fn();
+      const adapter = new CodexAppServerAdapter({
+        projectRoot: "/tmp/proj", mcpServers: [], sessionDirRoot: "/tmp/sessions",
+        emit: { onSessionUpdate: vi.fn(), onPermissionRequest, onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
+        personAnswersPermissions: true, onHost: true, hostSandboxDenied: () => DENIED,
+      });
+      adapters.push(adapter);
+      await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: "auto-edit" } });
+      const runtime = (adapter as unknown as { sessions: Map<string, { runtime: object }> }).sessions.values().next().value!.runtime;
+      Object.assign(runtime, { respondToPermission });
+      (native.boots.at(-1) as { onApprovalRequest(request: object): void }).onApprovalRequest({ permissionId: "p", rpcRequestId: 1, method, params: { threadId: "thread-host", itemId: "i", ...params } });
+      return [respondToPermission.mock.calls.length, onPermissionRequest.mock.calls[0]?.[2].autoResolution];
+    };
+    const patch = { reason: null, grantRoot: null }, command = { command: "npm test", reason: "May I?", availableDecisions: ["accept", "cancel"] };
+    expect(await asked("item/fileChange/requestApproval", patch)).toEqual([0, undefined]);
+    expect(await asked("item/commandExecution/requestApproval", command)).toEqual([1, "allow_once"]);
+  });
+
   it("leaves Local's sandbox modes and launch exactly as they were", async () => {
     for (const mode of ["ask", "auto-edit", "full-access", "read-only"] as const) {
       const { boot, thread, turn: params } = await turn(false, mode);

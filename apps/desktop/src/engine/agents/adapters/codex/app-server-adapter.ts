@@ -7,7 +7,7 @@ import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 
 import { mapCodexApprovalToPermission, mapCodexPermissionResponse,
-  defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths } from "@zeros/protocol/agent-events";
+  defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths, type HostPermissionFacts } from "@zeros/protocol/agent-events";
 import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
 import { mapCodexUserInputToQuestion as mapUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "@zeros/protocol/agent-events";
 import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
@@ -3861,7 +3861,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     // Approve for me auto-settles in-sandbox tool gates only. Permission-profile
     // escalations (network / out-of-workspace paths) still require a user card.
-    if (session.modeId === "auto-edit" && autoEditCanAutoApprove(request)) {
+    // On a host, a patch that Codex asks about goes to its person.
+    const leaves = !!this.ctx.onHost && request.method === "item/fileChange/requestApproval";
+    if (session.modeId === "auto-edit" && !leaves && autoEditCanAutoApprove(request)) {
       let approved = false;
       try {
         const response = mapResponseToCodexDecision(
@@ -3917,7 +3919,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       method: request.method,
       params: request.params,
     });
-    const canonical = mapApprovalToCanonical(session, request);
+    const mapped = mapApprovalToCanonical(session, request);
+    const canonical = this.ctx.onHost ? { ...mapped, host: codexHostFacts(request) } : mapped;
     this.ctx.emit.onPermissionRequest(
       this.agentId,
       request.permissionId,
@@ -4810,6 +4813,17 @@ export function mapCodexQuestionAnswer(
     );
   }
   return { response: mapNativeQuestionAnswerToCodex(request, response) };
+}
+
+/** Codex 0.180.0 names a step out of its sandbox only by its reason, a command's retry after a refusal included. */
+export function codexHostFacts(request: Pick<CodexApprovalRequest, "method" | "params">): HostPermissionFacts {
+  const { params } = request, { commandActions, availableDecisions } = params;
+  const contained = autoEditCanAutoApprove(request) && params.kind !== "writeStdin" && !params.reason;
+  return {
+    contained,
+    ...(Array.isArray(commandActions) && commandActions.length > 0 && commandActions.every((action: { type?: unknown } | null) => ["read", "listFiles", "search"].includes(String(action?.type))) && { reads: true as const }),
+    ...(Array.isArray(availableDecisions) && !availableDecisions.includes("acceptForSession") && { outlastsChat: true as const }),
+  };
 }
 
 export function mapApprovalToCanonical(session: CodexSession, request: CodexApprovalRequest): RequestPermissionRequest {

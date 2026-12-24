@@ -25,6 +25,11 @@ export interface AgentHostPolicy {
   sandboxDenied?(): readonly string[];
   /** What such a command may still read in there, but never write, besides the checkout. */
   sandboxShown?(): readonly string[];
+  /**
+   * Whether this session's turn now belongs to a person who may let an agent act here without asking. Then Claude's own rules
+   * decide what it asks about where the host has no sandbox for it.
+   */
+  ownRules?(sessionId: string): boolean;
 }
 
 /**

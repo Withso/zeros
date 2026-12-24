@@ -68,7 +68,7 @@ import { principalOf, type ControllerAuthority } from "../host/controllers";
 import { HostHandshake, type HostPairing } from "../host/device-keys";
 import type { HostPairings, PairingFinal } from "../host/pairing";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
-import { requestsForSession, resultForSession, eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
+import { requestsForSession, resultForSession, eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals, type RequestForms } from "./remote-refusals";
 
 export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 
@@ -79,7 +79,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes", "permission-options"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -259,7 +259,7 @@ export interface RemoteHostTransportDeps {
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -384,6 +384,8 @@ type Session = {
   publishRequests?: boolean;
   /** Negotiated `questions`. */
   questions?: boolean;
+  /** Negotiated `permission-options`. */
+  permissionOptions?: boolean;
   /** Negotiated `agent-modes`. */
   agentModes?: boolean;
   /** Receives events only after it resumed or started fresh. */
@@ -955,7 +957,7 @@ export class RemoteHostTransport {
           .then(result => current() ? { ok: true, result } as const : { ok: false, reason: "not-available" } as const);
       }
       case "pending":
-        return this.deps.adapter.pendingRequests(session.principal).then(result => requestsForSession(result, session));
+        return this.deps.adapter.pendingRequests(session.principal).then(result => requestsForSession(result, this.requestForms(session)));
       case "operate": {
         const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
         return refused ? Promise.resolve(refused) : this.deps.adapter.operate(
@@ -1053,7 +1055,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession((requestsForSession(captured, session) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority),
+              ...snapshotForSession((requestsForSession(captured, this.requestForms(session)) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority),
             },
           },
         });
@@ -1104,6 +1106,7 @@ export class RemoteHostTransport {
     session.publishRequests ||= accepted.includes("publish-requests");
     session.questions ||= accepted.includes("questions");
     session.agentModes ||= accepted.includes("agent-modes");
+    session.permissionOptions ||= accepted.includes("permission-options");
     return { ok: true, result: { accepted } };
   }
 
@@ -1229,7 +1232,7 @@ export class RemoteHostTransport {
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
     // An event this session's version has no form for is skipped like one it can't see.
-    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority, session);
+    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority, this.requestForms(session));
     if (!event) return false;
     this.noteShown(session, null, entry.routing.workspaceId);
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
@@ -1239,6 +1242,10 @@ export class RemoteHostTransport {
   showsQuestions(may: (session: RemotePrincipal) => boolean): boolean | null {
     const open = [...this.sessions.values()].flatMap(sessions => [...sessions]).filter(session => session.live && !session.ended && may(session.principal));
     return open.length ? open.some(session => session.questions) : null;
+  }
+
+  private requestForms({ principal, publishRequests, questions, permissionOptions }: Session): RequestForms {
+    return { publishRequests, questions, permissionOptions: workspaceId => !!permissionOptions && this.deps.adapter.keepsApprovals?.(principal, workspaceId) === true };
   }
 
   private prepares(session: Session): boolean {
