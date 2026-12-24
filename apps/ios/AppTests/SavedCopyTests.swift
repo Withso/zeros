@@ -29,8 +29,8 @@ struct SavedCopyTests {
         #expect(page.value?.confirmedAt == Self.firstLaunch)
         #expect(page.failed)
         #expect(relaunched.documents.map(\.id) == shown)
-        #expect(StaleNotice.of(page, online: false) == .offline(Self.firstLaunch))
-        #expect(StaleNotice.of(page, online: true) == .refreshFailed(Self.firstLaunch))
+        #expect(HomeNotice.of(page, online: false) == .offline)
+        #expect(HomeNotice.of(page, online: true) == .notUpToDate)
 
         // Back online, Home reads what showed only the saved copy, and keeps the new answer for next time.
         await transport.set(.reachable)

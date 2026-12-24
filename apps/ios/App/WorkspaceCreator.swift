@@ -748,7 +748,7 @@ private struct RepositoryPicker: View {
                     if let rows = listing.repositories {
                         let matches = rows.filter { search.isEmpty || $0.repository.localizedStandardContains(search) }
                         // Recent first, as on the board: the repositories of the latest workspaces, newest first.
-                        let recent = search.isEmpty ? Self.recent(matches, used: store.repositoryGroups().map(\.repository)) : []
+                        let recent = search.isEmpty ? Self.recent(matches, used: store.usedRepositories) : []
                         let rest = matches.filter { row in !recent.contains { $0.id == row.id } }
                         if !recent.isEmpty {
                             Section {
