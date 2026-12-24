@@ -218,6 +218,31 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     expect(await agent.call("message.send", { sessionId, text: "Go on" }, "after")).toMatchObject({ ok: true, data: { delivery: "queued" } });
   });
 
+  it("ends rounds between two agents whose turns each have a key of their own, whatever chat they claim to be", async () => {
+    const source = await viewerWorkspace(), caller = randomUUID(), target = f.workspace.id;
+    await source.chat(caller);
+    const agent = await tools({ ZEROS_API_URL: source.api.url, ZEROS_API_TOKEN: source.api.token, ZEROS_WORKSPACE_ID: source.id, ZEROS_SESSION_ID: caller });
+    const chats: string[] = [], first: string[] = [];
+    for (const name of ["one", "two", "idle"]) {
+      chats.push((await agent.call("session.create", { workspaceId: target, agent: "claude", text: name }, name)).data.sessionId);
+      first.push((await outbox(target)).at(-1).user_message_id);
+    }
+    for (const id of first.slice(1)) await end(await deliver(id), "completed");
+    const keys = new Set<string>();
+    let next = first[0]!, turns = 0, refused: { error: { code: string; message: string } } | undefined;
+    for (; turns < 40 && !refused; turns++) {
+      const turn = await deliver(next), { api } = await (await f.worker("turn-lease", turn.lease)).json() as { api: { token: string } };
+      keys.add(api.token);
+      // It names the third chat, where next to nothing has happened.
+      const reply = await f.app.request(`/api/v0/sessions/${chats[1 - turns % 2]}/messages`, { method: "POST", body: JSON.stringify({ message: "Your turn" }),
+        headers: { authorization: `Bearer ${api.token}`, "content-type": "application/json", "x-zeros-session-id": chats[2]!, "x-real-ip": "198.51.100.9" } });
+      if (reply.status === 409) refused = await reply.json() as typeof refused; else next = ((await reply.json()) as { message: { id: string } }).message.id;
+      await end(turn, "completed");
+    }
+    expect({ turns, keys: keys.size, code: refused?.error.code }).toEqual({ turns: 20, keys: 20, code: "agents_without_person" });
+    expect((await f.send(f.prompt(randomUUID(), { chatId: chats[1] }), f.viewer)).status).toBe(201);
+  }, 60_000);
+
   it("refuses a read-only turn, a missing payer login and a withdrawn grant before saving a prompt or execution", async () => {
     const source = await viewerWorkspace(), caller = randomUUID();
     await source.chat(caller);

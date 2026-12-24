@@ -32,6 +32,8 @@ export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string
         throw new WorkspaceToolError("UNAVAILABLE", "This workspace needs an eligible creator. Check workspace ownership with an organization admin.");
       if (status === 409 && reason === "stopped_by_person")
         throw new WorkspaceToolError("STOPPED_BY_USER", "The user stopped that chat. Agents cannot restart it until the user sends a message there.");
+      // It names the numbers and what to do. The code after it is for a terminal.
+      if (status === 409 && reason === "agents_without_person") throw new WorkspaceToolError("UNAVAILABLE", error.message.replace(/ \([a-z_]+\)$/, ""));
       const code = status === 401 || status === 403 || status === 409 && reason === "agent_login_required" ? "AUTH_REQUIRED" : status === 404 ? "NOT_FOUND"
         : reason === "already_settled" ? "ALREADY_SETTLED" : ["request_conflict", "prompt_conflict", "session_conflict", "idempotency_conflict"].includes(reason ?? "") ? "REQUEST_CONFLICT"
         : reason === "record_limit" ? "UNAVAILABLE" : status === 429 || status === 409 ? "BUSY"
