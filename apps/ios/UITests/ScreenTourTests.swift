@@ -286,6 +286,8 @@ final class ScreenTourTests: XCTestCase {
         let bar = app.navigationBars.firstMatch
         for _ in 0..<4 where code.exists && code.frame.minY < bar.frame.maxY + 8 { timeline.swipeDown(velocity: .slow) }
         shoot(app, "chat-21-code-and-tables", settled: table)
+        // With the code in view the table is below the screen.
+        for _ in 0..<4 where !table.isHittable { timeline.swipeUp(velocity: .slow) }
         guard table.isHittable else { return XCTFail("The tour stopped here") }
         table.tap()
         let close = app.buttons["Close"]
