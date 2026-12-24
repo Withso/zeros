@@ -77,7 +77,7 @@ describe("sendPastPermission", () => {
 describe("AgentChat wiring", () => {
   it("derives the composer's concealment from the dock, never from a card", () => {
     expect(AGENT_CHAT).toMatch(
-      /const \{ concealed: composerConcealed, cardHoldsKeyboard \} = composerCardDock\(\{\s*interactive,\s*permissionCardActive,\s*blockingQuestionActive,\s*\}\);/,
+      /const \{ concealed: composerConcealed, cardHoldsKeyboard \} = composerCardDock\(\{\s*interactive,\s*permissionCardActive: permissionCardActive \|\| asksForComputer,\s*blockingQuestionActive,\s*\}\);/,
     );
     expect(AGENT_CHAT).not.toMatch(/composerConcealed\s*=\s*!interactive\s*\|\|/);
   });

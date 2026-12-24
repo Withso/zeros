@@ -31,6 +31,7 @@ import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents
 import { CONNECTING, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
 import { noAgentReady } from "./remote-model-picker";
+import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useManagesAgents } from "./use-machine-page";
 
 type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
@@ -62,6 +63,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const queues = bridge?.queues;
   const hostId = parseRemoteScopedId(chatId)?.hostId ?? "";
   const connected = useSyncExternalStore(onRemoteRouterChange, () => bridge?.connected(chatId) ?? false, () => false);
+  const machine = useRemoteMachines().find(row => row.hostId === hostId);
   const isNew = useIsNewRemoteChat(chatId);
   const live = useSyncExternalStore(
     useCallback(listener => surfaceActive && queues && !isNew ? queues.subscribe(chatId, listener) : NOTHING, [chatId, isNew, queues, surfaceActive]),
@@ -281,7 +283,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
           paused={view.paused !== null} pausedLabel={pausedLabel(view, host)}
           onResume={view.paused && connected ? () => void attempt(() => queues?.resume(chatId)) : undefined}
           senderOf={id => { const message = named(id); return message ? senderLabel(message) : ""; }}
-          actionsOf={actionsOf} statusMessage={waitingHere(view, host, connected)}
+          actionsOf={actionsOf} statusMessage={waitingHere(view, host, connected, machine)}
         />
         <RemoteApprovals chatId={chatId} surfaceActive={surfaceActive} />
         {mayRun && (

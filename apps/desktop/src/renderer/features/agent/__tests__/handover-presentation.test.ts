@@ -45,6 +45,24 @@ describe("an agent's work for another computer in the chat that sent it", () => 
     expect(says(call(create, "in_progress"))).toBe("Asking to hand work to Server");
   });
 
+  it("says the same in a chat in Cloud, whose agents have these tools from another server", () => {
+    const cloud = (args: object, status?: AgentToolMessage["status"], text?: string) => call(args, status, text?.replace('"local"', '"cloud"'), "mcp__zeros_workspace__CallWorkspaceTool");
+    const tools = [cloud(create, "in_progress"), cloud(create, "completed", ok({ sessionId: there, workspaceId: "w", name: "Benchmarks", agent: "claude", link: null })),
+      cloud(create, "failed", no("UNAVAILABLE", "The user didn't agree to this work on Server. Do it here, or say what is open and end your turn.")),
+      cloud(create, "failed", no("UNAVAILABLE", "Server isn't connected right now. Nothing was started there, so you can send this work again later under a new requestId."))];
+    const words = ["Asking to hand work to Server", "Handed work to Server", "Work not handed to Server · You said no", "Work not handed to Server · Not connected"];
+    expect(tools.map(says)).toEqual(words);
+    tools.forEach((tool, index) => expect(html(tool)).toContain(words[index]));
+    expect(html(tools[1]!)).toMatch(/data-local-link-label[^>]*>Benchmarks</);
+  });
+
+  it("offers no way to a chat on a computer that this app doesn't know, as in a chat that a colleague reads", () => {
+    const far = remoteScopedId({ hostId: "99999999-9999-4999-8999-999999999999", workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+    const row = html(call({ operation: "message.send", input: { sessionId: far, text: "Go on" } }, "completed", ok({ sessionId: far, messageId: "m", delivery: "queued" })));
+    expect(row).toMatch(/Message sent to another computer.*Waiting there/s);
+    expect(row).not.toContain("data-local-link");
+  });
+
   it("tells a further message, one that waits there, and looking after the work apart", () => {
     expect(handoverRow(call(send, "completed", ok({ sessionId: there, messageId: "m", delivery: "starting" })))).not.toHaveProperty("after");
     expect(html(call(send, "completed", ok({ sessionId: there, messageId: "m", delivery: "queued" })))).toMatch(/Message sent to Server.*Waiting there/s);
@@ -78,6 +96,12 @@ describe("an agent's work for another computer in the chat that sent it", () => 
     for (const tool of [call({ operation: "session.create", input: { workspaceId: "w", text: "Work" } }), call({ operation: "message.send", input: { sessionId: "local-chat", text: "Hi" } }),
       call(create, "completed", undefined, "mcp__other__CallWorkspaceTool"), call(create, "completed", undefined, "zeros_local", { server: "other", tool: "CallWorkspaceTool", arguments: create })])
       expect(handoverRow(tool)).toBeNull();
+    // A Cloud chat's calls for its own workspace come from the same tool, with plain IDs.
+    for (const [operation, sessionId] of [["session.status", CHAT], ["session.wait", CHAT], ["message.send", "chat-1"], ["message.list", CHAT]] as const) {
+      const own = call({ operation, input: { sessionId, ...(operation === "message.send" && { text: "Hi" }) } }, "completed", undefined, "mcp__zeros_workspace__CallWorkspaceTool");
+      expect(handoverRow(own)).toBeNull();
+      expect(html(own)).not.toMatch(/Cloud|another computer/);
+    }
     expect(says(call({ ...create, input: { ...create.input, computer: "99999999-9999-4999-8999-999999999999" } }, "in_progress"))).toBe("Asking to hand work to another computer");
   });
 

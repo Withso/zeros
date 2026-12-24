@@ -36,6 +36,10 @@ const FRAME_RETRY = "[data-design-frame-retry]";
 /** Marks at the selection that a pointer takes hold of. */
 const HANDLES = "[data-design-inline-spacing]";
 const CANVAS_TOOLS = '[data-design-canvas-tools-rail] [role="toolbar"]';
+/** The canvas around the tools, found from inside: when both mount together,
+ * a ref of the canvas is set only after the first effects of the tools. */
+const canvasAround = (element: Element | null): HTMLElement | null =>
+  element?.closest<HTMLElement>("[data-design-canvas-viewport]") ?? null;
 /** On the canvas while a press holds something, anywhere in the window. */
 export const DESIGN_PRESSED = "data-design-pressed";
 
@@ -69,7 +73,7 @@ function isUnder(element: HTMLElement, { x, y }: { x: number; y: number }): bool
 const problemsOf = (frames: readonly HTMLElement[]): number =>
   frames.filter((frame) => frame.querySelector(FRAME_PROBLEM)).length;
 
-const surfaceOf = (canvas: HTMLElement) => canvas.closest("[data-design-workspace-surface]");
+const surfaceOf = (element: Element) => element.closest("[data-design-workspace-surface]");
 
 const sameRect = (a: DesignCanvasRect, b: DesignCanvasRect): boolean =>
   (["x", "y", "width", "height"] as const).every((side) => Math.abs(a[side] - b[side]) < 0.5);
@@ -77,10 +81,9 @@ const sameRect = (a: DesignCanvasRect, b: DesignCanvasRect): boolean =>
 type CanvasFrame = DesignCanvasRect & { file: string; kind?: string };
 
 export const DesignSelectionTools = memo(function DesignSelectionTools({
-  workspaceId, viewport, world, frames, frameElement, targets, quiet, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk,
+  workspaceId, world, frames, frameElement, targets, quiet, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk,
 }: {
   workspaceId: string;
-  viewport: RefObject<HTMLDivElement>;
   world: RefObject<HTMLDivElement>;
   frames: readonly CanvasFrame[];
   frameElement(file: string): HTMLElement | undefined;
@@ -124,7 +127,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   const keptRef = useRef<{ bounds: DesignCanvasRect; place: { x: number; y: number } } | null>(null);
   const placeRef = useRef<() => boolean>(() => false);
   placeRef.current = () => {
-    const element = elementRef.current, camera = cameraRef.current, canvas = viewport.current;
+    const element = elementRef.current, camera = cameraRef.current, canvas = canvasAround(element);
     if (!element || !camera || !canvas) return false;
     problemsRef.current = problemsOf(framesRef.current());
     const origin = canvas.getBoundingClientRect();
@@ -195,19 +198,19 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     const element = elementRef.current;
     if (!element) return;
     // The canvas keeps its keys when the tool that had the focus goes away.
-    if (element.contains(document.activeElement)) viewport.current?.focus({ preventScroll: true });
+    if (element.contains(document.activeElement)) canvasAround(element)?.focus({ preventScroll: true });
     element.hidden = true;
-  }, [viewport]);
+  }, []);
   const tell = useCallback((state: DesignSelectionRest) => {
-    const surface = viewport.current && surfaceOf(viewport.current);
+    const surface = elementRef.current && surfaceOf(elementRef.current);
     if (surface) publishDesignSelectionRest(surface, state);
-  }, [viewport]);
+  }, []);
   /** Whoever holds the selection settles it on release. */
   const settle = useCallback(() => {
     const rest = restRef.current, element = elementRef.current;
     if (rest.timer || rest.pressed || movingRef.current) return;
-    viewport.current?.removeAttribute("data-design-selection-changing");
     if (!element) return;
+    canvasAround(element)?.removeAttribute("data-design-selection-changing");
     // Cards first: the tools keep clear of them.
     tell(quietRef.current ? "quiet" : "rest");
     // Measured while laid out; without a place it leaves the page again.
@@ -225,7 +228,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     element.removeAttribute("data-aside");
     watchRef.current?.();
     watchRoomRef.current?.();
-  }, [hide, tell, viewport]);
+  }, [hide, tell]);
   /** Puts the tools away now and back `delay` after the last call. The camera
    * calls this on every picture, so a running timer only gets a later time. */
   const stepAside = useCallback((delay: number, state: "moving" | "changing" = "changing") => {
@@ -248,10 +251,10 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   }, [settle, tell]);
   /** Names what changes for the canvas stylesheet, which shows a changing size. */
   const markChanging = useCallback((what: "place" | "size") =>
-    viewport.current?.setAttribute("data-design-selection-changing", what), [viewport]);
+    canvasAround(elementRef.current)?.setAttribute("data-design-selection-changing", what), []);
 
   useLayoutEffect(() => {
-    const canvas = viewport.current, element = elementRef.current, layer = world.current;
+    const element = elementRef.current, canvas = canvasAround(element), layer = world.current;
     if (!canvas || !element || !layer) return;
     const rest = restRef.current;
 
@@ -384,7 +387,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       for (const name of ["pointerup", "pointercancel"]) window.removeEventListener(name, end, options);
       window.removeEventListener("blur", blur, options);
     };
-  }, [markChanging, settle, stepAside, viewport, world]);
+  }, [markChanging, settle, stepAside, world]);
 
   useLayoutEffect(() => {
     if (movingRef.current === moving) return;

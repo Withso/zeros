@@ -122,14 +122,14 @@ export interface LocalElsewherePort {
   /** Whether the person has one at all. Without it nothing here is mentioned to an agent. */
   available(): boolean;
   computers(signal?: AbortSignal): Promise<HandoverComputer[]>;
-  /** `agreed`: the person's yes to exactly this draft. */
-  send(draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal): Promise<HandoverSent>;
+  /** `agreed`: the person's yes to exactly this draft. `always`: and to its project there from now on. */
+  send(draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal, always?: boolean): Promise<HandoverSent>;
   /** `messages`: false for the state alone. `after`: only later ones. `known`: Cloud answers once the state is another one, or after a while. */
   read(at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen?: { after?: string | undefined; known?: HandoverChat["state"] | undefined }): Promise<HandoverChat>;
   /** Ends work in Cloud, by its number. */
   stop(handoverId: string, signal?: AbortSignal): Promise<HandoverStopped>;
   /** The question in the sending chat. Only the person can say yes, never an agent. */
-  confirm(chatId: string, ask: HandoverAsk, signal?: AbortSignal): Promise<boolean>;
+  confirm(chatId: string, ask: HandoverAsk, signal?: AbortSignal): Promise<"once" | "always" | null>;
 }
 
 export interface LocalOrchestrationPorts {

@@ -1,17 +1,15 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
-import { AGENT_PROVIDERS, type AgentProviderId } from "@zeros/protocol/agent-providers";
 import { remoteSomeFilesText, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
 import type { RemoteHostPromptView } from "@/renderer/platform/bridge/remote-host-stream";
-import { handoverQuestion } from "../../../../shared/agent-handover";
-import type { HandoutCard } from "../../../../shared/agent-handout";
 import { GithubDeclined, panelFailure } from "@/renderer/platform/bridge/remote-unavailable";
 import { expectRemotePullRequest } from "../../shell/pr/remote-pull-request";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { PermissionCard } from "../agent/permission-card";
 import { QuestionCard } from "../agent/question-card";
+import { HandoutApproval } from "./handout-approval";
 import { NOT_CONNECTED } from "./remote-chat-words";
 import { useRemoteComputerOffline } from "./remote-computer-expired";
 
@@ -50,23 +48,6 @@ export function remotePermissionRequest(chatId: string, prompt: Extract<RemoteHo
     ...(prompt.publish && { ...pullRequestCard(prompt.publish), toolCall: { toolCallId: prompt.requestId, title: "Open pull request", kind: "other" as const } }),
     options: [{ optionId: ALLOW, name: "Approve once", kind: "allow_once" }, { optionId: DENY, name: "No", kind: "reject_once" }],
   };
-}
-
-/** The words that a chat on this Mac has for the same question. */
-function handoutRequest(chatId: string, card: HandoutCard, chat: string | null): RequestPermissionRequest {
-  const { title, text, details } = handoverQuestion({ ...card, chat }, id => AGENT_PROVIDERS[id as AgentProviderId]?.name ?? id);
-  return {
-    sessionId: chatId, nativeRequestId: card.askId, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true,
-    title, text, contextItems: details, toolCall: { toolCallId: card.askId, title, kind: "other" },
-    options: [{ optionId: ALLOW, name: "Approve once", kind: "allow_once" }, { optionId: DENY, name: "No", kind: "reject_once" }],
-  };
-}
-
-/** What this app itself knows the other chat as. */
-function chatNamed({ draft: { to } }: HandoutCard): string | null {
-  if (to.kind !== "chat" || to.chat.at !== "computer") return null;
-  const { computerId, workspaceId, chatId } = to.chat;
-  return activeRemoteHostBridge()?.content(computerId)?.workspaces[workspaceId]?.chats.find(row => row.chatId === chatId)?.title || null;
 }
 
 function questionRequest(chatId: string, prompt: Extract<RemoteHostPromptView, { kind: "question" }>): QuestionRequest {
@@ -110,34 +91,17 @@ export function RemoteApprovals({ chatId, surfaceActive }: { chatId: string; sur
     }, () => again(NOT_CONNECTED));
   }, [target]);
 
-  const asked = useSyncExternalStore(watchRemotePrompts, () => activeRemoteHostBridge()?.handout(chatId) ?? null);
-  const card = asked && !sending.has(asked.askId) ? asked : null;
-  const pressCard = useCallback(async (askId: string, yes: boolean) => {
-    setSending(current => new Set(current).add(askId));
-    const pressed = await activeRemoteHostBridge()?.pressHandout(askId, yes) ?? "again";
-    if (pressed === "over") toast.info("That request is no longer waiting.", { id: `remote-answer-${askId}` });
-    if (pressed !== "again") return;
-    setSending(current => new Set([...current].filter(id => id !== askId)));
-    toast.error("Couldn't send your answer", { description: "The other computer couldn't confirm your answer. Try again.", id: `remote-answer-${askId}` });
-  }, []);
-  const cardRequest = useMemo(() => card && handoutRequest(chatId, card, chatNamed(card)), [chatId, card]);
   const permission = prompt?.kind === "permission" ? prompt : null, question = prompt?.kind === "question" ? prompt : null;
   const permissionRequest = useMemo(() => permission && remotePermissionRequest(chatId, permission), [chatId, permission]);
   const questionCard = useMemo(() => question && questionRequest(chatId, question), [chatId, question]);
   const disabledReason = useRemoteComputerOffline(target && remoteWorkspaceKey(target)) ? NOT_CONNECTED : undefined;
   // A hidden chat's card would still hear the keyboard.
-  if (!surfaceActive) return null;
-  if (permission && permissionRequest) return (
+  const card = !surfaceActive ? null : permission && permissionRequest ? (
     <PermissionCard key={permission.requestId} request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) =>
       answer(permission, { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
-  );
-  if (question && questionCard) return (
+  ) : question && questionCard ? (
     <QuestionCard key={question.requestId} request={questionCard} disabledReason={disabledReason} onRespond={({ outcome }: QuestionResponse) =>
       answer(question, { text: outcome.outcome === "answered" ? outcome.answers[0]?.freeText ?? "" : "" })} />
-  );
-  if (card && cardRequest) return (
-    <PermissionCard key={card.askId} request={cardRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) =>
-      void pressCard(card.askId, outcome.outcome === "selected" && outcome.optionId === ALLOW)} />
-  );
-  return null;
+  ) : null;
+  return <>{card}<HandoutApproval chatId={chatId} active={surfaceActive && !card} disabledReason={disabledReason} /></>;
 }
