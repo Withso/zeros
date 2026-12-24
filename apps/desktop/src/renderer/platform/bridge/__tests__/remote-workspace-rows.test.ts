@@ -30,8 +30,9 @@ function setup(options: { hosts?: RemoteHostView[]; saved?: object[]; names?: ob
   const access = { owner: { accountId: "me", name: "Arun" }, visibility: "private" as const };
   state.listed[1] = { ...state.listed[1]!, access };
   const list = vi.fn(async (_hostId: string) => state.listed), source = vi.fn(async (_row: RemoteWorkspaceView): Promise<RemoteRepositorySource> => ({ github: "acme/web", projectId: null }));
+  const offers = vi.fn(async () => new Set(["workspace.rename"]));
   const rows = new RemoteWorkspaceRows({
-    hosts: () => state.hosts, connected: () => !!state.hosts[0]?.connected && !state.hosts[0].expired, list, source,
+    hosts: () => state.hosts, connected: () => !!state.hosts[0]?.connected && !state.hosts[0].expired, list, source, offers,
     updatedAt: (_host, id) => WS.indexOf(id) + 1, saved: async () => ({ chats: state.saved }), names: async () => ({ hosts: state.names }), keep, now: () => state.now,
   });
   const titles = () => rows.view().map(row => row.title);
@@ -39,7 +40,7 @@ function setup(options: { hosts?: RemoteHostView[]; saved?: object[]; names?: ob
     state.hosts = [host(change)];
     rows.hostsChanged([HOST]);
   };
-  return { state, rows, list, source, titles, hosts, keep };
+  return { state, rows, list, source, offers, titles, hosts, keep };
 }
 
 it("reads each computer once for everyone who looks, and keeps its workspaces when it goes off", async () => {
@@ -56,6 +57,52 @@ it("reads each computer once for everyone who looks, and keeps its workspaces wh
   expect(titles()).toEqual(["Work 1", "Work 0"]);
   hosts({ connected: false, pairing: "second" });
   expect(titles()).toEqual([]);
+});
+
+it("keeps what a computer offers although its list didn't come with it", async () => {
+  const { rows, list, offers, titles } = setup();
+  list.mockRejectedValueOnce(new Error("too slow"));
+  rows.subscribe(() => {});
+  await vi.waitFor(() => expect(offers).toHaveBeenCalledOnce());
+  await rows.refresh(HOST);
+  await rows.refresh(HOST);
+  expect(titles()).toEqual(["Work 1", "Work 0"]);
+  expect(rows.offered(HOST, WS[0]!, "workspace.rename")).toBe("web");
+});
+
+it("knows which changes a computer offers, also while it is off, and keeps a new name for the next start", async () => {
+  const { rows, state, list, offers, titles, hosts, keep } = setup(), offered = (n: number, operation = "workspace.rename") => rows.offered(HOST, WS[n]!, operation);
+  expect(offered(0)).toBeNull();
+  rows.subscribe(() => {});
+  await vi.waitFor(() => expect(offered(0)).toBe("web"));
+  expect([offered(2), offered(0, "chats.rename")]).toEqual([null, null]);
+  rows.renamed(HOST, WS[0]!, "Login");
+  expect(titles()).toEqual(["Work 1", "Login"]);
+  expect(keep.mock.lastCall![1]).toContainEqual(expect.objectContaining({ workspaceId: WS[0], name: "Login" }));
+  // Its list was on the way when the name changed, and is read once more. What it offers was asked on this connection.
+  const before = state.listed;
+  let older = (_rows: RemoteWorkspaceView[]) => {};
+  list.mockReturnValueOnce(new Promise(resolve => { older = resolve; }));
+  void rows.refresh(HOST);
+  rows.renamed(HOST, WS[0]!, "Sign-in");
+  state.listed = [{ ...before[0]!, title: "Sign-in" }, before[1]!];
+  older(before);
+  await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(titles()).toEqual(["Work 1", "Sign-in"]));
+  expect(offers).toHaveBeenCalledOnce();
+  state.listed = before;
+  hosts({ connected: false });
+  expect(offered(0)).toBe("web");
+  // It couldn't be asked: what it offered stays. One with an older Zeros offers none of it.
+  offers.mockRejectedValueOnce(new Error("gone"));
+  hosts({ connected: true });
+  await vi.waitFor(() => expect(titles()).toEqual(["Work 1", "Work 0"]));
+  expect(offered(0)).toBe("web");
+  offers.mockResolvedValue(new Set());
+  state.listed = [workspace(0)];
+  hosts({ connected: true });
+  await vi.waitFor(() => expect(titles()).toEqual(["Work 0"]));
+  expect(offered(0)).toBeNull();
 });
 
 it("lists after a restart what this device keeps, until the computer says what there is", async () => {

@@ -33,7 +33,7 @@ import { commit } from "../git/ops";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { runGit, runGitRead } from "../git/git-exec";
 import {
-  clearChatProviderIdentity, getChat, listChatsForFolder, updateChatProviderIdentity, upsertChatIfOwnedOrAbsent, type ChatRow,
+  clearChatProviderIdentity, getChat, listChatsForFolder, renameChat, updateChatProviderIdentity, upsertChatIfOwnedOrAbsent, type ChatRow,
 } from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
@@ -42,8 +42,8 @@ import { submodulesWithOwnCommits } from "../git/submodule-commits";
 import { unseenSubmodules } from "../git/submodules";
 import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
 import {
-  getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles, listWorkspaces, setWorkspaceMeta,
-  updateWorkspace,
+  getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles, listWorkspaces, refreshWorktreeSeed,
+  setWorkspaceMeta, updateWorkspace,
 } from "../git/state";
 import type {
   HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
@@ -328,6 +328,19 @@ export class RealHostEnginePort implements HostEnginePort {
       this.pinWorktree(nativeWorkspaceId, repositoryId);
       return { nativeWorkspaceId };
     });
+  }
+
+  renameWorkspace(native: string, title: string) {
+    if (!getWorkspaceById(native)) return false;
+    updateWorkspace(native, { title });
+    refreshWorktreeSeed(native);
+    return true;
+  }
+
+  renameChat(native: string, chatId: string, title: string) {
+    const ws = getWorkspaceById(native), renamed = ws && renameChat(chatId, ws.path, title);
+    if (renamed?.titled) refreshWorktreeSeed(renamed.titled);
+    return !!renamed;
   }
 
   async createChild(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean) {
