@@ -5,20 +5,20 @@ import { cn } from "@/renderer/shared/ui/cn";
 /** Where the grip stands at the lowest value, and the row's own end padding. */
 const START = 8;
 const END = 4;
-/** How far past an end the hand still counts, and how far the track gives. */
-const PAST = 40;
+/** How far the track gives past an end. */
 const GIVE = 7;
 
-/** The value one pixel of the hand is worth, so the grip stays under it. */
+/** The value one pixel of the hand is worth, so the grip stays under it. Past
+ * an end the hand counts on (pullPast), so coming back to the start of a pull
+ * always gives its first value. */
 export function pullRate(rowWidth: number, min: number, max: number): number {
   return (max - min) / Math.max(1, rowWidth - END - START);
 }
 
-/** The value under the hand after `travel` pixels, kept near the range: past
- * an end it counts a little further, which `pullPast` shows as give. */
-export function pullTo(at: number, travel: number, { rate, min, max }: { rate: number; min: number; max: number }): number {
-  return Math.min(max + PAST * rate, Math.max(min - PAST * rate, at + travel * rate));
-}
+/** How far a pull counts, from its start in pixels. The first ones count for
+ * nothing, so the grip begins where the value is, and is there again when the
+ * hand comes back. */
+export const pullReach = (way: number): number => Math.sign(way) * Math.max(0, Math.abs(way) - 3);
 
 /** Pixels past an end, signed; 0 inside the range. */
 export function pullPast(at: number, { rate, min, max }: { rate: number; min: number; max: number }): number {

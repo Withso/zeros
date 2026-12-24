@@ -136,6 +136,8 @@ it.skipIf(process.platform === "win32").each(["while it was off", "while it runs
   if (when !== "while it was off") {
     await expect.poll(() => ready.mock.calls.length, { timeout: 10_000 }).toBe(1);
     await expect.poll(() => plane.asked.length, { timeout: 10_000 }).toBeGreaterThan(1);
+    // Agents in Cloud reach it through Zeros too, though nobody connects to it through Relay.
+    await expect.poll(() => plane.handoversAsked.length, { timeout: 5_000 }).toBeGreaterThan(0);
     if (when === "while it runs") {
       plane.rooms("removed");
       plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [] })) });

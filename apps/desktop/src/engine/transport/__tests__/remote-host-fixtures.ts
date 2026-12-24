@@ -23,6 +23,7 @@ import {
 } from "../../host/adapter";
 import { HostAutomationChoices } from "../../host/automation";
 import { HostHandouts } from "../../host/handouts";
+import { HostSentWork } from "../../host/sent-work";
 import { HostHandovers } from "../../host/handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../../host/prompt-store";
 import { HostTranscript } from "../../host/transcript";
@@ -55,6 +56,9 @@ export class ScriptedPort implements HostEnginePort {
   answers: Array<{ providerRequestId: string; response: HostAnswerResponse }> = [];
   cancels: string[] = [];
   starts = 0;
+  /** What a turn's agent calls to hand work to another computer. */
+  handing?: Parameters<NonNullable<HostEnginePort["offerHanding"]>>[0];
+  offerHanding(handing: NonNullable<ScriptedPort["handing"]>) { this.handing = handing; }
   private allocated = 0;
   private requests = 0;
 
@@ -340,14 +344,14 @@ export async function startHarness(
   const pairings = hostSigner
     ? new HostPairings({ controllers, hostKey: hostSigner.publicKey, now, monotonic: now, ...(options.device?.pairingTtlMs ? { ttlMs: options.device.pairingTtlMs } : {}) })
     : null;
-  const sink: { transport?: RemoteHostTransport } = {}, handouts = options.sharedTurns ? new HostHandouts(now) : undefined;
+  const sink: { transport?: RemoteHostTransport } = {}, handouts = options.sharedTurns ? new HostHandouts(now) : undefined, sentWork = options.sharedTurns ? new HostSentWork(db) : undefined;
   const adapter = new HostAdapter({
     hostId, profileId: PROFILE, ledger: new HostReceiptLedger(db, bootId), bindings, port,
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
-    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined, handouts,
+    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined, handouts, sentWork,
     access: directory ?? options.access,
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });

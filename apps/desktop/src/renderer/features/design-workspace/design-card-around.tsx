@@ -49,6 +49,25 @@ export function designLayoutAround(
   return frame?.instances && Object.hasOwn(frame.instances.hosts, parentId) ? null : parentId;
 }
 
+let ahead: { workspaceId: string; file: string; details: DesignRuntimeNodeDetails } | null = null;
+/** After this long the card turns to a new layer with what it has. */
+const LONGEST_READ_MS = 120;
+
+/** Reads a newly selected layer and the one around it before the card turns
+ * to them, so that all of the card changes in one picture. */
+export async function readDesignCardAhead({ workspaceId, frame, nodeId }: { workspaceId: string; frame: DesignCanvasFrameWire; nodeId: string }): Promise<void> {
+  const read = async () => {
+    const parentId = designLayoutAround(await inspectDesignNode({ workspaceId, frame, nodeId }), frame);
+    const details = parentId ? await inspectDesignNode({ workspaceId, frame, nodeId: parentId }) : null;
+    ahead = details && { workspaceId, file: frame.file, details };
+  };
+  await Promise.race([read().catch(() => {}), new Promise((resolve) => window.setTimeout(resolve, LONGEST_READ_MS))]);
+}
+
+const readAhead = (workspaceId: string, frame: DesignCanvasFrameWire, nodeId: string): DesignRuntimeNodeDetails | null =>
+  ahead?.workspaceId === workspaceId && ahead.file === frame.file && ahead.details.oid === nodeId &&
+  ahead.details.sourceVersion === frame.sourceVersion ? ahead.details : null;
+
 /** Details as they read once these styles are saved. */
 function withStyles(details: DesignRuntimeNodeDetails, written: Styles): DesignRuntimeNodeDetails {
   const styles = { ...details.styles }, authoredStyles = { ...details.authoredStyles };
@@ -101,7 +120,7 @@ export function DesignCardAround({
   const file = frame.file;
   const rootRef = useRef<HTMLElement | null>(null);
   const open = useDesignCardAroundOpen();
-  const [read, setRead] = useState<DesignRuntimeNodeDetails | null>(null);
+  const [read, setRead] = useState(() => readAhead(workspaceId, frame, parentId));
   // A saved value shows until the layer has read back at its new source.
   const [written, setWritten] = useState<{ sourceVersion: string; styles: Styles } | null>(null);
   const live = useDesignLivePreviewStyles(workspaceId, file, parentId, readsFlow, active);

@@ -34,17 +34,17 @@ export function automationLabel(setting: RemoteAutomation | null, { kind, projec
   return `Always in ${setting.projects.length} ${setting.projects.length === 1 ? kind === "projects" ? "project" : "repository" : kind}`;
 }
 
-function AlwaysAllow({ computer, shown, busy, onSave, onClose }: {
-  computer: string; shown: HostAutomation; busy: boolean; onSave(setting: RemoteAutomation): void; onClose(): void;
+function AlwaysAllow({ computer, shown, others: otherComputers, busy, onSave, onClose }: {
+  computer: string; shown: HostAutomation; others: boolean; busy: boolean; onSave(setting: RemoteAutomation): void; onClose(): void;
 }) {
-  const { kind, projects, setting } = shown, before = setting?.agents === "always" ? setting : null, cloudId = useId(), cloudHint = useId();
+  const { kind, projects, setting } = shown, before = setting?.agents === "always" ? setting : null, cloudId = useId(), cloudHint = useId(), computersId = useId(), computersHint = useId();
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(projects.filter(row => before?.projects.some(other => same(row, other))).map(row => row.projectId)));
-  const [cloud, setCloud] = useState(before?.cloud ?? false);
+  const [cloud, setCloud] = useState(before?.cloud ?? false), [computers, setComputers] = useState(before?.computers ?? false);
   // Chosen on another device, for something that this one can't choose. They stay.
   const others = (before?.projects ?? []).filter(row => !projects.some(other => same(row, other)));
   const save = () => {
     const rows: Always["projects"] = [...others, ...projects.filter(row => chosen.has(row.projectId)).map(({ projectId, revision }) => ({ projectId, revision }))];
-    onSave(rows.length ? { agents: "always", cloud, computers: before?.computers ?? false, projects: rows } : { agents: "ask" });
+    onSave(rows.length ? { agents: "always", cloud, computers, projects: rows } : { agents: "ask" });
   };
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
@@ -70,6 +70,9 @@ function AlwaysAllow({ computer, shown, busy, onSave, onClose }: {
           {shown.fromServer && <SettingsRow label="Also from Cloud" htmlFor={cloudId} hint={<span id={cloudHint}>Zeros’ server passes this on without your app confirming it.</span>}>
             <Switch id={cloudId} aria-describedby={cloudHint} checked={cloud} disabled={busy} onCheckedChange={setCloud} />
           </SettingsRow>}
+          {shown.fromComputers && (otherComputers || before?.computers) && <SettingsRow label="Also from your other computers" htmlFor={computersId} hint={<span id={computersHint}>They start work here without your app confirming it. An organization’s computer always asks.</span>}>
+            <Switch id={computersId} aria-describedby={computersHint} checked={computers} disabled={busy} onCheckedChange={setComputers} />
+          </SettingsRow>}
         </DialogBody>
         <DialogFooter>
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
@@ -80,7 +83,8 @@ function AlwaysAllow({ computer, shown, busy, onSave, onClose }: {
   );
 }
 
-function ElsewhereRow({ machine, surfaceActive, onShown }: { machine: RemoteMachine; surfaceActive: boolean; onShown(pairing: string, shown: boolean): void }) {
+/** `others`: the person has another computer of their own whose agents could hand work on. */
+function ElsewhereRow({ machine, others, surfaceActive, onShown }: { machine: RemoteMachine; others: boolean; surfaceActive: boolean; onShown(pairing: string, shown: boolean): void }) {
   const { hostId, pairing, connected } = machine, key = JSON.stringify([getOrganizationStoreGeneration(), hostId, pairing]);
   const ask = async () => {
     const bridge = activeRemoteHostBridge();
@@ -128,7 +132,7 @@ function ElsewhereRow({ machine, surfaceActive, onShown }: { machine: RemoteMach
           </DropdownMenuContent>
         </DropdownMenu>
       )}
-      {surfaceActive && choosing && <AlwaysAllow computer={name} shown={shown} busy={!!asked} onSave={setting => void save(setting)} onClose={() => setChoosing(false)} />}
+      {surfaceActive && choosing && <AlwaysAllow computer={name} shown={shown} others={others} busy={!!asked} onSave={setting => void save(setting)} onClose={() => setChoosing(false)} />}
     </SettingsRow>
   );
 }
@@ -145,7 +149,7 @@ export function AgentsElsewhere({ machines, surfaceActive }: { machines: readonl
   return (
     <div hidden={!rows.size}>
       <SettingsGroup title="Agents from elsewhere" description="Agents on one machine can hand work to agents on another. You choose what each one accepts.">
-        {machines.map(machine => <ElsewhereRow key={machine.pairing} machine={machine} surfaceActive={surfaceActive} onShown={onShown} />)}
+        {machines.map(machine => <ElsewhereRow key={machine.pairing} machine={machine} others={machines.some(other => other.hostId !== machine.hostId && other.organizationId === null)} surfaceActive={surfaceActive} onShown={onShown} />)}
       </SettingsGroup>
     </div>
   );

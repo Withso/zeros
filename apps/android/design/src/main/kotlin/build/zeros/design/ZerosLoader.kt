@@ -32,10 +32,21 @@ public fun ZerosLoader(
         targetValue = TURN.toFloat(),
         animationSpec = infiniteRepeatable(tween(TURN, easing = LinearEasing)),
     )
+    ZerosLoader({ time }, modifier, size, color)
+}
+
+/** The loader as it is [time] milliseconds after it began. */
+@Composable
+internal fun ZerosLoader(
+    time: () -> Float,
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+    color: Color = ZerosColors.fg2,
+) {
     Canvas(modifier.size(size)) {
         with(Weave) {
             drawRows(RUN, SolidColor(color)) { row ->
-                shift((time - row * ROW).mod(TURN.toFloat()), TURN / Weave.STEPS.toFloat(), STEP)
+                shift((time() - row * ROW).mod(TURN.toFloat()), TURN / Weave.STEPS.toFloat(), STEP)
             }
         }
     }

@@ -4,10 +4,12 @@ import { activeRemoteHostBridge, type RemoteChatView, type RemoteHostBridge, typ
 import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
 import { REMOTE_UNAVAILABLE_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { toast } from "../../shared/ui/primitives/elements";
-import { openShellWorkspace } from "../../shell/shell-tabs-actions";
+import { closeShellTabsForWorkspace, openShellWorkspace } from "../../shell/shell-tabs-actions";
+import { rewriteSavedShellTabs } from "../../shell/shell-tabs-storage";
 import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
+import { clearChatPaneFolders } from "../../state/chat-panes-store";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
-import { forgetRemoteProject, openRemoteWorkspaceKeys, publishRemoteProject, setRemoteChatsKnown } from "../../state/remote-workspace-catalog";
+import { forgetRemoteProject, openRemoteWorkspaceKeys, publishRemoteProject, rememberRemotePlaces, remoteProjectForFolder, restoredRemoteChats, setRemoteChatsKnown } from "../../state/remote-workspace-catalog";
 import { forgetRemoteWorkspaceRow, publishRemoteWorkspaceRow } from "../../state/use-projects";
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
 import { useSessionsStore } from "../agent/sessions-store";
@@ -71,19 +73,42 @@ export async function openRemoteWorkspace(destination: string): Promise<boolean>
   return show(key, chatId);
 }
 
-/** Shown as this device last knew them, until their computer answers. */
-const unconfirmed = new Set<string>();
+/** Shown as this device last knew them, until their computer answers. Whatever a start brings back is. */
+const unconfirmed = new Set<string>(openRemoteWorkspaceKeys());
+/** Chats that a start brought back by their id alone. */
+const unnamed = new Set<string>(restoredRemoteChats().map(chat => chat.id));
 
 /** The person went somewhere else meanwhile, or the feature went off. */
 const moved = (bridge: RemoteHostBridge, version: number | undefined) =>
   useWorkspaceStore.getState().navigationVersion !== version || activeRemoteHostBridge() !== bridge;
 
 function publish(row: Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository">, chats: readonly RemoteChatView[]): void {
-  const { key } = row, { dispatch } = useWorkspaceStore.getState();
+  const { key } = row, { chats: open, dispatch } = useWorkspaceStore.getState(), places = new Map(open.map(chat => [chat.id, chat.createdAt]));
   publishRemoteProject(key, row.repository.name);
   publishRemoteWorkspaceRow(remoteWorkspaceRow({ hostId: row.hostId, workspaceId: row.workspaceId }, row));
-  dispatch({ type: "MERGE_CHATS", chats: chats.map(chat => chatThread(key, chat)) });
+  dispatch({ type: "MERGE_CHATS", chats: chats.map(chat => ({ ...chatThread(key, chat), ...(places.has(chat.key) && { createdAt: places.get(chat.key)! }) })) });
   nameChats(chats);
+}
+
+/** The rest of what a start brought back of this workspace is gone there. */
+function dropMissing(key: string, chats: readonly RemoteChatView[]): void {
+  const there = new Set(chats.map(chat => chat.key)), { chats: open, dispatch } = useWorkspaceStore.getState();
+  for (const { id, folder } of open) if (folder === key && unnamed.delete(id) && !there.has(id)) dispatch({ type: "DELETE_CHAT", id });
+}
+
+/** Names what a start brought back from what this device kept, while its computer doesn't answer. For every
+ * change of the list, until nothing is without a name: false from then on. */
+export function nameSavedRemoteWorkspaces(bridge: RemoteHostBridge): boolean {
+  const waiting = openRemoteWorkspaceKeys().filter(key => !remoteProjectForFolder(key)?.name);
+  if (!waiting.length || activeRemoteHostBridge() !== bridge) return !!waiting.length;
+  const rows = new Map(bridge.rows.view().map(row => [row.key, row]));
+  for (const key of waiting) {
+    const row = rows.get(key);
+    if (!row || !unconfirmed.has(key) || bridge.connected(key) || bridge.host(row.hostId)?.expired) continue;
+    publish(row, row.saved);
+    if (row.saved.length) setRemoteChatsKnown(key, true);
+  }
+  return true;
 }
 
 function nameChats(chats: readonly RemoteChatView[]): void {
@@ -125,6 +150,7 @@ export async function confirmRemoteWorkspaces(bridge: RemoteHostBridge): Promise
       const [row, chats] = await Promise.all([bridge.workspace(key), bridge.chats(key)]);
       if (activeRemoteHostBridge() === bridge && openRemoteWorkspaceKeys().includes(key)) {
         publish(row, chats);
+        dropMissing(key, chats);
         setRemoteChatsKnown(key, true);
       }
     } catch (error) {
@@ -147,4 +173,9 @@ export function forgetRemoteWorkspaces(keeps: (workspace: RemoteWorkspaceTarget)
   }
   clearTerminalFolders(folders);
   dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders });
+  clearChatPaneFolders(folders);
+  for (const folder of folders) closeShellTabsForWorkspace(folder);
+  // Tabs of the other organizations are only on disk.
+  rewriteSavedShellTabs();
+  rememberRemotePlaces(useWorkspaceStore.getState().chats);
 }

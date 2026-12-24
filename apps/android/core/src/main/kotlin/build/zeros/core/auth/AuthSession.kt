@@ -4,6 +4,7 @@ import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.HttpTransport
 import build.zeros.core.MeResponse
+import build.zeros.core.WireJson
 import build.zeros.core.auth.AuthFailure.Reason
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,12 @@ public sealed interface SignInState {
         public val checked: Boolean,
     ) : SignInState
 
+    /** Signed in to an account that waits for its deletion. [AuthSession.restoreAccount] keeps it. */
+    public data class DeletionScheduled(
+        public val email: String,
+        public val at: Instant,
+    ) : SignInState
+
     /** A sign-in is kept but opens nothing now. [AuthSession.restore] tries again. */
     public data class Closed(
         public val failure: AuthFailure,
@@ -74,6 +81,12 @@ public interface AccountData {
     public suspend fun eraseAll(except: AccountKey? = null)
 }
 
+/** A token and the sign-in it was issued in, so an answer to an earlier one never touches a later one. */
+internal class Issued(
+    val generation: Int,
+    val token: Secret,
+)
+
 /**
  * The sign-in of this device. Every step runs one at a time and to its end even when its caller goes away, because a
  * renewed credential that isn't saved is lost: the provider accepts each one once.
@@ -92,13 +105,17 @@ public class AuthSession(
     private class Access(
         val token: Secret,
         val expiresAt: Instant,
-        val me: MeResponse,
+        var me: MeResponse,
     )
 
-    /** A token and the sign-in it was issued in, so an answer to an earlier one never touches a later one. */
-    private class Issued(
-        val generation: Int,
-        val token: Secret,
+    /**
+     * A sign-in to an account that waits for its deletion. The server lets it do nothing but keep the account. It stays
+     * in memory, so the next start of the app asks for a new sign-in.
+     */
+    private class Waiting(
+        val reply: TokenReply,
+        val session: SavedSession,
+        val deletionId: String,
     )
 
     private val wire = AuthWire(config, transport, clock)
@@ -121,6 +138,7 @@ public class AuthSession(
     private var needsRenewal = false
     private var upgrade: AuthFailure? = null
     private var unboundAccess: Secret? = null
+    private var waiting: Waiting? = null
 
     /** The newest credential of the sign-in while the vault can't keep it. The one saved there no longer works. */
     private var unsaved: SavedSession? = null
@@ -200,9 +218,13 @@ public class AuthSession(
             val account = AccountKey(environment, me.user.id)
             accounts.open(account, me)
             change { it.copy(active = BoundSession(account, session), unbound = null) }
+            wait(null, claims.sessionId)
             publish(reply, claims, me)
             return me
         } catch (error: Exception) {
+            if ((error as? HttpException)?.code == "account_deleted" && waitForDeletion(reply, method, since)) {
+                throw AuthFailure(Reason.DeletionScheduled)
+            }
             val failure = error as? AuthFailure
             if (failure?.reason == Reason.UpgradeRequired) throw stopForUpgrade(failure)
             if (failure?.reason == Reason.ClientDisabled) throw failure
@@ -211,17 +233,95 @@ public class AuthSession(
         }
     }
 
+    /** False when nothing can keep the account any more, or nobody could say. */
+    private suspend fun waitForDeletion(
+        reply: TokenReply,
+        method: String?,
+        since: Long?,
+    ): Boolean {
+        val claims = reply.claims(wire.config)
+        val (deletion, at) =
+            try {
+                wire.scheduledDeletion(reply.access)?.let { it to Instant.parse(it.purgeAfter) }
+            } catch (_: Exception) {
+                null
+            } ?: return false
+        val session = SavedSession(claims.subject, claims.sessionId, reply.refresh, method, since)
+        wait(Waiting(reply, session, deletion.id), claims.sessionId)
+        mutableState.value = SignInState.DeletionScheduled(reply.user.email, at)
+        return true
+    }
+
+    /** The sign-in [sessionId] takes the place of an earlier one whose account waited for its deletion. */
+    private fun wait(
+        next: Waiting?,
+        sessionId: String,
+    ) {
+        val earlier = waiting?.session
+        waiting = next
+        if (earlier == null || earlier.sessionId == sessionId) return
+        orNull { change { it.copy(owed = it.owed + OwedSignOut(earlier, SignOutScope.Current)) } }
+        sendOwedLater()
+    }
+
+    /**
+     * Keeps the account that waits for its deletion, and opens it. The server asks for a new sign-in when this one is
+     * older than a few minutes, which throws [AuthFailure.Reason.NeedsFreshSignIn].
+     */
+    public suspend fun restoreAccount(): MeResponse =
+        transition {
+            var kept = waiting ?: throw AuthFailure(Reason.SignedOut)
+            try {
+                // The screen may have stood there for longer than a token lasts.
+                if (kept.reply.claims(wire.config).expiresAt - clock.instant().epochSecond <= EARLY_SECONDS) {
+                    val reply = renewUnbound(kept.session)
+                    kept = Waiting(reply, kept.session.copy(refresh = reply.refresh), kept.deletionId)
+                    waiting = kept
+                }
+                keep(kept)
+                waiting = null
+                bind(kept.reply, kept.session.method, kept.session.since)
+            } catch (failure: AuthFailure) {
+                if (failure.reason == Reason.UpgradeRequired) throw stopForUpgrade(failure)
+                // This session is over, so only a new sign-in can go on.
+                if (failure.reason in OVER) {
+                    waiting = null
+                    mutableState.value = SignInState.SignedOut()
+                }
+                throw failure
+            }
+        }
+
+    private suspend fun keep(account: Waiting) {
+        try {
+            wire.restoreAccount(account.reply.access, account.deletionId)
+        } catch (error: HttpException) {
+            when {
+                // Already kept: by a try whose answer was lost, or on another device.
+                error.code == "deletion_not_pending" -> Unit
+
+                error.code == "reauthentication_required" -> throw AuthFailure(Reason.NeedsFreshSignIn)
+
+                error.isTransient -> throw AuthFailure(Reason.Unavailable)
+
+                else -> throw AuthFailure(Reason.Refused)
+            }
+        } catch (_: IOException) {
+            throw AuthFailure(Reason.Unavailable)
+        }
+    }
+
     /** Opens the saved sign-in at launch, or again after it couldn't be checked. */
     public suspend fun restore(): SignInState =
         step {
             if (transitioning) throw AuthFailure(Reason.Busy)
-            if (current == null) {
+            if (current == null && waiting == null) {
                 try {
                     if (transitioning { restoreChecked() } == null) mutableState.value = SignInState.SignedOut()
                 } catch (failure: AuthFailure) {
                     val copy = if (failure.reason == Reason.Unavailable) restoreSaved() else null
                     // A request can have checked the sign-in meanwhile.
-                    if (current == null) {
+                    if (current == null && waiting == null) {
                         mutableState.value = copy?.let { SignInState.SignedIn(it, checked = false) } ?: closed(failure)
                     }
                 } finally {
@@ -543,16 +643,17 @@ public class AuthSession(
     ): HttpResponse {
         val first =
             step {
-                val me = current?.me ?: saved ?: throw upgrade ?: AuthFailure(Reason.SignedOut)
-                if (!request.url.startsWith(apiPrefix) || account != AccountKey(environment, me.user.id)) {
-                    throw AuthFailure(Reason.Binding)
-                }
-                access()
+                if (!request.url.startsWith(apiPrefix)) throw AuthFailure(Reason.Binding)
+                accessOf(account)
             }
         return try {
             sendOnce(request, first)
         } catch (error: HttpException) {
-            if (error.status != 401 || error.code in ENDED) throw error
+            if (error.status != 401) throw error
+            if (error.code in ENDED) {
+                orNull { confirm(first) }
+                throw error
+            }
             sendOnce(request, step { afterRefusal(first) })
         }
     }
@@ -567,11 +668,73 @@ public class AuthSession(
             if (transitioning || issued.generation != generation) throw AuthFailure(Reason.SignedOut)
             upgrade?.let { throw it }
             if (response.isSuccess) return@step response
-            val error = wire.exception(response)
-            val failure = error.failure() ?: throw error
-            if (failure.reason == Reason.UpgradeRequired) throw stopForUpgrade(failure)
-            read()?.active?.let { forget(it) }
-            throw failure
+            throw refusal(response)
+        }
+    }
+
+    private suspend fun accessOf(account: AccountKey): Issued {
+        val me = current?.me ?: saved ?: throw upgrade ?: AuthFailure(Reason.SignedOut)
+        if (account != AccountKey(environment, me.user.id)) throw AuthFailure(Reason.Binding)
+        return access()
+    }
+
+    /** What to throw for [response]. One that ends every request alike has closed or ended the sign-in by then. */
+    private suspend fun refusal(response: HttpResponse): Exception {
+        val error = wire.exception(response)
+        val failure = error.failure() ?: return error
+        if (failure.reason == Reason.UpgradeRequired) return stopForUpgrade(failure)
+        read()?.active?.let { forget(it) }
+        return failure
+    }
+
+    /** A token to open a connection with that then stays open. [refused] is one that the server no longer takes. */
+    internal suspend fun issue(
+        account: AccountKey,
+        refused: Issued? = null,
+    ): Issued = step { if (refused == null) accessOf(account) else afterRefusal(refused) }
+
+    internal fun authorized(
+        request: HttpRequest,
+        issued: Issued,
+    ): HttpRequest = wire.authorized(request, issued.token)
+
+    /** The server refused a connection opened with [issued]. */
+    internal suspend fun refused(
+        response: HttpResponse,
+        issued: Issued,
+    ) {
+        step { if (!transitioning && issued.generation == generation && upgrade == null) refusal(response) }
+        if (response.status == 401) confirm(issued)
+    }
+
+    /** The server said that the sign-in behind [issued] may be over. Only turning down a newer token proves it. */
+    internal suspend fun confirm(issued: Issued): Unit =
+        step {
+            val fresh = afterRefusal(issued)
+            val isOver =
+                try {
+                    isRevoked(fresh.token)
+                } catch (failure: AuthFailure) {
+                    if (failure.reason == Reason.UpgradeRequired) stopForUpgrade(failure)
+                    throw failure
+                }
+            if (isOver && !transitioning && fresh.generation == generation) {
+                read()?.active?.let { forget(it, elsewhere = true) }
+            }
+        }
+
+    /** Reads again who is signed in and which organizations they can open. Fails like [send]. */
+    public suspend fun refresh() {
+        val account =
+            step { AccountKey(environment, (current?.me ?: saved ?: throw AuthFailure(Reason.SignedOut)).user.id) }
+        val reply = send(HttpRequest("GET", "${apiPrefix}me", mapOf("Accept" to "application/json")), account)
+        val me = WireJson.decodeFromString<MeResponse>(reply.body.decodeToString())
+        step {
+            val known = current
+            if (transitioning || known == null || known.me.user.id != me.user.id) return@step
+            known.me = me
+            mutableState.value = SignInState.SignedIn(me, checked = true)
+            accounts.open(account, me)
         }
     }
 
@@ -582,8 +745,11 @@ public class AuthSession(
             val record = read()
             val unbound = record?.unbound
             val active = record?.active
+            val kept = waiting
             val result =
                 when {
+                    kept != null -> signOutWaiting(kept, scope)
+
                     unbound != null -> signOutUnbound(unbound, scope)
 
                     active != null -> signOutActive(active, scope)
@@ -602,6 +768,7 @@ public class AuthSession(
             vault.reset()
             leave()
             unboundAccess = null
+            waiting = null
             mutableState.value = SignInState.SignedOut()
             accounts.eraseAll()
         }
@@ -615,6 +782,17 @@ public class AuthSession(
         } finally {
             hurrying = false
         }
+    }
+
+    /** Leaves the account to its deletion. */
+    private suspend fun signOutWaiting(
+        kept: Waiting,
+        scope: SignOutScope,
+    ): SignOutResult {
+        waiting = null
+        val result = revoke(kept.reply.access, scope) ?: SignOutResult.Owed
+        if (result == SignOutResult.Owed) change { it.copy(owed = it.owed + OwedSignOut(kept.session, scope)) }
+        return result
     }
 
     private suspend fun signOutUnbound(
@@ -883,5 +1061,8 @@ public class AuthSession(
 
         /** The server says the session or the account is over, so a new token wouldn't help. */
         val ENDED = setOf("session_revoked", "account_deleted")
+
+        /** After these, a sign-in can't be used again. */
+        val OVER = setOf(Reason.InvalidGrant, Reason.Binding, Reason.ClientDisabled)
     }
 }

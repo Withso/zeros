@@ -3,17 +3,37 @@ import type Database from "better-sqlite3";
 import {
   AGENT_HANDOVERS_PER_HOUR, AgentChatPlaceSchema, agentChainId, agentHandoverMessage, type AgentChatPlace, type AgentHandover, type AgentHandoverRefusal,
 } from "@zeros/protocol/agent-handover";
+import { agentHandoverResult } from "@zeros/protocol/agent-handover-server";
 import { WORKSPACE_CHAIN_LIMITS } from "@zeros/protocol/workspace-tools";
-import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
-import { HOST_SESSION_MODES } from "./operation-params";
+import { LOCAL_MODE_LEVEL_BY_FAMILY, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
+import { HOST_ASK_MODES, HOST_SESSION_MODES } from "./operation-params";
 
 const HOUR_MS = 60 * 60_000, UNANSWERED_MS = 24 * HOUR_MS;
-type Row = { digest: string; account_id: string; chat_id: string | null; operation_id: string | null; workspace_id: string | null };
+type Row = { digest: string; account_id: string; chat_id: string | null; operation_id: string | null; workspace_id: string | null; person_since: number; stopped_at: number | null };
 export type AgentHandoverResult =
   | { state: "ask" }
   | { state: "refused"; reason: AgentHandoverRefusal }
   /** `dropped`: it never started, and won't. */
   | { state: "started" | "queued" | "running" | "dropped"; workspaceId: string; chatId: string };
+/**
+ * Where work that came here stands, in the shapes' words, whoever asks. `asking`: it came, and didn't begin. `result`: the last
+ * answer of its turn, once that is done or failed. `personSince`: a person wrote in its chat since, so its sender's stop leaves
+ * it alone. `senderStopped`: that stop ended it.
+ */
+export type HandoverStanding = {
+  state: "asking" | "queued" | "running" | "needs_answer" | "done" | "failed" | "stopped" | "dropped";
+  chat: { workspaceId: string; chatId: string } | null;
+  result: { text: string; cut: boolean } | null;
+  personSince: boolean;
+  senderStopped: boolean;
+};
+
+/** How the turn that carried it ended: its last answer cut to the limit, and said to be cut when it couldn't be read whole. */
+export function handoverEnd({ stopReason, answer, whole }: { stopReason: string; answer: string; whole: boolean }): Pick<HandoverStanding, "state" | "result"> {
+  if (stopReason === "cancelled") return { state: "stopped", result: null };
+  const { text, cut } = agentHandoverResult(answer);
+  return { state: stopReason === "end_turn" ? "done" : "failed", result: { text, cut: cut || !whole } };
+}
 
 /**
  * What a turn's agent would hand on. `handOns`: how often agents have handed work on since the person wrote, or null where
@@ -21,13 +41,25 @@ export type AgentHandoverResult =
  */
 export type HandOns = { depth: number; handOns: number | null; personAt: number; beganIn: AgentChatPlace | null };
 
-/** The provider's mode for a new chat, or undefined when it has none that strict here. */
+/**
+ * The provider's mode for a new chat, or undefined when it has none that strict here. Whatever the work wishes for beyond
+ * Plan, it starts asking: the question that the person said yes to names no mode.
+ */
 export function handoverMode(provider: keyof typeof HOST_SESSION_MODES, level: LocalModeLevel): string | null | undefined {
-  const modes = HOST_SESSION_MODES[provider];
-  // Every other mode here asks before it acts, so it is never looser than Ask, Auto or Full access.
-  return level === "plan" ? modes.find(mode => mode.id === "plan")?.id : modes[0]?.id ?? null;
+  return level === "plan" ? HOST_SESSION_MODES[provider].find(mode => mode.id === "plan")?.id : HOST_ASK_MODES[provider];
 }
-export const handoverLevel = (modeId: string | null): LocalModeLevel => modeId === "plan" || modeId === "read-only" ? "plan" : "ask";
+/** What a chat's own mode lets its agent do without asking. One that this version doesn't know counts as full access, so
+ * that a message into it needs the person's yes. */
+export function handoverLevel(provider: string | null, modeId: string | null): LocalModeLevel {
+  if (modeId === null || (provider !== null && modeId === (HOST_ASK_MODES as Record<string, string | null>)[provider])) return "ask";
+  if (modeId === "plan") return "plan";
+  return LOCAL_MODE_LEVEL_BY_FAMILY[provider ?? ""]?.[modeId] ?? "full";
+}
+/** The same for work that goes out, by the mode the sending turn really runs in. One that isn't offered here runs asking. */
+export function sendingLevel(provider: string | null, modeId: string | null): LocalModeLevel {
+  const offered: readonly { id: string }[] = (HOST_SESSION_MODES as Record<string, readonly { id: string }[]>)[provider ?? ""] ?? [];
+  return modeId === "plan" || offered.some(mode => mode.id === modeId) ? handoverLevel(provider, modeId) : "ask";
+}
 export const handoverDigest = (work: AgentHandover) => createHash("sha256").update(agentHandoverMessage(work)).digest("hex");
 
 /** What agents elsewhere handed to this host: each piece of work once, by its number. The text isn't kept here. */
@@ -35,7 +67,18 @@ export class HostHandovers {
   constructor(private readonly db: Database.Database) {}
 
   find(handoverId: string): Row | undefined {
-    return this.db.prepare<[string], Row>("SELECT digest, account_id, chat_id, operation_id, workspace_id FROM host_handovers WHERE handover_id = ?").get(handoverId);
+    return this.db.prepare<[string], Row>("SELECT digest, account_id, chat_id, operation_id, workspace_id, person_since, stopped_at FROM host_handovers WHERE handover_id = ?")
+      .get(handoverId);
+  }
+
+  /** The work a message carries, by its number. */
+  byOperation(operationId: string): string | undefined {
+    return this.db.prepare("SELECT handover_id FROM host_handovers WHERE operation_id = ?").pluck().get(operationId) as string | undefined;
+  }
+
+  /** Its sender stopped it. */
+  halt(handoverId: string, now: number): void {
+    this.db.prepare("UPDATE host_handovers SET stopped_at = coalesce(stopped_at, ?) WHERE handover_id = ?").run(now, handoverId);
   }
 
   /** It arrived and waits for an answer. A question that nobody answered in a day is forgotten: a later yes asks anew. */
@@ -93,9 +136,9 @@ export class HostHandovers {
     return { depth, handOns: beganIn.success ? work.hand_ons : null, personAt: work.person_at ?? now, beganIn: beganIn.data ?? null };
   }
 
-  /** They don't want such work any more: a question that is still open counts for nothing later. */
-  forgetOpen(accountId?: string): void {
-    this.db.prepare("DELETE FROM host_handovers WHERE chat_id IS NULL AND account_id = coalesce(?, account_id)").run(accountId ?? null);
+  /** They don't want such work any more: a question that is still open counts for nothing later. The work it was for. */
+  forgetOpen(accountId?: string): string[] {
+    return this.db.prepare("DELETE FROM host_handovers WHERE chat_id IS NULL AND account_id = coalesce(?, account_id) RETURNING handover_id").pluck().all(accountId ?? null) as string[];
   }
   /** Whether this message carries work that was handed over: for this person, or for anybody. */
   carries(operationId: string, accountId?: string): boolean {
@@ -114,12 +157,13 @@ export class HostHandovers {
       .pluck().all(agentChainId(work.startedBy.chat)) as string[];
   }
 
-  /** A person wrote in this chat. It's theirs from then on, whoever made it, and no longer stopped. */
-  person(chatId: string, accountId: string | null, now: number): void {
-    this.db.prepare("UPDATE host_handovers SET person_since = 1 WHERE chat_id = ?").run(chatId);
+  /** A person wrote in this chat. It's theirs from then on, whoever made it, and no longer stopped. The work that became theirs. */
+  person(chatId: string, accountId: string | null, now: number): string[] {
+    const theirs = this.db.prepare("UPDATE host_handovers SET person_since = 1 WHERE chat_id = ? AND person_since = 0 RETURNING handover_id").pluck().all(chatId) as string[];
     if (accountId) this.db.prepare(`INSERT INTO host_chat_people (chat_id, account_id, wrote_at) VALUES (?, ?, ?)
       ON CONFLICT (chat_id, account_id) DO UPDATE SET wrote_at = max(wrote_at, excluded.wrote_at)`).run(chatId, accountId, now);
     this.stop(chatId, false);
+    return theirs;
   }
 
   /** A person's Stop. Agents elsewhere can't start the chat again until a person does. */

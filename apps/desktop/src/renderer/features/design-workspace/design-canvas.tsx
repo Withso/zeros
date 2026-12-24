@@ -1249,6 +1249,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     designViewportShowsAnyRect(view, viewportSize, [playbackFrame])
       ? playbackSession
       : null;
+  const selectionToolsQuiet = activeTool !== "select" || !!inlineTextEdit || !!renamingFrame || !!currentPlayback;
   const currentPlaybackRef = useRef(currentPlayback);
   currentPlaybackRef.current = currentPlayback;
   const framePlaybackToggleRef = useRef<(file: string) => void>(() => {});
@@ -9921,7 +9922,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         {newDesignTab && active && workspaceId ? (
           <DesignSelectionTools workspaceId={workspaceId} viewport={viewportRef} world={worldRef} frames={frameViews}
             frameElement={frameElementOf}
-            targets={activeTool === "select" && !inlineTextEdit && !renamingFrame && !currentPlayback ? paintedSelectedTargets : NO_SELECTED_TARGETS}
+            targets={selectionToolsQuiet ? NO_SELECTED_TARGETS : paintedSelectedTargets} quiet={selectionToolsQuiet}
             moving={selectionOverlaySuppressed} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
             askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk} />
         ) : null}

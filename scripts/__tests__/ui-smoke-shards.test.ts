@@ -40,6 +40,7 @@ const originalOrder = [
   "simulator-tab",
   "context-gauge",
   "remote-chat-dock",
+  "remote-return",
   "review-checks",
   "claude-runtime-ui",
   "codex-runtime-ui",

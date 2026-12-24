@@ -186,6 +186,8 @@ export class HostPromptQueue {
   }
 
   stopped(turnId: string) { return this.stopping.has(turnId); }
+  /** Its sender ends this turn, also while it starts. Unlike a person's Stop, the chat isn't held: what waits there goes on. */
+  halt(turnId: string, halted = true) { if (halted) this.stopping.add(turnId); else this.stopping.delete(turnId); }
 
   // A turn begun in Local has no active remote prompt. Persist Stop even
   // while the head is binding a provider, before it can commit dispatch.
