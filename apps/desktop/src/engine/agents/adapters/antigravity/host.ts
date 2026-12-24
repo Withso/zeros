@@ -34,7 +34,7 @@ const unavailable = () => new AgentFailureError({
 /**
  * Runs before each tool. What it doesn't name is refused, so a tool a later
  * Antigravity adds is too: some never ask by themselves. It also answers the
- * session check, which ends before a model is asked.
+ * session check, which ends before the agent works: a model only gives it a title.
  */
 const HOOK = `const { writeFileSync } = require("node:fs");
 const { join } = require("node:path");
