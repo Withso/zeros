@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  INSTRUCTION_FILE_MAX_BYTES, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox, claudeHostWriteRefusal, claudeRunsOutsideSandbox,
+  INSTRUCTION_FILE_MAX_BYTES, claudeHostAsksUnsandboxed, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox, claudeHostWriteRefusal, claudeRunsOutsideSandbox,
   claudeSandboxStatusFromJson,
 } from "../host-sandbox";
 
@@ -218,6 +218,27 @@ describe("a host's spelling of the paths Claude's file tools read", () => {
     const folder = realpathSync.native(profile);
     for (const tool of ["Grep", "Glob"])
       if (short(folder) !== folder) expect(claudeHostReadPath(tool, { pattern: "x", path: short(folder) }, checkout)).toEqual({ input: { pattern: "x", path: folder } });
+  });
+});
+
+describe("what Claude asks on a host without a sandbox", () => {
+  it("only reads and searches the checkout, and acts on nothing else, without a question", () => {
+    mkdirSync(path.join(checkout, "src"));
+    symlinkSync(profile, path.join(checkout, "to-profile"), "junction");
+    symlinkSync(path.join(root, "missing"), path.join(checkout, "dangling"), "junction");
+    const free: Array<[string, Record<string, unknown>]> = [
+      ["Read", { file_path: path.join(checkout, "src", "later.ts") }], ["Read", { file_path: "src" }], ["Grep", { pattern: "/etc" }], ["Grep", { pattern: "x", path: "src" }],
+      ["Glob", { pattern: "**/*.ts" }], ["Glob", { pattern: "*", path: checkout }], ["TodoWrite", {}], ["AskUserQuestion", {}], ["Agent", { prompt: "x" }], ["ExitPlanMode", {}],
+    ];
+    const asks: Array<[string, Record<string, unknown>]> = [
+      ["Bash", { command: "ls" }], ["PowerShell", { command: "ls" }], ["Write", { file_path: "src/a" }], ["Edit", { file_path: "src/a" }], ["WebFetch", {}], ["WebSearch", {}],
+      ["Skill", {}], ["mcp__x__read", {}], ["SomethingNew", {}], ["AgentX", {}],
+      ["Read", { file_path: 7 }], ["Read", { file_path: root }], ["Read", { file_path: "../b" }], ["Read", { file_path: "~/.netrc" }],
+      ["Read", { file_path: ` ${root}` }], ["Read", { file_path: "to-profile/unlock-key" }], ["Read", { file_path: "dangling" }], ["Grep", { pattern: "x", path: profile }],
+      ["Glob", { pattern: path.join(root, "*") }], ["Glob", { pattern: "../*" }], ["Glob", { pattern: "{../b,c}/*" }], ["Glob", { pattern: "~/*" }], ["Glob", {}],
+    ];
+    for (const [tool, input] of free) expect(claudeHostAsksUnsandboxed(tool, input, checkout), `${tool} ${JSON.stringify(input)}`).toBe(false);
+    for (const [tool, input] of asks) expect(claudeHostAsksUnsandboxed(tool, input, checkout), `${tool} ${JSON.stringify(input)}`).toBe(true);
   });
 });
 
