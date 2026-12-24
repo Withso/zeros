@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "codexProtocolVersion": "0.179.0",
+  "codexProtocolVersion": "0.180.0",
   "threadItems": {
     "handled": [
       "userMessage",
@@ -223,7 +223,8 @@
       "thread/realtime/list",
       "account/securitySetup/read",
       "account/voiceSettings/read",
-      "account/voiceSettings/write"
+      "account/voiceSettings/write",
+      "account/organizationMessages/dismiss"
     ]
   },
   "serverRequests": {
