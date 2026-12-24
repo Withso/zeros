@@ -161,6 +161,15 @@ export function restoreOrganizationPresentation(): void {
   emit({ ...state, presentation: { organizations, teams: organizations } });
 }
 
+/** The organization that Zeros put on screen at an account's first sign-in on this computer, while nobody chose one yet. */
+let unchosen: string | null = null;
+export const organizationUnchosen = (): boolean => unchosen !== null && unchosen === getActiveTeamId();
+export function endUnchosenOrganization(): void {
+  if (unchosen === null) return;
+  unchosen = null;
+  emit({ ...state });
+}
+
 function activeOrganization(
   me: OrganizationList | null,
   activeId: string | null,
@@ -264,6 +273,7 @@ export function acceptOrganizationSnapshot(
     getActiveTeamId() === (home?.id ?? PERSONAL_ORGANIZATION_ID)
   ) {
     recordOrganizationHierarchySeen(me.user.id);
+    if (current === null) unchosen = getActiveTeamId();
   }
   setSetting(HAS_TEAMS_KEY, organizations.length > 0);
   setCurrentSidebarResourceSummaryHint(
@@ -378,6 +388,7 @@ export function clearTeamStore(
   generation += 1;
   inflight = null;
   confirmed = null;
+  unchosen = null;
   presentationOwner = null;
   const previousId = getActiveTeamId();
   const previousHint = getActiveOrganizationIsPersonalHint();
