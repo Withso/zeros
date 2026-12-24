@@ -480,9 +480,9 @@ export function composeHostServices(
   );
   if (inbox && handoverRequests) {
     heard = () => handoverRequests.heard;
-    adapter.onHandoversEnd = (reason, accountId) => {
+    adapter.onHandoversEnd = (reason, handoverIds) => {
       // Even when its questions to Zeros can't end, what waits here does.
-      try { if (inbox.end(reason, accountId)) handoverRequests.askNow(); }
+      try { if (inbox.end(reason, handoverIds)) handoverRequests.askNow(); }
       catch { handoverRequests.broken(); }
     };
     adapter.watchHandovers(handoverId => { if (inbox.refresh(handoverId)) handoverRequests.askNow(); });

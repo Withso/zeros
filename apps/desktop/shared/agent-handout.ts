@@ -32,7 +32,9 @@ export type HandoutDraft = z.infer<typeof HandoutDraftSchema>;
 
 /** How a piece of work stands on the computer that has it. */
 export const HandoutStandingSchema = z.strictObject({
-  state: z.enum(AGENT_HANDOVER_STATES), reason: z.enum(Object.keys(AGENT_HANDOVER_REFUSALS) as [AgentHandoverRefusal]).nullable(),
+  state: z.enum(AGENT_HANDOVER_STATES),
+  /** A newer computer may have a reason that this one doesn't know. How the work stands still counts. */
+  reason: z.enum(Object.keys(AGENT_HANDOVER_REFUSALS) as [AgentHandoverRefusal]).nullable().catch(null),
   /** Where it began. */
   chat: z.strictObject({ workspaceId: uuid, chatId: uuid }).nullable(),
   result: z.strictObject({ text: z.string().max(AGENT_HANDOVER_SERVER_LIMITS.resultBytes), cut: z.boolean() }).nullable(),
