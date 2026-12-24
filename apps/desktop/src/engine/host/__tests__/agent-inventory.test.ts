@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,12 +7,15 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { OPEN_CODE_MINIMUM_VERSION } from "@zeros/protocol/opencode-providers";
 import {
-  AGENT_INVENTORY_REFRESH_MS, AGENT_INVENTORY_TTL_MS, HOST_AGENT_MINIMUM_VERSIONS, HostAgentInventory,
+  AGENT_INVENTORY_REFRESH_MS, AGENT_INVENTORY_TTL_MS, HOST_AGENT_MINIMUM_VERSIONS, HostAgentInventory, hostAgentInventory,
   parseAgentVersion, type HostAgentInventoryOptions,
 } from "../agent-inventory";
 import { HOST_OPERATION_PARAMS } from "../operation-params";
 import { searchExecutable } from "../agent-cli";
+import { agentReleases, installedCursorRipgrep } from "../agent-releases";
 import { hostAgentRulesFile, hostAgentRulesVersion, readForbiddenAgents, setAgentAllowed } from "../agent-settings";
+import { verifiedRuntime } from "../installed-files";
+import { cursorPackages, installCursor } from "./cursor-packages";
 import { platformRuntimeTarget } from "../../agents/adapters/codex/binary-resolver";
 import { findAgent } from "../../agents/registry";
 
@@ -101,9 +105,9 @@ describe("host agent inventory", () => {
         signIn: "signed-in", allowed: true, unavailable: [] },
       { provider: "codex", installed: { version: "0.176.0-alpha.2", supported: true },
         runtime: { source: "installed", version: "0.176.0-alpha.2", supported: true }, signIn: "signed-out", allowed: true, unavailable: ["signed-out"] },
-      // Sessions use the Cursor SDK, which this host doesn't ship; the CLI found only signs in.
+      // Sessions use the Cursor SDK, which isn't installed; the CLI found is something else.
       { provider: "cursor", installed: { version: "2025.11.06-8fe8a63", supported: true }, runtime: null, signIn: "unavailable",
-        allowed: true, unavailable: ["unsupported-platform"] },
+        allowed: true, unavailable: [agentReleases("cursor").length ? "not-installed" : "unsupported-platform"] },
       { provider: "opencode", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] },
       // Too old to start, so its sign-in is never probed.
       { provider: "antigravity", installed: { version: "1.4.0", supported: false }, runtime: { source: "installed", version: "1.4.0", supported: false },
@@ -254,6 +258,36 @@ describe.runIf(posix)("a packaged Cursor", () => {
     expect(inventory.signInTarget("cursor")).toBeUndefined();
     expect(inventory.runtime("cursor")).toBeUndefined();
   });
+});
+
+describe.runIf(cursorPackages())("Zeros' own copy of Cursor", () => {
+  it("comes before a packaged one, is refused with one byte changed in any file, and is whole again once installed again", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "zeros-own-cursor-")));
+    onTestFinished(() => { execFileSync("chmod", ["-R", "u+rwX", home]); rmSync(home, { recursive: true, force: true }); });
+    const inventory = hostAgentInventory(() => [], { cursor: __filename }, home);
+    const row = async () => { inventory.invalidate(); return (await inventory.list()).agents.find(agent => agent.provider === "cursor")!; };
+    expect(await row()).toMatchObject({ runtime: { source: "packaged" } });
+    await installCursor(home);
+    const whole = { runtime: { source: "managed", version: agentReleases("cursor")[0]!.version, supported: true }, unavailable: ["signed-out"] };
+    expect(await row()).toMatchObject(whole);
+    const { runtime } = inventory.signInTarget("cursor")!;
+    expect(() => verifiedRuntime(runtime)).not.toThrow();
+
+    const file = join(runtime.files!.folder, "node_modules", "zod", "v3", "index.cjs"), text = readFileSync(file, "utf8");
+    chmodSync(file, 0o644);
+    writeFileSync(file, text.replace("e", "f"));
+    expect(() => verifiedRuntime(runtime)).toThrow("Changed agent files");
+    expect(await row()).toMatchObject({ runtime: { source: "managed", supported: false }, signIn: "unavailable", unavailable: ["changed"] });
+    expect(inventory.signInTarget("cursor")).toBeUndefined();
+
+    await installCursor(home);
+    expect(await row()).toMatchObject(whole);
+    const search = installedCursorRipgrep(runtime.executable);
+    chmodSync(search, 0o444);
+    expect(await row()).toMatchObject({ unavailable: ["changed"] });
+    await installCursor(home);
+    expect(await row()).toMatchObject(whole);
+  }, 60_000);
 });
 
 describe.runIf(posix)("after a sign-in", () => {

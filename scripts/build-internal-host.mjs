@@ -45,6 +45,8 @@ if (claude) {
 }
 const cursor = process.env.ZEROS_INTERNAL_CURSOR === "1";
 const cursorFiles = internalHostCursorFiles();
+// Each Cursor session runs an SDK in this script, which imports only Node built-ins and that SDK. In every package: a host can also install the SDK.
+assets[cursorFiles.script] = readFileSync("apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs");
 if (cursor) {
   // The SDK uses relative requires for numbered chunks. Stage only its
   // runtime files so esbuild's require glob cannot include declarations.
@@ -61,8 +63,6 @@ if (cursor) {
     });
     assets["cursor.cjs"] = result.outputFiles[0].contents;
   } finally { rmSync(runtime, { recursive: true, force: true }); }
-  // Each Cursor session runs the SDK in this host script, which imports only Node built-ins and the SDK.
-  assets[cursorFiles.script] = readFileSync("apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs");
   // The SDK's own platform helpers: its ripgrep and, where Cursor ships one, its sandbox.
   const bin = join(dirname(createRequire(source).resolve(`@cursor/sdk-${process.platform}-${process.arch}/package.json`)), "bin");
   const exe = name => process.platform === "win32" ? `${name}.exe` : name;
