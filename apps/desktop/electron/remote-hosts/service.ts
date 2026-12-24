@@ -275,6 +275,10 @@ export interface RemoteHostsServiceDeps {
   authorizer: RemoteHostsAuthorizer;
   /** The signed-in account and session main holds; null when signed out. */
   identity: () => RemoteHostsIdentity | null;
+  /** Whether main still holds a sign-in of this account, active or parked. */
+  signedIn?: (account: string) => boolean;
+  /** Removes what this app saved of the account's chats and workspace names on other computers. Needs no keychain. */
+  forgetSaved?: (account: string) => void;
   /** Main → the owner's window document only. */
   emit: (owner: RemoteHostsOwner, event: RemoteHostsEvent) => void;
   now?: () => number;
@@ -1176,6 +1180,20 @@ export class RemoteHostsService {
     this.retiring.delete(identityKey(retired));
     if (sameIdentity(this.owner, retired)) this.invalidate(true);
     else this.accountChanged();
+  }
+
+  /**
+   * As for Cloud: once main holds no sign-in of an account, what this app saved of its chats and workspace names on other
+   * computers goes. Its pairings, keys and unsent messages stay: an app that was offline can't tell a sign-out from a
+   * sign-in that ran out, and unsent messages have no other copy. Needs no admission.
+   */
+  forgetSavedOf(account: string): void {
+    if (this.deps.signedIn?.(account) !== false) return;
+    try {
+      this.deps.forgetSaved?.(account);
+    } catch {
+      console.warn("[remote-hosts] What a signed-out account saved could not be removed");
+    }
   }
 
   /**
