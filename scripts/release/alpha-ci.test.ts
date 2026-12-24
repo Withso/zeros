@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { assertRequiredCI, waitForRequiredCI } from "./ci";
 import { githubClient } from "./github";
-import { ALPHA_REQUIRED_CI, CandidateSupersededError } from "./alpha-ci";
+import { ALPHA_REQUIRED_CI, CandidateSupersededError, jobPages } from "./alpha-ci";
 
 const candidate = { repository: "example/zeros", sourceSha: "a".repeat(40), branch: "main" };
 const preflight = { id: 100, run_attempt: 1, name: "Preflight", path: ".github/workflows/preflight.yml", head_sha: candidate.sourceSha,
@@ -250,6 +250,20 @@ describe("automatic Alpha exact-source evidence", () => {
 
   it.each([{ total_count: 1001, jobs: [gate] }, { total_count: 2, jobs: [gate] }, {}])("fails closed on unavailable, incomplete or over-bound jobs (%#)", async jobResponse => {
     await expect(fixture({ jobResponse }).client.assertRequiredChecks()).rejects.toThrow(/job evidence/);
+  });
+
+  it("reads the jobs again when GitHub's count is ahead of its list", async () => {
+    const other = { ...gate, id: 11, name: "sidecar" }, full = { total_count: 2, jobs: [gate, other] };
+    const short = { total_count: 2, jobs: [gate] }, hundred = Array.from({ length: 100 }, (_, id) => ({ ...other, id }));
+    const lists = (...answers: unknown[]) => { const read = vi.fn(async () => answers.shift()); return { read, jobs: jobPages(read, "/jobs", 0) }; };
+    const late = lists(short, full);
+    await expect(late.jobs).resolves.toEqual(full.jobs);
+    expect(late.read).toHaveBeenCalledTimes(2);
+    // The count changed between two pages of one list.
+    await expect(lists({ total_count: 101, jobs: hundred }, { total_count: 102, jobs: [gate] }, full).jobs).resolves.toEqual(full.jobs);
+    const never = lists(short, short, short, full);
+    await expect(never.jobs).rejects.toThrow("incomplete");
+    expect(never.read).toHaveBeenCalledTimes(3);
   });
 
   it("does not authorize an old attempt when a rerun begins during job retrieval", async () => {
