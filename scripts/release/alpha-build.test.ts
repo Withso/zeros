@@ -120,7 +120,16 @@ describe("same-run Alpha producer readiness", () => {
     await expect(validateAlphaProducerProof(proof, env, test.read, { sleep: vi.fn(async () => {}), attempts: 3 }))
       .rejects.toThrow(/timed out/);
   });
-  it.each([["completed", "success"], ["completed", "cancelled"], ["queued", null]])(
+  it("goes on while GitHub calls the running parent queued, because another job of it waits for a runner", async () => {
+    const test = fixture();
+    test.state.parent.status = "queued";
+    const sleep = vi.fn(async () => {});
+    const proof = await waitForAlphaBuild("desktop", env, test.read, { sleep, attempts: 1 });
+    expect(proof).toMatchObject({ producerId: 400 });
+    await expect(validateAlphaProducerProof(proof, env, test.read, { sleep, attempts: 1 })).resolves.toEqual(proof);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+  it.each([["completed", "success"], ["completed", "cancelled"], ["queued", "cancelled"], ["requested", null]])(
     "still refuses a %s/%s parent at once instead of waiting", async (status, conclusion) => {
       const test = fixture();
       Object.assign(test.state.parent, { status, conclusion });
