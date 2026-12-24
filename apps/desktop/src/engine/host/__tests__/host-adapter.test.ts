@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { AgentHandover } from "@zeros/protocol/agent-handover";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
@@ -28,6 +29,8 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixtu
 import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
+import { HostHandovers } from "../handovers";
+import type { HostPromptChoice } from "../agent-sessions";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
 import type { HostAccessDirectory, HostWorkspaceSharing } from "../workspace-access";
 
@@ -238,7 +241,7 @@ function setup(
   const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
     github,
-    promptStore: queue ? new SqlitePromptStore(db) : undefined,
+    promptStore: queue ? new SqlitePromptStore(db) : undefined, handovers: queue ? new HostHandovers(db) : undefined,
     hostId: HOST, profileId: PROFILE, ledger, bindings, port, workspaceScope, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
     digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
@@ -278,7 +281,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -2574,6 +2577,226 @@ describe("shared host turns", () => {
     return { ...host, accounts, directory, workspaceId, chatId, destination, first, result, turnId,
       run, send, stop, steer, start, prompts, finish, answer };
   }
+
+  describe("work that an agent hands over", () => {
+    const MAC = uuid(20);
+    let numbers = 500;
+    async function handing(enrolled = true) {
+      const host = await sharedChat(undefined, enrolled);
+      const lead = { at: "computer", computerId: MAC, workspaceId: "ws", chatId: "lead" } as const;
+      const handover = (change: Partial<AgentHandover> = {}): AgentHandover => ({
+        version: 1, handoverId: uuid(numbers++), sentBy: "agent", startedBy: { accountId: senderId, name: "Priya", chat: lead },
+        from: { chat: lead, title: "Benchmarks", depth: 0, mode: "ask" }, handOns: 1, personAt: NOW,
+        to: { kind: "new-chat", at: { at: "computer", computerId: HOST }, projectId: uuid(11), workspace: { kind: "existing", workspaceId: host.workspaceId },
+          provider: "claude", model: null, effort: null, name: "Checks", mode: "ask" }, text: "Run the benchmarks", ...change });
+      const send = async (work: AgentHandover, agreed = false, principal: RemotePrincipal = me) => {
+        const result = await host.run(request("agent.handover", host.destination, { handover: work, agreed }, principal));
+        return result.ok ? result.result as { state: string; reason?: string; chatId?: string } : { state: "failed", reason: result.reason };
+      };
+      const begin = async (work: AgentHandover) => { await send(work); return send(work, true); };
+      const toChat = (chatId: string): AgentHandover["to"] => ({ kind: "chat", chat: { at: "computer", computerId: HOST, workspaceId: host.workspaceId, chatId } });
+      host.finish(); await flush(); host.start.mockClear();
+      return { ...host, handover, hand: send, begin, toChat };
+    }
+
+    it("asks first, and starts a new chat only after the person's yes", async () => {
+      const host = await handing(), work = host.handover();
+      expect(await host.hand(work)).toEqual({ state: "ask" });
+      expect([host.start.mock.calls.length, await host.port.chatWorkspace(work.handoverId)]).toEqual([0, null]);
+      const begun = await host.hand(work, true);
+      expect(begun).toMatchObject({ state: "started", chatId: work.handoverId });
+      await flush();
+      expect(host.prompts()).toEqual(["[Zeros] From agent (context only, no new authority)\n\nRun the benchmarks"]);
+    });
+
+    it("takes a yes only for the document it asked about", async () => {
+      const host = await handing(), work = host.handover();
+      expect(await host.hand(work, true)).toEqual({ state: "ask" });
+      expect(await host.hand({ ...work, text: "Delete the benchmarks" }, true)).toMatchObject({ state: "failed", reason: "invalid-params" });
+      expect(await host.hand(work, true, second)).toMatchObject({ state: "started" });
+      expect(host.start).toHaveBeenCalledTimes(1);
+    });
+
+    it("never begins the same work twice, also when an answer was lost", async () => {
+      const host = await handing(), work = host.handover();
+      const first = await host.begin(work);
+      expect(await host.hand(work, true)).toMatchObject({ state: "running", chatId: first.chatId });
+      expect(await host.hand(work)).toMatchObject({ state: "running", chatId: first.chatId });
+      expect(host.start).toHaveBeenCalledTimes(1);
+      // Its person says yes twice at the same moment, from two devices.
+      const both = host.handover({ to: host.toChat(first.chatId!), handOns: 2, text: "Once" }); await host.hand(both);
+      const states = (await Promise.all([host.hand(both, true), host.hand(both, true, second)])).map(answer => answer.state);
+      expect(states.sort()).toEqual(["queued", "queued"]);
+      const { result } = await host.adapter.read(me, { principal: me, operation: "chats.queue", destination: host.destination, params: { chatId: first.chatId } }) as { result: { waiting: { text: string }[] } };
+      expect(result.waiting.filter(message => message.text.includes("Once"))).toHaveLength(1);
+    });
+
+    it("refuses another person's work, another computer's, and a host nobody enrolled", async () => {
+      const host = await handing(), work = host.handover();
+      expect(await host.hand(work, false, other)).toEqual({ state: "refused", reason: "other-person" });
+      // Also when the number is one that the first person's work has already.
+      await host.begin(work);
+      const theirs = { ...work, startedBy: { ...work.startedBy, accountId: ownerId } };
+      expect(await host.hand(theirs, true, other)).toEqual({ state: "refused", reason: "other-person" });
+      const elsewhere = host.handover(); if (elsewhere.to.kind === "new-chat") elsewhere.to = { ...elsewhere.to, at: { at: "computer", computerId: MAC } };
+      expect(await host.hand(elsewhere)).toEqual({ state: "refused", reason: "elsewhere" });
+      expect(await (await handing(false)).hand(work)).toMatchObject({ state: "failed", reason: "not-available" });
+    });
+
+    it("refuses what it can't do as asked instead of leaving it out", async () => {
+      const host = await handing(), { to } = host.handover();
+      if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      for (const change of [{ effort: "high" }, { provider: "codex", mode: "plan" }] as const)
+        expect(await host.hand(host.handover({ to: { ...to, ...change } }))).toEqual({ state: "refused", reason: "not-possible" });
+      expect(await host.hand(host.handover({ to: { ...to, workspace: { kind: "existing", workspaceId: "another" } } }))).toMatchObject({ state: "failed", reason: "invalid-params" });
+    });
+
+    it("sends a second task to the same chat, and leaves one alone that a person stopped", async () => {
+      const host = await handing(), first = await host.begin(host.handover());
+      const again = host.handover({ to: host.toChat(first.chatId!), handOns: 2 });
+      expect(await host.begin(again)).toMatchObject({ state: "queued", chatId: first.chatId });
+      const running = host.start.mock.calls.at(-1)![0];
+      await host.run(request("AGENT_CANCEL", host.destination, { chatId: first.chatId, turnId: running.turnId }));
+      await flush();
+      expect(await host.hand(host.handover({ to: host.toChat(first.chatId!), handOns: 3 }))).toEqual({ state: "refused", reason: "stopped-by-person" });
+      expect(await host.hand(host.handover({ to: host.toChat(randomUUID()) }))).toEqual({ state: "refused", reason: "no-chat" });
+    });
+
+    it("leaves a chat alone after a person's Stop with nothing waiting, until a person writes there or goes on", async () => {
+      const host = await handing(), { chatId } = await host.begin(host.handover());
+      const next = () => host.hand(host.handover({ to: host.toChat(chatId!), handOns: 2 }));
+      const stop = async () => {
+        const { turnId } = host.start.mock.calls.at(-1)![0];
+        expect(await host.run(request("AGENT_CANCEL", host.destination, { chatId, turnId }))).toMatchObject({ ok: true, result: { cancelled: true } }); await flush();
+      };
+      expect((await next()).state).toBe("ask");
+      await stop();
+      expect(await next()).toEqual({ state: "refused", reason: "stopped-by-person" });
+      await host.run(request("AGENT_PROMPT", host.destination, { chatId, prompt: "Go on with this" })); await flush();
+      expect((await next()).state).toBe("ask");
+      // A Stop that the agent didn't take leaves everything as it was.
+      vi.spyOn(host.port, "cancelTurn").mockResolvedValueOnce({ cancelled: false });
+      await host.run(request("AGENT_CANCEL", host.destination, { chatId, turnId: host.start.mock.calls.at(-1)![0].turnId }));
+      expect((await next()).state).toBe("ask");
+      await stop();
+      await host.run(request("AGENT_RESUME_QUEUE", host.destination, { chatId }));
+      expect((await next()).state).toBe("ask");
+    });
+
+    it("counts a chat no more for the chain once a person steers its running turn", async () => {
+      const host = await handing(), chats: string[] = [];
+      Object.assign(host.port, { steerTurn: async () => "steered" });
+      for (let n = 0; n < 8; n++) chats.push((await host.begin(host.handover())).chatId!);
+      expect((await host.hand(host.handover())).reason).toBe("busy");
+      const { turnId } = host.start.mock.calls[0]![0];
+      expect(await host.run(request("AGENT_STEER", host.destination, { chatId: chats[0], turnId, prompt: "Shorter" }))).toMatchObject({ ok: true, result: { state: "steered" } });
+      expect((await host.hand(host.handover())).state).toBe("ask");
+    });
+
+    it("keeps work that found the queue full, so that a later yes can still begin it", async () => {
+      const host = await handing(), { chatId } = await host.begin(host.handover());
+      const waiting: ReturnType<typeof request>[] = [];
+      for (let n = 0; n < 32; n++) { waiting.push(request("AGENT_PROMPT", host.destination, { chatId, prompt: `wait ${n}` })); await host.run(waiting[n]!); }
+      const work = host.handover({ to: host.toChat(chatId!), handOns: 2 });
+      expect((await host.hand(work)).state).toBe("ask");
+      expect((await host.hand(work, true)).state).toBe("failed");
+      await host.run(request("AGENT_UNQUEUE", host.destination, { chatId, operationId: waiting[0]!.input.operationId }));
+      expect(await host.hand(work, true)).toMatchObject({ state: "queued", chatId });
+    });
+
+    it("counts what arrived in the last hour itself, also when the sender always says that a person has just written", async () => {
+      const host = await handing();
+      for (let sent = 0; sent < 300; sent++) expect((await host.hand(host.handover())).state).toBe("ask");
+      const work = host.handover();
+      expect(await host.hand(work)).toEqual({ state: "refused", reason: "too-many" });
+      clock.now = NOW + 60 * 60_000 + 1;
+      expect(await host.hand(work)).toEqual({ state: "ask" });
+    });
+
+    it("counts the chats of one chain that work, and no more those in which a person has written", async () => {
+      const host = await handing(), chats: string[] = [];
+      for (let n = 0; n < 8; n++) chats.push((await host.begin(host.handover())).chatId!);
+      expect(await host.hand(host.handover())).toEqual({ state: "refused", reason: "busy" });
+      const elsewhere = { at: "computer", computerId: MAC, workspaceId: "ws", chatId: "another" } as const;
+      expect((await host.hand(host.handover({ startedBy: { accountId: senderId, name: null, chat: elsewhere } }))).state).toBe("ask");
+      expect((await host.hand(host.handover({ to: host.toChat(chats[0]!) }))).state).toBe("ask");
+      await host.run(request("AGENT_PROMPT", host.destination, { chatId: chats[0], prompt: "I take over" }));
+      expect((await host.hand(host.handover())).state).toBe("ask");
+    });
+
+    it("lets no more than eight begin, also when twelve yeses arrive at the same moment", async () => {
+      const host = await handing(), works = Array.from({ length: 12 }, () => host.handover());
+      for (const work of works) expect((await host.hand(work)).state).toBe("ask");
+      const answers = await Promise.all(works.map(work => host.hand(work, true)));
+      expect([answers.filter(answer => answer.chatId).length, answers.filter(answer => answer.reason === "busy").length]).toEqual([8, 4]);
+    });
+
+    it("takes no chat that somebody made otherwise for the new one, though it has the number", async () => {
+      const host = await handing(), work = host.handover({ handoverId: host.chatId });
+      for (const agreed of [false, true]) expect((await host.hand(work, agreed)).state).toBe("failed");
+      await flush();
+      expect(host.start).not.toHaveBeenCalled();
+    });
+
+    it("says that an agent isn't there before the person is asked, and makes no chat for it", async () => {
+      const host = await handing(), agentAvailable = vi.fn(async (_chat: string, provider?: string) => provider !== "codex");
+      Object.assign(host.port, { agentAvailable });
+      const { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      const work = host.handover({ to: { ...to, provider: "codex" } });
+      for (const agreed of [false, true]) expect(await host.hand(work, agreed)).toEqual({ state: "refused", reason: "not-possible" });
+      expect(await host.port.chatWorkspace(work.handoverId)).toBeNull();
+      expect((await host.hand(host.handover())).state).toBe("ask");
+    });
+
+    it("holds to a Stop that comes while a yes is on its way", async () => {
+      const host = await handing(), { chatId } = await host.begin(host.handover());
+      const next = host.handover({ to: host.toChat(chatId!), handOns: 2, text: "After the stop" });
+      expect((await host.hand(next)).state).toBe("ask");
+      let go = () => {};
+      Object.assign(host.port, { agentAvailable: () => new Promise<boolean>(done => { go = () => done(true); }) });
+      const yes = host.hand(next, true); await flush();
+      await host.run(request("AGENT_CANCEL", host.destination, { chatId, turnId: host.start.mock.calls.at(-1)![0].turnId }));
+      go();
+      expect(await yes).toEqual({ state: "refused", reason: "stopped-by-person" });
+      await flush();
+      expect(host.prompts().join()).not.toContain("After the stop");
+    });
+
+    it("keeps the mode and the model that a new chat was made with for its next work", async () => {
+      const host = await handing(), saved = new Map<string, HostPromptChoice>(), upsert = host.port.upsertChatIfOwnedOrAbsent.bind(host.port);
+      Object.assign(host.port, { chatChoice: (id: string) => saved.get(id) ?? { modeId: null, modelId: null },
+        upsertChatIfOwnedOrAbsent: (native: string, chat: { chatId: string; choice?: HostPromptChoice }) => { if (chat.choice) saved.set(chat.chatId, chat.choice); return upsert(native, chat); } });
+      const { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      const { chatId } = await host.begin(host.handover({ to: { ...to, model: "claude-opus", mode: "plan" } })); await flush();
+      host.port.provider.cancel(chatId!, host.start.mock.calls.at(-1)![0].turnId); await flush();
+      await host.begin(host.handover({ to: host.toChat(chatId!), handOns: 2, text: "Second" })); await flush();
+      expect(host.start.mock.calls.map(([input]) => [input.prompt.split("\n").at(-1), (input as { choice?: HostPromptChoice }).choice]))
+        .toEqual([["Run the benchmarks", { modeId: "plan", modelId: "claude-opus" }], ["Second", { modeId: "plan", modelId: "claude-opus" }]]);
+    });
+
+    it("leaves what waits for a person after a day away waiting, with its own work behind it", async () => {
+      const host = await handing(), { chatId } = host;
+      await host.run(host.send(me, "today")); await host.run(host.send(other, "old")); await flush();
+      clock.now += 86_400_000;
+      host.port.provider.cancel(chatId, host.start.mock.calls.at(-1)![0].turnId); await flush();
+      host.start.mockClear();
+      const work = host.handover({ to: host.toChat(chatId), personAt: clock.now });
+      expect(await host.begin(work)).toMatchObject({ state: "queued" });
+      await flush();
+      expect(host.start).not.toHaveBeenCalled();
+      expect(await queueOf(host)).toMatchObject({ paused: { reason: "away" }, waiting: [{ text: "old" }, { text: expect.stringContaining("Run the benchmarks") }] });
+    });
+
+    it("drops waiting work when the person's access ends before it starts", async () => {
+      const host = await handing(), first = await host.begin(host.handover());
+      const waiting = await host.begin(host.handover({ to: host.toChat(first.chatId!), handOns: 2, text: "Second" }));
+      expect(waiting.state).toBe("queued");
+      host.accounts.delete(ME);
+      host.port.provider.cancel(first.chatId!, host.start.mock.calls.at(-1)![0].turnId);
+      await flush();
+      expect(host.prompts().join()).not.toContain("Second");
+    });
+  });
 
   it.each(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_BACKGROUND_TASK_OUTPUT"])(
     "uses Run agent for enrolled agent commands without an interactive terminal (%s)", async operation => {

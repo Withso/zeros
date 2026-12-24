@@ -131,8 +131,8 @@ describe("host.db upgrades from every schema version", () => {
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(24);
-    for (const older of [18, 19, 20, 21, 22, 23]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 24 });
+    expect(latestHostSchemaVersion()).toBe(25);
+    for (const older of [18, 19, 20, 21, 22, 23, 24]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 25 });
   });
 
   it("keeps an enrolled schema 23 host as it was, with connections not paused", () => {
