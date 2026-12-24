@@ -2,9 +2,9 @@
 
 import * as React from "react";
 import { Command as CommandPrimitive } from "cmdk";
-import { SearchIcon, X } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 import {
   MENU_ITEM_BOX,
   MENU_ITEM_CURRENT,
@@ -133,7 +133,7 @@ function CommandInput({
       data-slot="command-input-wrapper"
       className="border-border2 flex h-9 items-center gap-2 border-b px-3"
     >
-      {showSearchIcon && <SearchIcon className="text-fg3 size-3.5 shrink-0" />}
+      {showSearchIcon && <ControlIcon name="search" className="text-fg3 size-3.5 shrink-0" />}
       <CommandPrimitive.Input
         data-slot="command-input"
         className={cn(
@@ -153,7 +153,7 @@ function CommandInput({
           onMouseDown={(event) => event.preventDefault()}
           onClick={onClear}
         >
-          <X aria-hidden="true" />
+          <ControlIcon name="close" aria-hidden="true" />
         </IconButton>
       )}
     </div>

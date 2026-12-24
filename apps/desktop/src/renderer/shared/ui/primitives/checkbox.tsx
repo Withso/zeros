@@ -21,9 +21,9 @@
 
 import * as React from "react";
 import { useEffect, useRef } from "react";
-import { Check, Minus } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { ControlIcon } from "@/renderer/shared/ui/control-icons";
 
 /** `"indeterminate"` = some but not all of what this box stands for. Matches
  *  the Radix convention so a future move onto `@radix-ui/react-checkbox` is a
@@ -89,8 +89,8 @@ export function Checkbox({
           label === undefined && className,
         )}
       >
-        {checked === true && <Check className="size-3" strokeWidth={2.5} />}
-        {checked === "indeterminate" && <Minus className="size-3" strokeWidth={2.5} />}
+        {checked === true && <ControlIcon name="check" className="size-3" strokeWidth={2.5} />}
+        {checked === "indeterminate" && <ControlIcon name="minus" className="size-3" strokeWidth={2.5} />}
       </span>
     </>
   );
