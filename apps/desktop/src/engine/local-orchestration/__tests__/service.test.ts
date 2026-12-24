@@ -1914,6 +1914,20 @@ describe("work for another computer", () => {
       expect(elsewhere.read.mock.calls.length).toBeLessThanOrEqual(3);
     });
 
+    it("tells the person whose it is, whose sign-in pays, and that nobody is asked there", async () => {
+      const card = (n: number) => handoverQuestion(elsewhere.confirm.mock.calls[n]![1], () => "Claude").details, alone = "Works on its own machine in Cloud without asking";
+      await tool("session.create", { ...there, baseBranch: "main", name: "Tests" }, "one");
+      expect(card(0)).toEqual(["Claude", "New workspace in web, from main · Acme", "Uses your Claude sign-in in Cloud", alone]);
+      elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: null, owner: "Acme" });
+      await tool("message.send", { sessionId: cloud, text: "And the linter" }, "two");
+      expect(card(1)).toEqual(["In the chat “Tests” · Acme", "Uses your sign-in in Cloud", alone]);
+      // The person's own organization, from a chat that asks for nothing either.
+      elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: "web" });
+      ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "bypass" });
+      await tool("session.create", there, "three");
+      expect(card(2)).toEqual(["Claude", "New workspace in web", "Uses your Claude sign-in in Cloud"]);
+    });
+
     it("says the chat's own mode, whatever the agent says of itself", async () => {
       ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "default", permissionMode: "tool-approval" });
       for (const claim of [{ mode: "full" }, { from: { mode: "full" } }, { permissionMode: "bypassPermissions" }]) expect(code(await tool("session.create", { ...there, ...claim }, "claim"))).toBe("USAGE");
