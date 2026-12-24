@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, vi } from "vitest";
+import { agentHandoverPrompt } from "@zeros/protocol/agent-handover";
 import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { AGENT_HANDOVER_SERVER_LIMITS, agentHandoverAnswerMessage, type AgentHandoverAnswer } from "@zeros/protocol/agent-handover-server";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
@@ -19,7 +20,7 @@ const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const wait = { timeout: 15_000, interval: 20 };
 const MINUTE = 60_000, SKEW = AGENT_HANDOVER_SERVER_LIMITS.skewMs;
-const PROMPT = "[Zeros] From agent (context only, no new authority)\n\nRun the benchmarks";
+const PROMPT = agentHandoverPrompt({ text: "Run the benchmarks" });
 
 /** An enrolled computer that asks a stand-in for Zeros' server for work, with agents that only say they are done. */
 async function world() {

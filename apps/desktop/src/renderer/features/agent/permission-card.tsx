@@ -282,6 +282,7 @@ export const PermissionCard = memo(function PermissionCard({
   // Codex workers that predate `approveOnce` mark only the raw command.
   const approveOnce = requiresExplicitApproval && (request.approveOnce === true ||
     (request.toolCall.rawInput as { approvalKind?: string } | null)?.approvalKind === "humanCommand");
+  const ownAnswers = requiresExplicitApproval && request.ownAnswers === true;
   const opts = requiresExplicitApproval
     ? request.options.filter((option) => option.kind === "allow_once" || option.kind === "reject_once")
     : request.options;
@@ -510,7 +511,7 @@ export const PermissionCard = memo(function PermissionCard({
       ) : null}
 
       {/* The command sits in a bg1 well with a border1 edge. */}
-      {label || detail ? (
+      {!ownAnswers && (label || detail) ? (
         <Inline gap={2} align="center" className="border-border1 bg-bg1 min-h-9 min-w-0 rounded-lg border px-2.5 py-2">
           <Icon className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
           {label && (
@@ -556,7 +557,7 @@ export const PermissionCard = memo(function PermissionCard({
           ))
         ) : allowOnce ? (
           <PermRow
-            label={approveOnce ? "Approve once" : "Yes"}
+            label={ownAnswers ? allowOnce.name : approveOnce ? "Approve once" : "Yes"}
             hint={requiresExplicitApproval ? "" : "↵"}
             disabledReason={disabledReason}
             onClick={() => respondWith(allowOnce)}
@@ -580,7 +581,7 @@ export const PermissionCard = memo(function PermissionCard({
         )}
         {!useOptionNames && reject && (
           <PermRow
-            label="No"
+            label={ownAnswers ? reject.name : "No"}
             hint={requiresExplicitApproval ? "↵" : "⌫"}
             buttonRef={rejectRef}
             explicitFocus={requiresExplicitApproval}

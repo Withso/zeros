@@ -69,7 +69,7 @@ import {
 import type { OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import { WorkspaceLimitReached } from "./host-directory";
-import { agentChainId, decideAgentHandover, type AgentHandover, type RemoteAutomation } from "@zeros/protocol/agent-handover";
+import { agentChainId, agentHandoverPrompt, decideAgentHandover, type AgentHandover, type RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { HOST_AUTOMATION_CHANGES, HostAutomationSchema, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { hostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
@@ -2409,7 +2409,7 @@ export class HostAdapter {
     if (answer.decision === "ask" && (!agreed || !known)) return { state: "ask" };
     const start = (workspaceId: string, target: WorkspaceTarget): AgentHandoverResult => {
       const message: HostPrompt = { workspaceId, chatId, target, sender, grantEpoch: session.grantEpoch, choice,
-        prompt: "[Zeros] From agent (context only, no new authority)\n\n" + handover.text };
+        prompt: agentHandoverPrompt(handover) };
       // Asked once more: while a chat or a workspace was made, access may have ended, or the person may have turned this off.
       if (this.deps.access?.elsewhere === "disabled") return { state: "refused", reason: "administrator" };
       if (this.automationFor(sender.accountId ?? "", session.controllerId, repositoryId)?.agents === "disabled") return { state: "refused", reason: "disabled" };

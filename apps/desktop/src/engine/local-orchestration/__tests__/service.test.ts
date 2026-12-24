@@ -109,6 +109,7 @@ function chat(id: string, folder: string, extra: Partial<ChatRow> = {}): ChatRow
 
 class FakePorts implements LocalOrchestrationPorts {
   open = true;
+  askToGoOn?: LocalOrchestrationPorts["askToGoOn"];
   scheme: "zeros-dev" | "zeros" = "zeros-dev";
   managed: Workspace[] = [workspace("ws_a", WS_A), workspace("ws_b", WS_B), workspace("ws_org", WS_ORG, { organizationId: "org_1" })];
   projects: EngineProject[] = [project("proj_app", REPO, "app"), project("proj_other", OTHER_REPO, "other")];
@@ -913,6 +914,16 @@ describe("Local CLI cards", () => {
     expect(ok<{ answered: string }>(await call(parent, "card.answer", { card: "perm:perm-1", deny: true })).answered).toBe("denied");
   });
 
+  it("lets no agent answer Zeros' own question to the person, neither yes nor no, and wakes none with it", async () => {
+    childWithCard({ lastModeId: "auto" }, { ...permissionRequest("exec-c"), requiresExplicitApproval: true, ownAnswers: true });
+    ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "bypass" });
+    const { cards } = ok<{ cards: Array<{ options: unknown[] }> }>(await call(parent, "card.list", { chat: "c" }));
+    expect(cards).toEqual([expect.objectContaining({ options: [] })]);
+    for (const answer of [{ option: "allow" }, { option: "reject" }, { deny: true }])
+      expect(code(await call(parent, "card.answer", { card: "perm:perm-1", ...answer }))).toBe("APPROVAL_GUARD");
+    expect(ports.answers).toHaveLength(0);
+  });
+
   it("returns an approved plan to the mode it left", async () => {
     childWithCard({ lastModeId: "plan", prePlanModeId: "accept-edits" }, planRequest("exec-c"));
     ok(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }));
@@ -1502,6 +1513,76 @@ describe("rounds between agents without a person", () => {
     expect(code(await send("p", "s"))).toBe("UNAVAILABLE");
     person("p");
     expect((await send("p", "s")).ok).toBe(true);
+  });
+
+  describe("asks the person whether to go on", () => {
+    let answer: (value: "yes" | "no" | null) => void;
+    const asks = vi.fn<NonNullable<LocalOrchestrationPorts["askToGoOn"]>>();
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    /** What the chats were told by a turn of their own, or in the one that runs. */
+    const told = () => [...ports.started, ...ports.steered].filter(input => input.presentation?.localNote?.event === "continue");
+    /** The first chat is held back, and then the third, which the second still reached. */
+    const holdTwo = async () => {
+      expect((await send("s", "t")).ok).toBe(true);
+      expect(code(await send("t", "p"))).toBe("UNAVAILABLE");
+    };
+    beforeEach(() => {
+      ports.upsertChat(chat("t", WS_A, { title: "Third tab" }));
+      asks.mockReset().mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+      ports.askToGoOn = asks;
+    });
+
+    it("once, in the chat where they wrote, and Continue counts like their message and tells everyone held back", async () => {
+      await rounds(["p", "s"], 0);
+      await holdTwo();
+      expect(code(await send("p", "s"))).toBe("UNAVAILABLE");
+      expect(asks.mock.calls.map(([chatId, title]) => [chatId, title])).toEqual([["p", "Agents passed work on 20 times within a minute without you. Continue?"]]);
+      expect(told()).toEqual([]);
+      answer("yes");
+      await vi.waitFor(() => expect(told().map(({ chatId }) => chatId)).toEqual(["p", "t"]));
+      expect(told()[0]).toMatchObject({ text: "[Zeros] The user says: continue. You can pass work on again.", presentation: { displayText: "You said continue.", localNote: { event: "continue", chatId: "p" } } });
+      // Nobody asks again before the next round has reached the limit, and whose chain it is stays.
+      expect(await who("s")).toMatchObject({ startedBy: { chainId: "p" } });
+      for (const id of ["p", "s", "t"]) end(id);
+      expect(await rounds(["p", "s"], 0)).toMatchObject({ count: 20 });
+      expect(asks).toHaveBeenCalledTimes(2);
+    });
+
+    it("and leaves everything as it is after Stop here, until they write", async () => {
+      await rounds(["p", "s"], 0);
+      answer("no");
+      await settle();
+      expect(code(await send("p", "s"))).toBe("UNAVAILABLE");
+      expect([asks.mock.calls.length, told()]).toEqual([1, []]);
+      person("p");
+      for (const id of ["p", "s"]) if (ports.live.get(id)?.activeTurn) end(id);
+      await rounds(["p", "s"], 0);
+      expect(asks).toHaveBeenCalledTimes(2);
+    });
+
+    it("and takes the question back when they write there instead", async () => {
+      await rounds(["p", "s"], 0);
+      const signal = asks.mock.calls[0]![2];
+      expect(signal.aborted).toBe(false);
+      person("p");
+      expect(signal.aborted).toBe(true);
+      // A press that was on its way counts for nothing more.
+      answer("yes");
+      await settle();
+      expect(told()).toEqual([]);
+    });
+
+    it("again at the next message when nothing ran there that could ask, and wakes no chat the person stopped", async () => {
+      await rounds(["p", "s"], 0);
+      answer(null);
+      await settle();
+      expect(code(await send("p", "s"))).toBe("UNAVAILABLE");
+      expect(asks).toHaveBeenCalledTimes(2);
+      await holdTwo();
+      service.onHumanStop("t");
+      answer("yes");
+      await vi.waitFor(() => expect(told().map(({ chatId }) => chatId)).toEqual(["p"]));
+    });
   });
 
   it("goes on when a person writes, though another chat still works for the round before", async () => {

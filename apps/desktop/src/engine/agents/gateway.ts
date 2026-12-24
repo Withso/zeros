@@ -4299,6 +4299,10 @@ export class AgentGateway {
   confirmHandover(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<boolean> {
     return this.mcpApprovals.confirm(caller, question, signal);
   }
+  /** Whether agents may go on, in the chat where the person last wrote (local-orchestration/hand-ons.ts). */
+  confirmGoOn(caller: { agentId: string; executionId: string }, title: string, signal: AbortSignal): Promise<boolean | null> {
+    return this.mcpApprovals.goOn(caller, title, signal);
+  }
   /** Each chat gets its own gateway capability, so a tool set to Ask is
    * asked in that chat (gateway/callers.ts). */
   setMcpCallers(callers: McpGatewayCallers): void {

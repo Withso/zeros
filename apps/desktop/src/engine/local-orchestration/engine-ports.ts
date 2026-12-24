@@ -50,6 +50,7 @@ export interface LocalEngineHost {
   activeChatIds?(): string[];
   ownerStopped?(chatId: string): void;
   elsewhere?: LocalElsewherePort;
+  askToGoOn?: LocalOrchestrationPorts["askToGoOn"];
   pendingPermissions(): Iterable<[string, { turnId?: string | null; expiresAt?: number; agentId: string; request: RequestPermissionRequest }]>;
   pendingQuestions(): Iterable<[string, { turnId?: string | null; agentId: string; request: QuestionRequest }]>;
   answerPermission(permissionId: string, executionId: string, response: RequestPermissionResponse, answeredBy?: CardAnsweredBy): boolean;
@@ -268,6 +269,7 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
   const ports: LocalEnginePorts = {
     awaitingSetup: setupExpected,
     ...(host.elsewhere && { elsewhere: host.elsewhere }),
+    ...(host.askToGoOn && { askToGoOn: host.askToGoOn }),
     engineId: () => engineId,
     linkScheme: () => host.linkScheme(),
     featureOpen: () => host.featureOpen(),
