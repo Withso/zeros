@@ -24,6 +24,8 @@ const NAME_LENGTH = 512;
 type SavedChat = z.infer<typeof SavedChatsSchema>["chats"][number];
 
 export interface RemoteWorkspaceListRow extends Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository" | "access"> {
+  /** Where the work there stands. Not known of a workspace this device has only the name of. */
+  status?: string;
   pairing: string;
   /** `owner/name`, where the computer's owner named it. */
   github: string | null;
@@ -155,8 +157,8 @@ export class RemoteWorkspaceRows {
       if (!asked.has(repositoryId)) asked.set(repositoryId, this.deps.source(row).catch(() => known.get(repositoryId) ?? { github: null }));
     }
     const seenAt = this.deps.now();
-    const rows = await Promise.all(listed.map(async ({ key, workspaceId, title, branch, repository, access }) => ({
-      key, hostId, workspaceId, title, branch, repository, ...(access && { access }), seenAt, ...await asked.get(repository.repositoryId)!,
+    const rows = await Promise.all(listed.map(async ({ key, workspaceId, title, branch, status, repository, access }) => ({
+      key, hostId, workspaceId, title, branch, status, repository, ...(access && { access }), seenAt, ...await asked.get(repository.repositoryId)!,
       updatedAt: Math.max(this.deps.updatedAt(hostId, workspaceId), before.get(workspaceId)?.updatedAt ?? 0),
     })));
     if (this.hosts.get(hostId) !== host || !this.deps.connected(hostId)) return;

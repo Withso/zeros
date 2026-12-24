@@ -50,7 +50,7 @@ it("reads each computer once for everyone who looks, and keeps its workspaces wh
   await vi.waitFor(() => expect(titles()).toEqual(["Work 1", "Work 0"]));
   expect(list).toHaveBeenCalledOnce();
   expect(source).toHaveBeenCalledOnce();
-  expect(rows.view()[0]).toMatchObject({ pairing: "first", github: "acme/web", updatedAt: 2, seenAt: 100, saved: [], access: { visibility: "private" } });
+  expect(rows.view()[0]).toMatchObject({ pairing: "first", status: "ready", github: "acme/web", updatedAt: 2, seenAt: 100, saved: [], access: { visibility: "private" } });
   expect(rows.view()).toBe(rows.view());
   hosts({ connected: false });
   expect(titles()).toEqual(["Work 1", "Work 0"]);
