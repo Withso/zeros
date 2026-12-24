@@ -1938,6 +1938,22 @@ describe("work for another computer", () => {
     });
   });
 
+  it("asks the person once whether to go on when the other place has counted enough", async () => {
+    const answers: ((answer: "yes" | "no") => void)[] = [], ask = vi.fn<NonNullable<typeof ports.askToGoOn>>(() => new Promise(resolve => { answers.push(resolve); }));
+    ports.askToGoOn = ask;
+    // Only a stand-in refuses the first round. A real place counts to twenty, as this one does, by its own clock.
+    elsewhere.send.mockResolvedValue({ state: "refused", reason: "without-person" });
+    for (const id of ["one", "two"]) expect(why(await tool("session.create", input, id))?.[1]).toContain("without a person");
+    expect(ask.mock.calls.map(([chatId, title]) => [chatId, title])).toEqual([["p", "Agents passed work on 0 times within a minute without you. Continue?"]]);
+    answers[0]!("no"); await Promise.resolve();
+    expect(why(await tool("session.create", input, "three"))?.[1]).toContain("without a person");
+    // Any other reason is no question for the person.
+    service.onUserMessagePersisted({ chatId: "p", messageId: "again", text: "Go on", human: true });
+    elsewhere.send.mockResolvedValue({ state: "refused", reason: "too-many" });
+    await tool("session.create", input, "four");
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
   it("passes on what the other computer says, and what is unclear stays unclear", async () => {
     elsewhere.send.mockResolvedValueOnce({ state: "refused", reason: "busy" });
     expect(await tool("session.create", input, "one")).toMatchObject({ ok: false, error: { code: "BUSY", retryable: true, message: expect.stringContaining("8 chats of this work") } });

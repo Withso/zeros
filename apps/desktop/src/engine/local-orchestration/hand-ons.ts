@@ -67,8 +67,7 @@ export class LocalHandOns {
   assertCount(senderChatId: string): Readonly<HandOns> {
     const chat = this.of(senderChatId), { count, personAt } = chat, now = Date.now(), minutes = Math.floor((now - personAt) / 60_000);
     if (count + 1 > allowed(minutes)) {
-      const passed = `${times(count, "time")} ${within(minutes)}`;
-      this.limit?.(senderChatId, chat.chainId, passed);
+      const passed = this.held(senderChatId);
       throw new LocalOrchestrationError("UNAVAILABLE", `Zeros stopped this message: agents have handed work on ${passed} without a person. ` +
         "Say what is open and end your turn. It goes on when the person writes.");
     }
@@ -78,6 +77,14 @@ export class LocalHandOns {
         `Say what is open and end your turn. The next one can go out in ${times(Math.ceil((this.sent[0]! + HOUR_MS - now) / 60_000), "minute")}.`);
     }
     return chat;
+  }
+
+  /** This chat's agent may not hand work on without a person, by the count here or by that of another place, whose clock can
+   * differ. The person is asked once. */
+  held(senderChatId: string): string {
+    const { count, personAt, chainId } = this.of(senderChatId), passed = `${times(count, "time")} ${within(Math.max(0, Math.floor((Date.now() - personAt) / 60_000)))}`;
+    this.limit?.(senderChatId, chainId, passed);
+    return passed;
   }
 
   /** A message to another computer went out. It counts here for the hour, and there for what works at once. */

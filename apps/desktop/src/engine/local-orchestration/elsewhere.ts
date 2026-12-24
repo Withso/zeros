@@ -67,6 +67,7 @@ export class LocalElsewhere {
       sent = await this.port.send(draft, true, signal);
       if (sent.state === "ask") throw new LocalOrchestrationError("STALE", `${computer} asks again. Send this work once more under a new requestId.`, { retryable: true });
     }
+    if (sent.state === "refused" && sent.reason === "without-person") this.handOns.held(from.chatId);
     if (sent.state === "refused")
       throw new LocalOrchestrationError(sent.reason === "busy" ? "BUSY" : sent.reason === "stopped-by-person" ? "STOPPED_BY_USER" : "UNAVAILABLE", AGENT_HANDOVER_REFUSALS[sent.reason], { retryable: sent.reason === "busy" });
     if (sent.state === "failed") throw new LocalOrchestrationError("UNAVAILABLE", sent.message);
