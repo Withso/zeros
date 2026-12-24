@@ -85,8 +85,8 @@ export async function runDesignLayersCardSmoke({ page, check }) {
 
   const placed = await surface(page, "read");
   await surface(page, "view", { zoom: placed.zoom, panX: placed.panX - 3000, panY: placed.panY });
-  await expect(card).toHaveAttribute("data-aside", "");
-  check("it leaves the view with its frame", true);
+  await page.waitForTimeout(400);
+  check("it leaves the view with its frame", await card.getAttribute("data-aside") === "");
   await canvas.focus();
   await page.keyboard.press("l");
   await shown();
