@@ -101,15 +101,6 @@ struct LiveTransportTests {
         return (session, native)
     }
 
-    /// Home's second read: the archived list's first page, here empty.
-    private func expectArchivedList() {
-        CloudProtocol.expect(list, Data(#"{"workspaces":[],"teamSharing":1,"nextCursor":null}"#.utf8)) { request in
-            let url = try #require(request.url)
-            let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-            #expect(items.contains(.init(name: "archived", value: "only")))
-        }
-    }
-
     private func expectHistory(_ op: String, _ result: Data) {
         CloudProtocol.expect(list + "/" + ws + "/history", result) { request in
             #expect(request.httpMethod == "POST")
@@ -159,13 +150,11 @@ struct LiveTransportTests {
             #expect(Set(items.map(\.name)) == ["organizationId", "archived", "limit"])
             #expect(items.contains(.init(name: "archived", value: "exclude")))
         }
-        // Home's Archived row says how many there are: each Home read also reads the archived list's first page.
-        expectArchivedList()
         await reads.open(nil, in: stores, live: true)
         stores.workspaces.backgrounded()
         clock.withLock { $0.addTimeInterval(59) }
         await reads.open(nil, in: stores, live: true)
-        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 2)
         let listBody = try #require(JSONSerialization.jsonObject(with: listing) as? [String: Any])
         let row = try #require((listBody["workspaces"] as? [[String: Any]])?.first)
         CloudProtocol.expect(list + "/" + ws, try JSONSerialization.data(withJSONObject: ["workspace": row]))
@@ -173,7 +162,7 @@ struct LiveTransportTests {
         await reads.open(.workspace(key), in: stores, live: true)
         #expect(native.auth?.diagnostics.screenCounts["Workspace"] == 2)
         await reads.open(nil, in: stores, live: true)
-        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 2)
         expectHistory("chats.list", try fixture("FixtureSessions"))
         await reads.open(.workspace(key), in: stores, live: true)
         #expect(native.auth?.diagnostics.screenCounts["Workspace"] == 3)
@@ -200,13 +189,15 @@ struct LiveTransportTests {
         stores.workspaces.backgrounded()
         clock.withLock { $0.addTimeInterval(60) }
         CloudProtocol.expect(list, listing)
-        expectArchivedList()
         await reads.open(nil, in: stores, live: true)
-        #expect(native.auth?.diagnostics.screenCounts["Home"] == 5)
+        #expect(native.auth?.diagnostics.screenCounts["Home"] == 3)
         CloudProtocol.expect("/v1/me", try fixture("FixtureIdentity"))
         _ = try await transport.identity(for: key.account)
         CloudProtocol.expect("/v1/cloud-v2/organizations/" + org + "/computer/repositories", try fixture("FixtureRepositories"))
         _ = try await transport.repositories(stores.key)
+        CloudProtocol.expect("/v1/cloud-v2/organizations/" + org + "/repository-icons",
+                             Data(#"{"icons":[{"repository":"example/notes","icon":{"kind":"emoji","value":"🚀"}}],"canEdit":false}"#.utf8))
+        #expect(try await transport.repositoryIcons(stores.key).icons == ["example/notes": .emoji("🚀")])
         CloudProtocol.expect(list + "/" + ws + "/prompts", try fixture("FixturePrompts")) { request in
             let url = try #require(request.url)
             let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
@@ -222,7 +213,9 @@ struct LiveTransportTests {
         let (_, native, _, _) = try await login(now: { clock.withLock { $0 } })
         let auth = try #require(native.auth)
         let url = "/v1/auth/events", headers = ["Content-Type": "text/event-stream"]
-        let first = "event: ready\ndata: {\"cursor\":0}\n\nid: 9\nevent: organization.data_changed\ndata: {}\n\nid: 10\n"
+        let hints = OSAllocatedUnfairLock(initialState: [WorkspaceHint]())
+        let change = #"{"organizationId":"\#(org)","payload":{"resource":"cloud_workspace","workspaceId":"\#(ws)","change":"updated"}}"#
+        let first = "event: ready\ndata: {\"cursor\":0}\n\nid: 9\nevent: organization.data_changed\ndata: \(change)\n\nid: 10\n"
         CloudProtocol.expect(url, Data(first.utf8), headers: headers) { request in
             #expect(request.value(forHTTPHeaderField: "Last-Event-ID") == nil)
         }
@@ -232,11 +225,13 @@ struct LiveTransportTests {
             #expect(request.value(forHTTPHeaderField: "Last-Event-ID") == "9")
         }
         await auth.monitorForeground(onFailure: { _ in Issue.record("Unexpected terminal failure") },
-                                     onGap: { Issue.record("Clean renewal is not a gap") }, canConnect: {
+                                     onGap: { Issue.record("Clean renewal is not a gap") },
+                                     onHint: { hint in hints.withLock { $0.append(hint) } }, canConnect: {
             let attempt = connections.withLock { $0 += 1; return $0 }
             if attempt == 2 { clock.withLock { $0.addTimeInterval(3550) } }
             return attempt <= 2
         })
+        #expect(hints.withLock { $0 } == [WorkspaceHint(organizationID: org, workspaceID: ws)])
         #expect(auth.diagnostics.screenCounts["Account events"] == 2)
         #expect(auth.diagnostics.screenCounts["Home"] == 1)
     }

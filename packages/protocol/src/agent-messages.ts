@@ -155,7 +155,8 @@ export interface LocalMessageChatRef {
 }
 
 export interface LocalMessageNote extends LocalMessageChatRef {
-  event: "done" | "question" | "permission";
+  /** `continue`: the person let the agent go on after Zeros had held it back. The chat it names is where they said so. */
+  event: "done" | "question" | "permission" | "continue";
   /** `done`: how the turn ended (`completed`, `failed`, `cancelled`, …). */
   status?: string;
   /** `question`/`permission`: the waiting card. */

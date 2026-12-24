@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { withSystemTx } from "../db.js";
+import { HANDOVERS_ENDED, HANDOVERS_FORGOTTEN } from "./handovers.js";
 
 const LONG_AGO = "clock_timestamp()-interval '30 days'";
 /** What stays of something that was removed, and who asked for GitHub access: 30 days. What hangs on a row goes with it. */
@@ -12,18 +13,19 @@ const REMOVED = [
   `DELETE FROM cloud_v2_file_links l USING cloud_v2_workspaces w WHERE w.id IN (l.source_workspace_id,l.destination_workspace_id)
     AND w.state='deleted' AND w.updated_at<${LONG_AGO}`,
   `DELETE FROM remote_github_access WHERE created_at<${LONG_AGO}`,
+  ...HANDOVERS_FORGOTTEN,
 ];
 
-/** One that fails holds up no other, and is told once all were tried. */
-export async function purgeRemoved(pool: pg.Pool): Promise<void> {
-  const done = await Promise.allSettled(REMOVED.map(statement => withSystemTx(pool, tx => tx.query(statement))));
+/** One that fails holds up no other, and is told once all were tried. `handovers`: whether agents hand work on (CLOUD_V2_AGENT_HANDOVERS). */
+export async function purgeRemoved(pool: pg.Pool, handovers = true): Promise<void> {
+  const done = await Promise.allSettled([...REMOVED, ...(handovers ? [] : [HANDOVERS_ENDED])].map(statement => withSystemTx(pool, tx => tx.query(statement))));
   if (done.some(result => result.status === "rejected")) throw new Error("Removed computers could not be erased");
 }
 
 /** Whether or not connected computers are switched on: switched off, what was removed before still goes in time. */
-export function startRemovedPurge(pool: pg.Pool, everyMs = 60 * 60_000): () => Promise<void> {
+export function startRemovedPurge(pool: pg.Pool, handovers: boolean, everyMs = 60 * 60_000): () => Promise<void> {
   let running: Promise<void> | undefined;
-  const run = () => { running ??= purgeRemoved(pool).catch(() => console.error("[remote-machines] purge_unavailable")).finally(() => { running = undefined; }); };
+  const run = () => { running ??= purgeRemoved(pool, handovers).catch(() => console.error("[remote-machines] purge_unavailable")).finally(() => { running = undefined; }); };
   run();
   const timer = setInterval(run, everyMs);
   timer.unref();

@@ -82,7 +82,7 @@ export function projectCard(record: LocalPendingCardRecord, chatLink: string): L
       },
       options: p.options
         .map((o) => ({ id: o.optionId, label: o.name, effect: permissionEffect(o.kind) }))
-        .filter((o) => !p.requiresExplicitApproval || o.effect === "deny"),
+        .filter((o) => !p.ownAnswers && (!p.requiresExplicitApproval || o.effect === "deny")),
       blocking: true,
       expiresAt: null,
       answerCommand: `zeros local card answer ${cardId} --option <id>`,
@@ -142,7 +142,10 @@ export function assertAnswerAllowed(input: {
   restoredLevel?: LocalModeLevel | null;
   /** The provider or organization demands the user's own once-only decision. */
   requiresExplicitApproval?: boolean;
+  /** Zeros' own question to the person: no agent says no for them either. */
+  ownAnswers?: boolean;
 }): void {
+  if (input.ownAnswers) throw new LocalOrchestrationError("APPROVAL_GUARD", "Only the user answers this question.");
   if (input.kind === "external") {
     throw new LocalOrchestrationError("UNAVAILABLE", "This card needs the user to finish a sign-in in the Zeros app.");
   }

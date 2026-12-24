@@ -39,6 +39,7 @@ export const nativeRemoteHostCommands: RemoteHostCommands = {
   prompts: (chat, action) => nativeInvoke<CallResult>("remote_hosts_prompts", { ...chat, action }),
   history: action => nativeInvoke<CallResult>("remote_hosts_history", { ...action }),
   answer: (hostId, answer, response) => nativeInvoke<CallResult>("remote_hosts_answer", { hostId, answer, response }),
+  handout: (askId, yes) => nativeInvoke<CallResult>("remote_hosts_handout", { askId, yes }),
   pending: hostId => nativeInvoke<CallResult>("remote_hosts_pending", { hostId }),
   resync: hostId => nativeInvoke<CallResult>("remote_hosts_resync", { hostId }),
   uncertain: hostId => nativeInvoke<CallResult>("remote_hosts_uncertain", { hostId }),
@@ -84,11 +85,10 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
   active: () => isInternalFeatureActive("remoteWorkspaces"),
 };
 
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess">;
+/** `local`: a separate host on this Mac itself, which the app attaches without asking. */
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "paused" | "historyProhibited" | "organizationId" | "noAccess"> & { local?: true };
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
-/** Separate hosts on this Mac itself, which the app attaches without asking. */
-let ownHosts: readonly string[] = [];
 const machineListeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   machineListeners.add(listener);
@@ -101,8 +101,6 @@ export function useRemoteMachines() {
   const rows = useSyncExternalStore(subscribe, remoteMachines, () => empty);
   return active ? rows : empty;
 }
-
-export const useOwnHosts = () => useSyncExternalStore(subscribe, () => ownHosts, () => ownHosts);
 
 export async function connectMachine(machine: RemoteMachine) {
   if (machine.connected || !machines.includes(machine)) return;
@@ -131,10 +129,9 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
       const hosts = [...listed];
       if (activeRemoteHostBridge() !== bridge) return;
       retainCreates(new Set(hosts.map(host => host.hostId)));
-      ownHosts = hosts.filter(host => host.carrier === "local").map(host => host.hostId);
-      machines = hosts.filter(host => host.carrier !== "local")
-        .map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess }) =>
-          ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }) }));
+      machines = hosts.map(({ hostId, pairing, name, connected, reconnects, paused, historyProhibited, organizationId, noAccess, carrier }) =>
+        ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(paused && { paused }), ...(historyProhibited && { historyProhibited }), ...(noAccess && { noAccess }),
+          ...(carrier === "local" && { local: true as const }) }));
       for (const listener of machineListeners) listener();
     },
   });

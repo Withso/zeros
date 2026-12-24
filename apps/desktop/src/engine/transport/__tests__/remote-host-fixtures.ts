@@ -22,6 +22,7 @@ import {
   type HostAgentEvent, type HostAnswerResponse, type HostChatView, type HostEnginePort, type RemoteHostEvent,
 } from "../../host/adapter";
 import { HostAutomationChoices } from "../../host/automation";
+import { HostHandouts } from "../../host/handouts";
 import { HostHandovers } from "../../host/handovers";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../../host/prompt-store";
 import { HostTranscript } from "../../host/transcript";
@@ -300,6 +301,7 @@ export interface Harness {
   /** Device-key admission only. */
   pairings: HostPairings | null;
   hostSigner: RemoteDeviceSigner | null;
+  handouts?: HostHandouts;
 }
 
 /** The host's real stores over a host.db in `dir`; a second call on the same dir is a restart. */
@@ -338,14 +340,14 @@ export async function startHarness(
   const pairings = hostSigner
     ? new HostPairings({ controllers, hostKey: hostSigner.publicKey, now, monotonic: now, ...(options.device?.pairingTtlMs ? { ttlMs: options.device.pairingTtlMs } : {}) })
     : null;
-  const sink: { transport?: RemoteHostTransport } = {};
+  const sink: { transport?: RemoteHostTransport } = {}, handouts = options.sharedTurns ? new HostHandouts(now) : undefined;
   const adapter = new HostAdapter({
     hostId, profileId: PROFILE, ledger: new HostReceiptLedger(db, bootId), bindings, port,
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
-    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined,
+    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined, handovers: options.sharedTurns ? new HostHandovers(db) : undefined, automation: options.sharedTurns ? new HostAutomationChoices(db) : undefined, handouts,
     access: directory ?? options.access,
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
@@ -367,7 +369,7 @@ export async function startHarness(
   await transport.start();
   return {
     dir, runtimeDir, db, bootId, clock, port, controllers, bindings, adapter, transport, socketPath: transport.socketPath!,
-    pairings, hostSigner,
+    pairings, hostSigner, handouts,
   };
 }
 

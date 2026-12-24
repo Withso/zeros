@@ -1,6 +1,7 @@
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { AgentNotificationKind } from "../../shared/notify-user";
 import { UNTITLED_WORKSPACE_TITLE } from "../../shared/workspace-title";
+import type { HandoutCard } from "../../shared/agent-handout";
 import type { RemoteHostEventView, RemoteHostPrompt, RemoteHostSnapshot } from "./controller";
 
 /** All an alert may say. Nothing an agent or a person wrote in the chat has a place here. */
@@ -75,6 +76,12 @@ export class RemoteNotices {
     if (host) this.settle(hostId, host, requestId);
   }
 
+  /** An agent there wants to hand work on. That belongs to no turn that this Mac is told of. */
+  handout({ askId, hostId, draft: { from: { workspaceId, chatId } }, until }: HandoutCard): void {
+    const host = this.hosts.get(hostId);
+    if (host) this.wait(hostId, host, { requestId: askId, turnId: askId, workspaceId, chatId, expiresAt: until }, "approval");
+  }
+
   /** Workspaces they can no longer see. Without a list, the whole host. */
   lost(hostId: string, workspaceIds?: readonly string[]): void {
     const host = this.hosts.get(hostId);
@@ -103,16 +110,20 @@ export class RemoteNotices {
     if (host.mine.size > MAX_TURNS) host.mine.delete(host.mine.keys().next().value!);
   }
 
-  private ask(hostId: string, host: Host, { requestId, workspaceId, chatId, turnId, expiresAt, kind }: RemoteHostPrompt): void {
-    if (host.asked.has(requestId)) return;
+  private ask(hostId: string, host: Host, request: RemoteHostPrompt): void {
+    // The host asks only whoever sent the turn's message.
+    if (this.wait(hostId, host, request, ALERTS[request.kind])) host.mine.set(request.turnId, { workspaceId: request.workspaceId, chatId: request.chatId });
+  }
+
+  private wait(hostId: string, host: Host, { requestId, workspaceId, chatId, turnId, expiresAt }: Pick<RemoteHostPrompt, "requestId" | "workspaceId" | "chatId" | "turnId" | "expiresAt">, kind: AgentNotificationKind): boolean {
+    if (host.asked.has(requestId)) return false;
     const left = expiresAt - this.now();
-    if (left <= 0) return;
+    if (left <= 0) return false;
     const ends = setTimeout(() => this.settle(hostId, host, requestId), Math.min(left, 2 ** 31 - 1));
     ends.unref?.();
     host.asked.set(requestId, { workspaceId, chatId, turnId, ends });
-    // The host asks only whoever sent the turn's message.
-    host.mine.set(turnId, { workspaceId, chatId });
-    this.show(hostId, host, { workspaceId, chatId }, ALERTS[kind], requestId);
+    this.show(hostId, host, { workspaceId, chatId }, kind, requestId);
+    return true;
   }
 
   private settle(hostId: string, host: Host, requestId: string): void {

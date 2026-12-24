@@ -105,6 +105,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
           : action.do === "state" ? app.historyState(caller) : action.do === "list" ? app.savedChats(caller)
           : action.do === "workspaces" ? app.savedWorkspaces(caller) : action.do === "names" ? app.saveWorkspaces(caller, action.hostId, action.workspaces) : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page, action.names),
         answer: async () => { throw new Error("Unexpected permission request"); },
+        handout: async () => { throw new Error("Unexpected card"); },
       },
     });
     cleanup.push(() => { bridge.close(); app.contentsEnded(caller.contents); });

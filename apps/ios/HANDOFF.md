@@ -48,8 +48,9 @@ gallery, and no step compared screens with the boards.
   commands · 12s".
 - Markdown: headings, Geist Mono inline code, code blocks with language label and Copy, tables with
   header row.
-- Home: plain list on canvas, smart cards, repository rows with a letter tile, bottom "Plan, ask,
-  build…" pill opening New workspace, search as a top-bar circle beside the View menu.
+- Home: every workspace in groups that fold, as the Mac's sidebar shows them, with the Mac's View menu
+  as stacked cards (`App/Design/CardMenu.swift`: Apple's own submenus fold away after each choice),
+  the "Plan, ask, build…" pill opening New workspace, and a bottom menu with Home and Search.
 - Lists, workspace sessions, Settings (plain rows, red Sign out, version footer), New workspace
   (chips inside the glass card, agent chip beside +).
 - Accessibility: hidden decorative images in circle buttons, 44 pt hit areas for code and table
@@ -101,7 +102,8 @@ when a turn runs or the workspace isn't ready).
 - Questions show in the chat but can't be answered; approvals and plan reviews aren't built.
 - No pull request / changes card in the chat. No start-of-session marker; the jump-to-latest
   button doesn't count new activity.
-- Repository logos need a server field (Decision 17); a letter tile stands in.
+- A picture inside a repository, which the Mac shows, needs a server field (Decision 17). The phone shows the icon the
+  organization set for everyone, else the picture of the GitHub account, else a letter.
 
 ## Open questions for Arun
 
@@ -114,7 +116,7 @@ when a turn runs or the workspace isn't ready).
 
 Decision numbers are stable on the canvas: 1 Sign in with Apple, 6 AI consent and "AI and data",
 7 OpenAI titles, 12 delete account, 13 reports and email support, 14 Privacy and Terms pages.
-After v1: 15 alerts, 16 light mode, 18 order. Decision 17 (repo logos) needs a server field.
+After v1: 15 alerts, 16 light mode, 18 order. Decision 17 (the picture inside a repository) needs a server field.
 
 ## Known issues
 

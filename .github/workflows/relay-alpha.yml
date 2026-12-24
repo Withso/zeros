@@ -1,7 +1,8 @@
 name: Alpha Relay
 # Puts up the Relay that Alpha's computers and apps meet at, or switches it off.
-# Only by hand, and only from main. "off" ends every connection and keeps each
-# room, so nobody has to connect again after "on".
+# Only by hand, and only from main. After "off" nothing passes: a connection in
+# use ends at once, an idle one with its next message. Each room is kept, so
+# nobody has to connect again after "on".
 on:
   workflow_dispatch:
     inputs:

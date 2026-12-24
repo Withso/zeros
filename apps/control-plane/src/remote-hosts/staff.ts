@@ -12,11 +12,11 @@ export const MAY_CONNECT = (u: string) => `coalesce(${u}.staff_role IN (${ROLES.
 /** The same of the person whose id is `id`. */
 export const PERSON_MAY_CONNECT = (id: string) => `EXISTS (SELECT 1 FROM users staff WHERE staff.id=${id} AND ${MAY_CONNECT("staff")})`;
 
-const notAvailable = { code: "remote_machines_not_available", message: "Your account can't connect computers yet." };
+export const mayNotConnect = () => new HttpError(403, "remote_machines_not_available", "Your account can't connect computers yet.");
 /** `reading`: also while connections are paused. */
 export const requireMayConnect = async (tx: Tx, userId: string | undefined, reading = false): Promise<void> => {
   const { rows: [row] } = await tx.query<{ allowed: boolean; paused: boolean }>(`SELECT ${PERSON_MAY_CONNECT("$1")} AS allowed, ${PAUSED} AS paused`, [userId]);
-  if (!row!.allowed) throw new HttpError(403, notAvailable.code, notAvailable.message);
+  if (!row!.allowed) throw mayNotConnect();
   if (row!.paused && !reading) throw remoteAccessPaused();
 };
 

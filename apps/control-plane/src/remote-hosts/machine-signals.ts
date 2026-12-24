@@ -12,16 +12,18 @@ export class RemoteMachineSignals {
   private readonly subscription;
   private stopped = false;
 
-  constructor(pool: pg.Pool) {
-    const all = () => { for (const { wake } of [...this.waiting.values()]) wake(); };
+  /** `more`: further channels that name what waits here. `changed`: told of every notice, whoever waits. */
+  constructor(pool: pg.Pool, more: readonly string[] = [], changed: () => void = () => {}) {
+    const all = () => { changed(); for (const { wake } of [...this.waiting.values()]) wake(); };
     this.subscription = postgresNotificationSubscription(pool, {
-      channels: ["zeros_remote_machine", "zeros_security_event"],
+      channels: ["zeros_remote_machine", "zeros_security_event", ...more],
       // Whatever was missed while not listening is read by every host again.
       onReady: all, onDisconnect: all,
       onNotification: ({ channel, payload }) => {
-        if (channel === "zeros_remote_machine") return this.waiting.get(payload ?? "")?.wake();
-        const scope = securityEventScope(payload);
-        if (!scope) return all();
+        const scope = channel === "zeros_security_event" ? securityEventScope(payload) : undefined;
+        if (scope === null) return all();
+        changed();
+        if (!scope) return this.waiting.get(payload ?? "")?.wake();
         for (const row of [...this.waiting.values()])
           if (scope.organizations.includes(row.organizationId ?? "") || scope.people.includes(row.ownerId ?? "")) row.wake();
       },

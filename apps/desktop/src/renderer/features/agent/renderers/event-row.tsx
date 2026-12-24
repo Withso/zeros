@@ -47,6 +47,8 @@ interface EventRowProps {
   /** Optional trailing content rendered after the target — overrides
    *  `meta.trailing`. Used by EditCard for the green/red +N −M counts. */
   trailingNode?: React.ReactNode;
+  /** `trailingNode` can be pressed itself, so it stands beside the row's own button. */
+  trailingTarget?: boolean;
   /** Exact recorded diff shown on the file pill, independently of disclosure. */
   hoverPreview?: React.ReactNode;
   /** Seed an unseen disclosure (the exit-plan card starts open so the plan
@@ -96,6 +98,7 @@ export const EventRow = memo(function EventRow({
   meta: metaOverride,
   detail,
   trailingNode,
+  trailingTarget,
   hoverPreview,
   defaultOpen,
   disclosureKey = "details",
@@ -145,7 +148,7 @@ export const EventRow = memo(function EventRow({
       .flatMap((text) => localLinkSpans(text, links.scheme).map((span) => span.href));
     return [...new Set(hrefs)].map((href) => ({ href }));
   }, [links.enabled, links.scheme, localCli, meta, fileRow]);
-  const separateTargets = fileRow || !!localCli || !!meta.link || localTargets.length > 0;
+  const separateTargets = !!trailingTarget || (fileRow || !!localCli || !!meta.link || localTargets.length > 0);
   const active = ctx.attachmentImagesActive !== false;
   const destination = isTool && message.toolKind === "edit" ? "changes" : "file";
   const path = meta.filePath;

@@ -20,7 +20,7 @@ import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-r
 import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
-  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
+  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
 } from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
@@ -28,6 +28,8 @@ import {
 } from "../../remote-hosts/service";
 import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
 import { AgentHandoverControl } from "../../remote-hosts/agent-handover-control";
+import { CloudHandovers } from "../../remote-hosts/cloud-handovers";
+import { HandoutCarrier } from "../../remote-hosts/handout-carrier";
 import { deviceIdFor, deviceNameFor } from "../../local-commands/device-identity";
 import { attachHandovers } from "../../sidecar";
 import { getAppSetting, setAppSetting } from "./app";
@@ -90,20 +92,30 @@ let identity: () => RemoteHostsIdentity | null = signedInIdentity;
 /** The system's SSH steps: `ssh-keyscan` and the owner's `.pub` file. Only the signed-in service gets them, never a fixture. */
 const systemSsh = { scanSshHost: systemSshHostScanner(), readSshIdentity };
 
+/** Zeros' server, as the account main holds. */
+const accountRequest = machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch });
 /** Lets Zeros know this device for the enrolled computers it is paired with, as the account main holds. */
 const registrations = new DeviceRegistrations({
-  identity: signedInIdentity, request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
+  identity: signedInIdentity, request: accountRequest,
 });
 
+const person = () => { const user = signedInIdentity() && getSessionUserForMain(); return user ? { accountId: user.accountId, name: user.name ?? null } : null; };
 const handovers = new AgentHandoverControl({
-  hosts: { list: () => service.handoverHosts().list(), takes: host => service.handoverHosts().takes(host), pending: host => service.handoverHosts().pending(host),
+  hosts: { list: () => service.handoverHosts().list(), takes: host => service.handoverHosts().takes(host), carries: host => service.handoverHosts().carries(host), pending: host => service.handoverHosts().pending(host),
     operate: (...input) => service.handoverHosts().operate(...input), read: (...input) => service.handoverHosts().read(...input),
     status: (...input) => service.handoverHosts().status(...input) },
-  person: () => { const user = signedInIdentity() && getSessionUserForMain(); return user ? { accountId: user.accountId, name: user.name ?? null } : null; },
+  person,
   computerId: accountId => deviceIdFor({ get: getAppSetting, set: setAppSetting }, accountId),
+  cloud: new CloudHandovers(accountRequest), entitled: () => { const owner = signedInIdentity(); return !!owner && entitlements.entitled(owner); }, any: any => handoverPipe.any(any),
   write: line => handoverPipe.write(line),
 });
 const handoverPipe = attachHandovers(message => { void handovers.receive(message); });
+/** Work that agents on a connected computer hand to another one through this app. */
+const handouts = new HandoutCarrier({
+  control: handovers, person, hosts: { list: () => service.handoverHosts().list(), read: (...input) => service.handoverHosts().read(...input) },
+  offers: host => service.handoverHosts().asks(host), owners: () => service.handoverHosts().owners(),
+  cards: { show: card => service.handoutCards.show(card), over: askId => service.handoutCards.over(askId) },
+});
 
 let noticeSink: RemoteNoticeSink | null = null;
 /** Where alerts are shown, once the app has a notification center. */
@@ -121,7 +133,7 @@ service = new RemoteHostsService({
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
   deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, hostsChanged: any => handoverPipe.any(any), ...systemSsh,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
   signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),
   // Every build: a sign-out also clears what an earlier build with other computers left there.
   forgetSaved: account => { if (app.isReady()) forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); },
@@ -515,6 +527,10 @@ export const remoteHostsAnswer: CommandHandler = (args, event) => {
   const { hostId, answer, response } = parsed(AnswerArgs, args);
   const caller = callerOf(event);
   return service.answer(caller, hostId, answer, response, githubQuestion(caller));
+};
+export const remoteHostsHandout: CommandHandler = (args, event) => {
+  const { askId, yes } = parsed(HandoutArgs, args);
+  return service.pressHandout(callerOf(event), askId, yes);
 };
 export const remoteHostsPending: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);

@@ -427,6 +427,8 @@ const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = O
     'hostAgents.write': 'manage-agents', 'hostAgents.resize': 'manage-agents', 'hostAgents.allow': 'manage-agents',
     'hostAgents.install': 'manage-agents', 'hostAgents.cancel': 'manage-agents',
     // remote-host-update.ts
+    // Between a computer's agents and the apps of the person they work for (agent-handout.ts of the desktop app).
+    'handout.open': 'own-automation', 'handout.press': 'own-automation', 'handout.answer': 'own-automation',
     // remote-host-automation.ts
     'hostAutomation.show': 'own-automation', 'hostAutomation.set': 'own-automation',
     // remote-host-spaces.ts

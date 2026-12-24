@@ -30,6 +30,11 @@ final class AccountStreamConnection: StreamCoverage {
     private var stable: Task<Void, Never>?
     /// The socket is open and the server says its notices are complete. Until then, returning to a chat reads it.
     private(set) var isLive = false
+    /// Refused in a way that trying again wouldn't change.
+    private var gaveUp = false
+    /// The app wants the socket and nothing complete comes from it now: what it shows of agents at work is what it last
+    /// knew.
+    var isAway: Bool { url != nil && active && !isLive && !gaveUp }
 
     init(auth: AuthSession, config: NativeAuthConfig, session: URLSession = .shared,
          apply: @escaping @MainActor (AccountStreamEffect) -> Void) {
@@ -55,6 +60,11 @@ final class AccountStreamConnection: StreamCoverage {
     func follow(_ next: [AccountStreamTarget]) {
         targets = next
         handle(follower.follow(next, now: Date()))
+    }
+
+    /// The network is there again: no reason to wait until the next try.
+    func networkReturned() {
+        if active, url != nil, socket == nil, !connecting { restart() }
     }
 
     func stop() {
@@ -99,6 +109,7 @@ final class AccountStreamConnection: StreamCoverage {
         issued = nil
         if isLive || follower.ready { apply(.live([:])) }
         isLive = false
+        gaveUp = false
         follower = AccountStreamFollower()
         _ = follower.follow(targets, now: Date())
         if announce { apply(.coverageChanged) }
@@ -115,11 +126,11 @@ final class AccountStreamConnection: StreamCoverage {
                 if let rejected { access = try await self.auth.afterUnauthorized(rejected) }
                 else { access = try await self.auth.access() }
             } catch {
-                // No socket and no retry: nothing will prove coverage until the scene or the offer changes.
-                if generation == self.generation {
-                    self.connecting = false
-                    self.apply(.coverageChanged)
-                }
+                guard generation == self.generation else { return }
+                self.connecting = false
+                guard Self.worthRetrying(error) else { return self.giveUp() }
+                self.retry(rejected: rejected)
+                self.apply(.coverageChanged)
                 return
             }
             guard generation == self.generation, !Task.isCancelled else { return }
@@ -203,12 +214,15 @@ final class AccountStreamConnection: StreamCoverage {
         let issued = issued
         drop()
         guard active, url != nil else { return }
-        if status == 400 { return }
+        if status == 400 { return giveUp() }
         // 4001: the server refused this session. Check authority now instead of waiting for the next socket.
         if code == 4001 || code == 4002 || code == AccountStreamContract.reauthRefused || status == 401 {
             if let issued {
                 do { try await auth.socketClosed(code == AccountStreamContract.reauthRefused ? 4002 : code, using: issued) }
-                catch { return }
+                catch where !Self.worthRetrying(error) {
+                    if generation + 1 == self.generation { giveUp() }
+                    return
+                } catch {}
             }
             guard generation + 1 == self.generation else { return }
             revoked += 1
@@ -218,6 +232,17 @@ final class AccountStreamConnection: StreamCoverage {
             }
         }
         retry(rejected: code == 4002 || code == AccountStreamContract.reauthRefused ? issued : nil)
+    }
+
+    /// The sign-in may work later: nobody answered, or the Keychain couldn't be used just now.
+    private static func worthRetrying(_ error: any Error) -> Bool {
+        NativeAccount.unreachable(error) || error as? AuthFailure == .storage
+    }
+
+    /// No socket and no retry: nothing will prove coverage until the scene, the network or the offer changes.
+    private func giveUp() {
+        gaveUp = true
+        apply(.coverageChanged)
     }
 
     private func retry(rejected: AuthAccess?) {

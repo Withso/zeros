@@ -182,7 +182,7 @@ describe("deleting a main component frame", () => {
 });
 
 describe("a frame whose source cannot be read", () => {
-  const canvasSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas.tsx"), "utf8");
+  const frameSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-frame.tsx"), "utf8");
   const frame = (file: string): DesignCanvasFrameWire => ({ file, frameId: file.replace(".html", ""), pageId: "page", title: file, kind: "frame",
     x: 0, y: 0, width: 100, height: 100, z: 0, nodeCount: 1, modifiedAt: 0, sourceVersion: "a".repeat(24) });
   // A frame shown before (its pixels kept as `previous`) whose next preparation fails.
@@ -231,16 +231,16 @@ describe("a frame whose source cannot be read", () => {
   });
 
   it("is drawn on frames never shown and on frames that keep earlier pixels", () => {
-    expect(canvasSource).toContain("designFramePreparationProblem(snapshot, description)");
-    expect(canvasSource.match(/<DesignFrameLoadError/g)?.length).toBe(2);
-    expect(canvasSource).toContain("<DesignFrameProblemLabel");
-    expect(canvasSource).toContain("<DesignFrameProblemMark");
+    expect(source).toContain("problem={designFramePreparationProblem(snapshot, description)}");
+    expect(frameSource.match(/<DesignFrameLoadError/g)?.length).toBe(2);
+    expect(frameSource).toContain("<DesignFrameProblemLabel");
+    expect(frameSource).toContain("<DesignFrameProblemMark");
     expect(source).not.toMatch(/preparation\?\.errors \?\? \{\}\)\[0\]/);
   });
 });
 
 describe("a component whose options do not apply", () => {
-  const canvasSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas.tsx"), "utf8");
+  const frameSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-frame.tsx"), "utf8");
   const main = (notApplied?: "last-good" | "defaults" | "nothing") => ({ component: { elements: [], reach: {}, ...(notApplied ? { notApplied } : {}) } });
   const hosting = (failed: boolean, notApplied?: "last-good" | "defaults" | "nothing"): { instances: DesignFrameInstances } => ({ instances: {
     ...instances({ a: { component: "card", attributes: {}, ...(failed ? { failed: true as const } : {}) }, b: { component: "card", attributes: {} } }),
@@ -279,8 +279,8 @@ describe("a component whose options do not apply", () => {
   });
 
   it("is drawn on the frame's label before anything is selected", () => {
-    expect(canvasSource).toContain("designFrameOptionsProblem(frame)");
-    expect(canvasSource).toContain('<DesignFrameProblemMark kind="options-not-applied" message={optionsProblem} />');
+    expect(frameSource).toContain("designFrameOptionsProblem(frame)");
+    expect(frameSource).toContain('<DesignFrameProblemMark kind="options-not-applied" message={optionsProblem} />');
     const optionsSource = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-component-options.tsx"), "utf8");
     expect(optionsSource).toContain("DESIGN_OPTIONS_NOT_APPLIED_MESSAGES[notApplied]");
   });

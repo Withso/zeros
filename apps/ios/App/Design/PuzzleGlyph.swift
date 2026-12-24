@@ -42,6 +42,9 @@ private struct Slide {
     private var last: Double?
     private var slides: [Int: Slide] = [:]
     private(set) var time = 0.0
+    /// The Mac's curve (`puzzle-square.tsx`).
+    private static let glide = UnitCurve.bezier(startControlPoint: UnitPoint(x: 0.55, y: 0),
+                                                endControlPoint: UnitPoint(x: 0.25, y: 1))
     init(seed: String, style: LoaderStyle) {
         self.style = style
         board = PuzzleBoard(seed: seed)
@@ -79,8 +82,7 @@ private struct Slide {
     func position(_ tile: Int) -> CGPoint {
         func point(_ cell: Int) -> CGPoint { CGPoint(x: cell % 4, y: cell / 4) }
         guard let slide = slides[tile] else { return point(board.cells[tile]) }
-        let t = min(1, max(0, (time - slide.start) / 240))
-        let ease = (1 - (1 + 7 * t) * exp(-7 * t)) / (1 - 8 * exp(-7))
+        let ease = Self.glide.value(at: (time - slide.start) / 240)
         let a = point(slide.from)
         let b = point(slide.to)
         return .init(x: a.x + (b.x - a.x) * ease, y: a.y + (b.y - a.y) * ease)
@@ -148,10 +150,15 @@ private struct TileCanvas: View {
                 context.fill(path, with: .color(tone))
             }
             if glyph.style == .agent {
+                // The Mac's square has no gaps or round corners. One path: filled one by one, two tiles that touch would
+                // show a hairline between them.
+                let edge = ((box.width - pitch * 4) / 2 * scale).rounded() / scale
+                var tiles = Path()
                 for tile in paint.board.cells.indices {
-                    let p = paint.position(tile)
-                    draw(p.x, p.y, color)
+                    let place = paint.position(tile)
+                    tiles.addRect(CGRect(x: edge + pitch * place.x, y: edge + pitch * place.y, width: pitch, height: pitch))
                 }
+                context.fill(tiles, with: .color(color))
             } else {
                 context.clip(
                     to: Path(CGRect(x: inset, y: inset, width: 4 * pitch, height: 4 * pitch)))
