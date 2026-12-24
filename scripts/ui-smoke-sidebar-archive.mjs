@@ -76,4 +76,64 @@ export async function runSidebarArchiveFlow({ page, check, harnessBase }) {
   expect((await page.evaluate(() => window.appSidebarState())).folder).toBe("/fixture-workspaces/zeros/atlanta");
   await expect(history.getByText("This workspace is archived.", { exact: true })).toBeVisible();
   check("History opened while its archive runs stays open when the archive finishes", true);
+
+  // The engine asks before it archives: the workspace is back in its own tab,
+  // and the question takes the Archived toast's place.
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  await page.goto(harness, { waitUntil: "networkidle" });
+  const tabs = page.locator("[data-shell-tab-id]");
+  const strip = () => tabs.evaluateAll((nodes) => nodes.map((node) => `${node.textContent}${node.getAttribute("aria-selected") === "true" ? "*" : ""}`));
+  const toasts = page.locator("[data-sonner-toast]");
+  const finish = (refusal) => page.evaluate(([workspace, context]) => window.appSidebarFinishArchive(workspace, context), [id, refusal]);
+  const archive = async () => {
+    await live.hover();
+    await live.getByRole("button", { name: /^Archive workspace/ }).click();
+    await expect(live).toHaveCount(0);
+    await expect.poll(() => page.evaluate((workspace) => window.appSidebarArchivePending(workspace), id)).toBe(true);
+  };
+  await live.click();
+  await page.getByRole("button", { name: "New tab" }).click();
+  await otherLive.click();
+  await tabs.first().click();
+  await expect(tabs).toHaveCount(2);
+  const before = await strip();
+  expect(before[0]).toMatch(/\*$/);
+
+  await archive();
+  await expect(tabs).toHaveCount(1);
+  await finish({ unsavedSubmodules: ["lib"] });
+  const question = toasts.filter({ hasText: "Archive workspace with unsaved work in lib?" });
+  await expect(question).toBeVisible();
+  await expect(toasts).toHaveCount(1);
+  await expect.poll(strip).toEqual(before);
+  // Outlives the Archived toast it replaced, until it is answered.
+  await page.waitForFunction((since) => performance.now() - since > 4_500, await page.evaluate(() => performance.now()));
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Dismiss" }).click();
+  await expect(toasts).toHaveCount(0);
+  await expect.poll(strip).toEqual(before);
+
+  await archive();
+  await finish({ unsavedSubmodules: ["lib"] });
+  await question.getByRole("button", { name: "Archive anyway" }).click();
+  await expect(live).toHaveCount(0);
+  await expect(toasts).toHaveCount(1);
+  await expect(archivedToast).toBeVisible();
+  // Undo puts back the tab itself, not the workspace over its neighbour's.
+  await archivedToast.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(strip).toEqual(before);
+  await expect(toasts).toHaveCount(0);
+
+  // Archived again while the undone archive still runs. Somebody at work in
+  // the neighbour keeps it: the workspace waits in its tab.
+  await archive();
+  await expect.poll(strip).toEqual(["atlanta*"]);
+  await tabs.first().click();
+  await finish({ unsavedSubmodules: ["lib"] });
+  await expect(question).toBeVisible();
+  await expect.poll(strip).toEqual(["boston", "atlanta*"]);
+  check("An archive that asks first keeps the workspace in its own tab, in front; its question replaces the Archived toast", true);
 }

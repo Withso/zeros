@@ -18,7 +18,8 @@ const stubStore = new Map<string, string>();
 
 import { setActiveOrganizationSelection } from "../../features/team/active-team";
 import { useWorkspaceStore } from "../../state/workspace-store";
-import { leaveSettingsInShellTab } from "../shell-tabs-actions";
+import type { Workspace } from "../../platform/git";
+import { closeShellTabsForWorkspace, leaveSettingsInShellTab } from "../shell-tabs-actions";
 import { connectShellTabs, getShellTabs, openNewShellTab, resetShellTabsForTests, showShellTab } from "../shell-tabs-store";
 import { SHELL_TABS_STORAGE_PREFIX } from "../shell-tabs-storage";
 import type { SidebarHistoryScope } from "../sidebar-navigation-history";
@@ -122,4 +123,66 @@ it("keeps another computer's tabs through an organization switch, and never save
   setActiveOrganizationSelection(null, null); open(key("2")); vi.runAllTimers();
   expect(folders()).toEqual([key("2")]);
   forgetRemoteProject(key("2"));
+});
+
+it("puts an archived workspace's own tab back in front and leaves the others as they were", () => {
+  const row = (name: string) => ({ id: name, path: `/repo/${name}`, repoRoot: "/repo", repoSlug: "repo", branch: name, archivedAt: null }) as unknown as Workspace;
+  const workspaces = ["a", "b", "c"].map(row);
+  const openWorkspace = ({ path, repoRoot }: { path: string; repoRoot: string }) =>
+    dispatch({ type: "OPEN_WORKSPACE", folder: path, repoRoot, chatId: null });
+  const connect = (names: string[]) => {
+    stubStore.clear();
+    resetShellTabsForTests();
+    connectShellTabs({ scope: { ...scope, workspaces }, workspaces, loading: false, navigator: { dispatch, openWorkspace } });
+    names.forEach((name, index) => {
+      if (index) openNewShellTab();
+      openWorkspace(workspaces.find((workspace) => workspace.id === name)!);
+    });
+  };
+  const folders = () => getShellTabs().tabs.map(({ destination }) => destination.kind === "workspace" ? destination.folder : destination.kind);
+  const active = () => getShellTabs().tabs.find((tab) => tab.id === getShellTabs().activeId)?.destination;
+
+  connect(["a", "b", "c"]);
+  showShellTab(getShellTabs().tabs[1].id);
+  const before = getShellTabs();
+  const reopen = closeShellTabsForWorkspace("/repo/b")!;
+  expect(folders()).toEqual(["/repo/a", "/repo/c"]);
+  reopen(workspaces[1]);
+  expect(getShellTabs()).toEqual(before);
+
+  // Not in front: the tab on screen stays.
+  const reopenBehind = closeShellTabsForWorkspace("/repo/b")!;
+  reopenBehind();
+  expect(folders()).toEqual(["/repo/a", "/repo/b", "/repo/c"]);
+  expect(active()).toEqual({ kind: "workspace", folder: "/repo/c" });
+
+  // Its only tab: the neighbour that stood in for it goes again.
+  connect(["b"]);
+  const reopenOnly = closeShellTabsForWorkspace("/repo/b")!;
+  openWorkspace(workspaces[0]);
+  expect(folders()).toEqual(["/repo/a"]);
+  reopenOnly(workspaces[1]);
+  expect(folders()).toEqual(["/repo/b"]);
+  expect(active()).toEqual({ kind: "workspace", folder: "/repo/b" });
+});
+
+it("puts an archived workspace's tab back into the strip it was closed in", () => {
+  stubStore.clear();
+  const workspaces = [{ id: "a", path: "/repo/a", repoRoot: "/repo", repoSlug: "repo", branch: "a", archivedAt: null }] as unknown as Workspace[];
+  resetShellTabsForTests();
+  const openWorkspace = ({ path, repoRoot }: { path: string; repoRoot: string }) =>
+    dispatch({ type: "OPEN_WORKSPACE", folder: path, repoRoot, chatId: null });
+  connectShellTabs({ scope: { ...scope, workspaces }, workspaces, loading: false, navigator: { dispatch, openWorkspace } });
+  openWorkspace(workspaces[0]);
+  openNewShellTab();
+  const reopen = closeShellTabsForWorkspace("/repo/a")!;
+  expect(strip().kinds).toEqual(["create"]);
+  setActiveOrganizationSelection("org-d", false);
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+  vi.runAllTimers();
+  // An Undo wants it on screen, but this strip has nowhere for it.
+  reopen(workspaces[0]);
+  expect(strip().kinds).toEqual(["dashboard"]);
+  setActiveOrganizationSelection(null, null);
+  expect(strip().kinds).toEqual(["workspace", "create"]);
 });
