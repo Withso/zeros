@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { designBoundsOf, designRoomForLayers, placeDesignLayersCard, placeDesignSelectionTools } from "../design-selection-placement";
+import {
+  designBoundsOf, designRoomForLayers, keepDesignSelectionTools, placeDesignLayersCard, placeDesignSelectionTools,
+} from "../design-selection-placement";
 import { designSelectionPanelShortcut } from "../design-selection-tools";
 
 const area = { left: 8, top: 8, right: 992, bottom: 700 };
@@ -11,11 +13,11 @@ const place = (x: number, y: number, width: number, height: number, target: "fra
 describe("placeDesignSelectionTools", () => {
   it("centers the tools under a frame and ends them with a layer", () => {
     expect(place(100, 100, 400, 200, "frame")).toEqual({ x: 258, y: 310 });
-    expect(place(100, 100, 400, 200)).toEqual({ x: 416, y: 310 });
+    expect(place(100, 100, 400, 200)).toEqual({ x: 416, y: 316 });
   });
 
   it("goes above without room below, clear of a frame's name", () => {
-    expect(place(100, 400, 400, 280)).toEqual({ x: 416, y: 358 });
+    expect(place(100, 400, 400, 280)).toEqual({ x: 416, y: 352 });
     expect(place(100, 400, 400, 280, "frame")).toEqual({ x: 258, y: 340 });
   });
 
@@ -25,7 +27,7 @@ describe("placeDesignSelectionTools", () => {
 
   it("uses the part in view and never leaves the area", () => {
     expect(place(-300, 100, 500, 100, "frame")).toEqual({ x: 62, y: 210 });
-    expect(place(4, 100, 20, 20)).toEqual({ x: 8, y: 130 });
+    expect(place(4, 100, 20, 20)).toEqual({ x: 8, y: 136 });
     expect(place(980, 100, 200, 20, "frame")).toEqual({ x: 908, y: 130 });
   });
 
@@ -36,6 +38,35 @@ describe("placeDesignSelectionTools", () => {
     expect(placeDesignSelectionTools({ ...tall, width: 160 }, "frame", tools, area, [composer])).toEqual({ x: 138, y: 668 });
     expect(placeDesignSelectionTools({ x: 300, y: 600, width: 200, height: 40 }, "layer", tools, area, [composer])).toBeNull();
     expect(placeDesignSelectionTools(tall, "frame", tools, area, [{ ...composer, width: 0 }])).toEqual({ x: 458, y: 668 });
+  });
+
+  it("leaves the names and handles around a selection free", () => {
+    const name = { x: 100, y: 312, width: 400, height: 28 };
+    const beside = (selection: Parameters<typeof placeDesignSelectionTools>[0], marks: Parameters<typeof placeDesignSelectionTools>[5]) =>
+      placeDesignSelectionTools(selection, "frame", tools, area, [], marks);
+    const frame = { x: 100, y: 100, width: 400, height: 200 };
+    expect(beside(frame, [name])).toEqual({ x: 258, y: 40 });
+    // Frames all around: they stand in the selection, over its lower edge.
+    const above = { x: 100, y: 0, width: 400, height: 80 };
+    expect(beside(frame, [name, above])).toEqual({ x: 258, y: 260 });
+    const padding = { x: 290, y: 270, width: 20, height: 12 };
+    expect(beside(frame, [name, above, padding])).toEqual({ x: 258, y: 232 });
+    // Too small for them: under it, as without marks.
+    expect(beside({ ...frame, height: 30 }, [{ ...name, y: 142 }, above])).toEqual({ x: 258, y: 140 });
+  });
+
+  it("keeps the edges of a tall selection free where it ends in view", () => {
+    expect(place(100, -200, 400, 890, "frame")).toEqual({ x: 258, y: 650 });
+    expect(place(100, -200, 400, 890)).toEqual({ x: 408, y: 650 });
+    expect(place(100, -200, 1400, 890)).toEqual({ x: 908, y: 650 });
+  });
+
+  it("stays under the pointer when the room around it changes", () => {
+    const at = { x: 458, y: 518 };
+    expect(keepDesignSelectionTools(at, tools, area, [])).toEqual(at);
+    expect(keepDesignSelectionTools(at, tools, { ...area, right: 520 }, [])).toEqual({ x: 436, y: 518 });
+    expect(keepDesignSelectionTools(at, tools, { ...area, bottom: 540 }, [])).toBeNull();
+    expect(keepDesignSelectionTools(at, tools, area, [{ x: 270, y: 530, width: 460, height: 120 }])).toBeNull();
   });
 
   it("has no place for a selection out of view", () => {

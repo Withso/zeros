@@ -1,4 +1,3 @@
-import { X } from "lucide-react";
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 
 import { getLastInputModality } from "../../shared/ui/overlay-focus";
@@ -7,6 +6,7 @@ import { IconButton, PanelHeader, PanelHeaderActions, PanelHeaderTitle, Tooltip 
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import type { DesignCanvasRect } from "./design-canvas-math";
 import { designLayersTabIds } from "./design-floating-panel";
+import { X } from "./design-icons";
 import { designBoundsOf, designRoomForLayers, placeDesignLayersCard } from "./design-selection-placement";
 import { observeDesignSelectionRest } from "./design-selection-rest";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";

@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, localStorage */
+/* global document, getComputedStyle, localStorage, window */
 import { expect } from "@playwright/test";
 
 // The new Design tab's tools at the selection (a staff switch, off by default):
@@ -7,6 +7,103 @@ import { expect } from "@playwright/test";
 // DESIGN_SELECTION_TOOLS_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
 const SIZES = "[data-design-selection-size], [data-design-frame-size-badge]";
+
+const WORKSPACE = "ws_design_harness";
+const surface = (page, act, value) => page.evaluate(([name, id, argument]) => {
+  const ui = window.__zerosHarnessDesignSurface.ui.getState();
+  if (name === "view") ui.setViewport(id, argument);
+  else if (name === "close") ui.setPanels(id, { propertiesOpen: false, layersDrawerOpen: false });
+  else if (name === "clear") ui.setSelection(id, null, null);
+  else ui.setSelection(id, argument, undefined, undefined, { frameSelected: true });
+}, [act, WORKSPACE, value]);
+
+/** Where the tools stand among a pointer, names and handles. */
+async function crowded({ page, check, tools, panel, back, shot }) {
+  const view = async (zoom, panX, panY) => { await surface(page, "view", { zoom, panX, panY }); await page.waitForTimeout(400); };
+  const middle = (at) => [at.x + at.width / 2, at.y + at.height / 2];
+  const overlap = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+  // A frame wider and taller than the view has them in itself.
+  await surface(page, "select", "home.html");
+  await view(2.4, -600, -200);
+  await back();
+  const [x, y] = middle(await tools.boundingBox());
+  await surface(page, "clear");
+  await expect(tools).toBeHidden();
+  await page.mouse.move(x, y);
+  await page.mouse.dblclick(x, y, { delay: 40 });
+  await page.waitForTimeout(700);
+  check("a double-click where they arrive enters the frame", await panel.isHidden() &&
+    await page.evaluate((id) => !!window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedNodeId, WORKSPACE));
+
+  await surface(page, "select", "home.html");
+  await view(1.2, -100, -100);
+  await back();
+  const before = await tools.boundingBox();
+  await page.mouse.move(...middle(before));
+  await page.mouse.click(...middle(before));
+  await expect(panel).toBeVisible();
+  await page.waitForTimeout(400);
+  const after = await tools.boundingBox();
+  await page.mouse.click(...middle(before));
+  await expect(panel).toBeHidden();
+  check("a click leaves them under the pointer, and the next one closes the panel", after.x === before.x && after.y === before.y,
+    JSON.stringify({ before, after }));
+
+  await view(0.6, 40, 40);
+  await back();
+  await page.mouse.move(700, 850);
+  await page.keyboard.press("Enter");
+  await back();
+  await page.keyboard.press("s");
+  const field = await page.locator('[data-design-inspector] input[aria-label="W"]').first().boundingBox();
+  await back();
+  await page.mouse.move(field.x - 8, field.y + field.height / 2);
+  await page.mouse.down();
+  const steady = [];
+  for (let step = 1; step <= 3; step += 1) {
+    await page.mouse.move(field.x - 8 + step * 6, field.y + field.height / 2);
+    await page.waitForTimeout(450);
+    steady.push(await tools.getAttribute("data-aside") === "" && await page.locator(SIZES).first().isVisible());
+  }
+  await page.keyboard.press("s");
+  check("a value pulled slowly keeps them away and shows the size, and S waits", steady.every(Boolean) && await panel.isVisible(), JSON.stringify(steady));
+  await page.mouse.up();
+  await back();
+
+  await page.locator('[data-design-inspector] [role="tab"]:visible', { hasText: /^Code$/ }).first().click();
+  await page.locator("[data-design-canvas-viewport]").focus();
+  await page.keyboard.press("s");
+  await expect(page.locator('[data-design-inspector] [role="tab"][aria-selected="true"]:visible', { hasText: /^Code$/ })).toHaveCount(0);
+  check("S turns the panel from the code to the style", await panel.isVisible());
+  await page.keyboard.press("s");
+  await expect(panel).toBeHidden();
+
+  await page.keyboard.down("Alt");
+  await page.mouse.move(702, 850);
+  await expect(tools).toHaveCSS("opacity", "0");
+  check("measuring with Option puts them away", true);
+  await page.keyboard.up("Alt");
+  await page.mouse.move(700, 850);
+  await expect(tools).toHaveCSS("opacity", "1");
+
+  // Phones in a grid: the name of the next row is right under the first.
+  await page.evaluate(async (id) => {
+    const surface = window.__zerosHarnessDesignSurface;
+    const frames = surface.snapshots.peekSnapshot(id).data.frames;
+    surface.frames(Array.from({ length: 6 }, (_, index) => ({ ...frames[index < 2 ? index : 0],
+      ...(index < 2 ? {} : { file: `phone-${index}.html` }), title: `Phone ${index}`,
+      x: (index % 3) * 490, y: Math.floor(index / 3) * 944, width: 390, height: 844, z: index })));
+  }, WORKSPACE);
+  await surface(page, "select", "home.html");
+  await view(0.25, 300, 60);
+  await back();
+  const bar = await tools.boundingBox();
+  const names = await page.locator("[data-design-frame-label]").evaluateAll((labels) => labels.map((label) => label.getBoundingClientRect().toJSON()));
+  check("the names of the frames around stay free", names.length >= 6 && !names.some((name) => overlap(name, bar)), JSON.stringify({ bar, names }));
+  await shot("phones");
+  await surface(page, "close");
+}
 
 export async function runDesignSelectionToolsSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
@@ -53,7 +150,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await back();
     let selected = await outline(), bar = await tools.boundingBox();
     check("a layer has them under its right end",
-      Math.abs(bar.x + bar.width - selected.right) <= 1 && Math.abs(bar.y - selected.bottom - 10) <= 1, JSON.stringify({ bar, selected }));
+      Math.abs(bar.x + bar.width - selected.right) <= 1 && Math.abs(bar.y - selected.bottom - 16) <= 1, JSON.stringify({ bar, selected }));
     check("its size rests", await page.locator(SIZES).first().isHidden());
     await shot("layer");
 
@@ -118,6 +215,8 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await page.keyboard.press("l");
     check("in a field they are letters", await layers.isVisible());
     await page.keyboard.press("Escape");
+    // The canvas takes the focus back a moment after the field lets go.
+    await expect(page.getByLabel("Design canvas", { exact: true })).toBeFocused();
     await page.getByRole("combobox", { name: "Weight" }).focus();
     await page.keyboard.press("l");
     check("on a closed menu too", await layers.isVisible());
@@ -182,7 +281,10 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await back();
     check("and they arrive when it ends", true);
 
-    await page.keyboard.press("Escape");
+    await open("newDesignTab");
+    await crowded({ page, check, tools, panel, back, shot });
+
+    await open("autoLayout&newDesignTab");
     await page.locator('[data-design-frame="home.html"] [data-design-frame-label]').first().click();
     await viewport.focus();
     await page.keyboard.press("Shift+Digit2");

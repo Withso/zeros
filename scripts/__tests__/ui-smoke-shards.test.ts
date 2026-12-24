@@ -78,6 +78,7 @@ const originalOrder = [
   "design-loading-edits",
   "design-frame-recovery",
   "design-inline-tools",
+  "design-selection-tools",
   "design-camera",
   "design-preview",
   "design-gpu-canvas",
