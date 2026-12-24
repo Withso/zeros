@@ -9,6 +9,7 @@ import { TooltipProvider } from "../../../shared/ui/primitives";
 import { metaForEvent } from "../renderers/event-meta";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
 import { handoverRow } from "../renderers/handover-presentation";
+import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 
 const HOST = "11111111-1111-4111-8111-111111111111", CHAT = "33333333-3333-4333-8333-333333333333";
 vi.mock("../../remote-hosts/remote-workspaces-sync", async original => {
@@ -78,5 +79,19 @@ describe("an agent's work for another computer in the chat that sent it", () => 
       call(create, "completed", undefined, "mcp__other__CallWorkspaceTool"), call(create, "completed", undefined, "zeros_local", { server: "other", tool: "CallWorkspaceTool", arguments: create })])
       expect(handoverRow(tool)).toBeNull();
     expect(says(call({ ...create, input: { ...create.input, computer: "99999999-9999-4999-8999-999999999999" } }, "in_progress"))).toBe("Asking to hand work to another computer");
+  });
+
+  it("names Cloud, and has the chat there", () => {
+    const at = { organizationId: "44444444-4444-4444-8444-444444444444", workspaceId: "22222222-2222-4222-8222-222222222222" }, cloud = cloudScopedId(at, CHAT);
+    const start = { ...create, input: { ...create.input, computer: "cloud" } }, again = { operation: "message.send", input: { sessionId: cloud, text: "Once more" } };
+    const begun = call(start, "completed", ok({ sessionId: cloud, workspaceId: at.workspaceId, name: "Benchmarks", agent: "claude", link: null }));
+    expect([says(call(start, "in_progress")), says(begun), handoverRow(begun)]).toMatchObject(["Asking to hand work to Cloud", "Handed work to Cloud", { computer: "cloud", chatId: cloud }]);
+    expect(html(begun)).toMatch(/Handed work to Cloud.*data-local-link-label[^>]*>Benchmarks</s);
+    expect(html(begun)).not.toContain("another computer");
+    expect(says(call(again, "completed", ok({ sessionId: cloud, messageId: "m", delivery: "queued" })))).toBe("Message sent to Cloud");
+    expect(says(call(start, "completed", no("UNAVAILABLE", "The user didn't agree to this work on Cloud. Do it here, or say what is open and end your turn.")))).toBe("Work not handed to Cloud · You said no");
+    expect(says(call({ operation: "session.wait", input: { sessionId: cloud } }, "completed", ok({ state: "idle" })))).toBe("Waited for Cloud");
+    expect(says(call({ operation: "message.list", input: { sessionId: cloud } }, "completed", ok({ items: [] })))).toBe("Read chat in Cloud");
+    expect(says(call(start, "failed", no("OUTCOME_UNKNOWN", "No answer came.")))).toBe("Work may have started in Cloud. Look there before sending it again.");
   });
 });

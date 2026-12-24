@@ -60,13 +60,14 @@ export class LocalElsewhere {
     let sent = await this.port.send(draft, false, signal);
     if (sent.state === "ask") {
       const { computer, repository, owner } = sent;
-      const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), chat: chat === UNNAMED ? null : chat, draft }, signal);
+      const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, chat: chat === UNNAMED ? null : chat, draft }, signal);
       // The card can stay open for long: the turn, a Stop and the bounds count as they are now.
       allowed();
       if (!yes) throw new LocalOrchestrationError("UNAVAILABLE", `The user didn't agree to this work on ${computer}. Do it here, or say what is open and end your turn.`);
       sent = await this.port.send(draft, true, signal);
       if (sent.state === "ask") throw new LocalOrchestrationError("STALE", `${computer} asks again. Send this work once more under a new requestId.`, { retryable: true });
     }
+    if (sent.state === "refused" && sent.reason === "without-person") this.handOns.held(from.chatId);
     if (sent.state === "refused")
       throw new LocalOrchestrationError(sent.reason === "busy" ? "BUSY" : sent.reason === "stopped-by-person" ? "STOPPED_BY_USER" : "UNAVAILABLE", AGENT_HANDOVER_REFUSALS[sent.reason], { retryable: sent.reason === "busy" });
     if (sent.state === "failed") throw new LocalOrchestrationError("UNAVAILABLE", sent.message);
