@@ -477,7 +477,7 @@ private struct BoardBottomBar<Bar: View>: ViewModifier {
             // At its end the last row stands clear of the fade.
             .contentMargins(.bottom, Self.fade, for: .scrollContent)
             // Not a safeAreaBar: on iOS 26 a text field in one takes the focus without its FocusState ever saying so.
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 bar().padding(.bottom, BottomGap.of(bottom))
                     .frame(maxWidth: .infinity)
                     .background {
