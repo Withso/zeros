@@ -281,6 +281,54 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe("home-hero");
   check("its name selects it", true);
 
+  // A component's controls are rows of the card like every other value.
+  await open("newDesignTab&panelClosed&styleOrigins&componentOptions");
+  await surface(page, "view", { zoom: 0.4, panX: 280, panY: 90 });
+  await surface(page, "select", { frame: HOME });
+  await canvas.focus();
+  await page.keyboard.press("l");
+  await layers.locator('[data-design-layer-id="home-composer"]').click();
+  await canvas.focus();
+  await page.keyboard.press("s");
+  await settled();
+  const controls = card.locator('[data-design-component-options="instance"]');
+  const control = (name) => controls.locator("[data-option-row]").filter({ has: page.locator("[data-option-row-label]", { hasText: new RegExp(`^${name}$`) }) }).first();
+  const value = async (name) => (await control(name).locator("[data-option-row-value]").innerText()).replace(/\s+/g, "");
+  check("a copy has its controls as rows, without a heading or boxes",
+    await value("Variant") === "Default" && await value("Mode") === "Plan" && await card.getByText("Controls", { exact: true }).count() === 0 &&
+    (await controls.locator("[data-option-row]").evaluateAll((all) => all.every((element) => element.offsetHeight === 28 && window.getComputedStyle(element).backgroundColor === "rgba(0, 0, 0, 0)"))));
+  const press = async (name, by) => {
+    const at = await box(control(name));
+    await page.mouse.move(at.x + 24, at.y + 14);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 24 + by, at.y + 14, { steps: 8 });
+  };
+  await press("Corner radius", 43);
+  const slid = await value("Corner radius");
+  check("pulling one slides, and the card stays", Number(slid) > 8 && await control("Corner radius").locator("[data-pull-track]").count() === 1 && await card.isVisible(), slid);
+  await page.mouse.up();
+  await settled();
+  check("it stays when let go", await value("Corner radius") === slid);
+  const reset = control("Corner radius").locator("[data-design-component-option-reset]");
+  const seen = () => reset.evaluate((element) => window.getComputedStyle(element).opacity);
+  await control("Mode").hover();
+  const away = await seen();
+  await control("Corner radius").hover();
+  check("what a copy changed can go back, with the pointer on its row", away === "0" && await seen() === "1");
+  await reset.click();
+  await expect.poll(() => value("Corner radius")).toBe("8");
+  await expect(reset).toHaveCount(0);
+  await press("Corner radius", 0);
+  await page.mouse.up();
+  check("a press alone types", await control("Corner radius").locator("input").evaluate((input) => input === document.activeElement && input.selectionEnd === input.value.length));
+  await page.keyboard.press("Escape");
+  await press("Easing", 0);
+  await page.mouse.up();
+  await page.getByRole("menuitemradio", { name: "Spring" }).click();
+  await expect.poll(() => value("Easing")).toBe("Spring");
+  check("a curve and a spring are one choice", await control("Bounce").count() === 1);
+  await shot("7-component");
+
   await open("panelClosed");
   await surface(page, "select", HEADING);
   await canvas.focus();

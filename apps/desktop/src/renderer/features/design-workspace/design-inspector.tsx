@@ -4302,7 +4302,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             data-design-options-panel="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
             <ScrollArea className="min-h-0 flex-1">
               <div className={card ? "zd-card-rows" : "flex flex-col pb-6"}>
-              {selectionKind === "instance" ? styleEditor("size", instanceBoundSize) : null}
+              {selectionKind === "instance" && !card ? styleEditor("size", instanceBoundSize) : null}
               {optionsFrame && controlsTarget ? (
                 <DesignTokenCatalogContext.Provider value={tokenCatalog}>
                   <React.Suspense fallback={null}>
@@ -4320,7 +4320,9 @@ export const DesignInspector = React.memo(function DesignInspector({
                       {...(layerControls ? { only: layerControls } : {})}
                       {...(instanceSizeControls.length ? { except: instanceSizeControls } : {})}
                       onAskAgent={onAskAgent}
-                    />
+                    >
+                      {selectionKind === "instance" && card ? styleEditor("size", instanceBoundSize) : null}
+                    </DesignComponentOptions>
                   </React.Suspense>
                 </DesignTokenCatalogContext.Provider>
               ) : null}
