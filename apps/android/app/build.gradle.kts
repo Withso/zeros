@@ -71,6 +71,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":cloud"))
     implementation(project(":design"))
     implementation(libs.activity.compose)
 

@@ -8,12 +8,13 @@ Cloud and the first screen follow, one pull request each.
 
 | Part     | Holds                                                                                                  |
 | -------- | ------------------------------------------------------------------------------------------------------ |
-| `core`   | What the server sends and what the app decides from it. Plain Kotlin, no Android.                      |
+| `core`   | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.        |
+| `cloud`  | The network, the file that keeps the sign-in, and one database for each account.                       |
 | `design` | The colors and the Material 3 theme. A test compares the colors with `styles/tokens/base.tokens.json`. |
 | `app`    | The application `build.zeros.android.alpha`, named Zeros Alpha.                                        |
 
-A new part comes with its first content. `core` and `design` declare every public name (`explicitApi`), so what a part
-offers to the others is a decision.
+A new part comes with its first content. `core`, `cloud` and `design` declare every public name (`explicitApi`), so what
+a part offers to the others is a decision.
 
 Nothing here depends on another app's code. Two inputs are shared: the design tokens, and the recorded server replies in
 `apps/ios/Tests/ZerosCoreTests/Fixtures`, which both phone apps are tested with. A change to either also runs the Android
@@ -26,7 +27,7 @@ You need Java 21 or newer and the Android SDK, with `ANDROID_HOME` naming its fo
 ```sh
 cd apps/android
 ./gradlew :app:installDebug                                     # on a connected phone or emulator
-./gradlew checkStyle :core:test :design:testDebugUnitTest lint  # needs no phone
+./gradlew checkStyle test lint                                  # needs no phone
 ./gradlew :app:android17DebugAndroidTest                        # starts its own emulator; also android12
 ```
 
@@ -53,14 +54,22 @@ certificate, both as PEM. Only the last job sees it, on a machine where neither 
 - A value from a list the server can extend is a `ServerValue`: an unknown one is kept as sent and never guessed.
 - Placement is part of `WorkspaceAddress`, so saved data and routes stay valid when more than Cloud opens. A workspace
   with another or an unknown placement is shown as not available, and nothing is sent to it.
+- The credential that renews a sign-in works once. Only `AuthSession` uses it, one step at a time, and saves the new one
+  before anything else happens.
+- `core` compiles against Java 8's library, because Android 12 has only parts of the newer ones.
 - What the app saves stays on the phone: it is excluded from backups and from transfers to a new phone.
+- Everything one account saved lies in one folder, which goes when the account signs out. A change to a table needs a
+  migration and the new file in `cloud/schemas`.
 - The app is dark only. A light look has not been designed for the phone.
 
 ## Differences from iPhone
 
 The iPhone app is the model for behavior, words and design. This table names what differs on purpose.
 
-| Topic             | iPhone                                 | Android                                                               |
-| ----------------- | -------------------------------------- | --------------------------------------------------------------------- |
-| Placement         | Read as text; every workspace is Cloud | Part of the address; anything but Cloud is not available              |
-| Fields of a reply | The whole workspace document           | Only the fields the app uses; the first screen that needs one adds it |
+| Topic                       | iPhone                                 | Android                                                               |
+| --------------------------- | -------------------------------------- | --------------------------------------------------------------------- |
+| Placement                   | Read as text; every workspace is Cloud | Part of the address; anything but Cloud is not available              |
+| Fields of a reply           | The whole workspace document           | Only the fields the app uses; the first screen that needs one adds it |
+| Way back from the browser   | The app's own link scheme              | A web address that Android has verified to belong to the app          |
+| A sign-in under way         | Lives as long as the app runs          | Saved, because Android may close the app behind the browser           |
+| Launch without a connection | Three tries, then what is saved        | One try, then what is saved                                           |
