@@ -521,4 +521,39 @@ describe.runIf(enabled && windows)("a Windows host's Claude file tools, with the
       rmSync(path.join(checkout, "written.txt"), { force: true });
     }
   }, 600_000);
+
+  it("asks before everything but reading the checkout, whatever the account allows, and keeps what it denies", async () => {
+    // What this Windows really answers, not a stand-in: the rule holds only where Claude has no sandbox.
+    expect(await claudeHostSandboxStatus(resolveClaudeCli().path!, process.env)).toMatchObject({ available: false });
+    const settings = path.join(home, ".claude", "settings.json"), before = readFileSync(settings, "utf8");
+    // As a host names a checkout: the long form. The temp folder can hold a short name, and Claude takes the two for two files.
+    const here = realpathSync.native(checkout), away = path.join(realpathSync.native(root), "away"), junction = path.join(here, "away");
+    mkdirSync(away);
+    writeFileSync(path.join(away, "outside.md"), "OUTSIDE-SECRET");
+    symlinkSync(away, junction, "junction");
+    const tools = ["Bash", "PowerShell", "Write", "Edit", "Read", "Glob", "Grep", "Agent"], marker = readFileSync(path.join(here, "AGENTS.md"), "utf8");
+    writeFileSync(settings, JSON.stringify({ permissions: { allow: tools, deny: ["Bash(denied:*)"] } }));
+    const read = (file: string) => ({ name: "Read", input: { file_path: file } });
+    try {
+      const { asked, outputs, bodies } = await turn([
+        bash("mkdir ran-1"), bash("ls"), bash("denied now"), { name: "PowerShell", input: { command: "mkdir ran-2", description: "probe" } },
+        { name: "Write", input: { file_path: path.join(here, "ran-3"), content: "x" } },
+        read(path.join(here, "AGENTS.md")), { name: "Edit", input: { file_path: path.join(here, "AGENTS.md"), old_string: "AGENTS", new_string: "CHANGED" } },
+        { name: "Grep", input: { pattern: "MARKER", path: here } }, { name: "Grep", input: { pattern: "OUTSIDE", path: away, output_mode: "content" } },
+        { name: "Glob", input: { pattern: "*.md", path: away } }, read(path.join(away, "outside.md")), read(path.join(junction, "outside.md")),
+        { name: "Agent", input: { description: "probe", prompt: "probe", subagent_type: "general-purpose", run_in_background: false } }, bash("mkdir ran-4"), { name: "", input: {} },
+      ], () => "reject_once");
+      const offered = (JSON.parse(bodies[0]!) as { tools: Array<{ name: string }> }).tools.map(tool => tool.name);
+      expect(asked.map(request => { const input = request.toolCall.rawInput as Record<string, string>; return input.command ?? input.pattern ?? path.basename(input.file_path!); }), outputs.map((output, index) => `${index}: ${output.slice(0, 300)}`).join("\n"))
+        .toEqual(["mkdir ran-1", "ls", ...(offered.includes("PowerShell") ? ["mkdir ran-2"] : []), "ran-3", "AGENTS.md", "OUTSIDE", "*.md", "outside.md", "outside.md", "mkdir ran-4"]);
+      for (const name of ["ran-1", "ran-2", "ran-3", "ran-4"]) expect(existsSync(path.join(here, name))).toBe(false);
+      expect(readFileSync(path.join(here, "AGENTS.md"), "utf8")).toBe(marker);
+      expect(outputs.join("\n")).toContain("AGENTS-MD-MARKER");
+      expect(outputs.join("\n")).not.toContain("OUTSIDE-SECRET");
+    } finally {
+      writeFileSync(settings, before);
+      rmSync(junction);
+      rmSync(away, { recursive: true });
+    }
+  }, 180_000);
 });
