@@ -100,7 +100,8 @@ async function rehearse({ window: seconds, delay = DELAY, withhold = false, clic
     expect(readdirSync(home).filter(name => name.startsWith(".zl-"))).toEqual([]);
     const planted = host.planted[0]!;
     expect((await preview.rows()).filter(row => row.includes(planted))).toEqual([]);
-    expect(preview.asked.filter(({ path, body }) => (path + body).includes(planted) && path !== "/v1/remote-hosts/github-access").map(({ path }) => path)).toEqual([]);
+    // Zeros hears the repository's GitHub name, to look for its pull request and to check access.
+    expect(preview.asked.filter(({ path, body }) => (path + body).replaceAll(`example/${planted}`, "").includes(planted)).map(({ path }) => path)).toEqual([]);
   };
   return { window, host, preview, checkClean, output };
 }

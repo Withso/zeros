@@ -173,8 +173,10 @@ async function main() {
     try { return read(db); } finally { db.close(); }
   };
   const member = (who: Who) => stored(db => new HostDirectoryStore(db).read()?.directory?.members.find(row => row.accountId === people[who].account));
+  // Only a computer that keeps closed spaces takes somebody with a terminal who isn't trusted.
+  let spaces = false;
   const personSet = (who: Who, projectId: string, trusted: boolean) => command(["host", "people", "set", people[who].account,
-    "--project", `${projectId}=${EVERYTHING.join(",")}`, ...(trusted ? ["--trusted"] : []), ...atPreview, ...atProfile], [loginPrompt]);
+    "--project", `${projectId}=${EVERYTHING.filter(name => trusted || spaces || name !== "terminal").join(",")}`, ...(trusted ? ["--trusted"] : []), ...atPreview, ...atProfile], [loginPrompt]);
 
   /** Starts the host again when it could not come online: a Worker just deployed does not answer everywhere at once. */
   async function serve(signal: AbortSignal) {
@@ -252,6 +254,8 @@ async function main() {
     step("add the owner and the member");
     await command(["host", "people", "trust", "on", ...atPreview, ...atProfile], [loginPrompt]);
     await personSet("a", projectId, true);
+    spaces = await terminal(["host", "spaces", "status", ...atProfile], []).exit === 0;
+    say(`this computer keeps ${spaces ? "" : "no "}closed spaces`);
     await personSet("b", projectId, false);
 
     step("wait for Relay");
@@ -330,8 +334,10 @@ async function main() {
     answered(await mine.operate("checkout.create", own, { path: "private.txt", text: `${planted} member` }), "private.txt was not written");
     const limited = [refusal(await mine.operate("chats.upsert", own, { chat: { chatId: randomUUID(), title: `${planted} member's chat`, agentId: "opencode" } })),
       refusal(await mine.operate("PTY_CREATE", own, { cols: 80, rows: 24 }))];
-    check("a limited member is refused an agent", limited[0] === "isolation-unavailable", `The agent answered ${limited[0]}`);
-    check("a limited member is refused a terminal", limited[1] === "isolation-unavailable", `The terminal answered ${limited[1]}`);
+    const agentRefusal = spaces ? "isolation-unavailable" : "capability-not-granted";
+    check("a limited member is refused an agent", limited[0] === agentRefusal, `The agent answered ${limited[0]}`);
+    check(spaces ? "a limited member has a terminal where the computer keeps closed spaces" : "a limited member is refused a terminal",
+      limited[1] === (spaces ? "allowed" : "capability-not-granted"), `The terminal answered ${limited[1]}`);
 
     step("wait for the code");
     const { code } = await files.take<Confirmed>("code-a.json", signal, say);
@@ -361,7 +367,7 @@ async function main() {
     const asking = await until(() => inShared().find(event => event.kind === "message" && event.state === "running" && event.sender.accountId === people.a.account), 90 * seconds, "The owner's turn never began.");
     const chatId = "chatId" in asking ? asking.chatId : "";
     const early = refusal(await mine.operate("AGENT_PROMPT", theirs, { chatId, prompt: promptFor("deny") }));
-    check("a limited member can't write to the agent in a shared chat", early === "isolation-unavailable", `The shared chat answered ${early}`);
+    check("a limited member can't write to the agent in a shared chat", early === agentRefusal, `The shared chat answered ${early}`);
     step("trust the member");
     await personSet("b", projectId, true);
     await until(() => member("b")?.trusted, 30 * seconds, "The host never heard of the trust.");
