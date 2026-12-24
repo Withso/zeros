@@ -18,8 +18,12 @@ android {
         // Google Play takes each number once; the workflow that makes the file for it gives the next one.
         versionCode = providers.gradleProperty("buildNumber").map(String::toInt).getOrElse(1)
         versionName = "0.1.0"
+        // The public application at the sign-in provider, not a secret.
+        buildConfigField("String", "AUTH_CLIENT_ID", "\"client_01MAM3GV9C0SVCZDT4TXZ3MGJ8\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    buildFeatures { buildConfig = true }
 
     buildTypes {
         release {
@@ -72,11 +76,22 @@ kotlin {
 
 dependencies {
     implementation(project(":cloud"))
+    implementation(project(":core"))
     implementation(project(":design"))
     implementation(libs.activity.compose)
+    implementation(libs.browser)
+    implementation(libs.play.update)
+    constraints {
+        // Google Play's library brings one from 2018, which mixes up the answers of screens that the app opens.
+        implementation(libs.fragment)
+    }
+
+    debugImplementation(platform(libs.compose.bom))
+    debugImplementation(libs.compose.ui.test.manifest)
 
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestImplementation(libs.espresso)
 }

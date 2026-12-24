@@ -1,17 +1,17 @@
 # Zeros for Android
 
 The Android team owns this native app, written in Kotlin with Jetpack Compose, and its versions, signing and
-distribution. It is a client for cloud workspaces. The app opens and shows the Zeros mark; sign-in, the connection to
-Cloud and the first screen follow, one pull request each.
+distribution. It is a client for cloud workspaces. The app opens, signs in and shows who is signed in; the list of
+workspaces follows.
 
 ## Parts
 
-| Part     | Holds                                                                                                  |
-| -------- | ------------------------------------------------------------------------------------------------------ |
-| `core`   | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.        |
-| `cloud`  | The network, the file that keeps the sign-in, and one database for each account.                       |
-| `design` | The colors and the Material 3 theme. A test compares the colors with `styles/tokens/base.tokens.json`. |
-| `app`    | The application `build.zeros.android.alpha`, named Zeros Alpha.                                        |
+| Part     | Holds                                                                                                                                                           |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `core`   | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.                                                                 |
+| `cloud`  | The network, the file that keeps the sign-in, and one database for each account.                                                                                |
+| `design` | The colors, the type, the mark with its start animation, and the controls that screens share. A test compares the colors with `styles/tokens/base.tokens.json`. |
+| `app`    | The application `build.zeros.android.alpha`, named Zeros Alpha, with the screens around the sign-in.                                                            |
 
 A new part comes with its first content. `core`, `cloud` and `design` declare every public name (`explicitApi`), so what
 a part offers to the others is a decision.
@@ -60,6 +60,11 @@ certificate, both as PEM. Only the last job sees it, on a machine where neither 
 - What the app saves stays on the phone: it is excluded from backups and from transfers to a new phone.
 - Everything one account saved lies in one folder, which goes when the account signs out. A change to a table needs a
   migration and the new file in `cloud/schemas`.
+- The answer of the sign-in page reaches the app through an Auth Tab, or in a browser without one as a verified App Link.
+  Never add a link scheme of the app's own for it, because any other app can claim the same one. The web address names the
+  app and the fingerprints of Google Play's signing keys (`androidAppLinks`): a new key goes there before the first build
+  that is signed with it.
+- Only the server's answer that this version no longer works shows the update card. A normal update never interrupts.
 - The app is dark only. A light look has not been designed for the phone.
 
 ## Differences from iPhone
@@ -73,3 +78,5 @@ The iPhone app is the model for behavior, words and design. This table names wha
 | Way back from the browser   | The app's own link scheme              | A web address that Android has verified to belong to the app          |
 | A sign-in under way         | Lives as long as the app runs          | Saved, because Android may close the app behind the browser           |
 | Launch without a connection | Three tries, then what is saved        | One try, then what is saved                                           |
+| Update required             | Opens TestFlight                       | Google Play's own update screen inside the app, else its page         |
+| Way into the app            | The system's sign-in sheet             | An Auth Tab of the person's own browser                               |
