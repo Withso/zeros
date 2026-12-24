@@ -496,7 +496,7 @@ let captureTail: Promise<void> = Promise.resolve();
 /** The host captures one batch at a time. Batches composed meanwhile take
  * turns here rather than polling its busy reply; a cancelled one leaves the
  * line at once. */
-async function inCaptureTurn<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+export async function inCaptureTurn<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
   const previous = captureTail;
   let release!: () => void;
   captureTail = new Promise<void>((resolve) => { release = resolve; });
@@ -509,7 +509,8 @@ async function inCaptureTurn<T>(signal: AbortSignal | undefined, run: () => Prom
     });
     return await run();
   } finally {
-    release();
+    // One that left the line early gives its place on only when the one before it is done.
+    void previous.then(release);
   }
 }
 
