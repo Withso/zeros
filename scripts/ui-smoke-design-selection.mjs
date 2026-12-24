@@ -206,6 +206,23 @@ export async function runDesignDescentHoverSmoke({ page, check }) {
     JSON.stringify(scrolled) === '[["home-copy"],["home-action"],[],["home-action"]]',
     JSON.stringify(scrolled),
   );
+
+  // The pointer moves on before the scroll has ended.
+  const moved = [];
+  for (const next of [await box("home-copy"), { x: frame.x + frame.width + 24, y: frame.y, width: 0, height: 0 }]) {
+    const action = await box("home-action");
+    await page.mouse.move(action.x + action.width / 2, action.y + action.height / 2);
+    await settle();
+    await page.mouse.wheel(0, 8);
+    await page.mouse.move(next.x + next.width / 2, next.y - 8 + next.height / 2);
+    await settle();
+    moved.push(await hovered());
+  }
+  check(
+    "a pointer that moves on before the scroll has ended keeps the outline of its new place",
+    JSON.stringify(moved) === '[["home-copy"],[]]',
+    JSON.stringify(moved),
+  );
 }
 
 // Layer structure: a selection's parent is dotted, and ⌘/Ctrl-hover dots the

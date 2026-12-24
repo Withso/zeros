@@ -1197,7 +1197,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     | null
   >(null);
   const wheelViewportRef = useRef<DesignViewport | null>(null);
-  /** Where the pointer was at the end of a scroll, until its hover is resolved. */
+  /** Where the pointer is during a scroll, until its hover is resolved. */
   const wheelPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const wheelPaintFrameRef = useRef<number | null>(null);
   const wheelBoundsRef = useRef<DOMRect | null>(null);
@@ -7281,6 +7281,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (frame) hoverFrameAt(frame, element, at, structurePressed);
   });
   useEffect(hoverAtRest, [hoverAtRest, hoverSelectionKey, structurePressed, view.panX, view.panY, view.zoom]);
+  // The pointer may move on before the scroll has ended, also to a panel,
+  // into a frame's own document or out of the window.
+  useEffect(() => {
+    const follow = (event: PointerEvent) => {
+      if (wheelPointerRef.current) wheelPointerRef.current = event.type === "pointerout" && !event.relatedTarget ? null : event;
+    };
+    window.addEventListener("pointermove", follow, true);
+    window.addEventListener("pointerout", follow, true);
+    return () => {
+      window.removeEventListener("pointermove", follow, true);
+      window.removeEventListener("pointerout", follow, true);
+    };
+  }, []);
 
   // Hand outlines nothing: a hover from before it goes at once, with any
   // sample still queued.
@@ -8643,6 +8656,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const bounds = wheelBoundsRef.current ??= viewport.getBoundingClientRect();
       const firstWheel = wheelViewportRef.current === null;
       wheelViewportRef.current = wheelDesignViewport(wheelViewportRef.current ?? view, event, bounds, bounds);
+      wheelPointerRef.current = event;
       gestureFrameClock.start();
       // Paint the first native response immediately. Deferring its commit can
       // keep the main frame one refresh behind the compositor for the gesture.
@@ -8660,7 +8674,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         cancelPendingWheelGesture();
         if (settled) {
           paintDesignCanvasCamera(worldRef.current, settled, false);
-          if (settled.panX !== view.panX || settled.panY !== view.panY || settled.zoom !== view.zoom) wheelPointerRef.current = event;
           setViewport(workspaceId, settled, canvasPageOwner);
         }
       });
