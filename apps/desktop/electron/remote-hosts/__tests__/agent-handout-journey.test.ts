@@ -14,6 +14,7 @@ import { HostHandovers } from "../../../src/engine/host/handovers";
 import { HostRepositories } from "../../../src/engine/host/repositories";
 import { Client, operation, PROFILE, startHarness, tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { AgentHandoverControl, type HandoverHosts } from "../agent-handover-control";
+import { CloudHandovers } from "../cloud-handovers";
 import { HandoutCarrier } from "../handout-carrier";
 import { enroll, permissions } from "./shared-host-cases";
 
@@ -52,7 +53,8 @@ async function computer(account: string, name: string) {
 }
 
 /** The person's app with its lines to these computers. `own`: whose they are, by Zeros' list. */
-async function appOf(account: string, all: Awaited<ReturnType<typeof computer>>[]) {
+const noCloud: Pick<CloudHandovers, "row" | "deliver" | "read" | "stop"> = { row: async () => null, deliver: async () => ({ state: "failed", message: "" }), read: async () => { throw new Error(); }, stop: async () => { throw new Error(); } };
+async function appOf(account: string, all: Awaited<ReturnType<typeof computer>>[], cloud = noCloud) {
   const at = (hostId: string) => all.find(row => row.hostId === hostId)!, own = { by: null as string | null, later: 0 };
   const hosts: HandoverHosts = {
     list: () => all.map(({ hostId, name }) => ({ hostId, name, online: true, repositories: { web: permissions }, labels: { web: "website" } })),
@@ -60,8 +62,8 @@ async function appOf(account: string, all: Awaited<ReturnType<typeof computer>>[
     operate: (hostId, name, destination, params) => at(hostId).operate(name, destination as never, params) as never, read: (hostId, ...rest) => at(hostId).read(...rest),
     status: (hostId, operationId) => at(hostId).status(operationId), pending: hostId => at(hostId).client.call("pending", {}) as Promise<Reply>,
   };
-  const cards: HandoutCard[] = [], over: string[] = [], control = new AgentHandoverControl({ cloud: { row: async () => null, deliver: async () => ({ state: "failed", message: "" }), read: async () => { throw new Error(); }, stop: async () => { throw new Error(); } }, entitled: () => true, any: () => {}, hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => randomUUID(), write: () => true });
-  const carrier = new HandoutCarrier({ control, hosts, person: () => ({ accountId: account }), offers: async hostId => await at(hostId).offers(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: await at(hostId).offers(["handout.open"], 2) } : null, owners: async () => new Map(all.map(({ hostId }) => [hostId, own.by])), now: () => Date.now() + own.later,
+  const cards: HandoutCard[] = [], over: string[] = [], control = new AgentHandoverControl({ cloud: cloud, entitled: () => true, any: () => {}, hosts, person: () => ({ accountId: account, name: "Priya" }), computerId: () => randomUUID(), write: () => true });
+  const carrier = new HandoutCarrier({ control, hosts, person: () => ({ accountId: account }), offers: async hostId => await at(hostId).offers(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: await at(hostId).offers(["handout.open"], 2), cloud: await at(hostId).offers(["handout.open"], 3) } : null, owners: async () => new Map(all.map(({ hostId }) => [hostId, own.by])), now: () => Date.now() + own.later,
     cards: { show: card => { cards.push(card); }, over: id => { over.push(id); } } });
   const seen = new Map<string, number>();
   const pump = setInterval(() => { for (const { hostId, client } of all) { const { frames } = client, from = seen.get(hostId) ?? 0; seen.set(hostId, frames.length); for (const frame of frames.slice(from)) if (frame.type === "handout") carrier.frame(hostId, frame); } }, 5);
@@ -178,3 +180,42 @@ it("lets that agent wait for its work, read what came of it, send more and stop 
   expect(await agent.call("session.cancel", { sessionId })).toMatchObject({ data: { outcome: "already-ended" } });
 }, 30_000);
 
+it("hands an agent's work on that computer to Cloud, once its person has agreed, and only for that computer's organization", async () => {
+  const account = randomUUID(), organization = randomUUID(), project = `${organization}/${randomUUID()}`, workspaceId = randomUUID(), paths: string[] = [], given: { agreed: boolean; organization?: string; handover: { handoverId: string; to: object; from: object; text: string } }[] = [];
+  let state = "working", said = [{ id: "1", content: { id: "1", kind: "text", role: "user", text: "Run the benchmarks" }, createdAt: new Date(1_000).toISOString() }];
+  // Zeros' server, as far as this needs it.
+  const cloud = new CloudHandovers(async (method, path, body) => {
+    paths.push(`${method} ${path.replace("/v1/cloud-v2/agent-handovers", "")}`);
+    if (path.includes("/places")) return { status: 200, data: { organizations: [{ id: organization, name: "Acme", personal: false, agents: ["claude"], projects: [{ projectId: project, name: "web" }] }] } } as never;
+    if (path.includes("/stop")) { const over = state !== "working"; state = "idle"; return { status: 200, data: { result: over ? "over" : "ended" } } as never; }
+    if (path.includes("/messages")) return { status: 200, data: { data: said, hasMore: false } } as never;
+    if (method === "GET") return { status: 200, data: { state, revision: String(said.length) } } as never;
+    const asked = body as (typeof given)[number]; given.push(asked);
+    return { status: 200, data: asked.agreed ? { state: "started", organizationId: organization, workspaceId, chatId: given[0]!.handover.handoverId } : { state: "ask", organization: { id: organization, name: "Acme", personal: false } } } as never;
+  });
+  const office = await computer(account, "office"), { carrier, cards, own } = await appOf(account, [office], cloud); own.by = organization;
+  await carrier.connected(office.hostId);
+  const agent = await agentOn(office), { items } = (await agent.call("computer.list", {})).data as { items: object[] };
+  expect(items).toMatchObject([{ computer: "cloud", name: "Cloud", takesWork: "asks", repositories: [{ repository: project, name: "web" }], agents: ["claude"], note: expect.stringContaining("GitHub") }]);
+
+  const asked = agent.call("session.create", { computer: "cloud", repository: project, agent: "claude", text: "Run the benchmarks", name: "Numbers" }, "one");
+  await expect.poll(() => cards.length).toBe(1);
+  expect(cards[0]).toMatchObject({ computer: "Cloud", repository: "web", owner: "Acme", draft: { text: "Run the benchmarks" } });
+  expect(given.map(({ agreed }) => agreed)).not.toContain(true);
+  await carrier.press(cards[0]!.askId, true);
+  const begun = await asked, { sessionId } = begun.data as { sessionId: string };
+  expect(begun).toMatchObject({ ok: true, computer: "cloud", operation: "session.create", data: { sessionId: `cloud:${organization}:${workspaceId}:${given[0]!.handover.handoverId}`, workspaceId, name: "Numbers", agent: "claude" } });
+  // One piece of work under one number, for that organization alone, from that computer.
+  expect(new Set(given.map(({ handover: { handoverId }, organization: within }) => `${handoverId} ${within}`))).toEqual(new Set([`${given[0]!.handover.handoverId} ${organization}`]));
+  expect(given.at(-1)).toMatchObject({ agreed: true, handover: { to: { at: { at: "cloud" }, projectId: project }, from: { chat: { computerId: office.hostId, chatId: agent.chatId } } } });
+
+  expect((await agent.call("session.status", { sessionId })).data).toMatchObject({ sessionId, state: "working" });
+  said = [...said, { id: "2", content: { id: "2", kind: "text", role: "agent", text: "All pass." }, createdAt: new Date(2_000).toISOString() }];
+  expect((await agent.call("message.list", { sessionId, after: "1" })).data).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ messageId: "2", role: "agent", text: "All pass.", senderSessionId: sessionId, truncated: false })]), hasMore: false });
+  expect((await agent.call("session.cancel", { sessionId })).data).toEqual({ sessionId, outcome: "stopped" });
+  expect((await agent.call("session.cancel", { sessionId })).data).toEqual({ sessionId, outcome: "already-ended" });
+  expect((await agent.call("session.wait", { sessionId, timeoutMs: 1_000 })).data).toMatchObject({ state: "idle", timedOut: false });
+  expect(await agent.call("session.status", { sessionId: `cloud:${organization}:${randomUUID()}:${randomUUID()}` })).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+  // Every question names the organization whose computer asks.
+  expect(paths.filter(path => !path.startsWith("POST /") || path.includes("/stop")).filter(path => !path.includes(`organization=${organization}`) && path !== "POST ")).toEqual([]);
+}, 30_000);

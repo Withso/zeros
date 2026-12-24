@@ -211,6 +211,27 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     }
   });
 
+  it("stays in the organization whose computer sends it, and leaves nothing behind elsewhere", async () => {
+    await ready(); await chat("closed"); const other = randomUUID(), before = await everything();
+    const sent = async (handover: AgentHandover, agreed: boolean, organization?: unknown) => { const reply = await f.call("/v1/cloud-v2/agent-handovers", "POST", { handover, agreed, ...(organization !== undefined && { organization }) }, f.creator); return [reply.status, await reply.json()]; };
+    for (const agreed of [false, true]) {
+      // The project's name is the sender's word, so an existing workspace counts by whose it is.
+      for (const to of [toNew(), toNew({ workspace: { kind: "existing", workspaceId: f.workspace.id } }), toNew({ projectId: `${other}/x/y`, workspace: { kind: "existing", workspaceId: f.workspace.id } })])
+        expect(await sent(work({ to }), agreed, other)).toEqual(refused("no-access"));
+      expect(await sent(work({ to: toChat("closed") }), agreed, other)).toEqual(refused("no-chat"));
+    }
+    expect(await everything()).toEqual(before);
+    expect((await sent(work(), false, "everywhere"))[0]).toBe(400);
+    const handover = work();
+    expect(await sent(handover, false, f.organizationId)).toMatchObject([200, { state: "ask", organization: { id: f.organizationId } }]);
+    expect(await sent(handover, true, f.organizationId)).toMatchObject([200, { state: "queued", organizationId: f.organizationId }]);
+    expect(await sent(handover, true, other)).toEqual(refused("no-access"));
+    const stop = async (organization: string) => { const reply = await f.call(`/v1/cloud-v2/agent-handovers/${handover.handoverId}/stop?organization=${organization}`, "POST", {}, f.creator); return [reply.status, await reply.json()]; };
+    for (const wrong of [other, "everywhere"]) expect(await stop(wrong)).toMatchObject([404, { error: { code: "not_found" } }]);
+    expect((await outbox(handover.handoverId))[0].state).toBe("queued");
+    expect(await stop(f.organizationId)).toEqual([200, { result: "ended" }]);
+  });
+
   it("isn't there while the switch is off, and refuses what isn't the document", async () => {
     expect((await f.call("/v1/cloud-v2/agent-handovers", "POST", { handover: { ...work(), to: toNew({ mode: "full" }) }, agreed: true })).status).toBe(400);
     expect((await f.call("/v1/cloud-v2/agent-handovers", "POST", { handover: work() })).status).toBe(400);

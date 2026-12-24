@@ -71,7 +71,7 @@ export function handoverRow(tool: AgentToolMessage): HandoverRow | null {
 /** The same tools on a connected computer (engine/host/publish-tool.ts), as each agent spells them. */
 const ON_COMPUTER = /^(?:mcp__zeros__|zeros:|MCP |zeros_)(ListWorkspaceTools|CallWorkspaceTool)$/;
 /** The answer names the operation and the computer first, so also one that was cut says them. OpenCode can put a note before it. */
-const HEAD = /\{"version":1,"placement":"local"(?:,"computer":"([0-9a-f-]{36})")?,"ok":(true|false)(?:,"operation":"([a-z.]+)")?/;
+const HEAD = /\{"version":1,"placement":"local"(?:,"computer":"([0-9a-f-]{36}|cloud)")?,"ok":(true|false)(?:,"operation":"([a-z.]+)")?/;
 /** A row from there never holds the call itself: while it runs, nobody can say what it does. */
 function resultRow(tool: AgentToolMessage): HandoverRow | null {
   const name = ON_COMPUTER.exec(tool.title)?.[1];

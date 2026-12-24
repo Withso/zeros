@@ -268,11 +268,17 @@ describe("the way from the engine to another computer", () => {
     const numbers = [randomUUID(), randomUUID()];
     expect((await ask({ action: "stop", hostId: "cloud", handoverIds: numbers }))?.data).toEqual({ result: "person-since" });
     expect(cloud.stop.mock.calls).toEqual([[numbers[0]]]);
-    // An agent on another computer: neither the list nor the way there. From an organization's computer it could reach others' places.
+    // An agent on a computer that doesn't know Cloud as a place: neither the list nor the way there.
     expect(await control.deliver(work, true, { own: true })).toMatchObject({ state: "failed" });
     expect((await control.computers({ own: true, may: () => true })).map(({ computer }) => computer)).not.toContain("cloud");
-    expect(cloud.row).not.toHaveBeenCalled();
-    expect(cloud.deliver).toHaveBeenCalledTimes(1); expect(hosts.operate).not.toHaveBeenCalled();
+    expect(cloud.row).not.toHaveBeenCalled(); expect(cloud.deliver).toHaveBeenCalledTimes(1);
+    // One that does, for the organization that its computer belongs to.
+    cloud.row.mockResolvedValue({ computer: "cloud", name: "Cloud", online: true, takesWork: "asks", repositories: [], agents: [] });
+    const carried = { own: false, may: () => false, cloud: { organization: ORGANIZATION } };
+    expect((await control.computers(carried)).map(({ computer }) => computer)).toEqual(["cloud"]);
+    expect(await control.deliver(work, true, carried)).toMatchObject({ state: "started" });
+    expect([cloud.row.mock.calls, cloud.deliver.mock.calls.at(-1)]).toEqual([[[ORGANIZATION, 2_000]], [work, true, ORGANIZATION]]);
+    expect(control.carriedCloud()).toBe(cloud); expect(hosts.operate).not.toHaveBeenCalled();
   });
 
   it("lists Cloud beside the computers, and tells the engine of other places only where there is one", async () => {

@@ -9,8 +9,11 @@ import { REMOTE_AGENT_PROVIDERS } from "@zeros/protocol/remote-agents";
  */
 /** Where another computer has its ID. */
 export const CLOUD = "cloud";
+/** One of the person's computers, or Cloud. */
+export const HandoverPlaceSchema = z.union([z.uuid(), z.literal(CLOUD)]);
+const place = HandoverPlaceSchema;
 export const HANDOVER_CHAT_STATES = ["idle", "working", "needs_answer", "error"] as const;
-const uuid = z.uuid(), place = z.union([uuid, z.literal(CLOUD)]), id = z.string().min(1).max(256), requestId = uuid;
+const uuid = z.uuid(), id = z.string().min(1).max(256), requestId = uuid;
 const here = z.strictObject({ workspaceId: id, chatId: id });
 const document = AgentHandoverSchema.shape;
 /** The contract's document without the person and this computer. `handoverFrom` makes it whole. */
@@ -50,6 +53,7 @@ export type HandoverComputer = z.infer<typeof computer>;
 const refusal = z.enum(Object.keys(AGENT_HANDOVER_REFUSALS) as [AgentHandoverRefusal]);
 const reached = z.strictObject({ state: z.enum(["started", "queued", "running", "dropped"]), workspaceId: uuid, chatId: uuid });
 /** In Cloud also whose the workspace is: its chat's ID names it. */
+export const HandoverInCloudSchema = reached.extend({ organizationId: uuid });
 const reachedAt = reached.extend({ organizationId: uuid.optional() });
 /** What the other computer answers to a handover. */
 export const HandoverAnswerSchema = z.union([z.strictObject({ state: z.literal("ask") }), z.strictObject({ state: z.literal("refused"), reason: refusal }), reached]);
@@ -66,9 +70,9 @@ const sent = z.discriminatedUnion("state", [
 ]);
 export type HandoverSent = z.infer<typeof sent>;
 const chat = z.strictObject({
-  /** `more`: there are later messages than these. */
+  /** `more`: there are later messages than these. `cut`: only the beginning of that one. */
   state: z.enum(HANDOVER_CHAT_STATES), revision: z.string(), more: z.boolean().optional(),
-  messages: z.array(z.strictObject({ id: z.string(), role: z.enum(["user", "assistant"]), text: z.string(), createdAt: z.number() })),
+  messages: z.array(z.strictObject({ id: z.string(), role: z.enum(["user", "assistant"]), text: z.string(), createdAt: z.number(), cut: z.literal(true).optional() })),
 });
 export type HandoverChat = z.infer<typeof chat>;
 /** `person-since`: it goes on, because a person has written there since or their own message runs. `over`: nothing worked there any more. */

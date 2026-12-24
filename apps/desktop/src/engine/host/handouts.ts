@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
 import { HANDOUT_LIMITS, type HandoutAnswer, type HandoutAsk, type HandoutDraft, type HandoutFrame, type HandoutPlaces, type HandoutSent, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 
 /** One connection of a person's app that can carry work. */
@@ -55,7 +56,7 @@ export class HostHandouts {
     return !!known && !!card && card.accountId === app.accountId && card.press(known, yes);
   }
 
-  /** Every computer that one of the person's open apps reaches. Null: no app is open. */
+  /** Every place that one of the person's open apps reaches. Null: no app is open. */
   async places(accountId: string, signal?: AbortSignal): Promise<HandoutPlaces | null> {
     const apps = this.of(accountId);
     if (!apps.length) return null;
@@ -79,7 +80,7 @@ export class HostHandouts {
   }
 
   private async carry(accountId: string, draft: HandoutDraft, may: () => boolean, signal?: AbortSignal): Promise<HandoutOutcome> {
-    const { to } = draft, goal = to.kind === "chat" ? to.chat : to.at, computer = goal.at === "computer" ? goal.computerId : "";
+    const { to } = draft, goal = to.kind === "chat" ? to.chat : to.at, computer = goal.at === "computer" ? goal.computerId : CLOUD;
     const tried = new Set<HandoutApp>();
     // One that got the work and never answered: it may have begun there.
     let lost = false;
@@ -110,8 +111,13 @@ export class HostHandouts {
     return this.about(accountId, computerId, { kind: "stop", computerId, handoverId }, answer => "stop" in answer ? { told: answer.stop } : null, signal);
   }
 
-  /** Any app that reaches the computer can say it, so the next one does when a line breaks. */
-  private async about<T>(accountId: string, computer: string, what: DistributiveOmit<Extract<HandoutAsk, { kind: "state" | "stop" }>, "askId">, of: (answer: HandoutAnswer) => { told: T | null } | null, signal?: AbortSignal): Promise<HandoutNews<T>> {
+  /** A chat in Cloud to which an agent here sent work: how it stands, and with `messages` its words after `after`. */
+  read(accountId: string, at: { workspaceId: string; chatId: string }, { messages, after = null, known = null, waitMs = 0 }: { messages: boolean; after?: string | null; known?: HandoverChat["state"] | null; waitMs?: number }, signal?: AbortSignal): Promise<HandoutNews<HandoverChat>> {
+    return this.about(accountId, CLOUD, { kind: "read", ...at, messages, after, known, waitMs }, answer => "chat" in answer ? { told: answer.chat } : null, signal);
+  }
+
+  /** Any app that reaches that place can say it, so the next one does when a line breaks. */
+  private async about<T>(accountId: string, computer: string, what: DistributiveOmit<Extract<HandoutAsk, { kind: "state" | "stop" | "read" }>, "askId">, of: (answer: HandoutAnswer) => { told: T | null } | null, signal?: AbortSignal): Promise<HandoutNews<T>> {
     const tried = new Set<HandoutApp>();
     for (let looked = false; ;) {
       const apps = this.of(accountId).filter(app => app.reaches.has(computer)), app = apps.filter(app => app.follows && !tried.has(app)).at(-1);

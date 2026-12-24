@@ -100,6 +100,12 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       await pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,'mine','{\"id\":\"mine\",\"agentId\":\"claude\"}')", [f.workspace.id]);
       for (const path of [at("mine"), at("nowhere"), at(id, "", f.own.id), at(id, "", randomUUID())]) expect([path, await get(path), await get(`${path}/messages`)]).toEqual([path, missing, missing]);
       expect(await get(at(id), f.viewer)).toEqual(missing);
+      // A computer of one organization asks: others may read along there.
+      for (const rest of ["", "/messages"]) {
+        expect((await get(`${at(id, rest)}?organization=${f.organizationId}`))[0]).toBe(200);
+        expect(await get(`${at(id, rest)}?organization=${randomUUID()}`)).toEqual(missing);
+        expect((await get(`${at(id, rest)}?organization=all`))[0]).toBe(400);
+      }
       await pool.query("UPDATE cloud_v2_workspaces SET state='deleted' WHERE id=$1", [f.workspace.id]);
       expect(await get(at(id))).toEqual(missing);
     });

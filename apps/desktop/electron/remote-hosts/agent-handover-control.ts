@@ -4,7 +4,7 @@ import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { automationAllowing, HostAutomationSchema, type HandoverWay } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
-  CLOUD, HANDOVER_START_MS, HandoverAnswerSchema, HandoverCancelSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent, type HandoverStopped,
+  CLOUD, HANDOVER_START_MS, HANDOVER_STOPS, HandoverAnswerSchema, HandoverCancelSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent, type HandoverStopped,
 } from "../../shared/agent-handover";
 import { HANDED_WORK_READS } from "../../shared/agent-handout";
 
@@ -25,6 +25,9 @@ export interface HandoverHosts {
   status(hostId: string, operationId: string): Promise<Reply>;
 }
 type Person = { accountId: string; name: string | null };
+/** Work that this app only carries for an agent on another computer: whether that one is the person's own, the computers it may know
+ * of, and Cloud where it can reach it, for one organization alone when it belongs to that one. */
+export interface Carried { own: boolean; may(hostId: string): boolean; cloud?: { organization: string | null } | undefined }
 type Answered = { ok: true; result: z.infer<typeof HandoverAnswerSchema> } | Extract<Reply, { ok: false }>;
 
 const MAX_PENDING = 16;
@@ -34,6 +37,8 @@ const UNCERTAIN: ReadonlySet<string | undefined> = new Set(["uncertain", "outcom
 const OLDER: ReadonlySet<string | undefined> = new Set(["not-available", "unknown-operation"]);
 /** It can be asked again in a moment. */
 const AWAY: ReadonlySet<string | undefined> = new Set(["not-connected", "revalidating", "uncertain", "superseded"]);
+/** A computer waits three seconds for the whole list (HANDOUT_LIMITS.placesMs). */
+const CARRIED_ROW_MS = 2_000;
 const AGAIN_MS = 1_000, QUIET_MS = 60_000, CLOUD_AGAIN_MS = 10 * 60_000, CLOUD_LOST_MS = 60_000;
 const recorded = z.discriminatedUnion("state", [
   z.object({ state: z.enum(["unconfirmed", "accepted", "unknown"]) }), z.object({ state: z.literal("succeeded"), result: HandoverAnswerSchema }),
@@ -121,10 +126,7 @@ export class AgentHandoverControl {
 
   private async run(request: HandoverRequest, person: Person, signal: AbortSignal): Promise<HandoverResults[keyof HandoverResults]> {
     switch (request.action) {
-      case "computers": {
-        const [computers, cloud] = await Promise.all([this.computers(), this.deps.entitled() ? this.deps.cloud.row().catch(() => null) : null]);
-        return cloud ? [...computers, cloud] : computers;
-      }
+      case "computers": return this.computers();
       case "send": return this.send(request.draft, request.agreed, request.always === true, person);
       case "read": return request.hostId === CLOUD ? this.cloud.read(request, request.messages, { known: request.known, after: request.after, signal }) : this.read(request);
       // Cloud ends all that a chat does at once.
@@ -146,11 +148,21 @@ export class AgentHandoverControl {
       // Null: it never got this one.
       if (read.stop) said.add(read.stop);
     }
-    return { result: (["ended", "person-since"] as const).find(result => said.has(result)) ?? "over" };
+    return { result: HANDOVER_STOPS.find(result => said.has(result)) ?? "over" };
   }
 
-  /** `carried`: as an agent on another computer finds them, whose work this app only carries, and only those that it may know of. */
-  async computers(carried?: { own: boolean; may(hostId: string): boolean }): Promise<HandoverComputer[]> {
+  /** Every place where the person's agents could hand work to. `carried`: as an agent on another computer finds them, whose work
+   * this app only carries, and only those that it may know of. */
+  async computers(carried?: Carried): Promise<HandoverComputer[]> {
+    const wanted = this.deps.entitled() && (!carried || carried.cloud);
+    const [computers, cloud] = await Promise.all([this.hosts(carried), wanted ? (carried ? this.deps.cloud.row(carried.cloud!.organization, CARRIED_ROW_MS) : this.deps.cloud.row()).catch(() => null) : null]);
+    return cloud ? [...computers, cloud] : computers;
+  }
+
+  /** Cloud for a computer whose agent follows its work there. Null for an account that doesn't have it. */
+  carriedCloud(): Pick<CloudHandovers, "read" | "stop"> | null { return this.deps.entitled() ? this.deps.cloud : null; }
+
+  private hosts(carried?: Carried): Promise<HandoverComputer[]> {
     return Promise.all(this.deps.hosts.list().filter(({ hostId }) => !carried || carried.may(hostId)).map(async ({ hostId, name, online, repositories, labels }) => {
       const usable = Object.entries(repositories).filter(([, may]) => may.includes("run-agent") && may.includes("read"));
       const [takes, agents, automation] = online ? await Promise.all([
@@ -183,10 +195,14 @@ export class AgentHandoverControl {
     return allowed ? { ...sent, always: allowed.name } as HandoverSent : sent;
   }
 
-  async deliver(handover: AgentHandover, agreed: boolean, carried?: { own: boolean }): Promise<HandoverSent> {
+  async deliver(handover: AgentHandover, agreed: boolean, by?: Omit<Carried, "may">): Promise<HandoverSent> {
+    const carried = by && { own: by.own };
     const { to } = handover, goal = to.kind === "chat" ? to.chat : to.at, failed = (message: string) => ({ state: "failed" as const, message });
-    // Not yet for work that this app only carries: whoever asks from an organization's computer may reach that one's places alone.
-    if (goal.at === "cloud") return carried ? failed("Work from another computer can't go to Cloud yet.") : this.cloud.deliver(handover, agreed);
+    if (goal.at === "cloud") {
+      if (!by) return this.cloud.deliver(handover, agreed);
+      // Whoever asks from an organization's computer may reach that one's places alone.
+      return by.cloud && this.deps.entitled() ? this.deps.cloud.deliver(handover, agreed, by.cloud.organization) : failed("This account can't hand work to Cloud yet.");
+    }
     const host = goal.at === "computer" ? this.deps.hosts.list().find(row => row.hostId === goal.computerId) : undefined;
     if (!host) return failed("That computer isn't in the list. Read computer.list again.");
     const { hostId, name } = host, offline = failed(`${name} isn't connected right now.`);

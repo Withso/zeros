@@ -224,10 +224,10 @@ async function perform(host: WorkspaceBackend, action: WorkspaceAction, signal?:
   return host.run(action, signal);
 }
 
-/** Which other computer a call is about, by what the agent asked for. */
+/** Which other computer a call is about, or Cloud, by what the agent asked for. */
 function computerOf({ operation, input }: z.infer<typeof workspaceToolRequest>): string | null {
-  const named = operation === "session.create" ? z.uuid().safeParse(input?.computer).data : undefined;
-  return named ?? parseRemoteScopedId(input?.sessionId)?.hostId ?? null;
+  const named = operation === "session.create" ? elsewhereOperations[operation].input.shape.computer.safeParse(input?.computer).data : undefined;
+  return named ?? parseRemoteScopedId(input?.sessionId)?.hostId ?? (typeof input?.sessionId === "string" && input.sessionId.startsWith("cloud:") ? "cloud" : null);
 }
 
 export async function executeWorkspaceTool(host: WorkspaceBackend, raw: unknown, signal?: AbortSignal) {

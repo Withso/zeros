@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { HandoutAsk, HandoutCard, HandoutDraft } from "../../../shared/agent-handout";
-import type { HandoverComputer, HandoverSent } from "../../../shared/agent-handover";
+import type { HandoverChat, HandoverComputer, HandoverSent, HandoverStopped } from "../../../shared/agent-handover";
 import type { AgentHandoverControl } from "../agent-handover-control";
+import { HandoverRefused, type CloudHandovers } from "../cloud-handovers";
 import { HandoutCarrier } from "../handout-carrier";
 
 const ME = randomUUID(), LAPTOP = randomUUID(), TOWER = randomUUID(), OFFICE = randomUUID(), LAB = randomUUID(), ORG = randomUUID(), OTHER_ORG = randomUUID(), FAR = randomUUID();
@@ -11,11 +12,11 @@ const draft = (computerId: string, change: Partial<HandoutDraft> = {}): HandoutD
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 /** LAPTOP and TOWER are the person's own, OFFICE and LAB belong to one organization, FAR to another. */
-async function setup(offers: { follows: boolean } | null = { follows: true }) {
+async function setup(offers: { follows: boolean; cloud: boolean } | null = { follows: true, cloud: true }) {
   const clock = { now: 1_000 };
   let person: { accountId: string } | null = { accountId: ME }, go = true, waiting: HandoutAsk[] = [];
   const owners = new Map<string, string | null>([[LAPTOP, null], [TOWER, null], [OFFICE, ORG], [LAB, ORG], [FAR, OTHER_ORG]]);
-  const answers: { hostId: string; askId: string; answer: { places?: HandoverComputer[]; sent?: { state: string }; standing?: object; stop?: string; away?: true } }[] = [], shown: HandoutCard[] = [], over: string[] = [];
+  const answers: { hostId: string; askId: string; answer: { places?: HandoverComputer[]; sent?: { state: string }; standing?: object; stop?: string | null; chat?: HandoverChat | null; away?: true } }[] = [], shown: HandoutCard[] = [], over: string[] = [];
   const rows = [...owners.keys()].map(hostId => ({ hostId, name: `name of ${hostId.slice(0, 4)}`, online: true, repositories: {}, labels: { web: "website" } }));
   const deliver = vi.fn(async (): Promise<HandoverSent> => ({ state: "ask", computer: "tower", repository: "website" }));
   const read = vi.fn(async (hostId: string, operation: string, _at: unknown, params: Record<string, unknown>) => {
@@ -26,10 +27,11 @@ async function setup(offers: { follows: boolean } | null = { follows: true }) {
   });
   const zeros = vi.fn(async (): Promise<ReadonlyMap<string, string | null> | undefined> => new Map(owners));
   const computers = vi.fn<AgentHandoverControl["computers"]>(async carried => rows.filter(row => !carried || carried.may(row.hostId)).map(row => ({ computer: row.hostId, name: row.name, online: true, takesWork: "asks", repositories: [], agents: [] })));
+  const cloud = { entitled: true, read: vi.fn<CloudHandovers["read"]>(async () => ({ state: "idle", revision: "1", messages: [] })), stop: vi.fn<CloudHandovers["stop"]>(async (): Promise<HandoverStopped> => ({ result: "ended" })) };
   const carrier = new HandoutCarrier({ hosts: { list: () => rows, read: read as never }, person: () => person, offers: async () => offers, owners: zeros, now: () => clock.now,
-    control: { deliver, computers }, cards: { show: card => { shown.push(card); }, over: id => { over.push(id); } } });
+    control: { deliver, computers, carriedCloud: () => cloud.entitled ? cloud : null }, cards: { show: card => { shown.push(card); }, over: id => { over.push(id); } } });
   const ask = async (hostId: string, what: object) => { const askId = randomUUID(); carrier.frame(hostId, { type: "handout", ask: { askId, ...what } }); await tick(); return { askId, answer: () => answers.find(row => row.askId === askId)?.answer }; };
-  return { carrier, clock, zeros, computers, owners, rows, deliver, read, answers, shown, over, ask, wait: (asks: HandoutAsk[]) => { waiting = asks; }, refuse: () => { go = false; }, become: (next: typeof person) => { person = next; } };
+  return { carrier, cloud, clock, zeros, computers, owners, rows, deliver, read, answers, shown, over, ask, wait: (asks: HandoutAsk[]) => { waiting = asks; }, refuse: () => { go = false; }, become: (next: typeof person) => { person = next; } };
 }
 
 describe("an app that carries work for another computer", () => {
@@ -122,7 +124,7 @@ describe("an app that carries work for another computer", () => {
 
   it("says that it can follow work only to a computer that knows of it", async () => {
     for (const follows of [true, false]) {
-      const s = await setup({ follows }); await s.carrier.connected(LAPTOP);
+      const s = await setup({ follows, cloud: false }); await s.carrier.connected(LAPTOP);
       expect(s.read.mock.calls[0]).toEqual([LAPTOP, "handout.open", { kind: "host", hostId: LAPTOP }, follows ? { follows: true } : {}]);
     }
   });
@@ -179,5 +181,78 @@ describe("an app that carries work for another computer", () => {
     await s.carrier.connected(LAPTOP); await tick(); s.become({ accountId: randomUUID() });
     await s.ask(LAPTOP, { kind: "send", draft: draft(TOWER) });
     expect(s.deliver).not.toHaveBeenCalled();
+  });
+
+  describe("to Cloud", () => {
+    const project = `${ORG}/web`, chat = { workspaceId: randomUUID(), chatId: randomUUID() };
+    const work = (change: Partial<HandoutDraft> = {}) => { const { to } = draft(TOWER); return draft(TOWER, { to: { ...to, at: { at: "cloud" }, projectId: project } as HandoutDraft["to"], ...change }); };
+    const asks: HandoverSent = { state: "ask", computer: "Cloud", repository: "web", owner: "Acme" };
+
+    it("names it to the person's own computer, to an organization's for that one alone, and to an older one never", async () => {
+      const s = await setup(); for (const at of [LAPTOP, OFFICE]) { await s.carrier.connected(at); await s.ask(at, { kind: "places" }); }
+      expect(s.computers.mock.calls.map(([carried]) => [carried!.cloud, carried!.may("cloud")])).toEqual([[{ organization: null }, true], [{ organization: ORG }, true]]);
+      const older = await setup({ follows: true, cloud: false }); await older.carrier.connected(LAPTOP); await older.ask(LAPTOP, { kind: "places" });
+      expect(older.computers.mock.calls[0]![0]!.cloud).toBeUndefined();
+      for (const what of [{ kind: "send", draft: work() }, { kind: "card", draft: work(), leftMs: 60_000 }, { kind: "stop", computerId: "cloud", handoverId: randomUUID() }, { kind: "read", ...chat, messages: true, after: null, known: null, waitMs: 0 }])
+        await older.ask(LAPTOP, what);
+      expect(older.answers.slice(1).map(row => row.answer)).toEqual([{ sent: { state: "elsewhere" } }, { away: true }, { away: true }]);
+      expect([older.deliver.mock.calls, older.cloud.stop.mock.calls, older.cloud.read.mock.calls, older.shown]).toEqual([[], [], [], []]);
+      // One that Zeros doesn't name could be anybody's.
+      const unknown = await setup(); unknown.owners.delete(OFFICE); await unknown.carrier.connected(OFFICE);
+      expect((await unknown.ask(OFFICE, { kind: "send", draft: work() })).answer()).toEqual({ sent: { state: "elsewhere" } });
+    });
+
+    it("asks with Zeros' names for the project and whose it is, and sends only within the asking computer's organization", async () => {
+      const s = await setup(), sent = work(); await s.carrier.connected(OFFICE);
+      // Nobody can allow this for good yet, whatever comes with the answer.
+      s.deliver.mockResolvedValue({ ...asks, always: "web" } as never);
+      const { askId } = await s.ask(OFFICE, { kind: "card", draft: sent, leftMs: 60_000 });
+      expect(s.shown).toEqual([{ askId, hostId: OFFICE, draft: { from: sent.from, to: sent.to, text: sent.text }, computer: "Cloud", repository: "web", owner: "Acme", until: 61_000 }]);
+      s.deliver.mockResolvedValue({ state: "started", computer: "Cloud", organizationId: ORG, ...chat });
+      expect(await s.carrier.press(askId, true)).toBe("taken"); await tick();
+      expect(s.deliver.mock.calls.map(call => (call as unknown[]).slice(1))).toEqual([[false, { own: false, cloud: { organization: ORG } }], [true, { own: false, cloud: { organization: ORG } }]]);
+      const [handover] = s.deliver.mock.calls[1] as unknown as [{ startedBy: object; from: object; to: object }];
+      expect(handover).toMatchObject({ startedBy: { accountId: ME }, from: { chat: { at: "computer", computerId: OFFICE } }, to: { at: { at: "cloud" }, projectId: project } });
+      // The chat's ID there names its organization too.
+      expect(s.answers.at(-1)!.answer).toEqual({ sent: { state: "started", organizationId: ORG, ...chat } });
+    });
+
+    it("shows no card for work that Zeros refuses or that began meanwhile, and one with less in it when Zeros can't be asked", async () => {
+      for (const [said, cards] of [[{ state: "refused", reason: "no-access" }, 0], [{ state: "started", computer: "Cloud", organizationId: ORG, ...chat }, 0], [{ state: "failed", message: "Cloud didn't answer." }, 1]] as const) {
+        const s = await setup(); await s.carrier.connected(LAPTOP); s.deliver.mockResolvedValue(said as HandoverSent);
+        await s.ask(LAPTOP, { kind: "card", draft: work(), leftMs: 60_000 });
+        expect(s.shown.map(({ computer, repository }) => [computer, repository]), said.state).toEqual(Array.from({ length: cards }, () => ["Cloud", null]));
+      }
+    });
+
+    it("tells how a chat there stands and what it said, for the asking computer's organization, and holds a question only as long as asked", async () => {
+      const s = await setup(), read = { kind: "read", ...chat, messages: true, after: "m1", known: null, waitMs: 0 }; await s.carrier.connected(OFFICE);
+      const there: HandoverChat = { state: "idle", revision: "2", messages: [{ id: "m2", role: "assistant", text: "All pass.", createdAt: 5 }] }; s.cloud.read.mockResolvedValue(there);
+      expect((await s.ask(OFFICE, read)).answer()).toEqual({ chat: there });
+      expect(s.cloud.read.mock.calls[0]).toEqual([chat, true, { after: "m1", signal: expect.any(AbortSignal), organization: ORG }]);
+      s.cloud.read.mockImplementation((_at, _whole, { signal } = {}) => new Promise((_, reject) => { signal!.addEventListener("abort", () => reject(new Error("over"))); }));
+      const held = await s.ask(OFFICE, { ...read, messages: false, after: null, known: "working", waitMs: 20 });
+      expect(s.cloud.read.mock.calls.at(-1)![2]).toMatchObject({ known: "working" });
+      await vi.waitFor(() => expect(held.answer()).toEqual({ chat: { state: "working", revision: "", messages: [] } }));
+      s.cloud.read.mockRejectedValue(new HandoverRefused("That work isn't here.", true)); expect((await s.ask(OFFICE, read)).answer()).toEqual({ chat: null });
+      s.cloud.read.mockRejectedValue(new HandoverRefused("Cloud is busy right now.")); expect((await s.ask(OFFICE, read)).answer()).toEqual({ away: true });
+    });
+
+    it("brings only as much of a chat as one answer may, and says that there is more", async () => {
+      const s = await setup(); await s.carrier.connected(LAPTOP);
+      const long = (id: string, length: number) => ({ id, role: "assistant" as const, text: "a".repeat(length), createdAt: 1 });
+      s.cloud.read.mockResolvedValue({ state: "idle", revision: "9", messages: [long("a", 100_000), ...["b", "c", "d", "e"].map(id => long(id, 60_000))] });
+      const { chat: told } = (await s.ask(LAPTOP, { kind: "read", ...chat, messages: true, after: null, known: null, waitMs: 0 })).answer()!;
+      expect([told!.more, told!.messages.map(({ id, text, cut }) => [id, text.length, cut])]).toEqual([true, [["a", 65_536, true], ["b", 60_000, undefined], ["c", 60_000, undefined], ["d", 60_000, undefined]]]);
+    });
+
+    it("stops work there by its number, and never claims an end that nobody confirmed", async () => {
+      const s = await setup(), handoverId = randomUUID(), stop = async () => (await s.ask(OFFICE, { kind: "stop", computerId: "cloud", handoverId })).answer(); await s.carrier.connected(OFFICE);
+      s.cloud.stop.mockResolvedValueOnce({ result: "person-since" }); expect(await stop()).toEqual({ stop: "person-since" });
+      expect(s.cloud.stop.mock.calls[0]).toEqual([handoverId, ORG]);
+      s.cloud.stop.mockRejectedValueOnce(new HandoverRefused("That work isn't here.", true)); expect(await stop()).toEqual({ stop: null });
+      s.cloud.stop.mockRejectedValueOnce(new HandoverRefused("Cloud didn't answer. The work there may still be running.")); expect(await stop()).toEqual({ away: true });
+      s.cloud.entitled = false; expect(await stop()).toEqual({ away: true });
+    });
   });
 });

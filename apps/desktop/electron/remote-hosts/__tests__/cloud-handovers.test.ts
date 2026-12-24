@@ -42,6 +42,19 @@ describe("Cloud as a place for an agent's work", () => {
     expect((await refused(says(404, "Organization not found"))).message).toBe("Organization not found");
   });
 
+  it("names the organization whose computer asks in every question, and says when Cloud doesn't have it", async () => {
+    const { place, request } = cloud(ok(asks)), at = { workspaceId: WORKSPACE, chatId: CHAT };
+    request.mockImplementation(async (method: string, path: string) => path.includes("/places") ? ok({ organizations }) : path.includes("/stop") ? ok({ result: "ended" }) : path.includes("/messages") ? ok({ data: [], hasMore: false }) : method === "GET" ? ok({ state: "idle", revision: "1" }) : ok(asks));
+    await place.row(ORG); await place.deliver(work, false, ORG); await place.read(at, true, { known: "working", after: "a b", organization: ORG }); await place.stop(CHAT, ORG);
+    const root = "/v1/cloud-v2/agent-handovers";
+    expect(request.mock.calls.map(([method, path]) => `${method} ${path.replace(root, "")}`)).toEqual([`GET /places?organization=${ORG}`, "POST ", `GET /places?organization=${ORG}`,
+      `GET /chats/${WORKSPACE}/${CHAT}?known=working&organization=${ORG}`, `GET /chats/${WORKSPACE}/${CHAT}/messages?limit=100&after=a+b&organization=${ORG}`, `POST /${CHAT}/stop?organization=${ORG}`]);
+    expect((request.mock.calls[1] as unknown[])[2]).toEqual({ handover: work, agreed: false, organization: ORG });
+    for (const [answer, gone] of [[says(404, "That work isn't here."), true], [says(403, "No"), false]] as const) {
+      await expect(cloud(answer).place.read(at, false)).rejects.toMatchObject({ gone }); await expect(cloud(answer).place.stop(CHAT)).rejects.toMatchObject({ gone });
+    }
+  });
+
   it("never sends the yes twice, and finds out what became of it", async () => {
     vi.useFakeTimers();
     const sent = async (agreed: boolean, ...answers: Parameters<typeof cloud>) => { const { place, asked } = cloud(...answers), answer = place.deliver(work, agreed); await vi.advanceTimersByTimeAsync(300_000); return [await answer, asked().filter(Boolean).length] as const; };
