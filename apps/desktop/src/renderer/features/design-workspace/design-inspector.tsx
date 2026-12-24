@@ -484,6 +484,7 @@ export function InspectorEditField({
   const focusValueRef = useRef(String(value));
   const skipCommitRef = useRef(false);
   const historyStep = useDesignHistoryStep();
+  const inCard = React.useContext(DesignCardContext);
   const unitMenuOpenRef = useRef(false);
   const commitIntentRef = useRef(0);
   const scrubCancelRef = useRef<(() => void) | null>(null);
@@ -990,8 +991,10 @@ export function InspectorEditField({
             applied ? "text-fg1" : "text-fg2",
             (suffix && !tokenShown) || showUnit ? "pr-1" : "pr-2",
           )}
-          onFocus={() => {
+          onFocus={(event) => {
             setFocused(true);
+            // A small box: a click on it is there to replace the value.
+            if (inCard) event.currentTarget.select();
             historyStep.drop();
             baselineRef.current = String(value);
             focusValueRef.current = String(value);

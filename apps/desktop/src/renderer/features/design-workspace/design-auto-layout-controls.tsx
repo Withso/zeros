@@ -20,6 +20,7 @@ import {
 } from "./design-icons";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -350,7 +351,7 @@ export function DesignAutoLayoutControls({
           ? renderField(label, dimension, relativeValue, presentation)
           : renderField(label, dimension, value(dimension), { ...presentation, geometry: true })}
         {/* The card names a sizing only where it isn't a plain number. */}
-        {cardRows && mode === "fixed" && !modeMixed ? null : <DropdownMenu>
+        {cardRows && !modeMixed && sizingWord(mode, axis) === SIZING_WORDS.fixed ? null : <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
@@ -633,8 +634,8 @@ export function DesignAutoLayoutControls({
             ) : alignment.auto ? (
               <DesignCardRow label="Gap">
                 <Tooltip label="Use a fixed gap">
-                  <button type="button" className="zd-field zd-card-word" disabled={disabled} aria-label="Gap: Auto"
-                    onClick={() => setSpacing("flex-start")}>Auto</button>
+                  <Button variant="ghost" size="compact" className="zd-field zd-card-word" disabled={disabled} aria-label="Gap: Auto"
+                    onClick={() => setSpacing("flex-start")}>Auto</Button>
                 </Tooltip>
               </DesignCardRow>
             ) : ownRow("Gap", mainGapProperty)}

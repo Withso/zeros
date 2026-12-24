@@ -133,14 +133,14 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await surface(page, "view", { zoom: 0.25, panX: 64, panY: 96 });
   await surface(page, "select", { frame: "home.html" });
   await canvas.focus();
-  await page.keyboard.press("s");
+  await page.keyboard.press("Shift+S");
   await expect.poll(async () => (await surface(page, "read")).propertiesOpen).toBe(true);
   await page.keyboard.press("l");
   await shown();
   const narrow = (await surface(page, "read")).propertiesOpen;
-  await page.keyboard.press("s");
+  await page.keyboard.press("Shift+S");
   await expect(card).toHaveCount(0);
-  check("in a narrow tab the card and the style take turns", !narrow && (await surface(page, "read")).propertiesOpen);
+  check("in a narrow tab the card and the full panel take turns", !narrow && (await surface(page, "read")).propertiesOpen);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await open("panelClosed");

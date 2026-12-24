@@ -148,7 +148,8 @@ export const DesignFloatingPanel = React.forwardRef<
       data-design-card={card ? "style" : undefined}
       data-aside={card ? "" : undefined}
       data-design-panel-view={layersExpanded ? "layers" : "properties"}
-      {...popoverBoundaryProps}
+      // A menu of the small card may be higher than the card.
+      {...(card ? null : popoverBoundaryProps)}
       {...(!visible && !card ? { inert: "", "aria-hidden": true } : {})}
       className={cn(
         card ? "zd-design-card" : "zd-design-floating-panel",

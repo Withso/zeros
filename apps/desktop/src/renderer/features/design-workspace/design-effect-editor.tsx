@@ -11,6 +11,7 @@ import { Blur, Box, DropShadow, InnerShadow, Minus, Plus, RotateCcw, TextShadow 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 import {
+  Button,
   Popover,
   PopoverAnchor,
   PopoverContent,
@@ -536,9 +537,9 @@ function EffectRow({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         {card ? (
-          <button type="button" className="zd-field zd-card-word" disabled={disabled} aria-label={`Edit ${label.toLocaleLowerCase()}`}>
+          <Button variant="ghost" size="compact" className="zd-field zd-card-word" disabled={disabled} aria-label={`Edit ${label.toLocaleLowerCase()}`}>
             {entry.shadow ? `${entry.shadow.blur}` : `${entry.radius ?? 0}`}
-          </button>
+          </Button>
         ) : (
           <InspectorIconButton
             label={`Edit ${label.toLocaleLowerCase()}`}
