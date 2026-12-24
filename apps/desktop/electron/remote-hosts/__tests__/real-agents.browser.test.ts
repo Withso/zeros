@@ -355,6 +355,8 @@ async function cursorPart(part: string, work: (window: AgentWindow, computer: Re
   } finally {
     const last = cost("cursor", computer);
     spent += last.usd;
+    // Said before the made-up home goes, also when a step failed: what the host compares with its own list.
+    say(`cursor: the tools the "${part}" chat saved: ${[...new Set(computer.cursorCalls())].sort().join(", ") || "none"}`);
     await close();
     const { signedOut, gone, elsewhere } = await computer.end();
     cleared.push(signedOut && gone);
