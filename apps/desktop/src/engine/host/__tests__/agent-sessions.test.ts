@@ -1655,22 +1655,19 @@ describe("host session modes and models", () => {
     expect(h.texts(wrong.turnId)).toEqual([HOST_MODE_RESET_TEXT]);
   });
 
-  it("runs on the provider's default model until its list is known, says so once, and applies the choice once it is", async () => {
-    const choices = choiceStore({ "chat-1": { modelId: "claude-opus" } });
+  it("keeps a chosen model from the first turn after a restart, before the provider has listed any, and drops it once its list no longer has it", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "claude-haiku" } });
     const h = harness({ choices });
     const one = await turn(h);
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default" });
-    expect(h.texts(one.turnId)).toEqual([HOST_MODEL_RESET_TEXT]);
-    // Kept for when the provider lists its models.
-    expect(choices.rows.get("chat-1")?.modelId).toBe("claude-opus");
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku" });
+    h.gateway.advertised = [{ value: "claude-opus", label: "Opus" }, { value: "claude-haiku", label: "Haiku" }];
     const two = await turn(h);
-    expect(h.texts(two.turnId)).toEqual([]);
+    expect([one, two].flatMap(({ turnId }) => h.texts(turnId))).toEqual([]);
+    expect(choices.rows.get("chat-1")?.modelId).toBe("claude-haiku");
     h.gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
     const three = await turn(h);
-    expect(three.sessionId).toBe(one.sessionId);
-    const calls = h.gateway.calls;
-    expect(calls.indexOf(`model:${one.sessionId}:claude-opus`)).toBeLessThan(calls.indexOf(`prompt:${one.sessionId}:${three.turnId}`));
-    expect(calls.indexOf(`model:${one.sessionId}:claude-opus`)).toBeGreaterThan(calls.indexOf(`prompt:${one.sessionId}:${two.turnId}`));
+    expect(h.texts(three.turnId)).toEqual([HOST_MODEL_RESET_TEXT]);
+    expect(choices.rows.get("chat-1")?.modelId).toBeNull();
   });
 
   it("saves a choice for the chat's next turn: the running turn keeps its mode, and the next one is changed before its prompt", async () => {
@@ -1819,12 +1816,11 @@ describe("host session modes and models", () => {
     await h.done(turnId);
   });
 
-  it("lists the models the provider's adapter knows, without starting anything, as their own ids", async () => {
+  it("lists the models the provider's adapter knows, without starting anything, as their own ids, under the catalog's names", async () => {
     const h = harness();
-    expect(await h.sessions.models("claude")).toBeNull();
+    expect(await h.sessions.models("opencode")).toBeNull();
     expect(h.created).not.toHaveBeenCalled();
     await turn(h);
-    expect(await h.sessions.models("claude")).toBeNull();
     h.gateway.advertised = [
       { value: "claude-opus-5[1m]", label: "Opus (1M context)", effortLevels: ["low", "high"] },
       { value: "claude-opus-5[1m]", label: "Duplicate" },
@@ -1832,11 +1828,68 @@ describe("host session modes and models", () => {
       { value: "has space", label: "Invalid id" },
       { value: "claude-haiku", label: "", effortLevels: ["bad effort"] },
     ];
-    expect(await h.sessions.models("claude")).toEqual([
-      { id: "claude-opus-5[1m]", name: "Opus (1M context)", efforts: ["low", "high"] },
-      { id: "claude-haiku", name: "claude-haiku" },
-    ]);
+    const only = [{ id: "claude-opus-5[1m]", name: "Claude Opus 5", efforts: ["low", "high"] }, { id: "claude-haiku", name: "claude-haiku" }];
+    expect((await h.sessions.models("claude"))!.slice(-2)).toEqual(only);
+    // As Claude 2.1.356 lists them: its default first, under the same id as Opus, and catalog ids without `[1m]`.
+    h.gateway.advertised = [
+      { value: "claude-opus-5-6", label: "Default (recommended)" }, { value: "claude-opus-5-6", label: "Opus" },
+      { value: "claude-fable-5-2", label: "Fable" }, { value: "claude-sonnet-5-6", label: "Sonnet" }, { value: "claude-haiku-5-5", label: "Haiku" },
+    ];
+    const names = (await h.sessions.models("claude"))!.map(model => model.name);
+    expect(names).toEqual(expect.arrayContaining(["Claude Opus 5.6", "Claude Fable 5.2", "Claude Sonnet 5.6", "Claude Haiku 5.5"]));
+    expect([names.filter(name => !name.startsWith("Claude ")), new Set(names).size]).toEqual([[], names.length]);
     expect(await h.sessions.models("opencode")).toBeNull();
+  });
+
+  it("offers the catalog models their program knows: Claude's also beside its own list, which names only the newest, and Codex's until its account's list is there", async () => {
+    const choices = choiceStore();
+    const h = harness({ choices });
+    const before = await h.sessions.models("claude");
+    expect(h.created).not.toHaveBeenCalled();
+    expect(before).toContainEqual({ id: "claude-fable-5-2", name: "Claude Fable 5.2" });
+    expect(before).toContainEqual({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" });
+    const ids = before!.map(model => model.id);
+    // Needs Claude 2.1.354; the harness's program is 2.1.341.
+    expect(ids).not.toContain("claude-opus-5-6");
+    expect(ids.filter(id => id.includes("["))).toEqual([]);
+    expect(new Set(ids).size).toBe(ids.length);
+    const codex = (await h.sessions.models("codex"))!.map(model => model.id);
+    expect(codex).toContain("gpt-6.3-astra");
+    // Offered only once the provider's own list has it.
+    expect(codex).not.toContain("gpt-daybreak-blue-latest");
+    expect([await h.sessions.models("cursor"), await h.sessions.models("opencode")]).toEqual([null, null]);
+    expect(await h.sessions.chooseModel("chat-1", "claude", "claude-opus-5-6")).toBe("invalid");
+    expect(await h.sessions.chooseModel("chat-1", "claude", "claude-fable-5-2[1m]")).toBe("invalid");
+    expect(await h.sessions.chooseModel("chat-1", "claude", "claude-haiku-5-5")).toBe("saved");
+    const one = await turn(h);
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku-5-5" });
+    expect(h.texts(one.turnId)).toEqual([]);
+
+    // Claude's own list adds what the catalog doesn't know, and takes away nothing: an older model runs on, also after it is there.
+    expect(await h.sessions.chooseModel("chat-2", "claude", "claude-fable-5-2")).toBe("saved");
+    h.gateway.advertised = [{ value: "claude-haiku-5-5", label: "Haiku", effortLevels: ["low"] }, { value: "claude-next", label: "Next" }];
+    const after = (await h.sessions.models("claude"))!;
+    expect(after.map(model => model.id)).toEqual([...ids, "claude-next"]);
+    expect(after).toContainEqual({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5", efforts: ["low"] });
+    const two = await turn(h, { chatId: "chat-2" });
+    expect([h.texts(two.turnId), h.gateway.sessions.at(-1)!.opts.env]).toEqual([[], { ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-fable-5-2" }]);
+    expect(await h.sessions.chooseModel("chat-3", "claude", "claude-next")).toBe("saved");
+    await turn(h, { chatId: "chat-3" });
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-next" });
+
+    // Codex's list says what the account may use, so it replaces the catalog's, and what it doesn't have is dropped at the next turn.
+    h.gateway.advertised = null;
+    expect(await h.sessions.chooseModel("chat-4", "codex", "gpt-6.3-astra")).toBe("saved");
+    h.gateway.advertised = [{ value: "gpt-6-sol", label: "Sol" }];
+    expect(await h.sessions.models("codex")).toEqual([{ id: "gpt-6-sol", name: "GPT-6 Sol" }]);
+    expect(await h.sessions.chooseModel("chat-5", "codex", "gpt-6.3-astra")).toBe("invalid");
+    const four = await turn(h, { chatId: "chat-4", provider: "codex" });
+    expect([h.texts(four.turnId), choices.rows.get("chat-4")?.modelId]).toEqual([[HOST_MODEL_RESET_TEXT], null]);
+
+    // Nothing to offer from the catalog for a provider that can't run here.
+    const none = harness({ runtime: false, choices: choiceStore() });
+    expect(await none.sessions.models("claude")).toBeNull();
+    expect(await none.sessions.chooseModel("chat-1", "claude", "claude-haiku-5-5")).toBe("not-available");
   });
 });
 

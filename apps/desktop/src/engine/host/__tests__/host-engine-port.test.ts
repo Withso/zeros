@@ -2358,8 +2358,12 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(await choose("AGENT_SET_MODE", { modeId: "bypass" })).toEqual({ ok: false, reason: "invalid-params" });
       expect(await choose("AGENT_SET_MODE", { modeId: "read-only" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
       expect(await choose("AGENT_SET_MODE", { modeId: "plan" })).toEqual({ ok: true, result: { modeId: "plan", appliesTo: "next-turn" } });
-      // No list yet: the provider hasn't run since the host started.
-      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+      // Not run since the host started: the catalog's models its program knows, until the provider lists its own.
+      const offered = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
+      const catalog = (offered as { result: { agents: Array<{ models?: Array<{ id: string; name: string }> }> } }).result.agents[0]!.models;
+      expect(catalog).toContainEqual({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" });
+      expect(catalog?.map(model => model.id)).not.toContain("claude-opus-5-6");
+      expect(await choose("AGENT_SET_MODEL", { modelId: "claude-opus" })).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
 
       const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "plan it" }) as { turnId: string };
       await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
@@ -2381,7 +2385,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       const list = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: { models: true } } });
       expect(list).toMatchObject({ ok: true, result: { agents: [{
         provider: "claude", permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
-        models: [{ id: "claude-opus", name: "Opus" }],
+        models: expect.arrayContaining([{ id: "claude-opus", name: "Opus" }, { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }]),
       }] } });
       const plain = await a.client.call("read", { request: { principal: a.principal, operation: "agents.list", params: {} } });
       expect((plain as { result: { agents: object[] } }).result.agents[0]).not.toHaveProperty("models");
