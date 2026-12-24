@@ -37,7 +37,7 @@ export type CloudHandoverReply =
   | { state: "ask"; organization: { id: string; name: string; personal: boolean } }
   | { state: "refused"; reason: AgentHandoverRefusal }
   /** `dropped`: it never started, and won't. */
-  | { state: "queued" | "running" | "started" | "dropped"; workspaceId: string; chatId: string };
+  | { state: "queued" | "running" | "started" | "dropped"; organizationId: string; workspaceId: string; chatId: string };
 class Refused extends Error { constructor(readonly reason: AgentHandoverRefusal) { super(reason); } }
 /** Everything was checked and written; nothing of it stays. */
 class Rehearsed extends Error {}
@@ -68,7 +68,8 @@ export class CloudAgentHandovers {
     try {
       const organizationId = await this.begin(user, handover, digest, agreed);
       if (agreed) return (await this.begun(user, handoverId, digest))!;
-      return { state: "ask", organization: await this.organization(organizationId) };
+      const { id, name, personal } = await this.organization(organizationId);
+      return { state: "ask", organization: { id, name, personal } };
     } catch (error) {
       if (error instanceof Refused) return { state: "refused", reason: error.reason };
       if (error instanceof HttpError && error.code === "stopped_by_person") return { state: "refused", reason: "stopped-by-person" };
@@ -80,14 +81,14 @@ export class CloudAgentHandovers {
 
   /** What became of it, by its number. The same number for other work is refused, also when it is the same person's. */
   private async begun(user: AuthedUser, id: string, digest: string): Promise<CloudHandoverReply | null> {
-    const row = (await this.read<{ user_id: string; hash: string; workspace_id: string; chat_id: string; state: string }>(
-      `SELECT creator_user_id AS user_id,payload_hash AS hash,workspace_id,chat_id,state FROM cloud_v2_prompt_outbox
+    const row = (await this.read<{ user_id: string; hash: string; org_id: string; workspace_id: string; chat_id: string; state: string }>(
+      `SELECT p.creator_user_id AS user_id,p.payload_hash AS hash,w.org_id,p.workspace_id,p.chat_id,p.state FROM cloud_v2_prompt_outbox p JOIN cloud_v2_workspaces w ON w.id=p.workspace_id
        WHERE sender_credential_kind='agent_handover' AND sender_credential_id=$1`, [id])).rows[0];
     if (!row) return null;
     if (row.user_id !== user.id) return { state: "refused", reason: "other-person" };
     if (row.hash !== handoverHash(digest)) throw new HttpError(409, "idempotency_conflict", "This number belongs to other work.");
     return { state: ["queued", "inboxed"].includes(row.state) ? "queued" : ["dispatching", "accepted"].includes(row.state) ? "running"
-      : row.state === "cancelled" ? "dropped" : "started", workspaceId: row.workspace_id, chatId: row.chat_id };
+      : row.state === "cancelled" ? "dropped" : "started", organizationId: row.org_id, workspaceId: row.workspace_id, chatId: row.chat_id };
   }
 
   /** All of it in one transaction. Without the person's yes it is undone at its end. */
@@ -131,7 +132,7 @@ export class CloudAgentHandovers {
   }
 
   private async organization(id: string) {
-    return (await this.read<{ id: string; name: string; personal: boolean }>("SELECT id,name,is_personal AS personal FROM organizations WHERE id=$1", [id])).rows[0]!;
+    return (await this.read<{ id: string; name: string; personal: boolean; own_projects: boolean }>("SELECT id,name,is_personal AS personal,cloud_personal_projects_allowed AS own_projects FROM organizations WHERE id=$1", [id])).rows[0]!;
   }
 
   /** The repository's name, where this person may start work from it by what the database knows. */
@@ -141,6 +142,7 @@ export class CloudAgentHandovers {
     if (!projects) { if (repository) return repository; throw new Refused("no-access"); }
     const project = projectId ? await projects.get(organizationId, userId, projectId) : await projects.forRepository(organizationId, userId, repository!);
     if (!project) throw new HttpError(409, "repository_not_in_project", "Add this repository to a project first.");
+    if (project.level === "personal" && !(await this.organization(organizationId)).own_projects) throw new HttpError(409, "project_unavailable", "This project is no longer available to you in the cloud.");
     return project.repositories[0]!.repository;
   }
 

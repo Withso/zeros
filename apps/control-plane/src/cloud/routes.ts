@@ -1,6 +1,7 @@
 // Cloud workspace v2 HTTP API under /v1, so the normal authentication
 // middleware always sets c.get("user"). Execution authority belongs to the persisted rollout mode.
 import { createCloudAgentHandoverRoutes, type CloudAgentHandovers } from "./agent-handovers.js";
+import { createCloudAgentHandoverReadRoutes, type CloudAgentHandoverReads } from "./agent-handover-reads.js";
 import { CLOUD_V2_AGENTS } from "./agent-providers.js";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "./github-pr-contract.js";
 import { labelRequestOperation } from "../request-timing.js";
@@ -134,6 +135,7 @@ export type CloudV2RouteDeps = {
   promptOutbox?: boolean;
   /** CLOUD_V2_AGENT_HANDOVERS: work from an agent on one of the person's computers (agent-handovers.ts). */
   agentHandovers?: CloudAgentHandovers;
+  agentHandoverReads?: CloudAgentHandoverReads;
   /** CLOUD_V2_HISTORY_TAIL_RANGE: messages.range answers `{ tail }`, and history replies say so. */
   historyTailRange?: boolean;
   computers: Pick<CloudV2Computers, "requireMember" | "requireAdmin" | "overview" | "enqueue" | "buildConfigured" | "buildSourceTargets" | "saveRecipe" | "discardRecipe" | "reactivate" | "log" | "logRepositories" | "ensureBase" | "baseState">
@@ -319,6 +321,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
       await deps.store.promptContext(id, userId);
     }, admitted));
     if (deps.agentHandovers) app.route("/", createCloudAgentHandoverRoutes(deps.agentHandovers));
+    if (deps.agentHandoverReads) app.route("/", createCloudAgentHandoverReadRoutes(deps.agentHandoverReads));
   }
   const json = bodyLimit({ maxSize: 16 * 1024, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } }, 413) });
   const { create: createWorkspace, buildRepository, computerUnavailable } = createCloudWorkspaceOperations(deps);

@@ -47,7 +47,7 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     const handover = work({ from: { chat: { ...lead, chatId: "helper" }, title: null, depth: 1, mode: "ask" }, handOns: 5 }), before = await everything(), numbers = await counters();
     expect(await send(handover)).toEqual([200, { state: "ask", organization: { id: f.organizationId, name: expect.any(String), personal: false } }]);
     expect([await everything(), await counters()]).toEqual([before, numbers]);
-    const begun = { state: "queued", workspaceId: f.workspace.id, chatId: handover.handoverId };
+    const begun = { state: "queued", organizationId: f.organizationId, workspaceId: f.workspace.id, chatId: handover.handoverId };
     const both = await Promise.all([send(handover, true), send(handover, true)]);
     expect(both).toEqual([[200, begun], [200, begun]]);
     expect(await send(handover, true)).toEqual([200, begun]);
@@ -96,7 +96,7 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     expect([await outbox(handover.handoverId), (await pool.query("SELECT count(*)::int AS n FROM cloud_v2_workspaces")).rows[0].n]).toEqual([[], before]);
     const both = await Promise.all([send(handover, true), send(handover, true)]), [, begun] = both[0]!;
     expect(both).toEqual([[200, begun], [200, begun]]);
-    expect(begun).toEqual({ state: "queued", workspaceId: expect.any(String), chatId: handover.handoverId });
+    expect(begun).toEqual({ state: "queued", organizationId: f.organizationId, workspaceId: expect.any(String), chatId: handover.handoverId });
     expect(await send(handover, true)).toEqual([200, begun]);
     expect((await pool.query("SELECT name,creator_user_id FROM cloud_v2_workspaces WHERE id=$1", [begun.workspaceId])).rows).toEqual([{ name: "Launch benchmarks", creator_user_id: f.creator.id }]);
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_workspaces")).rows[0].n).toBe(before + 1);
@@ -205,7 +205,7 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     expect([await everything(), fetcher.mock.calls.length]).toEqual([before, asked]);
     for (const handover of makes) {
       const [status, begun] = await send(handover, true);
-      expect([status, begun]).toEqual([200, { state: "queued", workspaceId: expect.any(String), chatId: handover.handoverId }]);
+      expect([status, begun]).toEqual([200, { state: "queued", organizationId: f.organizationId, workspaceId: expect.any(String), chatId: handover.handoverId }]);
       expect((await outbox(handover.handoverId))[0]).toMatchObject({ execution_authority: { signatureVersion: 3 }, sender_credential_kind: "agent_handover" });
       expect((await pool.query("SELECT execution_mode FROM cloud_v2_workspaces WHERE id=$1", [begun.workspaceId])).rows[0].execution_mode).toBe("active");
     }
