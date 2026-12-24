@@ -2,6 +2,7 @@ package build.zeros.home
 
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -51,6 +53,8 @@ import build.zeros.core.home.GroupKey
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -67,6 +71,7 @@ internal fun ReorderList(
     val haptics = LocalHapticFeedback.current
     val order = remember { SectionOrder(sections, list, haptics) }
     LaunchedEffect(sections) { order.take(sections) }
+    LaunchedEffect(order.dragged) { if (order.dragged != null) order.scrollAlong() }
     val arrange by rememberUpdatedState(onArrange)
     val scope = rememberCoroutineScope()
     // One line each, so all rows are equally high.
@@ -87,7 +92,7 @@ internal fun ReorderList(
                 onGrip = {
                     val drop: () -> Unit = {
                         arrange(order.keys)
-                        scope.launch { order.settle() }
+                        order.drop(scope)
                     }
                     detectVerticalDragGestures({ order.start(key) }, drop, drop) { change, by ->
                         change.consume()
@@ -96,7 +101,7 @@ internal fun ReorderList(
                 },
                 modifier =
                     if (order.dragged == key) {
-                        Modifier.zIndex(1f).graphicsLayer { translationY = order.offset }
+                        Modifier.zIndex(1f).graphicsLayer { translationY = order.shownOffset }
                     } else {
                         Modifier.animateItem()
                     }.height(height),
@@ -117,18 +122,32 @@ private class SectionOrder(
         private set
 
     /** How far the dragged section is from its place. */
-    var offset by mutableFloatStateOf(0f)
-        private set
+    private var offset by mutableFloatStateOf(0f)
+
+    /** As far as the list reaches on screen, while the finger may be beyond it. */
+    val shownOffset: Float
+        get() {
+            val row = row ?: return offset
+            val end = list.layoutInfo.viewportEndOffset - row.offset - row.size
+            return if (end < -row.offset) offset else offset.coerceIn(-row.offset.toFloat(), end.toFloat())
+        }
+
+    private val row get() = list.layoutInfo.visibleItemsInfo.find { it.key == dragged?.id }
+    private var height = 1f
+    private var saved = sections
+    private var settling: Job? = null
 
     /** Archived stays last. */
     val keys: List<GroupKey> get() = sections.map { it.key } - GroupKey.Archived
     val places: IntRange get() = keys.indices
 
     fun take(saved: List<ArrangedGroup>) {
+        this.saved = saved
         if (dragged == null || saved.map { it.key } == sections.map { it.key }) sections = saved
     }
 
     fun start(key: GroupKey) {
+        settling?.cancel()
         dragged = key
         offset = 0f
     }
@@ -137,10 +156,13 @@ private class SectionOrder(
         by: Float,
         height: Float,
     ) {
+        this.height = height
         val from = keys.indexOf(dragged)
-        if (from < 0) return
+        val visible = list.layoutInfo.visibleItemsInfo
+        if (from < 0 || visible.isEmpty()) return
         val moved = (offset + by).coerceIn(-from * height, (places.last - from) * height)
-        val to = from + (moved / height).roundToInt()
+        // Off the screen the row would lose the finger.
+        val to = (from + (moved / height).roundToInt()).coerceIn(visible.first().index, visible.last().index)
         offset = moved - (to - from) * height
         if (to != from) {
             move(from, to)
@@ -157,10 +179,25 @@ private class SectionOrder(
         sections = sections.toMutableList().apply { add(to, removeAt(from)) }
     }
 
+    /** While a section is held beyond an edge, the list comes along, faster the farther it is. */
+    suspend fun scrollAlong() {
+        while (true) {
+            withFrameNanos {}
+            val beyond = (offset - shownOffset) * SCROLL_SHARE
+            // Under half a row, so the section itself never leaves the screen.
+            if (beyond != 0f) drag(list.scrollBy(beyond.coerceIn(-height / 2, height / 2)), height)
+        }
+    }
+
     /** Lets go of the section, which slides into its place. */
-    suspend fun settle() {
-        animate(offset, 0f) { value, _ -> offset = value }
-        dragged = null
+    fun drop(scope: CoroutineScope) {
+        settling =
+            scope.launch {
+                animate(shownOffset, 0f) { value, _ -> offset = value }
+                dragged = null
+                // A section that came or went meanwhile.
+                if (saved.map { it.key }.toSet() != sections.map { it.key }.toSet()) sections = saved
+            }
     }
 }
 
@@ -229,3 +266,6 @@ private fun SectionRow(
         )
     }
 }
+
+/** The part of the way beyond the edge that the list scrolls in each frame. */
+private const val SCROLL_SHARE = .15f

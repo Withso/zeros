@@ -53,12 +53,15 @@ public fun ZerosTextField(
     placeholder: String,
     modifier: Modifier = Modifier,
     imeAction: ImeAction = ImeAction.Search,
+    /** The person pressed the keyboard's own button for the action. */
+    onImeAction: () -> Unit = {},
 ) {
     BasicTextField(
         state,
         modifier,
         textStyle = ZerosType.body.copy(color = ZerosColors.fg1),
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = imeAction),
+        onKeyboardAction = { onImeAction() },
         lineLimits = TextFieldLineLimits.SingleLine,
         cursorBrush = SolidColor(ZerosColors.accent),
         decorator = { field ->

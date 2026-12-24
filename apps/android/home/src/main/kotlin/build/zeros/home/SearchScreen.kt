@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.input.TextFieldState
@@ -22,8 +22,13 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,12 +43,15 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import build.zeros.core.home.Connection
+import build.zeros.core.home.HomeContent
 import build.zeros.core.home.HomeRow
 import build.zeros.core.home.HomeState
 import build.zeros.design.ZerosChip
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosFieldBox
 import build.zeros.design.ZerosIconButton
+import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosTextField
 import build.zeros.design.ZerosType
 import java.time.ZonedDateTime
@@ -59,6 +67,9 @@ internal fun SearchResults(
     words: String,
     repository: String?,
     onRepository: (String?) -> Unit,
+    list: LazyListState,
+    connection: Connection,
+    reading: Reading,
     now: ZonedDateTime,
     onOpen: (HomeRow) -> Unit,
     modifier: Modifier = Modifier,
@@ -68,12 +79,28 @@ internal fun SearchResults(
     val chosen = repositories.find { it.equals(repository, ignoreCase = true) }
     val rows =
         remember(state, words, chosen) { if (words.isBlank()) state.recent(chosen) else state.search(words, chosen) }
+    // Another question starts at the first answer.
+    val question = "${chosen.orEmpty()} ${words.trim()}"
+    var asked by rememberSaveable { mutableStateOf(question) }
+    DisposableEffect(question) {
+        if (question != asked) list.requestScrollToItem(0)
+        asked = question
+        onDispose {}
+    }
     Column(modifier) {
         if (repositories.isNotEmpty()) RepositoryChips(repositories, chosen, onRepository)
         Box(Modifier.weight(1f)) {
             if (rows.isNotEmpty()) {
-                Results(rows, state, hasHeading = words.isBlank(), now, onOpen)
-            } else if (words.isNotBlank()) {
+                Results(rows, state, hasHeading = words.isBlank(), list, now, onOpen)
+            } else if (state.content == HomeContent.Unavailable) {
+                ZerosQuiet(
+                    text = stringResource(connection.missed),
+                    action = stringResource(R.string.home_try_again),
+                    busy = reading.place != null,
+                    above = topBarHeight(),
+                    onAction = { reading.start(Reading.Place.Button) },
+                )
+            } else if (words.isNotBlank() && state.content != HomeContent.Loading) {
                 NothingFound(words.trim())
             }
         }
@@ -85,20 +112,20 @@ private fun Results(
     rows: List<HomeRow>,
     state: HomeState,
     hasHeading: Boolean,
+    list: LazyListState,
     now: ZonedDateTime,
     onOpen: (HomeRow) -> Unit,
 ) {
-    val list = rememberLazyListState()
     val focus = LocalFocusManager.current
     LaunchedEffect(list) {
         // Whoever scrolls wants to see more than what fits above the keyboard.
         snapshotFlow { list.isScrollInProgress }.collect { if (it) focus.clearFocus() }
     }
-    LaunchedEffect(hasHeading, rows.first().id) { list.scrollToItem(0) }
+    KeepPlace(list, remember(rows, hasHeading) { listOfNotNull(RECENT.takeIf { hasHeading }) + rows.map { it.id } })
     val look = state.view.rowLook
     LazyColumn(Modifier.fillMaxSize().fadingEnd(), list, PaddingValues(bottom = 28.dp)) {
         if (hasHeading) {
-            item {
+            item(RECENT) {
                 Text(
                     stringResource(R.string.home_recent),
                     Modifier
@@ -161,6 +188,7 @@ internal fun SearchField(
     focus: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
+    val manager = LocalFocusManager.current
     ZerosFieldBox(modifier.padding(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 8.dp)) {
         Icon(
             painterResource(DesignR.drawable.ic_search),
@@ -172,6 +200,8 @@ internal fun SearchField(
             query,
             stringResource(R.string.home_search_field),
             Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus),
+            // The answers are there already.
+            onImeAction = { manager.clearFocus() },
         )
         if (query.text.isNotEmpty()) {
             ZerosIconButton(
@@ -184,3 +214,5 @@ internal fun SearchField(
         }
     }
 }
+
+private const val RECENT = "recent"

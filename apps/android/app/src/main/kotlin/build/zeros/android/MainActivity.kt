@@ -59,7 +59,12 @@ class MainActivity : ComponentActivity() {
                     onStartOver = model::startOver,
                     onUpdate = update::start,
                     onLeave = { moveTaskToBack(true) },
-                ) { person -> home?.let { AccountScreen(it, person, isBusy, model::signOut) } }
+                ) { person ->
+                    // After a change of the account, the last one's home may end a moment later.
+                    home?.takeIf { it.accountId == person.id }?.let {
+                        AccountScreen(it, person, isBusy, model::signOut)
+                    }
+                }
             }
         }
     }

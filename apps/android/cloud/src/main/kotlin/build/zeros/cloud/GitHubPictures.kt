@@ -1,8 +1,6 @@
 package build.zeros.cloud
 
 import build.zeros.core.home.AccountPictures
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -26,30 +24,40 @@ public class GitHubPictures internal constructor(
             .callTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .build()
 
-    override suspend fun read(account: String): ByteArray? =
-        runInterruptible(Dispatchers.IO) {
-            val first =
-                gitHub
-                    .newBuilder()
-                    .addPathSegment("$account.png")
-                    .addQueryParameter("size", "120")
-                    .build()
-            follow(first, REDIRECTS)
+    override suspend fun read(account: String): ByteArray? {
+        var url =
+            gitHub
+                .newBuilder()
+                .addPathSegment("$account.png")
+                .addQueryParameter("size", "120")
+                .build()
+        repeat(REQUESTS) {
+            when (val answer = client.newCall(Request.Builder().url(url).build()).await(::answer)) {
+                is Answer.Picture -> return answer.file
+                is Answer.Elsewhere -> url = answer.url
+            }
         }
+        throw IOException("GitHub never named the picture")
+    }
+
+    private sealed interface Answer {
+        class Picture(
+            val file: ByteArray?,
+        ) : Answer
+
+        class Elsewhere(
+            val url: HttpUrl,
+        ) : Answer
+    }
 
     /** GitHub answers with where the picture is: on its own servers, or it isn't asked for. */
-    private fun follow(
-        url: HttpUrl,
-        redirects: Int,
-    ): ByteArray? {
-        client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-            val next = response.header("Location")?.takeIf { response.isRedirect }?.let(url::resolve)
-            return when {
-                next != null && redirects > 0 && allows(next) -> follow(next, redirects - 1)
-                response.code == OK -> response.picture()
-                response.code == NOT_FOUND -> null
-                else -> throw IOException("GitHub answered with ${response.code}")
-            }
+    private fun answer(response: Response): Answer {
+        val next = response.header("Location")?.takeIf { response.isRedirect }?.let(response.request.url::resolve)
+        return when {
+            next != null && allows(next) -> Answer.Elsewhere(next)
+            response.code == OK -> Answer.Picture(response.picture())
+            response.code == NOT_FOUND -> Answer.Picture(file = null)
+            else -> throw IOException("GitHub answered with ${response.code}")
         }
     }
 
@@ -60,7 +68,7 @@ public class GitHubPictures internal constructor(
 
     internal companion object {
         private const val TIMEOUT_SECONDS = 20L
-        private const val REDIRECTS = 3
+        private const val REQUESTS = 4
         private const val LARGEST = 1_000_000L
         private const val OK = 200
         private const val NOT_FOUND = 404

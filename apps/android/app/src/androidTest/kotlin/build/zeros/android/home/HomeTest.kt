@@ -10,18 +10,24 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsEqualTo
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -64,7 +70,10 @@ class HomeTest {
 
     @Test
     fun aHeadingFoldsItsGroup() {
-        press("zeros, 4 workspaces")
+        val heading = compose.onNodeWithContentDescription("zeros, 4 workspaces")
+        heading.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Collapse))
+        heading.performClick()
+        heading.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
         gone(REMOTE)
         press("zeros, 4 workspaces")
         seen(REMOTE)
@@ -259,6 +268,59 @@ class HomeTest {
         seen("Plan, ask, build…")
     }
 
+    @Test
+    fun whatIsAskedInSearchStaysThere() {
+        press("Search")
+        tap("0colors")
+        field().performTextInput("pal")
+        field().performImeAction()
+        field().assertIsNotFocused()
+        press("Home")
+        press("Search")
+        seen("pal")
+        seen("Palette export")
+        compose.onNodeWithText("0colors").assertIsSelected()
+        press(ACCOUNT)
+        tap("Settings")
+        back()
+        seen("Palette export")
+        press(ACCOUNT)
+        tap("Withso")
+        seen("Plan, ask, build…")
+    }
+
+    @Test
+    fun searchDoesNotTakeWhatWasNeverReadForNothing() {
+        press("Search")
+        field().performTextInput("pal")
+        home.state = HomeSamples.state(emptyList(), HomeContent.Loading)
+        gone("No results for “pal”")
+        home.state = HomeSamples.state(emptyList(), HomeContent.Unavailable)
+        seen("Couldn’t load your workspaces")
+        tap("Try again")
+        compose.waitForIdle()
+        assertEquals(listOf("refresh"), home.done)
+        home.state = HomeSamples.state(listOf(HomeSamples.parity))
+        seen("No results for “pal”")
+    }
+
+    /** By itself a list goes with its first row. */
+    @Test
+    fun theListStaysWhenTheRowAtItsTopMovesAway() {
+        home.view = HomeView(grouping = HomeGrouping.None, needsYouOnTop = false)
+        scrollUnder(REMOTE)
+        val before = compose.onNodeWithText("Palette export").getUnclippedBoundsInRoot().top
+        val latest = HomeSamples.remote.copy(updatedAt = HomeSamples.NOW.toInstant())
+        home.state = home.state.copy(rows = listOf(latest) + HomeSamples.active.filter { it.name != REMOTE })
+        compose.waitForIdle()
+        gone(REMOTE)
+        compose
+            .onNodeWithText("Palette export")
+            .getUnclippedBoundsInRoot()
+            .top
+            .assertIsEqualTo(before, "its place")
+    }
+
     /** As when the phone is turned, or when Android ended the app in the background. */
     @Test
     fun whatIsOpenStaysOpen() {
@@ -305,6 +367,49 @@ class HomeTest {
         }
         compose.waitForIdle()
         assertEquals(listOf("zeros", "Zeros-Internal", "0colors"), sections())
+    }
+
+    /** With more sections than fit, the list comes along. */
+    @Test
+    fun aSectionCanBeDraggedFarBeyondTheScreen() {
+        val many =
+            (10..39).map { number ->
+                HomeSamples.cities.run {
+                    copy(workspace = workspace.copy(id = "workspace-$number", repository = "example/project-$number"))
+                }
+            }
+        home.state = HomeSamples.state(many)
+        openReorder()
+        compose.mainClock.autoAdvance = false
+        compose.onRoot().performTouchInput {
+            down(Offset(28.dp.toPx(), (64 + 28).dp.toPx()))
+            repeat(20) { moveBy(Offset(0f, 60.dp.toPx())) }
+        }
+        repeat(100) {
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+        }
+        compose.onNodeWithContentDescription("project-10, 1 workspace").assertIsDisplayed()
+        compose.onRoot().performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals("project-10", sections().last())
+        assertEquals((11..39).map { "project-$it" }, sections().dropLast(1))
+    }
+
+    @Test
+    fun theNextSectionCanBeTakenWhileTheLastOneSettles() {
+        openReorder()
+        compose.mainClock.autoAdvance = false
+        for ((row, way) in listOf(0 to 6, 2 to -6)) {
+            compose.onRoot().performTouchInput {
+                down(Offset(28.dp.toPx(), (64 + 56 * row + 28).dp.toPx()))
+                repeat(12) { moveBy(Offset(0f, way.dp.toPx())) }
+                up()
+            }
+            compose.mainClock.advanceTimeBy(50)
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(listOf("zeros", "0colors", "Zeros-Internal"), sections())
     }
 
     @Test
@@ -380,10 +485,34 @@ class HomeTest {
         assertEquals(listOf("enter organization-Zeros"), home.done)
     }
 
+    @Test
+    fun anOpenMenuGoesWithTheAccess() {
+        press(VIEW)
+        tap("Filter")
+        home.place = HomePlace.AccessEnded("Zeros")
+        seen("No access to Zeros")
+        assertFalse(compose.runOnUiThread { compose.activity.onBackPressedDispatcher.hasEnabledCallbacks() })
+        tap("Switch organization")
+        tap("Withso")
+        home.open(HomeSamples.organization("Withso"), HomeSamples.state())
+        seen(COORDINATOR)
+        gone("Unread only")
+    }
+
+    @Test
+    fun withoutAnotherOrganizationThePersonLooksForOne() {
+        home.organizations = emptyList()
+        home.place = HomePlace.AccessEnded("Withso")
+        seen("No access to Withso")
+        tap("Check again")
+        assertEquals(listOf("check again"), home.done)
+    }
+
     private fun openReorder() {
         press(VIEW)
         tap("Group")
         tap("Reorder sections")
+        seen("Done")
     }
 
     /** The order that was saved. */
@@ -399,6 +528,15 @@ class HomeTest {
             .boundsInRoot.top
 
     private fun field() = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetText))
+
+    /** Scrolls until the row is the first one on screen, a little of it above. */
+    private fun scrollUnder(name: String) {
+        val row = compose.onNodeWithText(name).getUnclippedBoundsInRoot()
+        compose.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) {
+            val _ = it(0f, with(compose.density) { (row.top - 64.dp + 10.dp).toPx() })
+        }
+        compose.waitForIdle()
+    }
 
     private fun pull() =
         compose.onNodeWithText(COORDINATOR).performTouchInput { swipeDown(centerY, centerY + 200.dp.toPx()) }

@@ -6,24 +6,18 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -48,19 +42,8 @@ import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosRefresh
 import build.zeros.design.ZerosTopBar
 import build.zeros.design.ZerosType
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
-
-/** What a read that the person asked for shows while it runs. */
-private enum class Read {
-    /** The loader above the list. */
-    Pulled,
-
-    /** The loader in the button of an empty screen. */
-    Button,
-}
 
 /** A screen without a list. */
 private class Quiet(
@@ -76,6 +59,7 @@ internal fun HomeScreen(
     connection: Connection,
     now: ZonedDateTime,
     list: LazyListState,
+    reading: Reading,
     hidesNotice: Boolean,
     actions: HomeActions,
     profile: Profile,
@@ -94,24 +78,7 @@ internal fun HomeScreen(
         }
 
     val scope = rememberCoroutineScope()
-    var read by remember { mutableStateOf<Read?>(null) }
-    val start = { next: Read ->
-        if (read == null) {
-            read = next
-            scope.launch {
-                try {
-                    coroutineScope {
-                        // Shorter, the loader would only flash.
-                        launch { delay(LEAST) }
-                        actions.refresh()
-                    }
-                } finally {
-                    read = null
-                }
-            }
-        }
-    }
-    val pull = { if (connection != Connection.Offline) start(Read.Pulled) }
+    val pull = { if (connection != Connection.Offline) reading.start(Reading.Place.List) }
 
     val quiet =
         when (state.content) {
@@ -141,18 +108,21 @@ internal fun HomeScreen(
                 }
             }
 
-            HomeContent.Empty -> {
+            HomeContent.Empty, HomeContent.OnlyArchived -> {
                 Quiet(if (hasCloud) R.string.home_empty else R.string.home_cloud_off)
             }
 
             HomeContent.Unavailable -> {
-                val isOffline = connection == Connection.Offline
-                Quiet(if (isOffline) R.string.home_offline else R.string.home_missed, R.string.home_try_again) {
-                    start(Read.Button)
-                }
+                Quiet(connection.missed, R.string.home_try_again) { reading.start(Reading.Place.Button) }
             }
         }
-    val notice = HomeNotice.of(state, connection, organization.isViewOnly).takeIf { read != Read.Pulled }
+    val notice =
+        HomeNotice
+            .of(
+                state,
+                connection,
+                organization.isViewOnly,
+            ).takeIf { reading.place != Reading.Place.List }
     val refresh = stringResource(R.string.home_refresh)
 
     Column {
@@ -164,7 +134,7 @@ internal fun HomeScreen(
         }
         Middle {
             ZerosRefresh(
-                isRefreshing = read == Read.Pulled,
+                isRefreshing = reading.place == Reading.Place.List,
                 onRefresh = pull,
                 label = stringResource(R.string.home_refreshing),
                 modifier =
@@ -203,7 +173,7 @@ internal fun HomeScreen(
                     }
 
                     else -> {
-                        val bars = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+                        val bars = topBarHeight()
                         // It doesn't scroll, but as a list it can be pulled down.
                         LazyColumn(Modifier.fillMaxSize()) {
                             item {
@@ -211,7 +181,7 @@ internal fun HomeScreen(
                                     text = stringResource(quiet.text),
                                     modifier = Modifier.fillParentMaxSize(),
                                     action = quiet.action?.let { stringResource(it) },
-                                    busy = read == Read.Button,
+                                    busy = reading.place == Reading.Place.Button,
                                     above = if (notice == null) bars else bars + 48.dp,
                                     onAction = quiet.onAction,
                                 )
@@ -259,5 +229,3 @@ private fun rememberNames(): Comparator<String> {
         Comparator(collator::compare)
     }
 }
-
-private const val LEAST = 500L

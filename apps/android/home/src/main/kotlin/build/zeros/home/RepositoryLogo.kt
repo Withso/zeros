@@ -32,14 +32,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.zeros.core.home.RepositoryIcon
 import build.zeros.design.ZerosColors
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The icons of the repositories on screen, with every picture decoded once. */
 internal class RepositoryLogos(
     private val icons: State<Map<String, RepositoryIcon>>,
+    private val scope: CoroutineScope,
     val look: (String) -> Unit,
 ) {
+    private val begun = mutableSetOf<RepositoryIcon.Picture>()
     private val pictures = mutableStateMapOf<RepositoryIcon.Picture, ImageBitmap?>()
 
     fun icon(repository: String): RepositoryIcon? = icons.value[repository.lowercase()]
@@ -47,8 +51,10 @@ internal class RepositoryLogos(
     /** Null until it is decoded, and for a file that isn't a picture. */
     fun drawn(picture: RepositoryIcon.Picture): ImageBitmap? = pictures[picture]
 
-    suspend fun decode(picture: RepositoryIcon.Picture) {
-        if (picture !in pictures) pictures[picture] = withContext(Dispatchers.Default) { small(picture.bytes) }
+    fun decode(picture: RepositoryIcon.Picture) {
+        if (begun.add(picture)) {
+            scope.launch { pictures[picture] = withContext(Dispatchers.Default) { small(picture.bytes) } }
+        }
     }
 }
 
@@ -124,7 +130,7 @@ private fun small(bytes: ByteArray): ImageBitmap? {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     val side = minOf(bounds.outWidth, bounds.outHeight)
     val long = maxOf(bounds.outWidth, bounds.outHeight)
-    if (side <= 0 || long > side * MAX_RATIO) return null
+    if (side <= 0 || long > side * MAX_RATIO || side.toLong() * long > MAX_PIXELS) return null
     var sample = 1
     while (side / (sample * 2) >= MIN_SIDE) sample *= 2
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -136,6 +142,9 @@ private const val MIN_SIDE = 144
 
 /** A strip longer than this would stay large however much it is made smaller. */
 private const val MAX_RATIO = 8
+
+/** Some files need the memory of the whole picture before it is made smaller. */
+private const val MAX_PIXELS = 16_000_000L
 
 private val SYMBOLS =
     mapOf(

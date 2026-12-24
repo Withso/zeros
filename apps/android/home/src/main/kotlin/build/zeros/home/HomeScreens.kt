@@ -5,11 +5,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,8 +31,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -106,12 +112,28 @@ public fun HomeScreens(
     clock: () -> ZonedDateTime = ZonedDateTime::now,
 ) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
+    var isInSettings by rememberSaveable { mutableStateOf(false) }
     var viewMenu by rememberSaveable { mutableStateOf<HomeMenu?>(null) }
     var showsOrganizations by rememberSaveable { mutableStateOf(false) }
     val kept = rememberSaveableStateHolder()
     val isMenuOpen = viewMenu != null || showsOrganizations
+    val focus = LocalFocusManager.current
     val letter = (person.displayName?.trim()?.ifEmpty { null } ?: person.email).letter
-    val profile = remember(letter) { Profile(letter) { showsOrganizations = true } }
+    val organization = (place as? HomePlace.Inside)?.organization?.name
+    val profile =
+        remember(letter, organization) {
+            Profile(letter, organization) {
+                // The keyboard would stand over the menu.
+                focus.clearFocus()
+                showsOrganizations = true
+            }
+        }
+    val isOutside = place is HomePlace.AccessEnded || place == HomePlace.NoOrganization
+    LaunchedEffect(isOutside) {
+        if (!isOutside) return@LaunchedEffect
+        viewMenu = null
+        page = Page.Home
+    }
 
     Box(
         modifier
@@ -122,8 +144,8 @@ public fun HomeScreens(
         // Nothing behind an open menu can be reached, by a screen reader neither.
         Box(if (isMenuOpen) Modifier.clearAndSetSemantics {} else Modifier) {
             when {
-                page == Page.Settings -> {
-                    SettingsScreen(person.email, isSigningOut, { page = Page.Home }, actions::signOut)
+                isInSettings -> {
+                    SettingsScreen(person.email, isSigningOut, { isInSettings = false }, actions::signOut)
                 }
 
                 place is HomePlace.Inside -> {
@@ -142,7 +164,7 @@ public fun HomeScreens(
                 }
 
                 else -> {
-                    OutsideScreen(place, profile, actions)
+                    OutsideScreen(place, organizations.isNotEmpty(), profile, actions)
                 }
             }
         }
@@ -174,23 +196,27 @@ public fun HomeScreens(
                 openId = inside?.organization?.id,
                 onEnter = {
                     showsOrganizations = false
-                    if (page == Page.Reorder) page = Page.Home
+                    page = Page.Home
                     actions.enter(it)
                 },
                 onSettings = {
                     showsOrganizations = false
-                    page = Page.Settings
+                    isInSettings = true
                 },
             )
         }
     }
 
     // Home itself leaves Back to the system, which puts the app away.
-    BackHandler(isMenuOpen || page != Page.Home) {
+    BackHandler(isMenuOpen || isInSettings || page != Page.Home) {
         when {
             isMenuOpen -> {
                 viewMenu = viewMenu?.parent
                 showsOrganizations = false
+            }
+
+            isInSettings -> {
+                isInSettings = false
             }
 
             else -> {
@@ -200,7 +226,7 @@ public fun HomeScreens(
     }
 }
 
-internal enum class Page { Home, Search, Reorder, Settings }
+internal enum class Page { Home, Search, Reorder }
 
 @Composable
 private fun OrganizationMenu(
@@ -226,12 +252,18 @@ private fun OrganizationMenu(
 /** The person's picture, which opens the menu of their organizations. */
 internal class Profile(
     val letter: String,
+    /** The one that is open. */
+    val organization: String?,
     val onOpen: () -> Unit,
 )
 
 @Composable
 internal fun ProfileButton(profile: Profile) {
-    ZerosIconButton(stringResource(R.string.home_account), profile.onOpen) { Disc(profile.letter, 36.dp, 15.dp) }
+    ZerosIconButton(
+        label = stringResource(R.string.home_account),
+        onClick = profile.onOpen,
+        modifier = Modifier.semantics { profile.organization?.let { stateDescription = it } },
+    ) { Disc(profile.letter, 36.dp, 15.dp) }
 }
 
 /** The first letter of a name on a round grey ground. It is a picture, so it doesn't grow with the phone's text size. */
@@ -261,38 +293,36 @@ private val String.letter: String
 @Composable
 private fun OutsideScreen(
     place: HomePlace,
+    hasOther: Boolean,
     profile: Profile,
     actions: HomeActions,
 ) {
     val scope = rememberCoroutineScope()
     var isChecking by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize()) {
+    val line =
         when (place) {
-            is HomePlace.AccessEnded -> {
-                ZerosQuiet(
-                    text = stringResource(R.string.home_no_access, place.organizationName),
-                    action = stringResource(R.string.home_switch_organization),
-                    onAction = profile.onOpen,
-                )
+            is HomePlace.AccessEnded -> stringResource(R.string.home_no_access, place.organizationName)
+            HomePlace.NoOrganization -> stringResource(R.string.home_no_organization)
+            else -> null
+        }
+    Box(Modifier.fillMaxSize()) {
+        when {
+            line == null -> {
+                HomeSkeleton(Modifier.padding(top = topBarHeight()))
             }
 
-            HomePlace.NoOrganization -> {
-                ZerosQuiet(
-                    text = stringResource(R.string.home_no_organization),
-                    action = stringResource(R.string.home_check_again),
-                    busy = isChecking,
-                    onAction = {
-                        isChecking = true
-                        scope.launch {
-                            actions.checkAgain()
-                            isChecking = false
-                        }
-                    },
-                )
+            hasOther && place is HomePlace.AccessEnded -> {
+                ZerosQuiet(line, action = stringResource(R.string.home_switch_organization), onAction = profile.onOpen)
             }
 
             else -> {
-                HomeSkeleton(Modifier.statusBarsPadding().padding(top = 64.dp))
+                ZerosQuiet(line, action = stringResource(R.string.home_check_again), busy = isChecking) {
+                    isChecking = true
+                    scope.launch {
+                        actions.checkAgain()
+                        isChecking = false
+                    }
+                }
             }
         }
         ZerosTopBar(Modifier.statusBarsPadding()) { ProfileButton(profile) }
@@ -323,6 +353,10 @@ internal fun BackBar(
         content()
     }
 }
+
+/** The bar at the top and the phone's own above it. */
+@Composable
+internal fun topBarHeight(): Dp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
 
 /** The phone's own edges at the sides, when it lies on its side. */
 private val sideInsets: WindowInsets
