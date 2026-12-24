@@ -300,6 +300,25 @@ describe("account GitHub tokens behind the Alpha gate", () => {
     expect(state.calls.find((call) => call.path === "/v1/github/oauth/start")?.body).toMatchObject({ intent: "reconnect" });
   });
 
+  it("asks once more when told to, past the connection it holds and a control plane it believed without one", async () => {
+    connectedServer(false);
+    await expect(githubAccountConnectionSummary()).resolves.toEqual({ state: "not-connected" });
+    // Connected on another device: the answer held for Settings is still the earlier one.
+    connectedServer(true);
+    await expect(githubAccountConnectionSummary()).resolves.toEqual({ state: "not-connected" });
+    const asked = () => paths().filter((path) => path === "/v1/github/connection").length, before = asked();
+    await expect(githubAccountConnectionSummary({ recheck: true })).resolves.toEqual({ state: "connected", login: "octocat" });
+    expect(asked()).toBe(before + 1);
+
+    resetGithubAccountConnectionForTests();
+    state.routes = {};
+    await expect(githubAccountConnectionSummary()).resolves.toBeUndefined();
+    connectedServer(true);
+    later();
+    await expect(githubAccountConnectionSummary()).resolves.toBeUndefined();
+    await expect(githubAccountConnectionSummary({ recheck: true })).resolves.toEqual({ state: "connected", login: "octocat" });
+  });
+
   it("asks to connect when the account never had a connection", async () => {
     state.routes["/v1/github/connection"] = () => json(200, { enabled: true, connected: false, reason: "not_connected" });
     state.routes["/v1/github/oauth/start"] = () => json(200, {

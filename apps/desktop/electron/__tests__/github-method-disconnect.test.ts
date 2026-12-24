@@ -376,6 +376,9 @@ describe("GitHub App tokens from the Zeros account", () => {
   it("reports the account connection to Settings", async () => {
     mocks.accountSummary.mockResolvedValue({ state: "connected", login: "octocat" });
     await expect(ghAuthSnapshot({}, {} as never)).resolves.toMatchObject({ account: { state: "connected", login: "octocat" } });
+    expect(mocks.accountSummary).toHaveBeenLastCalledWith({ recheck: false });
+    await ghAuthSnapshot({ recheckAccount: true }, {} as never);
+    expect(mocks.accountSummary).toHaveBeenLastCalledWith({ recheck: true });
   });
 
   it("uses the account connection on this Mac when its slot is empty", async () => {

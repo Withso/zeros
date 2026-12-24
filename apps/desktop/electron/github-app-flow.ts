@@ -369,13 +369,13 @@ function githubAppController(): GithubAppController {
 type AccountConnectionRead = GithubAccountConnection | "unsupported" | "unreachable";
 let accountRead: { owner: string; promise: Promise<AccountConnectionRead> } | null = null;
 
-/** Never reaches the network when the channel gate is off. */
-async function readAccountConnection(): Promise<AccountConnectionRead> {
+/** Never reaches the network when the channel gate is off. `recheck` asks even within the unsupported window. */
+async function readAccountConnection(recheck = false): Promise<AccountConnectionRead> {
   if (!githubAccountTokensChannelEnabled() || hostedDevGithubReferencesEnabled()) return "unsupported";
   const session = await getValidSessionForMain();
   if (!session) return "unsupported";
   const owner = session.accountId;
-  if (accountView?.owner === owner && !accountView.supported &&
+  if (!recheck && accountView?.owner === owner && !accountView.supported &&
     Date.now() - accountView.checkedAtMs < ACCOUNT_UNSUPPORTED_RECHECK_MS) {
     return "unsupported";
   }
@@ -431,11 +431,15 @@ function sameSummary(a: GithubAccountConnectionSummary | undefined, b: GithubAcc
 /**
  * Settings' view of the account connection; undefined wherever the legacy flow applies. Answers from the last
  * confirmed read for this account while it reads the connection again, so Settings never waits on it twice.
+ * `recheck`, when Settings comes back to the front: the connection may have changed on another device, so this
+ * waits for one new answer.
  */
-export async function githubAccountConnectionSummary(): Promise<GithubAccountConnectionSummary | undefined> {
+export async function githubAccountConnectionSummary(
+  { recheck = false }: { recheck?: boolean } = {},
+): Promise<GithubAccountConnectionSummary | undefined> {
   if (!githubAccountTokensChannelEnabled() || hostedDevGithubReferencesEnabled()) return undefined;
   const owner = getProductAccountIdForMain();
-  const held = owner && accountView?.owner === owner && accountView.supported && accountView.connection ? accountView : null;
+  const held = !recheck && owner && accountView?.owner === owner && accountView.supported && accountView.connection ? accountView : null;
   let summary: GithubAccountConnectionSummary | undefined;
   if (held) {
     summary = summarizeAccountView(held);
@@ -447,7 +451,7 @@ export async function githubAccountConnectionSummary(): Promise<GithubAccountCon
       });
     }
   } else {
-    if (await readAccountConnection() === "unsupported") return undefined;
+    if (await readAccountConnection(recheck) === "unsupported") return undefined;
     const current = getProductAccountIdForMain();
     summary = current === owner && accountView?.owner === current ? summarizeAccountView(accountView) : undefined;
   }

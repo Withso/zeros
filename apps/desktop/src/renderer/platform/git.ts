@@ -1901,6 +1901,8 @@ export async function ghRepositoryOwnerAvatar(
 export async function ghAuthSnapshot(options?: {
   refreshApp?: boolean;
   userId?: string;
+  /** Ask the control plane for the account connection now, not from what the app last held. */
+  recheckAccount?: boolean;
 }): Promise<GithubAuthSnapshot> {
   if (!isNativeRuntime()) {
     return {
@@ -1924,6 +1926,7 @@ export async function ghAuthSnapshot(options?: {
   return nativeInvoke<GithubAuthSnapshot>("gh_auth_snapshot", {
     ...(options?.userId ? { userId: options.userId } : {}),
     refreshApp: options?.refreshApp === true,
+    ...(options?.recheckAccount && { recheckAccount: true }),
   });
 }
 
