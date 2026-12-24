@@ -15,8 +15,8 @@ import { remotePromptFits } from "../../features/remote-hosts/remote-create";
 import {
   createDrafts, createFor, createPicks, createsVersion, createTrouble, pickForCreate, retainCreateAccount, retryCreate, showCreate, startCreate, subscribeCreates, type CreatePicks,
 } from "../../features/remote-hosts/remote-create-here";
-import { agentReason, RemoteModelPicker } from "../../features/remote-hosts/remote-model-picker";
-import { useMachinePage } from "../../features/remote-hosts/use-machine-page";
+import { agentReason, noAgentReady, RemoteModelPicker } from "../../features/remote-hosts/remote-model-picker";
+import { useMachinePage, useManagesAgents } from "../../features/remote-hosts/use-machine-page";
 import type { RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { cn } from "../../shared/ui/cn";
@@ -65,7 +65,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   useSyncExternalStore(subscribeCreates, createsVersion, createsVersion);
   useEffect(() => retainCreateAccount(account), [account]);
 
-  const managed = useMachinePage(hostId, active);
+  const managed = useMachinePage(hostId, active), manages = useManagesAgents(hostId, active);
   const repositories = useMemo(() => host ? remoteRepositories(host, rows.filter(row => row.hostId === hostId), projects) : [], [host, hostId, projects, rows]);
   const [picked, setPicked] = useState(() => createPicks(machine.pairing)), { base, choices = {} } = picked;
   const pick = (change: CreatePicks) => { pickForCreate(machine, change); setPicked(createPicks(machine.pairing)); };
@@ -108,12 +108,12 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   }, [scope, empty]);
   const holding = phase !== undefined && phase !== "failed";
   const held = flow && holding && !busy ? createTrouble(flow) : null;
+  const noAgent = !held && host?.connected && repository && !empty && !agent && agents ? noAgentReady(agents, name, manages) : undefined;
   /** Why Create does nothing now: the line under the box, and its tooltip. */
   const off = held ? held.message
     : !host?.connected ? `${name} is offline. Connect it in Settings, Machines.`
       : !repositories.length ? `No repository on ${name} takes new workspaces from this device.`
-        : !repository ? "Choose repository"
-          : !empty && !agent && agents ? `No agent can start on ${name} now.` : undefined;
+        : !repository ? "Choose repository" : noAgent;
   const alone = empty ? `You can’t run agents on ${name}. Create opens an empty workspace.` : null;
   const here = useRef(false);
   useEffect(() => { here.current = active; return () => { here.current = false; }; }, [active]);
@@ -180,7 +180,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
             {picker}
           </div>
           <section aria-label="Workspace prompt">
-            <ComposerTray message={off ?? alone} action={held?.action}>
+            <ComposerTray message={off ?? alone} action={held?.action ?? (noAgent && managed ? { label: "Open Settings", onClick: managed } : undefined)}>
               <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, guarded && "border-transparent")}
                 onDragOver={event => refuseFiles(event, event.dataTransfer)} onDrop={event => refuseFiles(event, event.dataTransfer)} onPaste={event => refuseFiles(event, event.clipboardData)}>
                 {guarded && <PlanModeFrame />}
