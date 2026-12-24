@@ -93,6 +93,51 @@ describe("CI scope job mapping", () => {
     expect(selectChecks(POLICY, decision)).toContain("ios-simulator");
   });
 
+  it("selects the emulator for the Android app and for the inputs its tests share", () => {
+    const app = decide([change("apps/android/core/src/main/kotlin/build/zeros/core/Workspace.kt")]);
+    expect(app.full).toBe(false);
+    expect(selected(app)).toEqual(["android", "repository-contracts"]);
+    expect(selectChecks(POLICY, app)).toContain("android-build-and-emulator");
+
+    const fixture = decide([change("apps/ios/Tests/ZerosCoreTests/Fixtures/me.json")]);
+    expect(selected(fixture)).toEqual(["android", "ios", "repository-contracts"]);
+    expect(selected(decide([change("styles/tokens/base.tokens.json")]))).toContain("android");
+  });
+
+  it("runs the simulator only for what the iOS app is built from, or when everything is asked for", () => {
+    const ios = (...paths: string[]) => decide(paths.map(path => change(path))).lanes.ios;
+    for (const path of ["package.json", "pnpm-lock.yaml", "AGENTS.md", ".github/workflows/preflight.yml", "unknown/new-owner.ts", "packages/protocol/src/remote-host.ts", "scripts/internal-release/place.mjs"])
+      expect([path, ios(path)]).toEqual([path, false]);
+    for (const path of ["apps/ios/project.yml", ".github/workflows/ios.yml", ".github/workflows/ci.yml"]) {
+      expect([path, ios(path)]).toEqual([path, true]);
+      expect(ios("package.json", path)).toBe(true);
+    }
+    expect(decide([change("package.json")], ["ci:full"]).lanes.ios).toBe(true);
+    expect(decideScope({ policy: POLICY, changes: [change("package.json")], forceFull: true }).lanes.ios).toBe(true);
+    expect(decideScope({ policy: POLICY, changes: [change("package.json")], mode: "full" }).lanes.ios).toBe(true);
+    expect(ios("apps/marketing/public/zeros-logo.svg")).toBe(true);
+    // The phone has its own copy of this answer, and a contract test compares the two.
+    expect(decide([change("apps/control-plane/src/cloud/__fixtures__/agent-options-response.json")]).lanes).toMatchObject({ ios: false, "repository-contracts": true });
+    // What the app's folder names outside of it. Anything else has to come into its rule first, or a change there leaves a broken phone unseen.
+    const outside = spawnSync("git", ["grep", "-hoE", "(packages|styles|apps/[a-z-]+)/[A-Za-z0-9_./-]+", "--", "apps/ios/*.swift", "apps/ios/*.yml", "apps/ios/*.sh", "apps/ios/*.py"], { encoding: "utf8" });
+    expect([...new Set(outside.stdout.split("\n").map(path => path.replace(/\.$/, "")).filter(path => path && !path.startsWith("apps/ios/")))].sort()).toEqual([
+      "apps/marketing/public/zeros-logo.svg",
+      "styles/tokens", // design-colors.py, which Vitest runs and not the iPhone job
+    ]);
+  });
+
+  it("runs the emulator only for what the Android app is built from, or when everything is asked for", () => {
+    const android = (...paths: string[]) => decide(paths.map(path => change(path))).lanes.android;
+    for (const path of ["package.json", "pnpm-lock.yaml", ".github/workflows/preflight.yml", "unknown/new-owner.ts", "apps/ios/project.yml"])
+      expect([path, android(path)]).toEqual([path, false]);
+    for (const path of ["apps/android/settings.gradle.kts", ".github/workflows/android.yml", ".github/workflows/ci.yml"])
+      expect([path, android("package.json", path)]).toEqual([path, true]);
+    expect(decide([change("package.json")], ["ci:full"]).lanes.android).toBe(true);
+    const outside = spawnSync("git", ["grep", "-hoE", "(packages|styles|apps/[a-z-]+)/[A-Za-z0-9_./-]+", "--", "apps/android"], { encoding: "utf8" });
+    for (const path of new Set(outside.stdout.split("\n").map(path => path.replace(/\.$/, "")).filter(path => path && !path.startsWith("apps/android"))))
+      expect([path, android(/\.[a-z]+$/.test(path) ? path : path + "/a.json")]).toEqual([path, true]);
+  });
+
   it("routes the migration exception registry to its database and contract checks", () => {
     expect(selected(decide([change("scripts/migration-expand-exceptions.ts")]))).toEqual([
       "control-plane", "control-plane-db", "repository-contracts",
@@ -424,10 +469,13 @@ describe("CI scope path ownership", () => {
   });
 
   it("fails closed for global, unknown, empty, oversized or unreadable changes", () => {
-    for (const changes of [
+    const shared = [
       [change("package.json")],
       [change("scripts/ci/scope-rules.json")],
       [change("unknown/new-owner.ts")],
+    ];
+    for (const changes of [
+      ...shared,
       [],
       Array.from({ length: 301 }, (_, index) =>
         change(`apps/web/file-${index}.ts`),
@@ -436,7 +484,7 @@ describe("CI scope path ownership", () => {
     ]) {
       const decision = decideScope({ policy: POLICY, changes });
       expect(decision.full).toBe(true);
-      expect(selected(decision)).toEqual(allPrLanes);
+      expect(selected(decision)).toEqual(allPrLanes.filter(lane => !["android", "ios"].includes(lane) || !shared.some(one => one === changes)));
       expect(decision.reasons.length).toBeGreaterThan(0);
       expect(selectChecks(POLICY, decision)).not.toContain("composer-full");
     }

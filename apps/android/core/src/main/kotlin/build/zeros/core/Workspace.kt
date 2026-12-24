@@ -1,0 +1,124 @@
+package build.zeros.core
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+public enum class WorkspaceState {
+    @SerialName("creating")
+    Creating,
+
+    @SerialName("running")
+    Running,
+
+    @SerialName("stopping")
+    Stopping,
+
+    @SerialName("stopped")
+    Stopped,
+
+    @SerialName("starting")
+    Starting,
+
+    @SerialName("deleting")
+    Deleting,
+
+    @SerialName("deleted")
+    Deleted,
+
+    @SerialName("failed")
+    Failed,
+}
+
+@Serializable
+public enum class AgentId {
+    @SerialName("codex")
+    Codex,
+
+    @SerialName("claude")
+    Claude,
+
+    @SerialName("cursor")
+    Cursor,
+}
+
+/** A workspace as the server lists it, with the fields this app reads. */
+@Serializable
+public data class Workspace(
+    val id: String,
+    val organizationId: String,
+    val creatorUserId: String?,
+    val placement: ServerValue<Placement>,
+    val name: String,
+    val number: Int?,
+    val title: String?,
+    val repository: String,
+    val branch: String,
+    val baseBranch: String,
+    val state: ServerValue<WorkspaceState>,
+    val errorCode: String?,
+    val activeAt: String?,
+    val archivedAt: String?,
+    val createdAt: String,
+    val updatedAt: String,
+    val setup: WorkspaceSetup?,
+    val github: WorkspacePullRequest?,
+    val readOnly: Boolean?,
+    val canExecute: Boolean?,
+    val canManage: Boolean?,
+    val capabilities: WorkspaceCapabilities,
+) {
+    /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
+    public val address: WorkspaceAddress?
+        get() = placement.known?.let { WorkspaceAddress(it, organizationId, id) }
+
+    public fun access(viewerId: String): WorkspaceAccess {
+        if (placement.known != Placement.Cloud || creatorUserId == null) return WorkspaceAccess.Unavailable
+        // A personal organization's workspaces carry no sharing fields: their creator may do everything.
+        val isCreator = creatorUserId == viewerId
+        return WorkspaceAccess.Available(
+            canExecute = readOnly != true && (canExecute ?: isCreator),
+            canManage = canManage ?: isCreator,
+        )
+    }
+}
+
+public sealed interface WorkspaceAccess {
+    public data class Available(
+        val canExecute: Boolean,
+        val canManage: Boolean,
+    ) : WorkspaceAccess
+
+    /** This version of the app can't act on the workspace, however often it asks. */
+    public data object Unavailable : WorkspaceAccess
+}
+
+@Serializable
+public data class WorkspaceSetup(
+    val state: String,
+    val exitCode: Int?,
+    val reason: String?,
+)
+
+@Serializable
+public data class WorkspacePullRequest(
+    val headSha: String?,
+    @SerialName("prNumber") val number: Int?,
+    @SerialName("prState") val state: String?,
+    @SerialName("prUrl") val url: String?,
+)
+
+@Serializable
+public data class WorkspaceCapabilities(
+    val terminal: Boolean,
+    val files: Boolean,
+    val git: Boolean,
+    val agents: List<ServerValue<AgentId>>,
+    val promptOutbox: Int?,
+)
+
+/** `GET /v1/cloud-v2/workspaces/{id}`, and the answer to starting or stopping one. */
+@Serializable
+public data class WorkspaceResponse(
+    val workspace: Workspace,
+)

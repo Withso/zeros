@@ -96,6 +96,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     "../../src/engine/host/update-files": { UPDATE_FILES: [] },
     "../../src/engine/host/profile": { hostProfileLayout: (root: string) => ({ root }) },
     "../../src/engine/host/service-definition": { WINDOWS_START: "zeros-start.exe" },
+    "../../src/engine/host/service-install": { lingering: () => false, withoutSystemd: () => true },
     "../../src/engine/host/service-exit": { SERVICE_EXIT: { ended: 6 } },
     "../../src/engine/host/service-marker": { SERVICE_MARKER_FILE: "service-stopped", SERVICE_CONFIG_FILE: "service.json" },
     "../../src/cli-name": { commandHere: () => "zeros", nameCommands: () => {}, removeStartFile: () => {} },

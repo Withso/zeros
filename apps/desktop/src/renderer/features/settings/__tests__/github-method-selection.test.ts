@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GitHubSection } from "../github-section";
 import { GithubAppNotifications } from "../../../platform/bridge/github-app-notifications";
 import { toast } from "../../../shared/ui/primitives/elements";
+import { ghAuthStatusCache } from "../../../state/read-caches";
+import { githubAuthSnapshotKey } from "../github-auth-prefetch";
 
 const adapters = vi.hoisted(() => ({
   account: undefined as { state: string; login?: string } | undefined,
@@ -30,10 +32,12 @@ const adapters = vi.hoisted(() => ({
   cloud: vi.fn(async () => ({ generation: "post-save", methods: { pat: { login: "octocat" } } })),
   mac: vi.fn(async () => { throw new Error("Mac PAT revoked"); }),
   remove: vi.fn(async () => ({})),
+  snapshot: vi.fn(async () => ({ selectedMethod: "pat", methods: {} })),
 }));
 vi.mock("../../../platform/git", async original => ({
   ...(await original<typeof import("../../../platform/git")>()),
   ghMethodSelect: adapters.mac,
+  ghAuthSnapshot: adapters.snapshot,
   ghMethodDisconnect: adapters.remove,
   ghAppConnect: adapters.connectApp,
   ghPatConnect: adapters.patConnect,
@@ -114,6 +118,65 @@ it.each([
     adapters.cloud.mockReset();
     error.mockRestore();
     info.mockRestore();
+  }
+});
+
+it("asks for GitHub's state once more each time the window comes back to the front, only while it is shown", async () => {
+  const focused = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const leave = () => act(() => { focused.mockReturnValue(false); window.dispatchEvent(new Event("blur")); });
+  const back = () => act(() => {
+    focused.mockReturnValue(true);
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  try {
+    await act(async () => root.render(createElement(GitHubSection, { accountId: "a" })));
+    expect(adapters.snapshot).not.toHaveBeenCalled();
+    await leave();
+    expect(adapters.snapshot).not.toHaveBeenCalled();
+    await back();
+    expect(adapters.snapshot).toHaveBeenCalledTimes(1);
+    expect(adapters.snapshot).toHaveBeenCalledWith(expect.objectContaining({ userId: "a", recheckAccount: true }));
+    await back();
+    expect(adapters.snapshot).toHaveBeenCalledTimes(1);
+
+    await act(async () => root.render(createElement(GitHubSection, { accountId: "a", surfaceActive: false })));
+    await leave();
+    await back();
+    expect(adapters.snapshot).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    focused.mockRestore();
+  }
+});
+
+it("does not put back a token removed here while that question was under way", async () => {
+  const key = githubAuthSnapshotKey("a"), seen = (login?: string) => ({ selectedMethod: "pat", methods: { pat: { login } } }) as never;
+  const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    ghAuthStatusCache.setData(key, seen("octocat"));
+    let answer!: (value: never) => void;
+    adapters.snapshot.mockReturnValueOnce(new Promise<never>(resolve => { answer = resolve; })).mockResolvedValueOnce(seen());
+    await act(async () => root.render(createElement(GitHubSection, { accountId: "a" })));
+    act(() => { focused.mockReturnValue(true); window.dispatchEvent(new Event("focus")); });
+    expect(adapters.snapshot).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(Date.now() + 1);
+    ghAuthStatusCache.setData(key, seen());
+    await act(async () => answer(seen("octocat")));
+    expect(ghAuthStatusCache.peekSnapshot(key).data).toEqual(seen());
+    expect(adapters.snapshot).toHaveBeenCalledTimes(2);
+    expect(adapters.snapshot).toHaveBeenLastCalledWith({ userId: "a" });
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    focused.mockRestore();
+    vi.useRealTimers();
+    ghAuthStatusCache.invalidateAll();
   }
 });
 

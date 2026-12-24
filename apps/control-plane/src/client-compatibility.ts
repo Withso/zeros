@@ -42,11 +42,11 @@ function parseVersion(value: string): ClientVersion | null {
   return { value, core, prerelease };
 }
 
-export function validateIosMinimumVersion(value: string | undefined): ClientVersion | null {
+export function validateMinimumVersion(name: string, value: string | undefined): ClientVersion | null {
   const text = value?.trim();
   if (!text) return null;
   const version = parseVersion(text);
-  if (!version) throw new Error("Invalid environment: IOS_MINIMUM_VERSION must be a semantic version");
+  if (!version) throw new Error(`Invalid environment: ${name} must be a semantic version`);
   return version;
 }
 
@@ -198,6 +198,7 @@ type CompatibilityOptions = {
   deploymentChannel?: ReleaseChannel | "development";
   ledgerUrl?: string | null;
   iosMinimumVersion?: ClientVersion | null;
+  androidMinimumVersion?: ClientVersion | null;
   fetch?: typeof fetch;
   now?: () => number;
   warn?: (message: string) => void;
@@ -271,13 +272,13 @@ export class ClientCompatibility {
     header: string | undefined,
   ): Promise<ClientUpgradeRequired | null> {
     if (!header || header.length > 160) return null;
-    const match = /^(desktop|ios)\/(alpha|production)\/([^/]+)$/.exec(header);
+    const match = /^(desktop|ios|android)\/(alpha|production)\/([^/]+)$/.exec(header);
     if (!match) return null;
     const channel = match[2] as ReleaseChannel;
     const version = parseVersion(match[3]!);
     if (!version) return null;
-    if (match[1] === "ios") {
-      const minimum = this.options.iosMinimumVersion;
+    if (match[1] !== "desktop") {
+      const minimum = match[1] === "ios" ? this.options.iosMinimumVersion : this.options.androidMinimumVersion;
       if (!minimum || channel !== this.options.deploymentChannel || compareVersions(version, minimum) >= 0)
         return null;
       return { code: "client_upgrade_required", message: UPGRADE_MESSAGE, minimumVersion: minimum.value };

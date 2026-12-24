@@ -33,6 +33,13 @@ The iOS app uses [GRDB.swift](https://github.com/groue/GRDB.swift) under the MIT
 license. Its [acknowledgement](apps/ios/App/Acknowledgements.txt) ships in the app
 bundle. Swift packages are not included in the pnpm license inventory.
 
+## Android app
+
+The Android app uses Kotlin, AndroidX and Jetpack Compose libraries under the
+Apache License 2.0. `apps/android/gradle/wrapper/gradle-wrapper.jar` and the
+`gradlew` scripts come from [Gradle](https://github.com/gradle/gradle) under the
+same license. Gradle packages are not included in the pnpm license inventory.
+
 ## Release-blocking vendor terms
 
 The desktop application currently depends on and packages runtime components

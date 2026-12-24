@@ -91,7 +91,7 @@ export async function pair(window: Window, { invitation, name, signal, confirmed
   }, ms, `The app never reached "${wanted}".`);
   for (let attempt = 1; ; attempt++) try {
     const asked = await window.invoke<RemoteCallResult & { pairingId?: string }>("remote_hosts_pair",
-      { carrier: "relay", controllerName: name, invitation, source: "copied-text", label: name });
+      { carrier: "relay", invitation, source: "copied-text", label: name });
     answered(asked, "The app did not start pairing");
     pairingId = asked.pairingId;
     const shown = await reached("confirm-code", 20_000);

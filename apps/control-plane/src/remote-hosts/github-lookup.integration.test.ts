@@ -113,3 +113,26 @@ test("a server with one connection for each organization keeps using the team's 
   expect(await w.push()).toEqual([200, "token"]);
   expect(w.used).toEqual(["team-token"]);
 });
+
+test("someone's own computer uses their account's connection also on a server with one connection for each organization", async () => {
+  const w = await world("own", { accountConnection: false });
+  expect(await w.push()).toEqual([200, "github-app-required"]);
+  await w.connect();
+  expect(await w.push()).toEqual([200, "token"]);
+  expect(w.used).toEqual(["account-token"]);
+});
+
+test("turning the account connection on moves nothing for somebody whose account has one, so turning it off finds the team's own again", async () => {
+  const w = await world("team", { accountConnection: false });
+  await w.connect();
+  await w.store.save(w.scope, await w.store.fingerprint(w.scope), person, app("team-token"));
+  const rows = async () => (await pool.query("SELECT id,org_id,version,generation FROM cloud_github_credentials WHERE owner_user_id=$1 ORDER BY id", [w.scope.userId])).rows;
+  const before = await rows(), on = new CloudGithubConnectionStore(pool, keys, { accountConnection: true });
+  expect(before).toHaveLength(2);
+  expect((await on.account(w.scope.userId))?.row?.login).toBe(person.login);
+  expect(await on.fingerprint(w.scope)).not.toBe(await w.store.fingerprint(w.scope));
+  expect((await on.status(w.scope)).selectedMethod).toBe("github-app");
+  expect(await rows()).toEqual(before);
+  expect(await w.push()).toEqual([200, "token"]);
+  expect(w.used).toEqual(["team-token"]);
+});

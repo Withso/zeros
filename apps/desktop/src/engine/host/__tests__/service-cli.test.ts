@@ -12,7 +12,8 @@ import {
   type ServiceCliDeps,
 } from "../service-cli";
 import { SERVICE_EXIT } from "../service-exit";
-import type { ServiceInstallDeps } from "../service-install";
+import { installService, type ServiceInstallDeps } from "../service-install";
+import { installedServices } from "../service-inventory";
 import { SERVICE_MARKER_FILE } from "../service-marker";
 import { manageUnlockKey } from "../unlock-cli";
 import { HOST_UNLOCK_FILE, type HostUnlockStoreDeps } from "../unlock-store";
@@ -78,7 +79,7 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a host se
 
   expect(await run("enable", "--profile", p.root)).toBe(0);
   expect(p.lines.slice(-2)).toEqual(["Host service enabled. It starts this host now and whenever you sign in.",
-    "Lingering is on, so it also starts at boot before you sign in."]);
+    "Lingering is on, so it also runs before you sign in and after you sign out."]);
   const config = JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"));
   expect(config).toMatchObject({ version: 1, relay: null, terminal: false, node: process.execPath, launcher: __filename });
   const [[unitFile, unit]] = [...s.files];
@@ -107,6 +108,33 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a host se
   expect(s.files.size).toBe(0);
   expect(await run("status", "--profile", p.root)).toBe(0);
   expect(p.lines.pop()).toBe("No host service is enabled for this profile.");
+});
+
+it.skipIf(process.platform === "win32")("runs by itself on a Linux without systemd, with nothing of the person's shell, and is found again to stop and to update", async () => {
+  const p = await profile(), files = new Map<string, string>(), launched: { argv: string[]; env: NodeJS.ProcessEnv }[] = [];
+  expect(await p.storeKey()).toBe(0);
+  const install: ServiceInstallDeps = { platform: "linux", systemd: false, home: "/home/u", uid: 1000, user: "u",
+    env: { HOME: "/home/u", LANG: "C.UTF-8", PATH: "/home/u/bin", OPENAI_API_KEY: "planted", NODE_OPTIONS: "--require /x", NODE_EXTRA_CA_CERTS: "/ca.pem" },
+    run: () => { throw new Error("nothing here to ask"); }, launch: (argv, env) => { launched.push({ argv, env }); },
+    writeFile: (file, data) => { files.set(file, String(data)); }, removeFile: file => { files.delete(file); },
+    readFile: file => { const text = files.get(file); if (text === undefined) throw new Error("ENOENT"); return text; } };
+  const run = (...args: string[]) => manageHostService(args, { io: p.io, install, store, node: process.execPath, nodeVersion: async () => process.versions.node, launcher: __filename, tempRoots: [], stopHost: async () => false });
+  expect(await run("enable", "--profile", p.root)).toBe(0);
+  expect(p.lines.slice(-2)).toEqual(["Host service enabled. It runs now.", "This computer has no systemd, so nothing starts it after a restart. Start it again yourself then."]);
+  const [unit] = files.keys(), argv = [expect.any(String), "--no-global-search-paths", expect.any(String), "host", "service", "run", "--profile", p.root];
+  expect(launched).toEqual([{ argv, env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", HOME: "/home/u", LANG: "C.UTF-8", NODE_EXTRA_CA_CERTS: "/ca.pem" } }]);
+  // `zeros update` finds the services to stop and start by these files.
+  const inventory = { platform: "linux" as const, home: "/home/u", readDir: () => [unit!.split("/").at(-1)!], readFile: (file: string) => files.get(file)! };
+  expect(installedServices("build.zeros.host.", inventory)).toEqual([{ label: expect.stringMatching(/^build\.zeros\.host\./), argv }]);
+  expect(await run("status", "--profile", p.root)).toBe(0);
+  expect(p.lines.pop()).toBe("Host service: enabled, not running.");
+  // As after a restart of the computer.
+  expect(await run("start", "--profile", p.root)).toBe(0);
+  expect(launched).toHaveLength(2);
+  expect(launched[1]).toEqual(launched[0]);
+  expect(await run("disable", "--profile", p.root)).toBe(0);
+  expect(files.size).toBe(0);
+  expect(() => installService({ label: "build.zeros.update.a", description: "x", program: "/n", args: [], workingDirectory: "/", logDirectory: "/", nightly: { hour: 2, minute: 0 } }, install)).toThrow("nothing can run at night");
 });
 
 it.skipIf(process.platform === "win32")("runs Node through a link to the same binary, so an upgrade that replaces the binary keeps the host service", async () => {

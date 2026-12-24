@@ -34,7 +34,7 @@ import {
   type CloudRuntimeScope,
   type WireRecord,
 } from "./cloud-runtime-wire";
-import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { isRemoteDestinationValue, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { onRemoteRouterChange, remoteRouter } from "./remote-router";
 
 type Message = Partial<BridgeMessage> & { type: string };
@@ -692,7 +692,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
    * never opens a connection or wakes a VM to discover its filesystem root. */
   fileReferencePath(cwd: string, path: string): string | null {
     try {
-      if (isRemoteDestinationValue(cwd)) return null;
+      // Nothing here knows where a remote checkout is, so only a path inside it names a file.
+      if (isRemoteDestinationValue(cwd))
+        return remoteRouter() && parseRemoteWorkspaceKey(cwd) && !/^[~/]/.test(path) ? relativeWorkspaceFilePath(cwd, path) : null;
       const target = parseCloudWorkspaceKey(cwd);
       if (!target) return relativeWorkspaceFilePath(cwd, path);
       const peer = this.peers.get(cloudWorkspaceKey(target));

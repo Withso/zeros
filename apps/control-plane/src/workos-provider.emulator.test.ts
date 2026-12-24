@@ -159,7 +159,7 @@ describe("WorkOS Hosted AuthKit SDK integration", () => {
       const phonePair = await workos.pkce.generate();
       const phoneRedirect = "http://127.0.0.1/auth/ios/callback";
       const phoneState = `zeros-ios-alpha.${"p".repeat(43)}`;
-      const phoneStart = await fetch(provider.iosAuthorizationUrl({
+      const phoneStart = await fetch(provider.phoneAuthorizationUrl("ios", {
         state: phoneState, codeChallenge: phonePair.codeChallenge, redirectUri: phoneRedirect,
       }), { redirect: "manual" });
       expect(phoneStart.status).toBe(302);

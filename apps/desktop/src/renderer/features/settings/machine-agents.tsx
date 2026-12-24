@@ -35,8 +35,8 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
     if (!bridge) throw remoteUnavailableError();
     return bridge.hostAgents.list(hostId, refresh);
   };
-  // Asked again whenever the page opens: a command at that computer can change any of it.
-  const read = useRecoveringRead(lists, key, ask(false), { enabled: surfaceActive, connected, maxAgeMs: 1_000 });
+  // Checked again whenever the page opens: a command at that computer can change any of it.
+  const read = useRecoveringRead(lists, key, ask(true), { enabled: surfaceActive, connected, maxAgeMs: 1_000 });
   const [busy, setBusy] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState<HostAgentRow | null>(null);
   const reload = (refresh = false) => lists.load(key, ask(refresh), { force: true }).catch(() => undefined);

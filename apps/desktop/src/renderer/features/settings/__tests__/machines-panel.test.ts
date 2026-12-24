@@ -167,7 +167,7 @@ it("offers to resume a sealed comparison on restart without asking for the invit
   expect(dialog()?.textContent).toContain(named.name);
   expect(pair).not.toHaveBeenCalled();
   await click("Continue");
-  expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", controllerName: "This Mac", resume: alias });
+  expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", resume: alias });
 });
 
 it.each(["refused", "relay-unavailable", "approval-unknown"])("removes the code and does not retry after %s", async reason => {

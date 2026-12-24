@@ -1,10 +1,12 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createServer as createSocket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import type { PermissionOptionKind, RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { claudeHostSandboxStatus, claudeRunsOutsideSandbox } from "../../agents/adapters/claude-sdk/host-sandbox";
@@ -301,6 +303,32 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
     expect(allowed.outputs[0]).toContain("LOOPBACK-REACHED");
     const declined = await turn([fetch], request => request.toolCall.title === "SandboxNetworkAccess" ? "reject_once" : "allow_once");
     expect(declined.outputs[0]).not.toContain("LOOPBACK-REACHED");
+  }, 90_000);
+
+  it("reaches no program's Unix socket from a sandboxed command, hidden or not, even once the network is allowed", async () => {
+    // macOS allows 103 characters in a socket's path.
+    const sockets = [path.join(profile, "a.sock"), path.join(root, "b.sock")], reached: string[] = [];
+    const servers = sockets.map(at => createSocket(connection => { reached.push(at); connection.end("SOCKET-REACHED"); }).listen(at));
+    await Promise.all(servers.map(server => once(server, "listening")));
+    const script = path.join(checkout, "connect.cjs");
+    writeFileSync(script, `const socket = require("net").connect(process.argv[2]);
+      socket.on("data", data => console.log(String(data))).on("error", error => console.log("refused", error.code)).on("close", () => console.log("END"));`);
+    const connect = sockets.map(at => `'${process.execPath}' connect.cjs ${at}`).join("; ");
+    try {
+      // The same command outside any sandbox reaches both.
+      const direct = await promisify(execFile)("/bin/sh", ["-c", connect], { cwd: checkout });
+      expect(direct.stdout.match(/SOCKET-REACHED/g)).toHaveLength(2);
+      expect(reached.splice(0)).toEqual(sockets);
+      const { asked, outputs } = await turn([bash(`curl --noproxy "" -sS -m 10 ${siteUrl}; ${connect}`)]);
+      expect(asked.map(request => request.toolCall.title)).toEqual(["Bash", "SandboxNetworkAccess"]);
+      expect(outputs[0]).toContain("LOOPBACK-REACHED");
+      expect(outputs[0]!.match(/END/g), outputs[0]).toHaveLength(2);
+      expect(outputs[0]).not.toContain("SOCKET-REACHED");
+      expect(reached).toEqual([]);
+    } finally {
+      for (const server of servers) server.close();
+      rmSync(script, { force: true });
+    }
   }, 90_000);
 
   it("asks again, once only, before a command an allow rule covers runs outside the sandbox", async () => {

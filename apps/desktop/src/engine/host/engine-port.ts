@@ -1,6 +1,6 @@
 import { withHostGitActor } from "../git/host-git-environment";
 import type { HostGitActor } from "./git-actor";
-import { accountGitAuthor, hasGitAuthor, writesCommit } from "./git-author";
+import { accountGitAuthor, hasGitAuthor, missingGitAuthor, writesCommit, type GitAuthor } from "./git-author";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { TerminalIsolation } from "./launch-decision";
 import { accountShell } from "./account-shell";
@@ -53,7 +53,7 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixtu
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
 import type { HostSessionsOptions } from "./agent-gateway";
-import { HostAgentSessions, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
+import { type HostPromptChoice, HostAgentSessions, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
 import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
@@ -669,7 +669,7 @@ export class RealHostEnginePort implements HostEnginePort {
 
   async upsertChatIfOwnedOrAbsent(
     nativeWorkspaceId: string,
-    chat: { chatId: string; title?: string; agentId?: string },
+    chat: { chatId: string; title?: string; agentId?: string; choice?: HostPromptChoice },
   ): Promise<HostChatClaim> {
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) throw new HostEnginePortError("Workspace not found.");
@@ -686,7 +686,7 @@ export class RealHostEnginePort implements HostEnginePort {
    * a saved one keeps the agent it was created with. Whether the provider can
    * run now is checked when a turn starts.
    */
-  private upsertSessionChat(folder: string, chat: { chatId: string; title?: string; agentId?: string }): HostChatClaim {
+  private upsertSessionChat(folder: string, chat: { chatId: string; title?: string; agentId?: string; choice?: HostPromptChoice }): HostChatClaim {
     if (chat.agentId !== undefined && !isHostSessionProvider(chat.agentId))
       throw new HostEnginePortError("This host doesn't run that agent.");
     return this.saveChat(folder, chat, existing => {
@@ -698,7 +698,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   private saveChat(
-    folder: string, chat: { chatId: string; title?: string }, agentFor: (existing: ChatRow | null) => string, agentName?: string,
+    folder: string, chat: { chatId: string; title?: string; choice?: HostPromptChoice }, agentFor: (existing: ChatRow | null) => string, agentName?: string,
   ): HostChatClaim {
     const now = this.now();
     // One immediate transaction reads the stored row, decides, and writes. The
@@ -713,10 +713,10 @@ export class RealHostEnginePort implements HostEnginePort {
         agentId,
         agentName: agentName ?? existing?.agentName ?? agentId,
         // The mode and model the host saved for the chat stay: a rename doesn't change them.
-        model: existing?.model ?? null,
+        model: existing ? existing.model : chat.choice?.modelId ?? null,
         effort: existing?.effort ?? "",
         permissionMode: existing?.permissionMode ?? "default",
-        lastModeId: existing?.lastModeId ?? null,
+        lastModeId: existing ? existing.lastModeId : chat.choice?.modeId ?? null,
         prePlanModeId: existing?.prePlanModeId ?? null,
         fast: existing?.fast ?? false,
         additionalDirectories: [],
@@ -763,8 +763,8 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.textTurns?.allows(scope) ?? true;
   }
 
-  async agentAvailable(chatId: string): Promise<boolean> {
-    const provider = this.chatProvider(chatId);
+  async agentAvailable(chatId: string, named?: string): Promise<boolean> {
+    const provider = named ?? this.chatProvider(chatId);
     if (!this.sessions) return this.textTurns !== null && provider === (this.textTurns?.agentId ?? FIXTURE_AGENT);
     if (!this.agents || !isHostSessionProvider(provider)) return false;
     await this.agents.list({ forLaunch: true });
@@ -827,12 +827,13 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!proof) return false;
     const mayRunCommand = input.mayRunCommand;
     const authorize = () => input.authorize() && mayRunCommand() && this.sameWorktree(proof);
+    const gitAuthor = await missingGitAuthor(proof.path, input.gitAuthor);
     // A cache miss probes installed providers before the session starts.
     if (!authorize()) return false;
     try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
-      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, choice: input.choice, controllerId: input.scope?.controllerId,
+      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, controllerId: input.scope?.controllerId,
       authorize, dispatch: input.dispatch,
     });
   }
@@ -1025,10 +1026,10 @@ export class RealHostEnginePort implements HostEnginePort {
     return proof && !proof.detached && base ? publishFacts(proof.path, base) : null;
   }
 
-  async commitEverything(nativeWorkspaceId: string, repositoryId: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor): Promise<PublishCommit | null> {
+  async commitEverything(nativeWorkspaceId: string, repositoryId: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor, listed?: GitAuthor): Promise<PublishCommit | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof || proof.detached) return null;
-    return withHostGitActor(actor ?? await accountGitAuthor(proof.path), () => withWorkspaceGitMutation(proof.path, async () => {
+    return withHostGitActor(actor ?? await accountGitAuthor(proof.path, listed), () => withWorkspaceGitMutation(proof.path, async () => {
       const index = worktreeIndexIdentity(proof);
       if (!index || !this.stillOwned(proof) || !authorize()) return null;
       if (!await hasGitAuthor(proof.path)) return { state: "git-identity-missing" };
@@ -1038,13 +1039,13 @@ export class RealHostEnginePort implements HostEnginePort {
     }));
   }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
     if (!proof) return null;
     if (proof.detached && ["git.commit", "git.merge", "git.push", "git.rebase", "git.revert", "git.cherryPick", "git.reset"].includes(request.operation)) return null;
-    const author = scope?.gitActor ?? (writesCommit(request.operation) ? await accountGitAuthor(proof.path) : undefined);
+    const author = scope?.gitActor ?? (writesCommit(request.operation) ? await accountGitAuthor(proof.path, scope?.gitAuthor) : undefined);
     return withHostGitActor(author, () => withWorkspaceGitMutation(proof.path, async () => {
       if (!this.stillOwned(proof) || !authorize()) return null;
       if (request.operation === "checkout.write") {

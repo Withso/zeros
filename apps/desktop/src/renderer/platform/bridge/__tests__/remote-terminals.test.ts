@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { RuntimeClient } from "../ws-client";
@@ -173,6 +173,46 @@ describe("a terminal on a paired computer", () => {
     computer.read.mockClear();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(computer.read.mock.calls.length).toBeLessThanOrEqual(10);
+  });
+
+  it("looks at the workspace again once a command's output has come to rest", async () => {
+    const looks: unknown[] = [];
+    onTestFinished(runtime.on("DB_CHANGED", message => looks.push([(message as { kinds?: unknown }).kinds, (message as { workspaceIds?: unknown }).workspaceIds])));
+    const type = (data: string) => bridgePtyWrite(runtime, { sessionId: tab, data, inputSource: "user" });
+    const print = (text: string) => computer.shells.set(shellId(1), computer.shells.get(shellId(1))! + text);
+    const stop = watchRemoteTerminalView(tab, true);
+    await open();
+    type("echo two > two.txt");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(looks).toEqual([]);
+    type("\r");
+    await soon();
+    expect(looks).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(looks).toEqual([[["workspaces"], [key]]]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(looks).toHaveLength(1);
+
+    // One that goes on printing by itself is looked at now and then.
+    type("npm run dev\r");
+    for (let second = 0; second < 60; second += 3) {
+      print("GET /\n");
+      await vi.advanceTimersByTimeAsync(3_000);
+    }
+    expect(looks.length).toBeGreaterThan(3);
+    expect(looks.length).toBeLessThan(7);
+    // What commands do is seen sooner, also of two right after each other.
+    await vi.advanceTimersByTimeAsync(20_000);
+    const before = looks.length;
+    type("\x03touch b.txt\r");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(looks).toHaveLength(before + 1);
+    type("touch c.txt\r");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(looks).toHaveLength(before + 1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(looks).toHaveLength(before + 2);
+    stop();
   });
 
   it("says when the shell ended, keeps its tab, and opens another only when asked", async () => {

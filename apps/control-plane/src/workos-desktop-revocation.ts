@@ -1,6 +1,7 @@
 import { Hono, type Handler } from "hono";
 import type pg from "pg";
 
+import type { PhonePlatform } from "./auth-token-contract.js";
 import { withSystemTx } from "./db.js";
 import type { WorkOSDesktopProvider } from "./workos-provider.js";
 import { KeySetUnavailable } from "./auth-key-set.js";
@@ -193,7 +194,7 @@ export async function enqueueSessionsRevokedNotification(
 type NativeBearerVerifier = WorkOSDesktopProvider["verifyDesktopBearer"];
 
 type NativeRevocationOptions = {
-  verifyIosBearer?: NativeBearerVerifier;
+  phones?: { platform: PhonePlatform; verifyBearer: NativeBearerVerifier }[];
   onAllSessionsRevoked?: (input: {
     providerSubject: string;
     revoked: number;
@@ -250,6 +251,6 @@ export function createWorkOSNativeRevocationRoutes(
     }
   };
   app.post("/auth/desktop-revoke", revoke(token => provider.verifyDesktopBearer(token)));
-  if (options.verifyIosBearer) app.post("/auth/ios-revoke", revoke(options.verifyIosBearer));
+  for (const phone of options.phones ?? []) app.post(`/auth/${phone.platform}-revoke`, revoke(phone.verifyBearer));
   return app;
 }

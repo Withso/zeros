@@ -28,9 +28,9 @@ import { MAY_BE, runRelayHost, type RelayHostDeps } from "./relay-host";
 import { HostRepositories } from "./repositories";
 import { manageHostService, SERVICE_CONFIG_FILE } from "./service-cli";
 import { SERVICE_EXIT } from "./service-exit";
-import { lingering } from "./service-install";
+import { keepRunning, withoutSystemd } from "./service-install";
 import { clearServiceMarker, readServiceMarker } from "./service-marker";
-import { checkoutAt, chosenRepository, copyRepository, freeId, gitHere } from "./setup-repository";
+import { checkoutAt, chosenRepository, copyRepository, freeId, gitAuthorHere, gitHere } from "./setup-repository";
 import { openHostProfile } from "./start";
 import { storedUnlockFor } from "./unlock-cli";
 import { HOST_UNLOCK_PROTECTION, storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
@@ -44,12 +44,16 @@ const LOST = "The key of this computer's connection is gone, so nothing can open
 const SERVING_MS = 60_000;
 /** macOS names whoever signed the program that it starts, and shows that right when the service is registered. */
 const BACKGROUND = 'macOS may say that software from "Node.js Foundation" can run in the background. That is Zeros. Leave it on, or this Mac can\'t be reached after a restart.';
+const ALONE = "This computer has no systemd, so Zeros can't start by itself. It runs now. After a restart or a sleep of this computer, run zeros setup again.";
+/** The same line brings a newer version, through the update that knows about running services. */
+const INSTALL = "curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh";
+const GIT_NAME = 'A name for your commits, if GitHub isn\'t connected in Zeros. Run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
 /** A host goes on trying for ever. Somebody who waits here wants to hear that it doesn't work. */
 const CONNECTING_MS = 60_000;
 
 const steps = { account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
-  init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, agents: agentsFound, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
-  terminals: async (root: string) => linuxTerminalReadiness((await linuxBubblewrap(root, () => {})).executable), lingering };
+  init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, author: gitAuthorHere, agents: agentsFound, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
+  terminals: async (root: string) => linuxTerminalReadiness((await linuxBubblewrap(root, () => {})).executable, true), alone: withoutSystemd, keep: keepRunning };
 export type SetupSteps = typeof steps;
 export type SetupDeps = Partial<SetupSteps> & {
   launcher?: string | null; out?: (line: string) => void; home?: string; cwd?: string; platform?: NodeJS.Platform;
@@ -119,6 +123,7 @@ class Setup {
 
   /** Whether it is all done. */
   async run(): Promise<boolean> {
+    const { say } = this.at;
     const running = await this.computer();
     await this.signIn();
     if (this.marker() === SERVICE_EXIT.ended) {
@@ -129,10 +134,13 @@ class Setup {
     const git = this.does.git();
     if (git) await this.repositories();
     // One that somebody runs in a terminal ends with it. The next step says so.
+    const linux = this.at.platform === "linux", alone = linux && this.does.alone(), stays = !linux || alone || this.does.keep();
     const served = running && there(join(this.root, SERVICE_CONFIG_FILE)) || await this.serve();
+    if (alone) say(ALONE);
+    else if (linux && stays) say("This computer stays connected after you sign out.");
     if (served && git && (!(await this.hosts())?.controllers.active || await this.yes("Connect another device?"))) await this.connect();
     await this.claude();
-    await this.missing(git);
+    await this.missing(git, stays, alone);
     this.name();
     this.at.say(git ? "Done." : `Not finished. ${AGAIN}`);
     return git;
@@ -372,13 +380,15 @@ class Setup {
     say("Loading Claude's library from npm, by Anthropic…");
     try { await this.does.library({ home }); } catch (error) { say(new ClaudeLibraryError(error).message); }
   }
-  private async missing(git: boolean) {
+  private async missing(git: boolean, stays: boolean, alone: boolean) {
     const { say, platform } = this.at, lines: string[] = [];
     if (!git) lines.push(platform === "darwin" ? "Git. Run: xcode-select --install" : "Git, from your system's packages.");
+    else if (!(await this.does.author(this.at.home))) lines.push(GIT_NAME);
     if (platform === "linux") {
       const terminals = await this.does.terminals(this.root);
       if (terminals) lines.push(terminals);
-      if (!this.does.lingering()) lines.push(`To start after a restart, before anybody signs in: sudo loginctl enable-linger ${userInfo().username}`);
+      if (!stays) lines.push(`To stay connected after you sign out, and after a restart: sudo loginctl enable-linger ${userInfo().username}`);
+      if (alone) lines.push(`Updates don't come by themselves here. To get them: ${INSTALL}`);
     }
     if (lines.length) say(["Still missing here:", ...lines.map(line => `  ${line}`)].join("\n"));
   }

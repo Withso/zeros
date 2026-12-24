@@ -1,0 +1,74 @@
+name: Android Alpha for Google Play
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-alpha-play-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/android.yml
+
+  build:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use Java 21
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - name: Verify the Gradle wrapper
+        run: echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
+      - name: Build the bundle
+        run: ./gradlew bundleRelease -PbuildNumber="$((1000 + GITHUB_RUN_NUMBER))"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-alpha-unsigned
+          path: apps/android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 1
+
+  # The upload key is only here: Gradle, its plugins and the app's libraries never run on this machine.
+  sign:
+    needs: [checks, build]
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: android-play
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-alpha-unsigned
+      - name: Sign the bundle
+        env:
+          ANDROID_UPLOAD_KEY: ${{ secrets.ANDROID_UPLOAD_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          test -n "$ANDROID_UPLOAD_KEY" || { echo "::error::ANDROID_UPLOAD_KEY is missing"; exit 1; }
+          # The key store lives only as long as this step, so its password protects nothing.
+          keystore="$RUNNER_TEMP/upload.p12"
+          trap 'rm -f "$keystore"' EXIT
+          openssl pkcs12 -export -name upload -passout pass:upload -out "$keystore" <<< "$ANDROID_UPLOAD_KEY"
+          bundle="zeros-alpha-$((1000 + GITHUB_RUN_NUMBER)).aab"
+          jarsigner -keystore "$keystore" -storepass upload -sigalg SHA256withRSA -digestalg SHA-256 \
+            -signedjar "$bundle" app-release.aab upload
+          jarsigner -verify -strict -keystore "$keystore" -storepass upload "$bundle" upload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: zeros-alpha-*.aab
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

@@ -17,7 +17,7 @@ export type ModelStep = typeof MODEL_STEPS[number];
 export const promptFor = (step: ModelStep) => `Run local check ${step}`;
 export const EDITED = "README.md";
 
-interface Scripted { command: string; lines: number; tool?: { name: string; arguments: object }; onTool?(content: unknown): void }
+interface Scripted { command: string; lines: number; says?: string; tool?: { name: string; arguments: object }; onTool?(content: unknown): void }
 
 /** Serves the model and gives the OpenCode of this home its configuration and synthetic credential. */
 export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string },
@@ -64,6 +64,7 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
       lines = scripted?.lines ?? 0;
       onTool = scripted?.onTool;
       if (!command && !scripted?.tool) {
+        if (scripted?.says) { send({ role: "assistant", content: scripted.says }); send({}, "stop"); }
         if (lines) { await stream(); send({}, "stop"); }
         return void res.end('data: [DONE]\n\n');
       }

@@ -21,6 +21,15 @@ describe("release dependency and authority contracts", () => {
 
 
 
+  it.each([["hosted-promotion", 2], ["controlled-cutover", 1]] as const)("gives every sign-in check of %s each public client", (name, checks) => {
+    const jobs = Object.values((load(workflow(name)) as { jobs: Record<string, { env?: Record<string, string> }> }).jobs)
+      .filter(({ env }) => env?.AUTH_WEB_CLIENT_ID);
+    expect(jobs).toHaveLength(checks);
+    for (const { env } of jobs) for (const client of ["DESKTOP", "IOS", "ANDROID"]) {
+      expect(env![`AUTH_${client}_CLIENT_ID`]).toBe(`\${{ vars.AUTH_${client}_CLIENT_ID }}`);
+    }
+  });
+
   it.each(["release-alpha", "release"])("gates %s mutations on exact-source required CI without delaying the build", name => {
     const text = workflow(name), ci = job(text, "ci");
     expect(ci).toContain("actions: read");

@@ -40,7 +40,7 @@ export type DatabaseTimingSpan = Readonly<{
   failed: boolean | null;
 }>;
 /** A request's coarse client: the verified session's kind, else the `X-Zeros-Client` family, else other. */
-export type RequestClient = "ios" | "desktop" | "web" | "other";
+export type RequestClient = "ios" | "android" | "desktop" | "web" | "other";
 export type RequestDatabaseTiming = Readonly<{
   version: 1; scope: "transaction-helpers-and-provider-locks";
   /** BACKGROUND: work outside any request, `route` is its code origin. DETACHED: work that outlived its request,

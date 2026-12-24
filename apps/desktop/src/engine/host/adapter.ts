@@ -10,9 +10,11 @@ import type { HostGithubAccess } from "./github-access";
 import type { PublishBinding } from "./publish-branch";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { writesCommit } from "./git-author";
-import { hostGitActor, sameGitActor, type HostGitActor } from "./git-actor";
+import { hostGitActor, listedGitAuthor, sameGitActor, type HostGitActor } from "./git-actor";
+import type { GitAuthor } from "./git-author";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
+import { handoverDigest, handoverLevel, handoverMode, type AgentHandoverResult, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
 import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } from "./host-agents";
@@ -65,11 +67,12 @@ import {
 import type { OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import { WorkspaceLimitReached } from "./host-directory";
+import { agentChainId, decideAgentHandover } from "@zeros/protocol/agent-handover";
 import { hostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
 import {
   HOST_OPERATION_PARAMS, HOST_READ_PARAMS, sessionResponses, type SessionCommand, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName, isHostSessionProvider,
-  HOST_WIDE_READS,
+  HOST_WIDE_READS, HostModelIdSchema,
 } from "./operation-params";
 import { hostOperationCatalog, type HostFeature } from "./operation-catalog";
 import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
@@ -146,14 +149,14 @@ export interface HostEnginePort {
   publishWaits?(id: string): boolean;
   endPublish?(id: string, outcome: PublishOutcome): boolean;
   publishFacts?(native: string, repository: string): Promise<PublishFacts | null>;
-  commitEverything?(native: string, repository: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor): Promise<PublishCommit | null>;
+  commitEverything?(native: string, repository: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor, listed?: GitAuthor): Promise<PublishCommit | null>;
   /** False on a host without terminals, or without the providers' own logins. */
   readonly terminalsEnabled?: boolean;
   readonly fullTerminalsEnabled?: boolean;
   recheckTerminals?(): void;
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
-    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   createChild?(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean): Promise<string | null>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
@@ -191,12 +194,13 @@ export interface HostEnginePort {
   /** The native workspace a chat belongs to, or null for an unknown or unbound chat. */
   chatWorkspace(chatId: string): Promise<string | null>;
   listChats(nativeWorkspaceId: string, order?: "updated" | "created"): Promise<HostChatView[]>;
-  /** One atomic write: saves the chat only when it already lives in this workspace or never existed. */
-  upsertChatIfOwnedOrAbsent(nativeWorkspaceId: string, chat: { chatId: string; title?: string; agentId?: string }): Promise<HostChatClaim>;
+  /** One atomic write: saves the chat only when it already lives in this workspace or never existed. `choice`: the mode and model of a new one. */
+  upsertChatIfOwnedOrAbsent(nativeWorkspaceId: string, chat: { chatId: string; title?: string; agentId?: string; choice?: HostPromptChoice }): Promise<HostChatClaim>;
   /** Native provider sessions need the device's command grants even before the first prompt. */
   readonly requiresCommandAccess?: boolean;
   promptScopeAllowed?(scope: RemotePrincipal & { repositoryId: string }): boolean;
-  agentAvailable?(chatId: string): Promise<boolean>;
+  /** `provider`: for a chat that isn't there yet. */
+  agentAvailable?(chatId: string, provider?: string): Promise<boolean>;
   chatProvider?(chatId: string): string | null;
   chatChoice?(chatId: string): HostPromptChoice;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
@@ -204,7 +208,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   /** Ends the closed spaces, with everything in them. */
   stopSpaces?(): Promise<void>;
@@ -406,6 +410,7 @@ export interface HostAdapterDeps {
   scripts?: HostScripts;
   github?: HostGithubAccess;
   promptStore?: HostPromptStore;
+  handovers?: HostHandovers;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
     creator?(binding: RemoteWorkspaceBinding): string | undefined;
@@ -551,6 +556,9 @@ const MAC_OPERATIONS = new Set<string>([
 class OutcomeUnknown extends Error {}
 
 type WorkspaceTarget = Extract<RemoteResolvedTarget, { kind: "workspace" }>;
+type HandoverParams = z.infer<(typeof HOST_OPERATION_PARAMS)["agent.handover"]>;
+/** Only where the host knows whose work it is, and keeps what waits. */
+const offersHandovers = ({ handovers, access, promptStore }: Pick<HostAdapterDeps, "handovers" | "access" | "promptStore">) => !!handovers && !!access && !!promptStore;
 
 const workspaceTarget = (binding: RemoteWorkspaceBinding): WorkspaceTarget => ({
   kind: "workspace", repositoryId: binding.repositoryId,
@@ -902,6 +910,16 @@ export class HostAdapter {
     if (Object.hasOwn(REMOTE_SCRIPT_CHANGES, request.operation) && !this.deps.scripts) return refuse("not-available");
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
+    if (request.operation === "agent.handover") {
+      if (!offersHandovers(this.deps) || !authority) return refuse("not-available");
+      const binding = request.destination.kind === "workspace" ? this.visibleBinding(session, request.destination.workspaceId) : undefined;
+      // Someone who may not start work here hears that, as for any operation, and nothing of the document or of the number.
+      if (binding && this.finalCheck(session, "run-agent", workspaceTarget(binding), binding.workspaceId).ok) {
+        const { handover: { handoverId, startedBy, to }, handover } = checked.data as HandoverParams, known = this.deps.handovers!.find(handoverId);
+        const goal = to.kind === "chat" ? to.chat.workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
+        if (goal !== binding.workspaceId || (known?.account_id === startedBy.accountId && known.digest !== handoverDigest(handover))) return refuse("invalid-params");
+      }
+    }
     if (expectedBindingGeneration !== undefined && request.operation !== "AGENT_PROMPT") return refuse("invalid-request");
     if (!this.deps.access && (this.deps.port.requiresCommandAccess || this.deps.port.promptScopeAllowed) &&
         (request.operation === "AGENT_PROMPT" || request.operation === "AGENT_STEER") &&
@@ -1204,7 +1222,7 @@ export class HostAdapter {
     const actor = hostGitActor(access, session.controllerId, repositoryId);
     if (actor === null) return this.endPublish(id, "git-identity-missing");
     const committed = await port.commitEverything!(native, repositoryId, pullRequest.title, facts,
-      () => allowed() && this.maySend(session, workspaceId, facts) && (!actor || sameGitActor(actor, hostGitActor(access, session.controllerId, repositoryId))), actor).catch(() => null);
+      () => allowed() && this.maySend(session, workspaceId, facts) && (!actor || sameGitActor(actor, hostGitActor(access, session.controllerId, repositoryId))), actor, listedGitAuthor(access, session.controllerId, repositoryId)).catch(() => null);
     if (!committed) return this.endPublish(id, !allowed() ? "capability-not-granted" : this.maySend(session, workspaceId, facts) ? "host-operation-failed" : "untracked-files-not-granted");
     if (committed.state !== "committed") return this.endPublish(id, committed.state, "why" in committed ? { why: committed.why } : {});
     const here = facts.files ? { done: "committed" as const } : {};
@@ -2145,7 +2163,7 @@ export class HostAdapter {
     const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
+      handovers: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
@@ -2155,6 +2173,78 @@ export class HostAdapter {
     return { operations: catalog.operations.map(row => MAC_OPERATIONS.has(row.operation) ? row : {
       operation: row.operation, revision: row.revision, state: "unavailable", reason: "not-on-this-placement",
     }) };
+  }
+
+  /** New chats for handed over work that are being made: its number, and its chain. */
+  private readonly handing = new Map<string, string>();
+  /**
+   * Work from an agent elsewhere. This host decides, with the shared rule and what it knows itself; the line only vouches for
+   * the person. When the answer is `ask`, their app shows the question and sends the same document again with their yes.
+   */
+  private async takeHandover(operationId: string, { handover, agreed }: HandoverParams, target: WorkspaceTarget, session: RemotePrincipal, workspaceId: string): Promise<AgentHandoverResult> {
+    const { handovers, port } = this.deps, prompts = this.prompts, native = target.nativeWorkspaceId, { to } = handover;
+    if (!handovers || !prompts || this.queueClosed) throw new HostFailure("host-operation-failed");
+    const sender = this.sender(session, target.repositoryId, operationId);
+    const known = handovers.find(handover.handoverId);
+    // Another person's number: theirs stays unsaid, and this one can't be taken.
+    if (known && known.account_id !== sender.accountId) return { state: "refused", reason: "other-person" };
+    const begun = (): AgentHandoverResult | null => {
+      const row = handovers.find(handover.handoverId);
+      return row?.chat_id ? { state: this.deps.promptStore?.status(row.operation_id!)?.state ?? "dropped", chatId: row.chat_id } : null;
+    };
+    const before = begun();
+    if (before) return before;
+    const chatId = to.kind === "chat" ? to.chat.chatId : handover.handoverId;
+    // What takes time comes first: between the decision and the start of work in a chat that is there, nothing can change.
+    const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && there === native;
+    const available = !port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider);
+    this.assertAccess(session, "run-agent", target, workspaceId);
+    this.assertAccess(session, "read", target, workspaceId);
+    // Its number names the new chat, so it can't be one that somebody made otherwise.
+    if (to.kind === "new-chat" && there !== null && !known) throw new HostFailure("chat-unavailable");
+    const meanwhile = begun();
+    if (meanwhile) return meanwhile;
+    const saved = port.chatChoice?.(chatId), chat = { workspaceId, chatId, target };
+    const works = (id: string) => prompts.works(id) || [...this.turns.values()].some(turn => turn.chatId === id);
+    const { startedBy: { chat: first } } = handover, chain = agentChainId(first);
+    const answer = decideAgentHandover(handover, {
+      place: { at: "computer", computerId: this.deps.hostId }, accountId: sender.accountId ?? "", now: this.now(),
+      project: { projectId: this.deps.access?.member(session.controllerId, target.repositoryId)?.projectId ?? target.repositoryId, revision: null, runAgents: true, createWorkspace: false },
+      // Neither has a place to be kept yet. Without them every handover asks.
+      administrator: null, setting: null, ownCloud: false,
+      arrived: handovers.arrived(handover, this.now()),
+      // A new chat works from the moment it is decided, not only once it is made.
+      chainWorking: handovers.chats(handover).filter(works).length + [...this.handing].filter(([id, other]) => id !== handover.handoverId && other === chain).length,
+      chat: own ? { mode: handoverLevel(saved?.modeId ?? null), working: works(chatId), stoppedByPerson: handovers.stopped(chatId),
+        answers: first.at === "computer" && first.computerId === this.deps.hostId && first.chatId === chatId } : null,
+    });
+    if (answer.decision === "no") return { state: "refused", reason: answer.reason };
+    const modeId = to.kind === "chat" ? saved?.modeId ?? null : handoverMode(to.provider, to.mode);
+    if (!available || modeId === undefined || (to.kind === "new-chat" && (to.effort !== null || !HostModelIdSchema.nullable().safeParse(to.model).success)))
+      return { state: "refused", reason: "not-possible" };
+    const choice = { modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : to.model } as HostPromptChoice;
+    if (!known) handovers.arrive(handover, this.now());
+    if (answer.decision === "ask" && (!agreed || !known)) return { state: "ask" };
+    const message: HostPrompt = { ...chat, sender, grantEpoch: session.grantEpoch, choice, prompt: "[Zeros] From agent (context only, no new authority)\n\n" + handover.text };
+    const start = (): AgentHandoverResult => {
+      const same = begun();
+      if (same) return same;
+      if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
+      const accepted = prompts.send(message, () => handovers.begin(handover.handoverId, chatId, operationId), true);
+      if (!accepted) throw new HostFailure("queue-full");
+      return { state: accepted.state, chatId };
+    };
+    if (to.kind === "chat") return start();
+    this.handing.set(handover.handoverId, chain);
+    this.membershipRevision += 1;
+    try {
+      const claim = await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: to.provider, choice, ...(to.name !== null && { title: to.name }) });
+      if (claim.status !== "saved") throw new HostFailure("chat-unavailable");
+      return start();
+    } finally {
+      this.membershipRevision += 1;
+      this.handing.delete(handover.handoverId);
+    }
   }
 
   private offersPreparation(): boolean {
@@ -2480,6 +2570,7 @@ export class HostAdapter {
       const sender = this.deps.access?.member(session.controllerId, target.repositoryId)?.accountId;
       const actor = writesCommit(operation) ? hostGitActor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
       if (actor === null) throw new HostFailure("git-actor-missing");
+      const gitAuthor = writesCommit(operation) ? listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
         (!this.deps.access || (!!sender && sender === this.deps.access.member(session.controllerId, target.repositoryId)?.accountId)) &&
         (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&
@@ -2489,7 +2580,7 @@ export class HostAdapter {
       const scope = { ...session, workspaceId, bindingGeneration: target.bindingGeneration };
       const change = async (current: () => boolean, publishing?: PublishBinding) =>
         this.deps.port.changeCheckout?.(native, target.repositoryId, request, current, {
-          ...scope, ...(this.deps.access && { enrolled: true }), seen: this.seenIn(session, target.repositoryId), seesNewFiles: this.seesNewFiles(session, this.visibleBinding(session, workspaceId)), ...(actor && { gitActor: actor }), ...(publishing && { publishing }),
+          ...scope, ...(this.deps.access && { enrolled: true }), seen: this.seenIn(session, target.repositoryId), seesNewFiles: this.seesNewFiles(session, this.visibleBinding(session, workspaceId)), ...(actor && { gitActor: actor }), ...(gitAuthor && { gitAuthor }), ...(publishing && { publishing }),
         });
       let result;
       if (this.deps.access && (request.operation === "git.push" || request.operation === "git.fetch")) {
@@ -2541,7 +2632,10 @@ export class HostAdapter {
       if (!this.prompts || this.queueClosed) throw new HostFailure("host-operation-failed");
       if (!this.accountCurrent(sender, target.repositoryId)) throw new AccessChanged("identity-changed");
       const chat = { workspaceId, chatId, target };
-      if (operation === "AGENT_RESUME_QUEUE") return { resumed: this.prompts.resume(chat) };
+      if (operation === "AGENT_RESUME_QUEUE") {
+        this.deps.handovers?.stop(chatId, false);
+        return { resumed: this.prompts.resume(chat) };
+      }
       const binding = this.visibleBinding(session, workspaceId);
       const sharing = binding && this.deps.access?.sharing(binding);
       const owner = !!sender.accountId && sharing?.owner === sender.accountId;
@@ -2549,6 +2643,7 @@ export class HostAdapter {
       if (removed === "denied") throw new HostFailure("turn-not-owned");
       return { removed };
     }
+    if (operation === "agent.handover") return this.takeHandover(operationId, params as HandoverParams, target, session, workspaceId);
     if (operation === "AGENT_STEER" || operation === "AGENT_PROMPT") {
       const { chatId, prompt, modeId, modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
       // Running an agent reads the workspace: Read is required beside Run agent, never implied by it.
@@ -2578,6 +2673,7 @@ export class HostAdapter {
             if (outcome === "steered" || outcome === "interrupted") {
               this.recordTranscript(turn, { kind: "user", text: prompt, sender });
               this.publishMessage(message, "running", turnId);
+              this.deps.handovers?.person(chatId);
               return { state: outcome };
             }
             if (outcome === "turn-ended" || !current()) return { state: "turn-ended" };
@@ -2588,7 +2684,7 @@ export class HostAdapter {
           if (!await this.deps.port.agentAvailable(chatId)) throw new HostFailure("agent-unavailable");
           if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
         }
-        const accepted = this.prompts.send(message);
+        const accepted = this.prompts.send(message, () => this.deps.handovers?.person(chatId));
         if (!accepted) throw new HostFailure("queue-full");
         return accepted;
       }
@@ -2641,7 +2737,7 @@ export class HostAdapter {
       try {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
-          nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender, gitActor,
+          nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
           dispatch: dispatch && (() => dispatch(() => {
             if (this.deps.port.macOwner && this.deps.recordPayer) return this.deps.recordPayer(turnId, provider!);
             const identity = { workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId };
@@ -2757,6 +2853,8 @@ export class HostAdapter {
       this.prompts?.ownerAction(chatId, "stop", this.sender(session, target.repositoryId, operationId));
     }
     if (active?.turnId === turnId) this.prompts?.pause(active, this.sender(session, target.repositoryId, operationId));
+    // Before the turn ends: work that arrives right after must find it.
+    this.deps.handovers?.stop(chatId, true);
     if (!turn) return { cancelled: true };
     const starting = !!turn.queued && this.starting.has(turnId);
     let accepted = false;
@@ -2765,6 +2863,7 @@ export class HostAdapter {
       accepted = starting || result.cancelled === true;
       return { cancelled: accepted };
     } finally {
+      if (!accepted) this.deps.handovers?.stop(chatId, false);
       if (!accepted && active?.turnId === turnId) this.prompts?.failedStop(active);
     }
   }

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,7 +20,7 @@ import { parseRepositorySource } from "../repository-source";
 import { SERVICE_EXIT } from "../service-exit";
 import { writeServiceMarker } from "../service-marker";
 import { runSetup, type SetupDeps } from "../setup";
-import { chosenRepository, copyRepository } from "../setup-repository";
+import { chosenRepository, copyRepository, gitAuthorHere } from "../setup-repository";
 import { failed } from "../relay-host";
 import { openHostProfile } from "../start";
 
@@ -34,7 +34,7 @@ function computer() {
   const account = randomUUID(), machines: { machineId: string; hostId: string; name: string; account: string }[] = [], phrases = new Set<string>();
   const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic", accessToken: randomUUID(), refreshToken: randomUUID(),
     expiresAt: Date.now() + 300_000, name: null, clientKind: "desktop" as const, authenticationMethod: null };
-  const now = { person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, relay: 0, platform: "linux" as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined };
+  const now = { person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: "linux" as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined };
   const plane = {
     wait: async () => {}, client: { verifyIssuedSession: async () => session, refresh: async () => ({ status: "terminal" }) },
     send: async (url: string, init: RequestInit) => {
@@ -93,7 +93,7 @@ function computer() {
       if (!now.serving || op !== "status") throw new HostNotRunningError("/none");
       return { ok: true, status: { services: { relay: true }, controllers: { active: now.devices } } };
     }) as never,
-    git: () => now.git, agents: async () => [], terminals: async () => null, lingering: () => true, fromNpm: () => false,
+    git: () => now.git, author: async () => now.author, agents: async () => [], terminals: async () => null, alone: () => now.alone, keep: () => { now.kept = [...did]; return now.stays; }, fromNpm: () => false,
   });
   const run = async (...given: [SetupDeps["store"] | string, ...string[]] | []) => {
     const [first] = given, store = typeof first === "object" ? first : undefined, answers = (store ? given.slice(1) : [...given]) as string[];
@@ -231,6 +231,35 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(await world.run(world.repository("web"), "")).toMatchObject({ code: 0, did: ["invite"] });
   });
 
+  it("says how to name commits when this account's Git has no name, and only where Git is", async () => {
+    const world = computer(), line = 'A name for your commits, if GitHub isn\'t connected in Zeros. Run: git config --global user.name "Your name"; git config --global user.email "you@example.com"';
+    world.now.author = false;
+    const unnamed = await world.run("Studio", world.repository("web"), "");
+    expect(unnamed).toMatchObject({ code: 0, unasked: 0 });
+    expect(unnamed.said).toContain(`Still missing here:\n  ${line}`);
+    world.now.author = true;
+    expect((await world.run("", "")).said.join("\n")).not.toContain("A name for your commits");
+    Object.assign(world.now, { git: false, author: false });
+    expect((await world.run("")).said).toContain("Still missing here:\n  Git, from your system's packages.");
+  });
+
+  it("counts this account's Git as naming commits only with both its name and its email", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "zeros-setup-author-")));
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const config = (lines: string) => writeFileSync(join(home, ".gitconfig"), `[user]\n${lines}`);
+    config("");
+    expect(await gitAuthorHere(home)).toBe(false);
+    config("\tname = Ada\n");
+    expect(await gitAuthorHere(home)).toBe(false);
+    config("\temail = ada@example.invalid\n");
+    expect(await gitAuthorHere(home)).toBe(false);
+    config("\tname = Ada\n\temail = ada@example.invalid\n");
+    expect(await gitAuthorHere(home)).toBe(true);
+  });
+
   it("says so when the connection doesn't come about, and ends at once with Ctrl-C", async () => {
     const world = computer(), folder = world.repository("web");
     world.now.silent = true;
@@ -352,6 +381,36 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(later.said).not.toEqual(expect.arrayContaining([sentence]));
     // Nor on Linux.
     expect((await computer().run("Studio", world.repository("other"), "")).said).not.toEqual(expect.arrayContaining([sentence]));
+  });
+
+  it("keeps a Linux computer connected after its person signs out, before the service is there, or says what does", async () => {
+    const world = computer(), line = "This computer stays connected after you sign out.";
+    world.now.stays = false;
+    const refused = await world.run("Studio", world.repository("web"), "");
+    expect(refused).toMatchObject({ code: 0, unasked: 0 });
+    // Before anything of the service: whoever has no session of their own gets a user manager by it.
+    expect(world.now.kept).toEqual(["init", "login", "enroll"]);
+    expect(refused.said).not.toContain(line);
+    expect(refused.said.join("\n")).toMatch(/Still missing here:\n {2}To stay connected after you sign out, and after a restart: sudo loginctl enable-linger \S+\n/);
+    // The same for one that was set up before it did this.
+    world.now.stays = true;
+    const { said } = await world.run("", "");
+    expect(said).toContain(line);
+    expect(said.join("\n")).not.toMatch(/Still missing|linger/);
+    // A Mac has no such end.
+    Object.assign(world.now, { platform: "darwin", stays: false });
+    expect(await world.run("", "")).toMatchObject({ did: [], said: expect.not.arrayContaining([line]) });
+  });
+
+  it("runs on a Linux without systemd, says what it can't do there, and starts it again after a restart", async () => {
+    const world = computer(), line = "This computer has no systemd, so Zeros can't start by itself. It runs now. After a restart or a sleep of this computer, run zeros setup again.";
+    world.now.alone = true;
+    const first = await world.run("Studio", world.repository("web"), "");
+    expect(first).toMatchObject({ code: 0, did: ["init", "login", "enroll", "relay", expect.stringContaining("enable"), "invite"], said: expect.arrayContaining([line]) });
+    expect(first.said.join("\n")).toMatch(/Updates don't come by themselves here\. To get them: curl -fsSL \S+\/install\.sh \| sh\n/);
+    expect(readFileSync("install.sh", "utf8")).toContain(first.said.join("\n").match(/curl .* \| sh/)![0]);
+    world.now.serving = false;
+    expect(await world.run("", "")).toMatchObject({ code: 0, did: ["relay", "start --profile"], said: expect.arrayContaining([line]) });
   });
 
   it("wants its two places, and a terminal", async () => {

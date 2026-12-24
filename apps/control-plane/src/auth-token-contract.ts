@@ -3,7 +3,8 @@ import { z } from "zod";
 
 export const AUTH_CLAIM_NAMESPACE = "https://zeros.build/";
 
-export type AuthClientKind = "web" | "desktop" | "ios";
+export type PhonePlatform = "ios" | "android";
+export type AuthClientKind = "web" | "desktop" | PhonePlatform;
 
 export interface AuthTokenContractConfig {
   issuer: string;
@@ -11,6 +12,7 @@ export interface AuthTokenContractConfig {
   webClientId: string;
   desktopClientId: string;
   iosClientId?: string;
+  androidClientId?: string;
 }
 
 export interface AuthTokenClaims {
@@ -54,13 +56,25 @@ function requireConfigured(value: string, name: string): string {
   return normalized;
 }
 
-export function optionalIosClientId(value: string | undefined, web: string, desktop: string): string | undefined {
-  const id = value?.trim();
-  if (!id) return undefined;
-  if (!/^client_[A-Za-z0-9_-]{1,240}$/.test(id) || id === web || id === desktop) {
-    throw new AuthTokenContractError("AUTH_CONTRACT_CONFIG_INVALID", "AUTH_IOS_CLIENT_ID must be a distinct public application ID");
-  }
-  return id;
+/** The configured phone applications. Each needs an ID of its own: the ID in a token decides which kind of session it opens. */
+export function phoneClientIds(
+  values: { iosClientId?: string | undefined; androidClientId?: string | undefined },
+  web: string,
+  desktop: string,
+): { iosClientId?: string; androidClientId?: string } {
+  const taken = new Set([web, desktop]);
+  const distinct = (value: string | undefined, name: string) => {
+    const id = value?.trim();
+    if (!id) return undefined;
+    if (!/^client_[A-Za-z0-9_-]{1,240}$/.test(id) || taken.has(id)) {
+      throw new AuthTokenContractError("AUTH_CONTRACT_CONFIG_INVALID", `${name} must be a distinct public application ID`);
+    }
+    taken.add(id);
+    return id;
+  };
+  const iosClientId = distinct(values.iosClientId, "AUTH_IOS_CLIENT_ID");
+  const androidClientId = distinct(values.androidClientId, "AUTH_ANDROID_CLIENT_ID");
+  return { ...(iosClientId ? { iosClientId } : {}), ...(androidClientId ? { androidClientId } : {}) };
 }
 
 function normalizedConfig(
@@ -81,8 +95,7 @@ function normalizedConfig(
       "web and desktop client ids must be different",
     );
   }
-  const iosClientId = optionalIosClientId(config.iosClientId, normalized.webClientId, normalized.desktopClientId);
-  return iosClientId ? { ...normalized, iosClientId } : normalized;
+  return { ...normalized, ...phoneClientIds(config, normalized.webClientId, normalized.desktopClientId) };
 }
 
 function requiredString(
@@ -220,6 +233,8 @@ export function validateAuthTokenClaims(
     clientKind = "desktop";
   } else if (clientId === value.iosClientId) {
     clientKind = "ios";
+  } else if (clientId === value.androidClientId) {
+    clientKind = "android";
   } else {
     throw new AuthTokenContractError(
       "AUTH_CLIENT_ID_REJECTED",

@@ -1,11 +1,15 @@
 // Installs, starts, inspects and removes one per-user service with the
 // platform's own manager: launchd (`launchctl`), systemd (`systemctl --user`)
 // or Task Scheduler (`schtasks`). Each tool runs by absolute path with fixed
-// arguments; the definition itself comes from service-definition.ts.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+// arguments; the definition itself comes from service-definition.ts. A Linux
+// without systemd, such as a container, has no manager: there the definition
+// is kept all the same, and a start runs it as a process of its own.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
+import { withoutInheritedRights } from "./inherited-rights";
+import { systemdArguments } from "./service-inventory";
 import { launchdPlist, systemdTimer, systemdUnit, windowsTaskXml, withoutWindow, type ServiceSpec } from "./service-definition";
 
 export type ServiceRunner = (file: string, args: readonly string[]) => { status: number | null; stdout: string; stderr?: string };
@@ -13,6 +17,11 @@ export type ServiceRunner = (file: string, args: readonly string[]) => { status:
 export interface ServiceInstallDeps {
   platform?: NodeJS.Platform;
   run?: ServiceRunner;
+  /** Whether systemd runs this Linux; looked up unless `run` stands in for it. */
+  systemd?: boolean;
+  /** Starts a program that goes on by itself, for a Linux without systemd. */
+  launch?: (argv: string[], env: NodeJS.ProcessEnv) => void;
+  readFile?: (file: string) => string;
   home?: string;
   uid?: number;
   user?: string;
@@ -44,11 +53,38 @@ const systemRun: ServiceRunner = (file, args) => {
     stderr: typeof run.stderr === "string" ? run.stderr : "" };
 };
 
+/** Goes on after this terminal closes. */
+const launchAlone = (argv: string[], env: NodeJS.ProcessEnv) => {
+  const [file, ...args] = withoutInheritedRights(argv);
+  // One that can't start shows as "not running" to whoever looks.
+  spawn(file!, args, { cwd: "/", detached: true, stdio: "ignore", env }).on("error", () => {}).unref();
+};
+
+/** As systemd would start it: nothing of the person's own shell, whose keys no host and no agent may find. Certificates only by their path. */
+const PLAIN = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "XDG_RUNTIME_DIR", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"];
+const plainEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+  PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", ...Object.fromEntries(PLAIN.flatMap(name => env[name] ? [[name, env[name]]] : [])),
+});
+
+/** Whoever came with `su` has a user manager once lingering is on, and only its folder isn't named. */
+function namedRuntimeDir(env: NodeJS.ProcessEnv) {
+  const uid = process.getuid?.(), folder = `/run/user/${uid}`;
+  if (env !== process.env || process.platform !== "linux" || env.XDG_RUNTIME_DIR) return;
+  if (lstatSync(folder, { throwIfNoEntry: false })?.uid === uid) env.XDG_RUNTIME_DIR = folder;
+}
+
+/** Whether nothing here starts or keeps a program by itself. */
+export const withoutSystemd = (deps: ServiceInstallDeps = {}): boolean =>
+  (deps.platform ?? process.platform) === "linux" && !(deps.systemd ?? (!!deps.run || existsSync("/run/systemd/system")));
+
 function context(deps: ServiceInstallDeps) {
   const platform = deps.platform ?? process.platform;
   const env = deps.env ?? process.env;
+  namedRuntimeDir(env);
   return {
-    platform, env,
+    platform, env, alone: withoutSystemd(deps),
+    launch: (argv: string[]) => (deps.launch ?? launchAlone)(argv, plainEnvironment(env)),
+    readFile: deps.readFile ?? ((file: string) => readFileSync(file, "utf8")),
     run: deps.run ?? systemRun,
     home: deps.home ?? homedir(),
     uid: deps.uid ?? process.getuid?.() ?? -1,
@@ -100,11 +136,35 @@ export function systemdUserProblem(deps: ServiceInstallDeps = {}): string | null
   return "The systemd user manager is not reachable. Sign in to a full session, or run sudo loginctl enable-linger <user> and sign in again, then retry.";
 }
 
-/** On Linux, whether the user's services start at boot rather than at their first login. */
+/** On Linux, whether the user's services run without a session: from boot on, and after signing out. */
 export function lingering(deps: ServiceInstallDeps = {}): boolean {
   const { run, user } = context(deps);
   const result = run(LOGINCTL, ["show-user", user, "--property=Linger", "--value"]);
   return result.status === 0 && result.stdout.trim() === "yes";
+}
+
+/**
+ * Lets this account's services go on after it signs out, which any account may do for itself. Never asks: where the
+ * system wants an administrator, nothing changes. Whether it is on afterwards, as the system says.
+ */
+export function keepRunning(deps: ServiceInstallDeps = {}): boolean {
+  const c = context(deps);
+  if (lingering(deps)) return true;
+  c.run(LOGINCTL, ["--no-ask-password", "enable-linger", c.user]);
+  const on = lingering(deps);
+  // Its manager comes up a moment later. Without a session of its own there is none yet.
+  for (let waited = 0; on && !c.env.XDG_RUNTIME_DIR && waited < MANAGER_WAIT_MS; waited += MANAGER_POLL_MS) {
+    c.sleep(MANAGER_POLL_MS);
+    namedRuntimeDir(c.env);
+  }
+  return on;
+}
+
+/** How long a service on Linux runs, for the person who enabled it. */
+export function linuxWords(deps: ServiceInstallDeps = {}): string {
+  if (withoutSystemd(deps)) return "This computer has no systemd, so nothing starts it after a restart. Start it again yourself then.";
+  return lingering(deps) ? "Lingering is on, so it also runs before you sign in and after you sign out."
+    : "It ends when you sign out. To keep it running, also after a restart: loginctl enable-linger";
 }
 
 const timerFile = (label: string, deps: ServiceInstallDeps) => serviceDefinitionFile(label, deps)!.replace(/\.service$/, ".timer");
@@ -123,6 +183,12 @@ export function installService(spec: ServiceSpec, deps: ServiceInstallDeps = {})
     c.writeFile(file, launchdPlist(spec));
     c.run(LAUNCHCTL, ["bootout", `gui/${c.uid}/${spec.label}`]);
     must(LAUNCHCTL, ["bootstrap", `gui/${c.uid}`, file], "launchd did not load the service.");
+    return;
+  }
+  if (c.alone) {
+    if (spec.nightly) throw new ServiceInstallError("This computer has no systemd, so nothing can run at night.");
+    c.writeFile(serviceDefinitionFile(spec.label, deps)!, systemdUnit(spec));
+    c.launch([spec.program, ...spec.args]);
     return;
   }
   if (c.platform === "linux") {
@@ -196,6 +262,12 @@ function startLaunchAgent(label: string, deps: ServiceInstallDeps, c: ReturnType
 export function startService(label: string, deps: ServiceInstallDeps = {}): void {
   const c = context(deps);
   let status: number | null;
+  if (c.alone) {
+    const argv = systemdArguments(c.readFile(serviceDefinitionFile(label, deps)!));
+    if (!argv) throw new ServiceInstallError("The service's settings are damaged. Enable the service again.");
+    c.launch(argv);
+    return;
+  }
   if (c.platform === "darwin") {
     status = startLaunchAgent(label, deps, c) ? 0 : 1;
   } else if (c.platform === "linux") {
@@ -210,6 +282,7 @@ export function startService(label: string, deps: ServiceInstallDeps = {}): void
 export function runNightly(label: string, deps: ServiceInstallDeps = {}): boolean {
   const c = context(deps);
   if (c.platform === "darwin") return c.run(LAUNCHCTL, ["kickstart", `gui/${c.uid}/${label}`]).status === 0;
+  if (c.alone) return false;
   if (c.platform === "linux") return c.run(SYSTEMCTL, ["--user", "start", "--no-block", label + ".service"]).status === 0;
   return c.platform === "win32" && c.run(c.schtasks, ["/Run", "/TN", label]).status === 0;
 }
@@ -220,6 +293,9 @@ export function uninstallService(label: string, deps: ServiceInstallDeps = {}, n
   const installed = serviceState(label, deps).installed;
   if (c.platform === "darwin") {
     c.run(LAUNCHCTL, ["bootout", `gui/${c.uid}/${label}`]);
+    c.removeFile(serviceDefinitionFile(label, deps)!);
+  } else if (c.alone) {
+    // What still runs from it is stopped through its supervisor's lock.
     c.removeFile(serviceDefinitionFile(label, deps)!);
   } else if (c.platform === "linux") {
     if (nightly) c.run(SYSTEMCTL, ["--user", "disable", "--now", label + ".timer"]);
@@ -239,6 +315,9 @@ export function serviceState(label: string, deps: ServiceInstallDeps = {}): Serv
   if (c.platform === "darwin") {
     const printed = c.run(LAUNCHCTL, ["print", `gui/${c.uid}/${label}`]);
     return { installed: printed.status === 0, running: printed.status === 0 && /^\s*state = running$/m.test(printed.stdout) };
+  }
+  if (c.alone) {
+    try { return { installed: systemdArguments(c.readFile(serviceDefinitionFile(label, deps)!)) !== null, running: false }; } catch { return { installed: false, running: false }; }
   }
   if (c.platform === "linux") {
     const enabled = c.run(SYSTEMCTL, ["--user", "is-enabled", label + ".service"]);

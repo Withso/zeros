@@ -19,12 +19,14 @@ export function renderWorkOSDesktopCallback(
   request: Request,
   env: WorkOSDesktopAuthorizationEnv,
 ): Response;
-export function beginWorkOSIosAuthorization(
+export function beginWorkOSPhoneAuthorization(
+  platform: "ios" | "android",
   request: Request,
   env: WorkOSDesktopAuthorizationEnv,
   options?: { fetch?: typeof fetch },
 ): Promise<Response>;
-export function renderWorkOSIosCallback(
+export function renderWorkOSPhoneCallback(
+  platform: "ios" | "android",
   request: Request,
   env: WorkOSDesktopAuthorizationEnv,
 ): Response;

@@ -69,7 +69,9 @@ export async function exchangeBranch(
       const child = join(objects, name);
       if (lstatSync(child, { throwIfNoEntry: false })) identify(child);
     }
-    if (lstatSync(join(objects, "info", "alternates"), { throwIfNoEntry: false })) throw refused();
+    // Claude's sandbox on Linux leaves an empty one behind, as a place to mount over. Only a path in it lends objects.
+    const lends = lstatSync(join(objects, "info", "alternates"), { throwIfNoEntry: false });
+    if (lends && !(lends.isFile() && lends.size === 0)) throw refused();
   }
   check();
   const bin = process.platform === "win32"

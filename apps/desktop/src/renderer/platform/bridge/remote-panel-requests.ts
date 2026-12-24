@@ -71,7 +71,7 @@ export function remotePanelRequest(message: RemoteWireRecord): ((host: PanelHost
 
 const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O>) => Promise<unknown> } = {
   "workspace.get": async host => remoteWorkspaceRow(host.target, await host.read<RemoteRow>("workspace.get")),
-  "file.tree": async (host, { limit }) => ({ files: await trackedFiles(host, Math.min(limit ?? FILE_LIMIT, FILE_LIMIT)) }),
+  "file.tree": async (host, { limit }) => ({ files: await listedFiles(host, Math.min(limit ?? FILE_LIMIT, FILE_LIMIT)) }),
   // A host never names what the repository ignores.
   "file.ignored": async () => ({ entries: [] }),
   "file.read": (host, { path, includeVideo }) => readFile(host, path, includeVideo === true),
@@ -106,6 +106,22 @@ export function remoteWorkspaceRow(target: RemoteWorkspaceTarget, row: Pick<Remo
     id: key, placement: "remote" as const, organizationId: null, title: row.title, repoSlug: key, repoRoot: key, path: key, branch: row.branch, baseBranch: "",
     status: "in-progress" as const, createdAt: 0, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: null,
   };
+}
+
+async function listedFiles(host: PanelHost, limit: number): Promise<string[]> {
+  const [tracked, untracked] = await Promise.all([trackedFiles(host, limit), untrackedFiles(host)]);
+  return [...new Set([...tracked, ...untracked])].slice(0, limit);
+}
+
+/** None where the host doesn't name them to this person. */
+async function untrackedFiles(host: PanelHost): Promise<string[]> {
+  if (!await host.supports("git.status", 3)) return [];
+  const current = await changedFiles(host, { includeUntracked: true }).catch((error: unknown) => {
+    // Too many, or never the same between two pages while an agent makes hundreds: the files Git tracks are still worth showing.
+    if ((error as { code?: unknown } | null)?.code === "REMOTE_TOO_LARGE" || (error instanceof RemoteRefusedError && error.reason === "failed")) return null;
+    throw error;
+  });
+  return current?.untracked ?? [];
 }
 
 async function trackedFiles(host: PanelHost, limit: number): Promise<string[]> {

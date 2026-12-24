@@ -1,5 +1,5 @@
-import { renderWorkOSIosCallback } from "../../../lib/workos-desktop-authorization.mjs";
+import { renderWorkOSPhoneCallback } from "../../../lib/workos-desktop-authorization.mjs";
 import type { Env } from "../../../lib/session";
 
 export const onRequestGet: PagesFunction<Env> = ({ request, env }) =>
-  renderWorkOSIosCallback(request, env);
+  renderWorkOSPhoneCallback("ios", request, env);

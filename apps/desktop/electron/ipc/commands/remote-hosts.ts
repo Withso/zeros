@@ -7,6 +7,7 @@ import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
 import { app, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
+import { deviceNameFor } from "../../local-commands/device-identity";
 import { emitEvent, getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
   getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired, onMainSignOutFailed,
@@ -105,6 +106,10 @@ service = new RemoteHostsService({
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
   controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, ...systemSsh,
+  deviceName: async () => {
+    const { getAppSetting, setAppSetting } = await import("./app");
+    return deviceNameFor({ get: getAppSetting, set: setAppSetting });
+  },
 });
 
 let authWired = false;
