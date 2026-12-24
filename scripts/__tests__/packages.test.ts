@@ -188,7 +188,7 @@ it("has one address for the packages in install.sh and in the program", async ()
   const { PACKAGES } = await import("../internal-release/place.mjs") as unknown as { PACKAGES: { alpha: string } };
   expect(/^ {2}from=(.*)$/m.exec(readFileSync("install.sh", "utf8"))![1] + "/").toBe(PACKAGES.alpha);
   expect(existsSync("install.sh") && execFileSync("sh", ["-n", "install.sh"], { encoding: "utf8" })).toBe("");
-  const own = /^ {2}key=(\S+)$/m.exec(readFileSync("install.sh", "utf8"));
+  const own = /^ {2}key=\S/m.test(readFileSync("install.sh", "utf8"));
   if (own) expect(publicKey().x).toHaveLength(43); else expect(() => publicKey()).toThrow("no public key");
 });
 
@@ -197,7 +197,7 @@ it("is only on once install.sh has the key and the Relay has its address", () =>
   expect([typeof enabled, rest]).toEqual(["boolean", {}]);
   const { origin } = json("apps/relay/deploy/alpha.json");
   expect(origin).toMatch(enabled ? /^https:\/\/zeros-relay-alpha\.[a-z0-9-]+\.workers\.dev$/ : /^(?:https:\/\/zeros-relay-alpha\.[a-z0-9-]+\.workers\.dev)?$/);
-  expect(readFileSync("install.sh", "utf8")).toMatch(enabled ? /^ {2}key=AAAAC3NzaC1lZDI1NTE5\S+$/m : /^ {2}key=/m);
+  expect(readFileSync("install.sh", "utf8")).toMatch(enabled ? /^ {2}key=AAAAC3NzaC1lZDI1NTE5\S+ # gitleaks:allow$/m : /^ {2}key=/m);
 });
 
 it("puts no other letter right behind a variable: a Mac's own shell would take its first byte as part of the name", () => {

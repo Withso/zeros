@@ -6,7 +6,7 @@ zeros_install() {
   set -eu
   umask 077
   from=https://github.com/Withso/zeros/releases/download/zeros-alpha
-  key=
+  key=AAAAC3NzaC1lZDI1NTE5AAAAIElJ1+pbNxBP3OdQkhPUfgOUSOOcvF/j+Hdfk1JW1One # gitleaks:allow
   fail() { printf '%s\n' "Zeros wasn't installed. $1" >&2; exit 1; }
   [ -n "$key" ] || fail 'There is no package yet.'
   case $(uname -s) in
