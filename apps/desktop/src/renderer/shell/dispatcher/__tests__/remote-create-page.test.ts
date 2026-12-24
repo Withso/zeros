@@ -360,6 +360,8 @@ it("makes an empty workspace for somebody who may run no agent there, and opens 
   await show();
   expect(line()).toBe("You can’t run agents on studio. Create opens an empty workspace.");
   expect([prompt().disabled, prompt().placeholder, prompt().value, off()]).toEqual([true, "", "", false]);
+  // Enter works at once, as the button says.
+  expect(document.activeElement).toBe(button("Create"));
   expect(button("Model")!.disabled || button("Model")!.getAttribute("aria-disabled") === "true").toBe(true);
   await click("Create");
   expect(c.calls).toMatchObject([{ operation: "workspace.create", destination: { kind: "repository", repositoryId: "web" }, params: {} }]);

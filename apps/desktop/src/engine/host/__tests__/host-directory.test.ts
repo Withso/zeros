@@ -221,6 +221,21 @@ describe("an enrolled host", () => {
     await vi.waitFor(() => expect(stillAllowed.map(ask => ask())).toEqual([true, false]), { timeout: 2_000, interval: 10 });
   });
 
+  it("offers a full terminal by the person's level now, and says nothing of a device it wasn't told of", async () => {
+    const host = await enrolledHost(), [mine, theirs, late] = [0, 1, 2].map(() => generateDeviceKey().signer.publicKey) as [string, string, string];
+    await answered(host);
+    const added = [mine, theirs, late].map(deviceKey =>
+      host.services.controllers.register({ deviceKey, displayName: "A Mac", repositories: {}, organizationMachine: MACHINE, takesEmptyGrant: true }).controllerId);
+    const offered = () => added.map(id => host.services.controllers.list().find(row => row.controllerId === id)?.offersFullTerminal);
+    expect(offered()).toEqual([undefined, undefined, undefined]);
+    host.plane.publish({ members: [{ ...host.arun, fullTerminal: true, devices: [mine] }, { ...host.priya, devices: [theirs] }] });
+    await answered(host);
+    expect(offered()).toEqual([true, false, undefined]);
+    host.plane.publish({ members: [{ ...host.arun, devices: [mine] }] });
+    await answered(host);
+    expect(offered()).toEqual([false, undefined, undefined]);
+  });
+
   it("follows a new signing key, and after a restart still knows which it follows", async () => {
     const host = await enrolledHost();
     await answered(host);

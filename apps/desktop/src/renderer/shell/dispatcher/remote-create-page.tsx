@@ -86,7 +86,8 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   const phase = flow?.snapshot().phase, busy = asking || phase === "running" || phase === "done";
   useEffect(() => active ? showCreate(scope) : undefined, [active, scope]);
   const input = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { if (active) input.current?.focus(); }, [active, hostId]);
+  const create = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (active) (empty ? create : input).current?.focus(); }, [active, empty, hostId]);
 
   const chooseRepository = (repositoryId: string) => {
     const next = { ...scope, repositoryId };
@@ -197,7 +198,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
                         onSelectMode={modeId => pick({ choices: { ...choices, [agent.provider]: { ...choices[agent.provider], modeId } } })} />
                     )}
                     <Tooltip label={off ?? alone ?? "Create without sending"} shortcut={off || alone ? undefined : "⌥↵"}>
-                      <Button variant="primary" type="submit" className="ml-auto h-7 gap-1.5" loading={busy} aria-disabled={!!off || undefined}><span>Create</span><CornerDownLeft className="size-3" /></Button>
+                      <Button ref={create} variant="primary" type="submit" className="ml-auto h-7 gap-1.5" loading={busy} aria-disabled={!!off || undefined}><span>Create</span><CornerDownLeft className="size-3" /></Button>
                     </Tooltip>
                   </div>
                 </PromptInput>

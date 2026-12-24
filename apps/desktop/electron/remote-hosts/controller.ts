@@ -80,7 +80,7 @@ import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, typ
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
-import { ListedPairings, OverdueList, ReconnectList } from "./reconnect-list";
+import { ListedPairings, OverdueList, PairingList, ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
@@ -803,12 +803,17 @@ export class RemoteHostController {
   readonly reconnects: ReconnectList;
   readonly overdue: OverdueList;
   readonly listed: ListedPairings;
+  /** Those an administrator ended, and of them those whose person was added there again. */
+  readonly noAccess: PairingList;
+  readonly addedAgain: PairingList;
 
   constructor(private readonly deps: RemoteControllerDeps) {
     this.github = new GithubAgreements(deps.profile.root, deps.confirmGithub);
     this.reconnects = new ReconnectList(deps.profile.root);
     this.overdue = new OverdueList(deps.profile.root);
     this.listed = new ListedPairings(deps.profile.root);
+    this.noAccess = new PairingList(deps.profile.root, "no-access.json");
+    this.addedAgain = new PairingList(deps.profile.root, "added-again.json");
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Square } from "lucide-react";
-import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
+import { BotOff, Square } from "lucide-react";
+import { parseRemoteScopedId, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { copyToClipboard } from "@/renderer/shared/lib/clipboard";
 import { cn } from "@/renderer/shared/ui/cn";
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { Button, IconButton, Textarea, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitives";
+import { ComposerReplacementBar } from "../../shell/composer-replacement-bar";
 import { PromptInput, PromptInputSubmit, toast } from "@/renderer/shared/ui/primitives/elements";
 import type { RemoteChatChoice, RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
 import type { RemotePrompt } from "../../platform/bridge/remote-transcripts";
@@ -34,6 +35,7 @@ type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId"
 
 const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null };
 const NOTHING = () => {};
+const ONLY_DELETE = (): readonly QueuedRowAction[] => ["delete"];
 
 const row = (operationId: string, text: string, state?: RemoteQueuedMessage["state"]): AgentTextMessage => ({
   id: operationId, kind: "text", role: "user", text, createdAt: 0, queued: true,
@@ -73,6 +75,16 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
     .map(message => message.operationId).join());
   const view = useMemo(() => landed ? { ...queued, messages: queued.messages.filter(message => !landed.split(",").includes(message.operationId)) } : queued, [landed, queued]);
   const host = bridge?.host(hostId)?.name ?? "that computer";
+  /** By their rights in this repository now, from where Create reads them. */
+  const mayRun = useSyncExternalStore(useCallback(listener => {
+    const stops = [onRemoteRouterChange(listener), bridge?.rows.subscribe(listener)];
+    return () => { for (const stop of stops) stop?.(); };
+  }, [bridge]), () => {
+    const workspaceId = parseRemoteWorkspaceKey(chat.folder)?.workspaceId, grant = bridge?.host(hostId)?.grant.repositories;
+    const repositoryId = bridge?.rows.view().find(row => row.hostId === hostId && row.workspaceId === workspaceId)?.repository.repositoryId;
+    const rights = repositoryId === undefined ? undefined : grant?.[repositoryId];
+    return !rights || rights.includes("run-agent");
+  }, () => true);
 
   const [text, setText] = useState(() => queues?.drafts.get(chatId) ?? "");
   const [editing, setEditing] = useState<{ id: string; draft: string } | null>(null);
@@ -100,7 +112,8 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const named = (id: string) => messages.find(message => message.operationId === id);
   const actionsOf = (id: string) => {
     const message = named(id);
-    return message ? actionsFor(message) : [];
+    // Without the box there is nowhere to change one, and nobody to send it to.
+    return message ? actionsFor(message).filter(action => mayRun || action === "delete") : [];
   };
 
   // The host gives a chat nobody named no title.
@@ -159,7 +172,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   };
   const edit = (id: string) => {
     const message = named(id);
-    if (!message || !actionsFor(message).includes("edit")) return;
+    if (!message || !actionsOf(id).includes("edit")) return;
     setEditing({ id, draft });
     setText(message.text);
     setSelected(null);
@@ -245,14 +258,14 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const noAgent = isNew && connected && !!agents && !agent ? noAgentReady(host) : undefined;
   return (
     <TooltipProvider>
-      <div ref={dock} data-remote-chat-dock="" className="relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 px-7 pb-4">
+      <div ref={dock} data-remote-chat-dock="" className={cn("relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 px-7", mayRun && "pb-4")}>
         <div aria-hidden="true" data-composer-dock-fade="" className={COMPOSER_DOCK_FADE} />
         <QueuedMessagesCard
           messages={returned} notSent selectedId={null} editingId={null} collapsed={returnedCollapsed} onToggleCollapsed={() => setReturnedCollapsed(value => !value)}
           statusMessage={view.problem === undefined ? undefined : refusalText(view.problem)}
           onEdit={editAgain} onSaveEdit={NOTHING} saveDisabled
           onDelete={id => void attempt(() => queues?.act(chatId, { do: "dismiss", operationId: id }))}
-          onSendNow={sendAgain} onCopy={copy} copiedId={copied}
+          onSendNow={sendAgain} onCopy={copy} copiedId={copied} actionsOf={mayRun ? undefined : ONLY_DELETE}
           steeringSupported streaming={false} active={surfaceActive} agentName=""
         />
         <QueuedMessagesCard
@@ -267,55 +280,58 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
           actionsOf={actionsOf} statusMessage={waitingHere(view, host, connected)}
         />
         <RemoteApprovals chatId={chatId} surfaceActive={surfaceActive} />
-        <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, guarded && "border-transparent")}
-          onDragOver={event => refuseFiles(event.nativeEvent, event.dataTransfer)} onDrop={event => refuseFiles(event.nativeEvent, event.dataTransfer)}
-          onPaste={event => refuseFiles(event.nativeEvent, event.clipboardData)}>
-          {guarded && <PlanModeFrame />}
-          <PromptInput onSubmit={event => { event.preventDefault(); void submit(); }}>
-            {editing && (
-              <div className="bg-bg1-raised-hover text-fg1 -mx-2 mb-1 flex min-h-8 items-center justify-between gap-2 rounded-lg pr-1 pl-2 text-xs leading-4.5">
-                <span>Editing queued message</span>
-                <Button type="button" variant="ghost" size="compact" onClick={stopEditing}>Cancel</Button>
-              </div>
-            )}
-            <Textarea
-              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?"} aria-label="Message"
-              readOnly={busy} onChange={event => setText(event.target.value)} onKeyDown={onKeyDown}
-            />
-            <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
-              {isNew && agent && (
-                <RemoteAgentPill
-                  agents={ready} agent={agent} disabled={!connected || busy} onOpen={() => void bridge?.agentLists.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
-                  onChoose={provider => {
-                    dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { agentId: provider } });
-                    // Another agent has other modes and models.
-                    if (provider !== agent.provider) chooseForNewRemoteChat(chatId, null);
-                  }}
-                />
+        {mayRun && (
+          <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, guarded && "border-transparent")}
+            onDragOver={event => refuseFiles(event.nativeEvent, event.dataTransfer)} onDrop={event => refuseFiles(event.nativeEvent, event.dataTransfer)}
+            onPaste={event => refuseFiles(event.nativeEvent, event.clipboardData)}>
+            {guarded && <PlanModeFrame />}
+            <PromptInput onSubmit={event => { event.preventDefault(); void submit(); }}>
+              {editing && (
+                <div className="bg-bg1-raised-hover text-fg1 -mx-2 mb-1 flex min-h-8 items-center justify-between gap-2 rounded-lg pr-1 pl-2 text-xs leading-4.5">
+                  <span>Editing queued message</span>
+                  <Button type="button" variant="ghost" size="compact" onClick={stopEditing}>Cancel</Button>
+                </div>
               )}
-              {choice && agent && (
-                <RemoteChatControls
-                  agent={agent} choice={choice} named={isNew} disabled={!connected || (isNew && busy)} cycleRef={cycle}
-                  onChoose={isNew ? change => chooseForNewRemoteChat(chatId, change) : choose}
-                  onOpen={() => void bridge?.agentLists.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
-                />
-              )}
-              <div data-composer-toolbar-actions="" className="ml-auto flex items-center gap-1">
-                {turnId !== null && (
-                  <Tooltip label={connected ? "Stop" : NOT_CONNECTED} shortcut={connected ? STOP_TURN_SHORTCUT : undefined}>
-                    <IconButton type="button" size="compact" label="Stop agent" aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS} aria-disabled={!connected || undefined} onClick={connected ? stop : undefined}>
-                      <Square className="size-3" />
-                    </IconButton>
-                  </Tooltip>
+              <Textarea
+                ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?"} aria-label="Message"
+                readOnly={busy} onChange={event => setText(event.target.value)} onKeyDown={onKeyDown}
+              />
+              <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
+                {isNew && agent && (
+                  <RemoteAgentPill
+                    agents={ready} agent={agent} disabled={!connected || busy} onOpen={() => void bridge?.agentLists.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
+                    onChoose={provider => {
+                      dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { agentId: provider } });
+                      // Another agent has other modes and models.
+                      if (provider !== agent.provider) chooseForNewRemoteChat(chatId, null);
+                    }}
+                  />
                 )}
-                <Tooltip label={noAgent ?? sendLabel} shortcut={noAgent ? undefined : "↵"}>
-                  <PromptInputSubmit aria-label={sendLabel} aria-keyshortcuts="Enter" aria-disabled={!!noAgent || undefined} disabled={!noAgent && (empty || busy || (isNew && connected && !agent))} className={COMPOSER_SEND_CLS} />
-                </Tooltip>
+                {choice && agent && (
+                  <RemoteChatControls
+                    agent={agent} choice={choice} named={isNew} disabled={!connected || (isNew && busy)} cycleRef={cycle}
+                    onChoose={isNew ? change => chooseForNewRemoteChat(chatId, change) : choose}
+                    onOpen={() => void bridge?.agentLists.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
+                  />
+                )}
+                <div data-composer-toolbar-actions="" className="ml-auto flex items-center gap-1">
+                  {turnId !== null && (
+                    <Tooltip label={connected ? "Stop" : NOT_CONNECTED} shortcut={connected ? STOP_TURN_SHORTCUT : undefined}>
+                      <IconButton type="button" size="compact" label="Stop agent" aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS} aria-disabled={!connected || undefined} onClick={connected ? stop : undefined}>
+                        <Square className="size-3" />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                  <Tooltip label={noAgent ?? sendLabel} shortcut={noAgent ? undefined : "↵"}>
+                    <PromptInputSubmit aria-label={sendLabel} aria-keyshortcuts="Enter" aria-disabled={!!noAgent || undefined} disabled={!noAgent && (empty || busy || (isNew && connected && !agent))} className={COMPOSER_SEND_CLS} />
+                  </Tooltip>
+                </div>
               </div>
-            </div>
-          </PromptInput>
-        </div>
+            </PromptInput>
+          </div>
+        )}
       </div>
+      {!mayRun && <ComposerReplacementBar icon={<BotOff className="text-fg2 size-4 shrink-0" aria-hidden />} message={`You can’t run agents on ${host}.`} cardProps={{ "data-remote-no-agents": "" }} />}
     </TooltipProvider>
   );
 }

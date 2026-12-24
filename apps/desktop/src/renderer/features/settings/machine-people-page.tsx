@@ -43,7 +43,7 @@ function useIsolatedOff(paired: PairedMachine | undefined, surfaceActive: boolea
 
 type Members = ReturnType<typeof useOrganizationMembers>;
 type Organization = NonNullable<RemoteMachineDetail["organization"]>;
-const PEOPLE = "Limited: files and Git. Isolated: a terminal and scripts too, which see only their own workspace. Trusted: agents and terminals too, which can reach everything this computer’s account can.";
+const PEOPLE = "Limited: files and Git. Isolated: a terminal and scripts too, which see only their own workspace. Trusted: agents and terminals too, which can reach everything this computer’s account can. A full terminal also needs a yes on the computer itself: zeros host grants full-terminal.";
 const NO_ACCESS = "Your account no longer has access to this computer. Ask its administrator.";
 
 /** Who may use one of the organization's computers, for its administrators. */
