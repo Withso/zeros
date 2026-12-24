@@ -7,9 +7,15 @@ import {
 
 const key = z.string().min(1).max(256).regex(/^\S+$/);
 const operationId = RemoteOperationReceiptSchema.shape.operationId;
-const budgetMicros = z.int().nonnegative();
+const budgetMicros = z.int().nonnegative(), depth = z.int().nonnegative();
+/** The person whose message started a chain of agents, and the chain. Zeros keeps it and never takes it from an agent's
+ * words. Local Personal has no account to name. */
+export const WorkspaceStartedBySchema = z.strictObject({ accountId: key.nullable(), name: z.string().min(1).max(256).nullable(), chainId: key });
+export type WorkspaceStartedBy = z.infer<typeof WorkspaceStartedBySchema>;
+/** How far below the person's own chat agents may make another one, and how many chats of a chain may work at once. */
+export const WORKSPACE_CHAIN_LIMITS = { depth: 3, running: 8 } as const;
 const origin = z.strictObject({
-  source: WorkspaceScopeSchema, sessionKey: key, parentTaskId: operationId, deadline: z.int().positive(),
+  source: WorkspaceScopeSchema, sessionKey: key, startedBy: WorkspaceStartedBySchema, depth: depth.default(0), parentTaskId: operationId, deadline: z.int().positive(),
   maxTasks: z.int().min(1).max(256), maxConcurrent: z.int().min(1).max(32), maxDepth: z.int().min(1).max(16),
   budgetMicros,
 });
@@ -18,7 +24,8 @@ const task = z.strictObject({
   destination: WorkspaceScopeSchema, operationId, budgetMicros, text: z.string().min(1).max(WORKSPACE_TASK_TEXT_MAX).regex(/\S/),
 });
 const destination = z.strictObject({
-  session: WorkspaceSessionSchema, sessionKey: key, workspaceOwner: key, providerOwner: key,
+  // How deep it was made. Absent: this task makes it, one below its source.
+  session: WorkspaceSessionSchema, sessionKey: key, depth: depth.optional(), workspaceOwner: key, providerOwner: key,
   providerRevision: key, policyRevision: key, approvedProjects: z.array(key).max(1024), policy: z.enum(["ask", "always", "disabled"]).optional(),
 });
 export type TaskDestination = z.infer<typeof destination>;
@@ -31,7 +38,7 @@ type Proposal = {
   request: Extract<WorkspaceRequest, { method: "prompt" }>;
   actor: {
     accountId: string | null; deviceId: string; gitActor: string | null; workspaceOwner: string; providerOwner: string;
-    providerRevision: string; parentTaskId: string; budgetMicros: number; deadline: number;
+    providerRevision: string; parentTaskId: string; budgetMicros: number; deadline: number; startedBy: WorkspaceStartedBy; depth: number;
   };
 };
 export type TaskDispatch = Proposal & { signal: AbortSignal; authorized(): boolean; settle(reply: unknown): boolean; delegate: Delegate };
@@ -78,11 +85,11 @@ export function createWorkspaceDelegation(input: z.input<typeof origin>, ports: 
   };
 
   function branch(
-    source: WorkspaceScope, parents: string[], parentTaskId: string, live: () => boolean, parent: AbortSignal,
+    source: WorkspaceScope, sessionKey: string, at: number, parentTaskId: string, live: () => boolean, parent: AbortSignal,
   ): Delegate {
     return async input => {
       const parsed = task.safeParse(input);
-      if (!parsed.success || !reachable(parsed.data.destination) || parents.length > root.maxDepth || running >= root.maxConcurrent ||
+      if (!parsed.success || !reachable(parsed.data.destination) || running >= root.maxConcurrent ||
           attempts.size > root.maxTasks || remaining < parsed.data.budgetMicros || attempts.has(parsed.data.operationId))
         return denied;
       const next = parsed.data;
@@ -107,7 +114,8 @@ export function createWorkspaceDelegation(input: z.input<typeof origin>, ports: 
         if (!active()) return denied;
         const lookup = () => destination.parse(ports.destination({ ...next.destination }, { ...source }));
         const target = lookup();
-        if (parents.includes(target.sessionKey) || target.policy === "disabled" ||
+        const below = target.depth ?? at + 1;
+        if (sessionKey === target.sessionKey || below > root.maxDepth || target.policy === "disabled" ||
             (next.destination.placement === "cloud" && target.workspaceOwner !== target.providerOwner) ||
             (target.policy === "always" && !target.approvedProjects.includes(next.destination.projectId))) return denied;
         const checked = checkWorkspaceRequest(target.session, {
@@ -118,7 +126,8 @@ export function createWorkspaceDelegation(input: z.input<typeof origin>, ports: 
         const proposal: Proposal = {
           source, request: checked.value,
           actor: { accountId, deviceId, gitActor: accountId, parentTaskId, deadline: root.deadline,
-            providerRevision: target.providerRevision, workspaceOwner: target.workspaceOwner, providerOwner: target.providerOwner, budgetMicros: next.budgetMicros },
+            providerRevision: target.providerRevision, workspaceOwner: target.workspaceOwner, providerOwner: target.providerOwner, budgetMicros: next.budgetMicros,
+            startedBy: root.startedBy, depth: below },
         };
         const binding = canonicalRemoteJson(target);
         const authorized = () => {
@@ -130,7 +139,7 @@ export function createWorkspaceDelegation(input: z.input<typeof origin>, ports: 
         if (target.policy !== "always" &&
             await Promise.race([ports.approve(structuredClone(proposal), signal), interrupted]) !== true) return denied;
         if (!authorized()) return denied;
-        const delegate = branch(next.destination, [...parents, target.sessionKey], next.operationId, authorized, signal);
+        const delegate = branch(next.destination, target.sessionKey, below, next.operationId, authorized, signal);
         const correlate = (reply: unknown) => {
           const result = acceptWorkspaceReply(target.session, proposal.request, reply);
           return result.ok && result.value.method === "prompt" ? result.value.state : "unknown";
@@ -169,5 +178,5 @@ export function createWorkspaceDelegation(input: z.input<typeof origin>, ports: 
       }
     };
   }
-  return branch(root.source, [root.sessionKey], root.parentTaskId, liveRoot, lifetime);
+  return branch(root.source, root.sessionKey, root.depth, root.parentTaskId, liveRoot, lifetime);
 }
