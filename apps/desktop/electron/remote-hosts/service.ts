@@ -14,6 +14,7 @@ import { remoteHostRefused, remoteHostStateBlocksExecution, type RemoteHostConne
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
+import { offeredComputerName } from "../../src/engine/host/computer-name";
 import type {
   PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
   RemoteHostSnapshot, RemoteScope, RemoteWorkspaceList, UncertainStatus,
@@ -282,6 +283,8 @@ export interface RemoteHostsServiceDeps {
   now?: () => number;
   /** What this device calls itself to a computer it asks to be added to. */
   deviceName?: () => Promise<string>;
+  /** The name `zeros setup` offered for this computer. A separate host on it is shown under that name, not its saved "This Mac". */
+  setupName?: () => string | undefined;
   /**
    * Fetches a host's SSH keys for the owner to confirm. Never defaulted:
    * whoever builds the service passes it explicitly (the system scanner, or a
@@ -1336,12 +1339,14 @@ export class RemoteHostsService {
     const controller = this.current();
     if (!controller) return [];
     const reconnects = controller.reconnects.aliases(), noAccess = controller.noAccess.aliases();
+    const here = (this.deps.setupName ?? offeredComputerName)();
     return controller.paired().map(host => {
       const status = controller.status(host.hostId);
       const connected = status.connected && this.sessions.has(host.hostId);
       return {
         hostId: host.hostId,
-        name: host.label,
+        // Beside the app's own Local workspaces, which are "This Mac" too.
+        name: host.carrier === "local" ? here ?? host.label : host.label,
         hostKeyFingerprint: deviceKeyFingerprint(host.hostKey),
         ...(host.carrier !== "ssh"
           ? { carrier: host.carrier, sshKeyFingerprint: null }
@@ -1362,8 +1367,9 @@ export class RemoteHostsService {
         ...(this.expired(host.hostId) && { expired: true as const }),
         ...(this.unconfirmed(host.hostId) && { unconfirmed: true as const }),
         ...(noAccess.includes(host.pairingAlias) && { noAccess: true as const }),
-        ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const,
-          ...(!connected && status.reading?.cause === "remote-access-paused" && { paused: true as const }) }),
+        ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const }),
+        // One on this Mac has no such mark: keepLocal connects it again by itself.
+        ...((reconnects.includes(host.pairingAlias) || host.carrier === "local") && !connected && status.reading?.cause === "remote-access-paused" && { paused: true as const }),
       };
     });
   }

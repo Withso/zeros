@@ -192,8 +192,8 @@ export class RemoteWorkspaceRows {
 
   private build(): readonly RemoteWorkspaceListRow[] {
     const rows: RemoteWorkspaceListRow[] = [];
-    for (const { hostId, pairing, organizationId, expired, unconfirmed, carrier } of this.deps.hosts()) {
-      if (carrier === "local" || unconfirmed) continue;
+    for (const { hostId, pairing, organizationId, expired, unconfirmed } of this.deps.hosts()) {
+      if (unconfirmed) continue;
       const listed = this.hosts.get(hostId)?.rows, named = this.namedOf(hostId);
       const nameOnly = ({ workspaceId, name, repository, github, updatedAt }: NamedWorkspace, seenAt: number): RemoteWorkspaceListRow => ({
         key: remoteWorkspaceKey({ hostId, workspaceId }), hostId, workspaceId, pairing, title: name, branch: "", repository, github, updatedAt, seenAt, saved: [],

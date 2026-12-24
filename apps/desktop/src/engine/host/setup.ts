@@ -2,11 +2,12 @@
 // what the other commands do, and finds out each time what is there, so running it again goes on where it stopped.
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { homedir, hostname, userInfo } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
+import { offeredComputerName } from "./computer-name";
 import { runCliAccount } from "../../cli-account";
 import { addStartFile, commandHere, installedLauncher } from "../../cli-name";
 import { builtPlace, isPlace, wordsHere } from "../../cli-place";
@@ -204,7 +205,7 @@ class Setup {
   }
   private async create() {
     const { say, store, home, platform } = this.at;
-    if (platform === "darwin" && builtPlace && there(join(home, `.zeros-${builtPlace.place}`))) say("The Zeros app on this Mac isn't touched. This sets up its own place beside it.");
+    if (platform === "darwin" && builtPlace && there(join(home, `.zeros-${builtPlace.place}`))) say("The Zeros app on this Mac goes on as before. This computer then also stands there, under Settings › Machines.");
     if (!there(dirname(this.root))) mkdirSync(dirname(this.root), { recursive: true, mode: 0o700 });
     this.root = canonicalHostPath(this.root);
     await this.must(io => this.does.init(["init", ...this.profile()], { io, secret: async () => this.phrase, prompt: async () => "y", unlockStore: store }));
@@ -252,7 +253,7 @@ class Setup {
       return;
     }
     say(`This adds it as your own computer. For an organization's: zeros host enroll --organization <id> ${this.profile().join(" ")}`);
-    const own = RemoteDeviceNameSchema.safeParse(hostname().replace(/\.local$/, "").slice(0, 64)).data ?? "Computer";
+    const own = offeredComputerName() ?? "Computer";
     for (;;) {
       const typed = (await ask(`What should this computer be called? [${own}] `)).trim() || own, name = RemoteDeviceNameSchema.safeParse(typed);
       if (!name.success || typed.startsWith("--")) { say("Use up to 64 letters, digits and spaces."); continue; }
