@@ -9,6 +9,7 @@
 //
 // Select one project for Production or an individual investigation:
 //   CF_PAGES_PROJECT=zeros-web WEB_DEPLOY_REF=origin/release/1.2.3 pnpm check:web-deploy
+//   CF_PAGES_PROJECT=zeros-marketing pnpm check:web-deploy
 //
 // Arbitrary projects require an explicit public origin:
 //   CF_PAGES_PROJECT=my-project WEB_DEPLOY_ORIGIN=https://example.com pnpm check:web-deploy
@@ -23,11 +24,13 @@ const TARGET_REF = process.env.WEB_DEPLOY_REF || "origin/main";
 const ACCOUNT = (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
 const MANIFEST_PATH = "/zeros-deployment.json";
 
-const PROJECT_ORIGINS = Object.freeze({
-  "zeros-web-alpha": "https://app-alpha.zeros.build",
-  "zeros-ops-alpha": "https://ops-alpha.zeros.build",
-  "zeros-web": "https://app.zeros.build",
-  "zeros-ops": "https://ops.zeros.build",
+const PROJECTS = Object.freeze({
+  "zeros-web-alpha": { origin: "https://app-alpha.zeros.build", surface: "app" },
+  "zeros-ops-alpha": { origin: "https://ops-alpha.zeros.build", surface: "ops" },
+  "zeros-web": { origin: "https://app.zeros.build", surface: "app" },
+  "zeros-ops": { origin: "https://ops.zeros.build", surface: "ops" },
+  // Deployed from main by .github/workflows/marketing-deploy.yml.
+  "zeros-marketing": { origin: "https://zeros.build", surface: "marketing" },
 });
 
 function git(...args) {
@@ -67,7 +70,8 @@ function selectedTargets() {
     .replace(/\/$/, "");
 
   return projects.map((project) => {
-    const origin = originOverride || PROJECT_ORIGINS[project];
+    const known = PROJECTS[project];
+    const origin = originOverride || known?.origin;
     if (!origin) {
       throw new Error(
         `No public origin is known for ${project}; set WEB_DEPLOY_ORIGIN.`,
@@ -76,7 +80,13 @@ function selectedTargets() {
     return {
       project,
       origin,
-      surface: project.includes("ops") ? "ops" : "app",
+      surface:
+        known?.surface ??
+        (project.includes("marketing")
+          ? "marketing"
+          : project.includes("ops")
+            ? "ops"
+            : "app"),
     };
   });
 }

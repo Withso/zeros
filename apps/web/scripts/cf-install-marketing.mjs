@@ -2,7 +2,7 @@
 /**
  * Optional helper: standalone install of @zeros/marketing deps from its own
  * committed pnpm-lock.yaml (never a root workspace install — see
- * ensureMarketingDeps() in assemble-marketing.mjs).
+ * ensureDeps() in apps/marketing/scripts/build-pages.mjs).
  *
  * Cloudflare Pages Builds UI has NO separate "Install command" field — the
  * assemble-marketing.mjs build already calls this logic. You can still run
@@ -38,6 +38,6 @@ if (!existsSync(path.join(MARKETING, "pnpm-lock.yaml"))) {
 
 run("corepack", ["enable"], REPO_ROOT);
 // Standalone install from marketing's own lockfile — NOT a root workspace
-// install. See ensureMarketingDeps() in assemble-marketing.mjs for why.
+// install. See ensureDeps() in apps/marketing/scripts/build-pages.mjs for why.
 run("pnpm", ["install", "--ignore-workspace", "--frozen-lockfile"], MARKETING);
 console.log("Marketing deps installed.");

@@ -126,7 +126,7 @@ Vite values are shipped in the renderer bundle.
 | `apps/desktop/`         | Electron main/preload, local engine, and React renderer | macOS desktop app              |
 | `apps/control-plane/`   | Authenticated API, feedback, and database migrations     | Railway                        |
 | `apps/web/`             | Auth handoff, web hub, and edge functions               | Cloudflare Pages               |
-| `apps/marketing/`       | Public website source assembled by `apps/web`           | Cloudflare Pages               |
+| `apps/marketing/`       | Public website (zeros.build), deployed from `main`      | Cloudflare Pages               |
 | `packages/protocol/`    | Shared messages, schemas, validation, and redaction     | Internal workspace package     |
 | `catalogs/`             | Versioned provider and model metadata                   | Bundled data                   |
 | `scripts/`              | Build, audit, release, and maintenance tooling          | Repository automation          |
@@ -136,7 +136,11 @@ Vite values are shipped in the renderer bundle.
 The root package owns desktop build orchestration and the root lockfile.
 `apps/web` intentionally uses npm and an independent lockfile for its Cloudflare
 build boundary; `apps/marketing` remains a pnpm workspace package and also keeps
-the lockfile consumed by that deployment.
+the lockfile consumed by its deployment. Marketing ships independently of
+releases: `.github/workflows/marketing-deploy.yml` publishes it from `main` to
+the `zeros-marketing` Pages project (run it by hand from Actions ▸ Deploy
+marketing), while `app.zeros.build` stays on the release-gated `zeros-web`
+project.
 
 ## Desktop architecture
 

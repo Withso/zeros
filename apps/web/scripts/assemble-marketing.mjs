@@ -10,7 +10,7 @@
  * "Install command" field — only Framework / Build command / Output / Root.
  * So this script installs the marketing deps itself before building — a
  * STANDALONE install from apps/marketing/pnpm-lock.yaml (see
- * ensureMarketingDeps), never a root workspace install.
+ * apps/marketing/scripts/build-pages.mjs), never a root workspace install.
  *
  *   Framework preset:        None
  *   Build command:           npm run build
@@ -23,7 +23,7 @@
  *   npm run build:standalone
  */
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   copyFileSync,
   cpSync,
@@ -35,6 +35,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildMarketing } from "../../marketing/scripts/build-pages.mjs";
 import { pagesFunctionRoutes } from "../lib/pages-routes.mjs";
 import {
   createDeploymentManifest,
@@ -70,57 +71,6 @@ const SPA_REDIRECTS = `# Marketing SPA deep links (explicit — do not use /* he
 /privacy    /spa  200
 /terms      /spa  200
 `;
-
-function run(cmd, args, cwd) {
-  console.log(`$ ${cmd} ${args.join(" ")}  (cwd=${cwd})`);
-  const r = spawnSync(cmd, args, { cwd, stdio: "inherit", env: process.env });
-  if (r.status !== 0) {
-    process.exit(r.status ?? 1);
-  }
-}
-
-/** Install the marketing deps so it can build. CF Pages only auto-installs
- *  apps/web (npm). Marketing is installed STANDALONE from its own
- *  committed pnpm-lock.yaml via `--ignore-workspace`: `pnpm install --filter`
- *  cannot narrow a workspace install (pnpm/pnpm#8318), so a root-lockfile
- *  install would pull the whole monorepo onto the CF build machine (Electron
- *  binary download + better-sqlite3/node-pty/sqlite3 native compiles).
- *  After changing apps/marketing/package.json, regenerate the lockfile:
- *    cd apps/marketing && pnpm install --ignore-workspace --lockfile-only */
-function ensureMarketingDeps(forceStandaloneInstall) {
-  if (!existsSync(path.join(MARKETING, "pnpm-lock.yaml"))) {
-    console.error(
-      "apps/marketing/pnpm-lock.yaml not found — regenerate with:\n" +
-        "  cd apps/marketing && pnpm install --ignore-workspace --lockfile-only",
-    );
-    process.exit(1);
-  }
-  // Local development can reuse a declared marketing install. The explicit
-  // standalone mode always validates apps/marketing/pnpm-lock.yaml even when a
-  // root workspace install exists and could otherwise mask drift.
-  const marketingVite = path.join(MARKETING, "node_modules", ".bin", "vite");
-  if (!forceStandaloneInstall && existsSync(marketingVite)) {
-    console.log("Marketing deps already present — skipping pnpm install.");
-    return;
-  }
-  run("corepack", ["enable"], REPO_ROOT);
-  run(
-    "pnpm",
-    ["install", "--ignore-workspace", "--frozen-lockfile"],
-    MARKETING,
-  );
-}
-
-function buildMarketing(forceStandaloneInstall) {
-  if (!existsSync(path.join(MARKETING, "package.json"))) {
-    console.error(`Marketing package not found at ${MARKETING}`);
-    process.exit(1);
-  }
-
-  ensureMarketingDeps(forceStandaloneInstall);
-
-  run("pnpm", ["run", "build"], MARKETING);
-}
 
 function assemble() {
   if (!existsSync(MARKETING_DIST)) {
@@ -213,5 +163,5 @@ function assemble() {
 
 const skipBuild = process.argv.includes("--skip-build");
 const forceStandaloneInstall = process.argv.includes("--standalone-install");
-if (!skipBuild) buildMarketing(forceStandaloneInstall);
+if (!skipBuild) buildMarketing({ standaloneInstall: forceStandaloneInstall });
 assemble();

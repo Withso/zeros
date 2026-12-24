@@ -38,7 +38,7 @@ The top-level layout is intentional:
 | `apps/control-plane/`   | Railway-hosted API, feedback delivery, and database migrations                                          |
 | `apps/cloud-worker/`    | Standalone Boat VM worker: native agents, chat, files, Git and terminals                                  |
 | `apps/web/`             | Cloudflare Pages hub, auth handoff, and edge functions                                                    |
-| `apps/marketing/`       | Public marketing site source assembled into the web deployment                                            |
+| `apps/marketing/`       | zeros.build marketing site, deployed from main to its own Pages project (`marketing-deploy.yml`)          |
 | `packages/protocol/`    | Shared transport schemas, messages, validation, and redaction                                             |
 | `packages/zeros-logo-particles/` | Shared Zeros logo particle field (canvas). Desktop and marketing import it later; not wired yet |
 | `catalogs/`             | Versioned provider/model catalog data and schemas                                                         |

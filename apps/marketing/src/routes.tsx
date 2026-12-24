@@ -12,11 +12,11 @@ import {
   subscribeToMarketingHistory,
 } from "./lib/marketing-route";
 
-// KEEP IN SYNC: every non-"/" route added here must also be listed as an SPA
-// fallback in public/_redirects AND in MARKETING_SPA_PATHS in
-// apps/web/functions/_middleware.ts (and its SPA_REDIRECTS twin in
-// apps/web/scripts/assemble-marketing.mjs) — otherwise deep links to it
-// 404 on zeros.build.
+// KEEP IN SYNC: every non-"/" route added here must also be listed in
+// MARKETING_SPA_PATHS in edge/pages.mjs, public/_redirects, and, while
+// zeros-web still serves marketing, MARKETING_SPA_PATHS in
+// apps/web/functions/_middleware.ts and SPA_REDIRECTS in
+// apps/web/scripts/assemble-marketing.mjs — otherwise deep links 404.
 const readPathname = () => window.location.pathname;
 
 export function MarketingRouter() {
