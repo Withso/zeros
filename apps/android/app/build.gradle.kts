@@ -15,7 +15,8 @@ android {
         applicationId = "build.zeros.android.alpha"
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
+        // Google Play takes each number once; the workflow that makes the file for it gives the next one.
+        versionCode = providers.gradleProperty("buildNumber").map(String::toInt).getOrElse(1)
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
