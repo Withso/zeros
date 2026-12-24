@@ -55,6 +55,8 @@ export interface RemoteCreateInput {
   chatId: string;
   prompt: string;
   agentId?: RemoteAgentProvider;
+  /** Only the workspace, for somebody who may run no agent there. */
+  empty?: true;
   baseBranch?: string;
   title?: string;
 }
@@ -128,7 +130,7 @@ export class RemoteCreateFlow {
       turnId: null,
       steps: Object.freeze({
         workspace: Object.freeze({ status: "todo" as const }),
-        chat: Object.freeze({ status: "todo" as const }),
+        chat: Object.freeze(input.empty ? { status: "done" as const, operationId: null } : { status: "todo" as const }),
         // Without text there is nothing to send: the agent waits in the new chat.
         prompt: Object.freeze(input.prompt.trim() ? { status: "todo" as const } : { status: "done" as const, operationId: null }),
       }),
@@ -313,18 +315,20 @@ export class RemoteCreateFlow {
     const host = this.ops.host?.(hostId);
     if (!host?.connected || host.hostId !== hostId || !this.pairing || host.pairing !== this.pairing) return false;
     const caps = host.grant.repositories[repositoryId];
-    return Array.isArray(caps) && REMOTE_AGENT_CAPABILITIES.every(cap => caps.includes(cap));
+    return Array.isArray(caps) && (this.state.input.empty ? caps.includes("create-workspace") : REMOTE_AGENT_CAPABILITIES.every(cap => caps.includes(cap)));
   }
 
   private async send(name: RemoteCreateStepName, retryId?: string): Promise<RemoteCallResult> {
-    const { hostId, repositoryId, chatId, prompt, baseBranch, title, agentId } = this.state.input;
-    const fixture = agentId === undefined && !this.ops.agents && !this.ops.host;
+    const { hostId, repositoryId, chatId, prompt, baseBranch, title, agentId, empty } = this.state.input;
+    const fixture = agentId === undefined && !empty && !this.ops.agents && !this.ops.host;
     if (!fixture) {
       const unavailable = { ok: false, reason: "agent-unavailable" };
-      if (!agentId || !this.ops.agents || !this.admitted()) return unavailable;
-      if (name === "workspace") {
+      if (empty) {
+        if (!this.admitted()) return { ok: false, reason: "not-available" };
+      } else if (!agentId || !this.ops.agents || !this.admitted()) return unavailable;
+      if (name === "workspace" && !empty) {
         // The host's allowed flag includes session support. A login alone cannot make a provider selectable.
-        const list = await this.ops.agents(hostId, { refresh: true }).catch(() => null);
+        const list = await this.ops.agents!(hostId, { refresh: true }).catch(() => null);
         const row = list?.agents.find(agent => agent.provider === agentId);
         if (!row?.allowed || !row.runtime?.supported || row.unavailable.length ||
             (row.signIn !== "signed-in" && row.signIn !== "configured") || !this.live() || !this.admitted()) return unavailable;
@@ -334,7 +338,7 @@ export class RemoteCreateFlow {
     if (name === "workspace") {
       // The prompt goes in its own step, so it is never folded into the create.
       return this.ops.operate({ kind: "repository", hostId, repositoryId }, "workspace.create", {
-        agentId: agentId ?? FIXTURE_AGENT,
+        ...(!empty && { agentId: agentId ?? FIXTURE_AGENT }),
         ...(baseBranch ? { baseBranch } : {}),
       });
     }
