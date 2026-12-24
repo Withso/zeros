@@ -155,9 +155,10 @@ export class SessionMarks {
     catch { console.error("Commands that agents leave running on this Mac may not all be found: their shell could not be prepared."); return variables; }
   }
 
-  async runs(mark: string): Promise<boolean> {
-    const { marks } = await this.look(mark);
-    return [...marks.values()].includes(mark);
+  /** Whether anything of one of these sessions still runs. */
+  async runs(...sessions: string[]): Promise<boolean> {
+    const { marks } = await this.look(sessions.length === 1 ? sessions[0] : undefined);
+    return [...marks.values()].some(mark => sessions.includes(mark));
   }
 
   /** Ends what this session's commands left running; without one, what any session of this profile did. */
