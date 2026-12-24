@@ -8,7 +8,6 @@ import { builtPlace } from "../../../../../../scripts/internal-release/place.mjs
 const API = "https://api-alpha.zeros.build", preview = "zd-1234abcd/12345678abcd";
 const RELAY = "https://zeros-relay-alpha.example.workers.dev";
 const env = {
-  ZEROS_RELAY_ORIGIN: RELAY,
   ZEROS_PACKAGE_CHANNEL: "alpha", VITE_CONTROL_PLANE_URL: API, AUTH_AUDIENCE: API, AUTH_DESKTOP_CLIENT_ID: "client_desktop",
   AUTH_ISSUER: "https://api.workos.com/user_management/client_web", AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web",
 };
@@ -17,16 +16,17 @@ afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 /** The modules of a package for Alpha, or of a Dev one. */
 function packaged(channel: "alpha" | null) {
   vi.resetModules();
-  vi.stubGlobal("__ZEROS_CLI_PLACE__", channel && builtPlace(env));
+  vi.stubGlobal("__ZEROS_CLI_PLACE__", channel && builtPlace(env, RELAY));
 }
 
 it("builds a place in only for Alpha, with Alpha's own server and one sign-in application", () => {
   expect(builtPlace({})).toBeNull();
-  expect(builtPlace(env)).toEqual({ place: "alpha", title: "Zeros Alpha", api: API, auth: { clientId: "client_desktop", issuer: env.AUTH_ISSUER, jwksUrl: env.AUTH_JWKS_URL, audience: API }, relay: RELAY });
+  expect(builtPlace(env, RELAY)).toEqual({ place: "alpha", title: "Zeros Alpha", api: API, auth: { clientId: "client_desktop", issuer: env.AUTH_ISSUER, jwksUrl: env.AUTH_JWKS_URL, audience: API }, relay: RELAY,
+    packages: "https://github.com/Withso/zeros/releases/download/zeros-alpha/" });
   for (const change of [{ ZEROS_PACKAGE_CHANNEL: "production" }, { ZEROS_PACKAGE_CHANNEL: "constructor" }, { VITE_CONTROL_PLANE_URL: "https://api.zeros.build" }, { AUTH_AUDIENCE: "https://dev-api.zeros.build" },
     { AUTH_DESKTOP_CLIENT_ID: "" }, { AUTH_ISSUER: "https://elsewhere.example/user_management/client_web" }, { AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_other" },
-    { ZEROS_RELAY_ORIGIN: "" }, { ZEROS_RELAY_ORIGIN: "https://zeros-relay-staging.example.workers.dev" }, { ZEROS_RELAY_ORIGIN: RELAY + "/" }])
-    expect(() => builtPlace({ ...env, ...change })).toThrow();
+  ]) expect(() => builtPlace({ ...env, ...change }, RELAY)).toThrow();
+  for (const relay of ["", "https://zeros-relay-staging.example.workers.dev", RELAY + "/", RELAY.replace("https", "http")]) expect(() => builtPlace(env, relay)).toThrow("no address");
 });
 
 async function signsIn(machines: () => Response) {
@@ -93,6 +93,23 @@ it("signs somebody who may not connect computers out again, says so and keeps no
   for (const answer of [() => new Response(null, { status: 503 }), () => Response.json({ error: { code: "forbidden" } }, { status: 403 })]) expect(await (await signsIn(answer)).run("login")).toBe(0);
 });
 
+it("asks for a login's phrase only while no key of it is stored", async () => {
+  const { home, lines, run } = await signsIn(() => Response.json({ machines: [] }));
+  const { runCliAccount } = await import("../../../cli-account"), store = { platform: "linux" as const, exists: () => false }, phrase = "synthetic phrase for tests";
+  const secret = vi.fn(async () => phrase), key = (verb: string) => runCliAccount(["login", "unlock-key", verb, "--preview", "alpha"], { home, store, secret, out: () => {} });
+  expect(await run("login")).toBe(0);
+  expect(await key("store")).toBe(0);
+  secret.mockClear();
+  const whoami = () => runCliAccount(["whoami", "--preview", "alpha"], { home, store, secret, out: line => lines.push(line), send: async () => new Response(null, { status: 503 }) });
+  expect(await whoami()).toBe(1);
+  expect(lines.at(-1)).toMatch(/temporarily unavailable/);
+  expect(secret).not.toHaveBeenCalled();
+  expect(await key("remove")).toBe(0);
+  secret.mockClear();
+  await whoami();
+  expect(secret).toHaveBeenCalledOnce();
+});
+
 it("tells people of a released program nothing about previews, and a Dev one as before", async () => {
   const words = async () => {
     const [device, link, enrollment, relay, mirror, marker] = await Promise.all([import("../../../cli-device"), import("../../../cli-file-link"), import("../enrollment-cli"), import("../relay-host"), import("../mirror-service"), import("../service-marker")]);
@@ -104,6 +121,8 @@ it("tells people of a released program nothing about previews, and a Dev one as 
   for (const text of dev) expect(text).toContain("--preview");
   packaged("alpha");
   const alpha = await words();
+  const { SETUP_USAGE } = await import("../setup");
+  expect(SETUP_USAGE).toBe("Usage: zeros setup [--profile <folder>]");
   for (const text of alpha) expect(text).not.toMatch(/preview|Dev\b|<lease>|--relay| {2}\]|\[\]/);
   expect(alpha[2]).toContain("zeros host release [--this-computer-only] --profile <dir>");
   expect(alpha[2].split("\n")).toHaveLength(dev[2].split("\n").length);
@@ -123,6 +142,7 @@ it("starts a released host over its own Relay, and takes no other", async () => 
   expect(await typed("host", "start", ...at, "--terminal")).toEqual(["host", "start", ...relay, ...at, "--terminal", ...here]);
   expect(await typed("host", "remove-room", ...at)).toEqual(["host", "remove-room", ...relay, ...at, ...here]);
   expect(await typed("host", "service", "enable", ...at)).toEqual(["host", "service", "enable", ...relay, ...at]);
+  expect(await typed("setup")).toEqual(["setup", ...relay, ...here]);
   // As a service starts its host.
   expect(await typed("host", "start", ...relay, ...at, "--stored-unlock")).toEqual(["host", "start", ...relay, ...at, "--stored-unlock", ...here]);
   for (const args of [["host", "init", ...at], ["host", "status", ...at], ["host", "invite", ...at], ["host", "service", "status", ...at], ["--help"]]) expect(await typed(...args)).toEqual(args);

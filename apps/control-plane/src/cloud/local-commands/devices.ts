@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
+import { requireMayConnect } from "../../remote-hosts/staff.js";
 import { SECURITY_STREAM_AUTHORITY, securityStreamAuthority, securityStreamParameters } from "../../security-events.js";
 import { processLeaseLive } from "../process-lease.js";
 import { CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
@@ -91,9 +92,10 @@ export async function localUserAuthority(tx: Tx, user: AuthedUser, desktop = fal
 /** A desktop sign-in, or the pass of the machine `machineId` itself. */
 export async function localMachineAuthority(tx: Tx, user: AuthedUser, machineId: string | null): Promise<void> {
   const pass = user.authentication?.machinePass;
-  if (!pass) return localUserAuthority(tx, user, true);
-  if (pass.machineId !== machineId || !await livePass(tx, pass.sha256))
+  if (!pass) await localUserAuthority(tx, user, true);
+  else if (pass.machineId !== machineId || !await livePass(tx, pass.sha256))
     throw new HttpError(401, "session_revoked", "Authentication is no longer current");
+  if (machineId !== null) await requireMayConnect(tx, user.id);
 }
 
 export async function localWorkspace(tx: Tx, workspaceId: string, userId: string, lock = false): Promise<void> {

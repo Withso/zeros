@@ -221,7 +221,7 @@ export function checkCliVersionGate(catalog, bundledVersion) {
   for (const m of catalog.families?.claude ?? []) {
     if (m.minCliVersion && !versionGte(bundledVersion, m.minCliVersion)) {
       warnings.push(
-        `claude model "${m.value}" needs CLI >= ${m.minCliVersion} but the bundled SDK pins ${bundledVersion} — the picker WILL still offer it (minCliVersion is not enforced at runtime; see modelsForAgent in model-catalog.ts) and the CLI will SILENTLY DOWNGRADE to an older model. Bump @anthropic-ai/claude-agent-sdk to >= the SDK that ships CLI ${m.minCliVersion}.`,
+        `claude model "${m.value}" needs CLI >= ${m.minCliVersion} but the bundled SDK pins ${bundledVersion} — the picker hides it from everyone on the bundled CLI (see modelBlockedBy in model-catalog.ts), and an older CLI doesn't know its effort and context, or runs another model. Bump @anthropic-ai/claude-agent-sdk to >= the SDK that ships CLI ${m.minCliVersion}.`,
       );
     }
   }
@@ -311,10 +311,10 @@ export function knownClaudeModelIds() {
  *  its own authoritative source, by the smoke that already has that runtime up:
  *    • codex  → `pnpm codex:smoke` asks the booted app-server for `model/list`.
  *      The binary's own answer, no credentials, so it runs on every PR.
- *    • cursor → `pnpm cursor:smoke` compares `Cursor.models.list` when
- *      CURSOR_API_KEY is set, and says so loudly when it is not;
- *      `--require-models` turns that skip into a failure. Env var only — the
- *      app's secrets.json holds safeStorage-encrypted values.
+ *    • cursor → `pnpm cursor:smoke --require-models` compares
+ *      `Cursor.models.list` for the account in CURSOR_API_KEY, and says so
+ *      loudly when it doesn't. Env var only — the app's secrets.json holds
+ *      safeStorage-encrypted values.
  *  Keep those in mind before concluding a family is unverified.
  *
  *  Returns { missing, notes }: `missing` gates (hard error under `--strict`),
@@ -389,7 +389,7 @@ function liveCheck(catalog) {
       .map((l) => l.split(/\s+-\s+/)[0].trim()),
   );
   warnings.push("codex live ids are gated by `pnpm codex:smoke` (model/list on the booted app-server).");
-  warnings.push("cursor live ids are gated by `pnpm cursor:smoke` when a key is present (--require-models to enforce).");
+  warnings.push("cursor live ids are gated by `pnpm cursor:smoke --require-models` with CURSOR_API_KEY set.");
   warnings.push("claude live ids: use `pnpm models:list claude` or the running app (no simple list CLI).");
   return warnings;
 }

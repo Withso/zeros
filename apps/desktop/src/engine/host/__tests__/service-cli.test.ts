@@ -95,6 +95,12 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a host se
   expect(await run("stop", "--profile", p.root)).toBe(0);
   expect(p.lines.pop()).toBe("The host service is not running.");
 
+  // An uninstall: whoever installs again finds the same computer.
+  expect(await run("disable", "--keep-key", "--profile", p.root)).toBe(0);
+  expect(p.lines.pop()).toBe("Host service disabled.");
+  expect([HOST_UNLOCK_FILE, SERVICE_CONFIG_FILE].map(file => existsSync(join(p.root, file)))).toEqual([true, false]);
+  expect(await run("enable", "--profile", p.root)).toBe(0);
+
   expect(await run("disable", "--profile", p.root)).toBe(0);
   expect(p.lines.pop()).toMatch(/^Host service disabled\. The stored unlock key was removed/);
   for (const file of [HOST_UNLOCK_FILE, SERVICE_CONFIG_FILE, SERVICE_MARKER_FILE]) expect(existsSync(join(p.root, file))).toBe(false);

@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { z } from "zod";
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import {
   RemoteMachineDetailSchema, RemoteMachineEnrolledSchema, remoteMachineHostProof, type RemoteMachineDetail, type RemoteMachinePersonSchema,
 } from "@zeros/protocol/remote-machines";
@@ -23,6 +24,8 @@ export interface EnrollmentView {
   origin: string;
   /** From the directory it holds. Null until the first one. */
   kind: "personal" | "organization" | null;
+  /** The account a personal computer belongs to, from that directory. */
+  owner?: string;
   revision: number | null;
   directoryExpired?: true;
   repositories: Array<{ repositoryId: string; projectId: string | null }>;
@@ -48,9 +51,9 @@ export class HostEnrollments {
   show(): EnrollmentView | null {
     const held = this.store.read();
     if (!held) return null;
-    const placed = this.store.placed();
+    const placed = this.store.placed(), machine = held.directory?.machine;
     return {
-      machineId: held.machineId, origin: held.origin, kind: held.directory?.machine.kind ?? null, revision: held.directory?.revision ?? null,
+      machineId: held.machineId, origin: held.origin, kind: machine?.kind ?? null, ...(machine?.kind === "personal" && { owner: machine.ownerId }), revision: held.directory?.revision ?? null,
       ...(this.directory?.expired && { directoryExpired: true }),
       repositories: this.approved().map(repositoryId => ({ repositoryId, projectId: placed.get(repositoryId) ?? null })),
     };
@@ -146,6 +149,7 @@ const REFUSED: Record<string, string> = {
   machine_trust_off: "This computer does not allow trusted people yet. Turn that on first: zeros host people trust on.",
   machine_directory_full: "This computer has too many people and projects for one list. Remove some first.",
   machine_personal: "This is a personal computer: only its owner uses it.",
+  "remote-access-paused": REMOTE_AUTHORITY_REFUSALS["remote-access-paused"],
   project_name_taken: "This organization already has a project with that name.",
 };
 

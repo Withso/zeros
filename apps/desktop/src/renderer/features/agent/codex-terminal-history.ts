@@ -1,10 +1,10 @@
-// Codex background terminals exist only in the live task snapshot: they never
+// Codex and Cursor background terminals exist only in the live task snapshot: they never
 // become transcript records the way Claude's shell tasks do. Remember the ones
 // that left the snapshot so the Agents tab keeps listing them as finished and
 // their last output stays one click away, as Claude's do.
 import type { BackgroundTask } from "@zeros/protocol/agent-events";
 
-export const CODEX_TERMINAL = "codex_terminal";
+const TERMINALS: ReadonlySet<string | undefined> = new Set(["codex_terminal", "cursor_shell"]);
 export const MAX_ENDED_CODEX_TERMINALS = 20;
 
 export interface EndedCodexTerminal {
@@ -15,7 +15,7 @@ export interface EndedCodexTerminal {
 }
 
 const isTerminal = (task: BackgroundTask): task is BackgroundTask & { command: string } =>
-  task.taskType === CODEX_TERMINAL && typeof task.command === "string" && task.command.trim() !== "";
+  TERMINALS.has(task.taskType) && typeof task.command === "string" && task.command.trim() !== "";
 
 /** Newest first, bounded. Returns `history` itself when nothing ended, so an
  * unchanged snapshot keeps a stable reference. */

@@ -13,6 +13,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { DEVICE_MACHINE_LIMITS, DeviceApproverRevocationsReplySchema, DeviceMachineAlwaysAllowReplySchema, DeviceMachineChallengeReplySchema, DeviceMachinesReplySchema, deviceMachineProofMessage } from "@zeros/protocol/device-commands";
 import {
   LocalCommandDeviceSchema, LocalCommandNoticeSchema, LocalCommandPresenceSchema, LocalCommandResultReplySchema,
@@ -393,7 +394,7 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
     return { decision: "approve", via: "always" };
   };
 
-  let ready = false, failing: string | undefined;
+  let ready = false, paused = false, failing: string | undefined;
   const control = machineControl(account, identity, deps.platform);
   const service: LocalCommandService = new LocalCommandService({
     control: { ...control, register: (...args) => control.register(...args).catch(async (error: unknown) => {
@@ -432,7 +433,13 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
         else if (pins || allowed) out(`No terminal here, so this computer takes approvals ${[pins ? "from the Zeros app" : "", allowed ? "by Always allow, which is on" : ""].filter(Boolean).join(" and ")}.`);
         else out("No terminal here, no Zeros app approves commands for this computer, and Always allow is off: requests will expire unanswered. Run zeros connect in a terminal to approve them here.");
       }
+      if (line.startsWith("ready ")) paused = false;
       const failed = /^register failed code=(\S+)/.exec(line)?.[1];
+      if (failed === "remote-access-paused" || line.startsWith("channel closed reason=remote-access-paused")) {
+        if (!paused) out(REMOTE_AUTHORITY_REFUSALS["remote-access-paused"]);
+        paused = true;
+        return;
+      }
       if (failed && !ended && failed !== failing) { failing = failed; out(`Zeros didn't accept this computer's registration (${failed}). Retrying.`); }
       const ran = /^request ran id=\S+ outcome=(\S+)(?: exit=(-?\d+))?/.exec(line);
       if (ran) say(`Finished: ${ran[1]}${ran[2] !== undefined ? `, exit code ${ran[2]}` : ""}.`);

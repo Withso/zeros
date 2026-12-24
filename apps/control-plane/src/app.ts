@@ -8,7 +8,7 @@ import { isIP } from "node:net";
 import type pg from "pg";
 
 import type { Config } from "./config.js";
-import { configureCloudPersonal, configureCloudTeamOwnership } from "./db-context.js";
+import { configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessPaused } from "./db-context.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
@@ -17,6 +17,7 @@ import { relayIssuer, type RelayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
 import { githubRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./remote-hosts/machine-routes.js";
+import { createRemotePauseRoutes } from "./remote-hosts/pause.js";
 import type { RemoteMachines } from "./remote-hosts/machines.js";
 import { createAuthMiddleware } from "./auth.js";
 import type { SignInVerdicts } from "./sign-in-verdicts.js";
@@ -133,6 +134,7 @@ export function createApp(
 ): ControlPlaneApp {
   configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
+  configureRemoteAccessPaused(pool, config.remoteMachines?.paused === true);
   const app: ControlPlaneApp = new Hono();
   const databaseTimingReporter = createDatabaseTimingReporter({ wire: takeDatabaseWireCensus });
   // Background loops, timers and stream callbacks report beside requests, so every transaction has an owner.
@@ -490,10 +492,12 @@ export function createApp(
     // from the router's HMAC answers, which accept only a hex challenge.
     if (config.previewRouterProof)
       app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
-  }
+  } else if (dependencies.remoteMachines && config.remoteMachines?.relaySecret)
+    app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(config.remoteMachines.relaySecret, "alpha") }));
 
   if (dependencies.remoteMachines) {
     app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay));
+    app.route("/", createRemotePauseRoutes(pool));
     if (dependencies.remoteGithub) app.route("/", pullRequestRoute(dependencies.remoteGithub));
   }
   app.route("/", createFeedbackRoutes(config.feedback));

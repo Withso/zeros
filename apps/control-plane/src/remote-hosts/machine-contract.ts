@@ -88,3 +88,10 @@ export const RemoteMachineDetailSchema = z.strictObject({
   }).nullable(),
 });
 export type RemoteMachineDetail = z.infer<typeof RemoteMachineDetailSchema>;
+
+/** Only a platform owner asks for it: connections between computers, for everybody. `paused`: by this switch, and since
+ * when and by whom. `byServer`: by the server's own setting, which only a deploy ends. */
+export const RemoteAccessPauseSchema = z.strictObject({
+  paused: z.boolean(), byServer: z.boolean(), changedAt: nullableTime, changedBy: z.string().max(200).nullable(), reason: z.string().max(200).nullable(),
+});
+export type RemoteAccessPause = z.infer<typeof RemoteAccessPauseSchema>;

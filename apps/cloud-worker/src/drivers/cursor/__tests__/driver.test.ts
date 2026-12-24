@@ -8,6 +8,7 @@ import { CursorDriver } from "../driver";
 import { turnFailureOf } from "../../shared/turn-failure-reason";
 import { ApplicationEnvironment } from "../../../credentials/application-environment";
 import { fixtureHost, prompt, text } from "./fixture-host";
+import { providerFailure } from "../../../provider-failure";
 
 let host: Awaited<ReturnType<typeof fixtureHost>>, directory: string;
 const drivers: CursorDriver[] = [];
@@ -225,7 +226,6 @@ it("names a team-blocked MCP server and reopens without it for the Retry", async
   expect((await driver.toolsInventory()).groups![0]!.entries[0]).toEqual({ id: "linear", name: "linear", status: "error", detail: "Your Cursor team blocks this server." });
   expect(failure).toMatchObject({ providerCode: "mcp_servers_blocked",
     message: "Your Cursor team blocks this MCP server: linear (not on your team's allowlist). Retry sends without it; manage servers in Settings → Integrations." });
-  const { providerFailure } = await import("../../../provider-failure");
   expect(providerFailure("cursor", failure, "prompt")).toMatchObject({ kind: "protocol-error", providerCode: "mcp_servers_blocked", message: failure.message });
   await driver.prompt(prompt({ blockMcp: "linear", mcpNames: true }));
   expect(JSON.parse(output)).toEqual(["docs"]);
@@ -304,6 +304,12 @@ it.each([
   expect(failure).toBeInstanceOf(Error);
   expect(turnFailureOf(failure)).toEqual(expect.objectContaining(expected));
   expect(JSON.stringify(turnFailureOf(failure))).not.toMatch(/Synthetic|Native failure|Too many|fixture-cursor/);
+});
+
+it.each([{ status: "expired" }, { status: "error", error: { code: "expired", message: "The run expired before it finished." } }])("reports a run that expired as an expired session: %j", async result => {
+  const f = await setup();
+  const failure = await f.driver.prompt(prompt({ result })).catch((error: unknown) => error);
+  expect(providerFailure("cursor", failure, "prompt")).toMatchObject({ kind: "session-expired" });
 });
 
 /** The live host's IPC channel, closed once the host disconnects (private; the test only reads it). */

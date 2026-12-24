@@ -76,7 +76,7 @@ export function standaloneFiles(folder, releaseHash, managerHash, digest) {
     ...(windows ? [["zeros-start.exe", windowsProgram("windows-start.cs", "zeros-start.exe", "winexe")]] : []),
   ];
   for (const [name, data] of files) writeFileSync(join(folder, name), data, { flag: "wx", mode: name === "NODE-LICENSE" ? 0o600 : 0o700 });
-  const install = Buffer.from(launcher(releaseHash));
-  writeFileSync(join(folder, windows ? "install.ps1" : "install"), install, { flag: "wx", mode: 0o700 });
+  const install = releaseHash ? Buffer.from(launcher(releaseHash)) : null;
+  if (install) writeFileSync(join(folder, windows ? "install.ps1" : "install"), install, { flag: "wx", mode: 0o700 });
   return { install, files: files.map(([name, data]) => ({ name, bytes: data.length, digest: digest(data) })) };
 }

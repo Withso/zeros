@@ -19,6 +19,11 @@ import { JsonRpcClosedError, JsonRpcRequestError } from "../../agents/adapters/s
 import { STDERR_TAIL } from "../../agents/adapters/shared/constants";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
 import { CODEX_HOST_PROFILES, codexHostProfile } from "../../agents/adapters/codex/host-sandbox";
+import { AgentInstallError } from "../agent-install";
+import { ClaudeLibraryError } from "../claude-library";
+
+const library = vi.hoisted(() => ({ load: undefined as (() => Promise<void>) | undefined }));
+vi.mock("../claude-library", async original => ({ ...await original<typeof import("../claude-library")>(), claudeLibrary: async () => library.load?.() }));
 
 const RUNTIME = { provider: "claude", source: "installed", executable: "/opt/agents/claude", sha256: "a".repeat(64), version: "2.1.341" } as const;
 const ONCE: PermissionOption[] = [
@@ -382,6 +387,23 @@ describe("host agent sessions", () => {
     expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
     expect(h.texts(turnId)).toEqual([HOST_FAILED_TURN_TEXT]);
     expect(h.gateway.sessions).toEqual([]);
+  });
+
+  it("has Claude's library before it checks the pinned file, and says in the chat why it hasn't", async () => {
+    const order: string[] = [], h = harness({ verify: () => { order.push("verify"); } });
+    onTestFinished(() => { library.load = undefined; });
+    library.load = async () => { order.push("library"); };
+    h.start();
+    await h.session();
+    expect(order).toEqual(["library", "verify"]);
+    library.load = async () => { throw new ClaudeLibraryError(new AgentInstallError("no-space")); };
+    const { turnId } = h.start({ chatId: "chat-2" });
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    expect(h.texts(turnId)).toEqual(["Claude needs its library from npm, by Anthropic. There is no space left on this computer. Make some room, then send your message again."]);
+    // The other agents need nothing of it.
+    h.start({ chatId: "chat-3", provider: "codex" });
+    await h.session(1);
+    expect(h.gateway.sessions.map(session => session.agentId)).toEqual(["claude", "codex"]);
   });
 
   it("checks a managed Windows runtime's private storage again before it opens, and refuses the turn when it isn't private", async () => {

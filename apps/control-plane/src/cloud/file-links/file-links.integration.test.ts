@@ -6,6 +6,7 @@ import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { generateKeyPairSync } from "node:crypto";
 import type { Config } from "../../config.js";
+import { purgeRemoved } from "../../remote-hosts/removed.js";
 import { createCloudV2 } from "../composition.js";
 import { createCloudV2Routes } from "../routes.js";
 import { localCommandsFixture } from "../local-commands/test-fixture.js";
@@ -787,7 +788,41 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await pool.query("UPDATE cloud_v2_workspaces SET state='deleting' WHERE id=$1", [t.source]);
     await t.again(body.id);
     expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "stopped", stop: { code: "access_changed", path: null } });
+  });
+
+  it("stops when the person's staff role ends, and can still be removed then", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("a.md", "a");
+    const { body } = await t.create(["a.md"]);
+    await t.again(body.id);
     expect(t.fake(t.destination).files.get("a.md")).toBe("a");
+    t.fake(t.source).files.set("a.md", "b");
+    // Another role moves the account's revision, so the person's next request signs in with it.
+    t.owner.accountRevision = Number((await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1 RETURNING auth_revision", [t.owner.id])).rows[0].auth_revision);
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.get("a.md")).toBe("a");
+    expect((await pool.query("SELECT state,stop_code FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows).toEqual([{ state: "stopped", stop_code: "access_changed" }]);
+    expect((await t.call(`/${body.id}/resume`, "POST")).status).toBe(403);
+    expect((await t.call(`/${body.id}`, "DELETE")).status).toBe(204);
+    expect(t.fake(t.destination).files.get("a.md")).toBe("a");
+  });
+
+  it("stands still while connections are paused, and goes on by itself afterwards", async () => {
+    const t = await setup(), pause = (paused: boolean) => pool.query("INSERT INTO remote_access_pause(paused) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET paused=excluded.paused", [paused]);
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("a.md", "a");
+    const { body } = await t.create(["a.md"]);
+    await t.again(body.id);
+    t.fake(t.source).files.set("a.md", "b");
+    await pause(true);
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.get("a.md")).toBe("a");
+    expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active" });
+    expect((await t.call(`/${body.id}/paths`, "POST", { add: ["b.md"] })).status).toBe(503);
+    await pause(false);
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.get("a.md")).toBe("b");
   });
 
   it("a link never wakes a workspace, and its passes don't count as activity", async () => {
@@ -900,24 +935,42 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await pool.query("DELETE FROM organizations WHERE id=$1", [t.organizationId]).catch(() => pool.query("DELETE FROM users WHERE id=$1", [t.owner.id]));
     expect(await count()).toEqual({ links: 0, paths: 0 });
   });
-  it("builds nothing with the flag off or outside a Dev preview: no route answers", async () => {
+  it("forgets a link 30 days after one of its workspaces was deleted, also a paused one, and no other", async () => {
+    const t = await setup();
+    const third = await t.store.createWorkspace({ id: randomUUID(), organizationId: t.organizationId, creatorUserId: t.owner.id, name: "Third",
+      repository: "example/third", branch: "work", baseBranch: "main", computerBuildId: null });
+    const { body } = await t.create(["a.md"]);
+    await t.call(`/${body.id}/pause`, "POST");
+    const other = (await t.call("", "POST", { source: { workspaceId: t.source }, destination: { workspaceId: third.id }, paths: ["a.md"] })).body.id;
+    const left = async () => (await pool.query("SELECT DISTINCT link_id AS id FROM cloud_v2_file_link_paths")).rows.map(row => row.id).sort();
+    const deleted = (days: number) => pool.query("UPDATE cloud_v2_workspaces SET state='deleted',updated_at=now()-make_interval(days => $2) WHERE id=$1", [t.destination, days]);
+    for (const days of [0, 29]) { await deleted(days); await purgeRemoved(pool); expect(await left()).toEqual([body.id, other].sort()); }
+    await deleted(31);
+    await purgeRemoved(pool);
+    expect(await left()).toEqual([other]);
+    expect((await pool.query("SELECT id FROM cloud_v2_file_links")).rows).toEqual([{ id: other }]);
+  });
+
+  it("builds nothing of connected computers with the flags off, nor in Alpha without their switch: no route answers", async () => {
     const f = await localCommandsFixture(pool);
     const signing = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" }).toString("base64");
-    const config = (fileLinks: boolean, preview: boolean) => ({ github: null, deploymentChannel: "alpha", inviteLinkBase: "https://app.example.test/invite",
+    const config = (flags: boolean, preview: boolean, connected: boolean) => ({ github: null, deploymentChannel: "alpha", inviteLinkBase: "https://app.example.test/invite",
       cloudAgentCredentials: { settingsSecretKeyV1: Buffer.alloc(32, 7).toString("base64url") },
       ...(preview ? { previewWorkOS: { id: "preview", proof: "synthetic-proof", appOrigin: "https://app.example.test" } } : {}),
+      ...(connected ? { remoteMachines: { secrets: [] } } : {}),
       cloudV2: { boat: { apiKey: "synthetic-boat-credential" }, apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test",
-        workerSigningKey: signing, ...(fileLinks ? { fileLinks: true } : {}),
+        workerSigningKey: signing, promptOutbox: true, ...(flags ? { fileLinks: true, devicePairing: true, deviceCommands: true, workspaceCommands: true } : {}),
         runtime: { sha256: "b".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
     } as unknown as Config);
-    for (const [fileLinks, preview, built] of [[false, true, false], [true, false, false], [true, true, true]] as const) {
-      const cp = createCloudV2(config(fileLinks, preview), pool, { relay: false, lifecycle: false })!;
+    for (const [flags, preview, connected, built] of [[false, true, false, false], [false, false, true, false], [true, false, false, false], [true, true, false, true], [true, false, true, true]] as const) {
+      const cp = createCloudV2(config(flags, preview, connected), pool, { relay: false, lifecycle: false })!;
       try {
-        expect(!!cp.routes.fileLinks).toBe(built);
+        const { fileLinks, deviceMachines, devicePairings, machinePasses, deviceApprovals } = cp.routes;
+        expect([fileLinks, deviceMachines, devicePairings, machinePasses, deviceApprovals].map(Boolean)).toEqual(Array(5).fill(built));
         const app = new Hono();
         app.use("*", async (c, next) => { c.set("user", f.owner); await next(); });
         app.route("/", createCloudV2Routes(cp.routes));
-        expect((await app.request("/v1/cloud-v2/file-links")).status).toBe(built ? 200 : 404);
+        for (const path of ["file-links", "machines"]) expect((await app.request(`/v1/cloud-v2/${path}`)).status).toBe(built ? 200 : 404);
       } finally {
         cp.runtimeUpdates.close(); await cp.api.credentials.close(); await cp.loginChanges?.stop(); await cp.promptChanges?.stop(); await cp.receiptChanges?.stop();
         await cp.localCommandSignals.close(); await cp.stopLiveRecovery();

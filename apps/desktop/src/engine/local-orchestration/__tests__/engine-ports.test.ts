@@ -75,6 +75,7 @@ class FakeEngine {
       answerPermission: () => false,
       answerQuestion: () => false,
       initializeSnapshot: () => null,
+      programVersion: () => null,
       currentInitialize: async () => null,
       warmInitialize: () => {},
       agentDisplayName: () => null,

@@ -30,6 +30,7 @@ const SAFE_COLUMN_LISTS: Record<string, string> = {
   "security_notification_outbox.account_security_mail_deadline_changed": "no BEFORE trigger on the outbox assigns a column",
   "users.a0_staff_pro_benefit_sync": "staff_role; account_staff_revision rewrites only auth_revision",
   "users.cloud_creator_account_loss": "account_staff_revision rewrites only auth_revision, which it does not watch",
+  "users.remote_machine_person_staff_role_changed": "staff_role; account_staff_revision rewrites only auth_revision",
   "users.sign_in_verdict_account": "the auth_revision rewrite needs an UPDATE naming staff_role, which it watches",
   "users.zz_cloud_v2_authorization_account": "account_staff_revision rewrites only auth_revision, which it does not watch",
   "workos_organization_links.account_organization_provisioned": "no BEFORE trigger on the links assigns a column",

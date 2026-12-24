@@ -123,6 +123,7 @@ import {
   useShowHiddenWorkspaces,
 } from "./dashboard-settings";
 import { useInternalFeature, useInternalFeatureActive, useIsInternalUser } from "./internal-features";
+import { RemoteAccessPauseRow } from "./remote-access-pause";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
 import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
@@ -1887,7 +1888,7 @@ function InternalAgentControlRow({ feature }: { feature: AgentControlFeature }) 
 }
 
 // Internal flags are staff-gated and stored separately by app channel.
-function InternalPanel() {
+function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const [copyLogs, setCopyLogs] = useInternalFeature("copyLogs");
   const [resourceSummary, setResourceSummary] = useInternalFeature("resourceSummary");
   const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
@@ -1938,6 +1939,7 @@ function InternalPanel() {
             aria-label="Remote workspaces"
           />
         </SettingsRow>
+        <RemoteAccessPauseRow surfaceActive={surfaceActive} />
         <SettingsRow
           label="Bots"
           hint="Show Bots in the sidebar of Cloud organizations."

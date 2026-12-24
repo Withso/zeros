@@ -159,6 +159,7 @@ class FakePorts implements LocalOrchestrationPorts {
   pendingCards = () => this.cards;
   initializeSnapshot = (_agentId?: string): import("@zeros/protocol/agent-events").InitializeResponse | null => null;
   currentInitialize = async (agentId: string) => this.initializeSnapshot(agentId);
+  programVersion = (_agentId: string): string | null => null;
   userSettings = () => ({});
   startTurn = async (input: LocalStartTurnInput) => {
     this.started.push(input);
@@ -383,6 +384,19 @@ describe("Local CLI chat creation", () => {
       localFrom: { chatId: "p", title: "Parent", agentId: "claude", link: "zeros-dev://chat/p" },
     });
     expect(ports.started[0]!.env.ZEROS_PERMISSION_MODE).toBe("auto");
+  });
+
+  it("neither lists nor starts a model the installed program is too old for", async () => {
+    const model = "claude-opus-5-6[1m]";
+    const listed = async () => ok<{ models: Array<{ model: string }> }>(await call(parent, "models", { agent: "claude" })).models.map((m) => m.model);
+    ports.programVersion = () => "2.1.356";
+    expect(await listed()).toContain(model);
+    ports.programVersion = (agentId) => (agentId === "claude" ? "2.1.353" : null);
+    expect(await listed()).not.toContain(model);
+    expect(await listed()).toContain("claude-opus-5-5[1m]");
+    const refused = await call(parent, "chat.create", { message: "go", agent: "claude", model });
+    expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", message: "Claude Opus 5.6 needs a newer version of Claude Code on this Mac." } });
+    expect(ports.started).toEqual([]);
   });
 
   it("reads each agent's current catalog, not a snapshot from before a model was refused", async () => {

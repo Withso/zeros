@@ -234,6 +234,14 @@ describe("several computers", () => {
       expect([await next(world), tries.at(-1)!.fail(), await next(world)]).toEqual([60, undefined, 600]);
     });
 
+    it("is tried every minute while Zeros has paused connections, on screen or not, and as before after that", async () => {
+      const world = await left(), { tries } = world, waits: (number | null)[] = [];
+      world.drop();
+      for (let n = 0; n < 20; n++) { waits.push(await next(world)); tries.at(-1)!.fail({ state: "unreachable", cause: "remote-access-paused" }); }
+      expect(waits).toEqual([0, 2, 10, 30, ...Array<number>(16).fill(60)]);
+      expect([await next(world), tries.at(-1)!.fail(), await next(world)]).toEqual([60, undefined, 600]);
+    });
+
     it("is tried at once when somebody comes back to its work, but not twice in a row", async () => {
       const world = await left(), { service, tries } = world;
       await long(world);

@@ -2,6 +2,7 @@ import { hkdfSync } from "node:crypto";
 import type pg from "pg";
 import { openCredentialBytes, sealCredentialBytes, type CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import { withSystemTx } from "../db.js";
+import { PAUSED } from "./pause.js";
 
 type Held = { claim: Buffer; key_version: number; nonce: Buffer; ciphertext: Buffer; auth_tag: Buffer };
 const purpose = "zeros-remote-github-revocation-v1";
@@ -38,9 +39,8 @@ export class GithubRevocations {
     const due = await withSystemTx(this.pool, async tx => {
       await tx.query("DELETE FROM remote_github_revocations WHERE expires_at <= clock_timestamp()");
       await tx.query("DELETE FROM remote_github_claims WHERE expires_at <= clock_timestamp()");
-      await tx.query("DELETE FROM remote_github_access WHERE created_at < clock_timestamp()-interval '30 days'");
       return (await tx.query<Held>(`WITH due AS (
-        SELECT claim FROM remote_github_revocations WHERE revoke_at <= clock_timestamp()
+        SELECT claim FROM remote_github_revocations WHERE revoke_at <= clock_timestamp() OR ${PAUSED}
         ORDER BY revoke_at LIMIT 32 FOR UPDATE SKIP LOCKED
       ) UPDATE remote_github_revocations a SET revoke_at=clock_timestamp()+interval '20 seconds'
         FROM due WHERE a.claim=due.claim RETURNING a.claim,a.key_version,a.ciphertext,a.nonce,a.auth_tag`)).rows;

@@ -335,14 +335,14 @@ async function servedMac() {
     return { kind: "accepted", turnId: message.turnId, executionId: "session" };
   });
   const live = { activeTurn: null as null | { turnId: string; startedAt: number; cancelled: boolean }, executionId: "session", agentId: "opencode" };
-  const cards: unknown[] = [];
+  const cards: unknown[] = [], doubted = vi.fn();
   const ports = { startTurn: start, liveChat: () => live, agentConnection: () => ({ connected: true }),
     activeChatIds: () => live.activeTurn ? [a.chat.id] : [], pendingCards: () => cards,
     answerPermission: vi.fn(() => !!cards.shift()), answerQuestion: vi.fn(() => !!cards.shift()),
     cancelTurn: vi.fn(async () => "stopped"), ownerActivity: undefined as undefined | (() => void) };
   const wire = new CredentialTripwire(() => {});
   wire.add("synthetic", "unit-test-private-marker-000000");
-  const host = composeMacHost({ db, identity, signer, bootId, runtimeDir: root, relay: () => relay, doubted: () => {}, askDirectory: askDirectoryAt(plane.origin),
+  const host = composeMacHost({ db, identity, signer, bootId, runtimeDir: root, relay: () => relay, doubted, askDirectory: askDirectoryAt(plane.origin),
     accountId: owner, currentAccount: () => owner, projects: () => selected, ports: ports as never, tripwire: wire });
   const close = async () => {
     await host.stop();
@@ -357,12 +357,29 @@ async function servedMac() {
     await vi.waitFor(() => expect(host.directory.refusal(principal.controllerId)).toBe("device-not-listed"));
     plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [deviceKey] })) });
     await vi.waitFor(() => expect(host.directory.refusal(principal.controllerId)).toBeNull(), { timeout: 3000 });
-    return { host, db, a, identity, principal, ports, live, cards, relay, start, close };
+    return { host, db, a, identity, principal, ports, live, cards, relay, start, close, plane, doubted };
   } catch (error) {
     await close();
     throw error;
   }
 }
+
+it("lets no other device into a Mac while Zeros has paused connections, and leaves its own running chat alone", async () => {
+  const { host, principal, plane, doubted, ports, live, close } = await servedMac();
+  try {
+    live.activeTurn = { turnId: "local", startedAt: 123, cancelled: false };
+    ports.ownerActivity?.();
+    const list = () => host.adapter.read(principal, { principal, operation: "workspace.list" });
+    expect(await list()).toMatchObject({ ok: true });
+    doubted.mockClear();
+    plane.pause(true);
+    await vi.waitFor(async () => expect(await list()).toEqual({ ok: false, reason: "remote-access-paused" }), { timeout: 3000 });
+    await vi.advanceTimersByTimeAsync(3300);
+    expect(ports.cancelTurn).not.toHaveBeenCalled();
+    expect(doubted).not.toHaveBeenCalled();
+    expect(host.controllers.grant(principal.controllerId)?.epoch).toBe(1);
+  } finally { await close(); }
+});
 
 it("serves a Mac's existing and later chats through its signed directory and separate ledger, without direct admission", async () => {
   const { host, db, a, identity, principal, relay, start, close, ports, live, cards } = await servedMac();

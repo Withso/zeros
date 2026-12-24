@@ -88,10 +88,8 @@ export type CloudV2RelayDeps = {
   config(workspace: CloudV2Workspace, mode?: "admission" | "continuation", proof?: CloudSourceProof): Promise<ConfigFrame>;
   apiConfiguration?(workspaceId: string): Promise<ConfigFrame["api"]>;
   localCommandsEnabled?(workspaceId: string): Promise<boolean>;
-  /** Paired-computer commands are on (CLOUD_V2_DEVICE_COMMANDS in a Dev preview): a device-commands-v1 worker gets deviceCommands. */
-  deviceCommands?(): boolean;
-  /** CLOUD_V2_WORKSPACE_COMMANDS is on: a workspace-commands-v1 worker gets workspaceCommands. */
-  workspaceCommands?(): boolean;
+  /** What else this workspace's agents may name: `devices` for a device-commands-v1 worker, `workspaces` for a workspace-commands-v1 one. */
+  commandOffers?(workspaceId: string): Promise<{ devices: boolean; workspaces: boolean }>;
   /** history-batch-v1 is served (the worker routes' history/batch is mounted on this control plane). */
   historyBatch?: boolean;
   /** turn-events-v1: offered beside historyBatch when the HTTP routes can apply the events (prompt outbox present). */
@@ -1153,6 +1151,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       const apiConfiguration = config.actingUser !== 1 && workerSupportsApi(ws) && this.deps.apiConfiguration
         ? await this.deps.apiConfiguration(room.workspace.id) : undefined;
       const localCommands = workerSupportsLocalCommands(ws) && config.promptOutbox === 1 && await this.deps.localCommandsEnabled?.(room.workspace.id);
+      const offers = localCommands ? await this.deps.commandOffers?.(room.workspace.id) : undefined;
       if (await this.current(room) !== "allowed" || room.worker !== ws) return false;
       if (revision !== await this.deps.store.loginRevision(room.workspace.id)) { flight.requested = true; flight.force = true; continue; }
       if (room.worker !== ws || room.revoked) return false;
@@ -1180,8 +1179,8 @@ export class CloudV2Relay implements PromptReceiptSink {
         ...(apiConfiguration ? { api: apiConfiguration } : {}),
         ...(localCommands ? { localCommands: 1 } : {}),
         ...(localCommands && workerSupportsLocalCommandReason(ws) ? { localCommandReason: 1 } : {}),
-        ...(localCommands && workerSupportsDeviceCommands(ws) && this.deps.deviceCommands?.() ? { deviceCommands: 1 } : {}),
-        ...(localCommands && workerSupportsWorkspaceCommands(ws) && this.deps.workspaceCommands?.() ? { workspaceCommands: 1 } : {}),
+        ...(localCommands && workerSupportsDeviceCommands(ws) && offers?.devices ? { deviceCommands: 1 } : {}),
+        ...(localCommands && workerSupportsWorkspaceCommands(ws) && offers?.workspaces ? { workspaceCommands: 1 } : {}),
         ...(workerSupportsNotifyUser(ws) && config.promptOutbox === 1 && notifyUser === 1 ? { notifyUser } : {}),
         ...(workerSupportsHistoryReplacement(ws) ? { historyReplacement: 1 } : {}),
         ...(workerSupportsHistoryReplacement(ws) && workerSupportsHistoryDigests(ws) ? { historyDigest: 1 } : {}),

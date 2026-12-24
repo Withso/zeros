@@ -1,0 +1,362 @@
+import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { RemoteDirectorySchema } from "@zeros/protocol/remote-directory";
+import { RemoteMachineEnrollSchema } from "@zeros/protocol/remote-machines";
+import { runCliAccount } from "../../../cli-account";
+import { accountVault } from "../../../cli-vault";
+import { HostNotRunningError } from "../admin-channel";
+import { generateDeviceKey } from "../device-keys";
+import { runEnrollment } from "../enrollment-cli";
+import { runHostCli } from "../cli";
+import { readHostIdentity } from "../host-db";
+import { runInternalHost } from "../internal-launch";
+import { parseRepositorySource } from "../repository-source";
+import { SERVICE_EXIT } from "../service-exit";
+import { writeServiceMarker } from "../service-marker";
+import { runSetup, type SetupDeps } from "../setup";
+import { chosenRepository, copyRepository } from "../setup-repository";
+import { failed } from "../relay-host";
+import { openHostProfile } from "../start";
+
+const LEASE = "zd-1/0123456789ab", RELAY = "https://relay.example", key = generateDeviceKey().signer.publicKey;
+const git = (...args: string[]) => execFileSync("/usr/bin/git", args, { env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
+
+/** A fresh account on a fresh computer. The sign-in, its keys, the profile, the enrolment and the repositories are the real ones. */
+function computer() {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "zeros-setup-"))), root = join(home, "zeros-host", "profile"), said: string[] = [], asked: string[] = [], did: string[] = [];
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const account = randomUUID(), machines: { machineId: string; hostId: string; name: string; account: string }[] = [], phrases = new Set<string>();
+  const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic", accessToken: randomUUID(), refreshToken: randomUUID(),
+    expiresAt: Date.now() + 300_000, name: null, clientKind: "desktop" as const, authenticationMethod: null };
+  const now = { person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, relay: 0, platform: "linux" as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined };
+  const plane = {
+    wait: async () => {}, client: { verifyIssuedSession: async () => session, refresh: async () => ({ status: "terminal" }) },
+    send: async (url: string, init: RequestInit) => {
+      if (url.endsWith("/v1/me")) return now.signedOut ? Response.json({ error: { code: "session_revoked" } }, { status: 401 }) : Response.json({ user: { id: now.person } });
+      if (url.endsWith("/v1/remote-hosts/machines")) {
+        const input = RemoteMachineEnrollSchema.parse(JSON.parse(String(init.body)));
+        let row = machines.find(machine => machine.hostId === input.hostId);
+        if (!row) machines.push(row = { machineId: randomUUID(), hostId: input.hostId, name: input.name, account: now.person });
+        return Response.json({ machineId: row.machineId, trust: { sequence: 1, key } }, { status: 201 });
+      }
+      const asked = machines.find(({ machineId }) => url.endsWith(`/v1/remote-hosts/machines/${machineId}`));
+      if (asked) return Response.json({
+        machine: { machineId: asked.machineId, kind: "personal", organizationId: null, name: asked.name, hostId: asked.hostId, profileId: randomUUID(), hostKey: key, lastAnsweredAt: null, administer: true, devices: null },
+        settings: { trustedPeople: false, offlineHistory: "allowed", maxAgeMs: null }, people: [], organization: null,
+      });
+      if (url.endsWith("/authorize/device")) {
+        now.signedOut = false;
+        return Response.json({ device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri: "https://example.authkit.app/device", interval: 5, expires_in: 300 });
+      }
+      return Response.json({ fixture: true });
+    },
+  };
+  const signsIn = <T extends { secret?: unknown }>(deps: T) => ({ ...deps, ...plane,
+    secret: async () => { const phrase = await (deps.secret as () => Promise<string>)(); phrases.add(phrase); return phrase; } }) as never;
+  const deps = (answers: string[]): SetupDeps => ({
+    home, launcher: now.launcher, cwd: home, platform: now.platform, store: { platform: "linux", exists: () => false }, out: line => said.push(line),
+    ask: async question => { asked.push(question); const answer = answers.shift(); if (answer === undefined) throw new Error(`Unanswered: ${question}`); return answer; },
+    account: (args, given = {}, work, options) => { if (args[0] === "login" && args[1] === "--preview") did.push("login"); return runCliAccount(args, signsIn(given), work, options); },
+    enroll: (args, given = {}) => { did.push(args[0]!); return runEnrollment(args, { ...given, account: signsIn(given.account ?? {}) }); },
+    init: (args, given) => { did.push("init"); return runInternalHost(args, given); },
+    repositories: (args, given) => runHostCli(args, given),
+    relay: async (args, given = {}) => {
+      did.push("relay");
+      expect(args).toEqual(["--relay", RELAY, "--profile", expect.any(String), "--preview", LEASE]);
+      if (now.ended) { now.ended = false; given.err!("This computer was removed from your Zeros account."); return SERVICE_EXIT.ended; }
+      if (now.relay) return now.relay;
+      if (now.silent) {
+        given.err!("Relay connection lost. Retrying.");
+        await new Promise(resolve => given.signal!.addEventListener("abort", resolve, { once: true }));
+        return 0;
+      }
+      given.online!();
+      expect(given.signal!.aborted).toBe(true);
+      return 0;
+    },
+    service: async (args, { io } = {}) => {
+      did.push(args.filter(arg => !arg.startsWith("/")).join(" "));
+      const at = args[args.indexOf("--profile") + 1]!;
+      if (args[0] === "enable") writeFileSync(join(at, "service.json"), "{}", { mode: 0o600 });
+      if (args[0] === "enable" || args[0] === "start") now.serving = true;
+      if (args[0] === "status") io!.out("Host service: enabled, not running.");
+      return 0;
+    },
+    invite: async (args, io) => { expect(io.everything).toBe(true); now.invited = io.name; did.push("invite"); now.devices++; io.out("{line}"); return 0; },
+    admin: (async (_root: string, { op }: { op: string }) => {
+      if (!now.serving || op !== "status") throw new HostNotRunningError("/none");
+      return { ok: true, status: { services: { relay: true }, controllers: { active: now.devices } } };
+    }) as never,
+    git: () => now.git, agents: async () => [], terminals: async () => null, lingering: () => true, fromNpm: () => false,
+  });
+  const run = async (...given: [SetupDeps["store"] | string, ...string[]] | []) => {
+    const [first] = given, store = typeof first === "object" ? first : undefined, answers = (store ? given.slice(1) : [...given]) as string[];
+    said.length = asked.length = did.length = 0;
+    const code = await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", root], { ...deps(answers), ...(store && { store }) });
+    return { code, said: [...said], asked: [...asked], did: [...did], unasked: answers.length };
+  };
+  const repository = (name: string, origin?: string) => {
+    const at = join(home, name);
+    git("init", "-q", at);
+    git("-C", at, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "first");
+    if (origin) git("-C", at, "remote", "add", "origin", origin);
+    return at;
+  };
+  const approved = (at = root) => {
+    const profile = openHostProfile({ root: at });
+    try { return profile.hostDb.prepare("SELECT r.repository_id AS id, g.project FROM host_repositories r LEFT JOIN host_repository_github g USING (repository_id) ORDER BY 1").all(); } finally { profile.release(); }
+  };
+  /** The list of people that Zeros signs for this computer, which its host keeps. */
+  const listed = () => {
+    const profile = openHostProfile({ root }), { hostDb } = profile, { hostId, profileId } = readHostIdentity(hostDb)!, owner = { accountId: account, name: "Tester", role: "owner" as const };
+    try {
+      hostDb.prepare("UPDATE host_directory SET revision = 1, document = ?").run(JSON.stringify(RemoteDirectorySchema.parse({
+        format: 1, audience: { hostId, profileId, hostKey: key }, revision: 1, nonce: randomBytes(32).toString("base64url"), issuedAt: 1, maxAgeMs: null,
+        machine: { machineId: machines[0]!.machineId, kind: "personal", ownerId: account, trustedPeople: false, offlineHistory: "allowed" }, projects: [],
+        members: [{ ...owner, trusted: false, fullTerminal: false, git: null, devices: [], projects: [] }],
+      })));
+    } finally { profile.release(); }
+  };
+  return { home, root, now, machines, phrases, deps, run, repository, approved, listed };
+}
+
+describe.skipIf(process.platform === "win32")("zeros setup", () => {
+  it("takes a fresh computer to a connected device, and asks for no phrase", async () => {
+    const world = computer(), folder = world.repository("web", "https://github.com/acme/web.git");
+    const first = await world.run("", folder, "", "");
+    expect(first).toMatchObject({ code: 0, unasked: 0, did: ["init", "login", "enroll", "relay", "enable --profile --relay https://relay.example --terminal", "invite"] });
+    expect(first.asked).toEqual([
+      expect.stringMatching(/^What should this computer be called\? \[.+\] $/), "Which repository should Zeros use here? A folder on this computer, or an address to copy it from: ",
+      "Pushes and pull requests go to acme/web on GitHub? [Y/n] ", "Another repository? A folder, an address to copy it from, or Enter for none: ",
+    ]);
+    expect(first.said).toContainEqual(expect.stringContaining("example.authkit.app/device"));
+    expect(first.said.slice(-3)).toEqual([expect.stringContaining("Settings › Machines › Add machine"), "{line}", "Done."]);
+    expect(world.approved()).toEqual([{ id: "web", project: "acme/web" }]);
+    expect(world.machines).toHaveLength(1);
+    expect(hostname()).toContain(world.machines[0]!.name.slice(0, 10));
+    // The phrases exist only while it runs, and it says none.
+    expect(world.phrases.size).toBeGreaterThan(0);
+    for (const phrase of world.phrases) { expect(phrase.length).toBeGreaterThan(40); expect([...first.said, ...first.asked].join("\n")).not.toContain(phrase); }
+
+    const again = await world.run("", "n");
+    expect(again).toMatchObject({ code: 0, unasked: 0, did: [] });
+    expect(again.asked.at(-1)).toBe("Connect another device? [y/N] ");
+    expect(world.machines).toHaveLength(1);
+  });
+
+  it("goes on where it stopped, whatever step that was, and never makes a second computer", async () => {
+    const world = computer(), folder = world.repository("web");
+    // Ctrl-C at the first question: the profile and the sign-in are there by then.
+    expect(await world.run()).toMatchObject({ code: 1, did: ["init", "login"] });
+    world.now.relay = 1;
+    expect(await world.run("Studio", folder, "")).toMatchObject({ code: 1, did: ["enroll", "relay"], said: expect.arrayContaining(["Not finished. Run zeros setup again to go on."]) });
+    world.now.relay = 0;
+    expect(await world.run("")).toMatchObject({ code: 0, did: ["relay", expect.stringContaining("enable"), "invite"] });
+    expect(world.machines).toMatchObject([{ name: "Studio" }]);
+    expect(world.now.invited).toBe("Studio");
+    // Only the service stopped.
+    world.now.serving = false;
+    expect(await world.run("", "")).toMatchObject({ code: 0, did: ["relay", "start --profile"] });
+  });
+
+  it("signs in again once a sign-in has ended, and keeps the computer", async () => {
+    const world = computer();
+    await world.run("Studio", world.repository("web"), "");
+    world.now.signedOut = true;
+    expect(await world.run()).toMatchObject({ code: 1 });
+    expect(world.machines).toHaveLength(1);
+  });
+
+  it("adds a removed computer again, whether its service or its next start heard of it", async () => {
+    const world = computer();
+    await world.run("Studio", world.repository("web"), "");
+    const profile = openHostProfile({ root: world.root });
+    writeServiceMarker(world.root, readHostIdentity(profile.hostDb)!.profileId, SERVICE_EXIT.ended);
+    profile.release();
+    Object.assign(world.now, { serving: false, devices: 0 });
+    world.machines.length = 0;
+    expect(await world.run("Studio", "")).toMatchObject({ code: 0, did: ["release", "enroll", "relay", "start --profile", "invite"] });
+    expect(world.machines).toHaveLength(1);
+    expect(world.approved()).toEqual([{ id: "web", project: null }]);
+    rmSync(join(world.root, "service.json"));
+    Object.assign(world.now, { serving: false, ended: true });
+    expect(await world.run("", "Studio", "")).toMatchObject({ code: 0, did: ["relay", "release", "enroll", "relay", expect.stringContaining("enable")] });
+  });
+
+  it("says plainly what helps when the key is lost, and changes nothing without a yes", async () => {
+    const world = computer(), folder = world.repository("web", "https://github.com/acme/web");
+    await world.run("Studio", folder, "", "");
+    Object.assign(world.now, { serving: false, devices: 0 });
+    rmSync(join(world.root, "unlock-key"));
+    const no = await world.run("");
+    expect(no).toMatchObject({ code: 1, did: [], asked: ["Add it again? [y/N] "] });
+    expect(no.said.join("\n")).toMatch(/Remove this computer in Zeros under Settings › Machines.*Your repositories stay/);
+    expect(await world.run("y", "Studio", "")).toMatchObject({ code: 0, unasked: 0, did: ["disable --profile", "init", "enroll", "relay", expect.stringContaining("enable"), "invite"] });
+    expect(world.machines).toHaveLength(2);
+    expect(world.approved(`${world.root}-2`)).toEqual([{ id: "web", project: "acme/web" }]);
+    expect(existsSync(world.root) && existsSync(folder)).toBe(true);
+    // From now on that one is this computer.
+    expect(await world.run("", "")).toMatchObject({ code: 0, did: [] });
+  });
+
+  it("never takes a key store that isn't ready for a lost key", async () => {
+    const world = computer();
+    let ready = true;
+    const store = { platform: "linux" as const, exists: () => ready, run: (_: string, args: readonly string[], input: Buffer) =>
+      ({ status: 0, stdout: args.includes("encrypt") ? Buffer.from(input.toString("base64")) : Buffer.from(input.toString(), "base64") }) };
+    await world.run(store, "Studio", world.repository("web"), "");
+    Object.assign(world.now, { serving: false });
+    ready = false;
+    const locked = await world.run(store, "y");
+    expect(locked).toMatchObject({ code: 1, did: [], asked: [] });
+    expect(locked.said.at(-1)).toMatch(/Run zeros setup again to go on\.$/);
+    ready = true;
+    expect(await world.run(store, "", "")).toMatchObject({ code: 0, did: ["relay", "start --profile"] });
+    expect(world.machines).toHaveLength(1);
+  });
+
+  it("goes as far as it can without Git, and says what is missing at the end", async () => {
+    const world = computer();
+    world.now.git = false;
+    const without = await world.run("Studio");
+    expect(without).toMatchObject({ code: 1, did: ["init", "login", "enroll", "relay", expect.stringContaining("enable")] });
+    expect(without.said.slice(-2)).toEqual(["Still missing here:\n  Git, from your system's packages.", "Not finished. Run zeros setup again to go on."]);
+    world.now.git = true;
+    expect(await world.run(world.repository("web"), "")).toMatchObject({ code: 0, did: ["invite"] });
+  });
+
+  it("says so when the connection doesn't come about, and ends at once with Ctrl-C", async () => {
+    const world = computer(), folder = world.repository("web");
+    world.now.silent = true;
+    const given = (...answers: string[]) => ({ ...world.deps(answers), connectingMs: 50 }), args = ["--relay", RELAY, "--preview", LEASE, "--profile", world.root], said: string[] = [];
+    expect(await runSetup(args, { ...given("Studio", folder, ""), out: line => said.push(line) })).toBe(1);
+    expect(said.slice(-4)).toEqual(["Connecting this computer to Zeros…", "Relay connection lost. Retrying.", expect.stringMatching(/^It didn't connect within a minute\./), "Not finished. Run zeros setup again to go on."]);
+    said.length = 0;
+    const waiting = runSetup(args, { ...given(""), connectingMs: 60_000, out: line => { said.push(line); if (line.startsWith("Connecting")) setTimeout(() => process.emit("SIGINT"), 20); } });
+    expect(await waiting).toBe(1);
+    expect(said.at(-1)).toBe("Stopped. Run zeros setup again to go on.");
+    world.now.silent = false;
+    expect(await world.run("")).toMatchObject({ code: 0, did: ["relay", expect.stringContaining("enable"), "invite"] });
+  });
+
+  it("doesn't offer a computer of another Zeros account to the one that is signed in", async () => {
+    const world = computer();
+    await world.run("Studio", world.repository("web"), "");
+    world.now.serving = false;
+    world.listed();
+    const signOut = () => { const held = accountVault(world.home, LEASE.replace("/", "-")); try { held.remove(); } finally { held.release(); } };
+    signOut();
+    world.now.person = randomUUID();
+    const other = await world.run();
+    expect(other).toMatchObject({ code: 1, did: ["login"], asked: [] });
+    expect(other.said.at(-1)).toMatch(/^This computer was added with another Zeros account\./);
+    signOut();
+    world.now.person = world.machines[0]!.account;
+    expect(await world.run("", "")).toMatchObject({ code: 0, did: ["login", "relay", "start --profile"] });
+  });
+
+  it("gives the same reason when already the first request goes nowhere", async () => {
+    const blocked = createServer(client => { client.on("error", () => {}); }), said: string[] = [];
+    blocked.listen(0, "127.0.0.1");
+    await once(blocked, "listening");
+    const { port } = blocked.address() as AddressInfo, at = `http://127.0.0.1:${port}`;
+    onTestFinished(() => { blocked.close(); });
+    const reason = async (signal?: AbortSignal) => failed(await fetch(at, { signal }).then(() => null, error => error), line => said.push(line), "Relay host unavailable.");
+    expect(await reason(AbortSignal.timeout(50))).toBe(SERVICE_EXIT.retryLater);
+    blocked.close();
+    expect(await reason()).toBe(SERVICE_EXIT.retryLater);
+    expect(said).toEqual(Array(2).fill("It didn't connect. This network may block it, or Zeros can't take the connection right now."));
+    expect(failed(new TypeError("x is undefined"), line => said.push(line), "Relay host unavailable.")).toBe(SERVICE_EXIT.failed);
+    expect(said.at(-1)).toBe("Relay host unavailable.");
+  });
+
+  it("offers no home folder that is under Git, since this computer's own folder is in it", async () => {
+    const world = computer(), folder = world.repository("web");
+    git("init", "-q", world.home);
+    const { asked } = await world.run("Studio", folder, "");
+    expect(asked[1]).toBe("Which repository should Zeros use here? A folder on this computer, or an address to copy it from: ");
+  });
+
+  it("copies all of a repository or nothing, and never into a folder that is there", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "zeros-setup-"))), parent = join(home, "zeros");
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    const source = parseRepositorySource("https://example.invalid/acme/web.git")!;
+    const clone = (whole: boolean) => async (args: string[]) => {
+      expect(args.slice(0, -1)).toEqual(["clone", "--origin", "origin", "--", source.url]);
+      mkdirSync(args.at(-1)!);
+      writeFileSync(join(args.at(-1)!, "a"), "new");
+      return whole;
+    };
+    expect(await copyRepository(source, parent, clone(false))).toBeNull();
+    expect(readdirSync(parent)).toEqual([]);
+    expect(await copyRepository(source, parent, clone(true))).toEqual({ folder: join(parent, "web") });
+    writeFileSync(join(parent, "web", "a"), "mine");
+    expect(await copyRepository(source, parent, clone(true))).toEqual({ taken: join(parent, "web") });
+    // One that somebody makes while it copies.
+    rmSync(join(parent, "web"), { recursive: true });
+    expect(await copyRepository(source, parent, async args => { mkdirSync(join(parent, "web")); return clone(true)(args); })).toEqual({ taken: join(parent, "web") });
+    expect([readdirSync(parent), readdirSync(join(parent, "web"))]).toEqual([["web"], []]);
+  });
+
+  it("knows a folder from an address, and takes no address with a password in it", () => {
+    const world = computer(), folder = world.repository("web");
+    mkdirSync(join(folder, "src"));
+    for (const typed of [folder, "web", "~/web", " web/src "]) expect(chosenRepository(typed, world.home, world.home)).toEqual({ kind: "folder", folder });
+    expect(chosenRepository("https://github.com/acme/web", world.home, world.home)).toMatchObject({ kind: "copy" });
+    expect(chosenRepository("git@github.com:acme/web.git", world.home, world.home)).toMatchObject({ kind: "copy" });
+    for (const typed of ["", "nowhere", "https://me:secret@github.com/acme/web", "file:///etc"]) expect(chosenRepository(typed, world.home, world.home)).toEqual({ kind: "neither" });
+  });
+
+  it("ends with how to call it the next day", async () => {
+    const world = computer(), install = join(world.home, ".local-zeros-alpha", "install"), bin = join(world.home, ".local", "bin");
+    mkdirSync(install, { recursive: true });
+    writeFileSync(join(install, "zeros"), "");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    vi.stubEnv("PATH", `/usr/bin:/bin:${bin}`);
+    world.now.launcher = join(install, "zeros");
+    expect((await world.run("", world.repository("web"), "")).said.slice(-2)).toEqual(["To use it again: ~/.local-zeros-alpha/install/zeros", "Done."]);
+    mkdirSync(bin, { recursive: true });
+    expect((await world.run("", "")).said.slice(-2)).toEqual(["From now on you can type zeros.", "Done."]);
+    expect((await world.run("", "")).said.slice(-1)).toEqual(["Done."]);
+    expect((await world.run("", "")).said.join()).not.toMatch(/From now on|To use it/);
+  });
+
+  it("says on a Mac with the Zeros app that it stands beside it", async () => {
+    vi.resetModules();
+    vi.stubGlobal("__ZEROS_CLI_PLACE__", { place: "alpha", title: "Zeros Alpha" });
+    onTestFinished(() => { vi.unstubAllGlobals(); vi.resetModules(); });
+    const { runSetup: released } = await import("../setup"), beside = "The Zeros app on this Mac isn't touched. This sets up its own place beside it.";
+    for (const app of [true, false]) {
+      const world = computer(), said: string[] = [];
+      if (app) mkdirSync(join(world.home, ".zeros-alpha"));
+      const init = async () => { throw new Error("far enough"); };
+      expect(await released(["--relay", RELAY, "--preview", "alpha", "--profile", world.root], { ...world.deps([]), out: line => said.push(line), platform: "darwin", init })).toBe(1);
+      expect(said.includes(beside)).toBe(app);
+    }
+  });
+
+  it("says on a Mac whose software macOS names, once it is registered and not at a later start", async () => {
+    const world = computer(), sentence = expect.stringMatching(/"Node\.js Foundation" can run in the background\. That is Zeros\./);
+    world.now.platform = "darwin";
+    const first = await world.run("Studio", world.repository("web"), "");
+    expect(first).toMatchObject({ code: 0, said: expect.arrayContaining([sentence]) });
+    world.now.serving = false;
+    const later = await world.run("", "");
+    expect(later).toMatchObject({ code: 0, did: ["relay", "start --profile"] });
+    expect(later.said).not.toEqual(expect.arrayContaining([sentence]));
+    // Nor on Linux.
+    expect((await computer().run("Studio", world.repository("other"), "")).said).not.toEqual(expect.arrayContaining([sentence]));
+  });
+
+  it("wants its two places, and a terminal", async () => {
+    const said: string[] = [], out = (line: string) => { said.push(line); };
+    for (const args of [[], ["--relay", RELAY], ["--relay", RELAY, "--preview", LEASE], ["--relay", RELAY, "--preview", LEASE, "--profile", "p"], ["now"]]) expect(await runSetup(args, { out })).toBe(2);
+    expect(said.every(line => line.startsWith("Usage: zeros setup "))).toBe(true);
+  });
+});

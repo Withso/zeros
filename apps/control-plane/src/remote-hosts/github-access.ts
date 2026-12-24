@@ -21,6 +21,8 @@ import {
 } from "./github-contract.js";
 import { cloudGithubUnavailableReason } from "../cloud/github-failure.js";
 import { GithubRevocations } from "./github-revocations.js";
+import { remoteAccessPaused, requireNotPaused } from "./pause.js";
+import { MAY_CONNECT, staffOnly } from "./staff.js";
 
 type Config = Pick<GithubBackendConfig, "appId" | "apiBaseUrl" | "clientId" | "clientSecret">;
 type Connection = (userId: string, orgId: string | null) => Promise<{ accessToken: string; assertCurrent(): Promise<void> } | null>;
@@ -83,7 +85,7 @@ export function remoteGithub(pool: pg.Pool, keys: CloudAgentCredentialKeys, conf
 export class RemoteGithubAccess {
   readonly revocations: GithubRevocations;
 
-  constructor(private readonly pool: pg.Pool, keys: CloudAgentCredentialKeys, private readonly config: Config,
+  constructor(readonly pool: pg.Pool, keys: CloudAgentCredentialKeys, private readonly config: Config,
     private readonly connection: Connection, private readonly fetcher: typeof fetch = fetch) {
     this.revocations = new GithubRevocations(pool, keys, token => this.revoke(token));
   }
@@ -116,7 +118,9 @@ export class RemoteGithubAccess {
   }
 
   private member(machineId: string, deviceKey: string) {
-    return withSystemTx(this.pool, async tx => (await tx.query<{ user_id: string; org_id: string | null; allowed: boolean }>(`
+    return withSystemTx(this.pool, async tx => {
+      await requireNotPaused(tx);
+      return (await tx.query<{ user_id: string; org_id: string | null; allowed: boolean }>(`
       SELECT d.user_id, m.org_id, (m.owner_user_id=d.user_id OR EXISTS (
         SELECT 1 FROM remote_machine_projects a
           JOIN cloud_projects c ON c.id=a.project_id AND c.org_id=m.org_id AND c.level='organization'
@@ -124,11 +128,12 @@ export class RemoteGithubAccess {
       )) IS TRUE AS allowed FROM remote_machine_devices d
         JOIN remote_machines m ON m.id=d.machine_id AND m.released_at IS NULL
         JOIN remote_machine_people p ON p.machine_id=m.id AND p.user_id=d.user_id
-        JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL AND u.auth_status='active'
+        JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL AND u.auth_status='active' AND ${MAY_CONNECT("u")}
       WHERE m.id=$1 AND d.device_key=$2 AND (m.owner_user_id=d.user_id OR EXISTS (
         SELECT 1 FROM organizations o JOIN organization_members om ON om.org_id=o.id AND om.user_id=d.user_id
         WHERE o.id=m.org_id AND o.deleted_at IS NULL
-      ))`, [machineId,deviceKey])).rows[0]);
+      ))`, [machineId,deviceKey])).rows[0];
+    });
   }
 
   private async workflows(token: string, owner: string): Promise<boolean> {
@@ -332,6 +337,7 @@ export class RemoteGithubAccess {
       await record("issued");
       return { state: "token", token, expiresInMs };
     } catch (error) {
+      if (error instanceof HttpError && error.code === remoteAccessPaused().code) throw error;
       switch (cloudGithubUnavailableReason(error)) {
         case "connection-required":
         case "connection-expired":
@@ -349,7 +355,7 @@ export class RemoteGithubAccess {
 }
 
 /** For signed-in people, so mounted after authentication. */
-export function pullRequestRoute(access: Pick<RemoteGithubAccess, "pullRequest">) {
+export function pullRequestRoute(access: Pick<RemoteGithubAccess, "pool" | "pullRequest">) {
   const app = new Hono();
   const path = "/v1/remote-hosts/pull-request";
   app.use(path, rateLimit("remote-pull-request", 120, 60_000));
@@ -364,7 +370,7 @@ export function pullRequestRoute(access: Pick<RemoteGithubAccess, "pullRequest">
       return c.json({ error: { code: "unavailable", message: "Try again" } }, 503);
     }
   });
-  return app;
+  return staffOnly(access.pool, app, []);
 }
 
 export function githubRoute(access: RemoteGithubAccess) {
@@ -382,6 +388,7 @@ export function githubRoute(access: RemoteGithubAccess) {
     } catch (error) {
       if (error instanceof HttpError && error.code === "invalid_proof") return c.body(null,403);
       if (error instanceof HttpError && error.code === "operation_used") return c.body(null,409);
+      if (error instanceof HttpError && error.code === remoteAccessPaused().code) return c.json({ error: { code: error.code, message: error.message } },503);
       return c.body(null,503);
     }
   });

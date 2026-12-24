@@ -23,6 +23,7 @@ import { RemoteMachineSignals } from "./remote-hosts/machine-signals.js";
 import { remoteGithub } from "./remote-hosts/github-access.js";
 import { previewGithub } from "./remote-hosts/preview-github.js";
 import { RemoteMachines } from "./remote-hosts/machines.js";
+import { startRemovedPurge } from "./remote-hosts/removed.js";
 import { startSignInVerdicts } from "./sign-in-verdicts.js";
 import { startSessionVerdicts } from "./session-verdicts.js";
 import { RailwayWorkOSProvider } from "./workos-provider.js";
@@ -105,6 +106,7 @@ if (workosSync) {
 const runtimeReady = !config.databaseMaintenanceMode && migrationResult.status.state === "current";
 const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
 const stopRemovedMcpPurge = runtimeReady && workerPool ? startRemovedMcpPurge(workerPool) : () => {};
+const stopRemovedPurge = runtimeReady && workerPool ? startRemovedPurge(workerPool) : async () => {};
 // Cloud Computer builds hold an advisory lock for their whole run. Their own
 // two connections, one build and one cleanup, keep those locks out of the
 // worker pool's query slots.
@@ -197,7 +199,7 @@ function stop(deadline: ReturnType<typeof setTimeout>): void {
     cloudV2?.localCommandSignals.close() ?? Promise.resolve(),
     cloudV2?.teamSharing.signals.close() ?? Promise.resolve(),
     remoteMachineSignals?.stop() ?? Promise.resolve(),
-    stopRevocations?.() ?? Promise.resolve(),
+    stopRevocations?.() ?? Promise.resolve(), stopRemovedPurge(),
     stopLocalCommands(),
     stopAuthority(),
     stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),

@@ -20,6 +20,7 @@ import { HostSignIns, type SignInPty } from "../agent-sign-in";
 import { HostAgents } from "../host-agents";
 import type { installHostAgent } from "../agent-cli";
 import { AgentInstallError, type InstallFailure } from "../agent-install";
+import { agentReleases } from "../agent-releases";
 import { HostInstalls } from "../host-installs";
 import { askDirectoryAt, DirectoryNotAnswered, DirectoryRequests, type DirectoryProblem } from "../directory-requests";
 import { openHostStateDb } from "../host-db";
@@ -706,6 +707,35 @@ describe("a host that can't ask", () => {
     expect(host.told.sort()).toEqual([arun.controllerId, priya.controllerId].sort());
   });
 
+  it("lets nobody in while Zeros has paused connections, also after a restart it can't reach Zeros in, and goes on with the same devices", async () => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { arun } = host.people, workspaceId = await workspaceOf(host, arun);
+    const { turnId } = await turnOf(host, arun, workspaceId);
+    const paused = { ok: false, reason: "remote-access-paused" };
+    host.told.length = 0;
+    host.plane.pause(true);
+    await vi.waitFor(() => expect(host.port.cancels).toEqual([turnId]), { timeout: 2_000, interval: 10 });
+    expect(await list(host, arun)).toEqual(paused);
+    expect(await run(host, arun, "workspace.create", repoDestination("web"), {})).toMatchObject({ ...paused, started: false });
+    expect(host.told.sort()).toEqual([arun.controllerId, host.people.priya.controllerId].sort());
+    expect(host.problems).toEqual(["paused"]);
+
+    await host.running.stop();
+    host.plane.reach(false);
+    const again = await host.serve();
+    expect(await list(again, arun)).toEqual(paused);
+    await vi.waitFor(() => expect(host.problems).toContain("not-answered"));
+    expect(await list(again, arun)).toEqual(paused);
+    host.plane.pause(false);
+    host.plane.reach(true);
+    await vi.waitFor(async () => expect(await list(again, arun)).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId }] } }), { timeout: 5_000 });
+    expect(again.services.controllers.list().map(grant => [grant.epoch, grant.revokedAt])).toEqual([[1, undefined], [1, undefined]]);
+    await again.stop();
+    const last = await host.serve();
+    expect(await list(last, arun)).toMatchObject({ ok: true });
+  });
+
   it("asks at once after waking, instead of waiting for the question it had open", async () => {
     const host = await enrolledHost();
     await answered(host);
@@ -764,7 +794,7 @@ describe("an answer", () => {
       machine: { machineId: MACHINE, kind: "organization", ownerId: ORG, trustedPeople: true, offlineHistory: "prohibited" }, projects: [],
       members: [{ accountId: ARUN, name: "Arun", role: "member", trusted: false, fullTerminal: false, git: null, devices: [phone], projects: [] }],
     }) });
-    return { directory, answer, at };
+    return { directory, answer, at, db };
   }
 
   it("is as old as its question, however late it arrives", () => {
@@ -784,6 +814,25 @@ describe("an answer", () => {
     expect(directory.take({ state: "unchanged" }, directory.question())).toEqual({ ok: true, changed: false, fresh: false });
     at.sleep(HOUR);
     expect(directory.refusal("phone")).toBe("directory-expired");
+  });
+
+  it("that Zeros paused connections decides at once, and only a directory signed after it ends that", () => {
+    const { directory, answer, db } = open(), saved = () => db.prepare("SELECT paused_at IS NOT NULL FROM host_directory").pluck().get();
+    const question = directory.question();
+    directory.take(answer(question.nonce), question);
+    db.exec("CREATE TRIGGER full BEFORE UPDATE OF paused_at ON host_directory BEGIN SELECT RAISE(ABORT, 'Disk full'); END");
+    expect(() => directory.pause()).toThrow("Disk full");
+    expect(directory.refusal("phone")).toBe("remote-access-paused");
+    db.exec("DROP TRIGGER full");
+    directory.pause();
+    expect(saved()).toBe(1);
+    expect(directory.take({ state: "unchanged" }, directory.question())).toMatchObject({ ok: true, fresh: false });
+    expect(directory.take(answer(question.nonce), directory.question())).toEqual({ ok: false, reason: "not-fresh" });
+    expect(directory.refusal("phone")).toBe("remote-access-paused");
+    const next = directory.question();
+    expect(JSON.parse(next.signed.payload)).toMatchObject({ after: null });
+    expect(directory.take(answer(next.nonce), next)).toEqual({ ok: true, changed: false, fresh: true });
+    expect([directory.refusal("phone"), saved()]).toEqual([null, 0]);
   });
 
   it("older than what it holds makes the next question say what that is, so a restored control plane can pass it", () => {
@@ -808,12 +857,42 @@ describe("an answer", () => {
   });
 });
 
+describe("a 503", () => {
+  const PAUSED = JSON.stringify({ error: { code: "remote-access-paused", message: "Words of its own." } });
+  const asked = (status: number, body: string) => askDirectoryAt("https://zeros.example", { fetcher: async () => new Response(body, { status }) })({} as never, new AbortController().signal);
+
+  it("is a pause only where it says so", async () => {
+    await expect(asked(503, PAUSED)).rejects.toMatchObject({ status: 503, paused: true });
+    for (const [status, body] of [[503, ""], [503, "<html>"], [503, JSON.stringify({ error: { code: "unavailable" } })], [503, PAUSED + " ".repeat(8_192)], [403, PAUSED]] as const)
+      await expect(asked(status, body)).rejects.toMatchObject({ status, paused: false });
+  });
+
+  it("asks every half minute while connections are paused, and lets a host from before the word keep its list and go on asking", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const known of [true, false]) {
+        let asks = 0;
+        const pause = vi.fn(), problems: DirectoryProblem[] = [];
+        const requests = new DirectoryRequests({ look: () => undefined, save: () => undefined, pause, take: () => ({ ok: true, changed: false, fresh: true }), question: () => ({}) as never },
+          async () => { asks++; throw new DirectoryNotAnswered(503, known); }, { problem: reason => problems.push(reason) });
+        requests.start();
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(asks).toBeGreaterThan(15);
+        expect(asks).toBeLessThan(30);
+        expect(pause).toHaveBeenCalledTimes(known ? asks : 0);
+        expect(problems).toEqual([known ? "paused" : "refused"]);
+        await requests.stop();
+      }
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 // A Dev preview answers 410 while its lease is being renewed.
 it.each([403, 410])("asks at least every five minutes while it is refused with %i, so a removal is not an hour late afterwards", async status => {
   vi.useFakeTimers();
   try {
     let asked = 0, refused = true;
-    const requests = new DirectoryRequests({ look: () => undefined, save: () => undefined, take: () => ({ ok: true, changed: false, fresh: true }), question: () => ({}) as never },
+    const requests = new DirectoryRequests({ look: () => undefined, save: () => undefined, pause: () => undefined, take: () => ({ ok: true, changed: false, fresh: true }), question: () => ({}) as never },
       async () => { asked++; if (refused) throw new DirectoryNotAnswered(status); return {}; }, { random: () => 1 });
     requests.start();
     await vi.advanceTimersByTimeAsync(2.5 * HOUR);
@@ -1212,11 +1291,11 @@ describe("agents on the computer itself", () => {
         finish = failure => failure ? fail(new AgentInstallError(failure)) : done();
         signal!.addEventListener("abort", () => fail(new AgentInstallError("cancelled")));
       });
-      return { release: { version: "2.1.353" }, replaced: null } as never;
+      return { release: agentReleases("claude")[0], replaced: null } as never;
     });
     const { as } = withAgents(host, undefined, install as never), arun = as(host.people.arun), priya = as(host.people.priya);
     const row = async (who: typeof arun, provider = "claude") => (await who.read("hostAgents.list", { installs: true })).result.agents.find((agent: { provider: string }) => agent.provider === provider);
-    expect(await row(arun)).toMatchObject({ installable: "2.1.353" });
+    expect(await row(arun)).toMatchObject({ installable: agentReleases("claude")[0]!.version });
     expect(await row(arun, "antigravity")).toMatchObject({ installable: null });
     expect(await arun.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true, result: { provider: "claude" } });
     expect(await priya.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true });

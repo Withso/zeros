@@ -17,7 +17,13 @@ import { hostServiceLabel } from "./service-definition";
 import { installedServices, serviceCommand } from "./service-inventory";
 
 type Prompt = (question: string) => Promise<string>;
-type IO = { out(line: string): void; err(line: string): void; prompt?: Prompt };
+type IO = {
+  out(line: string): void; err(line: string): void; prompt?: Prompt;
+  /** For one's own device on one's own computer: every repository, now and later, with every permission. Nothing of that is asked. */
+  everything?: boolean;
+  /** What its owner calls this computer; the system's name otherwise. */
+  name?: string;
+};
 export const RELAY_INVITE_USAGE = "Expected host invite [--app | --profile <folder>] or host invite --reentry --profile <folder>";
 const chooseProfile = "Choose the Zeros app with zeros host invite --app or a separate host with zeros host invite --profile <absolute-folder>.";
 const directoryExpired = "This computer hasn't reached Zeros for too long. Reconnect it and try again.";
@@ -69,11 +75,12 @@ async function reachableApp(waiting: () => void) {
   }
 }
 
-async function permissions(root: string, profileId: string, enrolled: boolean, ask: Prompt) {
+async function permissions(root: string, profileId: string, enrolled: boolean, ask: Prompt, everything = false) {
   const result = await callHostAdmin(root, { op: "repositories.list" });
   if (!result.ok || !("repositories" in result)) return;
   const names = result.repositories.filter(r => !r.retired && r.state === "approved").map(r => r.repositoryId);
   if (!names.length) return;
+  if (everything) return { profileId, repositories: names, capabilities: [...RemoteCapabilitySchema.options] };
   let last: z.infer<typeof choices> | undefined;
   try {
     const row = choices.parse(JSON.parse(readPrivateFile(root, lastChoice, 16384) ?? "null"));
@@ -130,7 +137,17 @@ async function offersFullTerminal(root: string, controllerId: string, signal: Ab
   return false;
 }
 
-export async function inviteMachine(args: readonly string[], { out, err, prompt }: IO): Promise<number> {
+async function allPersonalProjects(root: string, controllerId: string, signal: AbortSignal): Promise<boolean> {
+  for (const from = performance.now(); performance.now() - from < NAMED_MS; await sleep(500, undefined, { signal })) {
+    const view = await callHostAdmin(root, { op: "devices.projects", controllerId });
+    if (!view.ok || !("projects" in view)) continue;
+    const choice = { capabilities: [...RemoteCapabilitySchema.options], preview: view.projects.preview };
+    if ((await callHostAdmin(root, { op: "devices.projects", controllerId, choice })).ok) return true;
+  }
+  return false;
+}
+
+export async function inviteMachine(args: readonly string[], { out, err, prompt, everything, name }: IO): Promise<number> {
   const appOnly = args.length === 1 && args[0] === "--app";
   const requested = args.length === 2 && args[0] === "--profile" && args[1] && isAbsolute(args[1]) ? args[1] : undefined;
   if ((args.length && !requested && !appOnly) || (!prompt && (!process.stdin.isTTY || !process.stdout.isTTY))) {
@@ -167,7 +184,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
     const state = await inviteTarget(target);
     if (!state) return fail(chooseProfile);
     const { profileId, hostId, bootId } = state;
-    err(app ? "Using the Zeros app on this Mac." : `Using the separate host ${profileId}.`);
+    if (!everything) err(app ? "Using the Zeros app on this Mac." : `Using the separate host ${profileId}.`);
     const before = app ? null : await enrollment(root, stop.signal, waiting);
     if (before === undefined) return fail("This computer needs to reach Zeros before you can invite a device.");
     if (before?.directoryExpired) return fail(directoryExpired);
@@ -177,7 +194,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
     if (invitation.mode !== "pair" || invitation.profileId !== profileId || invitation.hostId !== hostId) return fail(chooseProfile);
     invitationId = invitation.invitationId;
     stop.signal.throwIfAborted();
-    out(JSON.stringify({ name: RemoteDeviceNameSchema.parse(hostname().slice(0, 64)), expiresAt, invitation }));
+    out(JSON.stringify({ name: RemoteDeviceNameSchema.parse((name ?? hostname()).slice(0, 64)), expiresAt, invitation }));
     while (!stop.signal.aborted) {
       const review = await callHostAdmin(root, { op: "relay.review", invitationId });
       if (!review.ok || !("offer" in review)) break;
@@ -188,7 +205,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
       }
       const org = before?.kind === "organization";
       err(`Pairing request from "${offer.name}".`);
-      if (!org && !app) err(REMOTE_READ_SCOPE_NOTICE);
+      if (!org && !app) err(everything ? "It may use every repository Zeros has on this computer, also those you add later." : REMOTE_READ_SCOPE_NOTICE);
 
       const watch = new AbortController();
       const signal = AbortSignal.any([watch.signal, stop.signal]);
@@ -206,7 +223,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
       let code: string;
       try {
         const question = ask(signal);
-        selected = org || app ? undefined : await permissions(root, profileId, !!before, question);
+        selected = org || app ? undefined : await permissions(root, profileId, !!before, question, everything);
         if (!org && !app && !selected) return fail("Pairing refused. Choose approved repositories and valid permissions.");
         code = normalizeCode(await question("Type the code from the Mac (Enter to refuse): "));
       } catch (error) {
@@ -232,7 +249,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
       }
       if (!result.ok && result.reason === "outdated-controller") return fail("Update Zeros on that Mac.");
       if (!result.ok || !("paired" in result)) return fail("Pairing refused. Check the code and try again.");
-      if (selected) {
+      if (selected && !everything) {
         try { writePrivateFile(root, lastChoice, JSON.stringify(selected), { exclusive: false }); }
         catch { err("Could not save the choices for next time."); }
       }
@@ -247,6 +264,8 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
         ask: question => ask(stop.signal)(question).catch(() => null), out: err,
         allow: async () => (await callHostAdmin(root, { op: "grants.full-terminal", controllerId, allowed: true })).ok,
       });
+      if (everything && !org && !await allPersonalProjects(root, controllerId, stop.signal).catch(() => false))
+        err(`For repositories you add later, run zeros host devices projects ${controllerId} --all-personal --profile ${root}`);
       return 0;
     }
     return fail("Pairing cancelled or expired.");

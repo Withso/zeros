@@ -33,7 +33,7 @@ export function hasCommandOutput(task: { taskType?: unknown; command?: unknown }
 }
 
 /** Newest first. A provider can reuse a task id for a later run: the newest record wins.
- * Codex terminals come from the live snapshot and the ended list, not records. */
+ * Codex's and Cursor's terminals come from the live snapshot and the ended list, not records. */
 export function backgroundCommandsOf(
   chatId: string,
   messages: readonly AgentMessage[],

@@ -50,7 +50,7 @@ export function cloudAgentOptions(workspaceId: string, presentation: CloudAgentP
       const aliases = family?.aliases ?? {};
       const allowed = presentation.mode === "active" ? new Set((presentation.agentModels[agent] ?? []).map(id => slug(aliases, id))) : null;
       const models = !available || !family ? [] : family.models
-        .filter(model => !model.liveRequired && (!allowed || allowed.has(slug(aliases, model.id))))
+        .filter(model => !model.liveRequired && !model.newRuntime && (!allowed || allowed.has(slug(aliases, model.id))))
         .map(model => ({ id: model.id, label: model.label, effortLevels: [...(model.effortLevels ?? [])],
           ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}) }));
       const defaultModel = models.find(model => model.id === family?.defaultModel)?.id ?? models[0]?.id ?? null;

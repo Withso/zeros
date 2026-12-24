@@ -1,5 +1,22 @@
 # Internal host installation
 
+## Packages for Alpha
+
+People install `zeros` for Alpha on another computer with `curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh`, on a Mac with an Apple chip or on Linux (x64, arm64). It needs no administrator, changes no file of theirs and starts nothing. The program lies in `~/.local-zeros-alpha/install`, its sign-in in `~/.zeros-cli-alpha`. The same command again brings the newest version at once. `zeros uninstall` ends its service, removes the program and keeps the rest.
+
+`.github/workflows/alpha-packages.yml` builds them after each Alpha app, from the same commit, while `scripts/packages/alpha.json` says `"enabled": true`. The Relay’s address they have built in is `origin` in `apps/relay/deploy/alpha.json`; the workflow “Alpha Relay” prints it, and stops if the file names another. An empty one ends the build.
+
+1. Three machines build with `scripts/packages/build.mjs`. They don't have the key. The build fails if a package of an agent's maker, or one without its licence text, is inside.
+2. One job signs with `scripts/packages/sign.mjs`. It installs nothing, can't publish, and takes only builds of the same run and commit. The key (`ZEROS_PACKAGES_SIGNING_KEY`) has to belong to the public half in `install.sh`; otherwise nothing is signed and what is out stays valid. Start the workflow by hand to print that public half.
+3. `scripts/packages/try.sh` installs the signed packages on all three systems.
+4. `scripts/packages/publish.mjs` uploads them to the release `zeros-alpha`. Each file is named by its SHA-256, and one signed list for each system names the newest version, so nobody gets a mix. Three versions stay. An older one is never published over a newer one.
+
+Each installed host updates itself from there at night. `update-policy.json` can only switch that off (`{"enabled":false}`) or put it off until a date (`deferUntil`). The program follows GitHub's one forwarding to its file server and no other.
+
+**What an installed host loads besides:** the agents that somebody installs, from their makers, and Claude's library from npm, by Anthropic (`claudeLibraries` in `agent-releases.ts`). It comes with “Install” for Claude, or at the first chat where Claude is there already. Our package doesn't hold it, because we may not pass it on. Its version and `CLAUDE` move together.
+
+A lost or stolen key can't be exchanged quietly: everybody has to install again from an `install.sh` with a new public half.
+
 These packages are for internal verification. Production admission stays disabled. Choose the build matching the target OS and architecture. The machine needs Git. Keep the login, host profile and workspaces outside the installation directory.
 
 ## Standalone installation

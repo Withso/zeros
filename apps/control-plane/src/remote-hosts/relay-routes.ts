@@ -9,9 +9,9 @@ import { SECURITY_STREAM_AUTHORITY, securityStreamParameters } from "../security
 import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { admitMachineToRelay, type MachineRoom } from "./machines.js";
 import { roomId, roomKey, slot, TICKET_LIFE_MS, type RelayIssuer } from "./relay-issuer.js";
+import { requireNotPaused } from "./pause.js";
+import { PERSON_MAY_CONNECT, staffOnly } from "./staff.js";
 
-/** The desktop's Remote Hosts staff roles (electron/remote-hosts/entitlement.ts). */
-const STAFF = new Set(["developer", "platform_owner"]);
 const PATH = "/v1/remote-hosts/relay/";
 const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const machine = z.strictObject({ hostId: uuid, profileId: uuid }).optional();
@@ -20,16 +20,15 @@ const ticket = z.strictObject({ roomId, roomKey, slot, issuedAt: z.number().int(
 const remove = z.strictObject({ roomId, slot });
 
 const eligible = (user: AuthedUser | undefined): user is AuthedUser =>
-  !!user && user.accountStatus === "active" && !!user.authentication.sessionId &&
-  user.staffRole !== null && STAFF.has(user.staffRole);
+  !!user && user.accountStatus === "active" && !!user.authentication.sessionId;
 
 /** The verdict that admitted this request may be cached. Read the session and role themselves. */
 async function stillEntitled(pool: pg.Pool, user: AuthedUser, named: z.infer<typeof machine>, room: MachineRoom) {
   return withSystemTx(pool, async tx => {
-    const row = (await tx.query<{ live: boolean; role: string | null }>(
-      `SELECT ${SECURITY_STREAM_AUTHORITY} AS live, (SELECT staff_role FROM users WHERE id=$1) AS role`,
-      securityStreamParameters(user))).rows[0];
-    if (row?.live !== true || row.role === null || !STAFF.has(row.role)) return false;
+    const row = (await tx.query<{ entitled: boolean }>(
+      `SELECT (${SECURITY_STREAM_AUTHORITY}) AND ${PERSON_MAY_CONNECT("$1")} AS entitled`, securityStreamParameters(user))).rows[0];
+    if (row?.entitled !== true) return false;
+    await requireNotPaused(tx);
     // In the same transaction: a release either sees this room or refuses it.
     if (named) await admitMachineToRelay(tx, user.id, named, room);
     return true;
@@ -93,5 +92,5 @@ export function createRelayIssuerRoutes({ pool, issuer, now = Date.now }: {
     if (!input.success) return c.json({ ok: false }, 400);
     return c.json({ request: issuer.request("remove", issuer.owner(c.get("user").id), input.data.roomId, input.data.slot) });
   });
-  return app;
+  return staffOnly(pool, app, [`POST ${PATH}remove`]);
 }

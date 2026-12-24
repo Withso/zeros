@@ -80,6 +80,7 @@ import type {
 import { withProviderConnection } from "../shared/provider-connection";
 import { advertiseAgentCapabilities } from "../../capabilities";
 import { CursorSdkTranslator } from "./translator";
+import { CursorBackgroundShells } from "./background-shells";
 import { CursorSubagentTranscriptReader } from "./subagent-transcript-reader";
 import {
   createCursorHostRuntime,
@@ -1200,6 +1201,7 @@ interface Session {
    * Cursor host below this session's prepared execution boundary. */
   sdk: CursorSdkModule;
   disposeRuntime?: () => Promise<void>;
+  backgroundShells?: CursorBackgroundShells;
   /** The HOME this session's Cursor host actually runs with, and where the SDK
    * writes `.cursor/projects/<slug>/agent-transcripts` — so every engine-side read
    * of that tree must be rooted here, not at the engine's own home. Host-parity
@@ -1316,6 +1318,7 @@ function createCursorModelState(fingerprint: string | null, authenticationContex
 interface CursorSessionRuntime {
   sdk: CursorSdkModule;
   dispose?: () => Promise<void>;
+  pid?: () => number | undefined;
   /** See Session.providerHome. */
   providerHome?: string;
 }
@@ -1323,6 +1326,12 @@ interface CursorSessionRuntime {
 export class CursorSdkAdapter implements AgentAdapter {
   readonly agentId = AGENT_ID;
   readonly capabilityPorts = {
+    backgroundWork: {
+      stopTask: ({ sessionId, taskId }) => this.shellsOf(sessionId, "stopBackgroundTask").stop(taskId),
+      readTaskOutput: ({ sessionId, taskId }) => this.shellsOf(sessionId, "readBackgroundTaskOutput").output(taskId),
+      // A restarted Cursor would take its commands with it.
+      promptAdmission: ({ sessionId }) => this.sessions.get(sessionId)?.backgroundShells?.tasks.length ? "reuse" : undefined,
+    },
     sessionTools: {
       list: async ({ sessionId }) => this.readSessionTools(sessionId),
       authenticate: async ({ sessionId, toolId }) => this.authenticateMcp(sessionId, toolId),
@@ -1492,6 +1501,25 @@ export class CursorSdkAdapter implements AgentAdapter {
       cwd, env, executionBoundary, ripgrep: this.ctx.cursorHost?.(cliBinary)?.ripgrep ?? process.env.CURSOR_RIPGREP_PATH ?? "rg",
       planning: () => this.sessions.get(executionId)?.modeId === "plan",
     }) };
+  }
+
+  /** A host's commands are its own (hostCalls), and it ends them with their turn. */
+  private sessionBackgroundShells(executionId: string, { cwd, env }: { cwd: string; env?: Record<string, string> }, { pid, providerHome }: CursorSessionRuntime): Pick<Session, "backgroundShells"> {
+    if (!pid || onCursorHost(env)) return {};
+    return { backgroundShells: new CursorBackgroundShells({ home: providerHome ?? env?.HOME ?? homedir(), cwd, dataDir: env?.CURSOR_DATA_DIR, cursor: pid,
+      changed: () => this.emitBackgroundTasks(executionId) }) };
+  }
+
+  private emitBackgroundTasks(sessionId: string): void {
+    const session = this.sessions.get(sessionId), tasks = session?.backgroundShells?.tasks;
+    if (!session || !tasks) return;
+    this.ctx.emit.onSessionUpdate(AGENT_ID, { sessionId, update: { sessionUpdate: "background_tasks_update", tasks, waiting: tasks.length > 0 && session.promptsInFlight === 0 } });
+  }
+
+  private shellsOf(sessionId: string, stage: AgentFailureStage): CursorBackgroundShells {
+    const shells = this.sessions.get(sessionId)?.backgroundShells;
+    if (!shells) throw new AgentFailureError({ kind: "transport-closed", message: "This chat's commands are no longer connected.", stage, agentId: AGENT_ID });
+    return shells;
   }
 
   /** One run's file and command tools on a host: each asks on the same card as a tool Cursor asks about itself. */
@@ -1918,6 +1946,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     return {
       sdk: runtime.module,
       dispose: runtime.dispose,
+      pid: runtime.pid,
       ...(opts.executionBoundary.providerHomePath
         ? { providerHome: opts.executionBoundary.providerHomePath }
         : {}),
@@ -2469,6 +2498,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       prewarmedAutoReview: new Set([autoReviewFor(initialMode)]),
       appliedMcpCatalog: catalog.key,
       ...this.sessionHostCalls(executionId, opts),
+      ...this.sessionBackgroundShells(executionId, opts, runtime),
     };
     this.sessions.set(executionId, session);
 
@@ -2678,6 +2708,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       prewarmedAutoReview: new Set([autoReviewFor(initialMode)]),
       appliedMcpCatalog: catalog.key,
       ...this.sessionHostCalls(executionId, opts),
+      ...this.sessionBackgroundShells(executionId, opts, runtime),
     });
     return {
       executionId,
@@ -2746,6 +2777,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     const session = this.sessions.get(opts.sessionId);
     if (!session) return this.runPrompt(opts);
     session.promptsInFlight++;
+    if (session.backgroundShells?.tasks.length) this.emitBackgroundTasks(opts.sessionId);
     try {
       const compaction = session.compacting;
       if (compaction) {
@@ -2768,7 +2800,11 @@ export class CursorSdkAdapter implements AgentAdapter {
         }
       }
       return await this.runPrompt(opts);
-    } finally { session.promptsInFlight--; }
+    } finally {
+      await session.backgroundShells?.look();
+      session.promptsInFlight--;
+      if (session.backgroundShells?.tasks.length) this.emitBackgroundTasks(opts.sessionId);
+    }
   }
 
   private async runPrompt(opts: Parameters<CursorSdkAdapter["prompt"]>[0]): Promise<{ stopReason: StopReason; response: PromptResponse }> {
@@ -3044,6 +3080,7 @@ export class CursorSdkAdapter implements AgentAdapter {
               callbackUsage = sumCursorUsage(callbackUsage, cursorTokenUsage(update.usage));
             }
             translator.feedDelta(update);
+            if (isRecord(update) && update.type === "tool-call-completed" && isRecord(update.toolCall) && update.toolCall.type === "shell") void session.backgroundShells?.look();
           },
           onStep: ({ step }) => {
             if (ownsUpdates()) {
@@ -3628,6 +3665,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     // late native completion must never leave a retired row spinning.
     const compactionSettlement = session.compacting?.flush();
     session.disposing = true;
+    session.backgroundShells?.close();
     this.cancelToolApprovals(session);
     await compactionSettlement?.catch(() => {});
     try {

@@ -117,7 +117,7 @@ export function parseEnrollment(args: readonly string[]): Command | null {
 const LEVELS = { limited: "", isolated: "isolated", trusted: "trusted", full: "trusted" } as const;
 const levelWord = (person: MachinePerson) => { const { level, partly } = remotePersonLevel(person); return LEVELS[level] + (partly ? " in some projects" : ""); };
 
-export type EnrollmentDeps = Pick<RelayHostDeps, "secret" | "unlockStore" | "out" | "err"> & {
+export type EnrollmentDeps = Pick<RelayHostDeps, "secret" | "unlockStore" | "storedKeys" | "out" | "err"> & {
   account?: CliAccountDependencies;
   /** What this computer lacks for closed spaces. */
   spacesProblems?: (root: string) => Promise<string[]>;
@@ -148,12 +148,12 @@ async function onHost<T>(root: string, op: HostAdminOp, answer: (result: Extract
   if (value === undefined) throw new EnrollmentError("The running host answered unexpectedly. Update it, or stop it and try again.");
   return value;
 }
-const show = (root: string) => onHost<EnrollmentView | null>(root, { op: "enrollment.show" }, result => "enrollment" in result ? result.enrollment : undefined, records => records.show());
+export const enrollmentOf = (root: string) => onHost<EnrollmentView | null>(root, { op: "enrollment.show" }, result => "enrollment" in result ? result.enrollment : undefined, records => records.show());
 const editable = (root: string, accountId: string) => onHost<EditableWorkspace[]>(root, { op: "enrollment.editable", accountId },
   result => "editable" in result ? result.editable : undefined, records => records.editable(accountId));
 
 async function enrolled(root: string): Promise<EnrollmentView> {
-  const view = await show(root);
+  const view = await enrollmentOf(root);
   if (!view) throw new EnrollmentError("This host is not enrolled. Enroll it with zeros host enroll.");
   return view;
 }
@@ -192,7 +192,7 @@ export async function runEnrollment(args: readonly string[], deps: EnrollmentDep
   const command = parseEnrollment(args);
   if (!command) { err(ENROLLMENT_USAGE); return 2; }
   const { root } = command;
-  const signedIn = deps.signedIn ?? ((lease, work) => runCliAccount(["whoami", "--preview", lease], { ...deps.account, out: line => err(line) }, async account => { await work(account); return 0; }));
+  const signedIn = deps.signedIn ?? ((lease, work) => runCliAccount(["whoami", "--preview", lease], { ...deps.account, out: line => err(line) }, async account => { await work(account); return 0; }, { storedKeys: deps.storedKeys }));
   try {
     switch (command.kind) {
       case "enroll": {
@@ -239,7 +239,7 @@ export async function runEnrollment(args: readonly string[], deps: EnrollmentDep
         return 0;
       }
       case "enrollment": {
-        const view = await show(root);
+        const view = await enrollmentOf(root);
         if (command.json) out(JSON.stringify({ enrollment: view }));
         else if (!view) out("This host is not enrolled. Each paired device's own access decides.");
         else {

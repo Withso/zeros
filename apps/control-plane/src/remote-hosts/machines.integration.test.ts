@@ -16,6 +16,7 @@ import { createRemoteDirectoryRoute, createRemoteMachineRoutes, DIRECTORY_PATH, 
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
 import { relayIssuer } from "./relay-issuer.js";
+import { purgeRemoved, startRemovedPurge } from "./removed.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const pair = () => {
@@ -45,7 +46,7 @@ suite("computers people control from another device", () => {
     const org = randomUUID(), web = randomUUID(), api = randomUUID();
     const person = async (name: string | null, role: "owner" | "admin" | "member" | null) => {
       const id = randomUUID();
-      await pool.query("INSERT INTO users(id, email, display_name) VALUES ($1, $2, $3)", [id, `${id}@example.test`, name]);
+      await pool.query("INSERT INTO users(id, email, display_name, staff_role) VALUES ($1, $2, $3, 'developer')", [id, `${id}@example.test`, name]);
       if (role === "owner") await pool.query("INSERT INTO organizations(id, slug, name, created_by) VALUES ($1, $2, 'Acme', $3)", [org, `acme-${org}`, id]);
       if (role) await pool.query("INSERT INTO organization_members(org_id, user_id, role) VALUES ($1, $2, $3)", [org, id, role]);
       return id;
@@ -341,6 +342,49 @@ suite("computers people control from another device", () => {
     expect(await next(() => w.as(w.admin, "DELETE", `/${machineId}/people/${w.priya}`))).toEqual([]);
   });
 
+  it("takes a person's devices off every list at once when their staff role ends, and shows them again with it", async () => {
+    const w = await setup({ holdMs: 20_000 }), machineId = await w.enrolled();
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.owner}`, plain());
+    const { key } = await w.device(w.priya, machineId), { key: other } = await w.device(w.owner, machineId);
+    let held = await directory(w);
+    const role = async (next: string | null) => {
+      const waiting = directory(w, held.revision);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const at = performance.now();
+      await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [w.priya, next]);
+      held = await waiting;
+      expect(performance.now() - at).toBeLessThan(2_000);
+      return Object.fromEntries(held.members.map(row => [row.accountId, row.devices]));
+    };
+    expect(await role(null)).toEqual({ [w.owner]: [other], [w.priya]: [] });
+    expect((await w.as(w.priya, "GET")).body).toMatchObject({ error: { code: "remote_machines_not_available" } });
+    expect(await role("developer")).toEqual({ [w.owner]: [other], [w.priya]: [key] });
+    await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [w.priya]);
+    expect((await w.as(w.priya, "POST", `/${machineId}/devices/remove`, { deviceKey: key })).status).toBe(204);
+  });
+
+  it("tells every waiting computer at once when connections are paused, removes nothing, and goes on with the same list", async () => {
+    const w = await setup({ holdMs: 20_000 }), machineId = await w.enrolled();
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+    await w.device(w.priya, machineId);
+    const pause = (paused: boolean) => pool.query("INSERT INTO remote_access_pause(paused) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET paused=excluded.paused", [paused]);
+    const before = await directory(w), waiting = w.send(w.question(before.revision));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const at = performance.now();
+    await pause(true);
+    const told = await waiting;
+    expect(performance.now() - at).toBeLessThan(2_000);
+    expect([told.status, await told.json()]).toEqual([503, { error: { code: "remote-access-paused", message: "Zeros has paused connections between computers. Nothing was removed." } }]);
+    expect((await w.send(w.question(null))).status).toBe(503);
+    await pause(false);
+    expect(await directory(w)).toMatchObject({ revision: before.revision, members: before.members });
+    // One that is taken away meanwhile still hears it.
+    await pause(true);
+    expect((await w.as(w.admin, "DELETE", `/${machineId}`)).status).toBe(204);
+    expect((await directory(w)).members).toEqual([]);
+  });
+
   it("holds one question from each host, and lets go when the host does", async () => {
     const w = await setup({ holdMs: 20_000 });
     await w.enrolled();
@@ -400,9 +444,8 @@ suite("computers people control from another device", () => {
     expect(await text(null, reads)).toBe(before);
 
     const rule = (body: unknown, who = w.admin) => w.as(who, "PATCH", `/${machineId}`, body);
-    const waiting = w.ask(revision, reads);
     expect((await rule({ automaticUpdates: false, expected: { automaticUpdates: true } })).status).toBe(204);
-    const off = await waiting as RemoteDirectory;
+    const off = await w.ask(revision, reads) as RemoteDirectory;
     expect(off).toMatchObject({ format: 2, machine: { automaticUpdates: false } });
     expect(off.revision).toBeGreaterThan(revision);
     expect(await rule({ automaticUpdates: false, expected: { automaticUpdates: true } }, w.owner)).toMatchObject({ status: 409, body: { error: { code: "machine_changed" } } });
@@ -535,10 +578,19 @@ suite("computers people control from another device", () => {
     const again = await w.enrolled();
     expect(again).not.toBe(machineId);
     expect((await directory(w)).machine.machineId).toBe(again);
-    await pool.query("UPDATE remote_machines SET released_at = clock_timestamp() - interval '31 days' WHERE id = $1", [machineId]);
-    w.advance(61 * 60_000);
-    await w.ask(null);
-    await vi.waitFor(async () => expect((await pool.query("SELECT id FROM remote_machines")).rows).toEqual([{ id: again }]));
+    const daysAgo = (days: number) => pool.query("UPDATE remote_machines SET released_at = clock_timestamp() - make_interval(days => $2) WHERE id = $1", [machineId, days]);
+    await daysAgo(29);
+    await purgeRemoved(pool);
+    expect((await pool.query("SELECT id FROM remote_machines")).rowCount).toBe(2);
+    await daysAgo(31);
+    // By itself, and again and again: no host asks here.
+    const stop = startRemovedPurge(pool, 20);
+    try {
+      const left = async () => (await pool.query("SELECT id FROM remote_machines")).rows;
+      await expect.poll(left).toEqual([{ id: again }]);
+      await pool.query("UPDATE remote_machines SET released_at = clock_timestamp() - interval '31 days', name = NULL WHERE id = $1", [again]);
+      await expect.poll(left).toEqual([]);
+    } finally { await stop(); }
   });
 
   it("keeps the room only a personal computer's own key names, until it is released", async () => {

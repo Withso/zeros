@@ -4770,6 +4770,7 @@ export class AgentGateway {
       .then((result) => {
         if (generation === this.registryGeneration) {
           this.claudeBedrockRegion = result.find((agent) => agent.id === "claude")?.bedrockRegion;
+          this.programVersions = new Map(result.map((agent) => [agent.id, agent.installedVersion ?? null]));
           this.cachedAgents = result;
           this.cachedAgentsAt = Date.now();
         }
@@ -4968,6 +4969,12 @@ export class AgentGateway {
   }
 
   private claudeBedrockRegion: string | undefined;
+  private programVersions: ReadonlyMap<string, string | null> = new Map();
+
+  /** The program version the last agent list reported, or null while unknown. */
+  agentProgramVersion(agentId: string): string | null {
+    return this.programVersions.get(agentId) ?? null;
+  }
 
   private async probeClaudeAuth(binary: string) {
     let apiProvider: string | undefined;

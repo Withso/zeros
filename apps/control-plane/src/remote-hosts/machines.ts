@@ -18,6 +18,8 @@ import {
   type RemoteMachinePersonSchema, type RemoteMachineProjectSchema, type RemoteMachineSettingsSchema,
 } from "./machine-contract.js";
 import type { MachineScope, RemoteMachineSignals } from "./machine-signals.js";
+import { requireNotPaused } from "./pause.js";
+import { MAY_CONNECT } from "./staff.js";
 
 type Input<T extends z.ZodType> = z.infer<T>;
 type MachineRow = {
@@ -32,7 +34,7 @@ type Capabilities = RemoteDirectory["members"][number]["projects"][number]["capa
 export const REMOTE_MACHINE_LIMITS = Object.freeze({ organization: 200, personal: REMOTE_PERSONAL_MACHINE_LIMIT, people: 200, projects: 200, devices: 20 });
 /** What an administrator may use of the largest directory a host reads. The rest is for names that grow later. */
 const EDIT_BYTES = REMOTE_DIRECTORY_MAX_BYTES - 64 * 1024;
-const HOLD_MS = 25_000, SEEN_MS = 5 * 60_000, PURGE_MS = 60 * 60_000;
+const HOLD_MS = 25_000, SEEN_MS = 5 * 60_000;
 /** Moves past every number used before it, also after a backup was restored. */
 const NEXT = (old: string, atLeast = "0") => `greatest(${old} + 1, ${atLeast}, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)`;
 
@@ -90,7 +92,7 @@ async function factsOf(tx: Tx, machine: MachineRow): Promise<Facts> {
       "SELECT id, display_name AS name, 'owner' AS role, false AS trusted, false AS full_terminal FROM users WHERE id = $1", [machine.owner_user_id])).rows;
   const ids = people.map(person => person.id);
   const devices = (await tx.query<{ user_id: string; device_key: string }>(`SELECT d.user_id, d.device_key FROM remote_machine_devices d
-    JOIN users u ON u.id = d.user_id AND u.deleted_at IS NULL AND u.auth_status = 'active'
+    JOIN users u ON u.id = d.user_id AND u.deleted_at IS NULL AND u.auth_status = 'active' AND ${MAY_CONNECT("u")}
     WHERE d.machine_id = $1 ORDER BY d.device_key`, [machine.id])).rows;
   const access = organization ? (await tx.query<{ user_id: string; project_id: string; name: string; revision: string; capabilities: Capabilities;
     other_workspaces: boolean; workspace_limit: number | null }>(`
@@ -136,8 +138,7 @@ const documentOf = (machine: MachineRow, format: 1 | 2, facts: Facts, revision: 
 
 /** Computers people control from another device, who may use each, and the signed directory each one asks for. */
 export class RemoteMachines {
-  private purgedAt = 0;
-  constructor(private readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
+  constructor(readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
     private readonly options: { now?: () => number; holdMs?: number } = {}) {}
 
   private now() { return (this.options.now ?? Date.now)(); }
@@ -162,7 +163,6 @@ export class RemoteMachines {
     const scope = { machineId: row.id, organizationId: row.org_id, ownerId: row.owner_user_id };
     if (request.formats.oldest > REMOTE_DIRECTORY_FORMATS.newest || request.formats.newest < REMOTE_DIRECTORY_FORMATS.oldest)
       throw new HttpError(409, "machine_update_required", "Update Zeros on this computer");
-    this.purge();
 
     const waiting = this.signals.open(scope);
     const until = performance.now() + (this.options.holdMs ?? HOLD_MS);
@@ -210,6 +210,8 @@ export class RemoteMachines {
     return withSystemTx(this.pool, async tx => {
       const machine = (await tx.query<MachineRow>("SELECT * FROM remote_machines WHERE id = $1 FOR NO KEY UPDATE", [machineId])).rows[0];
       if (!machine) throw proofInvalid();
+      // One that was removed is still told so.
+      if (!machine.released_at) await requireNotPaused(tx);
       const all = await factsOf(tx, machine), facts = formats.newest < 2 ? inFormatOne(all) : all, format = needsFormatTwo(facts) || formats.oldest > 1 ? 2 : 1;
       // Of what this host is told, so a host that begins to read more is told more under a new number.
       const digest = createHash("sha256").update(JSON.stringify(format === 1 ? facts : [format, facts])).digest();
@@ -222,14 +224,6 @@ export class RemoteMachines {
         await tx.query("UPDATE remote_machines SET last_answered_at = clock_timestamp() WHERE id = $1", [machineId]);
       return revision === after ? null : documentOf(machine, format, facts, revision, nonce, this.now());
     });
-  }
-
-  /** Released machines go after 30 days. Hosts ask all the time, so this needs no worker of its own. */
-  private purge() {
-    if (this.now() - this.purgedAt < PURGE_MS) return;
-    this.purgedAt = this.now();
-    void withSystemTx(this.pool, tx => tx.query("DELETE FROM remote_machines WHERE released_at < clock_timestamp() - interval '30 days'"))
-      .catch(() => { this.purgedAt = 0; });
   }
 
   // ── People ──

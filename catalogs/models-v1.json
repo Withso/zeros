@@ -1,7 +1,7 @@
 {
   "$schema": "./models-v1.schema.json",
-  "version": 18,
-  "updatedAt": "2026-12-20",
+  "version": 19,
+  "updatedAt": "2026-12-24",
   "notes": "Curated model-picker source of truth. See catalogs/README.md for capability precedence, compatibility contracts, runtime context handling, verification, and update requirements.",
   "families": {
     "claude": [
@@ -28,6 +28,14 @@
         "minCliVersion": "2.1.170"
       },
       {
+        "value": "claude-opus-5-6[1m]",
+        "label": "Claude Opus 5.6",
+        "effortLevels": ["low", "medium", "high", "xhigh", "max", "ultracode"],
+        "defaultEffort": "medium",
+        "supportsFast": false,
+        "minCliVersion": "2.1.354"
+      },
+      {
         "value": "claude-opus-5-5[1m]",
         "label": "Claude Opus 5.5",
         "effortLevels": ["low", "medium", "high", "xhigh", "max", "ultracode"],
@@ -47,6 +55,14 @@
         "label": "Claude Opus 4.8",
         "effortLevels": ["low", "medium", "high", "xhigh", "max", "ultracode"],
         "supportsFast": true
+      },
+      {
+        "value": "claude-sonnet-5-6[1m]",
+        "label": "Claude Sonnet 5.6",
+        "effortLevels": ["low", "medium", "high", "xhigh", "max"],
+        "defaultEffort": "medium",
+        "supportsFast": false,
+        "minCliVersion": "2.1.354"
       },
       {
         "value": "claude-sonnet-5-5[1m]",
@@ -340,13 +356,15 @@
       "haiku": "claude-haiku-4-5",
       "haiku-5.5": "claude-haiku-5-5",
       "fable": "claude-fable-5-2",
-      "best": "claude-opus-5-5",
+      "best": "claude-opus-5-6",
       "default": "claude-opus-4-8",
       "opus-4.8": "claude-opus-4-8",
       "opus-5": "claude-opus-5",
       "opus-5.5": "claude-opus-5-5",
+      "opus-5.6": "claude-opus-5-6",
       "sonnet-5": "claude-sonnet-5",
       "sonnet-5.5": "claude-sonnet-5-5",
+      "sonnet-5.6": "claude-sonnet-5-6",
       "fable-5": "claude-fable-5",
       "fable-5.1": "claude-fable-5-1",
       "fable-5.2": "claude-fable-5-2"

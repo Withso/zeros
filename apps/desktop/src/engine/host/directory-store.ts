@@ -5,8 +5,8 @@ import type { DirectoryTrust } from "./directory-trust";
 import { withImmediate } from "./host-db";
 
 /** `origin`: the control plane this host was enrolled with, and the only one it asks. */
-export interface HostEnrollment { machineId: string; origin: string; trust: DirectoryTrust; directory: RemoteDirectory | null; age: SavedAge }
-type Row = { machine_id: string; origin: string; key_sequence: number; key: string; document: string | null; age_ms: number | null; age_at: number | null };
+export interface HostEnrollment { machineId: string; origin: string; trust: DirectoryTrust; directory: RemoteDirectory | null; age: SavedAge; paused: boolean }
+type Row = { machine_id: string; origin: string; key_sequence: number; key: string; document: string | null; age_ms: number | null; age_at: number | null; paused_at: number | null };
 
 function readable(document: string | null): RemoteDirectory | null {
   if (document === null) return null;
@@ -22,7 +22,7 @@ export class HostDirectoryStore {
     const row = this.db.prepare("SELECT * FROM host_directory").get() as Row | undefined;
     return row ? {
       machineId: row.machine_id, origin: row.origin, trust: { sequence: row.key_sequence, key: row.key },
-      directory: readable(row.document), age: { ageMs: row.age_ms, at: row.age_at },
+      directory: readable(row.document), age: { ageMs: row.age_ms, at: row.age_at }, paused: row.paused_at !== null,
     } : null;
   }
 
@@ -74,10 +74,10 @@ export class HostDirectoryStore {
       .map(row => [row.repository_id, row.project_id]));
   }
 
-  /** The key, the directory it signed, the names in it and the answer's age, together or not at all. */
-  saveAnswer({ trust, directory, age }: Omit<HostEnrollment, "machineId" | "origin"> & { directory: RemoteDirectory }): void {
+  /** The key, the directory it signed, the names in it and the answer's age, together or not at all. It ends a pause. */
+  saveAnswer({ trust, directory, age }: Omit<HostEnrollment, "machineId" | "origin" | "paused"> & { directory: RemoteDirectory }): void {
     withImmediate(this.db, () => {
-      this.db.prepare("UPDATE host_directory SET key_sequence = ?, key = ?, revision = ?, document = ?, age_ms = ?, age_at = ?")
+      this.db.prepare("UPDATE host_directory SET key_sequence = ?, key = ?, revision = ?, document = ?, age_ms = ?, age_at = ?, paused_at = NULL")
         .run(trust.sequence, trust.key, directory.revision, JSON.stringify(directory), age.ageMs, age.at);
       const name = this.db.prepare(`INSERT INTO host_people (account_id, name) VALUES (?, ?)
         ON CONFLICT (account_id) DO UPDATE SET name = excluded.name WHERE name IS NOT excluded.name`);
@@ -92,6 +92,11 @@ export class HostDirectoryStore {
   /** Every device key a directory here ever named. */
   listedDevices(): string[] {
     return this.db.prepare("SELECT device_key FROM host_directory_devices").pluck().all() as string[];
+  }
+
+  /** Until {@link saveAnswer}. */
+  pause(at: number): void {
+    this.db.prepare("UPDATE host_directory SET paused_at = ? WHERE paused_at IS NULL").run(at);
   }
 
   saveAge(age: SavedAge): void {

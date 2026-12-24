@@ -1,4 +1,5 @@
 import { issueHostTicket, type ReservationResult } from "./issuer";
+import { RELAY_ENVIRONMENTS } from "@zeros/protocol/relay/environments";
 import { encode, validId, validKey, type Environment } from "./ticket";
 
 interface HostSession {
@@ -26,7 +27,7 @@ interface AccountService {
 export async function createAccountIssuer(service: AccountService) {
   const { environment } = service;
   if (
-    !["dev", "staging", "alpha", "production"].includes(environment) ||
+    !RELAY_ENVIRONMENTS.includes(environment) ||
     service.secret.length !== 32
   )
     throw new Error("Invalid Relay issuer");

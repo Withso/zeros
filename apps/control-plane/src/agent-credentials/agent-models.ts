@@ -3,18 +3,22 @@
 // with catalogs/models-v1.json. Runtime/credential qualification is still required.
 type CloudAgentCatalogModel = { id: string; label: string; supportsFast?: true; effortLevels?: readonly string[]; defaultEffort?: string;
   /** The desktop lists it only once live discovery says the execution can send it (curated `liveRequired`). */
-  liveRequired?: true };
+  liveRequired?: true;
+  /** Only the current runtime's program knows it. A machine may still wake on the previous runtime, so lists made without asking the worker leave it out. */
+  newRuntime?: true };
 type CloudAgentCatalogFamily = { agent: string; defaultModel: string; aliases: Readonly<Record<string, string>>; models: readonly CloudAgentCatalogModel[] };
 const catalog: readonly CloudAgentCatalogFamily[] = [
   { agent: "claude", defaultModel: "claude-opus-5-5[1m]",
-    aliases: { "opus": "claude-opus-4-8", "sonnet": "claude-sonnet-5", "haiku": "claude-haiku-4-5", "haiku-5.5": "claude-haiku-5-5", "fable": "claude-fable-5-2", "best": "claude-opus-5-5", "default": "claude-opus-4-8", "opus-4.8": "claude-opus-4-8", "opus-5": "claude-opus-5", "opus-5.5": "claude-opus-5-5", "sonnet-5": "claude-sonnet-5", "sonnet-5.5": "claude-sonnet-5-5", "fable-5": "claude-fable-5", "fable-5.1": "claude-fable-5-1", "fable-5.2": "claude-fable-5-2" },
+    aliases: { "opus": "claude-opus-4-8", "sonnet": "claude-sonnet-5", "haiku": "claude-haiku-4-5", "haiku-5.5": "claude-haiku-5-5", "fable": "claude-fable-5-2", "best": "claude-opus-5-6", "default": "claude-opus-4-8", "opus-4.8": "claude-opus-4-8", "opus-5": "claude-opus-5", "opus-5.5": "claude-opus-5-5", "opus-5.6": "claude-opus-5-6", "sonnet-5": "claude-sonnet-5", "sonnet-5.5": "claude-sonnet-5-5", "sonnet-5.6": "claude-sonnet-5-6", "fable-5": "claude-fable-5", "fable-5.1": "claude-fable-5-1", "fable-5.2": "claude-fable-5-2" },
     models: [
     { id: "claude-fable-5-2[1m]", label: "Claude Fable 5.2", supportsFast: true, effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"], defaultEffort: "medium" },
     { id: "claude-fable-5-1[1m]", label: "Claude Fable 5.1", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "claude-fable-5[1m]", label: "Claude Fable 5", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
+    { id: "claude-opus-5-6[1m]", label: "Claude Opus 5.6", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"], defaultEffort: "medium", newRuntime: true },
     { id: "claude-opus-5-5[1m]", label: "Claude Opus 5.5", supportsFast: true, effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"], defaultEffort: "medium" },
     { id: "claude-opus-5[1m]", label: "Claude Opus 5", supportsFast: true, effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "claude-opus-4-8[1m]", label: "Claude Opus 4.8", supportsFast: true, effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
+    { id: "claude-sonnet-5-6[1m]", label: "Claude Sonnet 5.6", effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium", newRuntime: true },
     { id: "claude-sonnet-5-5[1m]", label: "Claude Sonnet 5.5", effortLevels: ["low", "medium", "high", "xhigh", "max"] },
     { id: "claude-sonnet-5[1m]", label: "Claude Sonnet 5", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },

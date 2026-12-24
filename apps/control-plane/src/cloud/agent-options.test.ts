@@ -54,9 +54,20 @@ describe("cloud agent options", () => {
     expect(agent(document, "claude")).toMatchObject({ available: false, defaultModel: null, models: [] });
   });
 
+  it("leaves out models a machine on the previous runtime doesn't know, since the machine isn't asked", () => {
+    const added = curated("claude").filter(model => model.newRuntime).map(model => model.id);
+    expect(added).toEqual(["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"]);
+    for (const document of [cloudAgentOptions(id, { mode: "creator", agentLogins: { claude: true } }),
+      cloudAgentOptions(id, { mode: "active", agentLogins: { claude: true }, agentModels: { claude: [...cloudAgentModels("claude")] } })]) {
+      const listed = agent(document, "claude").models.map(model => model.id);
+      expect(listed).toContain("claude-opus-5-5[1m]");
+      for (const model of added) expect(listed).not.toContain(model);
+    }
+  });
+
   it("lists the curated rows for a creator-owned workspace, whose worker sends no account list", () => {
     const document = cloudAgentOptions(id, { mode: "creator", agentLogins: { claude: true } });
-    expect(agent(document, "claude").models.map(model => model.id)).toEqual(curated("claude").map(model => model.id));
+    expect(agent(document, "claude").models.map(model => model.id)).toEqual(curated("claude").filter(model => !model.newRuntime).map(model => model.id));
     expect(agent(document, "claude").defaultModel).toBe("claude-opus-5-5[1m]");
     expect(agent(document, "cursor").available).toBe(false);
   });

@@ -170,7 +170,7 @@ describe.skipIf(process.platform === "win32")("installing an agent on a host", (
     maker({ [real!.url]: () => new Response(new Uint8Array(archive)) });
     return { ...real!, ...served(real!, archive), also: [], executableSha256: sha(body("dist/cjs/index.js")), filesSha256: sha(taken) };
   }
-  const sdk = [{ name: "package/package.json", body: '{"version":"1.6.1"}' }, { name: "package/dist/cjs/index.js", body: "exports.Agent = { create() {} };" }];
+  const sdk = [{ name: "package/package.json", body: JSON.stringify({ version: agentReleases("cursor", "linux-x64", "24.0.0")[0]!.version }) }, { name: "package/dist/cjs/index.js", body: "exports.Agent = { create() {} };" }];
   const installNpm = (at: string, release: AgentRelease) => failure(installAgent("cursor", { home: at, releases: [release] }));
 
   it("takes only the files it names out of an npm package, whatever else is in it", async () => {
@@ -186,7 +186,7 @@ describe.skipIf(process.platform === "win32")("installing an agent on a host", (
     const at = home();
     writeFileSync(join(at, "outside"), "x");
     expect(await installNpm(at, npmRelease([...sdk, { name: "package/dist/cjs/1.js", ...linked }]))).toBe("download-failed");
-    expect(existsSync(join(at, ".zeros-host/agent-runtimes/cursor/1.6.1/linux-x64"))).toBe(false);
+    expect(existsSync(agentFolder(at, "cursor", npmRelease(sdk)))).toBe(false);
   });
 
   it("refuses an npm package with one file more, less or other than the release has", async () => {
@@ -277,5 +277,5 @@ it("names one exact version of every agent for every system a host runs on", () 
   }
   expect(agentReleases("opencode", "win32-arm64")).toEqual([]);
   // Cursor's package asks for Node 22.13, and the host's own runs it.
-  expect(["22.12.0", "22.13.0"].map(node => agentReleases("cursor", "linux-x64", node).length)).toEqual([0, 1]);
+  expect(["22.12.0", "22.13.0"].map(node => agentReleases("cursor", "linux-x64", node).length > 0)).toEqual([false, true]);
 });

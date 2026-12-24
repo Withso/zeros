@@ -1,4 +1,4 @@
 import type { RemoteHostsServiceDeps } from "./service";
 
-// Only the internal Dev build substitutes the native controller factory.
+// The build substitutes the native controller factory (controller-build.ts), in an internal Dev app and in Alpha once it is on.
 export const applicationController: RemoteHostsServiceDeps["controller"] = () => null;

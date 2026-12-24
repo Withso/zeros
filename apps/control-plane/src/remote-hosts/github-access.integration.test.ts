@@ -6,6 +6,7 @@ import { HttpError } from "../authz.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { RemoteGithubAccess, githubRoute, pullRequestRoute } from "./github-access.js";
 import { remoteGithubSigned } from "./github-contract.js";
+import { purgeRemoved } from "./removed.js";
 
 const pair = () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -20,7 +21,7 @@ const test = it.runIf(!!process.env.TEST_DATABASE_URL);
 beforeAll(async () => {
   if (!process.env.TEST_DATABASE_URL) return;
   await resetMigratedTestDatabase(pool);
-  await pool.query("INSERT INTO users(id,email) VALUES ($1,$2)", [user, user + "@example.test"]);
+  await pool.query("INSERT INTO users(id,email,staff_role) VALUES ($1,$2,'developer')", [user, user + "@example.test"]);
   await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES ($1,$2,'Test',$3)", [org,"org-"+org,user]);
   await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'owner')", [org,user]);
   await pool.query("INSERT INTO cloud_projects(id,org_id,name,level) VALUES ($1,$2,'Web','organization')", [project,org]);
@@ -117,19 +118,36 @@ test("two replicas answer once, persist only ciphertext and retry revocation aft
   expect(rows.every(r => r.repository_id === "42" && r.user_id === user && r.machine_id === machine && !r.ciphertext.includes(f.scoped))).toBe(true);
   expect([f.scoped,f.account,"owner/web"].some(value => JSON.stringify(rows).includes(value))).toBe(false);
   const count = async () => (await pool.query("SELECT 1 FROM remote_github_revocations")).rowCount;
-  await pool.query("UPDATE remote_github_access SET created_at=now()-interval '31 days'");
   await pool.query("UPDATE remote_github_revocations SET revoke_at=now()");
   await f.restart().revocations.sweep();
-  expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBe(0);
   expect(await count()).toBe(2);
   expect((await pool.query("SELECT 1 FROM remote_github_claims WHERE expires_at <= now()")).rowCount).toBe(0);
   f.state.revoked = true;
   await pool.query("UPDATE remote_github_revocations SET revoke_at=now()");
   await f.restart().revocations.sweep();
   expect(await count()).toBe(0);
+  await pool.query("UPDATE remote_github_access SET created_at=now()-interval '29 days'");
+  await purgeRemoved(pool);
+  expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBeGreaterThan(0);
   await pool.query("UPDATE remote_github_access SET created_at=now()-interval '31 days'");
-  await f.restart().revocations.sweep();
+  await purgeRemoved(pool);
   expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBe(0);
+});
+
+test("while connections are paused it gives no token, takes back the ones it gave, and doesn't use up the operation", async () => {
+  const f = setup(), pause = (paused: boolean) => pool.query("INSERT INTO remote_access_pause(paused) VALUES($1) ON CONFLICT (singleton) DO UPDATE SET paused=excluded.paused", [paused]);
+  const kept = async () => (await pool.query("SELECT 1 FROM remote_github_revocations")).rowCount;
+  expect((await f.send(request())).status).toBe(200);
+  f.state.revoked = true;
+  await f.restart().revocations.sweep();
+  expect(await kept()).toBe(1);
+  await pause(true);
+  const body = request(), refused = await f.send(body);
+  expect([refused.status, await refused.json()]).toEqual([503, { error: { code: "remote-access-paused", message: "Zeros has paused connections between computers. Nothing was removed." } }]);
+  await f.restart().revocations.sweep();
+  expect(await kept()).toBe(0);
+  await pause(false);
+  expect(await (await f.send(body)).json()).toMatchObject({ state: "token" });
 });
 
 test("only a clear refusal loses repository access, and a lost reply never allows another mint", async () => {
@@ -394,7 +412,7 @@ test.each([
 test("asks GitHub nothing for somebody who may not use that computer now", async () => {
   await makeOffice();
   const stranger = id(), left = id();
-  for (const person of [stranger, left]) await pool.query("INSERT INTO users(id,email) VALUES ($1,$2)", [person, person + "@example.test"]);
+  for (const person of [stranger, left]) await pool.query("INSERT INTO users(id,email,staff_role) VALUES ($1,$2,'developer')", [person, person + "@example.test"]);
   await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'member')", [org, left]);
   await pool.query("INSERT INTO remote_machine_people(machine_id,user_id,org_id) VALUES ($1,$2,$3)", [office.machine, left, org]);
   expect((await look([], { as: left }).send()).status).toBe(200);
