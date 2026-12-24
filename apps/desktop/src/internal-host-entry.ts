@@ -12,7 +12,9 @@ import { fileProblem } from "./engine/host/file-problem";
 import { runInternalHost } from "./engine/host/internal-launch";
 import { runInstalledRelay } from "./engine/host/installed-relay";
 import { manageMirrorService } from "./engine/host/mirror-service";
+import { runSetup } from "./engine/host/setup";
 import { inviteRelayDevice, removeRelayRoom, runRelayHost } from "./engine/host/relay-host";
+import { nameCommands } from "./cli-name";
 import { wordsHere } from "./cli-place";
 
 async function main(args: string[]) {
@@ -27,6 +29,7 @@ async function main(args: string[]) {
     if (enrollmentCommand(options)) return runEnrollment(options);
     return runInternalHost(options);
   }
+  if (action === "setup") return runSetup(options);
   if (action === "agents") return agentCli(options);
   if (action === "engine") return appEngineCli(options);
   if (action === "mirror" && options[0] === "service") return manageMirrorService(options.slice(1));
@@ -35,7 +38,8 @@ async function main(args: string[]) {
   if (machineCommand(args)) return runMachineCli(args);
   if ((action === "connect" || action === "disconnect") && options[0] === "--cloud") return runCloudCli(args);
   if (action === "connect" || action === "devices" || action === "disconnect") return runDeviceCli(args);
-  console.error(wordsHere("Zeros internal CLI. Use login, whoami, logout, connect, disconnect, devices, machine, agents or host.\n" +
+  console.error(wordsHere("Zeros internal CLI. Use setup, login, whoami, logout, connect, disconnect, devices, machine, agents or host.\n" +
+    "zeros setup adds this computer to your account and connects your Mac to it.\n" +
     "zeros login --preview <slot>/<lease> names the preview once; later commands use it unless they name another.\n" +
     "To pair this computer from a Cloud chat, use connect zc-<code>, then connect serves its commands; host pair <code> --profile <folder> approves a device.\n" +
     "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal] [--stored-unlock].\n" +
@@ -52,6 +56,7 @@ async function main(args: string[]) {
   return action === "--help" ? 0 : 2;
 }
 
+nameCommands();
 void withLastPreview(process.argv.slice(2), main).then(code => { process.exitCode = code; }, error => {
   console.error(fileProblem(error) ?? "Internal host command failed.");
   process.exitCode = 1;

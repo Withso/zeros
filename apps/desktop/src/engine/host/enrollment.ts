@@ -23,6 +23,8 @@ export interface EnrollmentView {
   origin: string;
   /** From the directory it holds. Null until the first one. */
   kind: "personal" | "organization" | null;
+  /** The account a personal computer belongs to, from that directory. */
+  owner?: string;
   revision: number | null;
   directoryExpired?: true;
   repositories: Array<{ repositoryId: string; projectId: string | null }>;
@@ -48,9 +50,9 @@ export class HostEnrollments {
   show(): EnrollmentView | null {
     const held = this.store.read();
     if (!held) return null;
-    const placed = this.store.placed();
+    const placed = this.store.placed(), machine = held.directory?.machine;
     return {
-      machineId: held.machineId, origin: held.origin, kind: held.directory?.machine.kind ?? null, revision: held.directory?.revision ?? null,
+      machineId: held.machineId, origin: held.origin, kind: machine?.kind ?? null, ...(machine?.kind === "personal" && { owner: machine.ownerId }), revision: held.directory?.revision ?? null,
       ...(this.directory?.expired && { directoryExpired: true }),
       repositories: this.approved().map(repositoryId => ({ repositoryId, projectId: placed.get(repositoryId) ?? null })),
     };

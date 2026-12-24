@@ -2,6 +2,18 @@
 
 These commands run from the source checkout with Node 24 and a frozen dependency install. The examples use `zeros` for `node --import tsx apps/desktop/src/cli.ts`. Use separate disposable profiles per environment. The desktop launcher and production controller remain disabled for remote admission.
 
+## Set up your own computer
+
+`zeros setup` takes a Mac or a Linux computer of your own from nothing to a connected device. It asks for its name and for one repository, a folder or an address to copy into `~/zeros`, and prints the line to paste under **Settings › Machines › Add machine**. Type the code the Mac shows; whether that device also gets a full terminal is a question of its own. A Dev build needs `--relay <origin> --preview <slot>/<lease> --profile <new-folder>`.
+
+On a Mac, macOS then says that software from “Node.js Foundation” can run in the background: that is the program Zeros runs on. Leave it on, or the Mac can’t be reached after a restart. You find it later in System Settings › General › Login Items & Extensions.
+
+On a Mac with the Zeros app it makes a place of its own beside the app and leaves the app’s folder and keys alone.
+
+It only runs the commands below, with random phrases that nobody sees: the keys lie in the platform's secret store, and later commands use them without asking. A connected device may use every repository on this computer, also those added later.
+
+Run it again to go on where it stopped, to add a repository or to connect another device. It never makes a second computer, except when the stored key is lost: then it says so, and after a yes it adds this computer as a new one. The old profile stays beside it, with the files of its workspaces. An address is copied with this computer's own Git sign-in, whole or not at all, and never into a folder that is already there. Its last list names what is missing, such as Git or Bubblewrap. At the end `zeros` also works by its name, if `~/.local/bin` is there, in the `PATH`, and nothing else has that name: setup puts a small start file there and changes no shell file. Otherwise it says the full command. An installed `zeros` always names the form that works on this computer in its own sentences. `zeros uninstall` ends the service, removes the program and this start file, and keeps the computer’s key and everything else: installing again goes on with the same computer. To take it out of the account, remove it in the app. Where Claude is installed and the package came without its library, it loads that from npm, by Anthropic.
+
 ## Sign in to a Dev preview
 
 Use the preview slot and lease from the Dev operator. Run in an interactive terminal. Choose an unlock phrase of at least 12 characters for the local encrypted record. It is independent of the password used in the browser. Commands that share a login take turns reading and renewing it, and a command waiting for its phrase does not hold it up. If another zeros command keeps the login busy for more than a few seconds, the command says so; retry once it finishes. When Zeros refuses a token early, for example because this computer's clock runs slow, the CLI renews the login once and retries the request once, then judges later tokens by their lifetime as received. A refusal after that is retried with the usual backoff, with one line saying so, unless Zeros reports that the sign-in ended (revoked, deleted, suspended, replaced, or needing sign-in again); then run `zeros logout` and `zeros login`.

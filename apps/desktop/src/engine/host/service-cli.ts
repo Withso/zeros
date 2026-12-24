@@ -16,7 +16,7 @@ import { SERVICE_EXIT } from "./service-exit";
 import {
   installService, lingering, opensWindow, serviceState, startService, uninstallService, type ServiceInstallDeps,
 } from "./service-install";
-import { clearServiceMarker, readServiceMarker, serviceStopReason } from "./service-marker";
+import { clearServiceMarker, readServiceMarker, serviceStopReason, SERVICE_CONFIG_FILE } from "./service-marker";
 import {
   folderPresent, runningSupervisor, runSupervisor, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, stopRunningSupervisor, waitForSupervisorExit,
   type SupervisorOwner, type SupervisorRunDeps,
@@ -32,8 +32,7 @@ import { wordsHere } from "../../cli-place";
 
 export const SERVICE_USAGE = wordsHere("Expected host service enable --profile <folder> [--relay <origin>] [--terminal], " +
   "or host service disable|start|stop|status --profile <folder>.");
-export const SERVICE_CONFIG_FILE = "service.json";
-export { SERVICE_LOCK_FILE, SERVICE_STOP_FILE };
+export { SERVICE_CONFIG_FILE, SERVICE_LOCK_FILE, SERVICE_STOP_FILE };
 const SERVICE_LOCK_KIND = "zeros-host-service";
 
 const Config = z.strictObject({
@@ -81,19 +80,21 @@ export function hostServiceChildArgs(root: string, config: Config): string[] {
 
 function parse(args: readonly string[]) {
   const [verb, ...rest] = args;
-  let root: string | undefined, relay: string | undefined, terminal = false, detached = false, ifIdle = false;
+  let root: string | undefined, relay: string | undefined, terminal = false, detached = false, ifIdle = false, keepKey = false;
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
     if (flag === "--profile" && root === undefined && rest[i + 1]) root = rest[++i];
     else if (flag === "--relay" && verb === "enable" && relay === undefined && rest[i + 1]) relay = rest[++i];
     else if (flag === "--terminal" && verb === "enable" && !terminal) terminal = true;
+    // An uninstall: whoever installs again goes on with the same computer.
+    else if (flag === "--keep-key" && verb === "disable" && !keepKey) keepKey = true;
     else if (flag === "--if-idle" && verb === "stop" && !ifIdle) ifIdle = true;
     else if (flag === "--detached" && verb === "run" && !detached) detached = true;
     else return null;
   }
   if (!root || !path.isAbsolute(root)) return null;
   if (!["enable", "disable", "start", "stop", "status", "run"].includes(verb ?? "")) return null;
-  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached, ifIdle };
+  return { verb: verb as "enable" | "disable" | "start" | "stop" | "status" | "run", root, relay, terminal, detached, ifIdle, keepKey };
 }
 
 /** A path that a cleaned temporary folder or a replaced version could make disappear. */
@@ -287,13 +288,13 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
       }
     }
     try {
-      removeHostUnlock({ layout }, deps.store);
+      if (!command.keepKey) removeHostUnlock({ layout }, deps.store);
       removePrivateFile(root, SERVICE_CONFIG_FILE);
       clearServiceMarker(root);
     } finally { held.release(); }
     const installation = managedInstallation(config.launcher);
     if (installation) removeUnusedUpdater(installation, deps.install, deps.inventory);
-    out("Host service disabled. The stored unlock key was removed; starting this host needs the phrase again.");
+    out(command.keepKey ? "Host service disabled." : "Host service disabled. The stored unlock key was removed; starting this host needs the phrase again.");
     return 0;
   } catch (error) {
     err(error instanceof Error && error.message ? error.message : "Host service unavailable.");

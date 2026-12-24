@@ -2,7 +2,7 @@
 
 ## Packages for Alpha
 
-People install `zeros` for Alpha on another computer with `curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh`, on a Mac with an Apple chip or on Linux (x64, arm64). It needs no administrator, changes no file of theirs and starts nothing. The program lies in `~/.local-zeros-alpha/install`, its sign-in in `~/.zeros-cli-alpha`. The same command again brings the newest version at once. `zeros uninstall` removes the program and keeps the rest.
+People install `zeros` for Alpha on another computer with `curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh`, on a Mac with an Apple chip or on Linux (x64, arm64). It needs no administrator, changes no file of theirs and starts nothing. The program lies in `~/.local-zeros-alpha/install`, its sign-in in `~/.zeros-cli-alpha`. The same command again brings the newest version at once. `zeros uninstall` ends its service, removes the program and keeps the rest.
 
 `.github/workflows/alpha-packages.yml` builds them after each Alpha app, from the same commit, while `scripts/packages/alpha.json` says `"enabled": true`. The Relay’s address they have built in is `origin` in `apps/relay/deploy/alpha.json`; the workflow “Alpha Relay” prints it, and stops if the file names another. An empty one ends the build.
 

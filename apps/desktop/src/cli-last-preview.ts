@@ -36,7 +36,7 @@ function place(args: readonly string[]): number | null {
   if (command === "login" || command === "whoami" || command === "logout") return command === "login" && first === "unlock-key" ? 3 : 1;
   if (command === "connect" && (first === undefined || first === "--name")) return 1;
   if ((command === "connect" || command === "disconnect") && first === "--cloud") return 3;
-  if (machineCommand(args) || command === "link") return args.length;
+  if (machineCommand(args) || command === "link" || command === "setup") return args.length;
   if (command === "mirror") return first === "service" && second === "enable" ? args.length : null;
   if (command !== "host" || args.includes("--this-computer-only")) return null;
   return first === "enroll" || first === "release" || first === "people" || first === "remove-room" || (first === "projects" && second === "create") ? args.length : null;
@@ -47,7 +47,7 @@ function atBuiltPlace(args: readonly string[], { place: name, relay }: BuiltPlac
   const [command, first, second] = args, starts = command === "host" && first === "start" && !args.includes("--help");
   const at = starts ? args.length : place(args), named = [...args];
   if (at !== null && at <= args.length) named.splice(at, 0, "--preview", name);
-  const relayed = starts || command === "host" && first === "remove-room" ? 2 : command === "host" && first === "service" && second === "enable" ? 3 : null;
+  const relayed = command === "setup" ? 1 : starts || command === "host" && first === "remove-room" ? 2 : command === "host" && first === "service" && second === "enable" ? 3 : null;
   if (relayed !== null && !args.includes("--relay") && !args.includes("--help")) named.splice(relayed, 0, "--relay", relay);
   return named;
 }

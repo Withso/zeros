@@ -96,6 +96,9 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     "../../src/engine/host/update-files": { UPDATE_FILES: [] },
     "../../src/engine/host/profile": { hostProfileLayout: (root: string) => ({ root }) },
     "../../src/engine/host/service-definition": { WINDOWS_START: "zeros-start.exe" },
+    "../../src/engine/host/service-exit": { SERVICE_EXIT: { ended: 6 } },
+    "../../src/engine/host/service-marker": { SERVICE_MARKER_FILE: "service-stopped", SERVICE_CONFIG_FILE: "service.json" },
+    "../../src/cli-name": { commandHere: () => "zeros", nameCommands: () => {}, removeStartFile: () => {} },
     "../../src/engine/host/windows-profile": {},
     "../../src/engine/host/profile-lock": { acquireHostProfileLock: () => ({ release() { if (fault === "run-lock") fail(); } }) },
     "./internal-service-update": { UpdateRefused, clearPending() {}, serviceAwareUpdate: (_root: string, publish: () => PublishedVersion) => publish().version },
@@ -887,7 +890,8 @@ installed("installs what the feed has by then, and names it as its maker does", 
   named("version.json", "0.4.3");
   expect((await f.tick()).status).toBe(0);
   expect(left(f.root, "update-result")).toEqual({ outcome: "updated", version: 3, name: "0.4.3", at: expect.any(Number) });
-  expect(fs.readdirSync(join(f.root, "build-3"))).not.toContain("version.json");
+  // Kept beside it, so that the installation can say its name. The launcher that put it there is the only one that reads it.
+  expect(fs.readdirSync(join(f.root, "build-3"))).toContain("version.json");
 }, 30000);
 
 installed("takes a release over HTTPS, and follows no redirect", async () => {

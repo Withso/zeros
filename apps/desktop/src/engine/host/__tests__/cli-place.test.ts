@@ -93,6 +93,23 @@ it("signs somebody who may not connect computers out again, says so and keeps no
   for (const answer of [() => new Response(null, { status: 503 }), () => Response.json({ error: { code: "forbidden" } }, { status: 403 })]) expect(await (await signsIn(answer)).run("login")).toBe(0);
 });
 
+it("asks for a login's phrase only while no key of it is stored", async () => {
+  const { home, lines, run } = await signsIn(() => Response.json({ machines: [] }));
+  const { runCliAccount } = await import("../../../cli-account"), store = { platform: "linux" as const, exists: () => false }, phrase = "synthetic phrase for tests";
+  const secret = vi.fn(async () => phrase), key = (verb: string) => runCliAccount(["login", "unlock-key", verb, "--preview", "alpha"], { home, store, secret, out: () => {} });
+  expect(await run("login")).toBe(0);
+  expect(await key("store")).toBe(0);
+  secret.mockClear();
+  const whoami = () => runCliAccount(["whoami", "--preview", "alpha"], { home, store, secret, out: line => lines.push(line), send: async () => new Response(null, { status: 503 }) });
+  expect(await whoami()).toBe(1);
+  expect(lines.at(-1)).toMatch(/temporarily unavailable/);
+  expect(secret).not.toHaveBeenCalled();
+  expect(await key("remove")).toBe(0);
+  secret.mockClear();
+  await whoami();
+  expect(secret).toHaveBeenCalledOnce();
+});
+
 it("tells people of a released program nothing about previews, and a Dev one as before", async () => {
   const words = async () => {
     const [device, link, enrollment, relay, mirror, marker] = await Promise.all([import("../../../cli-device"), import("../../../cli-file-link"), import("../enrollment-cli"), import("../relay-host"), import("../mirror-service"), import("../service-marker")]);
@@ -104,6 +121,8 @@ it("tells people of a released program nothing about previews, and a Dev one as 
   for (const text of dev) expect(text).toContain("--preview");
   packaged("alpha");
   const alpha = await words();
+  const { SETUP_USAGE } = await import("../setup");
+  expect(SETUP_USAGE).toBe("Usage: zeros setup [--profile <folder>]");
   for (const text of alpha) expect(text).not.toMatch(/preview|Dev\b|<lease>|--relay| {2}\]|\[\]/);
   expect(alpha[2]).toContain("zeros host release [--this-computer-only] --profile <dir>");
   expect(alpha[2].split("\n")).toHaveLength(dev[2].split("\n").length);
@@ -123,6 +142,7 @@ it("starts a released host over its own Relay, and takes no other", async () => 
   expect(await typed("host", "start", ...at, "--terminal")).toEqual(["host", "start", ...relay, ...at, "--terminal", ...here]);
   expect(await typed("host", "remove-room", ...at)).toEqual(["host", "remove-room", ...relay, ...at, ...here]);
   expect(await typed("host", "service", "enable", ...at)).toEqual(["host", "service", "enable", ...relay, ...at]);
+  expect(await typed("setup")).toEqual(["setup", ...relay, ...here]);
   // As a service starts its host.
   expect(await typed("host", "start", ...relay, ...at, "--stored-unlock")).toEqual(["host", "start", ...relay, ...at, "--stored-unlock", ...here]);
   for (const args of [["host", "init", ...at], ["host", "status", ...at], ["host", "invite", ...at], ["host", "service", "status", ...at], ["--help"]]) expect(await typed(...args)).toEqual(args);
