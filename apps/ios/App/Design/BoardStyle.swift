@@ -33,9 +33,17 @@ extension View {
         modifier(BoardLine(height: style == .body ? 22 : style == .footnote ? 18 : 20, style: style))
     }
 
-    /// Apple's glass with the boards' fill: by itself it is almost as dark as the canvas.
-    func boardGlass(_ glass: Glass = .regular, in shape: some Shape) -> some View {
-        background(.white.opacity(0.06), in: shape).glassEffect(glass, in: shape)
+    /// Apple's glass with the boards' grey and edge on it: by itself it is darker than drawn on iOS 26 and lighter on
+    /// iOS 27.
+    func boardGlass(_ glass: Glass = .regular, in shape: some InsettableShape) -> some View {
+        background {
+            ZStack {
+                shape.fill(ZerosColor.canvas.opacity(0.7))
+                shape.fill(ZerosColor.ink.opacity(0.075))
+                shape.strokeBorder(ZerosColor.ink.opacity(0.16), lineWidth: 0.5)
+            }
+        }
+        .glassEffect(glass, in: shape)
     }
 }
 

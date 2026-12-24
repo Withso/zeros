@@ -13,7 +13,7 @@ private struct StreamRefreshable: ViewModifier {
     let refresh: @MainActor () async -> Bool
     /// The room the list leaves under the bar: as far as you pull, then where Apple rests the list while it loads.
     @State private var room: CGFloat = 0
-    /// Where the list starts under the bar, unknown until the first layout: no room is measured before.
+    /// The bar's height, unknown until the first layout: no room is measured before.
     @State private var bar: CGFloat = .infinity
     /// Since when it loads, and how far the pull had moved the tiles. It keeps running while the list closes.
     @State private var loading: (since: Date, phase: Double)?
@@ -42,7 +42,7 @@ private struct StreamRefreshable: ViewModifier {
                     : String(localized: "Not up to date")).post()
             }
             .background { HiddenRefreshWheel(pulling: room > 0) }
-            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { bar = $0 + .homeListTop }
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { bar = $0 }
             .onScrollGeometryChange(for: CGFloat.self) { [bar] in
                 // The list can come to rest a fraction of a point off.
                 let room = -$0.contentOffset.y - bar
