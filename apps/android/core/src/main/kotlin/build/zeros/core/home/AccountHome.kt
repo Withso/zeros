@@ -177,6 +177,22 @@ public class AccountHome(
         live.follow(emptyList())
     }
 
+    /** Reads what the person sees again. False when the server didn't answer. */
+    public suspend fun refresh(): Boolean {
+        val home = home ?: return checkAgain()
+        if (isWaiting) scope.launch { ask() }
+        return home.refresh()
+    }
+
+    /** Only the account can say what changes here next: an invitation, a seat to work with, or cloud workspaces. */
+    private val isWaiting: Boolean
+        get() =
+            when (val place = place.value) {
+                AccountPlace.NoOrganization -> true
+                is AccountPlace.Inside -> with(place.organization) { isViewOnly || !workspaceCapabilities.cloud }
+                AccountPlace.Opening, is AccountPlace.AccessEnded -> false
+            }
+
     /** Asks the server again who this account is and which organizations it has. False without an answer. */
     public suspend fun checkAgain(): Boolean = scope.async { ask() }.await()
 
@@ -198,6 +214,7 @@ public class AccountHome(
     public suspend fun stayLive() {
         withContext(scope.coroutineContext.minusKey(Job)) {
             home?.catchUp()
+            if (isWaiting) scope.launch { ask() }
             live.run { home?.notice(it) }
         }
     }

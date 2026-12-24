@@ -67,6 +67,8 @@ class AccountHomeTest {
 
     private val AccountPlace.name get() = assertIs<AccountPlace.Inside>(this).organization.name
 
+    private val App.accountReads get() = server.requests.count { it.startsWith(FakeServer.ME) }
+
     private val App.reads get() = server.requests.filter { it.startsWith(FakeServer.LIST) }
 
     @Test
@@ -131,6 +133,47 @@ class AccountHomeTest {
             assertEquals(AccountPlace.NoOrganization, app.place)
             app.name("One")
             assertEquals("One", app.place.name)
+        }
+
+    @Test
+    fun `refresh reads the list, and the account while something there can change`() =
+        app("One") { app ->
+            val seated = app.reads.size to app.accountReads
+            assertTrue(app.home.refresh())
+            runCurrent()
+            assertEquals(seated.first + 1 to seated.second, app.reads.size to app.accountReads)
+
+            for (waiting in listOf(
+                organization("One").copy(seat = "free"),
+                organization("One").copy(workspaceCapabilities = OrganizationWorkspaceCapabilities(true, false)),
+            )) {
+                app.server.organizations = listOf(waiting)
+                assertTrue(app.home.checkAgain())
+                app.server.organizations = listOf(organization("One"))
+                assertTrue(app.home.refresh())
+                runCurrent()
+                assertEquals(organization("One"), assertIs<AccountPlace.Inside>(app.place).organization)
+            }
+            app.server.online = false
+            assertFalse(app.home.refresh())
+        }
+
+    @Test
+    fun `an invitation shows when the app comes back on screen or is refreshed`() =
+        app { app ->
+            app.server.organizations = listOf(organization("One"))
+            val visit = backgroundScope.launch { app.home.stayLive() }
+            runCurrent()
+            assertEquals("One", app.place.name)
+            visit.cancel()
+
+            app.name()
+            app.start()
+            assertEquals(AccountPlace.NoOrganization, app.place)
+            app.server.organizations = listOf(organization("Two"))
+            assertTrue(app.home.refresh())
+            runCurrent()
+            assertEquals("Two", app.place.name)
         }
 
     @Test
