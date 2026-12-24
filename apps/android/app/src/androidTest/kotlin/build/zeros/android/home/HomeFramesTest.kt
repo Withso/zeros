@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.pressBack
+import build.zeros.android.useAppWindow
 import build.zeros.core.home.AgentStatus
 import build.zeros.core.home.Connection
 import build.zeros.core.home.GroupKey
@@ -44,6 +45,7 @@ class HomeFramesTest {
     fun show() {
         home.organizations = listOf("Zeros", "Withso", "Personal").map { HomeSamples.organization(it) }
         home.open(HomeSamples.ZEROS_TEAM, HomeSamples.state())
+        compose.useAppWindow()
         compose.setContent { home.Screens() }
     }
 
