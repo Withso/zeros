@@ -71,6 +71,13 @@ values, are hand-built. Check fixtures against the handler **and** its store
 serializer when a wire shape changes. Never use live account data or headers.
 Proposed catalog and favorites types are not endpoints.
 
+`ServerContractTests` writes down each request the app sends and what it can't
+read the answer without, in `AppTests/ServerContract.json`. The control plane's
+own tests replay their copy, `apps/control-plane/src/client-contracts/ios-next.json`,
+so a server change that breaks the app fails there. After changing a request or a
+response model, give `AppTests/ServerAnswers.json` a value for anything new, run
+those tests with `TEST_RUNNER_UPDATE_CLIENT_CONTRACT=1`, and copy the file over.
+
 The fixture repository picker mirrors `GET /v1/cloud-v2/organizations/:org/computer/repositories`
 (`apps/control-plane/src/cloud/routes.ts:470–517`). A missing Computer, an empty
 list, and a project-backed row with no default branch are distinct. Project ID,
