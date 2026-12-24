@@ -1136,22 +1136,22 @@ export class HostAgentSessions {
     const marked: Marked | undefined = this.marks && { mark: this.marks.create(), chatId: turn.chatId, nativeWorkspaceId: input.nativeWorkspaceId, allowed: input.authorize };
     // The turn's own signal ends with it. The session, and what it was opened with, stays for the chat's next turns.
     const opening = new AbortController(), stopOpening = () => opening.abort();
+    const env: Record<string, string> = {
+      ...PROVIDER_SESSIONS[turn.provider].env,
+      // Empty when nobody is signed in, so that no key of the account's environment is used instead.
+      // Its transcripts of the chat stay in Zeros' own data; its sign-in is found without this.
+      ...(turn.provider === "cursor" && { CURSOR_API_KEY: savedCursorLogin(this.home).apiKey ?? "", CURSOR_DATA_DIR: join(zerosDataDir(), "provider-state", "cursor-data") }),
+      ...(turn.provider === "antigravity" && { [ANTIGRAVITY_HOST_DIR_ENV]: antigravityHostFolder(this.home) }),
+      // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
+      ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),
+      ...gitActorEnvironment(input.gitActor === undefined ? input.gitAuthor : input.gitActor),
+      ...(input.gitActor !== undefined && withoutOwnGitLogin()),
+      ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
+      ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
+    };
     const open: HostSessionOpen = {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
-      env: {
-        ...PROVIDER_SESSIONS[turn.provider].env,
-        // Empty when nobody is signed in, so that no key of the account's environment is used instead.
-        // Its transcripts of the chat stay in Zeros' own data; its sign-in is found without this.
-        ...(turn.provider === "cursor" && { CURSOR_API_KEY: savedCursorLogin(this.home).apiKey ?? "", CURSOR_DATA_DIR: join(zerosDataDir(), "provider-state", "cursor-data") }),
-        ...(turn.provider === "antigravity" && { [ANTIGRAVITY_HOST_DIR_ENV]: antigravityHostFolder(this.home) }),
-        // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
-        ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),
-        ...gitActorEnvironment(input.gitActor === undefined ? input.gitAuthor : input.gitActor),
-        ...(input.gitActor !== undefined && withoutOwnGitLogin()),
-        ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
-        ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
-        ...(marked && this.marks!.variables(marked.mark, !!PROVIDER_SESSIONS[turn.provider].shells)),
-      },
+      env: { ...env, ...(marked && this.marks!.variables(marked.mark, !!PROVIDER_SESSIONS[turn.provider].shells, env)) },
       admissionSignal: opening.signal,
       onExecutionCreated: executionId => {
         // The gateway checks admission again here, after its own async preparation.

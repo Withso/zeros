@@ -142,12 +142,13 @@ export class SessionMarks {
 
   create(): string { return `${this.profile}.${randomBytes(16).toString("hex")}`; }
 
-  /** The variables of this session's program. `shells`: it starts a shell for each command, which can read `sessionShellFiles`. */
-  variables(mark: string, shells = true): Record<string, string> {
+  /** The variables of this session's program. `shells`: it starts a shell for each command, which can read `sessionShellFiles`.
+   * `session`: the others that it gets. Start files named there stand in for the account's own. */
+  variables(mark: string, shells = true, session: Readonly<Record<string, string>> = {}): Record<string, string> {
     const variables = { [SESSION_MARK]: mark };
     if (!shells || !this.system.shells) return variables;
     try {
-      const files = this.startFiles(), file = this.file(mark);
+      const files = this.startFiles(session), file = this.file(mark);
       if (!existsSync(file)) writeFileSync(file, "", { mode: 0o400 });
       return { ...variables, ...files, [SHELL_FILE]: file };
     }
@@ -190,7 +191,7 @@ export class SessionMarks {
    * Has the first shell of each command open the session's file, which everything the shell starts then holds too, and go
    * on as it would have. Only to read: in Claude's sandbox that shell is the first, and nothing there writes this folder.
    */
-  private startFiles(): Record<string, string> {
+  private startFiles(session: Readonly<Record<string, string>>): Record<string, string> {
     const text = `[ -z "$${SHELL_FILE}" ] || { { : <"$${SHELL_FILE}"; } 2>/dev/null && exec 9<"$${SHELL_FILE}"; }
 ${START_FILES.map(name => `if [ -n "$${OWN}${name}" ]; then export ${name}="$${OWN}${name}"; else unset ${name}; fi`).join("\n")}
 unset ${[SHELL_FILE, ...START_FILES.map(name => OWN + name)].join(" ")}
@@ -207,6 +208,6 @@ unset ${[SHELL_FILE, ...START_FILES.map(name => OWN + name)].join(" ")}
     // The computer's own file came before this one, and may set the folder only where there is none yet.
     write(".zshenv", "${ZDOTDIR:-$HOME}/.zshenv", `[ -n "$ZDOTDIR" ] || [ ! -r /etc/zshenv ] || case "$(</etc/zshenv)" in *ZDOTDIR*) . /etc/zshenv;; esac\n`);
     return { ZDOTDIR: this.folder, BASH_ENV: write("bash", "$BASH_ENV"),
-      ...Object.fromEntries(START_FILES.flatMap(name => process.env[name] ? [[OWN + name, process.env[name]]] : [])) };
+      ...Object.fromEntries(START_FILES.flatMap(name => { const own = session[name] ?? process.env[name]; return own ? [[OWN + name, own]] : []; })) };
   }
 }
