@@ -120,9 +120,15 @@ struct WorkspaceRowLink: View {
     }
 
     private func name(_ state: RowState) -> some View {
-        Text(verbatim: row.title ?? row.name).font(.body)
-            .foregroundStyle(state == .archived ? ZerosColor.quiet : ZerosColor.ink)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        HStack(spacing: 6) {
+            Text(verbatim: row.title ?? row.name).font(.body)
+                .foregroundStyle(state == .archived ? ZerosColor.quiet : ZerosColor.ink)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            if scope.workspaces.hasDraft(row) {
+                Image("lucide-pencil").boardFont(13).foregroundStyle(ZerosColor.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     private func details(_ state: RowState) -> some View {
@@ -153,6 +159,7 @@ struct WorkspaceRowLink: View {
             else if let date = row.activityDate { parts.append(Text(verbatim: RowAge.words(date))) }
         }
         parts += marks.map(\.spoken)
+        if scope.workspaces.hasDraft(row) { parts.append(Text("Unsent draft")) }
         if showsRepository { parts.append(Text(verbatim: row.repository.repositoryName)) }
         return parts.dropFirst().reduce(parts.first ?? Text(verbatim: "")) { Text("\($0), \($1)") }
     }

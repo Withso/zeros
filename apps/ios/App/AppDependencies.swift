@@ -342,11 +342,13 @@ final class OrganizationStores {
         self.generation = generation
         self.cache = cache
         newWorkspace = WorkspaceDraft(journal: cache, owner: key)
+        let drafts = UnsentDrafts(copy: SavedCopy(journal: cache, owner: key), now: now)
         let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now, views: views,
-                                        saved: cache)
+                                        saved: cache, drafts: drafts)
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
-                             findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) })
+                             findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) },
+                             drafts: drafts)
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.

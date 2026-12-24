@@ -38,6 +38,7 @@ nonisolated struct SavedCopy: Sendable {
     private static let detail = "detail"
     private static let sessions = "sessions"
     private static let unread = "unread"
+    private static let drafts = "drafts"
 
     private static func list(_ filter: ListFilter) -> String {
         "list." + filter.archived.rawValue + (filter.mine ? ".mine" : "")
@@ -103,6 +104,17 @@ nonisolated struct SavedCopy: Sendable {
     @concurrent func save(_ unread: WorkspaceUnread, at date: Date) async {
         guard let value = try? JSONEncoder().encode(unread) else { return }
         try? await journal.save([SavedReadChange(Self.unread, in: organization, value: value)], of: owner.account, at: date)
+    }
+
+    /// The words not sent yet, by lowercase workspace id and chat.
+    @concurrent func drafts() async -> [String: [String: String]] {
+        let saved = try? await journal.savedReads(Self.drafts, inWorkspacesOf: owner.organizationID, of: owner.account)
+        return (saved ?? [:]).compactMapValues { try? JSONDecoder().decode([String: String].self, from: $0.value) }
+    }
+
+    @concurrent func save(drafts: [String: String], of id: String, at date: Date) async {
+        let value = drafts.isEmpty ? nil : try? JSONEncoder().encode(drafts)
+        try? await journal.save([SavedReadChange(Self.drafts, in: workspace(id), value: value)], of: owner.account, at: date)
     }
 
     /// Erases a workspace's own saved read, which the server answered with a refusal, and with it the row and

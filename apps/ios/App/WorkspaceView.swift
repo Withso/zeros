@@ -32,6 +32,10 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     var pullRequests: Set<PullRequestState?> = []
     /// The repositories chosen in each organization, by its id.
     private(set) var repositories: [String: [String]] = [:]
+    /// Only workspaces where an agent finished and nobody looked yet on this phone.
+    var unreadOnly = false
+    /// Only workspaces with a message started here and not sent.
+    var draftOnly = false
     var grouping = WorkspaceGrouping.repository {
         didSet { if subgrouping == grouping { subgrouping = .none } }
     }
@@ -69,6 +73,8 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         statuses = read(.statuses, start.statuses)
         pullRequests = read(.pullRequests, start.pullRequests)
         repositories = read(.repositories, start.repositories)
+        unreadOnly = read(.unreadOnly, start.unreadOnly)
+        draftOnly = read(.draftOnly, start.draftOnly)
         grouping = read(.grouping, start.grouping)
         subgrouping = read(.subgrouping, start.subgrouping)
         hideEmptyGroups = read(.hideEmptyGroups, start.hideEmptyGroups)
@@ -100,6 +106,10 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         if covers(.filter, .statuses) { statuses = start.statuses }
         if covers(.filter, .repositories) { repositories[organization] = nil }
         if covers(.filter, .pullRequests) { pullRequests = start.pullRequests }
+        if covers(.filter) {
+            unreadOnly = start.unreadOnly
+            draftOnly = start.draftOnly
+        }
         if covers(.group) {
             grouping = start.grouping
             hideEmptyGroups = start.hideEmptyGroups
@@ -131,11 +141,12 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         repositories[organization] = next.isEmpty ? nil : next
     }
 
-    /// Whether a row fits the filters on its status and its pull requests, of which one is enough.
+    /// Whether a row fits every filter but the one on its repository. Of its pull requests one is enough.
     func fits(_ row: RowFacts) -> Bool {
         let states: [PullRequestState?] = row.pullRequests.isEmpty ? [nil] : row.pullRequests
         return (statuses.isEmpty || statuses.contains(row.status))
             && (pullRequests.isEmpty || states.contains(where: pullRequests.contains))
+            && (!unreadOnly || row.unread) && (!draftOnly || row.draft)
     }
 
     /// Archived can be hidden only as a status: under the other groupings the menu's own switch shows it.
@@ -302,6 +313,8 @@ nonisolated struct RowFacts: Sendable {
     var pullRequests: [PullRequestState]
     var updated: Date?
     var created: Date?
+    var unread = false
+    var draft = false
 }
 
 nonisolated struct RowGroup<Row> {

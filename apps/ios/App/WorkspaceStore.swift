@@ -76,6 +76,8 @@ final class WorkspaceStore {
     private let views: ViewPreferences?
     /// What this organization's reads last answered, kept for the next launch. Nil keeps nothing.
     private let savedReads: SavedCopy?
+    /// The messages started here and not sent.
+    private let drafts: UnsentDrafts
     @ObservationIgnored private let saves = SerialSaves()
     /// Lists and workspaces showing only what an earlier launch saved: opening them reads them again.
     private var savedPages: Set<ListFilter> = []
@@ -109,7 +111,9 @@ final class WorkspaceStore {
     }
 
     init(owner: OrganizationKey, transport: any ShellTransport, isPersonal: Bool = false, now: @escaping () -> Date,
-         uuid: @escaping () -> UUID = UUID.init, views: ViewPreferences? = nil, saved: (any SavedReadJournal)? = nil) {
+         uuid: @escaping () -> UUID = UUID.init, views: ViewPreferences? = nil, saved: (any SavedReadJournal)? = nil,
+         drafts: UnsentDrafts? = nil) {
+        self.drafts = drafts ?? UnsentDrafts()
         self.isPersonal = isPersonal
         self.owner = owner
         self.transport = transport
@@ -172,7 +176,8 @@ final class WorkspaceStore {
         let record = confirmed[row.id]
         return RowFacts(name: row.title ?? row.name, repository: row.repository, status: status(of: row),
                         archived: row.archivedAt != nil, pullRequests: row.pullRequests.map(\.state),
-                        updated: record?.activity, created: record?.creation)
+                        updated: record?.activity, created: record?.creation,
+                        unread: unread.contains(row.id.lowercased()), draft: hasDraft(row))
     }
 
     /// How many pages of a list are read at most, as on the Mac.
@@ -385,6 +390,8 @@ final class WorkspaceStore {
         guard !spoken.contains(id), let record = confirmed[workspaceID], record.document.machineAtRest else { return false }
         return record.order > left[id] ?? 0
     }
+
+    func hasDraft(_ row: CloudWorkspaceDocument) -> Bool { drafts.contains(row.id.lowercased()) }
 
     /// Opening a workspace reads its finished turns, as bringing a chat on screen does on the Mac.
     func showing(_ workspaceID: String?) {
@@ -601,10 +608,13 @@ final class WorkspaceStore {
         return row.archivedAt == nil && row.access(for: key.account.accountID).allowsExecution
     }
 
-    /// A new session in this workspace, under a new id. The server creates it with its first message, as on the Mac.
+    /// A new session in this workspace, under a new id. The server creates it with its first message, as on the Mac. One
+    /// started earlier whose words were never sent opens again instead: no list names it.
     func startSession(in key: ChatCacheKey.Workspace) -> ChatCacheKey? {
         guard canStartSession(in: key) else { return nil }
-        let chat = ChatCacheKey(workspace: key, chatID: uuid().uuidString.lowercased())
+        let listed = sessions(in: key)?.value.map { Set($0.chats.map(\.id)) }
+        let left = listed.flatMap { drafts.unlisted(in: key.workspaceID, listed: $0) }
+        let chat = ChatCacheKey(workspace: key, chatID: left ?? uuid().uuidString.lowercased())
         started.insert(chat)
         return chat
     }

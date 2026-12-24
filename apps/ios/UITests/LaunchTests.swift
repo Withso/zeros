@@ -109,6 +109,34 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(nothing.exists)
     }
 
+    /// Words left in a chat's composer mark its workspace on Home, where the View menu can show only those, and they are
+    /// still there when you come back.
+    @MainActor
+    func testAMessageNotSentMarksItsWorkspace() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        app.buttons["Planning session"].tap()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        type("Run the parity tests", into: composer)
+        for _ in 0..<3 where !app.buttons["menu-home"].exists {
+            backButton(app).tap()
+            _ = app.buttons["menu-home"].waitForExistence(timeout: 2)
+        }
+        let row = app.buttons["workspace-22222222-2222-4222-8222-222222222222"]
+        let other = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { (row.value as? String)?.contains("Unsent draft") == true })
+        XCTAssertTrue(other.exists)
+        choose(app, "Filter", "Has unsent draft")
+        XCTAssertTrue(other.waitForNonExistence(timeout: 5))
+        row.tap()
+        app.buttons["Planning session"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Run the parity tests")
+    }
+
     /// Sections are dragged by their grip and hidden with a tap, and Home shows them that way once you are done.
     @MainActor
     func testSectionsAreReorderedAndHidden() throws {

@@ -25,9 +25,15 @@ final class ChatStore {
     /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
     var picked: AgentChoice?
     /// Text typed in this chat's composer and not sent yet.
-    var draft = ""
+    var draft = "" {
+        didSet { if draft != oldValue { drafted(draft, !attachments.isEmpty) } }
+    }
     /// Photos and files in the composer. Kept only in memory, and dropped with the chat's access.
-    var attachments: [DraftAttachment] = []
+    var attachments: [DraftAttachment] = [] {
+        didSet { if attachments.isEmpty != oldValue.isEmpty { drafted(draft, !attachments.isEmpty) } }
+    }
+    /// Keeps the text past this store and this launch, and says whether files wait beside it.
+    @ObservationIgnored var drafted: @MainActor (String, Bool) -> Void = { _, _ in }
     /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
     var isVisible = false
     private var wantedRevision = 0
@@ -191,6 +197,7 @@ final class ChatRegistry {
     private let transport: any ShellTransport
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
+    private let drafts: UnsentDrafts
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
@@ -213,8 +220,9 @@ final class ChatRegistry {
 
     init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
          metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
-         findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
+         findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil, drafts: UnsentDrafts? = nil,
          capacity: Int = 12, now: @escaping () -> Date = Date.init) {
+        self.drafts = drafts ?? UnsentDrafts()
         self.owner = owner
         self.now = now
         self.transport = transport
@@ -242,6 +250,11 @@ final class ChatRegistry {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               now: now)
         store.place = places[key]
+        store.draft = drafts.text(key)
+        store.drafted = { [weak self] text, files in
+            guard let self, self.valid else { return }
+            self.drafts.keep(text, files: files, for: key)
+        }
         store.sender.lastLive = lastLive[key]
         // A store whose access ended, or one this registry no longer holds, keeps nothing.
         store.keepsPlace = { [weak self, weak store] place in
@@ -274,6 +287,16 @@ final class ChatRegistry {
             guard let sender = entry.store?.sender else { continue }
             if known.contains(key.workspace), sender.lastLive != live[key] { sender.lastLive = live[key] }
             if sender.live != live[key] { sender.live = live[key] }
+        }
+    }
+
+    /// Reads the messages started in earlier launches, and puts them in the chats opened meanwhile.
+    func restoreDrafts() async {
+        await drafts.restore()
+        guard valid else { return }
+        for (key, entry) in entries {
+            guard let store = entry.store, store.draft.isEmpty else { continue }
+            store.draft = drafts.text(key)
         }
     }
 
@@ -324,6 +347,7 @@ final class ChatRegistry {
         live = live.filter { !matches($0.key) }
         lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
+        drafts.forget(id)
     }
 
     func invalidate() {

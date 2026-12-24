@@ -20,6 +20,8 @@ struct WorkspaceViewTests {
         var pullRequests: [PullRequestState] = []
         var daysAgo: Double? = 0
         var madeDaysAgo: Double = 0
+        var unread = false
+        var draft = false
     }
 
     private func sections(_ rows: [Row], by grouping: WorkspaceGrouping) -> [[String]] {
@@ -36,7 +38,8 @@ struct WorkspaceViewTests {
         func ago(_ days: Double) -> Date { Self.now.addingTimeInterval(-days * 86_400) }
         return RowGroups.sections(rows, in: view, organization: "org", facts: { row in
             RowFacts(name: row.id, repository: row.repository, status: row.status, archived: row.archived,
-                     pullRequests: row.pullRequests, updated: row.daysAgo.map(ago), created: ago(row.madeDaysAgo))
+                     pullRequests: row.pullRequests, updated: row.daysAgo.map(ago), created: ago(row.madeDaysAgo),
+                     unread: row.unread, draft: row.draft)
         }, now: Self.now, calendar: Self.calendar)
     }
 
@@ -306,8 +309,9 @@ struct WorkspaceViewTests {
     /// Filters add up, and the values of one are alternatives. A repository without a match keeps its heading, one that
     /// wasn't chosen loses it, and archived rows stay as they are.
     @Test func rowsShowWhenTheyFitEveryFilter() {
-        let rows = [Row(id: "ask", status: .needsYou), Row(id: "busy", status: .working, pullRequests: [.open, .merged]),
-                    Row(id: "idle", pullRequests: [.draft]), Row(id: "note", repository: "example/notes"),
+        let rows = [Row(id: "ask", status: .needsYou, unread: true),
+                    Row(id: "busy", status: .working, pullRequests: [.open, .merged], draft: true),
+                    Row(id: "idle", pullRequests: [.draft]), Row(id: "note", repository: "example/notes", draft: true),
                     Row(id: "old", archived: true)]
         func shown(_ edit: (inout WorkspaceView) -> Void) -> [String: [String]] {
             var view = WorkspaceView()
@@ -326,6 +330,9 @@ struct WorkspaceViewTests {
         #expect(shown { $0.filter("Example/Notes", true, in: "org") } == ["notes": ["note"], "Archived": old])
         #expect(shown { $0.filter("example/notes", true, in: "org"); $0.statuses = [.working] } == ["notes": [], "Archived": old])
         #expect(shown { $0.filter("example/notes", true, in: "org"); $0.filter("example/project", true, in: "org") }.count == 3)
+        #expect(shown { $0.unreadOnly = true } == ["project": ["ask"], "notes": [], "Archived": old])
+        #expect(shown { $0.draftOnly = true } == ["project": ["busy"], "notes": ["note"], "Archived": old])
+        #expect(shown { $0.unreadOnly = true; $0.draftOnly = true } == ["project": [], "notes": [], "Archived": old])
         // Another organization's choice doesn't count here.
         #expect(shown { $0.filter("example/notes", true, in: "other") }.count == 3)
         #expect(shown { $0.grouping = .status; $0.statuses = [.working] } == ["Working": ["busy"], "Archived": old])
@@ -339,6 +346,8 @@ struct WorkspaceViewTests {
         #expect(view.repositories == ["org": ["Example/Project"], "other": ["example/notes"]])
         view.statuses = [.idle]
         view.pullRequests = [nil, .closed]
+        view.unreadOnly = true
+        view.draftOnly = true
         #expect(WorkspaceView.decoded(try JSONEncoder().encode(view)) == view)
         #expect(view.changed(.repositories, in: "org") && !view.changed(.repositories, in: "third"))
         view.reset(.statuses, in: "org")

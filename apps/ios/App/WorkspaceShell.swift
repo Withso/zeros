@@ -180,6 +180,7 @@ struct WorkspaceShell: View {
             }
         }
         .task(id: scope.generation) {
+            await scope.chats.restoreDrafts()
             await scope.chats.resumeSaved()
             #if DEBUG
             if FixtureTransport.lists {

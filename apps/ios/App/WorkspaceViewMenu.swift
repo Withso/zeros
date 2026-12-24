@@ -46,7 +46,7 @@ struct WorkspaceViewMenu: View {
     private func hasChecks(_ page: Page, _ view: WorkspaceView) -> Bool {
         switch page {
         case .all: view.compact || view.showArchived && view.grouping != .status
-        case .filter: false
+        case .filter: view.unreadOnly || view.draftOnly
         default: true
         }
     }
@@ -78,6 +78,9 @@ struct WorkspaceViewMenu: View {
         submenu(.statuses)
         submenu(.repositories)
         submenu(.pullRequests)
+        MenuDivider()
+        toggle("Unread only", "lucide-mail", \.unreadOnly)
+        toggle("Has unsent draft", "lucide-pencil", \.draftOnly)
     }
 
     private func repositories(_ view: WorkspaceView) -> some View {
