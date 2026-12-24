@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { workspaceRootPath } from "./workspace-layout.js";
 import type pg from "pg";
 import { offerCloudChatEdits } from "./chat-edits.js";
+import { nextAgentHandOn } from "./agent-hand-ons.js";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
@@ -31,7 +32,7 @@ export type CloudApiPrompt = {
   message: string; model?: string | undefined; effort?: string | undefined; startedAt?: number | undefined;
   mode?: "steer" | undefined; sessionName?: string | undefined;
   createdBySessionId?: string | null | undefined;
-  senderCredential?: { kind: "api_key" | "workspace_token"; credentialId: string; contextId?: string | undefined } | undefined;
+  senderCredential?: { kind: "api_key" | "workspace_token"; credentialId: string; contextId?: string | undefined; workspaceId?: string | undefined } | undefined;
 };
 
 const PENDING = "('queued','inboxed','dispatching','accepted')";
@@ -208,6 +209,8 @@ export class CloudV2PromptOutbox {
       const chat = await this.ensureChat(tx, id, payload.chatId), fromAgent = options?.senderCredential?.kind === "workspace_token";
       if (fromAgent && chat.stopped_by_person)
         throw new HttpError(409, "stopped_by_person", "The user stopped that chat. Agents cannot restart it until the user sends a message there.");
+      const handOn = fromAgent ? await nextAgentHandOn(tx, { userId, workspaceId: options.senderCredential!.workspaceId, contextId: options.senderCredential!.contextId,
+        chatId: options.createdBySessionId }) : null;
       // Bound retained bytes as well as pending bytes. Terminal prompt bodies
       // duplicate the transcript and may be compacted; their receipts may not.
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
@@ -263,7 +266,15 @@ export class CloudV2PromptOutbox {
         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
           CASE WHEN NOT EXISTS (SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$3) THEN $14 ELSE NULL END, $15,
           device_id,registration_id,generation,$18,$19,$20,$21,$23 FROM sender RETURNING workspace_id),
-      advanced AS (UPDATE cloud_v2_prompt_chats SET next_sequence=$5,stopped_by_person=stopped_by_person AND $26::boolean WHERE workspace_id=$1 AND chat_id=$3
+      advanced AS (UPDATE cloud_v2_prompt_chats SET next_sequence=$5,stopped_by_person=stopped_by_person AND $26::boolean,
+        -- Between two numbers the one with the later person counts: what an agent still sends for the round before must not
+        -- undo what a person has just written. Of the same person's, a turn that a message joins keeps the higher one.
+        (agent_hand_ons,person_wrote_at)=(SELECT CASE WHEN later THEN agent_hand_ons+1 WHEN keeps THEN agent_hand_ons ELSE coalesce($27::int,0) END,
+          CASE WHEN later OR keeps THEN person_wrote_at ELSE coalesce($28::timestamptz,clock_timestamp()) END
+          FROM (SELECT $27::int IS NOT NULL AND coalesce(person_wrote_at>$28::timestamptz,false) AS later,
+            $27::int IS NOT NULL AND coalesce(person_wrote_at=$28::timestamptz,false) AND agent_hand_ons>=$27 AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox o
+              WHERE o.workspace_id=$1 AND o.chat_id=$3 AND o.state IN ${PENDING}) AS keeps) joined)
+        WHERE workspace_id=$1 AND chat_id=$3
         AND EXISTS (SELECT 1 FROM inserted) RETURNING workspace_id),
       discovered AS (INSERT INTO cloud_v2_chats(workspace_id,chat_id,row,created_by_session_id)
         SELECT $1,$3,$13,$15 FROM advanced ON CONFLICT DO NOTHING),
@@ -286,7 +297,7 @@ export class CloudV2PromptOutbox {
         options?.device?.deviceId ?? null, options?.device?.registrationId ?? null,
         authority?.authentication?.sessionId ?? null, options?.senderCredential?.kind ?? null, options?.senderCredential?.credentialId ?? null,
         options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null,
-        authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true, fromAgent]);
+        authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);
       await options?.authorize?.(tx);
       return { receipt, replay: false, createdBySessionId: options?.createdBySessionId ?? null, steer: payload.mode === "steer" };
