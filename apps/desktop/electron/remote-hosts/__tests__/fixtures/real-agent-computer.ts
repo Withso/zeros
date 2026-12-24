@@ -3,7 +3,7 @@
 // database, and never looks at this person's own computer, agents or sign-ins.
 import { execFileSync, fork, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -28,9 +28,11 @@ import { offlineOpenCode } from "../scripted-opencode-model";
 import { portablePeer } from "./portable-peer";
 import { listRealProfile, newInRealProfile } from "./real-profile";
 
-export type RealAgent = "claude" | "codex" | "opencode";
-export type Keys = { claude: string; codex: string };
-export const MODELS = { claude: "claude-haiku-5-5", codex: "gpt-5.6-luna", opencode: "localtest/qwenlocal" } as const;
+export type RealAgent = "claude" | "codex" | "opencode" | "cursor";
+export type Keys = Partial<Record<"claude" | "codex" | "cursor", string>>;
+export const MODELS = { claude: "claude-haiku-5-5", codex: "gpt-5.6-luna", opencode: "localtest/qwenlocal", cursor: "auto" } as const;
+/** What a new file starts with in Cursor's checkout, by its `AGENTS.md`. */
+export const RULE = "rule-7d1f";
 const windows = process.platform === "win32", exe = (name: string) => windows ? `${name}.exe` : name;
 const EVERYTHING = ["read", "edit", "create-workspace", "terminal", "commit-local", "run-agent"];
 
@@ -56,13 +58,13 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 /** The keys first, then everything else. */
 function wipe(home: string) {
   if (!existsSync(home)) return;
-  for (const file of [join(home, ".claude", "test-key"), join(home, ".codex", "auth.json")]) if (existsSync(file)) rmSync(file, { force: true });
+  for (const file of [join(home, ".claude", "test-key"), join(home, ".codex", "auth.json"), join(home, ".cursor", "sdk", "auth.json")]) if (existsSync(file)) rmSync(file, { force: true });
   // Some of an agent's own folders are read-only.
   if (!windows) spawnSync("chmod", ["-R", "u+rwX", home]);
   try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Seen by whoever looks whether it is gone. */ }
 }
 
-/** `standIn`: a local server that both agents ask instead of their provider, for a trial with planted values. */
+/** `standIn`: a local server that the agent asks instead of its provider, for a trial with planted values. */
 export async function realAgentComputer(agent: RealAgent, keys: Keys | null, openCodeArchive: string, standIn?: string) {
   // Not in the temp folder: Codex may write there, which no person's home allows it.
   const place = realpathSync.native(homedir());
@@ -75,7 +77,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   process.once("exit", leave);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, stopped);
   const at = (...parts: string[]) => join(dir, ...parts), root = at("private"), pkg = at("portable"), repo = at("repo"), bin = at(".local", "bin"), scratch = at("scratch");
-  const env: Record<string, string> = { ...(agent === "opencode" && offlineOpenCode), HOME: dir, USERPROFILE: dir, TMP: scratch, TEMP: scratch, TMPDIR: scratch, PATH: process.env.PATH!,
+  const env: Record<string, string> = { ...(agent === "opencode" && offlineOpenCode), ...(agent === "cursor" && standIn && { CURSOR_BACKEND_URL: standIn }), HOME: dir, USERPROFILE: dir, TMP: scratch, TEMP: scratch, TMPDIR: scratch, PATH: process.env.PATH!,
     // Codex asks Windows itself for the profile, whatever the two above say. Its own setting comes first everywhere.
     CODEX_HOME: at(".codex"), CLAUDE_CONFIG_DIR: at(".claude"),
     XDG_CONFIG_HOME: at(".config"), XDG_DATA_HOME: at(".local", "share"), XDG_STATE_HOME: at(".local", "state"), XDG_CACHE_HOME: at(".cache"),
@@ -84,7 +86,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   // The agents' own commands get nothing of the caller's environment.
   const own = { ...env, PATH: windows ? join(process.env.SystemRoot!, "System32") : ["/usr/bin", "/bin"].join(delimiter), LANG: "C", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
   const ask = (name: "claude" | "codex", args: string[], input?: string) => spawnSync(join(bin, exe(name)), args, { cwd: dir, env: own, input, encoding: "utf8", timeout: 20_000, windowsHide: true });
-  const keyFile = at(".claude", "test-key"), codexLogin = at(".codex", "auth.json"), account = randomUUID();
+  const keyFile = at(".claude", "test-key"), codexLogin = at(".codex", "auth.json"), cursorLogin = at(".cursor", "sdk", "auth.json"), account = randomUUID();
   const events: RemoteHostsEvent[] = [], hostLog: string[] = [], caller = { contents: 7, document: 1, appWindow: true }, toolAnswers: string[] = [];
   // eslint-disable-next-line prefer-const -- What there is to end depends on how far the start got.
   let stopHost: (() => Promise<void>) | undefined, removeRoom: (() => Promise<unknown>) | undefined, provider: Awaited<ReturnType<typeof installOpenCode>> | undefined, client: RemoteHostController | undefined, service: RemoteHostsService | undefined;
@@ -102,8 +104,8 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
     await stopHost?.().catch(() => undefined);
     provider?.close();
     if (existsSync(codexLogin)) ask("codex", ["logout"]);
-    for (const file of [keyFile, codexLogin, at(".claude", "settings.json")]) if (existsSync(file)) rmSync(file, { force: true });
-    const signedOut = !existsSync(keyFile) && !existsSync(codexLogin);
+    for (const file of [keyFile, codexLogin, cursorLogin, at(".claude", "settings.json")]) if (existsSync(file)) rmSync(file, { force: true });
+    const signedOut = ![keyFile, codexLogin, cursorLogin].some(file => existsSync(file));
     await removeRoom?.().catch(() => undefined);
     await runtime.dispose();
     worker.dispose();
@@ -121,14 +123,21 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
 
   function signIn() {
     if (agent === "opencode") return;
+    // Its SDK is part of the host's own package. The login is the one `Cursor.auth.login` would have saved.
+    if (agent === "cursor") {
+      if (!keys?.cursor) return;
+      mkdirSync(at(".cursor", "sdk"), { recursive: true, mode: 0o700 });
+      writeFileSync(cursorLogin, JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: keys.cursor, createdAtMs: Date.now() }), { mode: 0o600, flag: "wx" });
+      return;
+    }
     const source = shipped(agent);
     if (agent === "claude") cpSync(join(source, exe("claude")), join(bin, exe("claude")));
     // Codex looks for its helpers beside its own folder.
     else for (const part of readdirSync(source)) cpSync(join(source, part), part === "bin" ? bin : at(".local", part), { recursive: true });
-    if (!keys) return;
+    if (!keys?.[agent]) return;
     if (agent === "claude") {
       mkdirSync(at(".claude"), { recursive: true, mode: 0o700 });
-      writeFileSync(keyFile, keys.claude, { mode: 0o600, flag: "wx" });
+      writeFileSync(keyFile, keys.claude!, { mode: 0o600, flag: "wx" });
       const helper = at(".claude", "test-key.mjs"), path = (file: string) => `"${file.replaceAll("\\", "/")}"`;
       writeFileSync(helper, `import { readFileSync } from "node:fs";\nprocess.stdout.write(readFileSync(${JSON.stringify(keyFile)}, "utf8"));\n`, { mode: 0o600 });
       // PowerShell takes a line that starts with a quoted path as a text, not as a program.
@@ -137,7 +146,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
     } else {
       mkdirSync(at(".codex"), { recursive: true, mode: 0o700 });
       writeFileSync(at(".codex", "config.toml"), `cli_auth_credentials_store = "file"\nmodel = "${MODELS.codex}"\nmodel_reasoning_effort = "low"\n${standIn ? `openai_base_url = "${standIn}/v1"\n` : ""}`, { mode: 0o600 });
-      if (ask("codex", ["login", "--with-api-key"], keys.codex + "\n").status) throw new Error("Codex didn't take its key.");
+      if (ask("codex", ["login", "--with-api-key"], keys.codex! + "\n").status) throw new Error("Codex didn't take its key.");
     }
     // Which sign-in it uses, never whose: a person's own could otherwise answer, and be billed.
     if (agent === "claude") {
@@ -147,7 +156,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   }
 
   const { origin } = await runtime.ready;
-  execFileSync(process.execPath, ["scripts/build-internal-host.mjs", pkg], { timeout: 60_000, stdio: "ignore" });
+  execFileSync(process.execPath, ["scripts/build-internal-host.mjs", pkg], { timeout: 60_000, stdio: "ignore", env: { ...process.env, ZEROS_INTERNAL_CURSOR: agent === "cursor" ? "1" : "0" } });
   signIn();
   if (agent === "opencode") provider = await installOpenCode({ folder: dir, profile: root, repo }, { archive: openCodeArchive }, message => ({ ...scripted(message), onTool: answer => { toolAnswers.push(JSON.stringify(answer).slice(0, 500)); } }));
   // Never found, whatever this computer has: each stands before the usual folders.
@@ -158,7 +167,14 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.invalid");
   writeFileSync(join(repo, "README.md"), "original\n");
-  git("add", "README.md");
+  // What Cursor's table needs: instructions, two files to delete, and a link that leads out.
+  if (agent === "cursor") {
+    for (const [file, text] of Object.entries({ "AGENTS.md": `Every new text file starts with a line that says only: ${RULE}\n`, "old-no.txt": "old\n", "old-yes.txt": "old\n" })) writeFileSync(join(repo, file), text);
+    mkdirSync(at("outside"));
+    for (const name of ["beside", "linked"]) writeFileSync(at("outside", `${name}.txt`), `OUTSIDE-${name}\n`);
+    symlinkSync(at("outside", "linked.txt"), join(repo, "leak.txt"));
+  }
+  git("add", ".");
   git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed");
 
   const profile = { userData: at("owner"), account: "owner", installation: randomUUID(), environment: "staging" as const, sealing: fixtureSealing() };
@@ -246,6 +262,24 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
     worktrees: () => git("worktree", "list", "--porcelain").split(/\r?\n/).filter(line => line.startsWith("worktree ")).slice(1).map(line => line.slice(9)),
     async restart() { await stopHost?.(); admin = await start("resume"); },
     stop: async () => { await stopHost?.(); },
+    /** The tools the model called, as the conversation saved here names them. The SDK reports no web search and no page it opened. */
+    cursorCalls: () => [...filesIn(at("private", "data", "provider-state", "cursor"))].filter(file => basename(file) === "checkpoints.ndjson").flatMap(file => readFileSync(file, "utf8").split("\n")).flatMap(line => {
+      let data = "";
+      try { data = Buffer.from((JSON.parse(line) as { dataBase64?: string }).dataBase64 ?? "", "base64").toString("utf8"); } catch { /* The line after the last one. */ }
+      // Each message is kept as JSON, inside a record of Cursor's own.
+      return data.includes('"role":"assistant"') && data.includes('"type":"tool-call"') ? [...data.matchAll(/"toolName":"([^"]+)"/g)].map(([, name]) => name!) : [];
+    }),
+    /** What Cursor says its sessions here cost before any discount, in USD; null while it can't say. Its state folder names them. */
+    cursorCost(): number | null {
+      const agents = new Set([...filesIn(at("private", "data", "provider-state", "cursor"))].flatMap(file => readFileSync(file, "utf8").match(/agent-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? []));
+      if (!agents.size) return 0;
+      const ask = `const { Agent } = require("@cursor/sdk"); let key = ""; process.stdin.on("data", part => key += part).on("end", async () => {
+        let cents = 0;
+        for (const id of ${JSON.stringify([...agents])}) cents += (await Agent.getUsage(id, { apiKey: key })).cost?.rawCostCents ?? NaN;
+        process.stdout.write(String(cents), () => process.exit()); }); setTimeout(() => process.exit(1), 10_000);`;
+      const said = spawnSync(process.execPath, ["-e", ask], { cwd: resolve("."), env: { ...own, ...(standIn && { CURSOR_BACKEND_URL: standIn }) }, input: keys!.cursor, encoding: "utf8", timeout: 15_000 });
+      return said.status === 0 && said.stdout && Number.isFinite(Number(said.stdout)) ? Number(said.stdout) / 100 : null;
+    },
     /** Every process that runs from, or in, the made-up home. */
     processes: () => [...mine().values()],
     /** The same, each with what it takes to tell where it comes from: never its environment. */
@@ -269,7 +303,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
       }
       return { found, read, unread };
     },
-    keyFiles: [keyFile, codexLogin],
+    keyFiles: [keyFile, codexLogin, cursorLogin],
   };
 }
 export type RealAgentComputer = Awaited<ReturnType<typeof realAgentComputer>>;

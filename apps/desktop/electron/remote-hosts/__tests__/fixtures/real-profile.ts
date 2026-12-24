@@ -4,7 +4,7 @@ import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 
-const AGENT = /claude|anthropic|codex|openai|opencode/i;
+const AGENT = /claude|anthropic|codex|openai|opencode|cursor/i;
 /** The profile as the system names it, and as this process was told. */
 const homes = () => [...new Set([userInfo().homedir, homedir()])];
 const names = (folder: string) => { try { return readdirSync(folder); } catch { return []; } };

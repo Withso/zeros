@@ -122,7 +122,7 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
     const exec = async (tool: keyof typeof EXEC, args: Message) => {
       const id = next++, call = `call-${randomUUID()}`, [field, callId] = EXEC[tool];
       // The client starts nothing that changes something before it has stored that the call is pending.
-      send({ 3: { 4: JSON.stringify({ role: "assistant", content: [{ type: "tool-call", toolCallId: call }] }) } });
+      send({ 3: { 4: JSON.stringify({ role: "assistant", content: [{ type: "tool-call", toolCallId: call, toolName: tool }] }) } });
       const raw = await new Promise<Buffer | null>(resolve => {
         answers.set(id, resolve);
         send({ 2: { 1: id, 15: `exec-${id}`, [field]: { ...args, [callId]: call } } });
