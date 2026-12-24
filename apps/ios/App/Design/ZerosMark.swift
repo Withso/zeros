@@ -122,8 +122,8 @@ struct StartScreen: View {
         .contentShape(.rect)
         .onTapGesture { skipped = true }
         .task {
-            // The launch screen has already shown the mark at rest.
-            await pass(0.08) { skipped && ready() }
+            // iOS fades the launch screen's still mark out over this one: the rows wait until it is gone.
+            await pass(0.3) { skipped && ready() }
             while !Task.isCancelled {
                 if !reduceMotion, !skipped {
                     weaves += 1

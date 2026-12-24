@@ -62,6 +62,8 @@ private struct SessionRoot: View {
                     }
                 }
                 .scaleEffect(start == .playing || still ? 1 : 1.04)
+                // Faded as one picture: apart, its ground would dim the mark that stays below.
+                .compositingGroup()
                 .opacity(start == .playing ? 1 : 0)
                 .animation(.easeOut(duration: 0.18), value: start)
                 .allowsHitTesting(start == .playing)
