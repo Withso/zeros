@@ -363,7 +363,9 @@ final class WorkspaceStore {
 
     private func readUnread(_ copy: SavedCopy) {
         unreadRead = Task { [weak self] in
-            let saved = await copy.unread()
+            let saved: WorkspaceUnread?
+            // A copy that can't be read is left as it is: this launch saves nothing over it.
+            do { saved = try await copy.unread() } catch { return }
             guard let self, self.valid else { return }
             self.unreadRead = nil
             if let saved { self.unread.restore(saved, heard: self.live, onScreen: self.onScreen) }
@@ -609,12 +611,16 @@ final class WorkspaceStore {
     }
 
     /// A new session in this workspace, under a new id. The server creates it with its first message, as on the Mac. One
-    /// started earlier whose words were never sent opens again instead: no list names it.
-    func startSession(in key: ChatCacheKey.Workspace) -> ChatCacheKey? {
+    /// started earlier whose words were never sent opens again instead, as no list names it, but not from itself.
+    func startSession(in key: ChatCacheKey.Workspace, from current: String? = nil) -> ChatCacheKey? {
         guard canStartSession(in: key) else { return nil }
-        let listed = sessions(in: key)?.value.map { Set($0.chats.map(\.id)) }
-        let left = listed.flatMap { drafts.unlisted(in: key.workspaceID, listed: $0) }
-        let chat = ChatCacheKey(workspace: key, chatID: left ?? uuid().uuidString.lowercased())
+        var chat = ChatCacheKey(workspace: key, chatID: uuid().uuidString.lowercased())
+        if let list = sessions(in: key)?.value,
+           let left = drafts.unlisted(in: key.workspaceID, listed: Set(list.chats.map(\.id) + [current].compactMap(\.self))) {
+            let earlier = ChatCacheKey(workspace: key, chatID: left)
+            // A deleted session takes no more messages: what you wrote there goes on in the new one.
+            if list.chatDeletions.contains(left) { drafts.move(from: earlier, to: chat) } else { chat = earlier }
+        }
         started.insert(chat)
         return chat
     }

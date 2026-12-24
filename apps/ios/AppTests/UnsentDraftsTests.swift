@@ -75,11 +75,80 @@ import ZerosCore
         #expect(drafts.unlisted(in: "Other", listed: []) == nil)
     }
 
-    @Test func accessThatEndedLeavesNothingBehind() async {
+    @Test func spacesAloneAreNoMessage() async {
+        let first = launch()
+        first.keep(" \n", files: false, for: chat("a"))
+        #expect(!first.contains("workspace") && first.unlisted(in: "Workspace", listed: []) == nil)
+        await first.settled()
+        let second = launch()
+        await second.restore()
+        #expect(second.text(chat("a")).isEmpty)
+    }
+
+    /// Words saved over a copy that couldn't be read would take those of the workspace's other chats with them.
+    @Test func aFailedReadOfTheSavedCopyLosesNobodysWords() async {
+        let first = launch()
+        first.keep("Fix the menu", files: false, for: chat("a"))
+        await first.settled()
+
+        let flaky = FailsOnce("drafts", base: journal)
+        let second = UnsentDrafts(copy: SavedCopy(journal: flaky, owner: owner))
+        second.keep("Then", files: false, for: chat("b"))
+        await second.settled()
+        #expect(second.text(chat("b")) == "Then")
+        second.keep("Then the row", files: false, for: chat("b"))
+        await second.settled()
+
+        let third = launch()
+        await third.restore()
+        #expect(third.text(chat("a")) == "Fix the menu" && third.text(chat("b")) == "Then the row")
+    }
+
+    @Test func accessThatEndedLeavesNothingBehind() async throws {
         let drafts = launch()
         drafts.keep("Fix the menu", files: false, for: chat("a"))
         drafts.keep("Fix the row", files: false, for: chat("a", in: "other"))
+        await drafts.settled()
         drafts.forget("Workspace")
         #expect(drafts.workspaces == ["other"] && drafts.text(chat("a")).isEmpty)
+        // Nor on disk, whatever a screen still open saves after it.
+        try await journal.purge(owner.workspace("Workspace"))
+        drafts.keep("Fix", files: false, for: chat("a"))
+        await drafts.settled()
+        let next = launch()
+        await next.restore()
+        #expect(next.workspaces == ["other"] && next.text(chat("a")).isEmpty)
+    }
+}
+
+/// A journal whose first read of this name fails.
+actor FailsOnce: SavedReadJournal {
+    private let base: any SavedReadJournal
+    private var failing: String?
+
+    init(_ name: String, base: any SavedReadJournal) {
+        failing = name
+        self.base = base
+    }
+
+    private func check(_ name: String) throws {
+        guard name == failing else { return }
+        failing = nil
+        throw CocoaError(.fileReadUnknown)
+    }
+
+    func savedRead(_ name: String, in scope: SavedReadScope, of account: ChatCacheKey.Account) async throws -> SavedRead? {
+        try check(name)
+        return try await base.savedRead(name, in: scope, of: account)
+    }
+
+    func savedReads(_ name: String, inWorkspacesOf organizationID: String,
+                    of account: ChatCacheKey.Account) async throws -> [String: SavedRead] {
+        try check(name)
+        return try await base.savedReads(name, inWorkspacesOf: organizationID, of: account)
+    }
+
+    func save(_ changes: [SavedReadChange], of account: ChatCacheKey.Account, at date: Date) async throws {
+        try await base.save(changes, of: account, at: date)
     }
 }

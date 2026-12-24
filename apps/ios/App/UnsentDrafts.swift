@@ -12,7 +12,7 @@ final class UnsentDrafts {
     @ObservationIgnored private var texts: [String: [String: String]] = [:]
     @ObservationIgnored private var files: [String: Set<String>] = [:]
     @ObservationIgnored private var unsaved: Set<String> = []
-    @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var reading: Task<Bool, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
     private let copy: SavedCopy?
     private let now: () -> Date
@@ -38,24 +38,38 @@ final class UnsentDrafts {
     }
 
     /// A chat with words here that `listed` doesn't name: a session started on this phone whose first message was never
-    /// sent, so nothing else leads back to it.
+    /// sent, so nothing else leads back to it, or one deleted elsewhere.
     func unlisted(in workspace: String, listed: Set<String>) -> String? {
-        texts[workspace.lowercased()]?.filter { !$0.value.isEmpty && !listed.contains($0.key) }.keys.min()
+        texts[workspace.lowercased()]?.filter { Self.says($0.value) && !listed.contains($0.key) }.keys.min()
     }
 
-    /// Reads what earlier launches kept. What was typed in this one stays.
-    func restore() async {
-        guard let copy else { return }
+    func move(from old: ChatCacheKey, to new: ChatCacheKey) {
+        keep(text(old), files: false, for: new)
+        keep("", files: false, for: old)
+    }
+
+    /// Spaces and line breaks alone are no message, as on the Mac.
+    private static func says(_ text: String) -> Bool { text.contains { !$0.isWhitespace } }
+
+    /// Reads what earlier launches kept. What was typed in this one stays. False when it can't be read now: the next
+    /// change tries again.
+    @discardableResult func restore() async -> Bool {
+        guard let copy else { return true }
         let task = reading ?? Task { [weak self] in
-            let saved = await copy.drafts()
-            guard let self else { return }
+            let saved = try? await copy.drafts()
+            guard let self else { return false }
+            guard let saved else {
+                self.reading = nil
+                return false
+            }
             for (id, chats) in saved {
                 self.texts[id] = chats.merging(self.texts[id] ?? [:]) { $1 }
                 self.count(id)
             }
+            return true
         }
         reading = task
-        await task.value
+        return await task.value
     }
 
     /// Access to the workspace ended: the account's store drops its copy, with everything else of the workspace.
@@ -68,7 +82,7 @@ final class UnsentDrafts {
     }
 
     private func count(_ id: String) {
-        let some = files[id]?.isEmpty == false || texts[id]?.values.contains { !$0.isEmpty } == true
+        let some = files[id]?.isEmpty == false || texts[id]?.values.contains(where: Self.says) == true
         guard some != workspaces.contains(id) else { return }
         if some { workspaces.insert(id) } else { workspaces.remove(id) }
     }
@@ -77,11 +91,12 @@ final class UnsentDrafts {
     private func save() {
         guard let copy, saving == nil else { return }
         saving = Task {
-            await restore()
+            defer { saving = nil }
+            // Saved over a copy that wasn't read, a workspace's record would lose the words of its other chats.
+            guard await restore() else { return }
             while let id = unsaved.popFirst() {
-                await copy.save(drafts: (texts[id] ?? [:]).filter { !$0.value.isEmpty }, of: id, at: now())
+                await copy.save(drafts: (texts[id] ?? [:]).filter { Self.says($0.value) }, of: id, at: now())
             }
-            saving = nil
         }
     }
 

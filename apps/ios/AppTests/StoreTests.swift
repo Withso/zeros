@@ -62,13 +62,13 @@ struct StoreTests {
         let me = try await fixture.identity(for: FixtureTransport.account)
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
         let transport = ListTransport { try await fixture.workspaces($0, query: $1) }
-        func launch() async -> WorkspaceStore {
+        func launch(_ journal: any SavedReadJournal) async -> WorkspaceStore {
             let store = WorkspaceStore(owner: owner, transport: transport, now: { .now }, saved: journal)
             await store.unreadRestored()
             await store.load()
             return store
         }
-        let first = await launch()
+        let first = await launch(journal)
         let row = try #require(first.documents.first { !$0.machineFailed && !$0.setupFailed })
         let id = row.id.lowercased()
         first.setLive([id: ["chat": .working]])
@@ -76,17 +76,23 @@ struct StoreTests {
         #expect(first.status(of: row) == .working)
         await first.savesSettled()
 
-        let second = await launch()
+        let second = await launch(journal)
         #expect(second.status(of: row) == .idle)
         second.setLive([id: [:]])
         #expect(second.status(of: row) == .needsYou)
         await second.savesSettled()
 
-        let third = await launch()
+        // One that can't read what was kept leaves it for the next.
+        let unreadable = await launch(FailsOnce("unread", base: journal))
+        #expect(unreadable.status(of: row) == .idle)
+        unreadable.setLive(["other": ["chat": .working]])
+        await unreadable.savesSettled()
+
+        let third = await launch(journal)
         #expect(third.status(of: row) == .needsYou)
         third.showing(row.id)
         await third.savesSettled()
-        #expect(await launch().status(of: row) == .idle)
+        #expect(await launch(journal).status(of: row) == .idle)
     }
 
     /// The turn ended and the machine went to sleep while the stream was away: a list read since then says so.
@@ -683,6 +689,33 @@ struct StoreTests {
         #expect(store.documents.count == 2 && store.documents.contains { $0.id == document.id })
         #expect(await transport.queries.map(\.cursor) == [nil, "next+1", nil])
         #expect(await transport.queries.map(\.archived) == [.exclude, .exclude, .only])
+    }
+
+    /// "New session" goes back to one started here whose words were never sent, but not from itself, and carries the
+    /// words of a deleted one into a new one.
+    @Test func aNewSessionTakesUpWordsNeverSent() async throws {
+        let fixture = FixtureTransport()
+        let me = try await fixture.identity(for: FixtureTransport.account)
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: try #require(me.organizations.first?.id))
+        let transport = ListTransport { try await fixture.workspaces($0, query: $1) }, drafts = UnsentDrafts()
+        let store = WorkspaceStore(owner: owner, transport: transport, now: { .now }, drafts: drafts)
+        await store.load()
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        await store.loadSessions(in: workspace)
+        let listed = try #require(store.sessions(in: workspace)?.value?.chats.first)
+        drafts.keep("In a listed session", files: false, for: ChatCacheKey(workspace: workspace, chatID: listed.id))
+
+        let first = try #require(store.startSession(in: workspace))
+        #expect(first.chatID != listed.id)
+        drafts.keep("Fix the menu", files: false, for: first)
+        #expect(store.startSession(in: workspace) == first)
+        let second = try #require(store.startSession(in: workspace, from: first.chatID))
+        #expect(second != first && drafts.text(second).isEmpty)
+
+        await transport.delete(first.chatID)
+        await store.loadSessions(in: workspace, fresh: true)
+        let third = try #require(store.startSession(in: workspace))
+        #expect(third != first && drafts.text(third) == "Fix the menu" && drafts.text(first).isEmpty)
     }
 
     @Test func aSessionStartedHereOpensBeforeTheServerListsItAndFindsItsSummaryOnceAccepted() async throws {
@@ -1490,6 +1523,32 @@ struct StoreTests {
         #expect(registry.store(for: key)?.place == nil)
     }
 
+    /// What you wrote and didn't send comes back with the chat after a relaunch, until access to its workspace ends.
+    @Test func aChatOpensWithTheWordsLeftInItBefore() async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
+        let journal = GRDBChatCache.inMemory()
+        let key = ChatCacheKey(workspace: owner.workspace("one"), chatID: "chat")
+        func launch() -> (ChatRegistry, UnsentDrafts) {
+            let drafts = UnsentDrafts(copy: SavedCopy(journal: journal, owner: owner))
+            return (ChatRegistry(owner: owner, cache: journal, transport: FixtureTransport(), metadata: { _ in nil },
+                                 drafts: drafts), drafts)
+        }
+        let (first, written) = launch()
+        try #require(first.store(for: key)).draft = "Fix the menu"
+        await written.settled()
+
+        let (second, kept) = launch()
+        // Opened before the saved copy is read.
+        let open = try #require(second.store(for: key))
+        #expect(open.draft.isEmpty)
+        await second.restoreDrafts()
+        #expect(open.draft == "Fix the menu")
+        second.invalidate(workspace: key.workspace)
+        // A late write from the old screen keeps nothing either.
+        open.draft = "Fix the row"
+        #expect(kept.workspaces.isEmpty && second.store(for: key)?.draft.isEmpty == true)
+    }
+
     @Test func transcriptLoadsOnlyTailUntilAskedAndNeverDuplicatesOpening() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
         let key = ChatCacheKey(workspace: owner.workspace(FixtureTransport.refusedLinkID), chatID: "chat-2")
@@ -1927,8 +1986,16 @@ private actor ListTransport: ShellTransport {
         try await FixtureTransport().repositories(owner)
     }
 
+    private var deleted: [String] = []
+    func delete(_ chat: String) { deleted.append(chat) }
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
-        try await FixtureTransport().sessions(workspace)
+        let reply = try await FixtureTransport().sessions(workspace)
+        var body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(reply)) as? [String: Any])
+        var result = try #require(body["result"] as? [String: Any])
+        result["chatDeletions"] = deleted
+        body["result"] = result
+        return try JSONDecoder().decode(CloudHistoryReply<CloudChatListResult>.self,
+                                        from: JSONSerialization.data(withJSONObject: body))
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {

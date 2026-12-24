@@ -96,8 +96,8 @@ nonisolated struct SavedCopy: Sendable {
     }
 
     /// The workspaces with a finish nobody has seen on this phone, and the chats at work when last heard of.
-    @concurrent func unread() async -> WorkspaceUnread? {
-        guard let read = try? await journal.savedRead(Self.unread, in: organization, of: owner.account) else { return nil }
+    @concurrent func unread() async throws -> WorkspaceUnread? {
+        guard let read = try await journal.savedRead(Self.unread, in: organization, of: owner.account) else { return nil }
         return try? JSONDecoder().decode(WorkspaceUnread.self, from: read.value)
     }
 
@@ -107,9 +107,9 @@ nonisolated struct SavedCopy: Sendable {
     }
 
     /// The words not sent yet, by lowercase workspace id and chat.
-    @concurrent func drafts() async -> [String: [String: String]] {
-        let saved = try? await journal.savedReads(Self.drafts, inWorkspacesOf: owner.organizationID, of: owner.account)
-        return (saved ?? [:]).compactMapValues { try? JSONDecoder().decode([String: String].self, from: $0.value) }
+    @concurrent func drafts() async throws -> [String: [String: String]] {
+        try await journal.savedReads(Self.drafts, inWorkspacesOf: owner.organizationID, of: owner.account)
+            .compactMapValues { try? JSONDecoder().decode([String: String].self, from: $0.value) }
     }
 
     @concurrent func save(drafts: [String: String], of id: String, at date: Date) async {

@@ -232,7 +232,7 @@ struct TranscriptScreen: View {
         Menu {
             if workspaces.canStartSession(in: key) {
                 Button {
-                    if let next = workspaces.startSession(in: key) { select(next) }
+                    if let next = workspaces.startSession(in: key, from: store.key.chatID) { select(next) }
                 } label: {
                     Label { Text("New session") } icon: { Image("lucide-square-pen") }
                 }

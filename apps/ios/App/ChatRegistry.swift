@@ -251,12 +251,12 @@ final class ChatRegistry {
                               now: now)
         store.place = places[key]
         store.draft = drafts.text(key)
-        store.drafted = { [weak self] text, files in
-            guard let self, self.valid else { return }
+        // A store whose access ended, or one this registry no longer holds, keeps nothing.
+        store.drafted = { [weak self, weak store] text, files in
+            guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.drafts.keep(text, files: files, for: key)
         }
         store.sender.lastLive = lastLive[key]
-        // A store whose access ended, or one this registry no longer holds, keeps nothing.
         store.keepsPlace = { [weak self, weak store] place in
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.places[key] = place
