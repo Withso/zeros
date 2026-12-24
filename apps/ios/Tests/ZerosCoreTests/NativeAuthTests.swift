@@ -239,9 +239,11 @@ private struct Harness {
     let cache = GRDBChatCache.inMemory()
     func actor(now: @escaping @Sendable () -> Date = Date.init,
                events: (@Sendable (URLRequest, EventObserver) async throws -> SecurityEventEnd)? = nil,
+               sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil,
                savedIdentity: @escaping @Sendable (ChatCacheKey.Account) async -> CloudMeResponse? = { _ in nil }) -> AuthSession {
         AuthSession(config: .init(channel: .alpha, version: "1.2.3", clientID: script.client),
-                    vault: vault, cache: cache, send: script.send, events: events, now: now, sleep: { await script.slept($0) },
+                    vault: vault, cache: cache, send: script.send, events: events, now: now,
+                    sleep: sleep ?? { await script.slept($0) },
                     savedIdentity: savedIdentity)
     }
 
@@ -1386,5 +1388,70 @@ struct NativeAuthTests {
             #expect(await h.script.revokes - revokes == first, "nothing went after it")
         }
         if read == 15 { #expect(h.vault.failedReads == 0, "the reads tried cover the whole check") }
+    }
+
+    /// A renewal the Keychain can't keep has still replaced the one before it: the next renewal, or a sign-out, goes
+    /// with the new one.
+    @Test(arguments: [false, true]) func aRenewalTheKeychainCouldNotKeepIsNotLost(signingOut: Bool) async throws {
+        let h = Harness(), clock = LoginClock()
+        let session = h.actor(now: { clock.now() })
+        try await h.login(session)
+        clock.advance(7200)
+        h.vault.failWrites(true)
+        await #expect(throws: AuthFailure.storage) { _ = try await h.list(session) }
+        h.vault.failWrites(false)
+        if signingOut {
+            #expect(try await session.signOutOutcome(.current) == .revoked)
+            #expect(await !h.script.staleRevoke)
+        } else {
+            _ = try await h.list(session)
+            let rotation = await h.script.rotation
+            #expect(try h.vault.read()?.active?.refresh == rotation)
+        }
+        #expect(await h.script.grants == 3)
+    }
+
+    /// Signing out renews a sign-in opened on the saved copy itself. A check started beside it, or one that was still
+    /// waiting for an owed sign-out, never renews it too.
+    @Test(arguments: [false, true]) func aCheckNeverRenewsASignInBeingSignedOut(waiting: Bool) async throws {
+        let h = Harness()
+        let session = try await h.openOnTheSavedCopyOwingSignOutEverywhere()
+        await h.script.holdRevokes(true, scope: "all")
+        var check = Task { try await session.verify() }
+        try await waitUntil { await h.script.waitingRevokes == 1 }
+        let grants = await h.script.grants
+        await h.script.holdGrants(true)
+        let leaving = Task { try await session.signOutOutcome(.current) }
+        try await waitUntil { await h.script.waitingGrants == 1 }
+        await h.script.holdRevokes(false)
+        await h.script.releaseRevokes()
+        if !waiting {
+            _ = await check.result
+            check = Task { try await session.verify() }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await h.script.waitingGrants == 1)
+        await h.script.holdGrants(false)
+        await h.script.releaseGrants()
+        #expect(try await leaving.value == .revoked)
+        await #expect(throws: AuthFailure.signedOut) { _ = try await check.value }
+        #expect(await h.script.grants == grants + 1)
+        #expect(try h.vault.read()?.active == nil)
+    }
+
+    /// The provider can ask a renewal to wait many minutes. Signing out ends that wait.
+    @Test(.timeLimit(.minutes(1))) func signingOutDoesNotWaitOutARenewalsRetryAfter() async throws {
+        let h = Harness(), clock = LoginClock(), waits = Tally()
+        let session = h.actor(now: { clock.now() }, sleep: { _ in
+            waits.add()
+            try await Task.sleep(for: .seconds(600))
+        })
+        try await h.login(session)
+        clock.advance(7200)
+        await h.script.setLimit(1)
+        let read = Task { try await h.list(session) }
+        try await waitUntil { waits.count == 1 }
+        #expect(try await session.signOutOutcome(.current) == .revoked)
+        await #expect(throws: AuthFailure.signedOut) { _ = try await read.value }
     }
 }

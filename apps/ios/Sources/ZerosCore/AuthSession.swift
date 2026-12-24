@@ -49,6 +49,11 @@ public actor AuthSession {
     private var flight: Task<Access, Error>?
     private var wake: Task<Void, Never>?
     private var transitioning = false
+    private var signingOut = false
+    /// The wait before a refresh's next try.
+    private var backoff: Task<Void, Error>?
+    /// The sign-in as last refreshed while the Keychain couldn't keep it. The refresh token it replaced is spent.
+    private var unsaved: BoundRefresh?
     /// The tries at owed sign-outs on their way: one at each person's (`sub`) sign-outs of every session, one at the
     /// others. They never share one, so waiting for one person's never waits on another's or on the others.
     private var everywhereSends: [String: Task<Bool, Never>] = [:]
@@ -400,7 +405,10 @@ public actor AuthSession {
     /// One try, without the backoff a checked sign-in's refresh waits out: offline, a read falls back to the saved
     /// copy at once, and the app checks again later on its own schedule.
     private func savedAccess() async throws -> AuthAccess {
+        let started = generation
         try await sendOwedSignOutsBeforeCheck()
+        // A sign-out that began meanwhile spends the same single-use refresh token.
+        guard started == generation, !transitioning else { throw AuthFailure.signedOut }
         do { return try await refreshedAccess(retry: false) }
         catch let failure as AuthFailure where failure.isUpgrade { throw stopForUpgrade(failure) }
         catch AuthFailure.refused {
@@ -411,10 +419,19 @@ public actor AuthSession {
     }
 
     private func saveActive(_ bound: BoundRefresh) throws {
+        unsaved = bound
         var record = try vault.read() ?? AuthRecord()
         record.active = bound
         record.unbound = nil
         try vault.write(record)
+        unsaved = nil
+    }
+
+    /// The sign-in to refresh or sign out: the saved one, as last refreshed.
+    private func active() throws -> BoundRefresh? {
+        guard let bound = try vault.read()?.active else { return nil }
+        guard let unsaved, unsaved.account == bound.account, unsaved.sid == bound.sid else { return bound }
+        return unsaved
     }
 
     private func rotateUnbound(_ value: UnboundRefresh) async throws -> TokenReply {
@@ -433,9 +450,19 @@ public actor AuthSession {
 
     private func rotate(_ stored: BoundRefresh, retry: Bool = true) async throws -> TokenReply {
         let started = generation
-        return try await wire.grant(["grant_type": "refresh_token", "refresh_token": stored.refresh], refreshing: retry) {
+        return try await wire.grant(["grant_type": "refresh_token", "refresh_token": stored.refresh], refreshing: retry,
+                                    pause: { try await self.pause($0) }) {
             try await self.checkRotation(started)
         }
+    }
+
+    /// The provider can ask for many minutes. A sign-out ends the wait, and refreshes the sign-in itself.
+    private func pause(_ seconds: TimeInterval) async throws {
+        guard !signingOut else { throw AuthFailure.signedOut }
+        let wait = Task { try await wire.sleep(seconds) }
+        backoff = wait
+        defer { backoff = nil }
+        do { try await wait.value } catch { throw signingOut ? AuthFailure.signedOut : error }
     }
 
     private func checkRotation(_ started: UUID) throws {
@@ -513,7 +540,7 @@ public actor AuthSession {
 
     private func refresh(retry: Bool = true) async throws -> Access {
         if let flight { return try await flight.value }
-        guard let bound = try vault.read()?.active else { throw AuthFailure.signedOut }
+        guard let bound = try active() else { throw AuthFailure.signedOut }
         let started = generation
         needsRefresh = true
         func check() async throws -> Access {
@@ -722,7 +749,12 @@ public actor AuthSession {
     public func signOutOutcome(_ scope: AuthScope) async throws -> AuthSignOut {
         guard !transitioning else { throw AuthFailure.busy }
         transitioning = true
-        defer { transitioning = false }
+        signingOut = true
+        defer {
+            transitioning = false
+            signingOut = false
+        }
+        backoff?.cancel()
         if let flight { _ = try? await flight.value }
         if var unbound = try vault.read()?.unbound {
             var result: RevokeResult = .needsFreshBearer
@@ -753,7 +785,7 @@ public actor AuthSession {
         }
         // A refresh on its way can find the session already ended. Nothing is left to send the sign-out with then, so
         // only this device's holds: one of every session wasn't heard.
-        guard var bound = try vault.read()?.active else { return scope == .current ? .revoked : .refused }
+        guard var bound = try active() else { return scope == .current ? .revoked : .refused }
         var result: RevokeResult = .needsFreshBearer
         if let current, !needsRefresh, current.expiry.timeIntervalSince(now()) > 60 {
             result = await revoke(current.value, scope: scope)
@@ -809,6 +841,7 @@ public actor AuthSession {
         wake = nil
         current = nil
         saved = nil
+        unsaved = nil
         checked = nil
         cursor = nil
         terminal = nil

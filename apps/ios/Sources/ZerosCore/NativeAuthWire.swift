@@ -330,7 +330,8 @@ struct NativeAuthWire: Sendable {
         return data
     }
 
-    func grant(_ body: [String: String], refreshing: Bool,
+    /// `pause` waits before the next try, for as long as the provider asks.
+    func grant(_ body: [String: String], refreshing: Bool, pause: (@Sendable (TimeInterval) async throws -> Void)? = nil,
                beforeRetry: @Sendable () async throws -> Void = {}) async throws -> TokenReply {
         var fields = body
         fields["client_id"] = config.clientID
@@ -356,7 +357,7 @@ struct NativeAuthWire: Sendable {
                 let delay = http?.retryAfter ?? Double(attempt)
                 // Do not truncate a long Retry-After and retry earlier than the provider allows.
                 guard delay <= 600 else { throw AuthFailure.unavailable }
-                try await sleep(delay)
+                try await (pause ?? sleep)(delay)
             }
         }
         throw AuthFailure.unavailable
