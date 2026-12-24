@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,11 +8,13 @@ import { alwaysAllowFor, setAlwaysAllowFor } from "../local-commands/device-iden
 import { LocalCommandJournal } from "../local-commands/journal";
 import { LocalCommandService, type LocalCommandServiceDeps } from "../local-commands/service";
 
+// The journal's rename is the moment a write counts.
+vi.mock("node:fs/promises", async original => { const real = await original<typeof import("node:fs/promises")>(); return { ...real, rename: vi.fn(real.rename) }; });
 const account = "55555555-5555-4555-8555-555555555555", deviceId = "7f1f6c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
 const device: LocalCommandDevice = { deviceId, registrationId: "8f1f6c1e-3b0a-4f7e-9d43-8a0b2b9c6d12", instanceId: "9f1f6c1e-3b0a-4f7e-9d43-8a0b2b9c6d13", name: "Studio", capabilities: ["local-commands-v1"] };
 const R1 = "a1111111-1111-4111-8111-111111111111", R2 = "a2222222-2222-4222-8222-222222222222";
 const directories: string[] = [];
-afterEach(async () => { vi.useRealTimers(); for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
+afterEach(async () => { vi.useRealTimers(); for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
 
 const notice = (requestId: string, extra: Partial<LocalCommandPendingNotice> = {}): LocalCommandPendingNotice => ({
   requestId, state: "pending", workspace: { id: "11111111-1111-4111-8111-111111111111", name: "w-7", title: "Fix login" }, chat: { id: "chat-1", title: "Simulator" },
@@ -257,12 +259,13 @@ describe("local command service", () => {
       heartbeatIntervalMs: 300_000, ...(features ? { features } : {}) } }) as DeviceEvent;
     const plain = [{ requestId: R1, result: { outcome: "interrupted" } }, { requestId: R2, result: { outcome: "interrupted" } }];
     const word = [{ requestId: R1, result: { outcome: "interrupted", mayHaveRun: false } }, { requestId: R2, result: { outcome: "interrupted", mayHaveRun: true } }];
-    async function restarted(deps: Partial<LocalCommandServiceDeps> = {}) {
+    async function restarted(deps: Partial<LocalCommandServiceDeps> = {}, fails = 0) {
       const root = await mkdtemp(join(tmpdir(), "local-command-service-")); directories.push(root);
       const journal = await LocalCommandJournal.open(root, account);
       await journal.begin(R1); await journal.mark(R1, "approved");
       await journal.begin(R2); await journal.mark(R2, "approved"); await journal.mark(R2, "running");
       const h = harness({ journalRoot: root }), service = new LocalCommandService({ ...h.deps, ...deps });
+      for (let failing = 0; failing < fails; failing++) vi.mocked(rename).mockRejectedValueOnce(new Error("disk full"));
       await service.start();
       await until(() => h.calls.includes("register"));
       return { ...h, root, service };
@@ -297,6 +300,29 @@ describe("local command service", () => {
       s.push(ready(["device-may-have-run-v1"]));
       await until(() => s.results.length === 2);
       expect(s.results).toEqual(plain);
+      await s.service.stop();
+    });
+    it("is recorded before a stop ends, and not begun after one", async () => {
+      const s = await restarted(), written = vi.mocked(rename).mock.calls.length;
+      let write!: () => void, stopped = false;
+      const real = vi.mocked(rename).getMockImplementation()!;
+      vi.mocked(rename).mockImplementationOnce(async (...paths) => { await new Promise<void>(resolve => { write = resolve; }); return real(...paths); });
+      s.push(ready());
+      await until(() => write);
+      const stopping = s.service.stop().then(() => { stopped = true; });
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(stopped).toBe(false);
+      write(); await stopping;
+      expect((await LocalCommandJournal.open(s.root, account)).recover()).toEqual([{ requestId: R2, outcome: "interrupted", state: "running" }]);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(vi.mocked(rename).mock.calls.length).toBe(written + 1);
+    });
+    it.each([true, false])("goes on when it can't be recorded (a paired machine: %s)", async reportsMayHaveRun => {
+      const log = vi.fn(), s = await restarted({ reportsMayHaveRun, log }, 2);
+      s.push(ready());
+      await until(() => log.mock.calls.filter(([line]) => line.startsWith("journal write failed")).length === 2);
+      s.push({ event: "request", data: notice("a3333333-3333-4333-8333-333333333333") });
+      await until(() => s.published.at(-1)?.includes("a3333333-3333-4333-8333-333333333333"));
       await s.service.stop();
     });
     it("left unsaid when the app ends before a stream opened, it is said after the next start", async () => {
