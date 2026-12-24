@@ -12,6 +12,7 @@ import { securityStreamAuthority } from "../security-events.js";
 import { AGENT_CHAIN_LIMITS, agentHandOnsAllowed, AGENT_MESSAGES_PER_HOUR, chainWorking, type AgentChain } from "./agent-hand-ons.js";
 import { askerOf, AskerSchema, type Asker } from "./agent-handover-reads.js";
 import { CloudV2AgentSchema } from "./agent-providers.js";
+import { apiInput } from "./api/contract.js";
 import type { CloudApiPrompt, CloudV2PromptOutbox } from "./prompt-outbox.js";
 import type { CloudV2RouteDeps } from "./routes.js";
 import type { CloudV2Store } from "./store.js";
@@ -226,9 +227,9 @@ export function createCloudAgentHandoverRoutes(handovers: CloudAgentHandovers): 
     return c.json(await handovers.take(c.get("user"), parsed.data.handover, parsed.data.agreed, parsed.data.organization));
   });
   app.post(`${path}/:id/stop`, async c => {
-    const id = uuid.safeParse(c.req.param("id")), by = AskerSchema.safeParse(c.req.query());
-    if (!id.success || !by.success) throw new HttpError(404, "not_found", "That work isn't here.");
-    return c.json(await handovers.stop(c.get("user"), id.data, askerOf(by.data)));
+    const id = uuid.safeParse(c.req.param("id"));
+    if (!id.success) throw new HttpError(404, "not_found", "That work isn't here.");
+    return c.json(await handovers.stop(c.get("user"), id.data, askerOf(apiInput(AskerSchema, c.req.query()))));
   });
   return app;
 }

@@ -227,7 +227,7 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     expect(await sent(handover, true, f.organizationId)).toMatchObject([200, { state: "queued", organizationId: f.organizationId }]);
     expect(await sent(handover, true, other)).toEqual(refused("no-access"));
     const stop = async (organization: string) => { const reply = await f.call(`/v1/cloud-v2/agent-handovers/${handover.handoverId}/stop?organization=${organization}`, "POST", {}, f.creator); return [reply.status, await reply.json()]; };
-    for (const wrong of [other, "everywhere"]) expect(await stop(wrong)).toMatchObject([404, { error: { code: "not_found" } }]);
+    for (const [wrong, status, code] of [[other, 404, "not_found"], ["everywhere", 400, "invalid_request"]] as const) expect(await stop(wrong)).toMatchObject([status, { error: { code } }]);
     expect((await outbox(handover.handoverId))[0].state).toBe("queued");
     expect(await stop(f.organizationId)).toEqual([200, { result: "ended" }]);
   });
@@ -236,7 +236,9 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     const handover = work(), path = `/v1/cloud-v2/agent-handovers/${handover.handoverId}/stop`; expect((await send(handover, true))[1]).toMatchObject({ state: "queued" });
     expect((await outbox(handover.handoverId))[0].sender_computer_id).toBe(MAC);
     const stop = async (query: string) => { const reply = await f.call(path + query, "POST", {}, f.creator); return [reply.status, await reply.json()]; };
-    for (const other of [randomUUID(), "mine"]) expect(await stop(`?computer=${other}`)).toMatchObject([404, { error: { message: "That work isn't here." } }]);
+    expect(await stop(`?computer=${randomUUID()}`)).toMatchObject([404, { error: { message: "That work isn't here." } }]);
+    // What this server can't read says nothing about the work, so it never sounds as if that were gone.
+    for (const query of ["?computer=mine", `?computer=${MAC}&later=1`]) expect((await stop(query))[0]).toBe(400);
     // Work from before names none, so no computer can claim it. An app from before still stops its own.
     await pool.query("UPDATE cloud_v2_prompt_outbox SET sender_computer_id=NULL WHERE sender_credential_id=$1", [handover.handoverId]);
     expect((await stop(`?computer=${MAC}`))[0]).toBe(404);
