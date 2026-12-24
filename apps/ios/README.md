@@ -5,8 +5,8 @@ signing and distribution. The offline workspace graph is available in Debug
 with the launch argument `-fixture-account`, and in previews and UI tests.
 Home sorts loaded workspaces by recent activity (or creation) without changing
 the server’s cursor. Personal filters its single mixed 200-row snapshot locally.
-New Workspace supports an editable draft and searchable repository selection;
-sending is not enabled, so the screen and its entry exist only in Debug builds.
+New Workspace creates a workspace in one of the organization's repositories and
+sends its first message.
 Release builds compile out the fixture transport and bundle no `Fixture*.json`;
 `check_release_sign_in.py` fails a Release app that carries either. ZerosCore models the
 cloud API; the app owns shared observable stores and a navigation path per window.
@@ -21,8 +21,8 @@ xcrun simctl launch booted build.zeros.ios.alpha -fixture-account
 
 Open Example workspace → Planning session, expand the tools, then use the
 title to switch to Long session or Empty session. Copy is labeled “Copy loaded
-transcript” until all indexed rows are present. This is an offline read-only
-preview; it does not fetch live history, send prompts or edit sessions.
+transcript” until all indexed rows are present. The fixture account answers from
+files in the app: what you send there reaches no server.
 Release builds do not enable the fixture account.
 
 ### Native design foundations
@@ -81,8 +81,8 @@ those tests with `TEST_RUNNER_UPDATE_CLIENT_CONTRACT=1`, and copy the file over.
 The fixture repository picker mirrors `GET /v1/cloud-v2/organizations/:org/computer/repositories`
 (`apps/control-plane/src/cloud/routes.ts:470–517`). A missing Computer, an empty
 list, and a project-backed row with no default branch are distinct. Project ID,
-level and ready-copy state stay with the selected row. Only local text attachments
-are offered; no upload, model catalog or create/send endpoint is invoked.
+level and ready-copy state stay with the selected row. The fixture
+answers creates and sends itself.
 
 A fixture link uses the installed bundle ID as its scheme:
 `<bundle-id>://workspace/<organization-uuid>/<workspace-uuid>`. Opening one
