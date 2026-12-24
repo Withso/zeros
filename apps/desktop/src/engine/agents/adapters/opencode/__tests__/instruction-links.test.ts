@@ -35,7 +35,7 @@ describe.skipIf(process.platform === "win32")("instruction files OpenCode would 
   it("finds a committed link at any depth and in any case, and names it", async () => {
     commit("docs/deep/Agents.MD", "../../../marker.md");
     await expect(openCodeOutsideInstructionLink(checkout)).resolves.toBe("docs/deep/Agents.MD");
-    await expect(openCodeDescriptor.checkCheckout!(checkout)).rejects.toThrow(
+    await expect(openCodeDescriptor.checkoutRefusal!(checkout)).resolves.toBe(
       "OpenCode can't run in this checkout: \"docs/deep/Agents.MD\" links outside it, and OpenCode would read that file as instructions. Replace the link with a plain file.");
   });
 
@@ -43,7 +43,7 @@ describe.skipIf(process.platform === "win32")("instruction files OpenCode would 
     const name = "a\nb\u001b[31m\u202ec\u0085/AGENTS.md";
     commit(name, "../../marker.md");
     await expect(openCodeOutsideInstructionLink(checkout)).resolves.toBe(name);
-    const refusal = await openCodeDescriptor.checkCheckout!(checkout).then(() => "", (error: Error) => error.message);
+    const refusal = (await openCodeDescriptor.checkoutRefusal!(checkout))!;
     expect(refusal).toContain(String.raw`"a\nb\u001b[31m\u202ec\u0085/AGENTS.md"`);
     expect([...refusal].filter(character => character.codePointAt(0)! < 0x20 || /[\u007f-\u009f\u202e]/.test(character))).toEqual([]);
     expect(shownPath("x\u2028y\u200bz")).toBe(String.raw`"x\u2028y\u200bz"`);
@@ -75,6 +75,6 @@ describe.skipIf(process.platform === "win32")("instruction files OpenCode would 
     commit("notes/README.md", "../../marker.md");
     writeFileSync(join(checkout, "AGENTS.md"), "plain");
     await expect(openCodeOutsideInstructionLink(checkout)).resolves.toBeUndefined();
-    await expect(openCodeDescriptor.checkCheckout!(checkout)).resolves.toBeUndefined();
+    await expect(openCodeDescriptor.checkoutRefusal!(checkout)).resolves.toBeUndefined();
   });
 });

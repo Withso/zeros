@@ -83,9 +83,9 @@ describe.skipIf(process.platform === "win32")("Zeros' own folder for Antigravity
 
   it("refuses an instruction file that leads outside only on a host", async () => {
     await symlink(root, path.join(checkout, "CLAUDE.md"));
-    await expect(antigravityProvider.checkCheckout!(checkout, { ZEROS_ANTIGRAVITY_HOST_DIR: dir })).rejects
-      .toThrow(`Antigravity can't run in this checkout: "CLAUDE.md" links outside it, and Antigravity would read that file as instructions. Replace the link with a plain file.`);
-    await expect(antigravityProvider.checkCheckout!(checkout, {})).resolves.toBeUndefined();
+    await expect(antigravityProvider.checkoutRefusal!(checkout, { ZEROS_ANTIGRAVITY_HOST_DIR: dir })).resolves
+      .toBe(`Antigravity can't run in this checkout: "CLAUDE.md" links outside it, and Antigravity would read that file as instructions. Replace the link with a plain file.`);
+    await expect(antigravityProvider.checkoutRefusal!(checkout, {})).resolves.toBeUndefined();
   });
 
   /** What Antigravity runs, as it runs it. */
