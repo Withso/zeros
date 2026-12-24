@@ -57,6 +57,20 @@ const FRAME_PLAY_MIN_PIXELS = 64;
 const FRAME_NAME_BUDGET = 64;
 const CROWDED_FRAME_NAME_MIN_PIXELS = 128;
 
+/** Left alone, Chromium draws a crowded overview in one of two slow ways: a
+ * compositor layer per frame, all committed again on every camera step, or all
+ * frames folded into the page, which rasters them again on every pan step. With
+ * more frames than this in view, they share the world's layer instead. With
+ * fewer, each keeps its own, so editing one never repaints its neighbors. */
+const SHARED_LAYER_FRAMES = 64;
+/** Movements that end near that limit must not switch layers back and forth. */
+const SHARED_LAYER_RELEASE_FRAMES = 48;
+/** How far the shared layer reaches past the canvas origin, twice the limit of
+ * a frame's place. The stylesheet draws it (data-design-canvas-shared-layer). */
+const SHARED_LAYER_REACH = 2_097_152;
+const sharedLayers = new WeakSet<HTMLDivElement>();
+const transformZooms = new WeakMap<HTMLDivElement, number>();
+
 /** The scale this module last wrote and the inline style text it left. An
  * unchanged attribute proves no other writer replaced those values, so a camera
  * paint of an unchanged frame performs no declaration reads or writes. */
@@ -66,6 +80,11 @@ const writtenScales = new WeakMap<HTMLElement, { zoom: number; style: string | n
  * zoom moves this far from it. Rewriting every visible frame's scale on each
  * step restyled each frame subtree per display frame; rest writes it exactly. */
 const CHROME_SCALE_GESTURE_HOLD = 0.15;
+/** Compact frames show only a hairline edge. Hold them up to this much longer,
+ * each by its own share, so a zoom across a crowded overview rewrites an
+ * eighth of its edges at a time instead of all of them in one late picture. */
+const COMPACT_SCALE_GESTURE_SPREAD = 0.15;
+const COMPACT_SCALE_GESTURE_TURNS = 8;
 
 /** A frame's name and Play roots. At rest they take the exact camera scale.
  * Writing that scale restyles and re-lays out the name, so on every gesture
@@ -106,11 +125,11 @@ function paintFrameChromeRoots(frame: HTMLElement, zoom: number | null, gesture 
     }
   }
 }
-function paintChromeScale(element: HTMLElement, zoom: number, gesture = false): void {
+function paintChromeScale(element: HTMLElement, zoom: number, gesture = false, hold = CHROME_SCALE_GESTURE_HOLD): void {
   const style = element.getAttribute("style"), written = writtenScales.get(element);
   if (written && written.zoom === zoom && written.style === style) return;
   if (gesture && written && written.style === style && written.zoom !== 1 && zoom !== 1 &&
-    Math.abs(zoom / written.zoom - 1) < CHROME_SCALE_GESTURE_HOLD) return;
+    Math.abs(zoom / written.zoom - 1) < hold) return;
   for (const [name, value] of [["--design-canvas-zoom", zoom], ["--design-canvas-inverse-zoom", 1 / zoom]] as const) {
     const next = String(value);
     if (element.style.getPropertyValue(name) !== next) element.style.setProperty(name, next);
@@ -284,7 +303,8 @@ export function paintDesignFrameVisibility(element: HTMLElement, context?: Chrom
   // before React runs. Cold documents still lay out and caches stay mounted.
   if (!painted || painted.sourceOutside !== sourceOutside) element.toggleAttribute("data-design-frame-source-outside", sourceOutside);
   if (!painted || styleDirty || painted.scaleZoom !== scaleZoom || painted.gesture !== gestureInput)
-    paintChromeScale(element, scaleZoom, gestureInput);
+    paintChromeScale(element, scaleZoom, gestureInput, compactControls && bounds ? CHROME_SCALE_GESTURE_HOLD +
+      COMPACT_SCALE_GESTURE_SPREAD * (Math.abs(bounds.z) % COMPACT_SCALE_GESTURE_TURNS) / COMPACT_SCALE_GESTURE_TURNS : undefined);
   if (!painted || structureDirty || painted.rootsZoom !== rootsZoom || painted.rootsGesture !== rootsGesture)
     paintFrameChromeRoots(element, rootsZoom, rootsGesture);
   // paintChromeScale writes camera variables onto this same inline style.
@@ -294,24 +314,67 @@ export function paintDesignFrameVisibility(element: HTMLElement, context?: Chrom
   if (!paintingWorlds.has(world)) repaintDesignCanvasPixels(world);
 }
 
-function paintCanvasChrome(world: HTMLDivElement, gesture = world.hasAttribute("data-design-camera-gesture")): void {
+/** Returns whether the world moved to or from the shared layer, which draws
+ * its transform differently. */
+function paintCanvasChrome(world: HTMLDivElement, gesture = world.hasAttribute("data-design-camera-gesture")): boolean {
   const pending = pendingChromePaints.get(world);
   if (pending !== undefined) { window.cancelAnimationFrame(pending); pendingChromePaints.delete(world); }
   paintingWorlds.add(world);
   try {
-    canvasPointers.get(world)?.update(paintedViews.get(world));
+    // Small frames race past a resting pointer in a moving overview. Each one
+    // would open and close its name; the frame it ends on opens at rest.
+    if (!gesture || !sharedLayers.has(world)) canvasPointers.get(world)?.update(paintedViews.get(world));
     const context = { ...chromePaintContext(world), gesture, childCount: world.childElementCount };
+    let inView = 0;
     for (const element of world.children) {
-      if (element instanceof HTMLElement) paintDesignFrameVisibility(element, context);
+      if (!(element instanceof HTMLElement)) continue;
+      paintDesignFrameVisibility(element, context);
+      const painted = paintedFrameVisibility.get(element);
+      if (painted && !painted.sourceOutside && !painted.tiled) inView++;
     }
+    // A pan moves finished pixels, so it never switches layers under them.
+    const panning = gesture && transformZooms.get(world) === paintedViews.get(world)?.zoom;
+    return !panning && viewportSizes.has(world) && paintSharedLayer(world, inView);
   } finally { paintingWorlds.delete(world); }
+}
+
+function paintSharedLayer(world: HTMLDivElement, inView: number): boolean {
+  const before = sharedLayers.has(world);
+  const shared = inView > (before ? SHARED_LAYER_RELEASE_FRAMES : SHARED_LAYER_FRAMES);
+  if (shared === before) return false;
+  if (shared) sharedLayers.add(world); else sharedLayers.delete(world);
+  world.toggleAttribute("data-design-canvas-shared-layer", shared);
+  return true;
+}
+
+/** A shared layer needs its own compositing reason, or Chromium folds it into
+ * the page around it and rasters every frame again on each pan step. Its pixels
+ * are drawn once and moved, so its far corner rests on whole device pixels;
+ * between two of them every edge and picture would blur. A zoom step rasters
+ * anyway and keeps its exact position, so nothing trembles at the pointer. */
+function paintCameraTransform(world: HTMLDivElement, view: DesignViewport, gesture: boolean): void {
+  const zooming = gesture && transformZooms.get(world) !== view.zoom;
+  transformZooms.set(world, view.zoom);
+  if (!sharedLayers.has(world)) {
+    world.style.transform = String(designCanvasCameraStyle(view).transform);
+    return;
+  }
+  const density = world.ownerDocument.defaultView?.devicePixelRatio || 1;
+  const corner = SHARED_LAYER_REACH * view.zoom;
+  const place = (pan: number) => zooming ? pan : Math.round((pan - corner) * density) / density + corner;
+  world.style.transform = `translate3d(${place(view.panX)}px, ${place(view.panY)}px, 0px) scale(${view.zoom})`;
 }
 
 /** The camera is not an inherited document-wide style invalidation. Only
  * current chrome receives its scale. Intent and newly inserted overlays adopt
  * the painted camera before their first visible frame, without a React wait. */
 export function observeDesignCanvasChrome(world: HTMLDivElement): () => void {
-  const refresh = () => { paintCanvasChrome(world); repaintDesignCanvasPixels(world); };
+  const refresh = () => {
+    const view = paintedViews.get(world);
+    if (paintCanvasChrome(world) && view)
+      paintCameraTransform(world, view, world.hasAttribute("data-design-camera-gesture"));
+    repaintDesignCanvasPixels(world);
+  };
   const schedule = () => {
     if (pendingChromePaints.has(world)) return;
     pendingChromePaints.set(world, window.requestAnimationFrame(() => {
@@ -391,8 +454,7 @@ export function paintDesignCanvasCamera(
   if (size) { viewportSizes.set(world, size); canvasPointers.get(world)?.resize(size); }
   paintedViews.set(world, viewport);
   paintCanvasChrome(world, gestureActive);
-  const style = designCanvasCameraStyle(viewport);
-  world.style.transform = String(style.transform);
+  paintCameraTransform(world, viewport, gestureActive);
   world.toggleAttribute("data-design-camera-gesture", gestureActive);
   repaintDesignCanvasPixels(world);
 }
