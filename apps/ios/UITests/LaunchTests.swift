@@ -1031,6 +1031,11 @@ final class LaunchTests: XCTestCase {
             app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'workspace-' OR identifier BEGINSWITH 'group-'"))
                 .allElementsBoundByIndex.contains { $0.frame.contains(element.frame) && !$0.isHittable }
         }
+        // Switched off, such as Reset, it has no contrast to keep. iOS 26 names the word, iOS 27 its button.
+        func switchedOff(_ element: XCUIElement) -> Bool {
+            let button = app.buttons[element.label].firstMatch
+            return !element.isEnabled || button.exists && !button.isEnabled
+        }
         func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
             // The keyboard's word suggestions are its own cells; an empty one has no description (run 50380507047). iOS 27
             // finds two of its buttons without one.
@@ -1048,7 +1053,7 @@ final class LaunchTests: XCTestCase {
             case .dynamicType: return skipped.intersects(element.frame)
             case .contrast:
                 return faded.intersects(element.frame) || insetSheet.intersects(element.frame)
-                    || issue.readsWellOnGlass || behindMenu(element)
+                    || issue.readsWellOnGlass || behindMenu(element) || switchedOff(element)
             case .textClipped: return insetSheet.intersects(element.frame)
             default: return false
             }

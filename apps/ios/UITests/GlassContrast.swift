@@ -6,8 +6,6 @@ extension XCUIAccessibilityAuditIssue {
     @MainActor var readsWellOnGlass: Bool {
         guard #available(iOS 27, *), auditType == .contrast, let element,
               [.button, .staticText].contains(element.elementType) else { return false }
-        // Switched off, such as Reset, it has no contrast to keep.
-        guard element.isEnabled else { return true }
         guard let picture = element.screenshot().image.cgImage else { return false }
         let width = picture.width, height = picture.height
         var greys = [UInt8](repeating: 0, count: width * height)

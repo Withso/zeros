@@ -8,6 +8,8 @@ struct WorkspaceSearch: View {
     let goHome: () -> Void
     @State private var query = ""
     @State private var repository: String?
+    @FocusState private var typing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let store = scope.workspaces
@@ -46,28 +48,17 @@ struct WorkspaceSearch: View {
                     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 2)
             }
         }
-        .boardBottomBar { SearchBar(query: $query, goHome: goHome) }
-    }
-}
-
-/// The search field over the bottom menu, which makes room for the keyboard. The bar holds the focus itself: held by the
-/// screen around it, iOS 26 moves the focus but never says so, and the menu stays.
-private struct SearchBar: View {
-    @Binding var query: String
-    let goHome: () -> Void
-    @FocusState private var typing: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(spacing: 10) {
-            SearchField(query: $query, typing: $typing)
-            if !typing {
-                HomeMenu(place: .search) { place in
-                    if place == .search { typing = true } else { goHome() }
+        .boardBottomBar {
+            VStack(spacing: 10) {
+                SearchField(query: $query, typing: $typing)
+                if !typing {
+                    HomeMenu(place: .search) { place in
+                        if place == .search { typing = true } else { goHome() }
+                    }
                 }
             }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: typing)
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: typing)
         // Back from a workspace the results show whole, not behind the keyboard again.
         .onDisappear { typing = false }
     }
