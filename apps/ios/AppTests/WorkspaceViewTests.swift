@@ -115,6 +115,15 @@ struct WorkspaceViewTests {
         #expect(view.folds(.repository("example/r0")))
     }
 
+    @Test func theWorkspacesOpenedLastAreRememberedTheLatestFirst() throws {
+        var view = WorkspaceView()
+        for id in ["a", "b", "a"] { view.open(id) }
+        #expect(view.opened == ["a", "b"])
+        #expect(WorkspaceView.decoded(try JSONEncoder().encode(view)) == view)
+        for index in 0..<WorkspaceView.mostOpened { view.open("w\(index)") }
+        #expect(view.opened.count == WorkspaceView.mostOpened && !view.opened.contains("a"))
+    }
+
     @Test func savedViewRoundTripsAndKeepsWhatAnotherVersionWrote() throws {
         var view = WorkspaceView()
         #expect(view.grouping == .repository && view.showPullRequests && view.folded.isEmpty)

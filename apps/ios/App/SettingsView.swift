@@ -18,7 +18,7 @@ struct SettingsView: View {
     var body: some View {
         List {
             Group {
-                ScreenHeading(title: Text("Settings"), top: 2, bottom: 10)
+                ScreenHeading(title: Text("Settings"))
                 if let user = session.identity.value?.user {
                     NavigationLink {
                         AccountView(session: session, user: user)
@@ -171,7 +171,7 @@ struct AccountView: View {
     var body: some View {
         List {
             Group {
-                ScreenHeading(title: Text("Account"), top: 2, bottom: 10)
+                ScreenHeading(title: Text("Account"))
                 // The account in the middle, as on the board: a 76pt avatar, the name in 22pt bold, the email under it.
                 VStack(spacing: 0) {
                     AvatarDisc(name: user.displayName ?? user.email, side: 76)
@@ -296,7 +296,7 @@ struct SupportView: View {
         let details = AppDetails.current
         return List {
             Group {
-                ScreenHeading(title: Text("Support"), top: 2, bottom: 10)
+                ScreenHeading(title: Text("Support"))
                 // A quiet title over the rows, as on the board; the default grey header fails the contrast audit.
                 BoardSectionTitle(title: "About this app", top: 2, bottom: 4)
                     .listRowSeparator(.hidden)

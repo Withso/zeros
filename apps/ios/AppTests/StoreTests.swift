@@ -1277,6 +1277,42 @@ struct StoreTests {
         #expect(store.groups(now: .now).map(\.key) == active + [.archived])
     }
 
+    /// Before you type Search shows what you opened last, in one repository when you chose it; then what matches.
+    @Test func searchShowsWhatWasOpenedLastThenWhatMatches() async throws {
+        let (owner, _) = try await archivedOnly()
+        let fixture = FixtureTransport()
+        let transport = ListTransport { owner, query in
+            // Seven copies of one workspace, w0 worked in last, the odd ones in a second repository.
+            let answer = try JSONEncoder().encode(try await fixture.workspaces(owner, query: query))
+            var body = try #require(JSONSerialization.jsonObject(with: answer) as? [String: Any])
+            let sample = try #require((body["workspaces"] as? [[String: Any]])?.first)
+            body["workspaces"] = (0..<7).map { index in
+                sample.merging([
+                    "id": "w\(index)", "name": "Copy \(index)", "branch": "zeros/branch-\(index)",
+                    "repository": index % 2 == 0 ? "example/project" : "example/notes",
+                    "activeAt": Date(timeIntervalSince1970: 1_790_000_000 - Double(index) * 60).formatted(.iso8601),
+                ]) { $1 }
+            }
+            body["nextCursor"] = nil
+            return try JSONDecoder().decode(CloudWorkspaceListResponse.self, from: JSONSerialization.data(withJSONObject: body))
+        }
+        let store = WorkspaceStore(owner: owner, transport: transport, now: { .now })
+        await store.openHome()
+        func recent(_ repository: String? = nil) -> [String] { store.recent(in: repository).map(\.id) }
+        // Nothing was opened here yet: those worked in last.
+        #expect(recent() == ["w0", "w1", "w2", "w3", "w4"])
+        #expect(recent("example/notes") == ["w1", "w3", "w5"])
+        // A link can spell an id differently from the list.
+        for id in ["w3", "W6", nil] { store.showing(id) }
+        #expect(recent() == ["w6", "w3"])
+        #expect(recent("example/notes") == ["w3"] && recent("Example/Project") == ["w6"])
+
+        #expect(store.found("COPY 5", in: nil).map(\.id) == ["w5"])
+        #expect(store.found("branch-5", in: "example/notes").map(\.id) == ["w5"])
+        #expect(store.found("Copy 5", in: "example/project").isEmpty)
+        #expect(store.found("notes", in: nil).map(\.id) == ["w1", "w3", "w5"])
+    }
+
     @Test func homeSaysThereAreNoneOnceBothListsAreReadAndUnavailableWhenItsReadFails() async throws {
         let (owner, _) = try await archivedOnly()
         let failing = ReadSwitch()

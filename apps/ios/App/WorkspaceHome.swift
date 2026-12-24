@@ -1,18 +1,20 @@
 import SwiftUI
 import ZerosCore
 
-/// Home is the Mac sidebar as a page: the organization's workspaces in groups that fold, under the View menu's choices.
+/// The root screen: Home, the Mac sidebar as a page, with the organization's workspaces in groups that fold under the View
+/// menu's choices, and Search beside it. The bottom menu switches between the two.
 struct WorkspaceHome: View {
     let session: SessionStore
     let scope: OrganizationStores
-    let open: (Route) -> Void
+    @Binding var place: HomePlace
     /// Opens the new workspace composer, a sheet over Home as on the board.
     var newWorkspace: () -> Void = {}
     /// Opens the same sheet listening, from the composer's mic.
     var dictate: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settingsOpen = false
-    @State private var searching = false
+    /// Search is made when you first go there, then kept with what you typed.
+    @State private var searched = false
     /// Names the Last updated groups, so they move at midnight with the ages in the rows.
     @State private var today = Date()
     #if DEBUG
@@ -22,12 +24,57 @@ struct WorkspaceHome: View {
     var body: some View {
         let store = scope.workspaces
         let content = store.home
+        ZStack {
+            ScrollViewReader { list in
+                home(store, content) {
+                    guard let first = store.groups(now: today).first else { return }
+                    withAnimation(reduceMotion ? nil : .default) {
+                        list.scrollTo(first.key.id, anchor: .top)
+                        // Above the first group while it shows, and nothing to scroll to otherwise.
+                        list.scrollTo(StaleBanner.row, anchor: .top)
+                    }
+                }
+            }
+            .homePlace(shown: place == .home)
+            if searched {
+                WorkspaceSearch(scope: scope) { place = .home }.homePlace(shown: place == .search)
+            }
+        }
+        // The bar shows no title, as on the board; the name is for VoiceOver and the back button's menu.
+        .navigationTitle(place.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: .title)
+        .toolbar {
+            // The disc fills the button, so it brings its own shape in place of the bar's glass.
+            ToolbarItem(placement: .topBarLeading) { organizationMenu }.sharedBackgroundVisibility(.hidden)
+            // Where there is nothing to arrange the View menu goes. With only archived workspaces left it shows them, and
+            // where they couldn't be read it hides them again.
+            if place == .home, content != .empty, content != .unavailable || store.view.showArchived {
+                ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
+            }
+        }
+        // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
+        .navigationDestination(isPresented: $settingsOpen) { SettingsView(session: session) }
+        #if DEBUG
+        .sheet(isPresented: $diagnosticsSheet) {
+            let counts = session.native?.auth?.diagnostics.screenCounts ?? [:]
+            NavigationStack {
+                List(counts.keys.sorted(), id: \.self) { screen in
+                    LabeledContent(screen, value: counts[screen, default: 0].formatted())
+                }
+                .navigationTitle("Requests by screen")
+            }
+        }
+        #endif
+    }
+
+    private func home(_ store: WorkspaceStore, _ content: HomeContent, toTop: @escaping () -> Void) -> some View {
         let cloud = session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
-        List {
-            ScreenHeading(title: Text("Home"))
+        return List {
             if let notice = StaleNotice.of(store.page(store.shownFilter), failed: store.page(store.activeFilter)?.failed == true,
                                            online: scope.chats.online) {
                 StaleBanner(notice: notice, chats: scope.chats) { await store.load() }
+                    .id(StaleBanner.row)
                     .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(ZerosColor.canvas)
@@ -65,47 +112,24 @@ struct WorkspaceHome: View {
         }
         // The last active workspace can leave while Home shows: whether any are archived is read then.
         .task(id: content) { if content == .loading { await store.openHome() } }
-        .headingTitle(String(localized: "Home"))
+        // The list starts right under the bar, as on the board; iOS 26 adds its own margin otherwise.
+        .contentMargins(.top, 0, for: .scrollContent)
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             today = Date()
         }
-        .toolbar {
-            // The disc fills the button, so it brings its own shape in place of the bar's glass.
-            ToolbarItem(placement: .topBarLeading) { organizationMenu }.sharedBackgroundVisibility(.hidden)
-            // Where there is nothing to arrange the View menu goes. With only archived workspaces left it shows them, and
-            // where they couldn't be read it hides them again.
-            if content != .empty, content != .unavailable || store.view.showArchived {
-                ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
-                ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            }
-            // As on the board: search is a circle beside the View menu that opens a search sheet.
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { searching = true } label: { Label("Search", image: "lucide-search") }
-            }
-        }
         .boardBottomBar {
-            // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
-            if cloud { HomeComposer(action: newWorkspace, dictate: dictate) }
-        }
-        // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
-        .navigationDestination(isPresented: $settingsOpen) { SettingsView(session: session) }
-        .sheet(isPresented: $searching) {
-            WorkspaceSearch(scope: scope, rows: store.documents(store.shownFilter)) { row in
-                searching = false
-                open(.workspace(scope.key.workspace(row.id)))
-            }
-        }
-        #if DEBUG
-        .sheet(isPresented: $diagnosticsSheet) {
-            let counts = session.native?.auth?.diagnostics.screenCounts ?? [:]
-            NavigationStack {
-                List(counts.keys.sorted(), id: \.self) { screen in
-                    LabeledContent(screen, value: counts[screen, default: 0].formatted())
+            VStack(spacing: 10) {
+                // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
+                if cloud { HomeComposer(action: newWorkspace, dictate: dictate) }
+                HomeMenu(place: .home) { next in
+                    if next == .home { return toTop() }
+                    searched = true
+                    place = next
                 }
-                .navigationTitle("Requests by screen")
             }
         }
-        #endif
+        // Home has no field of its own: Search's keyboard moves nothing here.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     private func groups(_ store: WorkspaceStore) -> some View {
@@ -115,6 +139,7 @@ struct WorkspaceHome: View {
             GroupHeading(group: group.key, count: group.rows.count, folded: folded, first: group.key == groups.first?.key) {
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { store.change { $0.fold(group.key, !folded) } }
             }
+            .id(group.key.id)
             if !folded {
                 ForEach(group.rows, id: \.id) { row in
                     WorkspaceRowLink(scope: scope, row: row, showsRepository: group.key.repository == nil)
@@ -235,7 +260,7 @@ private struct GroupHeading: View {
     }
 }
 
-/// Home's composer, as on the board: a 62pt glass pill with + and the mic in quiet discs, and "Plan, ask, build…". The
+/// Home's composer, as on the board: a 60pt glass pill with + and the mic in quiet discs, and "Plan, ask, build…". The
 /// pill opens the new workspace sheet; the mic opens it listening.
 struct HomeComposer: View {
     let action: () -> Void
@@ -257,7 +282,7 @@ struct HomeComposer: View {
                 .accessibilityIdentifier("home-plus-menu")
             }
             Button(action: action) {
-                HStack(spacing: 9) {
+                HStack(spacing: 8) {
                     if !folded { ComposerDisc(image: "lucide-plus") }
                     // Shorter at the accessibility sizes, as on the Accessibility board, so it stays one line.
                     let prompt: LocalizedStringKey = typeSize.isAccessibilitySize ? "Plan, ask…" : "Plan, ask, build…"
@@ -277,7 +302,7 @@ struct HomeComposer: View {
                     .accessibilityLabel("Dictate a new workspace").accessibilityIdentifier("home-voice")
             }
         }
-        .padding(.leading, 8).padding(.trailing, 6).padding(.vertical, 9)
+        .padding(.leading, 8).padding(.trailing, 6).padding(.vertical, 8)
         .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 14)
     }
@@ -342,55 +367,6 @@ private struct PlaceholderShape: View {
     }
 }
 
-/// The board's search sheet: a field that is focused at once, repository scopes, and the loaded rows, so it works offline.
-private struct WorkspaceSearch: View {
-    let scope: OrganizationStores
-    let rows: [CloudWorkspaceDocument]
-    let pick: (CloudWorkspaceDocument) -> Void
-    @State private var query = ""
-    @State private var repository: String?
-    @FocusState private var focused: Bool
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        let repositories = scope.workspaces.usedRepositories
-        let found = rows.filter { row in
-            (repository == nil || row.repository == repository) && (query.isEmpty || row.matches(query))
-        }
-        NavigationStack {
-            List {
-                ForEach(found, id: \.id) { row in
-                    WorkspaceRowLink(scope: scope, row: row, showsRepository: true) { pick(row) }
-                }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(ZerosColor.canvas)
-            .overlay {
-                if found.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query) }
-            }
-            .navigationTitle("Search")
-            .navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !repositories.isEmpty {
-                    RepositoryChips(repositories: repositories, chosen: repository) { repository = $0 }
-                        .padding(.horizontal, 12)
-                }
-            }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces")
-            // The board keeps "Search" and its close button above the field while you type.
-            .searchPresentationToolbarBehavior(.avoidHidingContent)
-            .searchFocused($focused)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
-                }
-            }
-            .onAppear { focused = true }
-        }
-    }
-}
-
 /// The board's View menu, as on the Mac: how Home groups, what rows show, and compact rows. Saved for the account.
 struct WorkspaceViewMenu: View {
     let store: WorkspaceStore
@@ -440,12 +416,6 @@ extension WorkspaceGrouping {
         case .pullRequest: "lucide-git-pull-request"
         case .lastUpdated: "lucide-clock-4"
         }
-    }
-}
-
-extension CloudWorkspaceDocument {
-    func matches(_ query: String) -> Bool {
-        [title ?? name, name, repository, branch].contains { $0.localizedStandardContains(query) }
     }
 }
 

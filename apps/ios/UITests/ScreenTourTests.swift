@@ -77,6 +77,16 @@ final class ScreenTourTests: XCTestCase {
         }
         app.buttons["group-repository:example/project"].tap()
         shoot(app, "home-05-folded")
+        let search = app.buttons["menu-search"]
+        search.tap()
+        shoot(app, "home-07-search")
+        search.tap()
+        let field = app.textFields["search-field"]
+        guard app.buttons["search-close"].waitForExistence(timeout: 5) else { return }
+        type("co", into: field)
+        shoot(app, "home-08-search-typing")
+        field.typeText("zz")
+        shoot(app, "home-49-search-nothing-found")
     }
 
     /// Home at the accessibility text sizes: names wrap, and the mic folded into the + menu.
@@ -84,6 +94,8 @@ final class ScreenTourTests: XCTestCase {
         let app = launch(["-fixture-lists", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
         XCTAssertTrue(workspace(app, "70000000-0000-4000-8000-000000000003").waitForExistence(timeout: 10))
         shoot(app, "a11y-02-home-large-text")
+        app.buttons["menu-search"].tap()
+        shoot(app, "a11y-02-search-large-text")
     }
 
     /// The Send board's reading states: a chat read offline from what the phone saved, and a sleeping workspace.
@@ -402,25 +414,6 @@ final class ScreenTourTests: XCTestCase {
 
         let app = launch()
         XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
-        let search = app.searchFields.firstMatch
-        if !search.exists, app.buttons["Search"].exists { app.buttons["Search"].tap() }
-        if search.waitForExistence(timeout: 3) {
-            // A word the fixture's workspaces match, so the shot shows results as the board does.
-            type("notes", into: search)
-            shoot(app, "home-07-search")
-            search.typeText("zzzz")
-            shoot(app, "home-08-search-nothing-found")
-            let clear = search.buttons["Clear text"].firstMatch
-            if clear.exists { clear.tap() }
-            // Cancel ends the search; Close puts the sheet away. Either may need a second tap on a busy simulator.
-            for _ in 0..<3 where search.exists {
-                for button in [app.buttons["Close"], app.buttons["Cancel"]] where button.exists && button.isHittable {
-                    button.tap()
-                    break
-                }
-                _ = search.waitForNonExistence(timeout: 2)
-            }
-        }
         guard app.buttons["Organization"].waitForExistence(timeout: 5) else { return }
         app.buttons["Organization"].tap()
         if app.buttons["Local-only organization"].waitForExistence(timeout: 5) {

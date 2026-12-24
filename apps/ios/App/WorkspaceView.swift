@@ -12,7 +12,7 @@ nonisolated enum WorkspaceGrouping: String, Codable, CaseIterable, Sendable {
 }
 
 /// The Mac's View menu as the phone keeps it: how Home groups, what rows show, whether archived workspaces join them,
-/// and the groups folded away. Kept on this iPhone for the account, so the choice outlives a relaunch and leaves at
+/// and the groups folded away; and, for Search, the workspaces opened last. Kept on this iPhone for the account, so the choice outlives a relaunch and leaves at
 /// sign-out.
 nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     var grouping = WorkspaceGrouping.repository
@@ -21,10 +21,14 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     var compact = false
     /// Folded groups by `RowGroupKey.id`, the latest last.
     private(set) var folded: [String] = []
+    /// The workspaces opened last, by their lowercase id, the latest first.
+    private(set) var opened: [String] = []
 
     static let preferenceName = "workspace-view"
     /// How many folded groups are remembered, as on the Mac: groups that are gone leave no other trace.
     static let mostFolded = 256
+    /// How many opened workspaces are remembered: enough for Search to show some of each repository.
+    static let mostOpened = 50
 
     init() {}
 
@@ -39,6 +43,7 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
         showArchived = read(.showArchived, false)
         compact = read(.compact, false)
         folded = read(.folded, [])
+        opened = read(.opened, [])
     }
 
     static func decoded(_ data: Data?) -> Self? {
@@ -51,6 +56,10 @@ nonisolated struct WorkspaceView: Codable, Equatable, Sendable {
     mutating func fold(_ group: RowGroupKey, _ folds: Bool) {
         folded.removeAll { $0 == group.id }
         if folds { folded = Array((folded + [group.id]).suffix(Self.mostFolded)) }
+    }
+
+    mutating func open(_ workspaceID: String) {
+        opened = Array(([workspaceID] + opened.filter { $0 != workspaceID }).prefix(Self.mostOpened))
     }
 }
 

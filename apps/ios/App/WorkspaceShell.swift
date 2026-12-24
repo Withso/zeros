@@ -11,6 +11,7 @@ struct WorkspaceShell: View {
     @Binding var link: WorkspaceLink?
     let scope: OrganizationStores
     @State private var path: [Route] = []
+    @State private var place = HomePlace.home
     @State private var sheet: Sheet?
     @State private var creating = false
     /// The sheet opens listening, from a composer's mic.
@@ -30,7 +31,7 @@ struct WorkspaceShell: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            WorkspaceHome(session: session, scope: scope, open: { path.append($0) }, newWorkspace: newWorkspace,
+            WorkspaceHome(session: session, scope: scope, place: $place, newWorkspace: newWorkspace,
                           dictate: dictateWorkspace)
             .navigationDestination(for: Route.self) { route in
                 if scope.authorizes(route) {
@@ -72,7 +73,10 @@ struct WorkspaceShell: View {
                     } description: {
                         Text("It was removed, or you no longer have access.")
                     } actions: {
-                        Button { path.removeAll() } label: {
+                        Button {
+                            place = .home
+                            path.removeAll()
+                        } label: {
                             Text("Back to Home").frame(maxWidth: .infinity, minHeight: 36)
                         }
                         .buttonStyle(.glass)

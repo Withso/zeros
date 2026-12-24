@@ -332,13 +332,15 @@ final class WorkspaceStore {
     /// Opening a workspace reads its finished turns, as bringing a chat on screen does on the Mac.
     func showing(_ workspaceID: String?) {
         onScreen = workspaceID?.lowercased()
-        if let onScreen { unread.read(onScreen) }
+        guard let onScreen else { return }
+        unread.read(onScreen)
+        if view.opened.first != onScreen { change { $0.open(onScreen) } }
     }
 
     /// The repositories of Home's workspaces, the one worked in last first.
     var usedRepositories: [String] {
         var seen = Set<String>()
-        return documents(shownFilter).map(\.repository).filter { seen.insert($0).inserted }
+        return documents(shownFilter).map(\.repository).filter { seen.insert($0.lowercased()).inserted }
     }
 
     /// The stream names workspaces in lowercase; reads keep the server's spelling.

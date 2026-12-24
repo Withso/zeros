@@ -73,6 +73,62 @@ final class LaunchTests: XCTestCase {
         XCTAssertLessThan(row(3).frame.midY, heading(app, "status:working").frame.midY)
     }
 
+    /// The bottom menu: Search shows what was opened last, finds as you type and keeps what you typed; Home stays where you
+    /// scrolled it. The menu leaves with the keyboard and inside a workspace.
+    @MainActor
+    func testBottomMenuSwitchesBetweenHomeAndSearch() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-lists")
+        app.launch()
+        waitForHome(app)
+        let home = app.buttons["menu-home"], search = app.buttons["menu-search"]
+        func row(_ index: Int) -> XCUIElement { app.buttons[String(format: "workspace-70000000-0000-4000-8000-%012d", index)] }
+        let project = heading(app, "repository:example/project")
+        XCTAssertTrue(row(3).waitForExistence(timeout: 10))
+        XCTAssertTrue(home.isSelected && !search.isSelected)
+        XCTAssertEqual([home.label, search.label], ["Home", "Search"])
+        let top = project.frame.minY
+        app.swipeUp()
+        waitUntilStill(row(5))
+        let scrolled = row(5).frame
+
+        search.tap()
+        XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
+        XCTAssertTrue(search.isSelected && !home.isSelected)
+        XCTAssertFalse(app.buttons["New Workspace"].exists || app.buttons["View options"].exists)
+        try auditNamingIssues(app)
+        // Search once more opens the keyboard, and the menu makes room for it.
+        search.tap()
+        let field = app.textFields["search-field"], close = app.buttons["search-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(home.waitForNonExistence(timeout: 5) && !search.exists)
+        type("parity", into: field)
+        XCTAssertTrue(row(2).waitForNonExistence(timeout: 5))
+        row(1).tap()
+        XCTAssertTrue(app.navigationBars["Parity executor"].waitForExistence(timeout: 5))
+        XCTAssertTrue(home.waitForNonExistence(timeout: 5))
+        backButton(app).tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "parity")
+        XCTAssertTrue(row(1).exists && !row(2).exists)
+        type("zz", into: field)
+        XCTAssertTrue(app.staticTexts["No results for “parityzz”"].waitForExistence(timeout: 5))
+        // The × clears the field and closes the keyboard; only the workspace just opened is recent.
+        close.tap()
+        XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row(1).exists && !row(3).exists)
+
+        home.tap()
+        XCTAssertTrue(row(5).waitForExistence(timeout: 5))
+        waitUntilStill(row(5))
+        XCTAssertEqual(row(5).frame.minY, scrolled.minY, accuracy: 2)
+        // Home once more goes to its top.
+        home.tap()
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        waitUntilStill(project)
+        XCTAssertEqual(project.frame.minY, top, accuracy: 2)
+    }
+
     /// Offline, Home keeps what it read and says how old it is; the fixture's reads still answer, as a saved copy would.
     @MainActor
     func testOfflineHomeSaysHowOldItsCopyIs() throws {
@@ -248,7 +304,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(switcher.waitForExistence(timeout: 10))
         expect(switcher, label: "Untitled session")
         backButton(app).tap()
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
+        waitForHome(app)
         app.buttons["New Workspace"].tap()
         XCTAssertEqual((app.descendants(matching: .any)["workspace-draft"].firstMatch.value as? String)?
             .contains("Plan the next change"), false)
@@ -296,7 +352,7 @@ final class LaunchTests: XCTestCase {
         expect(switcher, label: "Untitled session")
         XCTAssertFalse(place.exists)
         backButton(app).tap()
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
+        waitForHome(app)
     }
 
     @MainActor

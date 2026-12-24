@@ -50,22 +50,14 @@ struct WorkspaceRowLink: View {
     let row: CloudWorkspaceDocument
     /// The repository's logo at the row's end, where no heading names the repository.
     var showsRepository = false
-    /// Set where the row can't push, as in the search sheet: the row becomes a button that does this instead.
-    var action: (() -> Void)? = nil
     @Environment(\.accessibilityDifferentiateWithoutColor) private var withoutColour
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var leadWidth = 20.0
     @ScaledMetric(relativeTo: .body) private var leadHeight = 22.0
 
     var body: some View {
-        Group {
-            if let action {
-                Button(action: action) { label }.buttonStyle(.plain)
-            } else {
-                NavigationLink(value: Route.workspace(scope.key.workspace(row.id))) { label }
-                    .navigationLinkIndicatorVisibility(.hidden)
-            }
-        }
+        NavigationLink(value: Route.workspace(scope.key.workspace(row.id))) { label }
+        .navigationLinkIndicatorVisibility(.hidden)
         .accessibilityElement(children: .combine)
         .accessibilityValue(spokenValue)
         .accessibilityIdentifier("workspace-" + row.id)
@@ -323,8 +315,10 @@ nonisolated enum StaleNotice: Equatable {
     }
 }
 
-/// One line under the title, in the app's one notice style: a quiet capsule with tone only on the icon.
+/// One line above Home's groups, in the app's one notice style: a quiet capsule with tone only on the icon.
 struct StaleBanner: View {
+    /// Its row in Home's list.
+    static let row = "stale-notice"
     let notice: StaleNotice
     let chats: ChatRegistry
     let retry: () async -> Void
@@ -344,7 +338,7 @@ struct StaleBanner: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("stale-notice")
+        .accessibilityIdentifier(Self.row)
         .onChange(of: notice.isOffline, initial: true) { _, offline in
             // Spoken as the toast appears, without moving focus (Accessibility board): also when a Couldn't refresh
             // toast turns into it, and once while the phone stays offline.

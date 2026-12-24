@@ -32,9 +32,8 @@ extension View {
 /// `headingTitle`, which names the screen in the bar once this has scrolled away.
 struct ScreenHeading: View {
     let title: Text
-    /// Space above it: Home's sits 10pt under the bar, a pushed screen's 6pt.
-    var top: CGFloat = 10
-    var bottom: CGFloat = 12
+    var top: CGFloat = 2
+    var bottom: CGFloat = 10
 
     var body: some View {
         title.font(.title.bold()).foregroundStyle(ZerosColor.ink)
