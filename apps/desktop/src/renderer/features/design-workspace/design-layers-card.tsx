@@ -93,6 +93,9 @@ function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, fram
       const { zoom, panX, panY } = designWorkspaceView(workspaceId);
       return bounds && { x: bounds.x * zoom + panX, y: bounds.y * zoom + panY, width: bounds.width * zoom, height: bounds.height * zoom };
     };
+    const leftmostFrame = () => [...canvas.querySelectorAll("[data-design-frame]")].map(inCanvas)
+      .filter(({ x, y, height }) => x >= 0 && y < canvas.clientHeight && y + height > 0)
+      .sort((a, b) => a.x - b.x)[0];
     const place = () => {
       const room = area(), head = element.firstElementChild as HTMLElement;
       const height = Math.max(0, Math.min(head.offsetHeight + list.offsetHeight, room.bottom - room.top,
@@ -104,7 +107,8 @@ function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, fram
     };
     const makeRoom = () => {
       if (crowded()) useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: false });
-      const beside = frameRect();
+      // The page's list covers the frame at the left edge of the view.
+      const beside = frame === null ? leftmostFrame() : frameRect();
       if (!beside) return;
       const selected = designBoundsOf(designWorkspaceView(workspaceId).selectedNodeIds.flatMap((id) =>
         drawnFrame()?.querySelector(`[data-design-layout-owner="${CSS.escape(id)}"]`) ?? []).map(inCanvas));
