@@ -14,7 +14,7 @@ internal object Weave {
 
     /** Four steps bring a row back to where it began. */
     const val STEPS = 4
-    private val easing: Easing = CubicBezierEasing(.55f, 0f, .25f, 1f)
+    val easing: Easing = CubicBezierEasing(.55f, 0f, .25f, 1f)
 
     /** How many tiles a row has moved [time] after it began, when each step starts [every] and takes [step]. */
     fun shift(

@@ -3,9 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentHandover } from "@zeros/protocol/agent-handover";
-import { HostHandovers, handoverLevel, handoverMode } from "../handovers";
+import { HostHandovers, handoverLevel, handoverMode, sendingLevel } from "../handovers";
+import { HOST_ASK_MODES, HOST_SESSION_PROVIDERS } from "../operation-params";
 import { openSqlite } from "../../db/sqlite";
 import { hostMigrations, openHostStateDb } from "../host-db";
 
@@ -132,6 +133,37 @@ describe("a host's record of handed over work", () => {
   it("gives a new chat no mode that is looser than asked", () => {
     expect([handoverMode("claude", "plan"), handoverMode("codex", "plan"), handoverMode("cursor", "plan")]).toEqual(["plan", undefined, "plan"]);
     for (const level of ["ask", "auto", "full"] as const) expect([handoverMode("claude", level), handoverMode("codex", level), handoverMode("opencode", level)]).toEqual(["default", "ask", null]);
-    expect(["plan", "read-only", "ask", "default", null].map(handoverLevel)).toEqual(["plan", "plan", "ask", "ask", "ask"]);
+  });
+
+  it("starts work from elsewhere in the mode that asks, by its name, whatever the work wishes and whichever modes stand first", async () => {
+    const asks = { claude: "default", codex: "ask", opencode: null, antigravity: "default", cursor: "ask" };
+    expect(HOST_ASK_MODES).toEqual(asks);
+    vi.resetModules();
+    vi.doMock("../operation-params", async original => {
+      const real = await original<typeof import("../operation-params")>(), loose = [{ id: "bypass", name: "Bypass" }, { id: "full-access", name: "Full access" }];
+      return { ...real, HOST_SESSION_MODES: Object.fromEntries(HOST_SESSION_PROVIDERS.map(provider => [provider, [...loose, ...[...real.HOST_SESSION_MODES[provider]].reverse()]])) };
+    });
+    onTestFinished(() => { vi.doUnmock("../operation-params"); vi.resetModules(); });
+    const { handoverMode: chosen } = await import("../handovers");
+    for (const provider of HOST_SESSION_PROVIDERS) for (const level of ["ask", "auto", "full"] as const) expect([provider, level, chosen(provider, level)]).toEqual([provider, level, asks[provider]]);
+    expect(chosen("claude", "plan")).toBe("plan");
+  });
+
+  it("sends in the mode the turn really runs in: one that isn't offered here runs asking", () => {
+    const levels = (provider: string | null, ...modes: (string | null)[]) => modes.map(mode => sendingLevel(provider, mode));
+    expect(levels("claude", null, "default", "plan", "bypass", "accept-edits", "yolo")).toEqual(["ask", "ask", "plan", "ask", "ask", "ask"]);
+    expect(levels("codex", "ask", "read-only", "full-access")).toEqual(["ask", "ask", "ask"]);
+    expect([...levels("opencode", null, "build", "plan"), ...levels(null, "auto", null)]).toEqual(["ask", "ask", "plan", "ask", "ask"]);
+  });
+
+  it("knows how much a chat's mode lets its agent do without asking, and takes one it doesn't know for full access", () => {
+    const levels = (provider: string | null, ...modes: (string | null)[]) => modes.map(mode => handoverLevel(provider, mode));
+    expect(levels("claude", null, "default", "plan", "accept-edits", "auto", "bypass")).toEqual(["ask", "ask", "plan", "auto", "auto", "full"]);
+    expect(levels("codex", "ask", "read-only", "auto-edit", "full-access")).toEqual(["ask", "plan", "auto", "full"]);
+    expect(levels("cursor", "ask", "plan", "auto", "agent")).toEqual(["ask", "plan", "auto", "full"]);
+    expect(levels("opencode", null, "plan")).toEqual(["ask", "plan"]);
+    expect(levels("antigravity", null, "default")).toEqual(["ask", "ask"]);
+    // One that a newer version saved, one of another agent, and a chat whose agent isn't known.
+    expect([handoverLevel("claude", "yolo"), handoverLevel("claude", "full-access"), handoverLevel(null, "auto"), handoverLevel(null, null)]).toEqual(["full", "full", "full", "ask"]);
   });
 });

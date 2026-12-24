@@ -5,6 +5,7 @@ import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import type { DesignCanvasRect } from "./design-canvas-math";
 import { designBoundsOf, type DesignPlacementArea } from "./design-selection-placement";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
+import { setDesignCardOutOfView, type DesignCardState } from "./state/design-cards";
 import { designWorkspaceView } from "./state/design-workspace-ui";
 
 export const DESIGN_CARD_WIDTH = 240;
@@ -62,6 +63,21 @@ export function designCardCanvas(workspaceId: string, canvas: HTMLElement, frame
     leftmostFrame: (): DesignCanvasRect | undefined => [...canvas.querySelectorAll("[data-design-frame]")].map(inCanvas)
       .filter(({ x, y, height }) => x >= 0 && y < canvas.clientHeight && y + height > 0)
       .sort((a, b) => a.x - b.x)[0],
+  };
+}
+
+/** Says whether the card left the view with its frame. A card opened for a
+ * frame out of view stands at the edge; once the frame was in view, it goes
+ * with it. */
+export function followDesignCardFrame(card: DesignCardState, settled: boolean, canvas: HTMLElement,
+  frame: () => DesignCanvasRect | undefined): () => boolean {
+  let seen = settled;
+  return () => {
+    const rect = frame();
+    const inView = !rect || rect.x < canvas.clientWidth && rect.x + rect.width > 0 && rect.y < canvas.clientHeight && rect.y + rect.height > 0;
+    if (inView) seen = true;
+    setDesignCardOutOfView(card, seen && !inView);
+    return seen && !inView;
   };
 }
 

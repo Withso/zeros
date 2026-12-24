@@ -12,7 +12,7 @@ import {
   parseWorkspaceListFilter,
   type WorkspaceListFilter,
 } from "./workspace-list-filter";
-import { isRemoteDestinationValue } from "./remote-destination";
+import { keepsDestination } from "./remote-workspace-catalog";
 
 const STORAGE_KEY = "zeros:ui-state:v1";
 const DEBOUNCE_MS = 300;
@@ -166,16 +166,15 @@ function parseBoundedTimestampMap(
   );
 }
 
-/** A remote host's folder or chat is never written here and never restored:
- * this snapshot seeds the Local workspace route on boot. Older snapshots may
- * still hold one, so reads prune them too. */
-function withoutRemoteDestinations<T extends Partial<PersistedUiState>>(state: T): T {
+/** This snapshot seeds the workspace route on boot. Of other computers it
+ * holds only what the window has open there, so reads prune the rest too. */
+function withoutForgottenDestinations<T extends Partial<PersistedUiState>>(state: T): T {
   const out: Record<string, unknown> = { ...state };
   for (const [key, value] of Object.entries(out)) {
-    if (isRemoteDestinationValue(value)) out[key] = null;
+    if (!keepsDestination(value)) out[key] = null;
     else if (value && typeof value === "object" && !Array.isArray(value))
       out[key] = Object.fromEntries(Object.entries(value).filter(
-        ([entryKey, entryValue]) => !isRemoteDestinationValue(entryKey) && !isRemoteDestinationValue(entryValue),
+        ([entryKey, entryValue]) => keepsDestination(entryKey) && keepsDestination(entryValue),
       ));
   }
   return out as T;
@@ -319,7 +318,7 @@ export function loadPersistedUiState(): Partial<PersistedUiState> {
         MAX_ACTIVE_CHAT_ENTRIES,
       );
     }
-    return withoutRemoteDestinations(out);
+    return withoutForgottenDestinations(out);
   } catch {
     return {};
   }
@@ -356,7 +355,7 @@ export function schedulePersistUiState(state: WorkspaceState): void {
   // store, reducers). Persistence is a browser concern; keep those imports
   // side-effect-free instead of requiring every test/runtime to fake Window.
   if (typeof window === "undefined") return;
-  pendingSnapshot = withoutRemoteDestinations({
+  pendingSnapshot = withoutForgottenDestinations({
     activePage: state.activePage,
     workspaceListFilter: state.workspaceListFilter,
     workspaceActivityByFolder: state.workspaceActivityByFolder,

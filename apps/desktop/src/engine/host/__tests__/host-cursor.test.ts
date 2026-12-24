@@ -262,7 +262,7 @@ describe.skipIf(!cursorPackages())("Cursor on a host, with its real SDK", () => 
       KNOWN: async turn => {
         for (const name of ["Grep", "StrReplace", "Write", "Read", "Glob", "GetDynamicTools", "CreatePlan", "EditNotebook", "TodoWrite"]) turn.save(name);
         turn.save("GetDynamicTools", undefined, { namespace: "cursor", toolName: "WebSearch" });
-        for (const toolName of ["Delete", "run_command", "open_pull_request"]) through(turn, toolName);
+        for (const toolName of ["Delete", "run_command", "open_pull_request", "ListWorkspaceTools", "CallWorkspaceTool"]) through(turn, toolName);
       },
       INSIDE: read(at("inside.txt")), SEARCH: async turn => { turn.save("WebSearch"); }, FIRST: async turn => { turn.save("WebSearch", "call-1"); }, REPEATED: async turn => { turn.save("WebSearch", "call-1"); }, NEW: async turn => { turn.save("ANewTool"); },
       THROUGH: async turn => { through(turn, "WebSearch"); }, SERVER: async turn => { through(turn, "WebSearch", { by: "CallMcpTool" }); },

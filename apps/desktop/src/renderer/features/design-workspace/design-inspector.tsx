@@ -4199,6 +4199,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       data-design-source-filter={fieldOrigins.filter ? "" : undefined}
       data-design-state-held={heldState ?? undefined}
       data-design-inspector-view={layersShown ? "layers" : card ? "card" : undefined}
+      data-design-inspector-behind={card && handed ? "" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
       <Tabs

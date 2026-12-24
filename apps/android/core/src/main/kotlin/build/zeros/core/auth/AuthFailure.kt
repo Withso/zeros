@@ -40,6 +40,12 @@ public class AuthFailure(
         Busy,
         Storage,
 
+        /** The account waits for its deletion. [AuthSession.restoreAccount] can still keep it. */
+        DeletionScheduled,
+
+        /** The server wants to see a new sign-in for this. */
+        NeedsFreshSignIn,
+
         /** The provider or the server answered and turned the sign-in down, so this never counts as being offline. */
         Refused,
     }

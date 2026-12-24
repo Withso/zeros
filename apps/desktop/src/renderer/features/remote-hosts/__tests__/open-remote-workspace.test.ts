@@ -46,7 +46,7 @@ const commands = {
   list: async () => ({ enabled: true, hosts: [host()] }), open: async () => ({ ok: true, result: { scope } }), read, operations: async () => ({ ok: false, reason: "not-available" }),
   resync: async () => ({ ok: true }), connect: vi.fn(),
 } as unknown as RemoteHostCommands;
-const opened = vi.fn();
+const opened = vi.fn(), closed = vi.fn(() => null);
 let bridge: RemoteHostBridge;
 
 beforeEach(() => {
@@ -60,7 +60,7 @@ beforeEach(() => {
     opened(workspace);
     useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: workspace.path, repoRoot: workspace.repoRoot, chatId: chatKey(1) });
     return true;
-  } } as unknown as Parameters<typeof registerShellTabsActions>[0]);
+  }, closeTabsForWorkspace: closed } as unknown as Parameters<typeof registerShellTabsActions>[0]);
 });
 afterEach(() => {
   forgetRemoteWorkspaces();

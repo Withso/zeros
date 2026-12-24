@@ -3,7 +3,7 @@ import type { HostAgentChange, HostAgentRead } from "@zeros/protocol/remote-host
 import type { HostSpacesRead } from "@zeros/protocol/remote-host-spaces";
 import type { HostUpdateChange, HostUpdateRead } from "@zeros/protocol/remote-host-update";
 import { expect } from "vitest";
-import type { HandoutRead } from "../../../../shared/agent-handout";
+import type { HandedWorkRead, HandoutRead } from "../../../../shared/agent-handout";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostOperationName, type HostReadName } from "../operation-params";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -11,7 +11,7 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 /** Valid params for everything a device may name a workspace in: what the host refuses is then the workspace, not the request. */
 export function requests(at: { head: string; chatId: string; terminalId: string }) {
   const { head, chatId, terminalId } = at, digest = sha("x"), turnId = randomUUID();
-  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show" | HandoutRead>, unknown> = {
+  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show" | HandoutRead | HandedWorkRead>, unknown> = {
     "workspace.setupInfo": {}, "workspace.runInfo": {}, "workspace.runLog": { actionId: "run", operationId: randomUUID() },
     "mcp.resolveComposed": {}, "mcp.gateway.status": {},
     AGENT_BACKGROUND_TASK_OUTPUT: { chatId, turnId, taskId: "task" },

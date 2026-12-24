@@ -53,4 +53,17 @@ internal class TokenReply(
     }
 }
 
+@Serializable
+internal class DeletionReply(
+    val deletion: ScheduledDeletion?,
+)
+
+@Serializable
+internal class ScheduledDeletion(
+    val id: String,
+    val state: String,
+    /** From then on nothing brings the account back. */
+    val purgeAfter: String,
+)
+
 internal inline fun <reified T> ByteArray.decoded(): T = WireJson.decodeFromString(decodeToString())

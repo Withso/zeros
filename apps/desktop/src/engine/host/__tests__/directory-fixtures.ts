@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { directoryFormatFor, REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryRequestSchema, type RemoteDirectory } from "@zeros/protocol/remote-directory";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
 import { REMOTE_MACHINE_CONTEXTS } from "@zeros/protocol/remote-machines";
+import { AGENT_HANDOVER_SERVER_PATHS } from "@zeros/protocol/agent-handover-server";
 import { nodeRemoteCrypto } from "../device-keys";
 
 type Facts = Omit<RemoteDirectory, "format" | "audience" | "nonce" | "issuedAt">;
@@ -17,6 +18,9 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   /** What it says to a computer that names its Relay room. An older Zeros has no such route; 30 days after a removal the computer is unknown. */
   let rooms: "older" | "kept" | "removed" | "forgotten" = "older";
   const named: unknown[] = [];
+  /** Where it serves work that agents hand over. None: it answers as Zeros does without that switch on. */
+  let handovers: string | null = null;
+  const handoversAsked: number[] = [];
   const waiting = new Set<() => void>();
   const wake = () => { for (const resume of [...waiting]) resume(); };
   const server = http.createServer((request, response) => {
@@ -26,6 +30,12 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
       received.push(`${request.url} ${JSON.stringify(request.headers)} ${text}`);
       const { payload, signature } = JSON.parse(text) as { payload: string; signature: string };
       if (!reachable) return void response.destroy();
+      if (request.url === AGENT_HANDOVER_SERVER_PATHS.request || request.url === AGENT_HANDOVER_SERVER_PATHS.report) {
+        if (request.url === AGENT_HANDOVER_SERVER_PATHS.request) handoversAsked.push(Date.now());
+        if (!handovers) return void response.writeHead(404).end();
+        const passed = await fetch(handovers + request.url, { method: "POST", headers: { "content-type": "application/json" }, body: text });
+        return void response.writeHead(passed.status, { "content-type": "application/json" }).end(await passed.text());
+      }
       if (request.url === "/v1/remote-hosts/github-access") {
         const { hostId, profileId, intent } = RemoteGithubRequestSchema.parse(JSON.parse(payload));
         const signed = RemoteGithubIntentSchema.parse(JSON.parse(intent.payload));
@@ -72,6 +82,10 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   return {
     origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github, named,
     rooms(answer: typeof rooms) { rooms = answer; if (answer === "forgotten") wake(); },
+    /** Passes the routes for work that agents hand over to a stand-in at this origin, or answers them with 404. */
+    handovers(origin: string | null) { handovers = origin; },
+    /** When the computer asked it for such work, whatever answered. */
+    handoversAsked,
     /** Every request as it arrived: its path, headers and body. */
     received,
     trust: { sequence: issuer.sequence, key: issuer.publicKey },

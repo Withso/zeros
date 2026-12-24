@@ -1914,6 +1914,20 @@ describe("work for another computer", () => {
       expect(elsewhere.read.mock.calls.length).toBeLessThanOrEqual(3);
     });
 
+    it("tells the person whose it is, whose sign-in pays, and that nobody is asked there", async () => {
+      const card = (n: number) => handoverQuestion(elsewhere.confirm.mock.calls[n]![1], () => "Claude").details, alone = "Works on its own machine in Cloud without asking";
+      await tool("session.create", { ...there, baseBranch: "main", name: "Tests" }, "one");
+      expect(card(0)).toEqual(["Claude", "New workspace in web, from main · Acme", "Uses your Claude sign-in in Cloud", alone]);
+      elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: null, owner: "Acme" });
+      await tool("message.send", { sessionId: cloud, text: "And the linter" }, "two");
+      expect(card(1)).toEqual(["In the chat “Tests” · Acme", "Uses your sign-in in Cloud", alone]);
+      // The person's own organization, from a chat that asks for nothing either.
+      elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: "web" });
+      ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "bypass" });
+      await tool("session.create", there, "three");
+      expect(card(2)).toEqual(["Claude", "New workspace in web", "Uses your Claude sign-in in Cloud"]);
+    });
+
     it("says the chat's own mode, whatever the agent says of itself", async () => {
       ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "default", permissionMode: "tool-approval" });
       for (const claim of [{ mode: "full" }, { from: { mode: "full" } }, { permissionMode: "bypassPermissions" }]) expect(code(await tool("session.create", { ...there, ...claim }, "claim"))).toBe("USAGE");
@@ -1922,6 +1936,22 @@ describe("work for another computer", () => {
       expect(elsewhere.send.mock.calls.map(([draft]) => [draft.from.mode, draft.to.kind === "new-chat" && draft.to.mode])).toEqual([["ask", "ask"], ["ask", "ask"]]);
       expect(elsewhere.confirm).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("asks the person once whether to go on when the other place has counted enough", async () => {
+    const answers: ((answer: "yes" | "no") => void)[] = [], ask = vi.fn<NonNullable<typeof ports.askToGoOn>>(() => new Promise(resolve => { answers.push(resolve); }));
+    ports.askToGoOn = ask;
+    // Only a stand-in refuses the first round. A real place counts to twenty, as this one does, by its own clock.
+    elsewhere.send.mockResolvedValue({ state: "refused", reason: "without-person" });
+    for (const id of ["one", "two"]) expect(why(await tool("session.create", input, id))?.[1]).toContain("without a person");
+    expect(ask.mock.calls.map(([chatId, title]) => [chatId, title])).toEqual([["p", "Agents passed work on 0 times within a minute without you. Continue?"]]);
+    answers[0]!("no"); await Promise.resolve();
+    expect(why(await tool("session.create", input, "three"))?.[1]).toContain("without a person");
+    // Any other reason is no question for the person.
+    service.onUserMessagePersisted({ chatId: "p", messageId: "again", text: "Go on", human: true });
+    elsewhere.send.mockResolvedValue({ state: "refused", reason: "too-many" });
+    await tool("session.create", input, "four");
+    expect(ask).toHaveBeenCalledTimes(1);
   });
 
   it("passes on what the other computer says, and what is unclear stays unclear", async () => {

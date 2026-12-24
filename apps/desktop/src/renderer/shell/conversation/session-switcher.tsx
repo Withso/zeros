@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, ChevronRight, Columns2, Ellipsis, GitBranchPlus, PencilLine, Plus, Rows2, X } from "lucide-react";
 import { leafIds } from "../../state/chat-panes";
+import { remoteChatIsUnnamed } from "../../state/remote-workspace-catalog";
 import { useChatPanesStore } from "../../state/chat-panes-store";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { requestFocusedPaneSplit } from "./pane-split-requests";
@@ -41,7 +42,7 @@ import { WORKSPACE_PLACEMENTS, type WorkspacePlacement } from "./workspace-ident
 import { SessionContextMenu } from "./session-context-menu";
 
 export function sessionName(chat: ChatThread): string {
-  return chat.title.trim() || "New session";
+  return chat.title.trim() || (remoteChatIsUnnamed(chat) ? "Chat" : "New session");
 }
 
 const NO_OWNER_IDS: readonly string[] = [];

@@ -70,7 +70,7 @@ import {
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
-import { HANDOUT_READS } from "../../shared/agent-handout";
+import { HANDED_WORK_READS, HANDOUT_READS } from "../../shared/agent-handout";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
@@ -554,6 +554,8 @@ const READ_RESULTS = {
   "handout.open": HANDOUT_READS["handout.open"].result,
   "handout.press": HANDOUT_READS["handout.press"].result,
   "handout.answer": HANDOUT_READS["handout.answer"].result,
+  "agent.handoverState": HANDED_WORK_READS["agent.handoverState"].result,
+  "agent.handoverStop": HANDED_WORK_READS["agent.handoverStop"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,

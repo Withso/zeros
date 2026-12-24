@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { collapseDesignFrameLayers, designFrameDisclosure, resetDesignLayerDisclosureForTests, toggleDesignLayerExpanded } from "../state/design-layer-disclosure";
-import { forgetDesignCards, shownDesignCard, toggleDesignLayersCard, toggleDesignStyleCard } from "../state/design-cards";
+import { forgetDesignCards, setDesignCardOutOfView, shownDesignCard, toggleDesignLayersCard, toggleDesignStyleCard } from "../state/design-cards";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "../state/design-workspace-ui";
 
 const select = (frame: string, nodeId: string | null = null) =>
@@ -35,6 +35,46 @@ describe("the Layers card", () => {
     expect(shown()).toBeNull();
     select("home.html");
     expect(shown()).toBe(card);
+  });
+
+  it("stays when the selected layer is deleted, and goes when a person clears the selection", () => {
+    const { setSelection, setSelectedTargets } = useDesignWorkspaceUiStore.getState();
+    select("home.html", "home-hero");
+    toggleDesignLayersCard("ws");
+    const card = shown();
+    setSelection("ws", "home.html", null, undefined, { removed: true });
+    expect(shown()).toBe(card);
+    toggleDesignLayersCard("ws");
+    expect(shown()).toBeNull();
+    toggleDesignLayersCard("ws");
+    expect(shown()).toEqual({ frame: "home.html" });
+
+    // A layer an agent took away empties the selection without a person's choice.
+    select("home.html", "home-copy");
+    setSelectedTargets("ws", [], { explicit: false });
+    expect(shown()).toEqual({ frame: "home.html" });
+
+    select("home.html", "home-copy");
+    selectNothing();
+    expect(shown()).toBeNull();
+    // Nothing was selected, so nothing was taken away.
+    setSelection("ws", "home.html", null, undefined, { removed: true });
+    expect(shown()).toBeNull();
+    select("home.html");
+    setSelection("ws", "home.html", null, undefined, { removed: true });
+    select("pricing.html");
+    expect(shown()).toBeNull();
+  });
+
+  it("opens again when its frame took it out of view", () => {
+    toggleDesignLayersCard("ws");
+    const away = shown()!;
+    setDesignCardOutOfView(away, true);
+    toggleDesignLayersCard("ws");
+    expect(shown()).toEqual({ frame: "home.html" });
+    expect(shown()).not.toBe(away);
+    toggleDesignLayersCard("ws");
+    expect(shown()).toBeNull();
   });
 
   it("opens for the frame at hand when it was left open on another", () => {
@@ -89,6 +129,15 @@ describe("the style card", () => {
     toggleDesignStyleCard("ws");
     expect(style()).toBeNull();
     expect(shown()).toEqual({ frame: "home.html" });
+  });
+
+  it("goes when the selected layer is deleted, and is back with the next one", () => {
+    toggleDesignStyleCard("ws");
+    const card = style();
+    useDesignWorkspaceUiStore.getState().setSelection("ws", "home.html", null, undefined, { removed: true });
+    expect(style()).toBeNull();
+    select("home.html", "home-hero");
+    expect(style()).toBe(card);
   });
 
   it("gives its place to the full panel and has it back after", () => {

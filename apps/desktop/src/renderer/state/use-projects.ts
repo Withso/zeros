@@ -3,7 +3,10 @@ import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-cli
 import { useBridgeStatus } from "../platform/bridge/use-bridge";
 import { useReadRecovery, useReadRecoveryRetry } from "./use-read-recovery";
 import { isCloudOwnedSlug, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { remoteWorkspaceRow } from "../platform/bridge/remote-panel-requests";
 import { isRemoteDestinationValue } from "./remote-destination";
+import { openRemoteWorkspaceKeys } from "./remote-workspace-catalog";
 import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
 import { forgetLastRunActions } from "../shell/terminal/last-run-action";
 // React bindings for the persisted projects registry and per-project workspace
@@ -1126,6 +1129,9 @@ export function forgetWorkspacesFor(repoSlug: string): void {
   notifyLiveUnion();
 }
 
+/** A workspace on another computer before anybody has said its name. */
+export const remoteRowIsUnnamed = (row: Workspace) => row.placement === "remote" && !row.title && !row.branch;
+
 /** The row a remote workspace opened with, so its panels never wait for it. */
 export function publishRemoteWorkspaceRow(row: Workspace): void {
   workspaceCache.setData(row.repoSlug, stableWorkspaceRows(workspaceCache.peekSnapshot(row.repoSlug).data, [row]));
@@ -1134,6 +1140,9 @@ export function publishRemoteWorkspaceRow(row: Workspace): void {
 export function forgetRemoteWorkspaceRow(key: string): void {
   workspaceCache.forget(key);
 }
+
+for (const key of openRemoteWorkspaceKeys())
+  publishRemoteWorkspaceRow(remoteWorkspaceRow(parseRemoteWorkspaceKey(key)!, { title: null, branch: "" }));
 
 /** Tell every `useWorkspacesFor(slug)` consumer to refetch. Pass `*`
  *  to invalidate all consumers (used after sweeping operations like
