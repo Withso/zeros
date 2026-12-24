@@ -9,6 +9,7 @@ import { builtPlace } from "../internal-release/place.mjs";
 import { digest, inventory } from "../internal-release/sign.mjs";
 import { standaloneFiles } from "../internal-release/standalone.mjs";
 import { bundledFolders, bundledPackages, licenseTexts } from "./licenses.mjs";
+import { checkNative } from "./native.mjs";
 import { publicKey, SYSTEMS } from "./packages.mjs";
 
 const [revision, folder, extra] = process.argv.slice(2), version = Number(revision), system = `${process.platform}-${process.arch}`;
@@ -32,6 +33,7 @@ const manager = await build({
 const bundled = [...JSON.parse(readFileSync(inputs, "utf8")), ...Object.keys(manager.metafile.inputs)];
 writeFileSync(join(dir, "LICENSES.txt"), licenseTexts(bundledPackages(bundled), bundledFolders(bundled)), { flag: "wx", mode: 0o600 });
 const files = readdirSync(dir).sort();
+if (process.platform === "linux") for (const file of files.filter(file => file.endsWith(".node"))) checkNative(file, readFileSync(join(dir, file)));
 writeFileSync(join(dir, "manager.cjs"), manager.outputFiles[0].contents, { flag: "wx", mode: 0o700 });
 // Its launcher for a folder somebody carried over by hand isn't part of a public package.
 const standalone = standaloneFiles(dir, null, digest(manager.outputFiles[0].contents), digest).files.map(file => file.name);

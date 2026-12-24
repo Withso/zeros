@@ -63,8 +63,8 @@ zeros_install() {
   rm "$tmp/list" "$tmp/index" "$tmp/index.sig" "$tmp/allowed"
   chmod 700 "$tmp/node" || fail 'Its list is damaged.'
   unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE
-  "$tmp/node" --version >/dev/null 2>&1 ||
-    fail 'Its program does not start on this system. It needs macOS 13.5, or a Linux with glibc 2.28 such as Ubuntu 20.04 or Debian 10, or newer. Alpine is not supported.'
+  "$tmp/node" --no-global-search-paths -e 'for (const file of process.argv.slice(1)) process.dlopen({ exports: {} }, file)' "$tmp/sqlite.node" "$tmp/pty.node" >/dev/null 2>&1 ||
+    fail 'Its program does not start on this system. It needs macOS 13.5, or a Linux with glibc 2.34 such as Ubuntu 22.04, Debian 12 or Amazon Linux 2023, or newer. Alpine is not supported.'
   "$tmp/node" --no-global-search-paths "$tmp/manager.cjs" install-user </dev/null
 }
 zeros_install

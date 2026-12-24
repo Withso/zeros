@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { internalHostCursorFiles, internalHostRuntimeFile } from "./internal-host-runtimes.mjs";
 import { builtPlace } from "./internal-release/place.mjs";
 import { withoutClaudeLibrary } from "./packages/claude-library.mjs";
+import { sqliteForArm64Linux } from "./packages/native.mjs";
 import { windowsProgram } from "./internal-release/windows-program.mjs";
 
 const require = createRequire(import.meta.url);
@@ -15,8 +16,9 @@ if (process.versions.node.split(".")[0] !== "24" || process.argv.length !== 3) {
 }
 const out = resolve(process.argv[2]);
 const SQLite = require("better-sqlite3");
-new SQLite(":memory:").close();
-const binding = Object.keys(require.cache).find(file => file.endsWith(".node") && file.includes("better-sqlite3"));
+const compiled = sqliteForArm64Linux();
+new SQLite(":memory:", compiled ? { nativeBinding: compiled } : {}).close();
+const binding = compiled ?? Object.keys(require.cache).find(file => file.endsWith(".node") && file.includes("better-sqlite3"));
 if (!binding) throw Error("Missing native SQLite library");
 const native = readFileSync(binding);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
