@@ -325,6 +325,74 @@ it("holds frame chrome scale through small steps of a live camera gesture and se
   } finally { await page.close(); }
 });
 
+it("follows a zoom with the edges of compact frames alone and settles everything in them at rest", async () => {
+  const { page, move, camera } = await openOverview();
+  try {
+    await page.addStyleTag({ content: ":root { --design-selection-stroke: black }" });
+    // One frame shows a problem at screen size, so its contents read the camera.
+    await page.locator('[data-design-frame="f5"]').evaluate(frame =>
+      frame.lastElementChild!.insertAdjacentHTML("beforeend", "<div data-design-frame-problem-surface></div>"));
+    await camera({ zoom: 0.1 });
+    const state = (zoom: number) => page.evaluate(zoom => {
+      const frames = [...document.querySelectorAll<HTMLElement>("[data-design-frame]")]
+        .filter(frame => !frame.hasAttribute("data-design-frame-chrome-outside"));
+      // The one length of a hairline that is not zero is its spread.
+      const edges = frames.map(frame => zoom * Math.max(...getComputedStyle(frame).boxShadow.match(/[\d.]+(?=px)/g)!.map(Number)));
+      const inside = (frame: HTMLElement) => Number(getComputedStyle(frame.lastElementChild!).getPropertyValue("--design-canvas-zoom"));
+      return { frames: frames.length, thinnest: Math.min(...edges), thickest: Math.max(...edges),
+        compact: frames.every(frame => frame.hasAttribute("data-design-frame-compact-controls")),
+        // A frame that was out of view at rest keeps the neutral 1 as well.
+        inside: [...new Set(frames.filter(frame => frame.dataset.designFrame !== "f5").map(inside))].filter(scale => scale !== 1),
+        problem: inside(document.querySelector('[data-design-frame="f5"]')!),
+        inherited: getComputedStyle(frames[0]!.lastElementChild!).getPropertyValue("--design-frame-edge-scale") };
+    }, zoom);
+    const rest = await state(0.1);
+    expect(rest).toMatchObject({ compact: true, inside: [0.1], problem: 0.1, inherited: "1" });
+    expect(rest.frames).toBeGreaterThan(60);
+    expect(rest.thinnest).toBeCloseTo(1);
+    expect(rest.thickest).toBeCloseTo(1);
+    // Small steps leave every edge as it is.
+    await move({ zoom: 0.104 });
+    expect(await state(0.104)).toMatchObject({ inside: [0.1], problem: 0.1 });
+    for (const zoom of [0.12, 0.14, 0.17, 0.2, 0.17, 0.13, 0.1, 0.08]) {
+      await move({ zoom });
+      const now = await state(zoom);
+      expect(now).toMatchObject({ compact: true, inside: [0.1] });
+      expect(now.thinnest).toBeGreaterThan(0.7);
+      expect(now.thickest).toBeLessThan(1.3);
+      expect(Math.abs(zoom / now.problem - 1)).toBeLessThan(0.3);
+    }
+    await camera({ zoom: 0.08 });
+    const settled = await state(0.08);
+    expect(settled).toMatchObject({ inside: [0.08], problem: 0.08 });
+    expect(settled.thinnest).toBeCloseTo(1);
+    expect(settled.thickest).toBeCloseTo(1);
+  } finally { await page.close(); }
+});
+
+it("gives a frame its camera again in the same step that brings its controls back", async () => {
+  const { page, move, camera } = await openOverview();
+  try {
+    await camera({ zoom: 0.05 });
+    const read = () => page.locator('[data-design-frame="f21"]').evaluate(frame => ({
+      compact: frame.hasAttribute("data-design-frame-compact-controls"),
+      edge: +(new DOMMatrix(getComputedStyle(frame.parentElement!).transform).a *
+        Number(getComputedStyle(frame).getPropertyValue("--design-frame-edge-scale"))).toFixed(1),
+      inside: Number(getComputedStyle(frame.lastElementChild!).getPropertyValue("--design-canvas-zoom")),
+    }));
+    await move({ zoom: 0.08 });
+    expect(await read()).toEqual({ compact: true, inside: 0.05, edge: 1 });
+    // Wide enough for its name.
+    await move({ zoom: 0.4 });
+    expect(await read()).toEqual({ compact: false, inside: 0.4, edge: 1 });
+    // Its edge moved alone in between, its contents are only a small step away.
+    await move({ zoom: 0.09 });
+    expect(await read()).toEqual({ compact: true, inside: 0.4, edge: 1 });
+    await move({ zoom: 0.41 });
+    expect(await read()).toEqual({ compact: false, inside: 0.41, edge: 1 });
+  } finally { await page.close(); }
+});
+
 it("keeps automatic frame names visible at their exact screen size through a camera gesture without re-laying them out each step", async () => {
   // Hiding names during a gesture made every label blink out while zooming.
   // An exact layout scale per step re-laid out every visible name, enough
@@ -711,10 +779,10 @@ it("rescales a crowded overview's frame edges in turns while zooming and all of 
   const { page, move, camera } = await openOverview(100);
   try {
     const scales = () => page.locator("[data-design-frame]").evaluateAll(frames => frames.map(frame =>
-      Number((frame as HTMLElement).style.getPropertyValue("--design-canvas-zoom"))));
+      1 / Number((frame as HTMLElement).style.getPropertyValue("--design-frame-edge-scale"))));
     await camera({ zoom: 0.045 });
     let before = await scales();
-    expect(new Set(before)).toEqual(new Set([0.045]));
+    for (const scale of before) expect(scale).toBeCloseTo(0.045, 8);
     for (let zoom = 0.045; zoom > 0.02; zoom *= 0.98) {
       await move({ zoom });
       const now = await scales();
@@ -724,6 +792,6 @@ it("rescales a crowded overview's frame edges in turns while zooming and all of 
       before = now;
     }
     await camera({ zoom: 0.02 });
-    expect(new Set(await scales())).toEqual(new Set([0.02]));
+    for (const scale of await scales()) expect(scale).toBeCloseTo(0.02, 8);
   } finally { await page.close(); }
 });

@@ -1190,6 +1190,19 @@
     var(--design-stroke-color, var(--design-selection-stroke));
 }
 
+/* A frame's own edge reads a value its contents do not inherit, so a zoom
+ * across a crowded overview restyles the frames and nothing inside them. */
+@property --design-frame-edge-scale {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+.zd-design-frame.zd-design-stroke {
+  box-shadow: 0 0 0
+    calc(var(--design-stroke-width, 1) * 1px * var(--design-frame-edge-scale))
+    var(--design-stroke-color, var(--design-selection-stroke));
+}
+
 /* A frame on the move (dragged, nudged, or the copy an Option drag carries)
  * keeps only its name, in the selection color. Its edge returns to the resting
  * one and its handles, size, spacing tools and Play come back once it rests.

@@ -79,7 +79,7 @@ const transformZooms = new WeakMap<HTMLDivElement, number>();
 /** The scale this module last wrote and the inline style text it left. An
  * unchanged attribute proves no other writer replaced those values, so a camera
  * paint of an unchanged frame performs no declaration reads or writes. */
-const writtenScales = new WeakMap<HTMLElement, { zoom: number; style: string | null }>();
+const writtenScales = new WeakMap<HTMLElement, { zoom: number; edge: number; style: string | null }>();
 
 /** Inside a live camera gesture, chrome keeps its written scale until the
  * zoom moves this far from it. Rewriting every visible frame's scale on each
@@ -130,17 +130,30 @@ function paintFrameChromeRoots(frame: HTMLElement, zoom: number | null, gesture 
     }
   }
 }
-function paintChromeScale(element: HTMLElement, zoom: number, gesture = false, hold = CHROME_SCALE_GESTURE_HOLD): void {
+/** Whether nothing in a compact frame reads the camera variables: its name row
+ * has fixed ones, and beside it is only a surface without a problem to show. */
+function drawsOnlyItsEdge(frame: HTMLElement): boolean {
+  return frame.childElementCount <= 2 && !frame.querySelector("[data-design-frame-problem-surface]");
+}
+
+function paintChromeScale(element: HTMLElement, zoom: number, gesture = false, compactHold?: number): void {
   const style = element.getAttribute("style"), written = writtenScales.get(element);
-  if (written && written.zoom === zoom && written.style === style) return;
-  if (gesture && written && written.style === style && written.zoom !== 1 && zoom !== 1 &&
-    Math.abs(zoom / written.zoom - 1) < hold) return;
-  for (const [name, value] of [["--design-canvas-zoom", zoom], ["--design-canvas-inverse-zoom", 1 / zoom]] as const) {
+  if (written && written.zoom === zoom && written.edge === zoom && written.style === style) return;
+  const compact = compactHold !== undefined, hold = compactHold ?? CHROME_SCALE_GESTURE_HOLD;
+  const held = (from: number) => Math.abs(zoom / from - 1) < hold;
+  const last = gesture && written?.style === style ? written : null;
+  if (last && zoom !== 1 && last.edge !== 1 && held(last.edge) && (compact || (last.zoom !== 1 && held(last.zoom)))) return;
+  // The camera variables are inherited, so writing them restyles everything in
+  // the frame. The edge has its own value, which restyles the frame alone.
+  const scales: [string, number][] = [["--design-frame-edge-scale", 1 / zoom]];
+  const edgeOnly = last && compact && drawsOnlyItsEdge(element);
+  if (!edgeOnly) scales.push(["--design-canvas-zoom", zoom], ["--design-canvas-inverse-zoom", 1 / zoom]);
+  for (const [name, value] of scales) {
     const next = String(value);
     if (element.style.getPropertyValue(name) !== next) element.style.setProperty(name, next);
   }
   const after = element.getAttribute("style");
-  writtenScales.set(element, { zoom, style: after });
+  writtenScales.set(element, { zoom: edgeOnly ? last.zoom : zoom, edge: zoom, style: after });
   // Camera scale is not geometry. Keep the parsed bounds for the new text so
   // the next paint does not reparse four CSSOM lengths per frame.
   const geometry = frameGeometry.get(element);
