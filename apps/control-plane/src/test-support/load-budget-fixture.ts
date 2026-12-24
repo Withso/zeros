@@ -21,7 +21,7 @@ import { executionFixture } from "../cloud/execution/test-fixture.js";
 import { CloudV2BeginActiveReplySchema, type CloudV2MessageRow } from "../cloud/contract.js";
 import { CloudV2PromptPullReplySchema } from "../cloud/prompt-contract.js";
 import { sealPortToken } from "../cloud/worker-port-token.js";
-import { deferred, holdLoadStream, IDLE_WINDOW_MS, selectLoadRequests, type LoadBudgetProbe, type LoadScenario } from "./load-budget.js";
+import { deferred, holdLoadStream, IDLE_WINDOW_MS, noticedWork, selectLoadRequests, type LoadBudgetProbe, type LoadScenario } from "./load-budget.js";
 import { CENSUS_CAPTURE, censusSchedule, type CensusOperation, type CensusProfile } from "./load-budget-census.js";
 
 // Counts supplied from Alpha. Unspecified stream/discovery counts contribute
@@ -87,6 +87,22 @@ export async function loadBudgetFixture(pool: pg.Pool, probe: LoadBudgetProbe) {
     const authStatement = vi.spyOn(database, "withSystemStatement").mockImplementation((...args) =>
       probe.backgroundOperation("auth-read", () => systemStatement(...args), "/v1/auth/events"));
     cleanups.push(async () => { authTx.mockRestore(); authStatement.mockRestore(); });
+    // The database tells the server when an execution context ends, and its clean-up ends others with a notice of their own.
+    const maintenance = f.cp.execution.maintenance, publish = maintenance.publish.bind(maintenance);
+    const cleanup = noticedWork(), marks = new Map<string, () => void>();
+    vi.spyOn(maintenance, "publish").mockImplementation(async (id, push) => {
+      const mark = marks.get(id);
+      return mark ? mark() : cleanup.run(() => publish(id, push));
+    });
+    const cleanedUp = () => cleanup.settled(async () => {
+      const id = randomUUID(), heard = deferred<void>();
+      marks.set(id, heard.resolve);
+      const timer = setTimeout(() => heard.reject(new Error("Load fixture: execution notice was not heard")), 10_000);
+      try {
+        await systemTx(pool, tx => tx.query("SELECT pg_notify('zeros_cloud_v2_execution',json_build_object('workspaceId',$1::text)::text)", [id]));
+        await heard.promise;
+      } finally { clearTimeout(timer); marks.delete(id); }
+    });
     let presenceClosed: ReturnType<typeof deferred<void>> | undefined;
     const authority = f.cp.teamSharing.authority, presence = f.cp.teamSharing.events.presence;
     const assert = authority.assert.bind(authority), snapshot = presence.snapshot.bind(presence), renewPresence = presence.renew.bind(presence), closePresence = presence.close.bind(presence);
@@ -360,6 +376,8 @@ export async function loadBudgetFixture(pool: pg.Pool, probe: LoadBudgetProbe) {
           await store.finish(chatId, turn.begin.dispatchId, { stopReason: "end_turn" });
           requireValue(await mirror.flush(), "history mirror did not finish");
           await settled(); await store.flush(); await finishTurn(turn);
+          // The turn's own clean-up is part of its end, never of the idle time after it.
+          await cleanedUp();
         },
         verify: async () => {
           const expected = [...store.history(chatId)].sort((a, b) => a.msgId.localeCompare(b.msgId));
