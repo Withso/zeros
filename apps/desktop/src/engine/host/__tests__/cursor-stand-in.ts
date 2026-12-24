@@ -83,8 +83,8 @@ const EXEC = {
   resource: [18, 4], fetch: [20, 2], recordScreen: [21, 2], computerUse: [22, 1], subagent: [28, 1], redactedRead: [29, 2], miniShell: [52, 4],
 } as const;
 
-/** What Cursor's model calls a tool, in what the client saves. */
-const CALLED: Partial<Record<keyof typeof EXEC, string>> = { shell: "Shell", write: "Write", delete: "Delete", grep: "Grep", read: "Read", ls: "LS", mcp: "CallDynamicTool", redactedRead: "Read" };
+/** What Cursor's model calls a tool, in what the client saves. A deletion and a connected tool are called through another one, `CallDynamicTool`. */
+const CALLED: Partial<Record<keyof typeof EXEC, string>> = { shell: "Shell", write: "Write", grep: "Grep", read: "Read", ls: "LS", redactedRead: "Read" };
 
 export interface Turn {
   /** The person's message, the tools the run may use, and the whole request. */
@@ -94,7 +94,7 @@ export interface Turn {
   mcp(server: string, tool: string, args: Record<string, unknown>): Promise<{ outcome: number; text: string; raw: Buffer }>;
   say(text: string): void;
   /** Has the client save that the model called this tool, as a server that runs one itself does. */
-  save(toolName: string, call?: string): void;
+  save(toolName: string, call?: string, args?: Record<string, unknown>): void;
   /** Has the client save what was said so far, of which it also keeps a record by itself. */
   keep(messages: readonly { role: string; content: unknown }[]): void;
   /** Sends an `InteractionUpdate`. */
@@ -126,7 +126,7 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
     const send = (message: Message) => frame(0, encode(message));
     const answers = new Map<number, (bytes: Buffer | null) => void>();
     let next = 1;
-    const save = (toolName: string, call = `call-${randomUUID()}`, args?: Message) => send({ 3: { 4: JSON.stringify({ role: "assistant", content: [{ type: "tool-call", toolCallId: call, toolName, args }] }) } });
+    const save = (toolName: string, call = `call-${randomUUID()}`, args?: Message | Record<string, unknown>) => send({ 3: { 4: JSON.stringify({ role: "assistant", content: [{ type: "tool-call", toolCallId: call, toolName, args }] }) } });
     const keep: Turn["keep"] = messages => {
       const blobs = messages.map(message => Buffer.from(JSON.stringify(message))), ids = blobs.map(blob => createHash("sha256").update(blob).digest());
       blobs.forEach((blob, index) => send({ 4: { 1: 1_000 + index, 3: { 1: ids[index], 2: blob } } }));
@@ -135,7 +135,9 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
     const exec = async (tool: keyof typeof EXEC, args: Message) => {
       const id = next++, call = `call-${randomUUID()}`, [field, callId] = EXEC[tool];
       // The client starts nothing that changes something before it has stored that the call is pending.
-      save(CALLED[tool] ?? tool, call, args);
+      const through = tool === "delete" ? { namespace: "cursor", toolName: "Delete" } : tool === "mcp" ? { namespace: args[4], toolName: args[5] } : undefined;
+      if (through) save("CallDynamicTool", call, through);
+      else save(CALLED[tool] ?? tool, call, args);
       const raw = await new Promise<Buffer | null>(resolve => {
         answers.set(id, resolve);
         send({ 2: { 1: id, 15: `exec-${id}`, [field]: { ...args, [callId]: call } } });

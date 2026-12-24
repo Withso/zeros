@@ -1843,6 +1843,9 @@ function stopLocalFetch() {
 let savedTools = null;
 function createSavedTools() {
   const seen = new Set();
+  // Calls through another tool, saved without the name of the one they call: it may still come.
+  const unnamed = new Map();
+  const toldUnnamed = new Set();
   const watched = new Set();
   let names = new Set();
   const message = (text) => {
@@ -1850,9 +1853,17 @@ function createSavedTools() {
     try { value = JSON.parse(text); } catch { return; }
     if (!value || value.role !== "assistant" || !Array.isArray(value.content)) return;
     for (const part of value.content) {
-      if (!part || part.type !== "tool-call" || typeof part.toolName !== "string" || seen.has(part.toolCallId)) continue;
-      if (typeof part.toolCallId === "string") seen.add(part.toolCallId);
-      names.add(part.toolName);
+      if (!part || part.type !== "tool-call" || typeof part.toolName !== "string") continue;
+      const id = typeof part.toolCallId === "string" ? part.toolCallId : Symbol();
+      if (seen.has(id)) continue;
+      const name = part.toolName === "CallDynamicTool" || part.toolName === "CallMcpTool" ? part.args?.toolName : part.toolName;
+      if (typeof name !== "string") {
+        if (!toldUnnamed.has(id)) unnamed.set(id, part.toolName);
+        continue;
+      }
+      seen.add(id);
+      unnamed.delete(id);
+      names.add(name);
     }
   };
   const varint = (bytes, at) => {
@@ -1885,7 +1896,15 @@ function createSavedTools() {
       else return;
     }
   };
+  const take = () => {
+    const taken = [...new Set([...names, ...unnamed.values()])];
+    for (const id of unnamed.keys()) toldUnnamed.add(id);
+    unnamed.clear();
+    names = new Set();
+    return taken;
+  };
   return {
+    take,
     watch(store, root) {
       if (watched.has(root)) return;
       watched.add(root);
@@ -1898,7 +1917,7 @@ function createSavedTools() {
       for (const line of earlier.split("\n")) {
         try { read(Buffer.from(JSON.parse(line).dataBase64, "base64")); } catch { /* A line cut short holds nothing the SDK reads either. */ }
       }
-      names = new Set();
+      take();
       for (const name of ["create", "update"]) {
         const save = store.checkpoints[name].bind(store.checkpoints);
         store.checkpoints[name] = (input) => {
@@ -1906,11 +1925,6 @@ function createSavedTools() {
           return save(input);
         };
       }
-    },
-    take() {
-      const taken = [...names];
-      names = new Set();
-      return taken;
     },
   };
 }

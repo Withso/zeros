@@ -30,9 +30,10 @@ const CURSOR_HOST_TOOLS_LEFT_OUT = ["listMcpResources", "readMcpResource", "mcpA
  * What Cursor's model calls those tools in what Cursor saves of a chat. Its
  * server runs some tools itself and says so nowhere else, and the names are
  * its own: one that isn't here may have done something nobody was asked about.
+ * A tool called through another counts by its own name.
  */
 const CURSOR_HOST_TOOL_NAMES = new Set(["Read", "Write", "StrReplace", "EditNotebook", "Delete", "LS", "Grep", "Glob", "TodoWrite", "TodoRead", "ReadTodos", "CreatePlan",
-  "GetDynamicTools", "CallDynamicTool", "GetMcpTools", "CallMcpTool", "run_command", "open_pull_request"]);
+  "GetDynamicTools", "GetMcpTools", "run_command", "open_pull_request"]);
 
 /** Ends a host session's turn in which the model called a tool that this computer doesn't offer. */
 export function checkCursorHostTools(saved: unknown): void {

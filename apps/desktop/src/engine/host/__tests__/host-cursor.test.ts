@@ -257,18 +257,28 @@ describe.skipIf(!cursorPackages())("Cursor on a host, with its real SDK", () => 
   it("ends a turn in which Cursor used a tool that isn't offered here, and goes on with the next, also after a restart", async () => {
     const text = '{"role":"assistant","content":[{"type":"tool-call","toolCallId":"x","toolName":"WebSearch"}]}';
     await put(at("inside.txt"), `Not one: ${text}`);
+    const through = (turn: Turn, toolName?: string, { by = "CallDynamicTool", call }: { by?: string; call?: string } = {}) => turn.save(by, call, { namespace: "cursor", toolName });
     steps = {
-      KNOWN: async turn => { for (const name of ["Grep", "StrReplace", "Write", "Read", "Glob", "GetDynamicTools", "CallDynamicTool", "Delete", "EditNotebook", "TodoWrite", "run_command"]) turn.save(name); },
+      KNOWN: async turn => {
+        for (const name of ["Grep", "StrReplace", "Write", "Read", "Glob", "GetDynamicTools", "CreatePlan", "EditNotebook", "TodoWrite"]) turn.save(name);
+        turn.save("GetDynamicTools", undefined, { namespace: "cursor", toolName: "WebSearch" });
+        for (const toolName of ["Delete", "run_command", "open_pull_request"]) through(turn, toolName);
+      },
       INSIDE: read(at("inside.txt")), SEARCH: async turn => { turn.save("WebSearch"); }, FIRST: async turn => { turn.save("WebSearch", "call-1"); }, REPEATED: async turn => { turn.save("WebSearch", "call-1"); }, NEW: async turn => { turn.save("ANewTool"); },
+      THROUGH: async turn => { through(turn, "WebSearch"); }, SERVER: async turn => { through(turn, "WebSearch", { by: "CallMcpTool" }); },
+      UNNAMED: async turn => { through(turn, undefined, { call: "call-2" }); }, "NAMED-LATE": async turn => { through(turn, undefined, { call: "call-3" }); through(turn, "Read", { call: "call-3" }); },
+      "OTHER-LATE": async turn => { through(turn, undefined, { call: "call-4" }); through(turn, "WebSearch", { call: "call-4" }); }, "AT-LAST": async turn => { through(turn, "WebSearch", { call: "call-2" }); },
     };
     const stopped = "doneCursor used something this computer doesn't offer, so Zeros stopped this turn.";
     let host = open();
     const said = async (word: string) => (await host.turn(word)).text;
-    expect([await said("KNOWN"), await said("INSIDE"), await said(text), await said("FIRST"), await said("REPEATED"), await said("NEW")]).toEqual(["done", "done", "done", stopped, "done", stopped]);
+    expect([await said("KNOWN"), await said("INSIDE"), await said(text), await said("FIRST"), await said("REPEATED"), await said("NEW")])
+      .toEqual(["done", "done", "done", stopped, "done", stopped]);
+    expect([await said("THROUGH"), await said("SERVER"), await said("UNNAMED"), await said("UNNAMED"), await said("NAMED-LATE"), await said("OTHER-LATE")]).toEqual([stopped, stopped, stopped, "done", "done", stopped]);
     const session = bound.get("chat-1");
     await host.sessions.stop();
     host = open();
-    expect([await said("REPEATED"), await said("SEARCH"), await said("HELLO")]).toEqual(["done", stopped, "done"]);
+    expect([await said("REPEATED"), await said("UNNAMED"), await said("AT-LAST"), await said("SEARCH"), await said("HELLO")]).toEqual(["done", "done", stopped, stopped, "done"]);
     expect(bound.get("chat-1")).toEqual(session);
   }, 60_000);
 
