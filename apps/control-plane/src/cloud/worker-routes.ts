@@ -39,6 +39,8 @@ import { localBody, localUuid, localRouteError } from "./local-commands/routes.j
 import { requestSignal, type CloudLocalCommandSignals } from "./local-commands/signals.js";
 import { NOTIFY_USER_FEATURE, NotifyUserWorkerRequestSchema } from "./notify-user/contract.js";
 import { NotificationRateLimit, type CloudNotifyUser } from "./notify-user/store.js";
+import { createHandoverWorkerRoutes } from "../remote-hosts/handover-routes.js";
+import type { AgentHandovers } from "../remote-hosts/handovers.js";
 import { CloudV2RepositorySetupStatusSchema, CloudV2SetupStatusSchema } from "./setup-status-contract.js";
 import type { RepositorySetupReport } from "./workspace-repository-setup.js";
 import { CLOUD_RECOVERY_QUIESCE_FEATURE, CloudRecoveryRequestSchema, CloudRecoveryReplySchema,
@@ -93,6 +95,8 @@ export type CloudV2WorkerRouteDeps = {
   /** CLOUD_V2_DIRECT_GITHUB_ENABLED: config.directGithub for a creator-only workspace's worker that advertises direct-github-v1. */
   directGithub?: boolean;
   localCommands?: { requests: CloudLocalCommands; signals: CloudLocalCommandSignals; workspaces?: CloudWorkspaceCommands };
+  /** CLOUD_V2_AGENT_HANDOVERS: an agent hands work to one on its person's computer. */
+  agentHandovers?: AgentHandovers;
   notifications?: CloudNotifyUser;
   workspaceSync?: Pick<CloudWorkspaceSync, "advertise">;
   /** workspace-repositories-v1: a repository after the first reports its own setup status. */
@@ -612,6 +616,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     app.route("/",local);
   }
+  if (deps.agentHandovers) app.route("/", createHandoverWorkerRoutes(`${CLOUD_V2_WORKER_API}/agent-handovers`, deps.agentHandovers, c => session(c, deps)));
   if (deps.botConversations) app.post(`${CLOUD_V2_WORKER_API}/bot-source`, bodyLimit({ maxSize: 16 * 1024 }), async c => {
     const { token, bootId, workspace } = await session(c, deps);
     if (!workspace.botParent?.projectless || !supportsParent(workerFeatures(c), workspace.botParent)) throw unauthorized();

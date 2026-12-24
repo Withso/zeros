@@ -31,7 +31,9 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   /** Let the builder make Zeros's shared base (one builder machine): off by default, so a suite's Boat calls are its own. */
   sharedBase?: boolean;
   /** CLOUD_V2_HISTORY_GZIP_ENABLED. */
-  historyGzip?: boolean } = {}) {
+  historyGzip?: boolean;
+  /** CLOUD_V2_AGENT_HANDOVERS, with connected computers. */
+  agentHandovers?: boolean } = {}) {
   const seed = await teamSharingFixture(pool, { ownership: options.teamOwnership === true, personal: options.personal === true });
   const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 27).toString("base64url") } };
   const signing = generateKeyPairSync("ed25519");
@@ -39,7 +41,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   const preview = options.preview && { kind: "preview" as const, slot: "zd-1", id: "ab12cd34", lease: "0123456789ab", commit: "a".repeat(40) };
   const config = {
     github: null, deploymentChannel: options.deploymentChannel ?? (preview ? "development" : "alpha"), ...(preview ? { development: preview } : {}), ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}), inviteLinkBase: "https://app.example.test/invite",
-    cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] },
+    cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] }, ...(options.agentHandovers ? { remoteMachines: { secrets: [{ sequence: 1, secret: Buffer.alloc(32, 29) }] } } : {}),
     cloudV2: { boat: preview ? { preview: { id: preview.id, proof: "c".repeat(64) } } : { apiKey: "synthetic-boat-credential" },
       apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", promptOutbox: options.preview?.promptDelivery ?? true,
       ...(options.actingUserDefault === undefined ? {} : { actingUserDefault: options.actingUserDefault }),
@@ -50,6 +52,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
       ...(options.botsEnabled ? { botsEnabled: true } : {}),
       ...(options.silentWorkerStop ? { silentWorkerStop: true } : {}),
       ...(options.historyGzip ? { historyGzip: true } : {}),
+      ...(options.agentHandovers ? { agentHandovers: true } : {}),
       ...(options.environmentReloadQuiet ? { environmentReloadQuiet: true } : {}),
       ...(options.workerSessionHeartbeatMs ? { workerSessionHeartbeatMs: options.workerSessionHeartbeatMs } : {}),
       // TEST_WORKER_SESSION_CACHE=on measures a turn with worker session verdicts served from memory (db-cost.measure.ts).
@@ -142,7 +145,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
     cp.connections?.close();
     await cp.lifecycleChanges?.stop();
     cp.runtimeUpdates.close(); await cp.api.credentials.close(); await cp.loginChanges.stop();
-    await cp.promptChanges?.stop(); await cp.receiptChanges?.stop(); await cp.localCommandSignals.close(); await cp.stopLiveRecovery();
+    await cp.promptChanges?.stop(); await cp.receiptChanges?.stop(); await cp.localCommandSignals.close(); await cp.stopHandoverSignals(); await cp.stopLiveRecovery();
   };
   // Initial LISTEN readiness invalidates source observations. Complete it
   // before a test starts an admission flight against the assembled router.

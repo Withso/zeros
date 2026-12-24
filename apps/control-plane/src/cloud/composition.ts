@@ -112,6 +112,9 @@ import { CloudNotifyUser } from "./notify-user/store.js";
 import { CloudWorkspaceSync } from "./workspace-sync/store.js";
 import { CloudWorkspaceGithubReadTokens } from "./workspace-sync/github-read-token.js";
 import { CLOUD_V2_LIVE_ACCESS, requireWorkspaceCreator } from "./workspace-access.js";
+import { AgentHandoverDelivery } from "../remote-hosts/handover-delivery.js";
+import { AgentHandovers, handoverUpkeep } from "../remote-hosts/handovers.js";
+import { RemoteMachineSignals } from "../remote-hosts/machine-signals.js";
 
 import { executionWorkerRequired } from "./execution/errors.js";
 import { CloudExecutionContexts, type CachedTokenContext } from "./execution/store.js";
@@ -831,6 +834,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     logger: console,
   }) : null;
   const relay = roles.relay ? connections : null;
+  const handoverSignals = v2.agentHandovers && config.remoteMachines ? new RemoteMachineSignals(listenerPool, ["zeros_agent_handover"], () => handoverChecks?.notify()) : undefined;
+  const agentHandovers = handoverSignals && new AgentHandovers(pool, keys, handoverSignals, execution);
+  const handoverDelivery = handoverSignals && new AgentHandoverDelivery(pool, keys, handoverSignals);
+  if (handoverDelivery) localDevices.alsoWaiting = (tx, userId) => handoverDelivery.waiting(tx, userId);
+  const handoverChecks = agentHandovers && roles.lifecycle ? handoverUpkeep(agentHandovers) : undefined;
+  // Without it a change is still seen when a question ends, within 25 seconds.
+  void handoverSignals?.start().catch(() => console.error("[agent-handovers] notifications_unavailable"));
   const promptSignals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
   const environmentSignals = new CloudV2PromptSignals();
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
@@ -848,6 +858,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(providerStop ? { providerStop } : {}),
     apiConfiguration,
     localCommands: { requests: localCommands, signals: localCommandSignals, ...(workspaceCommands ? { workspaces: workspaceCommands } : {}) },
+    ...(agentHandovers ? { agentHandovers } : {}),
     notifications,
     workspaceSync,
     repositorySetup: repositorySetupReports(pool),
@@ -1300,6 +1311,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);
       const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); }, console, wakes);
       const links = fileLinkPasses ? startFileLinkRunner(fileLinkPasses) : async () => {};
-      return async () => { await Promise.all([local(), acting(), links()]); };
-    } };
+      handoverChecks?.start();
+      return async () => { await Promise.all([local(), acting(), links(), handoverChecks?.stop()]); };
+    },
+    handoverDelivery,
+    stopHandoverSignals: async () => { await handoverSignals?.stop(); } };
 }
