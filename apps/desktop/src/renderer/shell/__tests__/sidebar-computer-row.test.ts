@@ -6,13 +6,15 @@ import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
 import { TooltipProvider } from "../../shared/ui/primitives";
 import { SidebarWorkspaceRow, type SidebarWorkspaceRowProps } from "../sidebar-workspace-row";
+import { resetWorkspaceChangeLinesForTests } from "../use-workspace-change-lines";
 
 const git = vi.hoisted(() => ({ gitChangeLineCounts: vi.fn(async () => ({ additions: 3, deletions: 1 })) }));
 const openInNewTab = vi.hoisted(() => vi.fn());
 vi.mock("../../platform/git", async original => ({ ...await original<typeof import("../../platform/git")>(), ...git }));
 vi.mock("../../platform/runtime", async original => ({ ...await original<typeof import("../../platform/runtime")>(), useNativeRuntime: () => ({ ready: true }) }));
 vi.mock("../shell-tabs-store", async original => ({ ...await original<typeof import("../shell-tabs-store")>(), openWorkspaceInNewShellTab: openInNewTab }));
-vi.mock("../sidebar-workspace-hover-card", () => ({ SidebarWorkspaceHoverCard: () => createElement("div", { "data-card": "" }) }));
+vi.mock("../sidebar-workspace-hover-card", () => ({ SidebarWorkspaceHoverCard: ({ machine, project, repositoryName, changeLines }: SidebarWorkspaceRowProps & { changeLines: { additions: number; deletions: number } }) =>
+    createElement("div", { "data-card": [machine?.name, project?.name, repositoryName, changeLines.additions, changeLines.deletions].join() }) }));
 vi.mock("../../features/remote-hosts/remote-share-dialog", () => ({
   RemoteShareDialog: ({ workspaceKey, name, machine }: Record<string, string>) => createElement("div", { "data-share": `${workspaceKey} ${name} ${machine}` }),
 }));
@@ -58,19 +60,40 @@ const menu = async () => {
 };
 
 it("shows a computer's workspace in the shared row, with its name, its computer and nothing it can't do yet", async () => {
-  const onSelect = show();
+  const onSelect = show({ project: { id: "p1", name: "web" } as never, repositoryName: "web" });
   expect(row().textContent).toContain("bostonstudio");
   expect(button().getAttribute("aria-label")).toBe("Open workspace boston, studio");
-  await hover();
-  // No Archive, no details, and nothing asked of the Git on this computer.
-  expect(row().querySelectorAll("button")).toHaveLength(1);
-  expect(button().hasAttribute("aria-haspopup")).toBe(false);
-  expect(document.querySelector("[data-card]")).toBeNull();
+  await wait(1_000);
   expect(git.gitChangeLineCounts).not.toHaveBeenCalled();
+  await hover();
+  // No Archive. Its computer is asked for the changed lines once its details are open.
+  expect(row().querySelectorAll("button")).toHaveLength(1);
+  expect(button().getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector("[data-card]")?.getAttribute("data-card")).toBe("studio,web,web,3,1");
+  expect(git.gitChangeLineCounts.mock.calls).toEqual([[key]]);
+  expect(await menu()).toEqual([]);
   act(() => button().click());
   act(() => { button().dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true })); });
   expect(onSelect).toHaveBeenCalledTimes(2);
   expect(openInNewTab).not.toHaveBeenCalled();
+});
+
+it("asks a computer that is away for nothing, and opens its details all the same", async () => {
+  resetWorkspaceChangeLinesForTests();
+  show({ machine: { ...machine, connected: false } });
+  await hover();
+  expect(document.querySelector("[data-card]")?.getAttribute("data-card")).toBe("studio,,,0,0");
+  expect(git.gitChangeLineCounts).not.toHaveBeenCalled();
+});
+
+it("takes one line in Compact: another computer's mark, and the time or that it is away", async () => {
+  const time = () => row().querySelector("[data-sidebar-row-time]")?.textContent;
+  show({ compact: true, workspace: { ...there, lastActiveAt: Date.now() - 3 * 3_600_000 } });
+  expect([row().textContent, row().querySelector(".lucide-server")?.getAttribute("aria-label"), button().getAttribute("aria-label")]).toEqual(["boston3h", "Another computer", "Open workspace boston, studio"]);
+  show({ compact: true, machine: { ...machine, connected: false } });
+  expect(time()).toBe("Offline");
+  show({ compact: true, machine: { ...machine, connected: false, paused: true } });
+  expect(time()).toBe("Paused by Zeros");
 });
 
 it("keeps all of it for a workspace of this computer", async () => {

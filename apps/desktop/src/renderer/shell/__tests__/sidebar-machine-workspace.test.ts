@@ -7,14 +7,14 @@ const id = "11111111-1111-4111-8111-111111111111";
 const other = "22222222-2222-4222-8222-222222222222";
 const machine = { hostId: id, pairing: "first", name: "Studio", connected: true };
 const key = remoteWorkspaceKey({ hostId: id, workspaceId: other });
-const row = { key, pairing: "first", label: "boston", updatedAt: 42, mayShare: false, github: "Acme/Web" as string | null, repository: { key: `${id}:web`, name: "web" } };
+const row = { key, pairing: "first", label: "boston", branch: "zeros/fix-login", updatedAt: 42, mayShare: false, github: "Acme/Web" as string | null, repository: { key: `${id}:web`, name: "web" } };
 const source = { accountId: "me", organizationId: null, rows: [row], onOpen: () => {} };
 const projects = [{ id: "other", originUrl: "https://github.com/acme/web-old.git" }, { id: "project", originUrl: "git@github.com:acme/web.git" }, { id: "second", originUrl: "https://github.com/acme/web" }];
 
 it("matches the qualified host and current pairing even with duplicate names", () => {
   const sameName = { ...machine, hostId: other, pairing: "second" };
   expect(machineRows(source, [sameName, machine], "me", null, projects)).toEqual([{ ...row, machine, projectId: "project",
-    workspace: expect.objectContaining({ id: key, path: key, placement: "remote", title: "boston", lastActiveAt: 42 }) }]);
+    workspace: expect.objectContaining({ id: key, path: key, placement: "remote", title: "boston", branch: "zeros/fix-login", lastActiveAt: 42 }) }]);
   expect(machineRows(source, [{ ...machine, connected: false }], "me", null, projects)[0]?.machine.connected).toBe(false);
   expect(machineRows(source, [sameName], "me", null, projects)).toEqual([]);
   expect(machineRows(source, [{ ...machine, pairing: "new" }], "me", null, projects)).toEqual([]);
