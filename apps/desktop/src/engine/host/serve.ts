@@ -15,6 +15,7 @@ import type { DirectoryClock } from "./directory-age";
 import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
 import { HostEnrollments } from "./enrollment";
 import { HostAutomationChoices } from "./automation";
+import { HostPersonModes } from "./person-modes";
 import { askHandoversAt, HandoverRequests, type AskHandovers, type HandoverRequestsOptions } from "./handover-requests";
 import { HostHandouts } from "./handouts";
 import { HostSentWork } from "./sent-work";
@@ -403,7 +404,7 @@ export function composeHostServices(
     showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now,
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
-    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
+    promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), personModes: new HostPersonModes(db), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });

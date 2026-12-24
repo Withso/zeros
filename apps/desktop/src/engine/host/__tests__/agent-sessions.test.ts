@@ -11,7 +11,7 @@ import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
   HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
-  HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, type HostChatChoices, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
+  HOST_MODE_ASKS_TEXT, HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, type HostChatChoices, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
 } from "../agent-sessions";
 import { AgentFailureError, type AgentFailure } from "../../agents/types";
@@ -154,10 +154,12 @@ function bindingStore() {
 /** Chats' chosen modes and models, as the host profile keeps them. */
 function choiceStore(initial: Record<string, { modeId?: string | null; modelId?: string | null }> = {}) {
   const rows = new Map(Object.entries(initial).map(([chatId, choice]) => [chatId, { modeId: choice.modeId ?? null, modelId: choice.modelId ?? null }]));
+  const planned = new Map<string, string | null>();
   const store: HostChatChoices & { rows: typeof rows } = {
     rows,
     get: chatId => rows.get(chatId) ?? { modeId: null, modelId: null },
     set: (chatId, choice) => { rows.set(chatId, { ...(rows.get(chatId) ?? { modeId: null, modelId: null }), ...choice }); },
+    beforePlan: { get: chatId => planned.get(chatId) ?? null, set: (chatId, modeId) => { planned.set(chatId, modeId); } },
   };
   return store;
 }
@@ -356,7 +358,7 @@ describe("host agent sessions", () => {
     await vi.waitFor(() => expect(h.gateway.sessions).toHaveLength(3));
     const byAgent = Object.fromEntries(h.gateway.sessions.map(s => [s.agentId, (s.opts as { env: unknown }).env]));
     expect(byAgent).toEqual({ codex: { ZEROS_PERMISSION_MODE: "ask" }, opencode: {
-      OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1",
+      OPENCODE_CONFIG_PROJECT_DISABLE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", ZEROS_OPENCODE_CHECKOUT_INSTRUCTIONS: "1", ZEROS_OPENCODE_HOST_QUESTIONS: "1", ZEROS_PERMISSION_MODE: "build",
     }, antigravity: { ZEROS_PERMISSION_MODE: "default", ZEROS_ANTIGRAVITY_HOST_DIR: "/home/ada/.zeros-host/antigravity" } });
   });
 
@@ -1682,7 +1684,7 @@ describe("host session modes and models", () => {
   });
 
   it("replaces a saved mode or model the host can't use, says so once, and never passes it on", async () => {
-    const choices = choiceStore({ "chat-1": { modeId: "bypass", modelId: "claude-retired" } });
+    const choices = choiceStore({ "chat-1": { modeId: "dontAsk", modelId: "claude-retired" } });
     const gateway = new FakeGateway();
     gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
     const h = harness({ choices, gateway });
@@ -1730,7 +1732,7 @@ describe("host session modes and models", () => {
     const h = harness({ choices, bindings, gateway });
     const { turnId } = h.start();
     const sessionId = await h.session();
-    expect(h.sessions.chooseMode("chat-1", "claude", "plan")).toBe("saved");
+    expect(await h.sessions.chooseMode("chat-1", "claude", "plan")).toBe("saved");
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-opus")).toBe("saved");
     expect(h.gateway.calls.filter(call => call.startsWith("mode:") || call.startsWith("model:"))).toEqual([]);
     h.gateway.finish(sessionId);
@@ -1751,11 +1753,11 @@ describe("host session modes and models", () => {
     expect(h.gateway.calls).toContain(`load:native-${sessionId}`);
     expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
 
-    // Refused: a mode a host never offers, a model the provider doesn't list or hides.
-    expect(h.sessions.chooseMode("chat-1", "claude", "bypass")).toBe("invalid");
-    expect(h.sessions.chooseMode("chat-1", "claude", "accept-edits")).toBe("invalid");
-    expect(h.sessions.chooseMode("chat-1", "codex", "plan")).toBe("invalid");
-    expect(h.sessions.chooseMode("chat-1", "opencode", "build")).toBe("not-available");
+    // Refused: a mode that acts without asking to somebody who may not, one the host never offers, a model the provider doesn't list or hides.
+    expect(await h.sessions.chooseMode("chat-1", "claude", "bypass")).toBe("full-terminal");
+    expect(await h.sessions.chooseMode("chat-1", "claude", "accept-edits", { mayActFreely: () => false })).toBe("full-terminal");
+    expect(await h.sessions.chooseMode("chat-1", "claude", "dontAsk", { mayActFreely: () => true })).toBe("invalid");
+    expect(await h.sessions.chooseMode("chat-1", "codex", "plan")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "claude", "hidden")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-unknown")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "opencode", "any")).toBe("not-available");
@@ -1768,7 +1770,7 @@ describe("host session modes and models", () => {
     gateway.modes = () => ({ currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] });
     const h = harness({ choices, gateway });
     await turn(h);
-    expect(h.sessions.chooseMode("chat-1", "claude", "plan")).toBe("invalid");
+    expect(await h.sessions.chooseMode("chat-1", "claude", "plan")).toBe("invalid");
 
     // Saved before the provider stopped offering it: the next session says so and runs in the ask mode.
     choices.set("chat-2", { modeId: "plan" });
@@ -1853,6 +1855,189 @@ describe("host session modes and models", () => {
     await h.done(planned.turnId);
     await turn(h, { chatId: "chat-2" });
     expect(h.sessions.runningMode("chat-2")).toBe("default");
+  });
+
+  describe("modes that act without asking", () => {
+    const free = { mayActFreely: () => true };
+    const native = (h: ReturnType<typeof harness>, id: string) => h.gateway.calls.filter(call => call.startsWith(`mode:${id}:`)).map(call => call.split(":")[2]);
+
+    it("run for whoever has the full terminal, and only Bypass and Full access without what closes the agent off here", async () => {
+      const expected = {
+        claude: { "accept-edits": ["accept-edits", undefined], auto: ["auto", undefined], bypass: ["bypass", true] },
+        codex: { "auto-edit": ["auto-edit", undefined], "full-access": ["full-access", true] },
+        opencode: { bypass: ["build", undefined] }, antigravity: { bypass: ["default", undefined] },
+        cursor: { auto: ["auto", true], agent: ["agent", true] },
+      } as const;
+      vi.spyOn(process, "getuid").mockReturnValue(1000);
+      onTestFinished(() => { vi.restoreAllMocks(); });
+      for (const [provider, modes] of Object.entries(expected) as [HostSessionProvider, Record<string, readonly [string, true | undefined]>][])
+        for (const [modeId, [runs, open]] of Object.entries(modes)) {
+          const h = harness({ choices: choiceStore({ "chat-1": { modeId } }) }), { turnId } = h.start({ provider, ...free }), sessionId = await h.session();
+          const { opts } = h.gateway.sessions[0]!;
+          expect([provider, modeId, opts.env.ZEROS_PERMISSION_MODE, opts.open]).toEqual([provider, modeId, runs, open]);
+          expect(opts.env.ZEROS_CURSOR_HOST_QUESTIONS).toBeUndefined();
+          expect([h.sessions.runningMode("chat-1"), native(h, sessionId), h.texts(turnId)]).toEqual([modeId, [], []]);
+          h.gateway.finish(sessionId);
+          await h.done(turnId);
+        }
+    });
+
+    it("ask in the turn of somebody who may not, who hears it once, and stay the chat's own", async () => {
+      const choices = choiceStore({ "chat-1": { modeId: "bypass" } }), h = harness({ choices });
+      const mine = { sender: { controllerId: "a", accountId: "ada", operationId: "1" }, controllerId: "a", ...free }, theirs = { sender: { controllerId: "b", accountId: "ben", operationId: "2" }, controllerId: "b", mayActFreely: () => false };
+      const one = await turn(h, theirs), two = await turn(h, theirs), three = await turn(h, mine);
+      expect([h.texts(one.turnId), h.texts(two.turnId), h.texts(three.turnId)]).toEqual([[HOST_MODE_ASKS_TEXT], [], []]);
+      expect(h.gateway.sessions.map(({ opts }) => [opts.open, opts.env.ZEROS_PERMISSION_MODE])).toEqual([[undefined, "default"], [true, "bypass"]]);
+      expect(choices.rows.get("chat-1")?.modeId).toBe("bypass");
+    });
+
+    it("end with the right to them, as a terminal does", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let may = true;
+      const h = harness({ choices: choiceStore({ "chat-1": { modeId: "accept-edits" } }) }), { turnId } = h.start({ mayActFreely: () => may });
+      await h.session();
+      may = false;
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    });
+
+    it("go on in the same agent session, opened again where it has to be", async () => {
+      vi.spyOn(process, "getuid").mockReturnValue(1000);
+      onTestFinished(() => { vi.restoreAllMocks(); });
+      const gateway = new FakeGateway();
+      gateway.newBinding = sessionId => binding(`native-${sessionId}`);
+      const h = harness({ choices: choiceStore(), bindings: bindingStore(), gateway }), one = await turn(h, free);
+      const next = async (modeId: string) => { expect(await h.sessions.chooseMode("chat-1", "claude", modeId, free)).toBe("saved"); return turn(h, free); };
+      expect((await next("accept-edits")).sessionId).toBe(one.sessionId);
+      // The provider reports the mode while it is still being set.
+      expect(native(h, one.sessionId)).toEqual(["accept-edits", "default"]);
+      const open = await next("bypass"), back = await next("default");
+      expect(h.gateway.sessions.map(({ opts, loaded }) => [!!opts.open, loaded?.resumeId])).toEqual([[false, undefined], [true, `native-${one.sessionId}`], [false, `native-${one.sessionId}`]]);
+      expect(new Set([one.sessionId, open.sessionId, back.sessionId]).size).toBe(3);
+    });
+
+    it("count at once for this person's running turn: what the agent asks is allowed, but for what needs their own look", async () => {
+      const h = harness({ choices: choiceStore() }), { turnId } = h.start(free), sessionId = await h.session();
+      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", free)).toBe("saved");
+      expect(h.sessions.runningMode("chat-1")).toBe("default");
+      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", { ...free, turnId })).toBe("freed");
+      // Closed off as it was opened, so the agent still asks, and the host answers.
+      expect([h.sessions.runningMode("chat-1"), native(h, sessionId), h.gateway.sessions[0]!.opts.open]).toEqual(["bypass", ["default"], undefined]);
+      const before = h.events.filter(event => event.kind === "permission").length, asked = h.gateway.permission(sessionId);
+      expect(h.gateway.permissionAnswers.at(-1)).toEqual([asked, { outcome: { outcome: "selected", optionId: "yes" } }]);
+      expect(h.events.filter(event => event.kind === "permission")).toHaveLength(before);
+      const own = h.gateway.permission(sessionId, { requiresExplicitApproval: true });
+      expect(h.events.at(-1)).toMatchObject({ kind: "permission", providerRequestId: own, explicit: true });
+      expect(await h.sessions.chooseMode("chat-1", "claude", "default", { ...free, turnId })).toBe("saved");
+      const again = h.gateway.permission(sessionId);
+      expect(h.events.at(-1)).toMatchObject({ kind: "permission", providerRequestId: again });
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+    });
+
+    it("end with their turn: what Claude does by itself after it asks, and nobody is asked", async () => {
+      const h = harness({ choices: choiceStore({ "chat-1": { modeId: "accept-edits" } }) }), one = await turn(h, free);
+      expect(native(h, one.sessionId)).toEqual(["default"]);
+      expect(h.updates(one.turnId).some(update => update.sessionUpdate === "current_mode_update")).toBe(false);
+      const asked = h.gateway.permission(one.sessionId);
+      expect(h.gateway.permissionAnswers.at(-1)).toEqual([asked, { outcome: { outcome: "cancelled" } }]);
+      const next = h.start(free);
+      await vi.waitFor(() => expect(h.gateway.calls).toContain(`prompt:${one.sessionId}:${next.turnId}`));
+      expect(h.gateway.calls.indexOf(`mode:${one.sessionId}:accept-edits`)).toBeLessThan(h.gateway.calls.indexOf(`prompt:${one.sessionId}:${next.turnId}`));
+      // One that can't be put there is ended.
+      h.gateway.failMode = true;
+      h.gateway.finish(one.sessionId);
+      await h.done(next.turnId);
+      await vi.waitFor(() => expect(h.gateway.calls).toContain(`end:${one.sessionId}`));
+    });
+
+    it("wait for the next turn where the running one began on a device that may not", async () => {
+      const h = harness({ choices: choiceStore() }), { turnId } = h.start({ mayActFreely: () => false }), sessionId = await h.session();
+      expect(await h.sessions.chooseMode("chat-1", "claude", "accept-edits", { ...free, turnId })).toBe("saved");
+      expect([h.sessions.runningMode("chat-1"), native(h, sessionId)]).toEqual(["default", []]);
+      h.gateway.finish(sessionId);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+    });
+
+    it("never include one that the agent's program goes into by itself without what closes it off", async () => {
+      const h = harness({ choices: choiceStore({ "chat-1": { modeId: "auto" } }) }), { turnId } = h.start(free), sessionId = await h.session();
+      // Auto with a model that has none.
+      h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" } as SessionUpdate);
+      expect([h.sessions.runningMode("chat-1"), native(h, sessionId)]).toEqual(["accept-edits", []]);
+      h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "bypass" } as SessionUpdate);
+      await vi.waitFor(() => expect(native(h, sessionId)).toEqual(["default"]));
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      expect(h.updates(turnId).flatMap(update => update.sessionUpdate === "current_mode_update" ? [update.currentModeId] : [])).not.toContain("bypass");
+    });
+
+    it("keep Claude closed off for a root account, whose program refuses to run otherwise", async () => {
+      vi.spyOn(process, "getuid").mockReturnValue(0);
+      onTestFinished(() => { vi.restoreAllMocks(); });
+      const h = harness({ choices: choiceStore({ "chat-1": { modeId: "bypass" } }) }), { turnId } = h.start(free), sessionId = await h.session();
+      expect([h.gateway.sessions[0]!.opts.open, h.gateway.sessions[0]!.opts.env.ZEROS_PERMISSION_MODE]).toEqual([undefined, "default"]);
+      const asked = h.gateway.permission(sessionId);
+      expect(h.gateway.permissionAnswers).toEqual([[asked, { outcome: { outcome: "selected", optionId: "yes" } }]]);
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+    });
+
+    it("stay as a person chose them while the plan waited for an answer", async () => {
+      const choices = choiceStore({ "chat-1": { modeId: "auto" } }), h = harness({ choices });
+      await h.sessions.chooseMode("chat-1", "claude", "plan");
+      const { turnId } = h.start(free), sessionId = await h.session();
+      const exit = h.gateway.permission(sessionId, { toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "other", rawInput: {} } });
+      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", { ...free, turnId })).toBe("freed");
+      // What waited is allowed then, the plan too (HostAdapter.allowWaiting).
+      h.sessions.answer(exit, "permission", { decision: "allow" });
+      h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "default" } as SessionUpdate);
+      expect([h.sessions.runningMode("chat-1"), choices.rows.get("chat-1")?.modeId]).toEqual(["bypass", "bypass"]);
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+    });
+
+    it("come back after a plan that the agent began by itself, and stay the chat's own", async () => {
+      const choices = choiceStore({ "chat-1": { modeId: "auto" } }), h = harness({ choices }), { turnId } = h.start(free), sessionId = await h.session();
+      h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "plan" } as SessionUpdate);
+      const exit = h.gateway.permission(sessionId, { toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "other", rawInput: {} } });
+      h.sessions.answer(exit, "permission", { decision: "allow" });
+      h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "default" } as SessionUpdate);
+      expect([h.sessions.runningMode("chat-1"), choices.rows.get("chat-1")?.modeId]).toEqual(["auto", "auto"]);
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+    });
+
+    it("end what a turn left running with the right to them, though its person may still run agents", async () => {
+      let may = true;
+      const h = harness({ choices: choiceStore({ "chat-1": { modeId: "bypass" } }) }), { turnId } = h.start({ mayActFreely: () => may }), sessionId = await h.session();
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      h.sessions.recheck();
+      expect(h.gateway.calls).not.toContain(`end:${sessionId}`);
+      may = false;
+      h.sessions.recheck();
+      await vi.waitFor(() => expect(h.gateway.calls).toContain(`end:${sessionId}`));
+    });
+
+    it.each([
+      ["accept-edits", true, "accept-edits", []], ["bypass", true, "bypass", []], ["auto", false, "default", [HOST_MODE_ASKS_TEXT]], ["default", true, "default", []],
+    ] as const)("come back after an approved plan (%s, may: %s)", async (before, may, after, said) => {
+      const choices = choiceStore({ "chat-1": { modeId: before } }), h = harness({ choices });
+      expect(await h.sessions.chooseMode("chat-1", "claude", "plan")).toBe("saved");
+      const { turnId } = h.start({ mayActFreely: () => may }), sessionId = await h.session();
+      const exit = h.gateway.permission(sessionId, { toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "other", rawInput: {} } });
+      h.sessions.answer(exit, "permission", { decision: "allow" });
+      h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "default" } as SessionUpdate);
+      expect(h.sessions.runningMode("chat-1")).toBe(after);
+      expect(h.texts(turnId)).toEqual(said);
+      // The chat keeps its mode for whoever may use it.
+      expect(choices.rows.get("chat-1")?.modeId).toBe(before === "default" ? null : before);
+      const edit = h.gateway.permission(sessionId);
+      expect(h.gateway.permissionAnswers.some(([id]) => id === edit)).toBe(before === "bypass");
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      expect(h.updates(turnId).flatMap(update => update.sessionUpdate === "current_mode_update" ? [update.currentModeId] : []).at(-1)).toBe(after);
+    });
   });
 
   it("never selects an option that allows more than the one request, for the session or in a checkout rule", async () => {

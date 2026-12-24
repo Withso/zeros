@@ -10,7 +10,10 @@ import type { AgentAdapter, AgentGatewayEvents } from "../../agents/types";
 import { resetLoginShellPathForTests } from "../../agents/adapters/shared/login-shell-path";
 import { closeState, insertWorkspace, setStateRootForTesting } from "../../git/state";
 import type { HostAgentEvent } from "../adapter";
-import { hostSessionGateway } from "../agent-gateway";
+import type { AgentHostPolicy } from "../../agents/host-policy";
+import { hostAgentGateway, hostSessionGateway } from "../agent-gateway";
+import { hostCursorFiles } from "../host-cursor-files";
+import { hostSupervisorScript } from "../supervisor-path";
 import { HostAgentInventory } from "../agent-inventory";
 import { HostAgentSessions } from "../agent-sessions";
 import { HostSignIns } from "../agent-sign-in";
@@ -132,6 +135,13 @@ function fakeAdapter(events: () => AgentGatewayEvents) {
 }
 
 describe("host sessions through the Local agent gateway", () => {
+  it("hides what is Zeros' own from the agent's commands, but for sessions opened without that", () => {
+    const profileRoot = path.join(root, "profile"), policy = (open?: boolean) =>
+      (hostAgentGateway({ profileRoot, privateRoots: () => [profileRoot], events: {} as never }, hostSupervisorScript(), undefined, open) as unknown as { hostPolicy: AgentHostPolicy }).hostPolicy;
+    expect([policy().sandboxDenied?.(), policy().privateRoots()]).toEqual([expect.arrayContaining([profileRoot]), [profileRoot]]);
+    expect([policy(true).sandboxDenied, policy(true).privateRoots()]).toEqual([undefined, [profileRoot]]);
+  });
+
   it("opens the pinned runtime in the checkout under the host policy, and routes prompts to the person answering", async () => {
     const { checkout, runtime } = await checkoutAndRuntime("opencode", "#!/bin/sh\nexit 0\n");
     const { executable } = runtime;
@@ -141,7 +151,7 @@ describe("host sessions through the Local agent gateway", () => {
     let options!: { personAnswersPermissions: boolean; hostPolicy: unknown };
     const published: HostAgentEvent[] = [];
     const sessions = new HostAgentSessions(events => {
-      const gateway = hostSessionGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events });
+      const gateway = hostAgentGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events }, hostSupervisorScript(), hostCursorFiles());
       const internals = gateway as unknown as { events: AgentGatewayEvents; adapters: Map<string, AgentAdapter> } & typeof options;
       gatewayEvents = internals.events;
       options = { personAnswersPermissions: internals.personAnswersPermissions, hostPolicy: internals.hostPolicy };
@@ -259,7 +269,7 @@ describe("a host sign-in", () => {
     let fake!: ReturnType<typeof fakeAdapter>;
     const published: HostAgentEvent[] = [];
     const sessions = new HostAgentSessions(events => {
-      const gateway = hostSessionGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events });
+      const gateway = hostAgentGateway({ profileRoot: path.join(root, "profile"), privateRoots: () => [path.join(root, "profile"), checkout], events }, hostSupervisorScript(), hostCursorFiles());
       const internals = gateway as unknown as { events: AgentGatewayEvents; adapters: Map<string, AgentAdapter> };
       fake = fakeAdapter(() => internals.events);
       internals.adapters.set("opencode", fake.adapter);

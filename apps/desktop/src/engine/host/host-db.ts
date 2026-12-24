@@ -1315,6 +1315,18 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ALTER TABLE host_handovers ADD COLUMN goal TEXT CHECK (goal IS NULL OR json_valid(goal));
     `,
   },
+  {
+    version: 32,
+    name: "the permission mode each person last chose for an agent",
+    sql: `
+      CREATE TABLE host_person_modes (
+        account_id TEXT NOT NULL,
+        provider   TEXT NOT NULL,
+        mode_id    TEXT NOT NULL,
+        PRIMARY KEY (account_id, provider)
+      ) WITHOUT ROWID;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

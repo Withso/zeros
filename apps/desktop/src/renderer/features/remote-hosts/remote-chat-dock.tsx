@@ -25,7 +25,7 @@ import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS, STOP_TURN_SHORT
 import { useOptionalAgentSessions } from "../agent/sessions-hooks";
 import { useSessionsStore } from "../agent/sessions-store";
 import type { AgentTextMessage } from "../agent/use-agent-session";
-import { agentForNewChat, startRemoteChat, readyAgents } from "./new-remote-chat";
+import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { RemoteApprovals } from "./remote-approvals";
 import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents } from "./remote-chat-controls";
 import { CONNECTING, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
@@ -127,7 +127,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const ready = useMemo(() => readyAgents(agents), [agents]), manages = useManagesAgents(isNew ? hostId : null, surfaceActive);
   const agent = isNew ? agentForNewChat(ready, agentId) : agents?.agents.find(row => row.provider === agentId) ?? null;
   const firstChoice = useNewRemoteChoice(chatId);
-  const choice = isNew ? firstChoice : view.choice;
+  const choice = useMemo(() => !isNew ? view.choice : agent ? startChoice(agent, firstChoice) : firstChoice, [agent, firstChoice, isNew, view.choice]);
   const choose = useCallback((change: Partial<RemoteChatChoice>) => void queues?.choose(chatId, change)
     .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined))), [chatId, queues]);
 
@@ -162,7 +162,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
     setBusy(true);
     const saved = await attempt(async () => {
       if (agent && isNewRemoteChat(chatId)) {
-        await startRemoteChat(chat, agent.provider, text, dispatch);
+        await startRemoteChat(chat, agent, text, dispatch);
         void sessions?.hydrateChat(chatId).catch(NOTHING);
       }
       await queues.act(chatId, {

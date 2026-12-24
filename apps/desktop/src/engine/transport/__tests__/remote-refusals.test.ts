@@ -70,6 +70,13 @@ describe("what each session's version is shown", () => {
     const list: HostResult = { ok: true, result: { checkedAt: 1, agents: [{ ...row, lastSignIn: { outcome: "signed-in", at: 2 } }, row] } };
     expect(readForSession({ operation: "agents.list" }, list, true, false)).toEqual({ ok: true, result: { checkedAt: 1, agents: [row, row] } });
     expect(readForSession({ operation: "agents.list" }, list, true, true)).toEqual(list);
+    const starts: HostResult = { ok: true, result: { checkedAt: 1, agents: [{ ...row, startModeId: "auto" }] } };
+    expect(readForSession({ operation: "agents.list" }, starts, true, true, true)).toEqual({ ok: true, result: { checkedAt: 1, agents: [row] } });
+    expect(readForSession({ operation: "agents.list" }, starts, true, true, true, true)).toEqual(starts);
+    const modes = (...ids: string[]) => ({ permissionModes: ids.map(id => ({ id, name: id })) });
+    const offered: HostResult = { ok: true, result: { checkedAt: 1, agents: [{ ...row, ...modes("ask", "auto-edit", "full-access") }, { ...row, ...modes("build", "plan", "bypass") }] } };
+    expect(readForSession({ operation: "agents.list" }, offered, true, true, true)).toEqual({ ok: true, result: { checkedAt: 1, agents: [{ ...row, ...modes("ask") }, row] } });
+    expect(readForSession({ operation: "agents.list" }, offered, true, true, true, true)).toEqual(offered);
     const refused: HostResult = { ok: false, reason: "not-available" };
     expect(readForSession({ operation: "agents.list" }, refused, true, false)).toBe(refused);
   });

@@ -65,9 +65,12 @@ export function codexHostSandboxArgs(denied: readonly string[], cwd: string, pla
     ...profile(CODEX_HOST_PROFILES.readOnly, none([]), false),
     "-c", `default_permissions=${JSON.stringify(CODEX_HOST_PROFILES.readOnly)}`,
     "-c", `projects=${table(projects.map(root => [root, '{trust_level="untrusted"}'] as const), false)}`,
-    ...(fixed ? fixedForCommands(fixed.values, fixed.home) : []),
+    ...codexFixedArgs(fixed),
   ];
 }
+
+/** Those a session without the profiles needs as well. */
+export const codexFixedArgs = (fixed: { values: Record<string, string>; home: string } | null): string[] => fixed ? fixedForCommands(fixed.values, fixed.home) : [];
 
 const throughLinks = (folder: string) => { try { return [folder, realpathSync.native(folder)]; } catch { return [folder]; } };
 

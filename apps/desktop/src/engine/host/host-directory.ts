@@ -308,13 +308,15 @@ export class HostDirectory implements HostAccessDirectory {
   /**
    * Someone who lost a project loses what was shared with them in it, so being
    * let in again never brings it back. Its owner may share it again. Someone
-   * taken off the machine also loses what they let agents from elsewhere do.
+   * taken off the machine also loses what they let agents from elsewhere do,
+   * and the modes they chose last.
    */
   dropLostShares(): void {
     const { db } = this.deps;
     withImmediate(db, () => {
-      const chose = db.prepare("SELECT account_id FROM host_automation").pluck().all() as string[];
-      for (const id of chose) if (!this.held?.members.some(member => member.accountId === id)) db.prepare("DELETE FROM host_automation WHERE account_id = ?").run(id);
+      for (const table of ["host_automation", "host_person_modes"] as const)
+        for (const id of db.prepare(`SELECT DISTINCT account_id FROM ${table}`).pluck().all() as string[])
+          if (!this.held?.members.some(member => member.accountId === id)) db.prepare(`DELETE FROM ${table} WHERE account_id = ?`).run(id);
       const rows = db.prepare(`SELECT s.workspace_id, s.account_id, p.project_id FROM remote_workspace_shares s
         JOIN remote_workspace_bindings b ON b.workspace_id = s.workspace_id JOIN host_repository_projects p ON p.repository_id = b.repository_id`).all() as
         { workspace_id: string; account_id: string; project_id: string }[];

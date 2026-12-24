@@ -881,7 +881,7 @@ posixOnly("zeros host pairing review and repositories", () => {
     const computer = process.platform === "darwin" ? "Mac" : "computer";
     const yes = await pair("read edit terminal", "yes");
     expect(yes.seen.slice(-4)).toEqual([
-      "Allow a full terminal?", `"Studio Mac" could run any command as you, use the network and read every file on this ${computer}.`,
+      "Allow a full terminal?", `"Studio Mac" could run any command as you, use the network and read every file on this ${computer}. Its agents could do the same without asking.`,
       "Type yes to allow a full terminal, or press Enter to keep it limited: ", "Allowed a full terminal.",
     ]);
     expect(yes.listed).toMatchObject({ fullTerminal: true });

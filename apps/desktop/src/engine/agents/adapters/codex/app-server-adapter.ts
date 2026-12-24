@@ -28,7 +28,7 @@ import {
 } from "./session-tools";
 import { codexMcpServers } from "./mcp-overrides";
 import { fixedGitLogin } from "../../git-login";
-import { codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
+import { codexFixedArgs, codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
 
 const fixedFor = (env: Record<string, string> | undefined) => {
   const values = fixedGitLogin(env);
@@ -2659,7 +2659,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           logTag: `codex-app-server:${zerosSessionId.slice(0, 8)}`,
           ...(this.ctx.hostSandboxDenied
             ? { configArgs: codexHostSandboxArgs(this.ctx.hostSandboxDenied(), opts.cwd, process.platform, fixedFor(opts.env)) }
-            : {}),
+            : this.ctx.onHost ? { configArgs: codexFixedArgs(fixedFor(opts.env)) } : {}),
           onApprovalRequest: (request) =>
             this.handleApprovalRequest(session, request),
           onApprovalSettled: (permissionId) =>

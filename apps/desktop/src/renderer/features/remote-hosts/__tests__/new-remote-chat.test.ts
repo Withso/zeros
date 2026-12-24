@@ -7,7 +7,7 @@ import { spawnDefaultChatForWorkspace, spawnNewChatTab } from "../../../state/sp
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import { setRemoteRouter, type RemoteRouter } from "../../../platform/bridge/remote-router";
 import { readsFromHost } from "../../agent/remote-session";
-import { agentForNewChat, createRemoteChat, readyAgents } from "../new-remote-chat";
+import { agentForNewChat, createRemoteChat, readyAgents, startChoice } from "../new-remote-chat";
 
 const operate = vi.hoisted(() => vi.fn<RemoteHostBridge["operate"]>());
 vi.mock("../../../platform/bridge/remote-host-bridge", async original => ({
@@ -56,6 +56,18 @@ it("makes the chat there under one id, however often it is asked", async () => {
     [to, "AGENT_SET_MODE", { chatId, modeId: "plan" }], [to, "AGENT_SET_MODEL", { chatId, modelId: "gpt" }],
   ]);
   expect([isNewRemoteChat(id), readsFromHost(id)]).toEqual([false, true]);
+});
+
+it("starts in the mode this person's chats start in there, unless they chose another, and asks where that one isn't allowed", async () => {
+  const none = { modeId: null, modelId: null }, chosen = { modeId: "plan", modelId: "gpt" };
+  expect([startChoice({ startModeId: "auto" }, none), startChoice({ startModeId: "auto" }, chosen), startChoice({}, none)]).toEqual([{ modeId: "auto", modelId: null }, chosen, none]);
+  const { id } = await spawnNewChatTab(args), sent = () => operate.mock.calls.flatMap(([, operation, params]) => operation === "AGENT_SET_MODE" ? [(params as { modeId: string }).modeId] : []);
+  operate.mockImplementation(async (_to, operation) => operation === "AGENT_SET_MODE" ? { ok: false, reason: "isolation-unavailable" } : { ok: true });
+  await createRemoteChat(id, "codex", null, none, "auto-edit");
+  expect([sent(), isNewRemoteChat(id)]).toEqual([["auto-edit"], false]);
+  const other = await spawnNewChatTab(args);
+  await expect(createRemoteChat(other.id, "codex", null, { modeId: "full-access", modelId: null }, "auto-edit")).rejects.toMatchObject({ reason: "isolation-unavailable" });
+  expect(sent()).toEqual(["auto-edit", "full-access"]);
 });
 
 it("stays unsent when its computer refuses it", async () => {

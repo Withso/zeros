@@ -26,9 +26,11 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HANDED_WORK_READS, HANDOUT_READS, type HandoutFrame, type HandoutRead } from "../../../shared/agent-handout";
 import { handoverDigest, handoverEnd, handoverLevel, handoverMode, sendingLevel, type AgentHandoverResult, type HandoverCutOff, type HandoverGoal, type HandoverStanding, type HostHandovers } from "./handovers";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
-import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
+import type { HostModeChoice, HostPromptChoice, HostSessionProvider, HostSteerOutcome } from "./agent-sessions";
 import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } from "./host-agents";
-import { decideLaunch, type LaunchDecision, type TerminalIsolation } from "./launch-decision";
+import { decideLaunch, mayActFreely, type LaunchDecision, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
+import type { HostPersonModes } from "./person-modes";
+import { hostMode } from "./session-modes";
 import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -226,7 +228,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean; mayActFreely?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   /** Ends the closed spaces, with everything in them. */
   stopSpaces?(): Promise<void>;
@@ -259,10 +261,12 @@ export interface HostEnginePort {
    * chosen for that chat's agent here. Absent on a host that runs none of
    * the providers' own agents.
    */
-  setChatMode?(nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available">;
+  /** `turnId`: the running turn of this same person in that chat, which goes into the mode as well. */
+  setChatMode?(nativeWorkspaceId: string, chatId: string, modeId: string, rights?: { authorize?: () => boolean; mayActFreely?: () => boolean; turnId?: string }): Promise<HostModeChoice>;
   setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available">;
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
-  listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
+  /** `free`: with the modes that act without asking. `last`: the mode that this person chose last for an agent. */
+  listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>, person?: { free: boolean; last(provider: HostSessionProvider): string | null }): Promise<RemoteAgentsList>;
   /** The same agents for a device that may manage them, on a host with sign-ins. */
   readonly hostAgents?: HostAgents;
   sessionCommand?(native: string, controllerId: string, command: SessionCommand, authorize: () => boolean): Promise<unknown>;
@@ -341,7 +345,7 @@ interface PendingPublish { request: RemotePublishRequest; facts: PublishFacts }
  * inferred from its title. */
 export type HostAgentEvent =
   | { kind: "text"; turnId: string; text: string }
-  | { kind: "permission"; turnId: string; providerRequestId: string; title: string; needs?: "edit"; deadline?: number; publish?: PendingPublish }
+  | { kind: "permission"; turnId: string; providerRequestId: string; title: string; needs?: "edit"; explicit?: true; deadline?: number; publish?: PendingPublish }
   /** The agent asks for a pull request, and its call waits. The host looks what would be in it, then asks the person. */
   | { kind: "publish"; turnId: string; providerRequestId: string; ask: PublishAsk }
   | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; questions?: RemoteQuestion[]; unshown?: UnshownQuestion; deadline?: number }
@@ -437,6 +441,7 @@ export interface HostAdapterDeps {
   sentWork?: HostSentWork;
   /** What each person lets agents from elsewhere start here. */
   automation?: HostAutomationChoices;
+  personModes?: HostPersonModes;
   /** Whether this host asks Zeros' server for work that agents hand to it. */
   fromServer?: boolean;
   /** Whether Zeros' server last took such a question: only then may people let work from Cloud in. True without it. */
@@ -543,6 +548,8 @@ type Turn = {
 /** `expiresAt` is fixed when the prompt is raised and nothing extends it, a reconnect included. */
 type Pending = RemotePendingAnswer & {
   publish?: PendingPublish;
+  /** It needs this person's own look, whatever mode the chat is in. */
+  explicit?: true;
   providerRequestId: string; chatId: string; expiresAt: number;
   /** Exactly what the owner was shown, for the pending snapshot. */
   event: Extract<RemoteHostEvent, { kind: "permission" | "question" }>;
@@ -995,6 +1002,14 @@ export class HostAdapter {
         if (!decision.ok) return refuse(decision.reason);
       }
     }
+    if (request.operation === "AGENT_SET_MODE" && request.destination.kind === "workspace") {
+      const { chatId, modeId } = checked.data as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODE"]>, { workspaceId } = request.destination;
+      const binding = this.visibleBinding(session, workspaceId);
+      if (binding && hostMode(this.deps.port.chatProvider?.(chatId) ?? null, modeId)?.free && !this.actsFreely(session, workspaceId)) {
+        const run = this.launchDecision(session, binding, "run");
+        return refuse(run.ok ? "capability-not-granted" : run.reason);
+      }
+    }
     const decision = await acceptRemoteOperation({
       ledger: this.deps.ledger,
       input,
@@ -1420,7 +1435,7 @@ export class HostAdapter {
           nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
           turnId: turn.turnId, turnOwnerId: turn.sender.controllerId, grantEpoch: turn.grantEpoch, resolverEpoch: 1,
           providerRequestId: event.providerRequestId, chatId: turn.chatId, expiresAt, event: shown,
-          ...(event.kind === "permission" && event.publish && { publish: event.publish }),
+          ...(event.kind === "permission" && event.publish && { publish: event.publish }), ...(event.kind === "permission" && event.explicit && { explicit: true as const }),
         };
         const offer = () => {
           // A turn that ended while its start was in flight leaves no prompt behind.
@@ -1974,7 +1989,7 @@ export class HostAdapter {
       const refusal = this.agentListRefusal(session);
       if (refusal) return refuse(refusal);
       if (!this.deps.port.listAgents) return refuse("not-available");
-      const list = RemoteAgentsListResultSchema.parse(await this.deps.port.listAgents(params as z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>));
+      const list = RemoteAgentsListResultSchema.parse(await this.deps.port.listAgents(params as z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>, this.modesFor(session)));
       // Detection runs provider CLIs; the grant may have changed meanwhile.
       const still = this.agentListRefusal(session);
       if (still) return refuse(still);
@@ -2804,13 +2819,42 @@ export class HostAdapter {
   }
 
   private launchDecision(session: RemotePrincipal, binding: RemoteWorkspaceBinding, launch: "setup" | "run" | "mcp" | "terminal"): LaunchDecision {
+    const facts = this.launchFacts(session, binding);
+    return facts ? decideLaunch(launch, facts) : { ok: false, reason: "capability-not-granted" };
+  }
+
+  private launchFacts(session: RemotePrincipal, binding: RemoteWorkspaceBinding): LaunchFacts | null {
     const { access } = this.deps;
     const person = access?.member(session.controllerId, binding.repositoryId), sharing = access?.sharing(binding);
-    if (!person || !sharing || !access) return { ok: false, reason: "capability-not-granted" };
+    if (!person || !sharing || !access) return null;
     const grant = this.deps.grant(session.controllerId);
     const capabilities = person.capabilities.filter(capability =>
       authorizeRemote(grant, session, binding.repositoryId, capability, this.now()).ok);
-    return decideLaunch(launch, { ...access.launchFacts(session.controllerId, sharing), capabilities });
+    return { ...access.launchFacts(session.controllerId, sharing), capabilities };
+  }
+
+  /** Whether this device's person may let an agent act without asking in this workspace now. */
+  private actsFreely(session: RemotePrincipal, workspaceId: string): boolean {
+    const binding = this.visibleBinding(session, workspaceId), facts = binding && this.launchFacts(session, binding);
+    return !!facts && mayActFreely(facts);
+  }
+
+  /** The same for the list of agents, which names no workspace. Whoever else can edit in one is asked about there. */
+  private modesFor(session: RemotePrincipal): NonNullable<Parameters<NonNullable<HostEnginePort["listAgents"]>>[1]> {
+    const { access, personModes } = this.deps, facts = access?.launchFacts(session.controllerId, null);
+    const grant = this.deps.grant(session.controllerId), accountId = remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).map(id => access?.member(session.controllerId, id)?.accountId).find(Boolean);
+    return { free: !!facts && mayActFreely({ ...facts, capabilities: ["read", "edit", "terminal", "run-agent"], untrustedCanEdit: false }),
+      last: provider => accountId ? personModes?.last(accountId, provider) ?? null : null };
+  }
+
+  /** What a person's own running turn asked before they let it act without asking. */
+  private async allowWaiting(turnId: string): Promise<void> {
+    for (const asked of [...this.pending.values()]) {
+      if (asked.turnId !== turnId || asked.kind !== "permission" || asked.explicit || asked.publish || this.pending.get(asked.requestId) !== asked) continue;
+      this.pending.delete(asked.requestId);
+      this.turnChanged(this.turns.get(turnId));
+      await this.deps.port.answer({ providerRequestId: asked.providerRequestId, kind: "permission", response: { decision: "allow" } }).catch(() => false);
+    }
   }
 
   private async scriptScope(session: RemotePrincipal, target: WorkspaceTarget, workspaceId: string,
@@ -3173,8 +3217,10 @@ export class HostAdapter {
           const { turnId } = params as { turnId: string };
           const turn = this.turns.get(turnId);
           if (!turn || this.prompts.stopped(turnId) || !this.matchesTurn(turn, workspaceId, chatId, target)) return { state: "turn-ended" };
-          if (sameSender(turn.sender, sender)) {
-            const current = () => this.turns.get(turnId) === turn && !this.prompts?.stopped(turnId) && this.turnAuthorized(turn) && this.promptAllowed(message);
+          // What is written into a turn that acts freely is done without a question, so only from a device that may let one: another has its own turn.
+          const joins = () => !hostMode(this.deps.port.chatProvider?.(chatId) ?? null, this.deps.port.runningMode?.(chatId) ?? null)?.free || this.actsFreely(session, workspaceId!);
+          if (sameSender(turn.sender, sender) && joins()) {
+            const current = () => this.turns.get(turnId) === turn && !this.prompts?.stopped(turnId) && this.turnAuthorized(turn) && this.promptAllowed(message) && joins();
             if (!current()) return { state: "turn-ended" };
             const outcome = await this.deps.port.steerTurn?.(chatId, turnId, prompt, current).catch(() => "interrupted" as const) ?? "queued";
             if (outcome === "steered" || outcome === "interrupted") {
@@ -3251,7 +3297,7 @@ export class HostAdapter {
             this.deps.transcript!.openTurn(identity, provider!);
             this.deps.transcript!.append({ ...identity, kind: "user", text: prompt, sender });
           })),
-          mayRunCommand: () => commandAtStart && commandAllowed(),
+          mayRunCommand: () => commandAtStart && commandAllowed(), mayActFreely: () => this.actsFreely(session, workspaceId!),
           canReadWorkspace: id => {
             const binding = this.trustedBinding(id);
             return !!binding && this.finalCheck(session, "read", workspaceTarget(binding), id).ok;
@@ -3325,11 +3371,17 @@ export class HostAdapter {
         if (!response.success) throw new OutcomeUnknown();
         return response.data;
       }
-      let saved: "saved" | "invalid" | "not-available" | undefined;
+      let saved: HostModeChoice | undefined;
       let result: { modeId: string; appliesTo: "next-turn" } | { modelId: string | null; appliesTo: "next-turn" };
       if (operation === "AGENT_SET_MODE") {
         const { modeId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODE"]>;
-        saved = await this.deps.port.setChatMode?.(native, chatId, modeId, authorize);
+        const accountId = this.deps.access?.member(session.controllerId, target.repositoryId)?.accountId, provider = this.deps.port.chatProvider?.(chatId);
+        const own = [...this.turns.values()].find(turn => turn.chatId === chatId && !turn.local && !!accountId && turn.sender.accountId === accountId);
+        saved = await this.deps.port.setChatMode?.(native, chatId, modeId, { authorize, mayActFreely: () => this.actsFreely(session, workspaceId!), turnId: own?.turnId });
+        if (saved === "full-terminal") throw new AccessChanged("full-terminal-required");
+        if (saved === "freed") await this.allowWaiting(own!.turnId);
+        // A plan ends by itself, so nobody's next chat starts with one.
+        if ((saved === "saved" || saved === "freed") && accountId && modeId !== "plan" && isHostSessionProvider(provider)) this.deps.personModes?.save(accountId, provider, modeId);
         result = { modeId, appliesTo: "next-turn" };
       } else {
         const { modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SET_MODEL"]>;
@@ -3337,7 +3389,7 @@ export class HostAdapter {
         result = { modelId, appliesTo: "next-turn" };
       }
       if (saved === "invalid") throw new HostFailure("agent-choice-invalid");
-      if (saved !== "saved") throw new HostFailure("agent-choice-unavailable");
+      if (saved !== "saved" && saved !== "freed") throw new HostFailure("agent-choice-unavailable");
       this.prompts?.announce({ workspaceId, chatId, target });
       return result;
     }

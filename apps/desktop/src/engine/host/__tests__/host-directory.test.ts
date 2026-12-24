@@ -1004,7 +1004,10 @@ describe("what a person lets agents from elsewhere start", () => {
     const host = await chosenHost();
     await host.choose({ agents: "disabled" });
     expect(await host.hand("web")).toBe("refused");
+    const modes = host.profile.hostDb.prepare("SELECT account_id FROM host_person_modes ORDER BY account_id").pluck();
+    for (const account of [ARUN, PRIYA]) host.profile.hostDb.prepare("INSERT INTO host_person_modes VALUES (?, 'claude', 'auto')").run(account);
     host.plane.publish({ members: [host.priya] }); await answered(host);
+    expect(modes.all()).toEqual([PRIYA]);
     host.plane.publish({ members: host.members() }); await answered(host);
     expect([(await host.show()).setting, await host.hand("web")]).toEqual([null, "ask"]);
   });
@@ -1303,8 +1306,9 @@ it.each(["personal", "organization"] as const)("allows agent choices and the log
   const terminalId = randomUUID(), signInId = randomUUID();
   const check = (...args: unknown[]) => expect((args.at(-1) as () => boolean)()).toBe(true);
   const choice = async (...args: unknown[]) => { check(...args); return "saved"; };
+  const modeChoice = async (...args: unknown[]) => { check((args.at(-1) as { authorize: () => boolean }).authorize); return "saved"; };
   Object.assign(host.port, {
-    setChatMode: choice, setChatModel: choice,
+    setChatMode: modeChoice, setChatModel: choice,
     signIn: async (...args: unknown[]) => { check(...args); return { terminalId }; },
     signInEnded: (id: string) => id === terminalId ? Promise.resolve() : null,
     signInLink: async (...args: unknown[]) => { check(...args); return { signInId, expiresAt: Date.now() + 60_000 }; },
