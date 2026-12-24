@@ -142,6 +142,10 @@ const FIELDS: readonly FieldCase[] = [
   },
 ];
 
+// These fields show and write whole pixels, but not whole rems.
+const WHOLE = FIELDS.filter(({ property }) => ["border-radius", "gap", "padding-top", "width"].includes(property));
+const WHOLE_VALUES = [["12.5px", "13px"], ["1.5rem", "1.5rem"], ["0.4em", "0.4em"], ["2.5vw", "2.5vw"]] as const;
+
 // Which values a property takes is the browser's to say: ask Chromium once.
 const answers = new Map<string, boolean>();
 let browser: Browser | null = null;
@@ -152,6 +156,7 @@ beforeAll(async () => {
     for (const [typed, written] of field.valid) pairs.push([field.property, typed], [field.property, written]);
     for (const typed of field.invalid) pairs.push([field.property, typed], [field.property, `${typed}px`]);
   }
+  for (const field of WHOLE) for (const [typed, written] of WHOLE_VALUES) pairs.push([field.property, typed], [field.property, written]);
   pairs.push(["clip-path", "inherit"], ["clip-path", "circle(50%)"], ["clip-path", "12px"]);
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
@@ -183,7 +188,7 @@ const overlays: DesignFieldOverlaysApi = {
   showFieldMessage: (_field, text, tone) => messages.push({ text, tone }),
 };
 
-function mount(field: FieldCase, commits: string[]) {
+function mount(field: FieldCase, commits: string[], whole = false) {
   act(() => {
     root = createRoot(host);
     root.render(createElement(TooltipProvider, null,
@@ -193,6 +198,7 @@ function mount(field: FieldCase, commits: string[]) {
           value: field.value,
           styleProperty: field.property,
           applied: true,
+          whole,
           onCommit: async (next: string) => { commits.push(next); },
         }))));
   });
@@ -268,6 +274,18 @@ describe("a typed Style value", () => {
       }
     });
   }
+
+  it("keeps half a rem where pixels are whole", async () => {
+    for (const field of WHOLE) {
+      for (const [typed, written] of WHOLE_VALUES) {
+        const commits: string[] = [];
+        const input = mount(field, commits, true);
+        await typeAndEnter(input, typed, true);
+        expect([commits, Number.parseFloat(input.value)], `${field.label} ${typed}`).toEqual([[written], Number.parseFloat(written)]);
+        unmount();
+      }
+    }
+  });
 
   it("checks More styles declarations against the browser and leaves custom properties open", () => {
     expect(designAdvancedDeclarationSupport("clip-path", "circle(50%)")).toEqual({ name: true, value: true });
