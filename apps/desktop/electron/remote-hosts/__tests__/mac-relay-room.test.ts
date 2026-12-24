@@ -55,7 +55,7 @@ beforeAll(async () => {
     bundle: true, platform: "node", format: "cjs", outfile: worker, logLevel: "error", conditions: ["development"],
     plugins: [{ name: "loopback", setup(plugin) {
       plugin.onLoad({ filter: /mac-relay-worker\.ts$/ }, ({ path }) => {
-        const text = readFileSync(path, "utf8"), check = '!stagingTarget(origin).startsWith("https://")';
+        const text = readFileSync(path, "utf8"), check = '!relayEndpoint({ account: { origin } }).origin.startsWith("https://")';
         if (!text.includes(check)) throw new Error("The check moved");
         return { contents: text.replace(check, "false"), loader: "ts" };
       });

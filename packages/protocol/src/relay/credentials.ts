@@ -11,6 +11,7 @@ import {
 import { canonicalRemoteJson } from "../remote-host";
 import type { RemoteDeviceSigner, RemotePinnedHost } from "../remote-pairing";
 import type { RelayContext } from "../crypto/noise/relay-noise";
+import { RELAY_ENVIRONMENTS } from "./environments";
 
 export const randomToken = (size: 16 | 32) => toBase64(randomBytes(size));
 export const encoded = (bytes: number) =>
@@ -39,7 +40,7 @@ export const deviceKey = encoded(32).refine((value) => {
 export const uuid = z.uuid().refine((s) => s === s.toLowerCase());
 const context = z.strictObject({
   roomId: encoded(16),
-  environment: z.enum(["dev", "staging", "production"]),
+  environment: z.enum(RELAY_ENVIRONMENTS),
 });
 export type Room = z.infer<typeof context>;
 export const day = 86_400_000;

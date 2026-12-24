@@ -14,11 +14,12 @@ import type { Pass } from "@zeros/protocol/relay/passes";
 import { BODY } from "@zeros/protocol/relay/records";
 import { comparisonCode, signReply, verifyDecision, type SignedReply } from "@zeros/protocol/relay/replies";
 import type { EngineStream } from "../transport/relay-sockets";
+import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
 import { type DeviceApproval, HostControllers, principalOf } from "./controllers";
 import { RECOVERY_ISSUE_INTERVAL_MS, RECOVERY_PASS_MS, RelayRoutes, type RelayBroker } from "./relay-routes";
 
 interface Options {
-  environment?: "dev" | "staging";
+  environment?: HostRelayEnvironment;
   enabled: boolean;
   db: Database.Database;
   controllers: HostControllers;

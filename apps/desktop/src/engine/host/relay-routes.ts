@@ -5,6 +5,7 @@ import { emptyGrantInvitationId } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { RelayRestoreRefused, type RestoreRefusal } from "../transport/relay-link";
 import { withImmediate } from "./host-db";
+import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
 
 const minute = 60_000;
 
@@ -105,7 +106,7 @@ export class RelayRoutes {
     private readonly invitationKey: Uint8Array,
     private readonly broker: RelayBroker,
     private readonly now: () => number,
-    private readonly environment: "dev" | "staging" = "dev",
+    private readonly environment: HostRelayEnvironment = "dev",
   ) {
     if (invitationKey.length !== 32) throw new Error("missing-invitation-key");
     this.invitationKey = invitationKey.slice();

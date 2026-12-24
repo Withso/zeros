@@ -9,6 +9,7 @@ import {
   connectorReply, controlHello, dataHello, keyOf, localFrames, packetRoute, records, RelayRestoreRefused,
   sendLocal, sendPacket, streamInfo, type StreamInfo,
 } from "./relay-link";
+import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
 
 export interface EngineStream {
   readonly info: Readonly<StreamInfo>;
@@ -25,7 +26,7 @@ export interface RelayReceiver {
   closed(): void;
 }
 export interface HostLinkOptions {
-  environment?: "dev" | "staging";
+  environment?: HostRelayEnvironment;
   enabled: boolean;
   runtimeDir: string;
   link?: RelayChildLink;

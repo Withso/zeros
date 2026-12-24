@@ -14,10 +14,11 @@ import { encodeRemoteFrame } from "./remote-frames";
 import { HostRelaySockets, type EngineStream, type RelayReceiver } from "./relay-sockets";
 import { decodeRelayFrame, RELAY_SHARED_RATE_SHARE, RELAY_SPLIT_RATE_SHARE, RelayPump, RelayWire, requestLane } from "./relay-wire";
 import type { ControllerListener, ControllerSessionHost } from "./remote-host";
+import { isHostRelayEnvironment, type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
 
 interface Options {
   link?: import("./relay-child").RelayChildLink;
-  environment?: "dev" | "staging";
+  environment?: HostRelayEnvironment;
   enabled: boolean;
   token: string;
   roomId: string;
@@ -59,7 +60,7 @@ export class RelayIngress implements ControllerListener {
     const { environment = "dev", roomId, roomKey, token, db, controllers, invitationKey } = this.options;
     const { hostId, profileId, bootId, signer, now, runtimeDir } = host;
     this.host = host;
-    if (environment !== "dev" && environment !== "staging") invalid();
+    if (!isHostRelayEnvironment(environment)) invalid();
     const room = { environment, roomId };
     this.keys = new RelayKeys(signer, room, time => reserveRelayGeneration(db, room, time));
     const broker = this.sockets = await HostRelaySockets.start({

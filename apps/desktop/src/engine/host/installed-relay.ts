@@ -35,6 +35,7 @@ import { holdPower } from "../power-assertion";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { HostRepositoryError } from "./stored-path";
 import { createPrivateWindowsProfile } from "./windows-profile";
+import { HOST_RELAY_ENVIRONMENTS } from "@zeros/protocol/relay/environments";
 
 declare const __ZEROS_HOST_PACKAGE__: boolean;
 
@@ -47,7 +48,7 @@ export const installedRelayStart = request.extend({
   action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
   terminal: z.boolean().default(false), publishing: publishBinding.optional(), agent: installedAgent.optional(), cloud: cloudGrant.optional(), bubblewrap: hostExecutable.optional(),
   unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
-  environment: z.enum(["dev", "staging"]), roomId: encoded(16), slot: encoded(16).optional(), roomKey: deviceKey,
+  environment: z.enum(HOST_RELAY_ENVIRONMENTS), roomId: encoded(16), slot: encoded(16).optional(), roomKey: deviceKey,
 });
 const command = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("publish") }),

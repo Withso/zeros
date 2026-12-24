@@ -28,9 +28,10 @@ import { canonicalHostPath, hostProfileLayout } from "./profile";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { checkedProfileRoot } from "./unlock-cli";
 import { removeHostUnlock, storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
+import { wordsHere } from "../../cli-place";
 
-export const SERVICE_USAGE = "Expected host service enable --profile <folder> [--relay <origin>] [--terminal], " +
-  "or host service disable|start|stop|status --profile <folder>.";
+export const SERVICE_USAGE = wordsHere("Expected host service enable --profile <folder> [--relay <origin>] [--terminal], " +
+  "or host service disable|start|stop|status --profile <folder>.");
 export const SERVICE_CONFIG_FILE = "service.json";
 export { SERVICE_LOCK_FILE, SERVICE_STOP_FILE };
 const SERVICE_LOCK_KIND = "zeros-host-service";
