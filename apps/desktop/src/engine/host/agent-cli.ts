@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
-import { antigravityLoginStatus, discoverHostCliLogin } from "./host-cli-login";
+import { antigravityLoginStatus, cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import { resolveAgentLaunch } from "./agent-launch";
 import { verifiedExecutable } from "./pinned-executable";
@@ -210,11 +210,17 @@ export async function hostDoctor(args: readonly string[], io = stdio()) {
 }
 
 async function providerCommand(provider: Provider, login: boolean, io: IO) {
+  // Chats use the sign-in of Cursor's SDK, which Zeros reads itself. The Cursor CLI has one of its own.
+  if (provider === "cursor" && !login) {
+    const status = await cursorSdkLoginStatus(io.home);
+    io.out("cursor " + status);
+    return status === "unverified" ? 1 : 0;
+  }
   const [name, ...own] = commands[provider];
   const args = [...own, ...(provider === "antigravity" ? ["--gemini-dir", antigravityHostFolder(io.home)] : [])];
   const choice = isProgram(provider) ? await agentChoice(provider, io.home).catch(() => undefined) : undefined;
   const executable = isProgram(provider) ? choice?.executable : await locate(io.home, name);
-  if (!executable) { io.out(provider + " CLI unavailable in standard locations"); return 1; }
+  if (!executable) { io.out(provider === "cursor" ? "Sign in to Cursor from Zeros." : provider + " CLI unavailable in standard locations"); return 1; }
   if (provider === "antigravity" && windows) { io.out("Antigravity isn't available on this computer."); return 1; }
   const scratch = createPrivateDirectory("agent-cli-");
   try {
@@ -240,7 +246,8 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
         throw new Error("Unsupported CLI");
     }
     recheck?.();
-    if (login) {
+    // Of Cursor only the login comes this far.
+    if (login || provider === "cursor") {
       // A Mac keeps one sign-in for the whole account: a new one would replace the person's own.
       const saved = provider === "antigravity" && process.platform === "darwin" ? await antigravityLoginStatus(io.home) : "not-configured";
       if (saved !== "not-configured") {
@@ -253,10 +260,6 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
         child.once("error", () => resolve(1));
         child.once("exit", code => resolve(code === 0 ? 0 : 1));
       });
-    }
-    if (provider === "cursor") {
-      io.out("Cursor SDK status requires its own credential store.");
-      return 1;
     }
     const target = { executable, home: io.home, homes };
     const status = provider === "antigravity" ? await antigravityLoginStatus(io.home)

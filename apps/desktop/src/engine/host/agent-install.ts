@@ -143,7 +143,7 @@ async function place(provider: InstallableAgent, release: AgentRelease, root: st
     let before = 0;
     for (const one of downloads) {
       const download = join(stage, one.members || one.npm ? ".download" : release.executable);
-      await fetchTo(download, one, release.hosts, { ...options, progress: percent => options.progress?.(percent && Math.floor((before + one.bytes * percent / 100) / bytes * 100)) });
+      await fetchTo(download, one, release.hosts, { ...options, progress: percent => options.progress?.(percent === null ? null : Math.floor((before + one.bytes * percent / 100) / bytes * 100)) });
       before += one.bytes;
       if (one === downloads.at(-1)) options.progress?.(null);
       if (one.members || one.npm) {

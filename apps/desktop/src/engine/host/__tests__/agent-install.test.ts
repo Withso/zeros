@@ -206,6 +206,19 @@ describe.skipIf(process.platform === "win32")("installing an agent on a host", (
     expect(find("-perm", "-200")).toEqual([""]);
   });
 
+  it.runIf(cursorPackages())("counts its packages as one download, whose percentage never goes back", async () => {
+    const at = home(), { release, archives } = cursorPackages()!, percents: number[] = [];
+    maker(Object.fromEntries([...archives].map(([url, archive]) => [url, () => new Response(new ReadableStream({ async start(stream) {
+      stream.enqueue(new Uint8Array(archive.subarray(0, 1)));
+      await new Promise(done => setTimeout(done, 20));
+      stream.enqueue(new Uint8Array(archive.subarray(1)));
+      stream.close();
+    } }))])));
+    await installAgent("cursor", { home: at, releases: [release], progress: percent => { if (percent !== null) percents.push(percent); } });
+    expect(percents).toEqual([...percents].sort((a, b) => a - b));
+    expect([percents[0], percents.at(-1)]).toEqual([0, 100]);
+  });
+
   it("refuses a folder that others may write to", async () => {
     const at = home(), asked = serves("2.0.0");
     mkdirSync(join(at, ".zeros-host"));

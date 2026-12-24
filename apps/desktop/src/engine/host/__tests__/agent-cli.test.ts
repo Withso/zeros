@@ -318,6 +318,16 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
   });
 });
 
+it("tells the sign-in that Cursor's chats use, whether or not the Cursor CLI is there", async () => {
+  const { options, lines } = harness(), folder = join(options.home, ".cursor", "sdk"), login = { version: 1, backendUrl: "https://api2.cursor.sh", apiKey: "key_synthetic-test-only", createdAtMs: 1 };
+  expect(await agentCli(["status", "cursor"], options)).toBe(0);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  writeFileSync(join(folder, "auth.json"), JSON.stringify(login), { mode: 0o600 });
+  expect(await agentCli(["status", "cursor"], options)).toBe(0);
+  expect(await agentCli(["login", "cursor"], options)).toBe(1);
+  expect(lines).toEqual(["cursor not-configured", "cursor configured", "Sign in to Cursor from Zeros."]);
+});
+
 it("reports host prerequisites without installing or starting anything", async () => {
   const { options, lines } = harness();
   expect(await hostDoctor(["--json"], options)).toBe(0);
