@@ -122,14 +122,18 @@ class HomeFramesTest {
         save("18")
         for ((name, number) in listOf("Status" to "19", "Repository" to "20", "PR state" to "21", "Owner" to "22")) {
             tap(name)
+            if (name == "PR state") home.view = HomeView(pullRequests = setOf(PullRequestState.Open))
             save(number)
+            home.view = HomeView()
             back()
         }
         back()
         tap("Group")
         save("23")
         tap("Sub-group")
+        home.view = HomeView(subGrouping = HomeGrouping.Status)
         save("24")
+        home.view = HomeView()
         back()
         back()
         tap("Show")
