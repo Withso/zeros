@@ -282,6 +282,11 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   check("and folded stays folded", await gap.count() === 0 && await parent.isVisible());
   await around.getByRole("button", { name: /^Unfold / }).click();
   await expect(gap).toBeVisible();
+  const place = await outline();
+  await surface(page, "select", { frame: HOME });
+  await settled();
+  const turns = await looksOf(() => pick(place));
+  check("a layer and what is around it come in one picture", turns.length === 2 && await gap.isVisible(), JSON.stringify(turns));
   await parent.click();
   await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe("home-hero");
   check("its name selects it", true);
