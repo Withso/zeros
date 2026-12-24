@@ -81,19 +81,23 @@ export type HandoverRow = {
 const BEFORE = "h.state IN ('waiting','asking')";
 /** It may have begun without its word having come. */
 const MAYBE = `(${BEFORE} AND h.delivered_at IS NOT NULL AND (h.state='waiting' OR coalesce(h.answer->>'decision'='yes',false)))`;
-/** Everything that a piece of work hangs on, while it runs too: the person, their role and their place in the sending
- * workspace, that chat, and the computer with the person among its people. A pause of all connections removes nothing:
- * what waits keeps its time, and what has begun goes on there and is heard of afterwards. */
-const LIVE = `(m.released_at IS NULL AND EXISTS (SELECT 1 FROM remote_machine_people q WHERE q.machine_id=m.id AND q.user_id=h.user_id)
+/** Everything that a piece of work hangs on, while it runs too. First the person's own right: their role, and their place in the
+ * sending workspace and among that computer's people. */
+const ALLOWED = `(EXISTS (SELECT 1 FROM remote_machine_people q WHERE q.machine_id=m.id AND q.user_id=h.user_id)
   AND NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id=m.org_id AND o.deleted_at IS NOT NULL)
-  AND ${PERSON_MAY_CONNECT("h.user_id")}
-  AND w.archived_at IS NULL AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS} AND ${cloudV2ActorAccess("h.user_id")}
+  AND ${PERSON_MAY_CONNECT("h.user_id")} AND ${cloudV2ActorAccess("h.user_id")})`;
+/** Then the side that sent it. A pause of all connections takes away neither: what waits keeps its time, and what has begun
+ * goes on there and is heard of afterwards. */
+const SENDER = `(w.archived_at IS NULL AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS}
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_chats c WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND c.deleted_at IS NOT NULL))`;
-/** A row as it is now. `ends_as`: what has become of it by now. A computer that may have begun has a day to say so, as long as
- * it remembers itself. One that hasn't asked for a week says nothing more about what runs there. */
+/** A row as it is now. `ends_as`: what has become of it by now; `refused` and `failed` only where that right is gone. A computer
+ * that may have begun has a day to say so, as long as it remembers itself. One that hasn't asked for a week says nothing more
+ * about what runs there. */
 export const SNAPSHOT = `SELECT h.*, m.host_id, m.name AS computer, facts.maybe,
     greatest(0, floor(extract(epoch FROM h.deadline-clock_timestamp())*1000))::int AS left_ms,
-    CASE WHEN h.ended_at IS NOT NULL THEN NULL WHEN NOT ${LIVE} THEN 'dropped'
+    CASE WHEN h.ended_at IS NOT NULL THEN NULL WHEN m.released_at IS NOT NULL THEN 'dropped'
+      WHEN NOT ${ALLOWED} THEN CASE WHEN ${BEFORE} OR h.state='queued' THEN 'refused' ELSE 'failed' END
+      WHEN NOT ${SENDER} THEN 'dropped'
       WHEN NOT ${BEFORE} THEN CASE WHEN s.asked_at<=clock_timestamp()-interval '7 days' THEN 'dropped' END
       WHEN h.stop_requested_at IS NOT NULL AND NOT facts.maybe THEN 'stopped'
       WHEN h.deadline+CASE WHEN facts.maybe THEN interval '24 hours' ELSE interval '0' END<=clock_timestamp() THEN
@@ -104,7 +108,8 @@ export const SNAPSHOT = `SELECT h.*, m.host_id, m.name AS computer, facts.maybe,
 export const NOTHING_LEFT = "document=NULL,result=NULL,challenge=NULL,answer=NULL,refused_answers='[]'";
 /** Writes down what has become of the open ones among `which`. One that changed meanwhile is looked at again next time. One
  * that had begun may still go on there. */
-export const settle = (which: string) => `UPDATE agent_handovers h SET state=s.ends_as,ended_at=clock_timestamp(),may_have_started=s.maybe OR s.destination_chat_id IS NOT NULL,${NOTHING_LEFT}
+export const settle = (which: string) => `UPDATE agent_handovers h SET state=s.ends_as,ended_at=clock_timestamp(),
+    reason=CASE WHEN s.ends_as IN ('refused','failed') THEN 'no-access' END,may_have_started=s.maybe OR s.destination_chat_id IS NOT NULL,${NOTHING_LEFT}
   FROM (${SNAPSHOT} WHERE h.ended_at IS NULL AND ${which}) s WHERE h.id=s.id AND h.revision=s.revision AND s.ends_as IS NOT NULL`;
 
 /** What time alone takes away, whether or not this is switched on. */
