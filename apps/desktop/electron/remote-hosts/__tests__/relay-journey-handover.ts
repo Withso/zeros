@@ -19,6 +19,9 @@ export interface Pasted { text: string; platform: NodeJS.Platform; until: number
 /** By clicks these are typed in the workspace's own terminal. */
 export const TYPED = { note: "in-terminal.txt", away: "journey-away", finish: "journey-finish" } as const;
 
+/** By the app once Cursor's first installation was cancelled, then by the computer once it has looked at what is left. */
+export const CANCELLED = "cursor-cancelled.json", CLEAN = "cursor-clean.json";
+
 /** The messages that make the agent ask for a pull request, and its words. */
 export const PULL = {
   ask: "Open a pull request.", again: "Put the new edit on GitHub as well.", empty: "Open one for this unchanged workspace.",

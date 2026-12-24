@@ -37,6 +37,7 @@ export async function scriptedCursor(cwd: () => string) {
     if (note) await write(turn, note[0]!, `${rule}\nRain falls.\n`);
     // Its server searches by itself, where the run may.
     if (/Search the web/.test(said) && turn.allowedTools?.includes("web_search_tool_call") && !turn.excludedTools?.includes("web_search_tool_call")) turn.save("web_search");
+    if (/^Open a pull request/.test(said)) await turn.mcp("zeros", "open_pull_request", { title: "A title" });
     turn.say("Done.");
   });
 }
