@@ -14,7 +14,7 @@ import { HostUpdatingError } from "./update-gate";
 import { assertServiceSpec, hostServiceLabel, hostServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
 import {
-  installService, lingering, opensWindow, serviceState, startService, uninstallService, type ServiceInstallDeps,
+  installService, linuxWords, opensWindow, serviceState, startService, uninstallService, withoutSystemd, type ServiceInstallDeps,
 } from "./service-install";
 import { clearServiceMarker, readServiceMarker, serviceStopReason, SERVICE_CONFIG_FILE } from "./service-marker";
 import {
@@ -189,9 +189,10 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
         clearServiceMarker(root);
       } finally { profile.release(); }
       installService(hostServiceSpec(root, config), deps.install);
-      out("Host service enabled. It starts this host now and whenever you sign in.");
+      const alone = withoutSystemd(deps.install);
+      out(alone ? "Host service enabled. It runs now." : "Host service enabled. It starts this host now and whenever you sign in.");
       const installation = managedInstallation(launcher);
-      if (installation) {
+      if (installation && !alone) {
         try {
           installUpdater(updaterSpec(installation, node, path.join(root, "logs")), deps.install);
           out("The updater is set up too. It runs when you sign in and once at night, and ends by itself.");
@@ -200,9 +201,7 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
       if (opensWindow(hostServiceSpec(root, config), deps.install))
         out("At each sign-in a console window opens for a moment while the service starts in the background.");
       if ((deps.install?.platform ?? process.platform) === "linux") {
-        out(lingering(deps.install)
-          ? "Lingering is on, so it also starts at boot before you sign in."
-          : "It starts when you sign in. To start it at boot, run: sudo loginctl enable-linger <your user>");
+        out(linuxWords(deps.install));
       }
       return 0;
     }
@@ -253,7 +252,7 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
         return 1;
       }
       // The supervisor exits normally, so no manager restarts it; the next sign-in starts it again.
-      out(await stopSupervisor(root, deps) ? "Host service stopped. It starts again when you next sign in, or with host service start."
+      out(await stopSupervisor(root, deps) ? `Host service stopped. It starts again ${withoutSystemd(deps.install) ? "" : "when you next sign in, or "}with host service start.`
         : "The host service is not running.");
       return 0;
     }
