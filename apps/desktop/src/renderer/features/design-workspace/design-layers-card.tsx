@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
 import { IconButton, PanelHeader, PanelHeaderActions, PanelHeaderTitle, Tooltip } from "../../shared/ui/primitives";
 import {
-  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, hideDesignCard, showDesignCard,
+  DESIGN_CARD_WIDTH, DESIGN_MIN_CANVAS_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, followDesignCardFrame, hideDesignCard, showDesignCard,
   type DesignCardSurface,
 } from "./design-card-frame";
 import { designLayersTabIds } from "./design-floating-panel";
@@ -92,11 +92,12 @@ function ShownLayersCard({ workspaceId, surfaceRef, active, zoomActionsRef, fram
       else place();
     };
 
+    const leftWithFrame = followDesignCardFrame(card, settledIn.has(card), canvas, () => frame === null ? undefined : measure.frame(frame));
     const stopRest = observeDesignSelectionRest(surface, (state) => {
-      if (frame !== null && state !== "rest") {
+      if (frame !== null && state !== "rest" || leftWithFrame()) {
         // What the card itself changes must not take it from under the pointer.
         if (state === "changing" && element.matches(":hover")) return;
-        if (state === "quiet" && element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
+        if ((state === "quiet" || state === "rest") && element.contains(document.activeElement)) canvas.focus({ preventScroll: true });
         hideDesignCard(element);
         return;
       }

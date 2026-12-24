@@ -3,13 +3,14 @@ package build.zeros.core.auth
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.HttpTransport
+import build.zeros.core.Organization
 import build.zeros.core.WireJson
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.IOException
 import java.security.MessageDigest
@@ -51,6 +52,16 @@ internal class FakeServer(
     var wrongSubject = false
     var wrongSession = false
     var email = "Fixture@example.invalid"
+    var organizations = emptyList<Organization>()
+
+    /** The day from which on the account can't be brought back. Until it is kept, the server refuses everything else. */
+    var deletion: String? = null
+
+    /** The server wants to see a sign-in that was made after this one to keep the account. */
+    var staleSession: String? = null
+
+    /** The status that every list of workspaces is refused with. */
+    var refusedLists: Int? = null
 
     class Answer(
         val status: Int,
@@ -75,10 +86,16 @@ internal class FakeServer(
         held[path]?.await()
         val reply = answers[path]?.removeFirstOrNull()
         if (reply != null) return HttpResponse(reply.status, reply.headers, reply.body.encodeToByteArray())
+        if (path.startsWith("$LIST?")) {
+            return refusedLists?.let { ok("{}", it) } ?: withSession(request) { """{"workspaces":[]}""" }
+        }
         return when (path) {
             AUTHENTICATE -> grant(request.fields())
             REVOKE -> revoke(request)
             ME -> withSession(request) { me() }
+            SNAPSHOT -> withSession(request) { """{"cursor":7}""" }
+            DELETION -> withSession(request, whileDeleting = true) { scheduledDeletion() }
+            RESTORE -> restore(request)
             else -> withSession(request) { "{}" }
         }
     }
@@ -141,11 +158,36 @@ internal class FakeServer(
 
     private fun withSession(
         request: HttpRequest,
+        whileDeleting: Boolean = false,
         body: () -> String,
     ): HttpResponse {
         val session = access[request.bearer]
-        return if (session in sessions) ok(body()) else ok("""{"error":{"code":"session_revoked"}}""", 401)
+        return when {
+            session !in sessions -> refusal("session_revoked", 401)
+            deletion != null && !whileDeleting -> refusal("account_deleted", 401)
+            else -> ok(body())
+        }
     }
+
+    private fun scheduledDeletion() =
+        deletion?.let { """{"deletion":{"id":"$DELETION_ID","state":"scheduled","purgeAfter":"$it"}}""" }
+            ?: """{"deletion":null}"""
+
+    private fun restore(request: HttpRequest): HttpResponse {
+        val session = access[request.bearer]
+        assertEquals(DELETION_ID, request.fields()["requestId"])
+        return when {
+            session !in sessions -> refusal("session_revoked", 401)
+            session?.id == staleSession -> refusal("reauthentication_required", 401)
+            deletion == null -> refusal("deletion_not_pending", 409)
+            else -> scheduledDeletion().also { deletion = null }.let(::ok)
+        }
+    }
+
+    private fun refusal(
+        code: String,
+        status: Int,
+    ) = ok("""{"error":{"code":"$code"}}""", status)
 
     private val HttpRequest.bearer: String get() = headers["Authorization"].orEmpty().removePrefix("Bearer ")
 
@@ -155,7 +197,7 @@ internal class FakeServer(
                 put("id", account)
                 put("email", email)
             }
-            putJsonArray("organizations") {}
+            put("organizations", WireJson.encodeToJsonElement(organizations))
         }.toString()
 
     fun endEverySession() = sessions.clear()
@@ -171,6 +213,9 @@ internal class FakeServer(
         const val ME = "v1/me"
         const val REVOKE = "auth/android-revoke"
         const val SNAPSHOT = "v1/auth/snapshot"
+        const val DELETION = "v1/account/deletion"
+        const val RESTORE = "v1/account/deletion/restore"
+        const val DELETION_ID = "22222222-2222-4222-8222-222222222222"
         const val LIST = "v1/cloud-v2/workspaces"
         const val LIFETIME = 3_600L
     }

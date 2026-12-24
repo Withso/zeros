@@ -290,6 +290,7 @@ import {
   sendSessionRecoveryMode,
   unreadableTranscriptSendAction,
 } from "./session-reload-lifecycle";
+import { RemoteChatOffline } from "../remote-hosts/remote-computer-expired";
 import { useRemoteTurn } from "../remote-hosts/remote-turn";
 import { useRemoteAgentSignIn } from "../remote-hosts/use-machine-page";
 import { startChatTitleRequest, settledFirstPromptForTitle } from "./chat-title";
@@ -5553,6 +5554,7 @@ function AgentChatBody({
                   retry={() => { void session.hydrateChat({ retry: true }).catch(() => {}); }} />
               </div>
             )}
+            {chatThread && transcriptHistoryStatus === "none" && session.messages.length === 0 && <RemoteChatOffline chat={chatThread} />}
             {/* Describes the workspace, not the session, so it is not gated on status
                 and a respawn cannot make it blink. Hidden on error. */}
             {readOnly &&

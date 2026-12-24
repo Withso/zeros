@@ -242,7 +242,7 @@ import { designComponentDisplayTitle, designComponentIdentityLabel, designCompon
   designComponentTextLock, designMissingComponentOf, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designBindingLayerId, designBoundControlsFor, designSizeAxisControls, designControlLabels, designGatedReadPending, designRuntimeBindingsVersion, readDesignGatedBindings, subscribeDesignRuntimeBindings, designLayerBoundStyles, designMainLayerControls, designPartControls, designRuntimeBoundStyles, designSizingTargets, designWithoutBoundStyles, rememberDesignRuntimeBindings } from "./state/design-component-bindings";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
-import { PullTrack, pullPast, pullRate, pullTo } from "../../shared/ui/primitives/pull-track";
+import { PullTrack, pullPast, pullRate, pullReach } from "../../shared/ui/primitives/pull-track";
 import type { DesignComponentOptionsTarget } from "./design-component-options";
 import {
   applyDesignEditCached,
@@ -885,6 +885,7 @@ export function InspectorEditField({
       : null;
     const slide = bounds ? { ...bounds, rate: pullRate(messageField()?.clientWidth ?? 0, bounds.min, bounds.max) } : null;
     let at = from;
+    const reach = (x: number) => slide ? pullReach(x - scrub.originX) : x - scrub.originX;
     const letGo = () => {
       scrubRef.current = null;
       scrubCancelRef.current = null;
@@ -901,17 +902,14 @@ export function InspectorEditField({
       cursor: "ew-resize",
       onMove: (pointerEvent) => {
         if (!scrub.moved) {
-          const begun = pointerEvent.clientX - scrub.originX;
-          if (Math.abs(begun) < 3) return;
+          if (Math.abs(pointerEvent.clientX - scrub.originX) < 3) return;
           scrub.moved = true;
-          // The slider starts where the value is, without the first pixels.
-          if (slide) scrub.startX += Math.sign(begun) * 3;
         }
         const unitStep = scrubStepFor(scrub.startValue, pointerEvent.altKey);
-        const travel = pointerEvent.clientX - scrub.startX;
+        const travel = reach(pointerEvent.clientX) - reach(scrub.startX);
         scrub.startX = pointerEvent.clientX;
         if (slide) {
-          at = pullTo(at, travel * (pointerEvent.altKey ? 0.1 : 1), slide);
+          at += travel * (pointerEvent.altKey ? 0.1 : 1) * slide.rate;
           scrub.distance = at - from;
         } else scrub.distance += travel * unitStep * (pointerEvent.shiftKey ? 10 : 1);
         const next = scrubDesignSteppedValue(
@@ -4260,6 +4258,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       data-design-source-filter={fieldOrigins.filter ? "" : undefined}
       data-design-state-held={heldState ?? undefined}
       data-design-inspector-view={layersShown ? "layers" : card ? "card" : undefined}
+      data-design-inspector-behind={card && handed ? "" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
       {card ? <PopoverPages ref={setCardPages} /> : null}

@@ -30,6 +30,8 @@ export function isolateAccountPresentationStorageForTests(): void {
 export const accountPresentationOwner = (backend: string, account: string) =>
   JSON.stringify([backend.replace(/\/+$/, ""), account]);
 export const getAccountPresentationOwner = () => owner ?? null;
+/** Whose presentation this device holds, also before the sign-in has been read at a start. */
+export const savedAccountPresentationOwner = () => storage.read(OWNER_KEY);
 export const accountPresentationGeneration = () => generation;
 
 /** Retain presentation across reload for the same account/backend; retire it on replacement or sign-out. */

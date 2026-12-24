@@ -40,6 +40,30 @@ export async function runDesignStyleCardSmoke({ page, check }) {
     await page.waitForTimeout(400);
   };
 
+  /** A click that reaches the layer itself, not the one around it. */
+  const pick = async (at) => {
+    await page.keyboard.down("Control");
+    await page.mouse.click(at.x + 8, at.y + 8);
+    await page.keyboard.up("Control");
+    await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe(HEADING.layer);
+  };
+  /** Every different picture of the card while something happens. */
+  const looksOf = async (action) => {
+    await page.evaluate(() => {
+      const looks = window.__cardLooks = [];
+      const watch = () => {
+        const card = document.querySelector('[data-design-card="style"]'), { y, height } = card.getBoundingClientRect();
+        const look = `${card.querySelector("[data-design-inspector-title]").textContent} ${Math.round(y)} ${Math.round(height)}`;
+        if (looks.at(-1) !== look) looks.push(look);
+        if (window.__cardLooks) requestAnimationFrame(watch);
+      };
+      watch();
+    });
+    await action();
+    await settled();
+    return page.evaluate(() => { const seen = window.__cardLooks; window.__cardLooks = null; return seen; });
+  };
+
   await open("newDesignTab&panelClosed");
   await surface(page, "view", { zoom: 0.45, panX: 640, panY: 90 });
   await surface(page, "select", { frame: HOME });
@@ -63,6 +87,12 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   check("a text has its type, width and color", ["Font", "Size", "Spacing", "Align", "Width", "Color"].every((name) => text.includes(name)), JSON.stringify(text));
   check("level with the layer", await beside() && near((await box(card)).y, (await outline()).y), JSON.stringify([await box(card), await outline()]));
   await shot("2-text");
+
+  const heading = await outline();
+  await surface(page, "select", { frame: HOME });
+  await settled();
+  const looks = await looksOf(() => pick(heading));
+  check("a click on a layer moves the card and changes its rows in one picture", looks.length === 2, JSON.stringify(looks));
 
   const stands = await box(card);
   const size = card.locator('input[aria-label="Size"]');
@@ -133,6 +163,16 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await expect(card).toHaveAttribute("data-aside", "");
   await shown();
   check("moving the canvas puts it away until it rests", await beside());
+  const inView = await surface(page, "read");
+  await surface(page, "view", { ...inView, panX: inView.panX + 3000 });
+  await page.waitForTimeout(400);
+  check("it leaves the view with its frame", await card.getAttribute("data-aside") === "");
+  await canvas.focus();
+  await page.keyboard.press("s");
+  await settled();
+  check("and S brings it to the edge, all of it in the window", (await box(card)).right <= 1440 && (await box(card)).x > 1000, JSON.stringify(await box(card)));
+  await surface(page, "view", inView);
+  await settled();
 
   await surface(page, "select", { frame: "pricing.html" });
   await expect(card).toHaveCount(0);
@@ -238,6 +278,11 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await page.mouse.move(pull.x + 600, y, { steps: 3 });
   await expect.poll(number).toBe(200);
   check("at its end the track gives a little", /^scaleX\(1\.0/.test(await track.evaluate((element) => element.style.transform)));
+  await page.mouse.move(pull.x + 8, y, { steps: 3 });
+  await expect.poll(number).toBe(20);
+  check("back where the pull began it has the old value, also from past the end", true);
+  await page.mouse.move(pull.x + 78, y, { steps: 3 });
+  await expect.poll(number).toBe(81);
   await page.keyboard.press("Escape");
   await expect.poll(drawn).toBe("row 20px");
   await page.mouse.up();
@@ -281,6 +326,11 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   check("and folded stays folded", await gap.count() === 0 && await parent.isVisible());
   await around.getByRole("button", { name: /^Unfold / }).click();
   await expect(gap).toBeVisible();
+  const place = await outline();
+  await surface(page, "select", { frame: HOME });
+  await settled();
+  const turns = await looksOf(() => pick(place));
+  check("a layer and what is around it come in one picture", turns.length === 2 && await gap.isVisible(), JSON.stringify(turns));
   await parent.click();
   await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe("home-hero");
   check("its name selects it", true);

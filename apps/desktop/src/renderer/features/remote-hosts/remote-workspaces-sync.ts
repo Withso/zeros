@@ -17,11 +17,12 @@ import {
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
 import { myUserId } from "../../platform/team-sharing-state";
+import { openRemoteWorkspaceKeys } from "../../state/remote-workspace-catalog";
 import { forgetTyped, retainCreates } from "./remote-create-here";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
-import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats } from "./open-remote-workspace";
-import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
+import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, nameSavedRemoteWorkspaces } from "./open-remote-workspace";
+import { isInternalFeatureActive, useInternalFeatureActive, useInternalFeatureRefused } from "../settings/internal-features";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
 
@@ -142,6 +143,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     const { type, kinds = [], workspaceIds = [] } = (frame ?? {}) as { type?: string; kinds?: string[]; workspaceIds?: string[] };
     if (type === "DB_CHANGED" && kinds.includes("workspaces")) for (const key of workspaceIds) void nameRemoteChats(bridge, key);
   });
+  let unlist = () => {};
+  if (openRemoteWorkspaceKeys().length) unlist = bridge.rows.subscribe(() => { if (!nameSavedRemoteWorkspaces(bridge)) unlist(); });
   let unlisten: (() => void) | null = null;
   const told = new Set<string>();
   const untell = (hostId: string) => { told.delete(hostId); toast.dismiss(endedToast(hostId)); };
@@ -204,6 +207,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     if (timer !== null) clearTimeout(timer);
     live = false;
     unname();
+    unlist();
     bridge.close();
     pairing.close();
     setRemoteRouter(null);
@@ -245,5 +249,8 @@ export function RemoteWorkspacesSync() {
     }
     return startRemoteWorkspaces();
   }, [active]);
+  // At a start the role isn't known yet. Only a no takes away what was open.
+  const refused = useInternalFeatureRefused("remoteWorkspaces");
+  useEffect(() => { if (refused) forgetRemoteWorkspaces(); }, [refused]);
   return active && isElectron() ? createElement(MachinePermissionPrompt) : null;
 }

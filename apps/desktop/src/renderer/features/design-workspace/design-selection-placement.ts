@@ -163,7 +163,7 @@ export function placeDesignStyleCard(
   const lowest = Math.max(area.top, area.bottom - card.height), rightmost = Math.max(area.left, area.right - card.width);
   const at = (x: number, y: number): DesignCanvasRect => ({ ...card, x: Math.round(x), y: Math.round(y) });
   const level = Math.max(area.top, Math.min(selection.y, lowest));
-  const beside = frame.x + frame.width + CARD_GAP, before = frame.x - CARD_GAP - card.width;
+  const beside = frame.x + frame.width + CARD_GAP, before = Math.min(frame.x - CARD_GAP - card.width, rightmost);
   let place = at(Math.max(area.left, Math.min(beside, rightmost)), level);
   if (beside > rightmost && !layers && before >= area.left) {
     const start = Math.max(frame.x, area.left), end = Math.min(frame.x + frame.width, area.right);

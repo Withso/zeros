@@ -77,7 +77,7 @@ const sameRect = (a: DesignCanvasRect, b: DesignCanvasRect): boolean =>
 type CanvasFrame = DesignCanvasRect & { file: string; kind?: string };
 
 export const DesignSelectionTools = memo(function DesignSelectionTools({
-  workspaceId, viewport, world, frames, frameElement, targets, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk,
+  workspaceId, viewport, world, frames, frameElement, targets, quiet, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk,
 }: {
   workspaceId: string;
   viewport: RefObject<HTMLDivElement>;
@@ -87,6 +87,8 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   /** Empty while the selection shows no tools: it stays mounted to follow a
    * press that selects and drags at once. */
   targets: readonly DesignSelectionTarget[];
+  /** A drawing tool, typing or playback has the canvas. */
+  quiet: boolean;
   /** Held keys move the selection; only its outline's absence shows it. */
   moving: boolean;
   /** Option shows distances, which may lie anywhere around the selection. */
@@ -186,7 +188,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   const clickRef = useRef({ x: 0, y: 0, until: 0, timer: 0 });
   const movingRef = useRef(moving);
   const quietRef = useRef(false);
-  quietRef.current = targets.length === 0;
+  quietRef.current = quiet;
   const watchRef = useRef<(() => void) | null>(null);
   const watchRoomRef = useRef<(() => void) | null>(null);
   const hide = useCallback(() => {
@@ -405,7 +407,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       // Another layer of the same frame leaves the frame's card standing.
       if (before.selectedFrame !== selectedFrame) tell("moving");
     } else settle();
-  }, [agentWorking, askOpen, height, hide, layersShown, selectedFrame, selection, settle, styleShown, tell, width, x, y]);
+  }, [agentWorking, askOpen, height, hide, layersShown, quiet, selectedFrame, selection, settle, styleShown, tell, width, x, y]);
   // React may have replaced an outline without moving it.
   useLayoutEffect(() => { watchRef.current?.(); });
 
