@@ -29,7 +29,7 @@ jobs:
       - name: Use Java 21
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
       - name: Verify the Gradle wrapper
-        run: echo "7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
+        run: echo "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
       - name: Style, core tests and lint
         run: ./gradlew --continue checkStyle :core:test :design:testDebugUnitTest lint
       - name: Release build
@@ -63,7 +63,10 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: android-screenshots-${{ matrix.device }}
-          path: apps/android/app/build/outputs/managed_device_android_test_additional_output
+          # With two managed devices, the Android Gradle plugin puts only one device's pictures under outputs.
+          path: |
+            apps/android/app/build/outputs/managed_device_android_test_additional_output
+            apps/android/app/build/intermediates/managed_device_android_test_additional_output
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -48,5 +48,10 @@ val tokens = layout.settingsDirectory.file("../../styles/tokens/base.tokens.json
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     inputs.file(tokens).withPropertyName("tokens").withPathSensitivity(PathSensitivity.NONE)
+    inputs
+        .file(
+            "src/main/res/values/colors.xml",
+        ).withPropertyName("splashColor")
+        .withPathSensitivity(PathSensitivity.NONE)
     systemProperty("zeros.tokens", tokens.asFile.path)
 }
