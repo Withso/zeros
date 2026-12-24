@@ -9,10 +9,10 @@ function fixture(change: (response: Response, surface: string) => Response = res
   const requests: Array<{ url: URL; headers: Headers; redirect: unknown }> = [];
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(String(input)); requests.push({ url, headers: new Headers(init?.headers), redirect: init?.redirect });
-    if (url.pathname === "/auth/desktop" || url.pathname === "/auth/ios") {
+    if (["/auth/desktop", "/auth/ios", "/auth/android"].includes(url.pathname)) {
       const kind = url.pathname.slice("/auth/".length);
       const location = new URL("/user_management/authorize", workosEnv.AUTH_ISSUER);
-      for (const [name, value] of Object.entries({ client_id: kind === "ios" ? "client_phone" : workosEnv.AUTH_DESKTOP_CLIENT_ID, redirect_uri: `${url.origin}/auth/${kind}/callback`,
+      for (const [name, value] of Object.entries({ client_id: kind === "desktop" ? workosEnv.AUTH_DESKTOP_CLIENT_ID : `client_${kind}`, redirect_uri: `${url.origin}/auth/${kind}/callback`,
         response_type: "code", provider: "authkit", code_challenge_method: "S256", code_challenge: url.searchParams.get("code_challenge")!,
         state: url.searchParams.get("state")! })) location.searchParams.set(name, value);
       return change(new Response(null, { status: 303, headers: { location: location.href, "cache-control": "no-store", "referrer-policy": "no-referrer" } }), kind);
@@ -45,22 +45,29 @@ describe("post-Pages WorkOS handshake verification", () => {
     expect(provider?.url.searchParams.get("code_challenge")).toBe(desktop!.url.searchParams.get("code_challenge"));
   });
 
-  it.each(["alpha", "production"] as const)("optionally verifies the %s iOS handshake without changing disabled releases", async channel => {
+  it.each(["alpha", "production"].flatMap(channel => ["ios", "android"].map(platform => [channel, platform] as const)) as ["alpha" | "production", "ios" | "android"][])("optionally verifies the %s %s handshake without changing disabled releases", async (channel, platform) => {
     const app = channel === "alpha" ? config.app : "https://app.zeros.build";
-    for (const iosId of [undefined, "", "client_phone"]) {
+    for (const id of [undefined, "", `client_${platform}`]) {
       const f = fixture();
-      const result = await verifyWorkOS({ ...config, channel, app }, { ...workosEnv, AUTH_IOS_CLIENT_ID: iosId }, f.fetcher);
-      const mobile = f.requests.filter(({ url }) => url.pathname === "/auth/ios");
-      expect(mobile.length).toBe(iosId ? 1 : 0);
-      expect(f.requests.length).toBe(iosId ? 9 : 7);
+      const result = await verifyWorkOS({ ...config, channel, app }, { ...workosEnv, [`AUTH_${platform.toUpperCase()}_CLIENT_ID`]: id }, f.fetcher);
+      const mobile = f.requests.filter(({ url }) => url.pathname === `/auth/${platform}`);
+      expect(mobile.length).toBe(id ? 1 : 0);
+      expect(f.requests.length).toBe(id ? 9 : 7);
       expect(Object.keys(result).sort()).toEqual(["desktopVerified", "kind", "surfaces", "verifiedAt"]);
-      if (iosId) {
-        const prefix = channel === "alpha" ? "zeros-ios-alpha." : "zeros-ios.";
+      if (id) {
+        const prefix = `zeros-${platform}${channel === "alpha" ? "-alpha" : ""}.`;
         expect(mobile[0]!.url.searchParams.get("state")?.startsWith(prefix)).toBe(true);
-        const authorize = f.requests.find(({ url }) => url.searchParams.get("client_id") === iosId);
-        expect(authorize?.url.searchParams.get("redirect_uri")).toBe(app + "/auth/ios/callback");
+        const authorize = f.requests.find(({ url }) => url.searchParams.get("client_id") === id);
+        expect(authorize?.url.searchParams.get("redirect_uri")).toBe(`${app}/auth/${platform}/callback`);
       }
     }
+  });
+
+  it("verifies both phone applications and refuses one ID for the two", async () => {
+    const f = fixture();
+    await verifyWorkOS(config, { ...workosEnv, AUTH_IOS_CLIENT_ID: "client_ios", AUTH_ANDROID_CLIENT_ID: "client_android" }, f.fetcher);
+    expect(f.requests.filter(({ url }) => ["/auth/ios", "/auth/android"].includes(url.pathname))).toHaveLength(2);
+    expect(() => workosVerificationConfig({ ...workosEnv, AUTH_IOS_CLIENT_ID: "client_ios", AUTH_ANDROID_CLIENT_ID: "client_ios" })).toThrow(/Android/);
   });
 
   it("rejects an aliased iOS application and a redirect for a different public client", async () => {
@@ -75,7 +82,7 @@ describe("post-Pages WorkOS handshake verification", () => {
       }
       return response;
     });
-    await expect(verifyWorkOS(config, { ...workosEnv, AUTH_IOS_CLIENT_ID: "client_phone" }, f.fetcher)).rejects.toThrow(/PKCE contract/);
+    await expect(verifyWorkOS(config, { ...workosEnv, AUTH_IOS_CLIENT_ID: "client_ios" }, f.fetcher)).rejects.toThrow(/PKCE contract/);
   });
 
   it.each(["client", "callback", "state", "challenge", "cache", "referrer", "provider-error"])("refuses desktop %s drift even when browser sign-in works", async change => {

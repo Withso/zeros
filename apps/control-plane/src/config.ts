@@ -7,7 +7,7 @@ import { isIP } from "node:net";
 import { createPublicKey } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
-import { optionalIosClientId } from "./auth-token-contract.js";
+import { phoneClientIds } from "./auth-token-contract.js";
 
 import { FEEDBACK_TYPES, type FeedbackType } from "./feedback-types.js";
 import { validateDatabaseConnections } from "./database-config.js";
@@ -20,7 +20,7 @@ import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-aut
 import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
 import { loadWorkerEventScheduling, loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
-import { type ClientVersion, validateIosMinimumVersion, validateReleaseLedgerUrl } from "./client-compatibility.js";
+import { type ClientVersion, validateMinimumVersion, validateReleaseLedgerUrl } from "./client-compatibility.js";
 import { readCloudTeamOwnership } from "./db-context.js";
 import { CloudV2WorkerSigner } from "./cloud/worker-auth.js";
 import { loadRuntimeCanaryPolicy, type RuntimeCanaryPolicy } from "./cloud/runtime-canary.js";
@@ -109,6 +109,7 @@ const EnvSchema = z.object({
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
   IOS_MINIMUM_VERSION: z.string().optional(),
+  ANDROID_MINIMUM_VERSION: z.string().optional(),
   /** WorkOS is the only provider. Like the desktop and Pages checks, an
    * omitted or empty value means WorkOS; case and surrounding space are ignored. */
   AUTH_PROVIDER: z.preprocess(
@@ -125,6 +126,7 @@ const EnvSchema = z.object({
   AUTH_WEB_CLIENT_ID: z.string().trim().min(1).optional(),
   AUTH_DESKTOP_CLIENT_ID: z.string().trim().min(1).optional(),
   AUTH_IOS_CLIENT_ID: z.string().optional(),
+  AUTH_ANDROID_CLIENT_ID: z.string().optional(),
   /** Canonical browser application origin used for callbacks and cookies. */
   APP_ORIGIN: z.string().trim().min(1).optional(),
   /** Optional isolated staff console origin. */
@@ -237,6 +239,7 @@ export type FeedbackBackendConfig = {
 };
 
 export type IosScheme = "zeros-ios-alpha" | "zeros-ios";
+export type AndroidScheme = "zeros-android-alpha" | "zeros-android";
 
 export type AuthBackendConfig = {
   provider: "workos";
@@ -248,6 +251,9 @@ export type AuthBackendConfig = {
 } & (
   | { iosClientId: string; iosScheme: IosScheme }
   | { iosClientId?: never; iosScheme?: never }
+) & (
+  | { androidClientId: string; androidScheme: AndroidScheme }
+  | { androidClientId?: never; androidScheme?: never }
 );
 
 export type WorkOSBackendConfig = {
@@ -327,6 +333,7 @@ export type Config = {
   deploymentChannel: "development" | "alpha" | "production";
   desktopReleaseLedgerUrl?: string | null;
   iosMinimumVersion?: ClientVersion | null;
+  androidMinimumVersion?: ClientVersion | null;
   /** Null when no GitHub App is registered for this environment. */
   github: GithubBackendConfig | null;
   /** Null when neither feedback destination is configured. */
@@ -1062,19 +1069,24 @@ function loadAuthConfig(env: z.infer<typeof EnvSchema>): AuthBackendConfig {
   };
 }
 
-function configureIosApplication(
+function configurePhoneApplications(
   auth: AuthBackendConfig,
-  rawId: string | undefined,
+  raw: { AUTH_IOS_CLIENT_ID?: string | undefined; AUTH_ANDROID_CLIENT_ID?: string | undefined },
   channel: Config["deploymentChannel"],
   workos: WorkOSBackendConfig | null,
   diagnostics: ConfigDiagnostics,
 ): AuthBackendConfig {
   if (!workos || channel === "development") {
-    if (rawId?.trim()) diagnostics.warn("[config] AUTH_IOS_CLIENT_ID is ignored outside the Alpha or Production WorkOS service");
+    for (const name of ["AUTH_IOS_CLIENT_ID", "AUTH_ANDROID_CLIENT_ID"] as const) {
+      if (raw[name]?.trim()) diagnostics.warn(`[config] ${name} is ignored outside the Alpha or Production WorkOS service`);
+    }
     return auth;
   }
-  const iosClientId = optionalIosClientId(rawId, auth.webClientId, auth.desktopClientId);
-  return iosClientId ? { ...auth, iosClientId, iosScheme: channel === "alpha" ? "zeros-ios-alpha" : "zeros-ios" } : auth;
+  const { iosClientId, androidClientId } = phoneClientIds(
+    { iosClientId: raw.AUTH_IOS_CLIENT_ID, androidClientId: raw.AUTH_ANDROID_CLIENT_ID }, auth.webClientId, auth.desktopClientId);
+  const alpha = channel === "alpha";
+  const withIos: AuthBackendConfig = iosClientId ? { ...auth, iosClientId, iosScheme: alpha ? "zeros-ios-alpha" : "zeros-ios" } : auth;
+  return androidClientId ? { ...withIos, androidClientId, androidScheme: alpha ? "zeros-android-alpha" : "zeros-android" } : withIos;
 }
 
 /** A refresh-binding key problem in an official deployment. It fails the boot
@@ -1471,7 +1483,7 @@ export function loadConfig(
     : null;
   const preview = development && "kind" in development && development.kind === "preview" ? development : null;
   const workos = preview ? null : loadWorkOSBackendConfig(e, appOrigin);
-  const auth = configureIosApplication(baseAuth, e.AUTH_IOS_CLIENT_ID, deploymentChannel, workos, diagnostics);
+  const auth = configurePhoneApplications(baseAuth, e, deploymentChannel, workos, diagnostics);
   const proof = env.ZEROS_PREVIEW_WORKOS_PROOF;
   if (preview && (env.WORKOS_API_KEY !== undefined || env.WORKOS_DEV_API_KEY !== undefined)) {
     throw new Error("Invalid environment: Dev preview must not have a WorkOS API key");
@@ -1565,7 +1577,8 @@ export function loadConfig(
     ...(previewGithub ? { previewGithub } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),
-    iosMinimumVersion: auth.iosScheme ? validateIosMinimumVersion(e.IOS_MINIMUM_VERSION) : null,
+    iosMinimumVersion: auth.iosScheme ? validateMinimumVersion("IOS_MINIMUM_VERSION", e.IOS_MINIMUM_VERSION) : null,
+    androidMinimumVersion: auth.androidScheme ? validateMinimumVersion("ANDROID_MINIMUM_VERSION", e.ANDROID_MINIMUM_VERSION) : null,
     deploymentChannel,
     github,
     feedback: loadFeedbackConfig(env, diagnostics),

@@ -327,6 +327,19 @@ describe("WorkOS authentication configuration", () => {
     },
   );
 
+  it.each([["alpha", "zeros-android-alpha"], ["production", "zeros-android"]] as const)(
+    "enables the optional %s Android application beside iOS, with an ID of its own", (channel, scheme) => {
+      const env = { ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: channel, AUTH_IOS_CLIENT_ID: "client_phone" };
+      const enabled = loadConfig({ ...env, AUTH_ANDROID_CLIENT_ID: "client_android" });
+      expect([enabled.auth.androidClientId, enabled.auth.androidScheme, enabled.auth.iosClientId]).toEqual(["client_android", scheme, "client_phone"]);
+      const disabled = loadConfig({ ...env, AUTH_ANDROID_CLIENT_ID: " " });
+      expect([disabled.auth.androidClientId, disabled.auth.androidScheme]).toEqual([undefined, undefined]);
+      for (const value of ["client_web", "client_desktop", "client_phone", "invalid"]) {
+        expect(() => loadConfig({ ...env, AUTH_ANDROID_CLIENT_ID: value })).toThrow(/AUTH_ANDROID_CLIENT_ID/);
+      }
+    },
+  );
+
   it("ignores even a malformed iOS ID in Development without logging its value, and stays quiet when blank", () => {
     const warn = vi.fn(), diagnostics = { warn, error: vi.fn() };
     const ignored = loadConfig({ ...baseEnv(), AUTH_IOS_CLIENT_ID: "invalid-value" }, diagnostics);

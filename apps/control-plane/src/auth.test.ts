@@ -103,6 +103,7 @@ beforeAll(async () => {
   config = loadConfig({
     ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: "alpha",
     AUTH_AUDIENCE: AUDIENCE, AUTH_ISSUER: ISSUER, AUTH_JWKS_URL: `http://127.0.0.1:${port}/jwks.json`, AUTH_IOS_CLIENT_ID: "client_phone",
+    AUTH_ANDROID_CLIENT_ID: "client_android",
   });
 
   app = new Hono();
@@ -181,27 +182,27 @@ it("closes bearer admission, both phone routes and discovery on a Development Wo
   expect(String(warn.mock.calls[0]![0]).includes("client_phone")).toBe(false);
 });
 
-it("admits a verified iOS token through ordinary bearer middleware", async () => {
-  const result = await request(await sign({ ...validClaims(), client_id: "client_phone" }));
+it.each(["client_phone", "client_android"])("admits a verified %s token through ordinary bearer middleware", async (client_id) => {
+  const result = await request(await sign({ ...validClaims(), client_id }));
   expect((await result.json()).error.message).toBe(REACHED_DB);
 });
 
 it("binds each native revoke route to its own signed client and keeps global revocation account-wide", async () => {
   const provider = new RailwayWorkOSProvider(config.auth, config.workos!);
-  const ids = [randomUUID(), randomUUID(), randomUUID()];
+  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   const list = vi.spyOn(provider, "listSessions").mockResolvedValue({
     data: ids.map(id => ({ id, status: "active" })), listMetadata: { after: null },
   });
   const revoke = vi.spyOn(provider, "revokeSession").mockResolvedValue();
   const server = createApp(config, poolStub,
     { from: null, token: null, apiUrl: "", inviteLinkBase: "" } as never, { workosProvider: provider });
-  const bearers = await Promise.all([WEB_CLIENT_ID, DESKTOP_CLIENT_ID, "client_phone"].map((client_id, i) =>
+  const bearers = await Promise.all([WEB_CLIENT_ID, DESKTOP_CLIENT_ID, "client_phone", "client_android"].map((client_id, i) =>
     sign({ ...validClaims(), client_id, sid: ids[i] })));
   const logout = (kind: string, token: string, scope: string) => server.request(`/auth/${kind}-revoke`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ scope }),
   });
-  for (const [kind, i] of [["ios", 0], ["ios", 1], ["desktop", 2]] as const) {
+  for (const [kind, i] of [["ios", 0], ["ios", 1], ["ios", 3], ["android", 1], ["android", 2], ["desktop", 2], ["desktop", 3]] as const) {
     const denied = await logout(kind, bearers[i]!, "all");
     expect(denied.status).toBe(401);
     expect(await denied.json()).toEqual({ error: "unauthorized" });
@@ -213,10 +214,13 @@ it("binds each native revoke route to its own signed client and keeps global rev
   expect(current.status).toBe(200);
   expect(await current.json()).toEqual({ revoked: 1 });
   expect(revoke.mock.calls.length === 1 && revoke.mock.calls[0]![0] === currentId).toBe(true);
+  const android = await logout("android", bearers[3]!, "current");
+  expect(await android.json()).toEqual({ revoked: 1 });
+  expect(revoke.mock.calls.length === 2 && revoke.mock.calls[1]![0] === ids[3]).toBe(true);
   revoke.mockClear();
   const all = await logout("ios", bearers[2]!, "all");
   expect(all.status).toBe(200);
-  expect(await all.json()).toEqual({ revoked: 3 });
+  expect(await all.json()).toEqual({ revoked: ids.length });
   expect(revoke.mock.calls.length).toBe(ids.length);
   expect(ids.every(id => revoke.mock.calls.some(([revoked]) => revoked === id))).toBe(true);
   const invalid = await logout("ios", bearers[2]!, "others");
@@ -227,7 +231,7 @@ it("binds each native revoke route to its own signed client and keeps global rev
   revoke.mockRejectedValueOnce(new Error("offline"));
   const unavailable = await logout("ios", bearers[2]!, "current");
   expect([unavailable.status, (await unavailable.json()).error]).toEqual([503, "unavailable"]);
-  for (const response of [all, current, invalid, inactive, unavailable]) {
+  for (const response of [all, current, android, invalid, inactive, unavailable]) {
     expect(response.headers.get("cache-control")).toBe("no-store");
   }
 });

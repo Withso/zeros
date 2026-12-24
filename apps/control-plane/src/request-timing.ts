@@ -617,10 +617,10 @@ export function recordPoolWait(waitMs: number, failed = true, origin?: string): 
  * which can only select one of the fixed labels; otherwise other. Reads request state only. */
 export function requestClient(user: unknown, header: string | undefined): RequestClient {
   const kind = data(data(user, "authentication"), "clientKind");
-  if (kind === "ios" || kind === "desktop" || kind === "web") return kind;
+  if (kind === "ios" || kind === "android" || kind === "desktop" || kind === "web") return kind;
   if (!header || header.length > 160) return "other";
-  const family = /^(ios|desktop|web)\//.exec(header)?.[1];
-  return family === "ios" || family === "desktop" || family === "web" ? family : "other";
+  const family = /^(ios|android|desktop|web)\//.exec(header)?.[1];
+  return family === "ios" || family === "android" || family === "desktop" || family === "web" ? family : "other";
 }
 
 /** Log requests slower than `slowMs` once, by the template of the route that

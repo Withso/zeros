@@ -50,6 +50,7 @@ export function createDevAuthConfigurationRoutes(config: Config): Hono {
         AUTH_PROVIDER: "workos",
         AUTH_DESKTOP_CLIENT_ID: auth.desktopClientId,
         ...(auth.iosClientId ? { AUTH_IOS_CLIENT_ID: auth.iosClientId } : {}),
+        ...(auth.androidClientId ? { AUTH_ANDROID_CLIENT_ID: auth.androidClientId } : {}),
         AUTH_ISSUER: auth.issuer,
         AUTH_JWKS_URL: auth.jwksUrl,
         AUTH_AUDIENCE: auth.audience,

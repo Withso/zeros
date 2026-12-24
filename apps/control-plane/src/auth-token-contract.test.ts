@@ -82,13 +82,18 @@ describe("auth token contract", () => {
     ).toBe("desktop");
   });
 
-  it("admits only the independently configured iOS application", () => {
+  it.each([["ios", "iosClientId"], ["android", "androidClientId"]] as const)("admits only the independently configured %s application", (kind, key) => {
     const phone = payload({ client_id: "client_phone" });
     expect(() => validateAuthTokenClaims(phone, config)).toThrowError(expect.objectContaining({ code: "AUTH_CLIENT_ID_REJECTED" }));
-    expect(validateAuthTokenClaims(phone, { ...config, iosClientId: "client_phone" }).clientKind).toBe("ios");
-    for (const iosClientId of [config.webClientId, config.desktopClientId]) {
-      expect(() => authTokenVerifyOptions({ ...config, iosClientId })).toThrowError(expect.objectContaining({ code: "AUTH_CONTRACT_CONFIG_INVALID" }));
+    expect(validateAuthTokenClaims(phone, { ...config, [key]: "client_phone" }).clientKind).toBe(kind);
+    for (const id of [config.webClientId, config.desktopClientId]) {
+      expect(() => authTokenVerifyOptions({ ...config, [key]: id })).toThrowError(expect.objectContaining({ code: "AUTH_CONTRACT_CONFIG_INVALID" }));
     }
+  });
+
+  it("never lets two phone applications share one ID", () => {
+    expect(() => authTokenVerifyOptions({ ...config, iosClientId: "client_phone", androidClientId: "client_phone" }))
+      .toThrowError(expect.objectContaining({ code: "AUTH_CONTRACT_CONFIG_INVALID" }));
   });
 
   it("normalizes an empty rendered WorkOS display name to absent", () => {

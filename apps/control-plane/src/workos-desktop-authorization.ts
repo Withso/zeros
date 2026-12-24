@@ -1,6 +1,7 @@
 import { Hono, type Handler } from "hono";
 
-import type { IosScheme } from "./config.js";
+import type { PhonePlatform } from "./auth-token-contract.js";
+import type { AndroidScheme, IosScheme } from "./config.js";
 import type { NativeAuthorizationOptions, WorkOSDesktopAuthorizationProvider } from "./workos-provider.js";
 
 const DESKTOP_SCHEMES = new Set([
@@ -10,13 +11,19 @@ const DESKTOP_SCHEMES = new Set([
 ]);
 const TOKEN_PART = /^[A-Za-z0-9_-]{43}$/;
 
-function validState(state: string, iosScheme?: IosScheme): boolean {
+type PhoneApplication = {
+  platform: PhonePlatform;
+  scheme: IosScheme | AndroidScheme;
+  authorizationUrl: (options: NativeAuthorizationOptions) => string;
+};
+
+function validState(state: string, phoneScheme?: string): boolean {
   if (state.length > 256) return false;
   const separator = state.indexOf(".");
   if (separator < 1 || state.indexOf(".", separator + 1) !== -1) return false;
   const scheme = state.slice(0, separator);
   return (
-    (iosScheme ? scheme === iosScheme : DESKTOP_SCHEMES.has(scheme)) &&
+    (phoneScheme ? scheme === phoneScheme : DESKTOP_SCHEMES.has(scheme)) &&
     TOKEN_PART.test(state.slice(separator + 1))
   );
 }
@@ -31,9 +38,9 @@ function invalidRequest(platform: string): Response {
 function start(
   appOrigin: string,
   authorizationUrl: (options: NativeAuthorizationOptions) => string,
-  iosScheme?: IosScheme,
+  phone?: PhoneApplication,
 ): Handler {
-  const platform = iosScheme ? "ios" : "desktop";
+  const platform = phone?.platform ?? "desktop";
   return (c) => {
     const url = new URL(c.req.url);
     const state = url.searchParams.get("state") ?? "";
@@ -41,9 +48,9 @@ function start(
     // Adding an account must not silently reuse the browser's AuthKit session.
     const fresh = url.searchParams.getAll("fresh");
     if (
-      !validState(state, iosScheme) ||
+      !validState(state, phone?.scheme) ||
       !TOKEN_PART.test(codeChallenge) ||
-      (iosScheme && (url.searchParams.getAll("state").length !== 1 || url.searchParams.getAll("code_challenge").length !== 1)) ||
+      (phone && (url.searchParams.getAll("state").length !== 1 || url.searchParams.getAll("code_challenge").length !== 1)) ||
       fresh.length > 1 ||
       (fresh.length === 1 && fresh[0] !== "1")
     ) {
@@ -80,10 +87,10 @@ function start(
 export function createWorkOSNativeAuthorizationRoutes(
   provider: WorkOSDesktopAuthorizationProvider,
   appOrigin: string,
-  ios?: { scheme: IosScheme; authorizationUrl: (options: NativeAuthorizationOptions) => string },
+  phones: PhoneApplication[] = [],
 ): Hono {
   const app = new Hono();
   app.get("/auth/desktop/start", start(appOrigin, options => provider.desktopAuthorizationUrl(options)));
-  if (ios) app.get("/auth/ios/start", start(appOrigin, ios.authorizationUrl, ios.scheme));
+  for (const phone of phones) app.get(`/auth/${phone.platform}/start`, start(appOrigin, phone.authorizationUrl, phone));
   return app;
 }

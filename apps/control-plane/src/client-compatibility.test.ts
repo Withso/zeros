@@ -410,15 +410,16 @@ describe("release ledger override configuration", () => {
   });
 });
 
-describe("iOS minimum version", () => {
+describe.each(["ios", "android"] as const)("%s minimum version", (platform) => {
+  const name = platform.toUpperCase();
   function phoneApp(channel: "alpha" | "production", minimum?: string, clientId = "client_phone") {
     const config = loadConfig({
       ...workosTestEnv(),
       DATABASE_URL: "postgres://fixture@localhost/unused",
       AUTH_AUDIENCE: "https://api.example.test",
       RAILWAY_ENVIRONMENT_NAME: channel,
-      AUTH_IOS_CLIENT_ID: clientId,
-      IOS_MINIMUM_VERSION: minimum,
+      [`AUTH_${name}_CLIENT_ID`]: clientId,
+      [`${name}_MINIMUM_VERSION`]: minimum,
     });
     const pool = { query: vi.fn(), connect: vi.fn() };
     const app = createApp(config, pool as unknown as pg.Pool, {
@@ -438,7 +439,7 @@ describe("iOS minimum version", () => {
     const me = (header?: string) => app.request("/v1/me", {
       headers: header ? { "X-Zeros-Client": header } : {},
     });
-    const refusal = await me(`ios/${channel}/${older}`);
+    const refusal = await me(`${platform}/${channel}/${older}`);
     expect(refusal.status).toBe(426);
     expect(refusal.headers.get("content-type")).toContain("application/json");
     expect(refusal.headers.get("cache-control")).toBe("no-store");
@@ -450,12 +451,13 @@ describe("iOS minimum version", () => {
     const other = channel === "alpha" ? "production" : "alpha";
     for (const header of [
       undefined,
-      `ios/${channel}/${minimum}`,
-      `ios/${channel}/${minimum}+42`,
-      `ios/${channel}/${newer}`,
-      `ios/${other}/0.0.1`,
-      `ios/${channel}/01.0.0`,
+      `${platform}/${channel}/${minimum}`,
+      `${platform}/${channel}/${minimum}+42`,
+      `${platform}/${channel}/${newer}`,
+      `${platform}/${other}/0.0.1`,
+      `${platform}/${channel}/01.0.0`,
       "web/alpha/0.0.1",
+      `${platform === "ios" ? "android" : "ios"}/${channel}/0.0.1`,
     ]) {
       expect((await me(header)).status).toBe(401);
     }
@@ -465,15 +467,15 @@ describe("iOS minimum version", () => {
   });
 
   it("keeps sign-in, sign-out and preflight reachable below the minimum", async () => {
-    vi.spyOn(RailwayWorkOSProvider.prototype, "verifyIosBearer").mockResolvedValue({
+    vi.spyOn(RailwayWorkOSProvider.prototype, "verifyPhoneBearer").mockResolvedValue({
       subject: crypto.randomUUID(), sessionId: crypto.randomUUID(),
     });
     const revoke = vi.spyOn(RailwayWorkOSProvider.prototype, "revokeSession").mockResolvedValue(undefined);
     const { app } = phoneApp("alpha", "1.0.0");
-    const headers = { "X-Zeros-Client": "ios/alpha/0.1.0" };
-    const params = new URLSearchParams({ state: "zeros-ios-alpha." + "n".repeat(43), code_challenge: "c".repeat(43) });
-    expect((await app.request("/auth/ios/start?" + params, { headers })).status).toBe(303);
-    const signedOut = await app.request("/auth/ios-revoke", {
+    const headers = { "X-Zeros-Client": `${platform}/alpha/0.1.0` };
+    const params = new URLSearchParams({ state: `zeros-${platform}-alpha.${"n".repeat(43)}`, code_challenge: "c".repeat(43) });
+    expect((await app.request(`/auth/${platform}/start?${params}`, { headers })).status).toBe(303);
+    const signedOut = await app.request(`/auth/${platform}-revoke`, {
       method: "POST", headers: { ...headers, "Content-Type": "application/json", authorization: `Bearer ${crypto.randomUUID()}` },
       body: JSON.stringify({ scope: "current" }),
     });
@@ -485,14 +487,14 @@ describe("iOS minimum version", () => {
     } })).status).toBe(204);
   });
 
-  it("disables the limit when blank or unset, and ignores stale configuration when the iOS application is off", async () => {
+  it("disables the limit when blank or unset, and ignores stale configuration when the application is off", async () => {
     for (const { app } of [phoneApp("alpha"), phoneApp("alpha", "  "), phoneApp("alpha", "invalid", "")]) {
-      expect((await app.request("/v1/me", { headers: { "X-Zeros-Client": "ios/alpha/0.1.0" } })).status).toBe(401);
+      expect((await app.request("/v1/me", { headers: { "X-Zeros-Client": `${platform}/alpha/0.1.0` } })).status).toBe(401);
     }
   });
 
-  it.each(["1.0", "1.0.0-alpha.01", "1".repeat(129)])("rejects an invalid configured minimum when iOS is enabled", (value) => {
-    expect(() => phoneApp("production", value)).toThrow(/IOS_MINIMUM_VERSION/);
+  it.each(["1.0", "1.0.0-alpha.01", "1".repeat(129)])("rejects an invalid configured minimum when the application is enabled", (value) => {
+    expect(() => phoneApp("production", value)).toThrow(`${name}_MINIMUM_VERSION`);
   });
 });
 

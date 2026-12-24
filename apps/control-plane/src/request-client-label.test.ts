@@ -28,7 +28,7 @@ function labelled(session?: string) {
 }
 
 describe("client label on request timing", () => {
-  it.each(["ios", "desktop", "web"])("labels a verified %s session by its session's kind, whatever the header claims", async kind => {
+  it.each(["ios", "android", "desktop", "web"])("labels a verified %s session by its session's kind, whatever the header claims", async kind => {
     const f = labelled(kind);
     await f.request();
     await f.request(kind === "ios" ? "desktop/alpha/1.0.0" : "ios/alpha/1.0.0");
@@ -38,7 +38,7 @@ describe("client label on request timing", () => {
 
   it.each([
     ["ios/alpha/1.0", "ios"], ["desktop/production/0.1.20", "desktop"], ["web/alpha/x", "web"],
-    [undefined, "other"], ["", "other"], ["android/alpha/1.0", "other"], ["ios", "other"], ["IOS/alpha/1.0", "other"],
+    [undefined, "other"], ["", "other"], ["android/alpha/1.0", "android"], ["ios", "other"], ["IOS/alpha/1.0", "other"],
     ["ios/" + "1".repeat(200), "other"],
   ] as const)("labels an unauthenticated request with header %j as %s", async (header, client) => {
     const f = labelled();
@@ -84,7 +84,7 @@ describe("client label in the per-minute database report", () => {
     expect(report(lines).series.map(({ client, count }) => [client, count])).toEqual([["ios", 2], ["desktop", 1], ["web", 1], ["other", 1]]);
   });
 
-  it("stays within its series bound with four clients and counts what it drops", () => {
+  it("stays within its series bound with every client and counts what it drops", () => {
     const lines: string[] = [], reporter = createDatabaseTimingReporter({ log: line => { lines.push(line); } });
     for (let route = 0; route < 100; route++)
       for (const client of ["ios", "desktop", "web", "other"] as const) reporter.observe(timing(`/v1/r${route}`, client));

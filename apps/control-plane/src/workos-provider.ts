@@ -9,6 +9,7 @@ import { decodeJwt, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createResilientJWKSet } from "./auth-key-set.js";
 import { fetchWithWorkOSRequestSignal, withWorkOSRequestSignal } from "./workos-provider-request-context.js";
 
+import type { PhonePlatform } from "./auth-token-contract.js";
 import type { AuthBackendConfig, WorkOSBackendConfig } from "./config.js";
 
 const AUTH_CLAIM_NAMESPACE = "https://zeros.build/";
@@ -65,6 +66,7 @@ export class WorkOSAuthenticationRequiredError extends Error {
 /** The web sign-in page's two direct choices; every other start uses Hosted AuthKit. */
 export type WorkOSSocialProvider = "google" | "github";
 
+const PHONE_NAMES: Readonly<Record<PhonePlatform, string>> = { ios: "iOS", android: "Android" };
 const WORKOS_SOCIAL_PROVIDERS: Readonly<Record<WorkOSSocialProvider, string>> =
   Object.freeze({ google: "GoogleOAuth", github: "GitHubOAuth" });
 
@@ -284,13 +286,14 @@ export class RailwayWorkOSProvider
     return this.nativeAuthorizationUrl(this.auth.desktopClientId, options);
   }
 
-  iosAuthorizationUrl(options: NativeAuthorizationOptions): string {
-    return this.nativeAuthorizationUrl(this.iosClientId(), options);
+  phoneAuthorizationUrl(platform: PhonePlatform, options: NativeAuthorizationOptions): string {
+    return this.nativeAuthorizationUrl(this.phoneClientId(platform), options);
   }
 
-  private iosClientId(): string {
-    if (!this.auth.iosClientId) throw new Error("iOS public application is disabled");
-    return this.auth.iosClientId;
+  private phoneClientId(platform: PhonePlatform): string {
+    const id = platform === "ios" ? this.auth.iosClientId : this.auth.androidClientId;
+    if (!id) throw new Error(`${PHONE_NAMES[platform]} public application is disabled`);
+    return id;
   }
 
   private nativeAuthorizationUrl(clientId: string, options: NativeAuthorizationOptions): string {
@@ -437,8 +440,8 @@ export class RailwayWorkOSProvider
     return this.verifyNativeBearer(accessToken, this.auth.desktopClientId, "Desktop");
   }
 
-  verifyIosBearer(accessToken: string) {
-    return this.verifyNativeBearer(accessToken, this.iosClientId(), "iOS");
+  verifyPhoneBearer(platform: PhonePlatform, accessToken: string) {
+    return this.verifyNativeBearer(accessToken, this.phoneClientId(platform), PHONE_NAMES[platform]);
   }
 
   private async verifyNativeBearer(accessToken: string, clientId: string, application: string): Promise<{

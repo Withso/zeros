@@ -163,14 +163,14 @@ export function createApp(
   if (!zerosDevAuthEnabled(config)) {
     for (const path of Object.values(ZEROS_DEV_AUTH_PATHS)) app.all(path, c => c.notFound());
   }
-  const { iosScheme } = config.auth;
+  const { iosScheme, androidScheme } = config.auth;
   const pushKeys = iosScheme ? cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null) : null;
-  if (!iosScheme) {
-    const disabled = (c: Context) => c.json({ error: "not_found" }, 404, { "Cache-Control": "no-store" });
-    app.get("/auth/ios/start", disabled);
-    app.post("/auth/ios-revoke", disabled);
-    app.all("/v1/ios/push/*", disabled);
+  const disabled = (c: Context) => c.json({ error: "not_found" }, 404, { "Cache-Control": "no-store" });
+  for (const platform of [...(iosScheme ? [] : ["ios"]), ...(androidScheme ? [] : ["android"])]) {
+    app.get(`/auth/${platform}/start`, disabled);
+    app.post(`/auth/${platform}-revoke`, disabled);
   }
+  if (!iosScheme) app.all("/v1/ios/push/*", disabled);
   // Readiness stays public even during maintenance; /healthz remains liveness.
   app.route("/", createReleaseIdentityRoutes(config, pool, dependencies));
   if (config.databaseMaintenanceMode) {
@@ -288,6 +288,10 @@ export function createApp(
   // Hosted auth precedes /v1 bearer middleware. Each native revoke route pins
   // its own application, including when it authorizes an account-wide sign-out.
   if (config.workos && workosProvider) {
+    const phones = [
+      ...(iosScheme ? [{ platform: "ios" as const, scheme: iosScheme }] : []),
+      ...(androidScheme ? [{ platform: "android" as const, scheme: androidScheme }] : []),
+    ];
     const sessions = new WorkOSBrowserSessions(
       new PostgresWorkOSBrowserSessionRepository(pool),
       workosProvider,
@@ -317,13 +321,13 @@ export function createApp(
       createWorkOSNativeAuthorizationRoutes(
         workosProvider,
         config.workos.appOrigin,
-        iosScheme ? { scheme: iosScheme, authorizationUrl: options => workosProvider.iosAuthorizationUrl(options) } : undefined,
+        phones.map(phone => ({ ...phone, authorizationUrl: options => workosProvider.phoneAuthorizationUrl(phone.platform, options) })),
       ),
     );
     app.route(
       "/",
       createWorkOSNativeRevocationRoutes(workosProvider, {
-        ...(iosScheme ? { verifyIosBearer: (token: string) => workosProvider.verifyIosBearer(token) } : {}),
+        phones: phones.map(({ platform }) => ({ platform, verifyBearer: token => workosProvider.verifyPhoneBearer(platform, token) })),
         onAllSessionsRevoked: async ({ providerSubject }) => {
           const queued = await enqueueSessionsRevokedNotification(
             pool,
@@ -387,6 +391,7 @@ export function createApp(
       deploymentChannel: config.deploymentChannel,
       ledgerUrl: config.desktopReleaseLedgerUrl ?? null,
       iosMinimumVersion: config.iosMinimumVersion ?? null,
+      androidMinimumVersion: config.androidMinimumVersion ?? null,
     }),
   ));
 
