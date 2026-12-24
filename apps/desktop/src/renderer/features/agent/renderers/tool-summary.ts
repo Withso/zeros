@@ -18,6 +18,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { workspaceToolMeta } from "./workspace-tool-presentation";
+import { pullRequestMeta } from "./pull-request-presentation";
 import { designToolLabel } from "./design-tool-presentation";
 import { notifyUserLabel } from "./notify-user-presentation";
 import {
@@ -134,9 +135,9 @@ export function summaryIcons(
         if (!seenKinds.has("notify")) { seenKinds.add("notify"); out.push(BellRing); }
         continue;
       }
-      // zeros_workspace tools show their own glyphs, never the MCP plug: a local
+      // Zeros' own tools show their own glyphs, never the MCP plug: a local
       // command is its laptop and prompt pair.
-      const workspace = workspaceToolMeta(e);
+      const workspace = workspaceToolMeta(e) ?? pullRequestMeta(e);
       if (workspace) {
         for (const Icon of [workspace.Icon, ...(workspace.SecondIcon ? [workspace.SecondIcon] : [])])
           if (!out.includes(Icon)) out.push(Icon);
