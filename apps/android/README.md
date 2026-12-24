@@ -61,7 +61,9 @@ certificate, both as PEM. Only the last job sees it, on a machine where neither 
 - Everything one account saved lies in one folder, which goes when the account signs out. A change to a table needs a
   migration and the new file in `cloud/schemas`.
 - The answer of the sign-in page reaches the app through an Auth Tab, or in a browser without one as a verified App Link.
-  Never add a link scheme of the app's own for it, because any other app can claim the same one.
+  Never add a link scheme of the app's own for it, because any other app can claim the same one. The web address names the
+  app and the fingerprints of Google Play's signing keys in `apps/web/lib/android-app-links.mjs`: a new key goes there
+  before the first build that is signed with it.
 - Only the server's answer that this version no longer works shows the update card. A normal update never interrupts.
 - The app is dark only. A light look has not been designed for the phone.
 
