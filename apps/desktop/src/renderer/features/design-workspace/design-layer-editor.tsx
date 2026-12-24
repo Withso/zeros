@@ -1,5 +1,5 @@
 import type { DesignBoardEditor } from "./design-board-editor";
-import { Redo2, Undo2 } from "lucide-react";
+import { Redo2, Undo2 } from "./design-icons";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   DesignLayerPatchSchema, validLayerValue, type DesignStructure, type DesignLayer, type DesignLayerPatch, type DesignLayerProperty, type DesignLayers,

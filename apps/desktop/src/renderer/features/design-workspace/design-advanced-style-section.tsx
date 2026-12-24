@@ -1,5 +1,5 @@
 import React, { useContext, useId, useMemo, useRef, useState } from "react";
-import { Minus, Plus } from "lucide-react";
+import { Minus, Plus } from "./design-icons";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 

@@ -3,7 +3,7 @@
 // narrows the panel to the properties that source sets.
 
 import { useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "./design-icons";
 
 import { Button, ListRow } from "../../shared/ui/primitives";
 import type { DesignStyledBy, DesignStyledByGroup } from "./design-style-origins";

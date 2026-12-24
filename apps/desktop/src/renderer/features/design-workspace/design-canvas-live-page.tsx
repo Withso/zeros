@@ -1,6 +1,6 @@
 import type { DesignLiveInput, DesignPreviewImage } from "@zeros/protocol/cloud-design";
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Play, Pause, MousePointerClick, RotateCw, Sparkles, SquarePlus, Unplug } from "lucide-react";
+import { Play, Pause, MousePointerClick, RotateCw, Sparkles, SquarePlus, Unplug } from "./design-icons";
 import type { DesignCanvasLiveItem } from "@zeros/protocol/design-canvas-items";
 
 import { describeBrowserLoadFailure, type IframeLoadFailure } from "../browser/browser-load-failure";

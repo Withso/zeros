@@ -3,7 +3,7 @@ import type { BoardHistory } from "./design-board-editor";
 import { useDocumentActive } from "../../state/use-document-active";
 import type { DesignPreviewHost } from "./design-workspace-client";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Maximize, PenTool, RefreshCw, Scan } from "lucide-react";
+import { ActualSize, PenTool, RefreshCw, FitFrame } from "./design-icons";
 import { DesignPictureCache } from "@zeros/design-runtime/preview-cache";
 import { DesignCheckoutPause } from "./design-checkout-state";
 import { DesignPictureCanvas } from "./design-picture-canvas";
@@ -186,7 +186,7 @@ function PreviewRepository({ host, repository, onRepository, tabActive }: {
             onChange={frame => select({ directory: name, page: page!.id, frame })} />}
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
             <Tooltip label={zoom}><IconButton label={zoom} disabled={!frame} onClick={() => setActualSize(value => !value)}>
-              {actualSize ? <Scan /> : <Maximize />}
+              {actualSize ? <FitFrame /> : <ActualSize />}
             </IconButton></Tooltip>
             <Tooltip label="Refresh preview"><IconButton label="Refresh preview" disabled={busy} onClick={() => setRetry(value => value + 1)}>
               <RefreshCw />

@@ -3,7 +3,7 @@ import {
   useDesignCheckoutStatus,
 } from "./design-checkout-state";
 import React, { useCallback, useState } from "react";
-import { PenTool } from "lucide-react";
+import { PenTool } from "./design-icons";
 import type {
   Workspace,
   DesignWorkspaceSnapshotWire,
@@ -31,6 +31,7 @@ import { Button } from "../../shared/ui/primitives/button";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { primeDesignWorkspaceSnapshot } from "./state/design-workspace-cache";
+import { DesignIconSet } from "./design-icon-set";
 import { designWorkspaceClient } from "./design-workspace-client";
 import {
   cloudDesignEngineState,
@@ -52,7 +53,11 @@ interface WorkbenchProps {
   cloudPreviewKey?: string | undefined;
 }
 
-export function DesignWorkbenchSurface({ workspace, folder, active, cloudPreviewKey }: WorkbenchProps) {
+export function DesignWorkbenchSurface(props: WorkbenchProps) {
+  return <DesignIconSet><DesignWorkbench {...props} /></DesignIconSet>;
+}
+
+function DesignWorkbench({ workspace, folder, active, cloudPreviewKey }: WorkbenchProps) {
   const engine = useCloudDesignEngine(cloudPreviewKey ? workspace.path : null, active);
   const client = React.useMemo(() => designWorkspaceClient(workspace, folder, cloudPreviewKey, engine),
     [workspace, folder, cloudPreviewKey, engine]);

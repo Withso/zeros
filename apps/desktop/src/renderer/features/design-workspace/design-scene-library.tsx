@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Settings2 } from "lucide-react";
+import { Settings2 } from "./design-icons";
 import type { DesignLibraryAction, DesignLibraryResult } from "@zeros/protocol/cloud-design";
 import {
   Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,

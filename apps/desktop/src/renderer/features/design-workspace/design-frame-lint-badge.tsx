@@ -1,4 +1,4 @@
-import { ChevronRight, TriangleAlert } from "lucide-react";
+import { ChevronRight, TriangleAlert } from "./design-icons";
 import type React from "react";
 import type { DesignLintViolationWire } from "../../platform/git";
 import { cn } from "../../shared/ui/cn";

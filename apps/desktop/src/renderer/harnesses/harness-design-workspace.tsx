@@ -752,6 +752,7 @@ async function main() {
   }).__zerosDesignHarnessRuntime = { React, createRoot, flushSync };
   const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
   const { Toaster } = await import("../shared/ui/primitives/elements/toast");
+  const { DesignIconSet } = await import("../features/design-workspace/design-icon-set");
   const { DesignWorkspaceColumn } =
     await import("../features/design-workspace/design-workspace");
   const RetainedDesignDeck = retainedContinuityHarness ? (await import("../shell/workbench/design-deck")).RetainedDesignDeck : null;
@@ -3244,8 +3245,8 @@ async function main() {
       { ...workspace, id: ownerId, path: ownerId === workspaceId ? rootPath : `${rootPath}-${ownerId}` };
     const designColumn = RetainedDesignDeck
       ? <RetainedDesignDeck workspace={visibleWorkspace} folder={visibleWorkspace.path} active={surfaceActive} />
-      : <DesignWorkspaceColumn workspace={visibleWorkspace} folder={visibleWorkspace.path} surfaceActive={surfaceActive}
-        onOpenFile={recordOpenedFile} />;
+      : <DesignIconSet><DesignWorkspaceColumn workspace={visibleWorkspace} folder={visibleWorkspace.path} surfaceActive={surfaceActive}
+        onOpenFile={recordOpenedFile} /></DesignIconSet>;
     return (
       <BridgeContext.Provider value={styleOriginsHarness ? getActiveBridge() : null}>
       <ActionsCtx.Provider value={new Proxy({

@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "./design-icons";
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, ListRow, Popover, PopoverContent, PopoverTrigger } from "../../shared/ui/primitives";
 

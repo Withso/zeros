@@ -11,6 +11,7 @@ import React from "react";
 import { cn } from "../../shared/ui/cn";
 import { Checkbox } from "../../shared/ui/primitives/checkbox";
 import { getLastInputModality } from "../../shared/ui/overlay-focus";
+import { DesignGlyph } from "./design-icons";
 import type { InspectorGlyphName } from "./design-layout-values";
 import {
   useDesignSectionHidden,
@@ -514,19 +515,22 @@ export function InspectorGlyph({
   name: InspectorGlyphName;
   className?: string;
 }) {
+  const box = cn("size-3.5 shrink-0", className);
   return (
-    <svg
-      viewBox="0 0 16 16"
-      className={cn("size-3.5 shrink-0", className)}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.25"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {GLYPH_PATHS[name]}
-    </svg>
+    <DesignGlyph name={name} className={box}>
+      <svg
+        viewBox="0 0 16 16"
+        className={box}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        {GLYPH_PATHS[name]}
+      </svg>
+    </DesignGlyph>
   );
 }
 

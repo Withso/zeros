@@ -9,7 +9,7 @@
 
 import { DesignPanelToggle } from "./design-canvas-controls";
 import React from "react";
-import { BookOpen } from "lucide-react";
+import { BookOpen } from "./design-icons";
 
 import type { Workspace } from "../../platform/git";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
