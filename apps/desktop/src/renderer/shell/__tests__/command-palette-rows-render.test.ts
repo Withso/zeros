@@ -187,3 +187,11 @@ describe("workspace rows", () => {
     expect(onSelect).toHaveBeenCalledWith(entries[0]);
   });
 });
+
+it("says that chats on other computers aren't searched, only where there are some", async () => {
+  await palette([], { query: "orchid", chatsElsewhere: true });
+  expect(document.querySelector("[role=status]")?.textContent).toBe("No results found. Chats on other computers aren’t searched yet.");
+  cleanup?.();
+  await palette([], { query: "orchid" });
+  expect(document.querySelector("[role=status]")?.textContent).toBe("No results found.");
+});

@@ -825,6 +825,7 @@ function CommandPaletteSession({
           : live.loading || archives.loading || (category === "chats" && messages.loading)
       }
       notice={notice}
+      chatsElsewhere={(category === "all" || category === "chats") && !!machines?.length}
       onRetry={retry}
       onDismiss={onDismiss}
       onSelect={select}
