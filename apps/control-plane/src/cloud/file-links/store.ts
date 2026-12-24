@@ -3,6 +3,7 @@ import type pg from "pg";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
+import { PERSON_MAY_CONNECT } from "../../remote-hosts/staff.js";
 import { localUserAuthority } from "../local-commands/devices.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
 import {
@@ -16,10 +17,10 @@ const notFound = () => new HttpError(404, "not_found", "File link not found");
 const PERSON_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1, 7344)) /*lock_purpose='cloud-v2-file-link-person'*/";
 
 /** A link's workspace, aliased w, still the link's to copy: the creator's own personal workspace in the link's
- * organization, live, not being deleted, with the creator's live membership. An archived one waits, as a stopped one. */
+ * organization, live, not being deleted, with the creator's live membership and role. An archived one waits, as a stopped one. */
 const LINK_ACCESS = `w.org_id=l.org_id AND w.creator_user_id=l.creator_user_id AND w.execution_mode<>'active' AND w.bot_parent IS NULL
   AND (w.private_owner_user_id IS NULL OR w.private_owner_user_id=l.creator_user_id)
-  AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS}`;
+  AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS} AND ${PERSON_MAY_CONNECT("l.creator_user_id")}`;
 /** The repository a side names is still the workspace's at that position, under that folder, with that id; a side that
  * names none is a single-repository workspace. */
 const repositoryHeld = (position: string, id: string, folder: string) => `(CASE WHEN ${position} IS NULL THEN w.folder IS NULL
@@ -130,11 +131,11 @@ async function writes(tx: Tx, id: string, writing: boolean): Promise<void> {
   await tx.query("UPDATE cloud_v2_file_link_folders SET writing=$2 WHERE link_id=$1", [id, writing]);
 }
 
-/** File links (CLOUD_V2_FILE_LINKS, Dev previews only): the creator's API and the pass runner's fenced reads and writes.
+/** File links (CLOUD_V2_FILE_LINKS): the creator's API and the pass runner's fenced reads and writes.
  * Every pass write names the claim's pass id, so a pass whose lease ran out, or whose link was paused or deleted, writes
  * nothing. */
 export class CloudFileLinks {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(readonly pool: pg.Pool) {}
 
   private async tx<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
     try { return await withSystemTx(this.pool, work); }

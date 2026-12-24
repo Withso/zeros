@@ -236,15 +236,16 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const presenceLease = v2.devicePresenceLease ? processLease : undefined;
   const deployDrain = v2.deployDrain ? new DeployDrain({ log: line => console.log(line) }) : undefined;
   const notifications = new CloudNotifyUser(pool,localDevices);
-  // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
-  const devicePairings = config.previewWorkOS && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
-  // Commands to a paired machine need its pairing routes too; both stay off outside Dev previews.
+  // Paired machines, commands on them and file links belong to connected computers: in Alpha they are on only with those.
+  const connected = !!config.previewWorkOS || config.deploymentChannel === "alpha" && !!config.remoteMachines;
+  const devicePairings = connected && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
+  // Commands to a paired machine need its pairing routes too.
   localCommands.machineTargets = machineTargets(v2, devicePairings);
   localCommands.workspaceTargets = localCommands.machineTargets && v2.workspaceCommands === true;
   const workspaceCommands = localCommands.workspaceTargets ? new CloudWorkspaceCommands(localCommands, (tx, id, user) => store.wakeForCommand(tx, id, user)) : undefined;
   const deviceMachines = devicePairings ? new CloudDeviceMachines(pool) : undefined;
-  // File links stay in Dev previews too: off, nothing below is built, so no route answers and no runner queries.
-  const fileLinks = config.previewWorkOS && v2.fileLinks ? new CloudFileLinks(pool) : undefined;
+  // Off, nothing below is built, so no route answers and no runner queries.
+  const fileLinks = connected && v2.fileLinks ? new CloudFileLinks(pool) : undefined;
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
     return token ? { url: `${v2.apiUrl}/api/v0`, token } : undefined;
@@ -754,7 +755,6 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       ...(presenceLease && v2.deviceHeldHeartbeat ? { heldHeartbeat: true } : {}), ...(deployDrain ? { drain: deployDrain } : {}) },
     workspaceSync,
     ...(config.previewWorkOS ? { cliMirrors: true } : {}),
-    // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
     ...(devicePairings && deviceMachines ? { deviceMachines, devicePairings, machinePasses: new CloudMachinePasses(pool) } : {}),
     // Approving a paired machine's commands from the Zeros app: only with commands to paired machines on.
     ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines, ...(workspaceCommands ? { workspaces: workspaceCommands } : {}) } } : {}),
@@ -802,7 +802,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {}) : undefined;
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}), ...(deployDrain ? { drain: deployDrain } : {}),
-    localCommandsEnabled: id => localCommands.enabled(id), deviceCommands: () => localCommands.machineTargets, workspaceCommands: () => localCommands.workspaceTargets, historyBatch: true, turnEvents: v2.promptOutbox === true,
+    localCommandsEnabled: id => localCommands.enabled(id), commandOffers: id => localCommands.offers(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
     liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",
     historyGzip: v2.historyGzip === true,

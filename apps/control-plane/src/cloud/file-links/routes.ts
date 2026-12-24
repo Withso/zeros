@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
+import { staffOnly } from "../../remote-hosts/staff.js";
 import { localBody, localRouteError } from "../local-commands/routes.js";
 import { FILE_LINK_STATUS_FEATURE, FileLinkCreateRequestSchema, FileLinkPathsRequestSchema, type FileLinkStatus, type FileLinkView } from "./contract.js";
 import { fileLinkStatus, fileLinkView, type CloudFileLinks, type FileLinkRow } from "./store.js";
@@ -16,7 +17,7 @@ const linkId = (value: string | undefined) => {
 const shown = (c: Context): (row: FileLinkRow) => FileLinkView | FileLinkStatus => c.req.header("X-Zeros-Client-Features")
   ?.split(",").some(value => value.trim() === FILE_LINK_STATUS_FEATURE) ? fileLinkStatus : fileLinkView;
 
-/** File links (CLOUD_V2_FILE_LINKS, Dev previews only): a desktop session's own links. With the flag off there is no
+/** File links (CLOUD_V2_FILE_LINKS): a desktop session's own links. With the flag off there is no
  * such route. */
 export function createCloudFileLinkRoutes(links: CloudFileLinks): Hono {
   const app = new Hono(), root = "/v1/cloud-v2/file-links";
@@ -45,5 +46,5 @@ export function createCloudFileLinkRoutes(links: CloudFileLinks): Hono {
     await links.remove(c.get("user"), linkId(c.req.param("id")));
     return c.body(null, 204);
   });
-  return app;
+  return staffOnly(links.pool, app, [`POST ${root}/:id/pause`, `DELETE ${root}/:id`]);
 }

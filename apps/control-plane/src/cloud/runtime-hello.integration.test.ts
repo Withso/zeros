@@ -203,6 +203,9 @@ suite("runtime hello through the production composition", () => {
     expect(requests.machineTargets).toBe(false);
     expect(await config("local-commands-v1,device-commands-v1")).not.toHaveProperty("deviceCommands");
     requests.machineTargets = true;
+    await pool.query("UPDATE users SET staff_role=NULL WHERE id=(SELECT creator_user_id FROM cloud_v2_workspaces WHERE id=$1)", [f.workspace.id]);
+    expect(await config("local-commands-v1,device-commands-v1")).not.toHaveProperty("deviceCommands");
+    await pool.query("UPDATE users SET staff_role='developer' WHERE id=(SELECT creator_user_id FROM cloud_v2_workspaces WHERE id=$1)", [f.workspace.id]);
     for (const route of ["config", "hello"] as const)
       expect(await config("local-commands-v1,device-commands-v1", route)).toMatchObject({ localCommands: 1, deviceCommands: 1 });
     expect(await config("local-commands-v1,device-commands-v10")).not.toHaveProperty("deviceCommands");

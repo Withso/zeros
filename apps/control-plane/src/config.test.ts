@@ -888,13 +888,29 @@ describe("Railway deployment environment isolation", () => {
 describe("enrolled hosts", () => {
   const secret = "ab".repeat(32), dev = { ...baseEnv(), REMOTE_MACHINES_ENABLED: "on", REMOTE_DIRECTORY_SECRETS: `1:${secret}, 2:${"cd".repeat(32)}` };
 
-  it("are off unless turned on, in Dev only, with a signing secret", () => {
+  it("are off unless turned on, never in Production, with a signing secret", () => {
     expect(loadConfig(baseEnv()).remoteMachines).toBeUndefined();
     expect(loadConfig({ ...baseEnv(), REMOTE_DIRECTORY_SECRETS: `1:${secret}` }).remoteMachines).toBeUndefined();
     expect(loadConfig(dev).remoteMachines?.secrets.map(row => [row.sequence, row.secret.length])).toEqual([[1, 32], [2, 32]]);
     expect(() => loadConfig({ ...dev, REMOTE_MACHINES_ENABLED: "yes" })).toThrow("REMOTE_MACHINES_ENABLED must be off or on");
-    for (const channel of ["alpha", "production"])
-      expect(() => loadConfig({ ...dev, RAILWAY_ENVIRONMENT_NAME: channel })).toThrow("REMOTE_MACHINES_ENABLED is for Dev only");
+    for (const more of [{}, { REMOTE_RELAY_SECRET: secret }])
+      expect(() => loadConfig({ ...dev, ...more, RAILWAY_ENVIRONMENT_NAME: "production" })).toThrow("REMOTE_MACHINES_ENABLED is for Dev and Alpha only");
+  });
+
+  it("have a Relay secret of their own in Alpha, and only there", () => {
+    const alpha = { ...dev, RAILWAY_ENVIRONMENT_NAME: "alpha" };
+    expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines).toMatchObject({ secrets: [{ sequence: 1 }, { sequence: 2 }], relaySecret: Buffer.from(secret, "hex") });
+    for (const value of [undefined, "", secret.slice(2), secret.toUpperCase()]) {
+      let message = "";
+      try { loadConfig({ ...alpha, REMOTE_RELAY_SECRET: value }); } catch (error) { message = String(error); }
+      expect(message).toContain("REMOTE_RELAY_SECRET must be 64 hex characters");
+      expect(message).not.toContain(secret.slice(2));
+    }
+    expect(() => loadConfig({ ...dev, REMOTE_RELAY_SECRET: secret })).toThrow("is for Alpha only");
+    // Set before the switch, neither secret does anything.
+    const without = loadConfig({ ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: "alpha" });
+    for (const REMOTE_MACHINES_ENABLED of [undefined, "", "off"])
+      expect(loadConfig({ ...alpha, REMOTE_MACHINES_ENABLED, REMOTE_RELAY_SECRET: secret })).toEqual(without);
   });
 
   it("refuse a Dev preview's GitHub proof everywhere but in one", () => {

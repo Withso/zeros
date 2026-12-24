@@ -13,6 +13,7 @@ import { createProjectRoutes, type ProjectRouteDeps } from "./project-routes.js"
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { CloudWorkspaceCreateSchema, CloudWorkspaceRepositoryCreateSchema, createCloudWorkspaceOperations } from "./workspace-create.js";
 import { rateLimit } from "../ratelimit.js";
+import { mayConnect } from "../remote-hosts/staff.js";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -117,15 +118,15 @@ export type CloudV2RouteDeps = {
   cliMirrors?: boolean;
   workspaceGithubReadTokens?: CloudWorkspaceGithubReadTokens;
   localDevices?: CloudLocalDeviceRoutes;
-  /** CLOUD_V2_DEVICE_PAIRING, Dev previews only: paired machines (local-commands/machines.ts). */
+  /** CLOUD_V2_DEVICE_PAIRING: paired machines (local-commands/machines.ts). */
   deviceMachines?: CloudDeviceMachines;
   /** What a paired machine uses once its sign-in ran out; the app mounts it before authentication. */
   machinePasses?: CloudMachinePasses;
-  /** CLOUD_V2_DEVICE_PAIRING, Dev previews only: pairing a machine from a Cloud chat (local-commands/pairings.ts). */
+  /** CLOUD_V2_DEVICE_PAIRING: pairing a machine from a Cloud chat (local-commands/pairings.ts). */
   devicePairings?: CloudDevicePairings;
-  /** CLOUD_V2_DEVICE_COMMANDS with pairing, Dev previews only: approving a paired machine's commands (local-commands/approval-routes.ts). */
+  /** CLOUD_V2_DEVICE_COMMANDS with pairing: approving a paired machine's commands (local-commands/approval-routes.ts). */
   deviceApprovals?: { requests: CloudLocalCommands; machines: CloudDeviceMachines; workspaces?: CloudWorkspaceCommands };
-  /** CLOUD_V2_FILE_LINKS, Dev previews only: server-side file links (file-links/store.ts). */
+  /** CLOUD_V2_FILE_LINKS: server-side file links (file-links/store.ts). */
   fileLinks?: CloudFileLinks;
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "assertHistoryAccess" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
@@ -264,7 +265,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     return pending;
   };
   const toWorkspaceDocument = (c: Context, workspace: CloudGithubWorkspaceDocument) =>
-    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.repositories === true, deps.workspaceSync?.design === true, !!deps.fileLinks);
+    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.repositories === true, deps.workspaceSync?.design === true, !!deps.fileLinks && mayConnect(c.get("user").staffRole));
   if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,toWorkspaceDocument,
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator,
     { historyTailRange: deps.historyTailRange === true }));

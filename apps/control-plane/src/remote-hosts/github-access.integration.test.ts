@@ -20,7 +20,7 @@ const test = it.runIf(!!process.env.TEST_DATABASE_URL);
 beforeAll(async () => {
   if (!process.env.TEST_DATABASE_URL) return;
   await resetMigratedTestDatabase(pool);
-  await pool.query("INSERT INTO users(id,email) VALUES ($1,$2)", [user, user + "@example.test"]);
+  await pool.query("INSERT INTO users(id,email,staff_role) VALUES ($1,$2,'developer')", [user, user + "@example.test"]);
   await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES ($1,$2,'Test',$3)", [org,"org-"+org,user]);
   await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'owner')", [org,user]);
   await pool.query("INSERT INTO cloud_projects(id,org_id,name,level) VALUES ($1,$2,'Web','organization')", [project,org]);
@@ -394,7 +394,7 @@ test.each([
 test("asks GitHub nothing for somebody who may not use that computer now", async () => {
   await makeOffice();
   const stranger = id(), left = id();
-  for (const person of [stranger, left]) await pool.query("INSERT INTO users(id,email) VALUES ($1,$2)", [person, person + "@example.test"]);
+  for (const person of [stranger, left]) await pool.query("INSERT INTO users(id,email,staff_role) VALUES ($1,$2,'developer')", [person, person + "@example.test"]);
   await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'member')", [org, left]);
   await pool.query("INSERT INTO remote_machine_people(machine_id,user_id,org_id) VALUES ($1,$2,$3)", [office.machine, left, org]);
   expect((await look([], { as: left }).send()).status).toBe(200);

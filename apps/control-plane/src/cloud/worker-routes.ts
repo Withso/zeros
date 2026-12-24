@@ -287,7 +287,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
     if (!before) throw unauthorized();
     assertLegacyMaterial(before);
     let config: ConfigFrame;
-    let localCommandsEnabled = false;
+    let localCommandsEnabled = false, offers: Awaited<ReturnType<CloudLocalCommands["offers"]>> | undefined;
     try {
       config = await deps.config(before, mode, before);
       if (before.botParent && !config.botParent) throw unauthorized();
@@ -297,6 +297,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
       }
       localCommandsEnabled = Boolean(!before.botParent && features.has(LOCAL_COMMANDS_FEATURE) && deps.promptOutbox &&
         (active ? config.localCommands === 1 : await deps.localCommands?.requests.enabled(before.id)));
+      if (localCommandsEnabled && (features.has(DEVICE_COMMANDS_FEATURE) || features.has(WORKSPACE_COMMANDS_FEATURE))) offers = await deps.localCommands?.requests.offers(before.id);
     }
     catch (error) {
       if (!(error instanceof HttpError) || error.code !== "github_authorization_changed") throw error;
@@ -344,8 +345,8 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has("workspace-api-v1") && api ? { api } : {}),
         ...(localCommandsEnabled ? { localCommands: 1 } : {}),
         ...(localCommandsEnabled && features.has(LOCAL_COMMANDS_REASON_FEATURE) ? { localCommandReason: 1 } : {}),
-        ...(localCommandsEnabled && features.has(DEVICE_COMMANDS_FEATURE) && deps.localCommands?.requests.machineTargets ? { deviceCommands: 1 } : {}),
-        ...(localCommandsEnabled && features.has(WORKSPACE_COMMANDS_FEATURE) && deps.localCommands?.requests.workspaceTargets ? { workspaceCommands: 1 } : {}),
+        ...(localCommandsEnabled && features.has(DEVICE_COMMANDS_FEATURE) && offers?.devices ? { deviceCommands: 1 } : {}),
+        ...(localCommandsEnabled && features.has(WORKSPACE_COMMANDS_FEATURE) && offers?.workspaces ? { workspaceCommands: 1 } : {}),
         ...(!before.botParent && features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
         ...(environment ? { environment } : {}),
         ...(!before.botParent && !active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),

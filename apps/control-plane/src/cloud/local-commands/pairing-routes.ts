@@ -3,11 +3,12 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { clientAddress } from "../../client-address.js";
 import { rateLimit } from "../../ratelimit.js";
+import { staffOnly } from "../../remote-hosts/staff.js";
 import { DevicePairingConfirmRequestSchema, DevicePairingIssueRequestSchema, DevicePairingNonceRequestSchema, DevicePairingRedeemRequestSchema, MACHINE_CONNECT_FEATURE } from "./machine-contract.js";
 import type { CloudDevicePairings } from "./pairings.js";
 import { localBody, localDeviceHeaders, localRouteError, localUuid } from "./routes.js";
 
-/** Device pairing from a Cloud chat (CLOUD_V2_DEVICE_PAIRING, Dev previews only). The app's routes sit under its
+/** Device pairing from a Cloud chat (CLOUD_V2_DEVICE_PAIRING). The app's routes sit under its
  * workspace; the device's under /device-pairings, where only the login that redeemed a code reads or confirms it.
  * Without message delivery no agent gets the command tool: nothing is offered then, but cancelling and removing stay. */
 export function createCloudDevicePairingRoutes(pairings: CloudDevicePairings, offered: boolean): Hono {
@@ -66,5 +67,5 @@ export function createCloudDevicePairingRoutes(pairings: CloudDevicePairings, of
     await pairings.cancelForDevice(c.get("user"), localUuid(c.req.param("pairingId")));
     return c.body(null, 204);
   });
-  return app;
+  return staffOnly(pairings.pool, app, [`DELETE ${issued}/:pairingId`, `DELETE ${machines}/:machineId`, `DELETE ${device}/:pairingId`]);
 }
