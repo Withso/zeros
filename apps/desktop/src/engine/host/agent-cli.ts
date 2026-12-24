@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
-import { discoverHostCliLogin } from "./host-cli-login";
+import { antigravityLoginStatus, discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import { resolveAgentLaunch } from "./agent-launch";
 import { verifiedExecutable } from "./pinned-executable";
@@ -14,13 +14,13 @@ import { trustedExecutable } from "./trusted-executable";
 import { AgentInstallError, installAgent, managedAgent, runningPrograms, type InstallFailure, type InstallOptions } from "./agent-install";
 import { HOST_AGENT_MINIMUM_VERSIONS, parseAgentVersion } from "./agent-inventory";
 import { isInstallableAgent, knowsOpenCode, type AgentRelease, type InstallableAgent } from "./agent-releases";
-import { hostAgentSettingsFile, readHostAgentSettings, setAgentAllowed, setHostAgentExecutable } from "./agent-settings";
+import { antigravityHostFolder, hostAgentSettingsFile, readHostAgentSettings, setAgentAllowed, setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { compareVersions } from "../agents/probes";
 import { openCodeHostRuntime } from "../agents/adapters/opencode/runtime";
-import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
+import { antigravityHostKeyStore } from "../agents/adapters/antigravity/host";
 
 export { trustedExecutable };
 
@@ -32,6 +32,7 @@ type Provider = z.infer<typeof providers>;
  * inherits this environment (including the scratch TMPDIR removed below) and
  * keeps running, holding the account's provider credentials, after sign-in
  * ends. The standalone form writes to the same store sessions read.
+ * Antigravity is also given the folder its sessions here use.
  */
 export const HOST_LOGIN_COMMANDS = {
   claude: ["claude", "auth", "login"],
@@ -198,10 +199,12 @@ export async function hostDoctor(args: readonly string[], io = stdio()) {
 }
 
 async function providerCommand(provider: Provider, login: boolean, io: IO) {
-  const [name, ...args] = commands[provider];
+  const [name, ...own] = commands[provider];
+  const args = [...own, ...(provider === "antigravity" ? ["--gemini-dir", antigravityHostFolder(io.home)] : [])];
   const choice = isInstallableAgent(provider) ? await agentChoice(provider, io.home).catch(() => undefined) : undefined;
   const executable = isInstallableAgent(provider) ? choice?.executable : await locate(io.home, name);
   if (!executable) { io.out(provider + " CLI unavailable in standard locations"); return 1; }
+  if (provider === "antigravity" && windows) { io.out("Antigravity isn't available on this computer."); return 1; }
   const scratch = createPrivateDirectory("agent-cli-");
   try {
     const paths = windows ? windowsProviderEnvironment(io.home, scratch, process.env.SystemRoot) : { PATH: programPath() };
@@ -212,7 +215,7 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
     recheck?.();
     const homes = provider === "opencode" ? hostProviderHomes() : undefined;
     const env = { ...paths, ...homes, HOME: io.home, TMPDIR: scratch, TERM: "xterm-256color", LANG: "C",
-      ...(provider === "antigravity" && { AGY_CLI_DISABLE_AUTO_UPDATE: "true" }),
+      ...(provider === "antigravity" && { AGY_CLI_DISABLE_AUTO_UPDATE: "true", ...antigravityHostKeyStore() }),
       // The copy Zeros installed stays the version it checked.
       ...(choice?.sha256 && { DISABLE_UPDATES: "1" }),
       OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
@@ -222,11 +225,17 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
         cwd: scratch, env, encoding: "utf8", timeout: 8000, maxBuffer: 4096, windowsHide: true,
       });
       version = provider === "opencode" ? openCodeHostRuntime.parseVersion?.(stdout) ?? "" : /(?:^|\s)v?(\d+\.\d+\.\d+)(?:$|\s)/.exec(stdout.trim())?.[1] ?? "";
-      if (provider === "opencode" ? !knowsOpenCode(version) : !antigravitySupportsUsage(version))
+      if (provider === "opencode" ? !knowsOpenCode(version) : !version || compareVersions(version, HOST_AGENT_MINIMUM_VERSIONS.antigravity) < 0)
         throw new Error("Unsupported CLI");
     }
     recheck?.();
     if (login) {
+      // A Mac keeps one sign-in for the whole account: a new one would replace the person's own.
+      const saved = provider === "antigravity" && process.platform === "darwin" ? await antigravityLoginStatus(io.home) : "not-configured";
+      if (saved !== "not-configured") {
+        io.out(saved === "configured" ? "This Mac is already signed in to Antigravity, and Zeros uses that sign-in." : "Zeros can't tell whether this Mac is signed in to Antigravity. Sign in with agy.");
+        return saved === "configured" ? 0 : 1;
+      }
       if (provider === "cursor") io.out("This signs in to Cursor CLI only. The Zeros SDK connection is separate.");
       return await new Promise<number>(resolve => {
         const child = spawn(executable, args, { cwd: scratch, env, stdio: "inherit", shell: false });
@@ -239,10 +248,10 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
       return 1;
     }
     const target = { executable, home: io.home, homes };
-    const result = await discoverHostCliLogin(provider === "claude" || provider === "codex"
-      ? { ...target, provider } : { ...target, provider, version });
-    io.out(provider + " " + result.status);
-    return ["unverified","unavailable"].includes(result.status) ? 1 : 0;
+    const status = provider === "antigravity" ? await antigravityLoginStatus(io.home)
+      : (await discoverHostCliLogin(provider === "opencode" ? { ...target, provider, version } : { ...target, provider })).status;
+    io.out(provider + " " + status);
+    return ["unverified","unavailable"].includes(status) ? 1 : 0;
   } catch (error) {
     if (!isInstallableAgent(provider)) throw error;
     io.out(`${AGENT_PROVIDERS[provider].name} could not be verified. Check the selected CLI and the managed installation.`);

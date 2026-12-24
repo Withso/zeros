@@ -36,6 +36,17 @@ export interface AcpLaunch {
   args: string[];
   cwd: string;
   env: Record<string, string>;
+  guard?: AcpSessionGuard;
+}
+
+/** Set by a provider for a session a person on another device answers for. */
+export interface AcpSessionGuard {
+  /** Proves on this connection that the provider's own limits hold, before the chat's session opens. */
+  check(request: (method: string, params: Record<string, unknown>) => Promise<unknown>): Promise<void>;
+  /** What it connects to beyond what it declares. */
+  mcpTransports?: Readonly<Record<string, true>>;
+  /** What needs no person. May name the tool as the host knows it. */
+  decide(toolCall: Record<string, unknown>, mcpServers: readonly string[]): "allow" | "ask";
 }
 
 export interface AcpExtensionContext {
@@ -69,7 +80,7 @@ export interface AcpProviderDescriptor {
   loginCommand: { binary: string; args: string[] };
   account?: AgentAccountCapabilityPort;
   /** Refuses a checkout this provider would read from unsafely, before each process start and each turn. */
-  checkCheckout?(cwd: string): Promise<void>;
+  checkCheckout?(cwd: string, env?: Readonly<Record<string, string>>): Promise<void>;
   launch(
     context: AcpLaunchContext,
     credential?: AcpCredentialSnapshot | null,

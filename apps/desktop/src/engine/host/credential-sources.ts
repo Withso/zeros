@@ -8,7 +8,9 @@ import { isAbsolute, join, resolve } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
 import type Database from "better-sqlite3";
 import { isSecretEnvName } from "../settings/env-names";
+import { antigravityHostTokenFile } from "../agents/adapters/antigravity/host";
 import { hostAdminPaths } from "./admin-channel";
+import { antigravityHostFolder } from "./agent-settings";
 import { CredentialTripwire, secretValueOf, TRIPWIRE_WINDOW } from "./credential-tripwire";
 import { SECURITY_PATH } from "./platform-secrets";
 
@@ -247,7 +249,7 @@ export function providerCredentialSources(
   // Where SDK 1.6.1 says Cursor's own command line keeps its sign-in.
   const cursorCli = [join(env.XDG_CONFIG_HOME || join(home, ".config"), "cursor", "auth.json"), join(home, ".cursor", "auth.json"),
     ...(env.APPDATA ? [join(env.APPDATA, "Cursor", "auth.json")] : [])];
-  const antigravity = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  const antigravity = [join(home, ".gemini"), antigravityHostFolder(home)].map(antigravityHostTokenFile);
   const gemini = ["oauth_creds.json", "gemini-credentials.json"].map(file => join(env.GEMINI_CLI_HOME || home, ".gemini", file));
   return [
     { name: "Claude credentials file", watch: [join(claudeDir, ".credentials.json")],
@@ -259,7 +261,7 @@ export function providerCredentialSources(
     { name: "OpenCode auth.json", watch: [legacy], read: () => jsonFileSecrets(legacy, openCodeSecret) },
     { name: "Cursor SDK auth.json", watch: [cursorAuth], read: () => jsonFileSecrets(cursorAuth, key => key === "apiKey") },
     { name: "Cursor sign-in", watch: cursorCli, read: () => everySecret(cursorCli.map(file => jsonFileSecrets(file, secretNamed))) },
-    { name: "Antigravity sign-in", watch: [antigravity], read: () => textFileSecrets(antigravity, text => loginSecrets(text.trim())) },
+    { name: "Antigravity sign-in", watch: antigravity, read: () => everySecret(antigravity.map(file => textFileSecrets(file, text => loginSecrets(text.trim())))) },
     { name: "Gemini CLI sign-in", watch: gemini, read: () => everySecret(gemini.map(file => textFileSecrets(file, text => loginSecrets(text.trim())))) },
   ];
 }

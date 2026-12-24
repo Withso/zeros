@@ -11,7 +11,7 @@ import {
   type RemoteAgentProvider, type RemoteAgentRow, type RemoteAgentSignIn, type RemoteAgentSignInOutcome, type RemoteAgentsList,
 } from "@zeros/protocol/remote-agents";
 import { OPEN_CODE_MINIMUM_VERSION } from "@zeros/protocol/opencode-providers";
-import { antigravityRuntime } from "../agents/adapters/antigravity/runtime";
+import { ANTIGRAVITY_HOST_MINIMUM_VERSION, antigravityRuntime } from "../agents/adapters/antigravity/runtime";
 import { acpRuntimeLocation } from "../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
 import { cliVersionIn, compareVersions } from "../agents/probes";
@@ -25,7 +25,7 @@ import { isInstallableAgent, knowsOpenCode } from "./agent-releases";
 import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
 import { hostAgentRulesVersion, hostAgentSettingsFile, readForbiddenAgents, readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
-import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
+import { antigravityLoginStatus, cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import type { HostRepositories } from "./repositories";
 import { isHostSessionProvider } from "./operation-params";
@@ -37,10 +37,11 @@ type Source = "override" | "packaged" | "managed" | "installed";
 
 /**
  * The oldest CLI each Local adapter accepts (the agent registry's `minCliVersion` and ACP runtime minimums). For Claude
- * Code the first that knows `auth status --json`: without it a host can't tell whether it is signed in.
+ * Code the first that knows `auth status --json`: without it a host can't tell whether it is signed in. For Antigravity
+ * the first the host's own limits were tried with.
  */
 export const HOST_AGENT_MINIMUM_VERSIONS = Object.freeze({
-  claude: "2.1.40", codex: "0.131.0", opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
+  claude: "2.1.40", codex: "0.131.0", opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: ANTIGRAVITY_HOST_MINIMUM_VERSION,
 });
 
 /** The CLI each provider installs in the host account. Cursor's runs only its own sign-in; sessions use its SDK. */
@@ -164,11 +165,12 @@ async function digest(filename: string) {
 function signInStatus(provider: Provider, home: string, searchPath: string, homes: Record<string, string>) {
   return async (_: Provider, executable: string, version: string | null): Promise<RemoteAgentSignIn> => {
     if (provider === "cursor") return cursorSdkLoginStatus(home);
+    if (provider === "antigravity") return antigravityLoginStatus(home);
     const path = probePath(searchPath);
     if (provider === "claude" || provider === "codex") return (await discoverHostCliLogin({ provider, executable, home, path, homes })).status;
     if (!version) return "unverified";
     const { status } = await discoverHostCliLogin({ provider, executable, home, version, path, homes });
-    // An older OpenCode or Antigravity has no status command the host may run.
+    // An older OpenCode has no status command the host may run.
     return status === "unavailable" ? "unverified" : status;
   };
 }

@@ -10,6 +10,8 @@ import { antigravityPackage } from "./runtime";
 import { acpCredentialSnapshot } from "../../provider-credentials";
 import { antigravityFailureNotice, enrichAntigravityUpdate, markAntigravityMcpCall } from "./updates";
 import { readAntigravityUsage } from "./usage";
+import { ANTIGRAVITY_HOST_DIR_ENV, prepareAntigravityHost } from "./host";
+import { openCodeOutsideInstructionLink, shownPath } from "../opencode/instruction-links";
 
 export const antigravityProvider: AcpProviderDescriptor = {
   ...antigravityPackage,
@@ -35,7 +37,16 @@ export const antigravityProvider: AcpProviderDescriptor = {
   credentialReady: antigravityCredentialReady,
   projectEnvironment: antigravityEnvironment,
   authenticateMethod: antigravityAuthenticateMethod,
+  async checkCheckout(cwd, env) {
+    const link = env?.[ANTIGRAVITY_HOST_DIR_ENV] && await openCodeOutsideInstructionLink(cwd);
+    if (link) throw new Error(`Antigravity can't run in this checkout: ${shownPath(link)} links outside it, and Antigravity would read that file as instructions. Replace the link with a plain file.`);
+  },
   async launch(context, credential) {
+    const host = context.env?.[ANTIGRAVITY_HOST_DIR_ENV];
+    if (host) {
+      const { args, guard } = await prepareAntigravityHost(host, context.cwd, context.env?.HOME);
+      return { cwd: context.cwd, env: context.env ?? {}, args: [...await antigravityAcpArgs(false), ...args], guard };
+    }
     return {
       cwd: context.cwd,
       env: context.env ?? {},
