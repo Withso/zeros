@@ -7,9 +7,10 @@ import { IconButton, Toolbar, Tooltip } from "../../shared/ui/primitives";
 import { observeDesignCanvasPaint, readDesignCanvasFrameBounds } from "./design-canvas-camera";
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import type { DesignCanvasRect, DesignViewport } from "./design-canvas-math";
-import { Adjust, Agent, ListTree } from "./design-icons";
+import { Adjust, Agent, Layers } from "./design-icons";
+import { showDesignInspectorStyle } from "./design-inspector-style";
 import { designSelectionTargetKey, type DesignSelectionTarget } from "./design-selected-targets";
-import { designBoundsOf, placeDesignSelectionTools } from "./design-selection-placement";
+import { DESIGN_FRAME_NAME_LINE, designBoundsOf, keepDesignSelectionTools, placeDesignSelectionTools } from "./design-selection-placement";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
@@ -20,6 +21,8 @@ const REST_AFTER_EDIT_MS = 300;
 const DRAG_THRESHOLD = 3;
 /** How often a held key's own rest is asked for again. */
 const HELD_CHECK_MS = 100;
+/** A second click within this time belongs to the first one. */
+const DOUBLE_CLICK_MS = 500;
 const EDGE = 8;
 /** A placed component names itself under its outline; the tools go below. */
 const COMPONENT_NAME_LINE = 24;
@@ -28,6 +31,11 @@ const PASSING_CHROME = "[data-design-canvas-ask], [data-design-agent-activity]";
 /** Lies over a frame that can't be shown, with a button to try again. */
 const FRAME_PROBLEM = "[data-design-frame-problem-surface]";
 const FRAME_RETRY = "[data-design-frame-retry]";
+/** Marks at the selection that a pointer takes hold of. */
+const HANDLES = "[data-design-inline-spacing]";
+const CANVAS_TOOLS = '[data-design-canvas-tools-rail] [role="toolbar"]';
+/** On the canvas while a press holds something, anywhere in the window. */
+export const DESIGN_PRESSED = "data-design-pressed";
 /** Keys that act on the selection from the canvas, but on a tool from a tool. */
 const TOOL_KEYS = new Set(["Enter", " ", "Tab", "ArrowUp", "ArrowDown", "Backspace", "Delete"]);
 
@@ -47,7 +55,9 @@ export function designSelectionPanelShortcut(event: KeyboardEvent): DesignSelect
 export function toggleDesignSelectionPanel(workspaceId: string, panel: DesignSelectionPanel): void {
   const { propertiesOpen, layersDrawerOpen } = designWorkspaceView(workspaceId);
   const layers = panel === "layers";
-  useDesignWorkspaceUiStore.getState().setPanels(workspaceId, propertiesOpen && layersDrawerOpen === layers
+  // The panel remembers its last view, which may be the code.
+  const turned = !layers && showDesignInspectorStyle(workspaceId);
+  useDesignWorkspaceUiStore.getState().setPanels(workspaceId, propertiesOpen && layersDrawerOpen === layers && !turned
     ? { propertiesOpen: false } : { propertiesOpen: true, layersDrawerOpen: layers });
 }
 
@@ -57,14 +67,22 @@ function paintedPlace(element: HTMLElement): { place: string; size: string } {
   return { place: [left, top, transform].join(), size: [width, height].join() };
 }
 
+function isUnder(element: HTMLElement, { x, y }: { x: number; y: number }): boolean {
+  const rect = element.getBoundingClientRect();
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
 /** How many of these frames can't be shown. */
 const problemsOf = (frames: readonly HTMLElement[]): number =>
   frames.filter((frame) => frame.querySelector(FRAME_PROBLEM)).length;
 
+const sameRect = (a: DesignCanvasRect, b: DesignCanvasRect): boolean =>
+  (["x", "y", "width", "height"] as const).every((side) => Math.abs(a[side] - b[side]) < 0.5);
+
 type CanvasFrame = DesignCanvasRect & { file: string; kind?: string };
 
 export const DesignSelectionTools = memo(function DesignSelectionTools({
-  workspaceId, viewport, world, frames, frameElement, targets, moving, agentWorking, askUnavailable, askOpen, onAsk,
+  workspaceId, viewport, world, frames, frameElement, targets, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk,
 }: {
   workspaceId: string;
   viewport: RefObject<HTMLDivElement>;
@@ -76,6 +94,8 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   targets: readonly DesignSelectionTarget[];
   /** Held keys move the selection; only its outline's absence shows it. */
   moving: boolean;
+  /** Option shows distances, which may lie anywhere around the selection. */
+  measuring: boolean;
   agentWorking: boolean;
   /** Why the agent can't be asked now. */
   askUnavailable: string | undefined;
@@ -106,6 +126,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   const outlineOf = (file: string, nodeId: string) =>
     frameElement(file)?.querySelector<HTMLElement>(`[data-design-layout-owner="${CSS.escape(nodeId)}"]`) ?? undefined;
 
+  const keptRef = useRef<{ bounds: DesignCanvasRect; place: { x: number; y: number } } | null>(null);
   const placeRef = useRef<() => boolean>(() => false);
   placeRef.current = () => {
     const element = elementRef.current, camera = cameraRef.current, canvas = viewport.current;
@@ -131,12 +152,28 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       (!target.nodeId || frameElement(target.frame)?.querySelector(FRAME_PROBLEM)));
     if (canvas.querySelector("[data-design-selection-identity]")) bounds.height += COMPONENT_NAME_LINE;
     const insets = measureDesignCanvasInsets(canvas);
-    const place = placeDesignSelectionTools(bounds, framed ? "frame" : "layer",
-      { width: element.offsetWidth, height: element.offsetHeight },
-      { left: insets.left + EDGE, top: insets.top + EDGE,
-        right: canvas.clientWidth - insets.right - EDGE, bottom: canvas.clientHeight - insets.bottom - EDGE },
-      [...canvas.querySelectorAll(`${PASSING_CHROME}, ${FRAME_RETRY}`)].map((chrome) => inCanvas(chrome.getBoundingClientRect())),
-    );
+    const size = { width: element.offsetWidth, height: element.offsetHeight };
+    const area = { left: insets.left + EDGE, top: insets.top + EDGE,
+      right: canvas.clientWidth - insets.right - EDGE, bottom: canvas.clientHeight - insets.bottom - EDGE };
+    const rectsOf = (selector: string) =>
+      [...canvas.querySelectorAll(selector)].map((found) => inCanvas(found.getBoundingClientRect()));
+    const chrome = rectsOf(`${PASSING_CHROME}, ${FRAME_RETRY}`);
+    const selected = new Set(targets.map(({ frame }) => frame));
+    const marks = rectsOf(HANDLES);
+    for (const frame of frames) {
+      const x = frame.x * camera.zoom + camera.panX, y = frame.y * camera.zoom + camera.panY - DESIGN_FRAME_NAME_LINE;
+      // Of the selected frame only its name; the rest of it is the selection's.
+      marks.push({ x, y, width: frame.width * camera.zoom,
+        height: DESIGN_FRAME_NAME_LINE + (selected.has(frame.file) ? 0 : frame.height * camera.zoom) });
+    }
+    const kept = keptRef.current;
+    const framedAs = framed ? "frame" : "layer";
+    const place = (element.matches(":hover") && kept && sameRect(kept.bounds, bounds)
+      ? keepDesignSelectionTools(kept.place, size, area, chrome) : null) ??
+      placeDesignSelectionTools(bounds, framedAs, size, area, chrome, marks) ??
+      // Beside the canvas tools the strip at the bottom is free.
+      placeDesignSelectionTools(bounds, framedAs, size, { ...area, bottom: canvas.clientHeight - EDGE }, [...chrome, ...rectsOf(CANVAS_TOOLS)], marks);
+    keptRef.current = place && { bounds, place };
     if (place) element.style.transform = `translate(${place.x}px, ${place.y}px)`;
     return place !== null;
   };
@@ -150,6 +187,9 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   framesRef.current = () => [...new Set(targets.map(({ frame }) => frame))].flatMap((file) => frameElement(file) ?? []);
 
   const restRef = useRef({ timer: 0, due: 0, pressed: false, dragging: false });
+  /** Where the last click on the canvas was: tools that arrive under it leave
+   * the second click of a double-click to the canvas. */
+  const clickRef = useRef({ x: 0, y: 0, until: 0, timer: 0 });
   const movingRef = useRef(moving);
   const watchRef = useRef<(() => void) | null>(null);
   const watchRoomRef = useRef<(() => void) | null>(null);
@@ -169,6 +209,14 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     // Measured while laid out; without a place it leaves the page again.
     element.hidden = false;
     if (!placeRef.current()) hide();
+    const click = clickRef.current, left = click.until - performance.now();
+    if (left > 0 && !click.timer && isUnder(element, click)) {
+      element.setAttribute("data-yielding", "");
+      click.timer = window.setTimeout(() => {
+        click.timer = 0;
+        element.removeAttribute("data-yielding");
+      }, left);
+    }
     element.toggleAttribute("data-instant", getLastInputModality() === "keyboard");
     element.removeAttribute("data-aside");
     watchRef.current?.();
@@ -212,17 +260,29 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       if (moved) stepAside(REST_AFTER_CAMERA_MS);
     });
 
-    let press: { id: number; x: number; y: number; what: "place" | "size" } | null = null;
+    const click = clickRef.current;
+    const stopYielding = () => {
+      window.clearTimeout(click.timer);
+      Object.assign(click, { until: 0, timer: 0 });
+      element.removeAttribute("data-yielding");
+    };
+    let press: { x: number; y: number; what: "place" | "size" } | null = null;
+    // A press anywhere may hold a value of the selection, as a field of the
+    // panel does; only one on the canvas drags the selection itself.
     const down = (event: PointerEvent) => {
       if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element) || element.contains(event.target)) return;
       rest.pressed = true;
-      press = { id: event.pointerId, x: event.clientX, y: event.clientY,
+      canvas.setAttribute(DESIGN_PRESSED, "");
+      if (canvas.contains(event.target)) press = { x: event.clientX, y: event.clientY,
         what: event.target.closest("[data-design-resize-handles]") ? "size" : "place" };
     };
     const end = () => {
       if (!rest.pressed) return;
+      stopYielding();
+      if (press && !rest.dragging) Object.assign(click, { x: press.x, y: press.y, until: performance.now() + DOUBLE_CLICK_MS });
       press = null;
       rest.pressed = false;
+      canvas.removeAttribute(DESIGN_PRESSED);
       if (rest.dragging) {
         rest.dragging = false;
         stepAside(REST_AFTER_EDIT_MS);
@@ -231,22 +291,23 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     /** Blur is heard from every field on its way down; only the window's ends a press. */
     const blur = (event: FocusEvent) => { if (event.target === window) end(); };
     const move = (event: PointerEvent) => {
-      if (!press || event.pointerId !== press.id) return;
-      if (!(event.buttons & 1)) { end(); return; }
-      if (rest.dragging || Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_THRESHOLD) return;
+      if (!event.isPrimary) return;
+      if (click.timer && !rest.pressed && !isUnder(element, { x: event.clientX, y: event.clientY })) stopYielding();
+      if (rest.pressed && !(event.buttons & 1)) { end(); return; }
+      if (!press || rest.dragging || Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_THRESHOLD) return;
       rest.dragging = true;
       markChanging(press.what);
       stepAside(REST_AFTER_EDIT_MS);
     };
     const options = { capture: true, passive: true };
-    canvas.addEventListener("pointerdown", down, options);
+    window.addEventListener("pointerdown", down, options);
     window.addEventListener("pointermove", move, options);
     for (const name of ["pointerup", "pointercancel"]) window.addEventListener(name, end, options);
     window.addEventListener("blur", blur, options);
 
     // Floating chrome takes and gives back room without moving the camera.
     const room = new Set<Element>();
-    const roomObserver = new ResizeObserver(() => settle());
+    const roomObserver = new ResizeObserver(() => { if (rest.pressed) stepAside(REST_AFTER_EDIT_MS); else settle(); });
     // Held keys, fields of the panel and a refused save paint the selection
     // without telling React.
     const painted = new Map<Element, { place: string; size: string }>();
@@ -260,9 +321,10 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
         if (before.size !== now.size) what = "size";
         else if (before.place !== now.place) what ??= "place";
       }
-      if (!what || rest.dragging) return;
-      markChanging(what);
-      stepAside(REST_AFTER_EDIT_MS);
+      if (!what) return;
+      // Dragging puts the tools away by itself, but may turn out to resize.
+      if (what === "size" || !rest.dragging) markChanging(what);
+      if (!rest.dragging) stepAside(REST_AFTER_EDIT_MS);
     };
     const paintObserver = new MutationObserver(readPaint);
     // Whether a frame can be shown is known only where it is drawn.
@@ -306,8 +368,10 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       watchRef.current = watchRoomRef.current = null;
       window.clearTimeout(rest.timer);
       Object.assign(rest, { timer: 0, due: 0, pressed: false, dragging: false });
+      stopYielding();
       canvas.removeAttribute("data-design-selection-changing");
-      canvas.removeEventListener("pointerdown", down, options);
+      canvas.removeAttribute(DESIGN_PRESSED);
+      window.removeEventListener("pointerdown", down, options);
       window.removeEventListener("pointermove", move, options);
       for (const name of ["pointerup", "pointercancel"]) window.removeEventListener(name, end, options);
       window.removeEventListener("blur", blur, options);
@@ -342,15 +406,16 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       aria-label="Selection tools"
       data-design-controls=""
       data-design-selection-tools=""
+      data-measuring={measuring ? "" : undefined}
       // A click leaves the keyboard with the canvas.
       onMouseDown={(event) => event.preventDefault()}
       onKeyDown={(event) => { if (TOOL_KEYS.has(event.key)) event.stopPropagation(); }}
-      className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
+      className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none data-measuring:pointer-events-none data-measuring:opacity-0 data-measuring:transition-none data-yielding:pointer-events-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
     >
       <Tooltip label="Layers" shortcut="L" side="bottom">
         <IconButton size="dense" label="Layers" aria-pressed={shownPanel === "layers"} aria-keyshortcuts="L"
           onClick={() => toggleDesignSelectionPanel(workspaceId, "layers")}>
-          <ListTree />
+          <Layers />
         </IconButton>
       </Tooltip>
       <Tooltip label="Style" shortcut="S" side="bottom">

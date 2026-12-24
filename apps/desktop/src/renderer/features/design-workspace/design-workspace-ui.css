@@ -985,12 +985,6 @@
   color: var(--fg3);
 }
 
-/* Drawn on a 16px grid: any other size blurs its lines. */
-.zd-design-icon {
-  width: 16px;
-  height: 16px;
-}
-
 /* The properties panel floats over the canvas, 8px inside its edges. Its
  * edge is a ring, not a border, so the narrowest panel keeps all its width
  * for the fields. */
@@ -1205,6 +1199,11 @@
     [data-design-selection-size]:not([data-design-selection-component])
   ) {
   display: none;
+}
+/* The name stays where it is when the size arrives beside it. */
+[data-design-new-tab] [data-design-selection-component] > [data-design-selection-dimensions] {
+  position: absolute;
+  left: calc(100% + 4px);
 }
 
 /* Dashed and dotted chrome draws its dashes as gradients for the same
