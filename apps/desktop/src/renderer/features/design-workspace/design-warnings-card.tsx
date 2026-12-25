@@ -79,6 +79,16 @@ function ShownWarnings({ workspaceId, folder, directory, frames, violations, act
     return runtime?.[warning.file]?.snapshot?.frame.oid === only ? name : layer ? `${layer} in ${name}` : `1 layer in ${name}`;
   };
 
+  /** The arrow keys go along the list. The selected layer never hears them here. */
+  const walk = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!event.key.startsWith("Arrow")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const by = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    const lines = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-design-warning]")];
+    if (by) lines[lines.indexOf(document.activeElement as HTMLElement) + by]?.focus();
+  };
+
   return (
     <div
       ref={elementRef}
@@ -100,7 +110,7 @@ function ShownWarnings({ workspaceId, folder, directory, frames, violations, act
       </PanelHeader>
       {warnings.length ? (
         <>
-          <div data-design-warnings="" className="zd-design-warnings flex min-h-0 flex-col gap-0.5 px-1 pb-1">
+          <div data-design-warnings="" className="zd-design-warnings flex min-h-0 flex-col gap-0.5 px-1 pb-1" onKeyDown={walk}>
             {warnings.map((warning) => {
               const current = at(warning) >= 0;
               return (
