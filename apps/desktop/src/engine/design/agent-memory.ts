@@ -21,8 +21,8 @@ export interface DesignAgentDone { change: DesignAgentChange; input: string; ans
 
 /** What one conversation saw of the designs it works on, for as long as it lasts. */
 export class DesignAgentMemory {
-  private readonly frames = new Map<string, DesignFrameSight>();
-  private readonly lines = new Map<string, Values>();
+  private frames = new Map<string, DesignFrameSight>();
+  private lines = new Map<string, Values>();
   private readonly changes = new Map<string, DesignAgentDone>();
   /** Text it held on to when it was last trimmed. */
   size = 0;
@@ -88,6 +88,19 @@ export class DesignAgentMemory {
       const known = files.map(({ file, to }) => [keyOf(folder, to), map.get(keyOf(folder, file))] as const);
       for (const { file } of files) map.delete(keyOf(folder, file));
       for (const [key, value] of known) if (value) map.set(key, value); else map.delete(key);
+    }
+  }
+
+  /** A Design folder has another name now. What the conversation saw and did in it stays. */
+  renamed(root: string, from: string, to: string): void {
+    const before = path.join(root, from, path.sep), after = path.join(root, to, path.sep);
+    const known = (key: string) => key.startsWith(before) ? after + key.slice(before.length) : key;
+    this.frames = new Map([...this.frames].map(([key, sight]) => [known(key), sight]));
+    this.lines = new Map([...this.lines].map(([key, values]) => [known(key), values]));
+    for (const done of this.changes.values()) {
+      const { folder } = done.change;
+      if (folder.checkout.root === root && folder.directory === from)
+        done.change = { ...done.change, folder: { ...folder, directory: to, address: `${folder.checkout.prefix}${to}/` } };
     }
   }
 

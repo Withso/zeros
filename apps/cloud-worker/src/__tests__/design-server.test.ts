@@ -257,7 +257,7 @@ describe("the desktop Design engine on a VM checkout", () => {
 
     it("lets an agent change frames of a repository as one step in the person's Undo, and shows it the result", async () => {
       const host = browser(), request = await page();
-      const { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
+      let { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
       const [one, two] = request.frames.map(({ file }) => file) as [string, string];
       for (const file of [one, two]) await writeFile(join(root, directory, file), '<!doctype html><html><body><h1 data-oid="title">Old</h1></body></html>');
       const { bytes } = picture({ id: "one", html: "", viewport: { width: 640, height: 400 }, maxDimension: 640 });
@@ -281,6 +281,8 @@ describe("the desktop Design engine on a VM checkout", () => {
       expect(await words()).toEqual(["Old", "Old"]);
       await person("design.history.redo");
       expect(await words()).toEqual(["New", "New"]);
+      await engine.handle("design.directory.change", { workspaceId: KEY, change: { kind: "rename", directory, name: "Renamed" } }, admission);
+      directory = "Renamed";
       await engine.agents.change(DESIGN_TOOL_INPUTS.design_change.parse({ undo: answer.change }), agent);
       expect(await words()).toEqual(["Old", "Old"]);
     });

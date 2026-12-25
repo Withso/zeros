@@ -6,6 +6,7 @@ import { DesignAgentMemory } from "./agent-memory";
 import { pictureOfDesign } from "./agent-picture";
 import type { DesignAgentConversation } from "./agent-save";
 import { designAgentPlace, type DesignAgentPlace } from "./agent-target";
+import type { DesignDirectoryRename } from "./workspace-history";
 
 /** Text that all conversations hold on to together. */
 const KEPT_CHARS = 64 * 1024 * 1024;
@@ -13,7 +14,7 @@ const KEPT_CONVERSATIONS = 64;
 
 /** What the tools need from the engine that they run in. */
 export interface DesignAgentServiceHost extends Pick<DesignAgentConversation, "record" | "changed"> {
-  checkouts(): readonly { id: string; path: string }[];
+  checkouts(): readonly { id: string; path: string; repoRoot: string }[];
   /** Starts the browser where nothing else did. */
   prepareBrowser?(): Promise<unknown> | undefined;
 }
@@ -50,6 +51,11 @@ export class DesignAgentService {
       record: (root, entry) => this.host.record(root, entry),
       changed: root => this.host.changed?.(root),
     }, signal);
+  }
+
+  /** The conversations go on in a Design folder that got another name. */
+  renamed(root: string, { from, to }: Pick<DesignDirectoryRename, "from" | "to">): void {
+    for (const memory of this.memories.values()) memory.renamed(root, from, to);
   }
 
   private async place({ conversation, workingFolder }: DesignAgentCaller): Promise<DesignAgentPlace> {

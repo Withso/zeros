@@ -15,6 +15,7 @@ import { DesignAgentMemory } from "../agent-memory";
 import type { DesignAgentConversation } from "../agent-save";
 import { designAgentPlace, type DesignAgentPlace } from "../agent-target";
 import { resetWorkspaceDesignApisForTests } from "../design-api";
+import { forgetDesignDirectoryName } from "../directory-registry";
 
 const page = (body: string) => `<!doctype html>\n<html><head></head><body>\n${body}\n</body></html>\n`;
 const HOME = page('<main data-oid="root">\n  <h1 data-oid="title" style="color: red">Build</h1>\n  <p data-oid="lead">Fast.</p>\n</main>');
@@ -193,6 +194,14 @@ it("changes a Design folder that is not open, without a step in the person's Und
   expect(answer.skipped).toMatchObject([{ item: "edits[1]", code: "invalid" }]);
   expect(await readFile(path.join(root, "Other/landing/home.html"), "utf8")).toContain(">There</h1>");
   expect(conversation.record).not.toHaveBeenCalled();
+  await person("design.history.undo");
+  expect(home()).toBe(HOME);
+});
+
+it("gives the person the step also when nobody opened Design since Zeros started", async () => {
+  await look("Design/landing/home.html");
+  forgetDesignDirectoryName(root);
+  await change([{ target: "Design/landing/home.html#title", text: "Ship" }]);
   await person("design.history.undo");
   expect(home()).toBe(HOME);
 });

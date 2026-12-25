@@ -10,7 +10,7 @@ import type { DesignAgentMemory } from "./agent-memory";
 import { DesignAgentToolError, type DesignAgentFolder } from "./agent-target";
 import { forgetDesignComponentRender } from "./component-last-good";
 import { designDocumentIdForFrame, forgetWorkspaceDesignApiFrames, getWorkspaceDesignApi } from "./design-api";
-import { designDirectoryNameFor, withoutDesignDirectoryNameLease } from "./directory-registry";
+import { openDesignDirectory } from "./directory-listing";
 import type { CanvasDocument, CanvasPage, DesignFrameChange, DesignFrameRestorePoint } from "./document-model";
 import { writeCanvas } from "./document-storage";
 import { designFrameOrder, designFrameRestorePoint } from "./frame-lifecycle";
@@ -64,12 +64,12 @@ export interface DesignAgentDraft {
 
 /** Writes everything or nothing, and gives the person one step to take it back. */
 export async function saveDesignAgentChange({ folder, came, canvas, frames: changed, touched }: DesignAgentDraft, conversation: DesignAgentConversation): Promise<DesignAgentChange> {
-  const { checkout: { root }, directory } = folder;
+  const { checkout: { root, repoRoot }, directory } = folder;
   const change = { id: `change-${randomBytes(6).toString("hex")}`, folder, touched };
   const items = touched.filter(({ file }) => file.endsWith("/"));
   if (!changed.length && !items.length) return { ...change, frames: [], items: [], pages: [] };
   // The person's Undo is for the folder that is open. An agent may work in another one.
-  const open = withoutDesignDirectoryNameLease(() => designDirectoryNameFor(root)) === directory;
+  const open = await openDesignDirectory(root, repoRoot) === directory;
   const api = open ? getWorkspaceDesignApi(root) : undefined;
   const steps = await captureCatalogDesignHistory(api ? changed.flatMap(({ file, before }) => (before === null ? [] : [file])) : [], file => api!.captureLocalHistory(designDocumentIdForFrame(file)));
   const texts = new Map<string, Pick<DesignStorageChange, "before" | "after">>();

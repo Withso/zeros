@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DESIGN_TOOL_INPUTS } from "@zeros/design-runtime/agent-tools";
@@ -15,7 +15,7 @@ const canvas = { version: 2, id: "main", title: "Product", pages: [{ id: "p1", t
   frames: { home: { kind: "html", source: "landing/home.html", title: "Home", x: 0, y: 0, width: 400, height: 300 } } };
 
 let root: string;
-const host = { checkouts: () => [{ id: "local-main", path: root }], record: vi.fn<DesignAgentServiceHost["record"]>(), changed: vi.fn<(root: string) => void>() };
+const host = { checkouts: () => [{ id: "local-main", path: root, repoRoot: root }], record: vi.fn<DesignAgentServiceHost["record"]>(), changed: vi.fn<(root: string) => void>() };
 const agent = (conversation: string) => ({ conversation, workingFolder: root, turn: `turn of ${conversation}`, assertCurrent: () => {} });
 const look = (service: DesignAgentService, conversation: string) => service.look(DESIGN_TOOL_INPUTS.design_look.parse({ target: HOME }), agent(conversation));
 const change = async (service: DesignAgentService, conversation: string, text: string) =>
@@ -65,6 +65,19 @@ it("lets go of the oldest conversations, which look again before they change som
   expect(await change(service, "two", "Ship")).toMatchObject({ skipped: [] });
   await expect(change(service, "one", "Sell")).rejects.toMatchObject({ code: "look_first" });
   expect(await change(service, "one", "Sell")).toMatchObject({ skipped: [] });
+});
+
+it("goes on in a Design folder that got another name", async () => {
+  const service = new DesignAgentService(host);
+  await look(service, "one");
+  const { change: id } = await change(service, "one", "Ship");
+  await rename(path.join(root, "Design"), path.join(root, "Product"));
+  service.renamed(root, { from: "Design", to: "Product" });
+  const landed = async (input: object) => (await service.change(DESIGN_TOOL_INPUTS.design_change.parse({ ...input, picture: false }), agent("one"))).answer;
+  // It takes back what it did before, and changes the frame without another look.
+  expect(await landed({ undo: id })).toMatchObject({ skipped: [] });
+  expect(await landed({ edits: [{ target: "Product/landing/home.html#title", text: "Launch" }] })).toMatchObject({ skipped: [] });
+  expect(await readFile(path.join(root, "Product/landing/home.html"), "utf8")).toContain(">Launch<");
 });
 
 it("goes on without a browser that does not start", async () => {
