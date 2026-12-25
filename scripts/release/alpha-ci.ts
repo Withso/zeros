@@ -45,23 +45,24 @@ function newestRun(candidate: Candidate, file: string, name: string, value: unkn
     .sort((left, right) => right.id - left.id || right.run_attempt - left.run_attempt)[0];
 }
 
-export async function jobPages(read: Read, route: string) {
-  const jobs: any[] = [];
-  let total: number | undefined;
-  for (let page = 1; page <= 10; page++) {
-    const response = await read(`${route}${route.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
-    requireCheck(response && Number.isSafeInteger(response.total_count) && response.total_count >= 0 && response.total_count <= 1000 &&
-      Array.isArray(response.jobs) && response.jobs.length <= 100 && (total === undefined || total === response.total_count),
-    "Alpha job evidence is unavailable or exceeds its bound");
-    total = response.total_count;
-    jobs.push(...response.jobs);
-    if (response.jobs.length < 100) {
-      requireCheck(jobs.length === total, "Alpha job evidence is incomplete");
-      return jobs;
+/** While GitHub adds jobs to a run, its count can be ahead of its list. That passes, so the list is read again. */
+export async function jobPages(read: Read, route: string, pause = 1_000) {
+  for (let again = 2; ; again--) {
+    const jobs: any[] = [];
+    let total: number | undefined, moved = false;
+    for (let page = 1; page <= 10 && !moved; page++) {
+      const response = await read(`${route}${route.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+      requireCheck(response && Number.isSafeInteger(response.total_count) && response.total_count >= 0 && response.total_count <= 1000 &&
+        Array.isArray(response.jobs) && response.jobs.length <= 100, "Alpha job evidence is unavailable or exceeds its bound");
+      moved = total !== undefined && total !== response.total_count;
+      total = response.total_count;
+      jobs.push(...response.jobs);
+      if (response.jobs.length < 100) break;
     }
+    if (!moved && jobs.length === total) return jobs;
+    requireCheck(again > 0, "Alpha job evidence is incomplete");
+    await new Promise(resolve => setTimeout(resolve, pause));
   }
-  requireCheck(jobs.length === total, "Alpha job evidence exceeds its bound");
-  return jobs;
 }
 
 // These exact Preflight step identities own artifact, sandbox, credential and

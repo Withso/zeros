@@ -1,5 +1,6 @@
 import type { Workspace } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
+import type { MachineWorkspace } from "../../shell/sidebar-machine-workspace";
 import { projectDisplayName } from "../../state/project-identity";
 import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
 import type { ChatThread } from "../../state/store";
@@ -17,6 +18,9 @@ export interface DashboardRow {
   branch: string;
   lastActiveAt: number;
   hidden?: boolean;
+  /** The other computer it is on, and whose it is there. */
+  machine?: Pick<MachineWorkspace["machine"], "name" | "connected" | "paused">;
+  ownerId?: string | null;
 }
 
 const collator = new Intl.Collator(undefined, {
@@ -92,6 +96,24 @@ export function dashboardRowBuilder(
   };
 }
 
+/** A workspace on another computer, under the project its GitHub repository belongs to here. */
+export function dashboardMachineRow(
+  row: MachineWorkspace,
+  toRow: (workspace: Workspace) => DashboardRow,
+  projects: readonly Project[],
+  projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
+): DashboardRow {
+  const own = projects.find((project) => project.id === row.projectId) ?? null;
+  const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
+  return {
+    ...toRow(row.workspace),
+    project,
+    repoName: project ? projectDisplayName(project, projectGroupOf) : row.repository.name,
+    machine: row.machine,
+    ownerId: row.ownerId ?? null,
+  };
+}
+
 /** Archive is a durable flag. Missing folders and sleeping cloud VMs are not
  * archives, and remain reachable while archived workspaces are hidden. */
 export function dashboardRowsForArchive(
@@ -129,14 +151,15 @@ export function filterDashboardRows(
   return rows
     .filter(
       (row) =>
-        (!repoSlug || row.workspace.repoSlug === repoSlug) &&
+        (!repoSlug || (row.machine ? row.project?.repoSlug : row.workspace.repoSlug) === repoSlug) &&
         matchesQuery(query, [
           row.title,
           row.workspace.title,
           row.branch,
           row.workspace.branch,
           row.repoName,
-          row.workspace.repoSlug,
+          // A computer's row has no slug here, only its key.
+          row.machine ? row.machine.name : row.workspace.repoSlug,
           row.workspace.prNumber == null ? null : `#${row.workspace.prNumber}`,
           workspaceNumberName(row.workspace),
         ]),

@@ -4,6 +4,7 @@ import {
   RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteSenderSchema, RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
 import { RemoteHistoryEventSchema } from "@zeros/protocol/remote-history";
+import { RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import {
   RemoteAgentUpdateSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
@@ -46,7 +47,7 @@ const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
   z.object({ ...prompt, kind: z.literal("permission"), title: z.string(), publish: RemotePublishRequestSchema.optional() }).strict(),
-  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string() }).strict(),
+  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string(), questions: RemoteQuestionsSchema.optional() }).strict(),
 ]);
 const HostEventSchema = z.discriminatedUnion("kind", [
   RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,

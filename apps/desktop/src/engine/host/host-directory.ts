@@ -17,7 +17,7 @@ import { DirectoryAge, type DirectoryClock } from "./directory-age";
 import { HostDirectoryStore } from "./directory-store";
 import { hostSigned } from "./named-room";
 import { acceptDirectory, followKeys, type DirectoryRefusal, type DirectoryTrust } from "./directory-trust";
-import { decideLaunch, mayReceive, untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
+import { decideLaunch, mayReceive, sharedWith, untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostAccessDirectory, HostMember, HostWorkspaceSharing } from "./workspace-access";
 
 type Person = RemoteDirectory["members"][number];
@@ -155,6 +155,16 @@ export class HostDirectory implements HostAccessDirectory {
       accountId: person.accountId, git: person.git, projectId, otherWorkspaces: project.otherWorkspaces,
       trustedMachine: person.trusted, capabilities: project.capabilities,
     } : undefined;
+  }
+
+  mayRunAgents(accountId: string, repositoryId: string, binding: RemoteWorkspaceBinding | null): boolean {
+    const person = this.held?.members.find(member => member.accountId === accountId);
+    if (!person) return false;
+    if (this.held!.machine.kind === "personal") return true;
+    const project = person.projects.find(row => row.projectId === this.projectOf(repositoryId)), sharing = binding ? this.sharing(binding) ?? null : null;
+    if (!project || (!binding && !project.capabilities.includes("create-workspace"))) return false;
+    if (binding && (!sharing || (sharing.owner !== accountId && !sharedWith(sharing, accountId)))) return false;
+    return decideLaunch("agent", { ...this.launchFacts("", sharing), person, capabilities: project.capabilities }).ok && project.capabilities.includes("read");
   }
 
   sharing(binding: RemoteWorkspaceBinding): HostWorkspaceSharing | undefined {

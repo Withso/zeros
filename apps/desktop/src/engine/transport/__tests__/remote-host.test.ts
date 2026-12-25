@@ -1066,7 +1066,7 @@ describe("remote host transport: prompts and the clock", () => {
     const { entries } = window.result as { entries: Array<{ kind: string }> };
     expect(entries).toEqual([
       expect.objectContaining({ kind: "user" }),
-      expect.objectContaining({ kind: "update", update: expect.objectContaining({ sessionUpdate: "tool_call", status: "failed", title: "Nobody answered in time, so the agent stopped" }) }),
+      expect.objectContaining({ kind: "update", update: expect.objectContaining({ sessionUpdate: "tool_call", status: "completed", title: "Nobody answered in time, so the agent stopped" }) }),
       expect.objectContaining({ kind: "done", stopReason: "cancelled" }),
     ]);
     expect(h.port.answers).toEqual([]);

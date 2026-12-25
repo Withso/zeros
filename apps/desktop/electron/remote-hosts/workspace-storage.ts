@@ -117,6 +117,8 @@ export const SavedWorkspaceSchema = z.strictObject({
   github: label.nullable(),
   /** The project it belongs to. Null: on a computer of no organization. Left out: not known. */
   projectId: z.uuid().nullable().optional(),
+  /** Where the work stands. Left out by an earlier version, and where the computer didn't say. */
+  status: label.optional(),
   /** The last work there. 0 for none. */
   updatedAt: z.number().nonnegative(),
 });

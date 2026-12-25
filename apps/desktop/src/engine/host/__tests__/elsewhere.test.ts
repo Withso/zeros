@@ -212,6 +212,10 @@ describe("following work on another computer", () => {
     for (const [state, text] of [["failed", "This work was cut off there before it was done."], ["done", "It ended without an answer."]] as const) { s.there.set(three, standing(state, "")); expect(await s.ask("message.list", { after: two })).toMatchObject({ items: [{ role: "notice", text }] }); }
     s.there.set(three, standing("refused", undefined, { reason: "disabled" }));
     expect(await s.ask("message.list", { after: two })).toMatchObject({ items: [{ role: "notice", text: AGENT_HANDOVER_REFUSALS.disabled }] });
+    // What it had written until it was cut off comes with why, so that nobody takes it for an answer.
+    s.there.set(three, standing("failed", "Half of", { reason: "no-access" }));
+    expect(await s.ask("message.list", { after: two, limit: 1 })).toMatchObject({ after: three, hasMore: false, items: [{ messageId: three, role: "agent", text: "Half of" },
+      { messageId: three, role: "notice", text: "This work was ended before it was done, because the person has no access there any more." }] });
   });
 
   it("stops what it sent, the newest first, and says when a person has taken over there", async () => {

@@ -66,9 +66,10 @@ def manifest():
         ],
         "groups": [
             {
-                "layers": [{"glass": True, "image-name": "mark.svg", "name": "mark"}],
+                # Flat, as on the board: iOS lets glass get see-through towards the bottom, which darkens the mark there.
+                "layers": [{"glass": False, "image-name": "mark.svg", "name": "mark"}],
                 "shadow": {"kind": "neutral", "opacity": 0.5},
-                "translucency": {"enabled": True, "value": 0.5},
+                "translucency": {"enabled": False, "value": 0.5},
             }
         ],
         "supported-platforms": {"squares": "shared"},
