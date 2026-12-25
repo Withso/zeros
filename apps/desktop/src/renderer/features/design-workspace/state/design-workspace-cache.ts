@@ -1502,14 +1502,16 @@ function publishDesignWorkspaceSnapshot(
 const WRITTEN_LINT_BATCH = 16;
 /** Requests answered before one publication, which renders the whole canvas. */
 const WRITTEN_LINT_REQUESTS = 4;
+const WRITTEN_LINT_RETRY_MS = 5_000;
 
 /** Lint, off the write and refresh paths, the frames whose rows are missing or
  * may be old: a write acknowledgement carries none, so lint never holds the
  * write lock, and a frame confirmed on a refresh keeps its rows from before it.
  * Each is linted at the source version it has. Replies apply only while no read
  * or write came between: publishing would end that read, and it may know newer
- * stylesheets or components. Whichever came between asks again. */
-function lintWrittenDesignFrames(workspaceId: string): void {
+ * stylesheets or components. Whichever came between asks again. Frames of a
+ * request that failed wait for one more try, since nothing else may come. */
+function lintWrittenDesignFrames(workspaceId: string, retried = false): void {
   void designBackgroundWork.schedule(`written-lint\0${workspaceId}`, async () => {
     const started = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
     const asked = started.data;
@@ -1524,17 +1526,23 @@ function lintWrittenDesignFrames(workspaceId: string): void {
       ? [{ file: frame.file, sourceVersion: frame.sourceVersion }] : []).slice(0, WRITTEN_LINT_BATCH * WRITTEN_LINT_REQUESTS);
     const frames: typeof wanted = [];
     const replies: Array<Awaited<ReturnType<typeof designLintFrames>>> = [];
+    let failed = false;
     // A request that fails ends the round; the next one asks for the rest.
     while (frames.length < wanted.length && replies.at(-1) !== null) {
       const batch = wanted.slice(frames.length, frames.length + WRITTEN_LINT_BATCH);
+      const reply = await designLintFrames(workspaceId, asked.directoryId, batch).catch(() => { failed = true; return null; });
+      if (failed && !retried) break;
       frames.push(...batch);
-      replies.push(await designLintFrames(workspaceId, asked.directoryId, batch).catch(() => null));
+      replies.push(reply);
     }
     const latest = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
     const current = latest.data;
     if (!current?.preparation || current.preparation.epoch !== asked.preparation.epoch || latest.loading || latest.refreshing ||
       latest.invalidationVersion !== started.invalidationVersion || current.directoryId !== asked.directoryId ||
       current.lint.workspacePath !== asked.lint.workspacePath || current.protocolCapability !== asked.protocolCapability) return;
+    const waits = failed && !retried;
+    if (waits) setTimeout(() => lintWrittenDesignFrames(workspaceId, true), WRITTEN_LINT_RETRY_MS);
+    if (!frames.length) return;
     const versions = new Map(current.frames.map((frame) => [frame.file, frame.sourceVersion]));
     const held = (frame: { file: string; sourceVersion: string }) => versions.get(frame.file) === frame.sourceVersion;
     // A frame asked about at the version it still has is settled even without
@@ -1550,7 +1558,7 @@ function lintWrittenDesignFrames(workspaceId: string): void {
     designWorkspaceSnapshotCache.setData(workspaceId, stabilizeDesignWorkspaceSnapshot(current, { ...current,
       lint: withSourceLintRows({ ...current.lint, checkedFiles }, linted, replies.flatMap((reply) => reply?.violations ?? [])),
       preparation: { ...preparation, ...(lintPending.length ? { lintPending } : {}) } }));
-    if (lintPending.length) lintWrittenDesignFrames(workspaceId);
+    if (lintPending.length && !waits) lintWrittenDesignFrames(workspaceId, retried);
   });
 }
 
