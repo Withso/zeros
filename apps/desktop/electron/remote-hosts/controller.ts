@@ -219,6 +219,11 @@ export interface PairInput {
   confirmCode(view: PairCodeView): Promise<boolean>;
   /** "Waiting for approval on <host>": the owner types the code on the host and chooses what to allow. */
   onWaiting?(view: PairCodeView): void;
+  /**
+   * After the host's approval, for a host that Zeros named and not the owner: whether that host says "Connected.". Another one
+   * could have taken the code. Until `until`. False, or left out: nothing of it is kept.
+   */
+  confirmConnected?(until: number): Promise<boolean>;
   /** Cancels the pairing at any step; the host is told whenever it can be. */
   signal?: AbortSignal;
   /**

@@ -491,6 +491,7 @@ it("lists the person's own computers that this Mac doesn't have, after the ones 
   mount();
   await settle();
   expect([...document.querySelectorAll("bdi")].map(row => row.textContent)).toEqual(["studio-linux", "this-mac-host", "old-mac", "tower", "den", "new-box"]);
+  expect([...document.querySelectorAll('[aria-label^="Add "]')].map(add => add.getAttribute("aria-label"))).toEqual(["Add old-mac", "Add tower", "Add den", "Add new-box"]);
   expect(["studio-linux", "old-mac", "tower", "den", "new-box"].map(rowOf)).toEqual(["studio-linuxOffline", "old-macNot added on this Mac · Last seen 3 days ago",
     "towerNot added on this Mac · Online", "denNot added on this Mac · Last seen 10 minutes ago", "new-boxNot added on this Mac"]);
 });
@@ -506,6 +507,121 @@ it.each([[true, "Online", ["Disconnect"]], [false, "Offline", ["Connect"]], ["pa
   // The app keeps it connected by itself: a Disconnect would only be refused.
   expect(await choose("studio", "Forget")).toEqual([...first.filter(item => item !== "Disconnect"), "Forget", "Remove from account"]);
   expect(dialog()?.textContent).toContain("studio");
+});
+
+/** Presses Add beside studio, whose pairing then goes as the test says. */
+async function add(saved: object[] = []) {
+  const studio = listed("studio", 0, { hostId });
+  main(known);
+  state.listMachines.mockResolvedValue([studio]);
+  const world = mount(saved);
+  world.pair.mockImplementation(async () => ({ ok: true, pairingId: id }));
+  await settle();
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Add studio"]')!.click());
+  await settle();
+  const step = (progress: object) => act(async () => send(progress));
+  return { ...world, studio, step };
+}
+const title = () => dialog()?.querySelector("h2")?.textContent;
+
+it("adds the person's own computer from its row, without a line: the code comes by itself, then one question", async () => {
+  const w = await add();
+  expect(w.pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", machineId: w.studio.machineId });
+  expect([title(), dialog()!.querySelector("textarea"), dialog()!.querySelector("code"), dialog()!.querySelector('[aria-busy="true"]') !== null]).toEqual(["Add studio", null, null, true]);
+  await w.step({ step: "run-setup" });
+  expect(dialog()!.querySelector("code")!.textContent).toBe("zeros setup");
+  expect(dialog()!.textContent).toContain("Waiting for studio…");
+  await w.step({ step: "connecting" });
+  await w.step({ step: "confirm-code", code });
+  expect([title(), dialog()!.textContent!.includes("7K4\u00a0PQ2"), w.answer.mock.calls]).toEqual(["Type this code on studio", true, [[id, true]]]);
+  await w.step({ step: "confirm-connected", expiresAt: code.expiresAt });
+  expect([title(), dialog()!.textContent!.includes("7K4")]).toEqual(["Does studio say “Connected”?", false]);
+  // Neither Enter nor the shortcut answers it.
+  expect(document.activeElement).not.toBe(button("Yes"));
+  for (const held of [{}, { metaKey: true }, { ctrlKey: true }])
+    await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ...held, bubbles: true })); });
+  expect(w.answer).toHaveBeenCalledOnce();
+  w.answer.mockImplementationOnce(async () => ({ ok: true }));
+  await click("Yes");
+  expect(w.answer.mock.calls).toEqual([[id, true], [id, true]]);
+  expect([button("Yes").disabled, button("No").disabled]).toEqual([true, true]);
+  await w.step({ step: "approved", host: { hostId } });
+  expect([dialog(), w.cancel.mock.calls.length]).toEqual([null, 0]);
+});
+
+it("leaves the answered question until it knows what programs there may use on GitHub", async () => {
+  const w = await add();
+  let lists!: (projects: string[]) => void;
+  const rest = state.devices.getMockImplementation()!;
+  state.devices.mockImplementation((command: string, args: { action?: string }) => command === "remote_hosts_github" && args.action === "added" ? new Promise(resolve => { lists = resolve; }) : rest(command, args));
+  await w.step({ step: "confirm-connected", expiresAt: code.expiresAt });
+  w.answer.mockImplementationOnce(async () => ({ ok: true }));
+  await click("Yes");
+  await w.step({ step: "approved", host: { hostId } });
+  expect([title(), button("Yes").disabled, button("No").disabled]).toEqual(["Does studio say “Connected”?", true, true]);
+  await act(async () => lists(["withso/web"]));
+  expect([title(), dialog()!.textContent!.includes("Uses withso/web on GitHub as you")]).toEqual(["studio is added", true]);
+});
+
+it("keeps nothing after a No, and starts anew only when asked", async () => {
+  const said = vi.spyOn(toast, "error"), w = await add();
+  await w.step({ step: "confirm-connected", expiresAt: code.expiresAt });
+  w.answer.mockImplementationOnce(async () => ({ ok: true }));
+  await click("No");
+  expect(w.answer).toHaveBeenCalledExactlyOnceWith(id, false);
+  await w.step({ step: "failed", reason: "not-seen" });
+  expect([title(), dialog()!.querySelector('[role="alert"]')?.textContent]).toEqual(["Add studio", "studio wasn’t added. Try again, or paste its line under Add machine."]);
+  expect([w.pair.mock.calls.length, said.mock.calls.length]).toEqual([1, 0]);
+  await click("Try again");
+  expect(w.pair).toHaveBeenCalledTimes(2);
+  expect(dialog()!.querySelector('[role="alert"]')).toBeNull();
+});
+
+it.each([
+  ["adding-another", "Another device is being added to studio. Try again in a few minutes."],
+  ["too-many-tries", "Too many tries. Wait ten minutes, or paste its line under Add machine."],
+  ["too-many-codes", "Too many tries. Wait ten minutes, or paste its line under Add machine."],
+  ["wrong-code", "studio refused this Mac. Run the command there and try again."],
+  ["expired", "studio wasn’t added within ten minutes. Try again."],
+  ["unavailable", "Couldn’t reach studio. Check that it’s online and try again."],
+])("says in the dialog why its own computer wasn't added: %s", async (reason, words) => {
+  const said = vi.spyOn(toast, "error"), w = await add();
+  await w.step({ step: "failed", reason });
+  expect([dialog()!.querySelector('[role="alert"]')?.textContent, said.mock.calls.length]).toEqual([words, 0]);
+});
+
+it("ends the wait for its own computer with the dialog, and goes on with one that the app's end cut off", async () => {
+  const w = await add();
+  await w.step({ step: "run-setup" });
+  await click("Cancel");
+  expect([w.cancel.mock.calls, dialog()]).toEqual([[[id]], null]);
+  act(() => root.unmount());
+  document.body.replaceChildren();
+  state.generation += 1;
+  const again = await add([pending, { ...pending, hostId: crypto.randomUUID(), alias: "zeros-" + crypto.randomUUID() }]);
+  expect([dialog()!.textContent!.includes("Continue adding studio?"), again.pair.mock.calls.length]).toEqual([true, 0]);
+  await click("Continue");
+  expect(again.pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", resume: alias });
+});
+
+it("leaves a computer that waits from elsewhere out of the one that was pressed", async () => {
+  const w = await add([{ ...pending, hostId: crypto.randomUUID() }]);
+  expect(w.pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", machineId: w.studio.machineId });
+});
+
+it.each([true, false])("offers Add again where Zeros took this Mac off, for the person's own computer: %s", async own => {
+  state.machines = [{ ...machine, takenOff: true, organizationId: null }];
+  main(known);
+  state.listMachines.mockResolvedValue(own ? [listed("studio-linux", 0, { hostId })] : []);
+  const { pair } = mount();
+  pair.mockImplementation(async () => ({ ok: true, pairingId: id }));
+  await settle();
+  const row = document.querySelector<HTMLButtonElement>('[aria-label="Add studio-linux"]');
+  expect(!!row).toBe(own);
+  if (!row) return;
+  await act(async () => row.click());
+  await settle();
+  expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", machineId: expect.any(String) });
 });
 
 it.each([true, false])("says that there is no access any more, connected or not: %s", async connected => {

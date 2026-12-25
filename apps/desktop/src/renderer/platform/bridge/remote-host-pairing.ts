@@ -30,6 +30,8 @@ const ProgressSchema = z.discriminatedUnion("step", [
   z.object({ step: z.literal("connecting") }).strict(),
   z.object({ step: z.literal("confirm-code"), code: CodeSchema }).strict(),
   z.object({ step: z.literal("waiting"), code: CodeSchema }).strict(),
+  z.object({ step: z.literal("run-setup") }).strict(),
+  z.object({ step: z.literal("confirm-connected"), expiresAt: time }).strict(),
   // The window reads the rest from its list of hosts. A field it does not know must not lose the outcome.
   z.object({ step: z.literal("approved"), host: z.object({ hostId: uuid }) }).strict(),
   z.object({ step: z.literal("failed"), reason: z.string(), state: z.string().optional(), pending: z.string().optional() }).strict(),
@@ -64,6 +66,8 @@ export type RemotePairRequest =
   | { carrier: "local"; controllerName: string; profileId: string }
   | { carrier: "local"; controllerName: string; discover: true }
   | { carrier: "relay"; resume: string }
+  /** One of the person's own computers in Zeros' list. */
+  | { carrier: "relay"; machineId: string }
   | {
     carrier: "relay"; source: "qr" | "copied-text"; label: string;
     invitation: z.input<typeof RelayInvitationSchema>; pendingAlias?: string;

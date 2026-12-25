@@ -17,6 +17,7 @@ import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
+import { OwnComputerAdding } from "../../remote-hosts/adding-client";
 import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
@@ -153,6 +154,7 @@ export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = s
 const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
 
 service = new RemoteHostsService({
+  ownComputers: () => { const owner = signedInIdentity(); return owner && machinesOf(owner).adding; },
   consent: process.platform === "darwin" ? {
     devices: localDevicesAt(),
     unlocked: () => !!signedInIdentity() && ["active", "idle"].includes(powerMonitor.getSystemIdleState(1)),
@@ -470,24 +472,25 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
   return await allowed() ? view() : null;
 };
 
-let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines } | undefined;
+let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines; adding: OwnComputerAdding } | undefined;
 function machinesOf(owner: RemoteHostsIdentity) {
   if (!ownMachines || !sameIdentityOf(ownMachines.owner, owner)) {
     const send = machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch });
-    ownMachines = { owner, machines: new OwnMachines({
+    const request: typeof send = async (...given) => {
+      const held = () => { if (!sameIdentityOf(signedInIdentity(), owner)) throw new Error("signed out"); };
+      held();
+      const reply = await send(...given);
+      held();
+      return reply;
+    };
+    ownMachines = { owner, adding: new OwnComputerAdding({ account: owner.account, request }), machines: new OwnMachines({
       account: owner.account, folder: app.getPath("userData"),
       relay: typeof __ZEROS_INTERNAL_RELAY_TARGET__ === "object" ? __ZEROS_INTERNAL_RELAY_TARGET__?.account?.origin : undefined,
-      request: async (...request) => {
-        const held = () => { if (!sameIdentityOf(signedInIdentity(), owner)) throw new Error("signed out"); };
-        held();
-        const reply = await send(...request);
-        held();
-        return reply;
-      },
+      request,
     }) };
     ownMachines.machines.resume();
   }
-  return ownMachines.machines;
+  return ownMachines;
 }
 
 /** Ends one of the person's own computers for all their devices. */
@@ -496,7 +499,7 @@ export const remoteHostsRemoveMachine: CommandHandler = async (args, event) => {
   await service.checked();
   const { enabled } = service.hosts(caller);
   if (!caller.appWindow || !enabled || !owner || service.authorizer !== entitlements || !entitlements.entitled(owner)) return false;
-  return machinesOf(owner).remove(machineId);
+  return machinesOf(owner).machines.remove(machineId);
 };
 
 /** Null where nothing is known: the person isn't admitted, or Zeros can't be reached. */
