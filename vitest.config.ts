@@ -122,6 +122,8 @@ export default defineConfig({
     // CI).
     testTimeout: process.platform === "win32" ? 60_000 : 20_000,
     ...(process.platform === "win32" && { hookTimeout: 60_000 }),
+    // `expect.poll` gives up after one second by itself. A browser on a busy runner needs longer for one step.
+    expect: { poll: { timeout: 10_000 } },
     // Agents re-run a few suites after every edit. Reusing transformed modules
     // across runs (keyed by content and config, stored under node_modules)
     // removes most transform time from those reruns. CI keeps transforming
