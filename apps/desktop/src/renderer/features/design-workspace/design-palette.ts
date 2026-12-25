@@ -158,7 +158,8 @@ export async function showDesignLayer({ workspaceId, folder, zoomActions }: Desi
   const details = await selectDesignTargets({ workspaceId, folder, targets: [{ frame: file, nodeId }] });
   const rect = details?.[0]?.rect;
   const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).find((candidate) => candidate.file === file);
-  if (rect && frame) zoomActions.current?.revealFrames?.({ files: [], rects: [{ ...rect, x: frame.x + rect.x, y: frame.y + rect.y }] });
+  // A frame that is read again right now, or that lost the layer, still comes into view.
+  zoomActions.current?.revealFrames?.(rect && frame ? { files: [], rects: [{ ...rect, x: frame.x + rect.x, y: frame.y + rect.y }] } : { files: [file] });
 }
 
 /** The canvas in view answers ⌘K; a hidden one is never asked. */
