@@ -13,8 +13,10 @@ export const HANDOUT_LIMITS = Object.freeze({
   /** Questions of one person that wait for an answer at once. */
   cards: 8,
   cardMs: 30 * 60_000,
-  /** How long the slowest app may take to say which computers it reaches. */
-  placesMs: 3_000,
+  /** How long a computer waits for an app that doesn't say at all which places it reaches. Each app limits what it reads for it. */
+  placesMs: 25_000,
+  /** And for the others in all, once one of them has said it. */
+  restMs: 8_000,
   /** With a new workspace of a large repository. */
   sendMs: 6 * 60_000,
   /** How long a computer holds a question about work that an agent waits for: less than an app waits for any answer of it. */
@@ -83,10 +85,12 @@ const failed = z.strictObject({ state: z.literal("failed"), message: z.string().
 /** `elsewhere`: this app doesn't reach that computer. `unknown`: it may have begun there. */
 const sent = z.union([HandoverAnswerSchema, HandoverInCloudSchema, failed, z.strictObject({ state: z.literal("elsewhere") }), z.strictObject({ state: z.literal("unknown") })]);
 export type HandoutSent = z.infer<typeof sent>;
-/** `away`: this app doesn't reach that computer now. */
+/** `away`: this app doesn't reach that computer now, or can't say now which places it reaches. */
 export const HandoutAnswerSchema = z.union([
   z.strictObject({ places: HANDOVER_RESULTS.computers.max(200) }), z.strictObject({ sent }),
   z.strictObject({ standing: HandoutStandingSchema.nullable() }), z.strictObject({ stop: z.enum(HANDOUT_STOPS).nullable() }), z.strictObject({ away: z.literal(true) }),
+  /** To `places`: Zeros' list of this person's computers doesn't have the one that asks, so its agents hand nothing on. */
+  z.strictObject({ unlisted: z.literal(true) }),
   /** Null: Cloud doesn't have it, or not for whoever's computer asks. */
   z.strictObject({ chat: HANDOVER_RESULTS.read.nullable() }),
 ]);

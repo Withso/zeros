@@ -10,8 +10,8 @@ type Says<S extends string> = S extends string ? { state: S } : never;
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 export type HandoutOutcome =
   | Exclude<HandoutSent, { state: "ask" | "elsewhere" }>
-  /** `no-app`: none is open. `not-there`: none of them reaches that computer. `full`: too many questions wait already. */
-  | Says<"no-app" | "not-there" | "full" | "declined" | "no-answer" | "ended" | "asks-again">;
+  /** `no-app`: none is open. `silent`: none could say what it reaches. `unlisted`: Zeros doesn't list this computer for that person. `not-there`: none of them reaches that computer. `full`: too many questions wait already. */
+  | Says<"no-app" | "silent" | "unlisted" | "not-there" | "full" | "declined" | "no-answer" | "ended" | "asks-again">;
 type Known = HandoutApp & { reaches: ReadonlySet<string> };
 type Card = { accountId: string; draft: HandoutDraft; until: number; press(app: Known, yes: boolean): boolean };
 
@@ -59,18 +59,24 @@ export class HostHandouts {
     return !!known && !!card && card.accountId === app.accountId && card.press(known, yes);
   }
 
-  /** Every place that one of the person's open apps reaches. Null: no app is open. */
-  async places(accountId: string, signal?: AbortSignal): Promise<HandoutPlaces | null> {
+  /** Every place that one of the person's open apps reaches. Null: no app is open. `silent`: none is known, and an app that is open
+   * couldn't say, so there may be some. `unlisted`: nothing goes out from here for that person. */
+  async places(accountId: string, signal?: AbortSignal): Promise<HandoutPlaces | null | "silent" | "unlisted"> {
     const apps = this.of(accountId);
     if (!apps.length) return null;
-    const lists = await Promise.all(apps.map(app => this.ask(app, { kind: "places" }, HANDOUT_LIMITS.placesMs, signal)));
+    const rest = new AbortController(), stop = signal ? AbortSignal.any([signal, rest.signal]) : rest.signal, from = this.now();
+    let timer: NodeJS.Timeout | undefined;
+    const lists = await Promise.all(apps.map(async app => {
+      const answer = await this.ask(app, { kind: "places" }, HANDOUT_LIMITS.placesMs, stop);
+      if (!answer || !("places" in answer)) return answer && "unlisted" in answer ? "unlisted" : null;
+      app.reaches = new Set(answer.places.filter(row => row.online).map(row => row.computer));
+      timer ??= setTimeout(() => rest.abort(), Math.max(0, HANDOUT_LIMITS.restMs - (this.now() - from)));
+      return answer.places;
+    }));
+    clearTimeout(timer);
     const known = new Map<string, HandoutPlaces[number]>();
-    lists.forEach((list, at) => {
-      if (!list || !("places" in list)) return;
-      apps[at]!.reaches = new Set(list.places.filter(row => row.online).map(row => row.computer));
-      for (const row of list.places) if (!known.get(row.computer)?.online) known.set(row.computer, row);
-    });
-    return [...known.values()];
+    for (const row of lists.flatMap(list => Array.isArray(list) ? list : [])) if (!known.get(row.computer)?.online) known.set(row.computer, row);
+    return known.size ? [...known.values()] : lists.includes(null) ? "silent" : lists.includes("unlisted") ? "unlisted" : [];
   }
 
   /** `may`: the turn that asks still runs and may hand work on. Asked again right before the person's yes goes out. */
@@ -88,14 +94,14 @@ export class HostHandouts {
     // One that got the work and never answered: it may have begun there.
     let lost = false;
     for (;;) {
-      let app = this.reaching(accountId, computer, tried);
+      let app = this.reaching(accountId, computer, tried), places: Awaited<ReturnType<typeof this.places>> = [];
       if (!app) {
-        const places = await this.places(accountId, signal);
+        places = await this.places(accountId, signal);
         if (places === null && !lost) return { state: "no-app" };
         app = this.reaching(accountId, computer, tried);
       }
       if (signal?.aborted || !may()) return { state: "ended" };
-      if (!app) return { state: lost ? "unknown" : "not-there" };
+      if (!app) return { state: lost ? "unknown" : places === "silent" || places === "unlisted" ? places : "not-there" };
       tried.add(app);
       const reply = await this.ask(app, { kind: "send", draft }, HANDOUT_LIMITS.sendMs, signal);
       if (signal?.aborted) return { state: "ended" };

@@ -34,6 +34,8 @@ const queued = (state: string) => state === "queued" && { note: ELSEWHERE_QUEUED
 const failed = ({ code, message, retryable }: HandedOverFailure) => new WorkspaceToolError(code, message, retryable);
 const refuse = (failure: HandedOverFailure | null) => { if (failure) throw failed(failure); };
 const NO_APP: HandedOverFailure = { code: "UNAVAILABLE", message: "Zeros has to be open on one of the person's devices to hand work over.", retryable: true };
+const UNREAD: HandedOverFailure = { code: "UNAVAILABLE", message: "The other computers couldn't be read just now. Try again in a moment.", retryable: true };
+const UNLISTED: HandedOverFailure = { code: "UNAVAILABLE", message: "This computer isn't among this person's computers in Zeros, so its agents can't hand work on." };
 /** The work is there already, so nothing may sound as if it had to be handed over, or done here. */
 const NOBODY_TELLS: HandedOverFailure = { code: "UNAVAILABLE", message: "Zeros isn't open on any of the person's devices now, so nobody can say how this work stands. It may still run there. Don't do it again: say what is open and end your turn.", retryable: true };
 
@@ -67,6 +69,7 @@ export class HostElsewhere {
   private async computers({ accountId }: ElsewhereTurn, signal?: AbortSignal) {
     const items = await this.deps.handouts.places(accountId, signal);
     if (!items) throw failed(NO_APP);
+    if (items === "silent" || items === "unlisted") throw failed(items === "silent" ? UNREAD : UNLISTED);
     for (const { computer, name } of items) this.names.set(`${accountId}/${computer}`, name);
     return { items, hasMore: false };
   }
@@ -213,7 +216,9 @@ export class HostElsewhere {
   private notSent(outcome: HandoutOutcome, computer: string): HandedOverFailure {
     switch (outcome.state) {
       case "no-app": return NO_APP;
-      case "not-there": return { code: "UNAVAILABLE", message: `None of the person's open apps reaches ${computer} now. Read computer.list again.` };
+      case "silent": return UNREAD;
+      case "unlisted": return UNLISTED;
+      case "not-there": return { code: "UNAVAILABLE", message: `${computer === "Cloud" ? "Cloud can't be reached from here." : `None of the person's open apps reaches ${computer} now.`} Read computer.list again.` };
       case "full": return { code: "BUSY", message: "Eight pieces of work already wait for the person's answer. Send this one again when one of them is settled.", retryable: true };
       case "declined": return notAgreed(computer);
       case "no-answer": return { code: "UNAVAILABLE", message: "Nobody answered within 30 minutes, so nothing started there. Do it here, or say what is open and end your turn." };

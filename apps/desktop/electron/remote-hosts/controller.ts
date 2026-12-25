@@ -86,8 +86,10 @@ import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
+import { logHungUp, type HungUp } from "./connection-log";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { LOCAL_LABEL, selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
+import { isPushed } from "./pushed-frames";
 import { ListedPairings, OverdueList, PairingList, ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
@@ -638,7 +640,7 @@ class FrameLink {
   heardAt = performance.now();
   readonly done: Promise<void>;
 
-  constructor(readonly connection: CarrierConnection | AdmittedChannel) {
+  constructor(readonly connection: CarrierConnection | AdmittedChannel, private readonly hostId: string) {
     this.done = new Promise(resolve => (this.finish = resolve));
     const end = () => this.end();
     const receive = (chunk: Buffer) => {
@@ -648,13 +650,13 @@ class FrameLink {
       try {
         decoded = this.decoder.push(chunk);
       } catch {
-        this.close();
+        this.hangUp("bad-frame");
         return;
       }
       for (const frame of decoded) {
         if (this.closed) return;
         if (!isFrame(frame)) {
-          this.close();
+          this.hangUp("bad-frame");
           return;
         }
         if (this.claimer?.(frame)) continue;
@@ -670,6 +672,11 @@ class FrameLink {
       connection.stream.on("close", end);
     } else connection.listen(receive);
     void connection.ended.then(end);
+  }
+
+  private hangUp(reason: HungUp): void {
+    if (!this.closed) logHungUp(this.hostId, reason);
+    this.close();
   }
 
   /**
@@ -691,7 +698,7 @@ class FrameLink {
     if ("stream" in this.connection) this.connection.stream.write(encoded);
     else {
       try { this.connection.send(encoded); }
-      catch { this.close(); return false; }
+      catch { this.hangUp("not-sent"); return false; }
     }
     return true;
   }
@@ -1081,7 +1088,7 @@ export class RemoteHostController {
         ? this.deps.open({ ...input.ssh, pinDirectory: pins, hostKeyAlias: alias, expectedPin: input.sshPin })
         : this.openLocal(input.profileId);
       if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }) };
-      const link = new FrameLink(opened.connection);
+      const link = new FrameLink(opened.connection, "new");
       run.link = link;
       // Stopped while the carrier started: nothing goes out on it.
       if (input.signal?.aborted) link.close();
@@ -1343,7 +1350,7 @@ export class RemoteHostController {
       return { ok: false, reason: "not-available", pending: alias };
     const opened = this.openDirect(pending);
     if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }), pending: alias };
-    const link = new FrameLink(opened.connection);
+    const link = new FrameLink(opened.connection, pending.hostId);
     this.recoveries.set(alias, link);
     try {
       const pinned = { hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey };
@@ -1621,14 +1628,14 @@ export class RemoteHostController {
           return { ok: false, reading: current() ? REVALIDATING : FORGOTTEN };
         }
         ready = result;
-        link = new FrameLink(result.channel);
+        link = new FrameLink(result.channel, hostId);
       } finally {
         if (this.dialing.get(hostId) === run) this.dialing.delete(hostId);
       }
     } else {
       const opened = this.openDirect(host);
       if (!opened.ok) return this.settle(hostId, remoteHostStateOf(opened.evidence, { paired: true }), generation);
-      link = new FrameLink(opened.connection);
+      link = new FrameLink(opened.connection, hostId);
     }
     this.attempts.set(hostId, link);
     // Every way out but a published session closes this run, whatever threw.
@@ -1919,7 +1926,9 @@ export class RemoteHostController {
    */
   requireSnapshot(hostId: string): void {
     this.cursors.delete(hostId);
-    this.sessions.get(hostId)?.close();
+    const session = this.sessions.get(hostId);
+    if (session && !session.closed) logHungUp(hostId, "snapshot-needed");
+    session?.close();
   }
 
   /** Notices this keychain could not read: shown, never silently dropped. */
@@ -2340,6 +2349,12 @@ export class RemoteHostSession {
     this.link.close();
   }
 
+  /** The app ends it by itself, for something that came or didn't come from there. */
+  private hangUp(reason: HungUp, detail?: unknown): void {
+    if (!this.closed) logHungUp(this.host.hostId, reason, detail);
+    this.link.close();
+  }
+
   private proving?: Promise<void>;
 
   /**
@@ -2352,7 +2367,7 @@ export class RemoteHostSession {
     return this.proving ??= (async () => {
       const { received } = this.link;
       await this.call("read", { request: { principal: this.principal, operation: REMOTE_OPERATION_CATALOG_READ, params: {} } }, Math.min(PROOF_MS, this.options.timeoutMs), true);
-      if (this.link.received === received) this.close();
+      if (this.link.received === received) this.hangUp("no-answer");
     })().finally(() => { this.proving = undefined; });
   }
 
@@ -2406,24 +2421,32 @@ export class RemoteHostSession {
   }
 
   private claim(frame: Frame): boolean {
-    if (frame.type === "event") {
+    const { type: kind } = frame;
+    if (kind === "access-ended") {
+      const verified = verifyRemoteAccessEnded(crypto, this.host.hostKey, this.transcript, frame);
+      if (verified.ok) this.accessEnded = remoteHostStateOf({ kind: "access-ended", verified: true, reason: verified.reason }, { paired: true });
+      this.hangUp(verified.ok ? "access-ended" : "unsigned-end");
+      return true;
+    }
+    if (!isPushed(kind)) return false;
+    if (kind === "event") {
       const parsed = (this.announcedAgentSessions ? AgentSessionEventFrameSchema : EventFrameSchema).safeParse(frame);
       if (!parsed.success || !this.owned(parsed.data.cursor)) {
-        this.link.close();
+        this.hangUp("bad-event");
         return true;
       }
       if (!this.live) {
-        if (this.held.length >= CATCH_UP_EVENT_LIMIT) this.link.close();
+        if (this.held.length >= CATCH_UP_EVENT_LIMIT) this.hangUp("too-many-events");
         else this.held.push(parsed.data);
         return true;
       }
       this.emit(parsed.data);
       return true;
     }
-    if (frame.type === "grant") {
+    if (kind === "grant") {
       const update = RemoteGrantUpdateSchema.safeParse(frame);
       if (!update.success || !this.options.announce?.includes("grant-updates") || update.data.grant.grantEpoch !== this.principal.grantEpoch) {
-        this.link.close();
+        this.hangUp("bad-grant");
         return true;
       }
       const { grant, prepares } = update.data;
@@ -2436,10 +2459,10 @@ export class RemoteHostSession {
       }
       return true;
     }
-    if (frame.type === "access") {
+    if (kind === "access") {
       const update = RemoteAccessFrameSchema.safeParse(frame);
       if (!update.success || !this.options.announce?.includes("authority") ||
-          (update.data.account && !this.controller.ownsAccount(update.data.account.accountId))) this.link.close();
+          (update.data.account && !this.controller.ownsAccount(update.data.account.accountId))) this.hangUp("bad-access");
       else {
         this.access = update.data;
         if (this.options.alive()) {
@@ -2449,17 +2472,10 @@ export class RemoteHostSession {
       }
       return true;
     }
-    if (frame.type === "handout") {
-      if (this.options.alive()) this.options.onHandout?.(frame);
-      return true;
-    }
-    if (frame.type === "access-ended") {
-      const verified = verifyRemoteAccessEnded(crypto, this.host.hostKey, this.transcript, frame);
-      if (verified.ok) this.accessEnded = remoteHostStateOf({ kind: "access-ended", verified: true, reason: verified.reason }, { paired: true });
-      this.link.close();
-      return true;
-    }
-    return false;
+    // Doesn't compile once the list has a kind that nothing here takes.
+    kind satisfies "handout";
+    if (this.options.alive()) this.options.onHandout?.(frame);
+    return true;
   }
 
   private notePrompt(prompt: RemotePrompt, at: number): void {
@@ -2538,7 +2554,7 @@ export class RemoteHostSession {
     } catch {
       if (prompted) this.forgetPrompt(event.requestId);
       this.deliveryFailed = true;
-      this.link.close();
+      this.hangUp("event-not-taken", event.kind);
       return false;
     }
     this.last = entry.cursor;
@@ -2553,7 +2569,7 @@ export class RemoteHostSession {
   /** @internal Catches up after admission. Events are held, not delivered, until {@link goLive}. */
   async start(previous: RemoteEventCursor | undefined): Promise<{ ok: true } | { ok: false; reason: string }> {
     const invalid = (reason: string) => {
-      this.link.close();
+      this.hangUp("start", reason);
       return { ok: false as const, reason };
     };
     // Each catch-up request is a send like any other: the owner's hold applies to it too.
@@ -2715,7 +2731,7 @@ export class RemoteHostSession {
     const outer = ResultFrameSchema.safeParse(frame);
     const parsed = outer.success ? ResultSchema.safeParse(outer.data.result) : null;
     if (!parsed?.success) {
-      this.link.close();
+      this.hangUp("bad-result", type);
       return null;
     }
     return parsed.data as RemoteCallResult;
@@ -2729,8 +2745,8 @@ export class RemoteHostSession {
   }
 
   /** A successful answer whose payload is not in the expected shape: the host left the protocol, so the connection ends. */
-  private malformed(): null {
-    this.link.close();
+  private malformed(operation: string): null {
+    this.hangUp("bad-answer", operation);
     return null;
   }
 
@@ -2809,7 +2825,7 @@ export class RemoteHostSession {
     if (!reply?.ok) return reply ?? refuse("uncertain");
     const status = statusSchema("AGENT_PROMPT").safeParse(reply.result);
     if (!status.success || (status.data.state === "unconfirmed" && status.data.operationId !== operationId))
-      return this.malformed() ?? refuse("invalid-response");
+      return this.malformed("AGENT_PROMPT") ?? refuse("invalid-response");
     const { state } = status.data;
     if (state === "unconfirmed") return reply;
     await queue.noteReceipt(scope, operationId);
@@ -2878,7 +2894,7 @@ export class RemoteHostSession {
       if (stale) return stale;
       if (!reply) return refuse("uncertain");
       if (reply.ok && !OPERATION_RESULTS.AGENT_PROMPT.safeParse(reply.result).success)
-        return this.malformed() ?? refuse("invalid-response");
+        return this.malformed("AGENT_PROMPT") ?? refuse("invalid-response");
       if (reply.reason === "outcome-unknown") await queue.noteReceipt(scope, operationId);
       if (reply.started === false) {
         await queue.restoreUnsent(scope, operationId);
@@ -3014,7 +3030,7 @@ export class RemoteHostSession {
     if (result.ok) {
       const parsed = OPERATION_RESULTS[operation].safeParse(result.result);
       // A success without its result, or about another id, is no conclusion: the send stays uncertain.
-      if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data, operationId)) return this.malformed() ?? uncertain;
+      if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data, operationId)) return this.malformed(operation) ?? uncertain;
       this.controller.settleSend(operationId);
       if (this.options.alive()) this.learnPrepared(request, parsed.data);
       if (MAKES_WORKSPACE.has(operation) && this.options.alive())
@@ -3093,7 +3109,7 @@ export class RemoteHostSession {
     const parsed = statusSchema(operation).safeParse(result.result);
     if (!parsed.success || (parsed.data.state === "unconfirmed" && parsed.data.operationId !== operationId) ||
       (parsed.data.state === "succeeded" && !answersRequest(operation, request.destination, send.params, parsed.data.result, operationId)))
-      return this.malformed() ?? refuse("invalid-response");
+      return this.malformed(operation) ?? refuse("invalid-response");
     const status = parsed.data;
     // A retry since this lookup was asked makes its answer stale; a held receipt never reads as unconfirmed again.
     if (this.controller.uncertain.get(operationId) !== send || lookup < send.applied) return refuse("superseded");
@@ -3171,7 +3187,7 @@ export class RemoteHostSession {
       const page = BoundWindowSchema.safeParse(result.result);
       if (!page.success || target?.kind !== "workspace" || page.data.chatId !== asked.chatId ||
           page.data.binding.workspaceId !== target.workspaceId || page.data.binding.repositoryId !== repository)
-        return this.malformed() ?? refuse("invalid-response");
+        return this.malformed(operation) ?? refuse("invalid-response");
       const { binding, ...window } = page.data;
       // The workspace UUID and chat can survive a remap while this page is in transit.
       const checked = await this.read("workspace.get", target, {
@@ -3187,7 +3203,7 @@ export class RemoteHostSession {
     const schema = discover ? PromptWorkspaceSchema : (this.announcedAgentSessions ? AGENT_SESSION_READ_RESULTS : READ_RESULTS)[operation];
     const parsed = schema.safeParse(result.result);
     if (!parsed.success || (discover && (parsed.data as z.infer<typeof PromptWorkspaceSchema>).promptTarget.chatId !== prompt.chatId) ||
-        !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
+        !answersRequest(operation, target, asked, parsed.data)) return this.malformed(operation) ?? refuse("invalid-response");
     if (operation === "chats.titleSeeds" || operation === "chats.summariesForFolder") {
       const page = parsed.data as RemoteHistoryResult;
       const rows = "seeds" in page ? page.seeds : page.summaries;
@@ -3217,7 +3233,7 @@ export class RemoteHostSession {
     if (!result || result.reason === "not-available") return refuse("no-answer");
     if (!result.ok) return result;
     const catalog = OperationCatalogSchema.safeParse(result.result);
-    return catalog.success ? { ok: true, result: catalog.data } : this.malformed() ?? refuse("invalid-response");
+    return catalog.success ? { ok: true, result: catalog.data } : this.malformed(REMOTE_OPERATION_CATALOG_READ) ?? refuse("invalid-response");
   }
 
   /**
@@ -3257,7 +3273,7 @@ export class RemoteHostSession {
     if (!result) return refuse("uncertain");
     if (!result.ok) return result;
     const parsed = AnsweredSchema.safeParse(result.result);
-    if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
+    if (!parsed.success) return this.malformed("answer") ?? refuse("invalid-response");
     this.retirePrompt(requestId);
     return { ok: true, result: parsed.data };
   }
@@ -3284,7 +3300,7 @@ export class RemoteHostSession {
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
     const parsed = PendingResultSchema.safeParse(result.result);
-    if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
+    if (!parsed.success) return this.malformed("pending") ?? refuse("invalid-response");
     // The host may have read its list before a turn finished or a prompt was answered here: those stay retired.
     const requests = parsed.data.requests.filter(request => !retired.has(request.requestId));
     if (this.options.alive()) this.reconcilePrompts(requests, askedAt);

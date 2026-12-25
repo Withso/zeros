@@ -179,6 +179,13 @@ describe("alerts for work on another computer", () => {
   });
 });
 
+it("says once in the app's log why it ended all connections, and nothing without any", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); onTestFinished(() => { warn.mockRestore(); });
+  const { service } = await connected(), said = () => warn.mock.calls.flat();
+  service.setEnabled(OWNER, false); service.setEnabled(OWNER, true); service.contentsEnded(OWNER.contents);
+  expect(said()).toEqual(["[remote-hosts] connection ended here computer=all reason=turned-off"]);
+});
+
 describe("work that an agent there wants to hand to another computer", () => {
   const TOWER = uuid(55), ME = uuid(34);
   const there: HandoverComputer = { computer: TOWER, name: "tower", online: true, takesWork: "asks", repositories: [], agents: [] };
@@ -213,6 +220,17 @@ describe("work that an agent there wants to hand to another computer", () => {
     expect(await done).toEqual({ state: "started", workspaceId: uuid(56), chatId: uuid(57) });
     expect(w.deliver.mock.calls.map(([, agreed]) => agreed)).toEqual([false, true]);
     expect([w.cards(), w.open.size, await w.service.pressHandout(OWNER, askId, true)]).toEqual([[], 0, { ok: true, result: "over" }]);
+  });
+
+  it("tells a computer that can't be read now from one that doesn't know this", async () => {
+    const w = await world(), { asks, takes, carries } = w.service.handoverHosts(), read = vi.spyOn(w.service, "read");
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([{ follows: true, cloud: true }, true, true]);
+    for (const reason of ["no-answer", "revalidating", "not-connected"]) {
+      read.mockResolvedValue({ ok: false, reason } as never);
+      expect([await asks(HOST), await takes(HOST), await carries(HOST)], reason).toEqual([undefined, null, null]);
+    }
+    read.mockResolvedValue({ ok: false, reason: "not-available" } as never);
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([null, false, false]);
   });
 
   it("shows after a pause exactly what still waits", async () => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { HandoutAsk, HandoutCard, HandoutDraft } from "../../../shared/agent-handout";
 import type { HandoverChat, HandoverComputer, HandoverSent, HandoverStopped } from "../../../shared/agent-handover";
 import type { AgentHandoverControl } from "../agent-handover-control";
@@ -12,7 +12,8 @@ const draft = (computerId: string, change: Partial<HandoutDraft> = {}): HandoutD
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 /** LAPTOP and TOWER are the person's own, OFFICE and LAB belong to one organization, FAR to another. */
-async function setup(offers: { follows: boolean; cloud: boolean } | null = { follows: true, cloud: true }) {
+type Offers = { follows: boolean; cloud: boolean } | null | undefined;
+async function setup(offers: Offers = { follows: true, cloud: true }) {
   const clock = { now: 1_000 };
   let person: { accountId: string } | null = { accountId: ME }, go = true, waiting: HandoutAsk[] = [];
   const owners = new Map<string, string | null>([[LAPTOP, null], [TOWER, null], [OFFICE, ORG], [LAB, ORG], [FAR, OTHER_ORG]]);
@@ -28,10 +29,11 @@ async function setup(offers: { follows: boolean; cloud: boolean } | null = { fol
   const zeros = vi.fn(async (): Promise<ReadonlyMap<string, string | null> | undefined> => new Map(owners));
   const computers = vi.fn<AgentHandoverControl["computers"]>(async carried => rows.filter(row => !carried || carried.may(row.hostId)).map(row => ({ computer: row.hostId, name: row.name, online: true, takesWork: "asks", repositories: [], agents: [] })));
   const cloud = { entitled: true, read: vi.fn<CloudHandovers["read"]>(async () => ({ state: "idle", revision: "1", messages: [] })), stop: vi.fn<CloudHandovers["stop"]>(async (): Promise<HandoverStopped> => ({ result: "ended" })) };
-  const carrier = new HandoutCarrier({ hosts: { list: () => rows, read: read as never }, person: () => person, offers: async () => offers, owners: zeros, now: () => clock.now,
+  const offered = vi.fn(async (_hostId: string): Promise<Offers> => offers), said: string[] = [];
+  const carrier = new HandoutCarrier({ hosts: { list: () => rows, read: read as never }, person: () => person, offers: offered, log: line => { said.push(line); }, owners: zeros, now: () => clock.now,
     control: { deliver, computers, carriedCloud: () => cloud.entitled ? cloud : null }, cards: { show: card => { shown.push(card); }, over: id => { over.push(id); } } });
   const ask = async (hostId: string, what: object) => { const askId = randomUUID(); carrier.frame(hostId, { type: "handout", ask: { askId, ...what } }); await tick(); return { askId, answer: () => answers.find(row => row.askId === askId)?.answer }; };
-  return { carrier, cloud, clock, zeros, computers, owners, rows, deliver, read, answers, shown, over, ask, wait: (asks: HandoutAsk[]) => { waiting = asks; }, refuse: () => { go = false; }, become: (next: typeof person) => { person = next; } };
+  return { carrier, offered, said, cloud, clock, zeros, computers, owners, rows, deliver, read, answers, shown, over, ask, wait: (asks: HandoutAsk[]) => { waiting = asks; }, refuse: () => { go = false; }, become: (next: typeof person) => { person = next; } };
 }
 
 describe("an app that carries work for another computer", () => {
@@ -40,8 +42,52 @@ describe("an app that carries work for another computer", () => {
     await older.ask(LAPTOP, { kind: "places" }); await older.ask(LAPTOP, { kind: "send", draft: draft(TOWER) });
     expect([older.read.mock.calls, older.deliver.mock.calls]).toEqual([[], []]);
     const s = await setup(); s.owners.delete(LAPTOP); await s.carrier.connected(LAPTOP);
-    expect([(await s.ask(LAPTOP, { kind: "places" })).answer(), (await s.ask(LAPTOP, { kind: "send", draft: draft(TOWER) })).answer()]).toEqual([{ places: [] }, { sent: { state: "elsewhere" } }]);
+    expect([(await s.ask(LAPTOP, { kind: "places" })).answer(), (await s.ask(LAPTOP, { kind: "send", draft: draft(TOWER) })).answer()]).toEqual([{ unlisted: true }, { sent: { state: "elsewhere" } }]);
     expect(s.deliver).not.toHaveBeenCalled();
+  });
+
+  it("asks a computer again while its line stands, until it says whether its agents hand work on", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); onTestFinished(() => { vi.useRealTimers(); });
+    const s = await setup(), opens = () => s.read.mock.calls.filter(([, operation]) => operation === "handout.open").length, answers = s.read.getMockImplementation()!;
+    s.offered.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("lost"));
+    s.read.mockImplementationOnce(async () => ({ ok: false, reason: "no-answer" }) as never);
+    void s.carrier.connected(LAPTOP); await tick();
+    expect((await s.ask(LAPTOP, { kind: "places" })).answer()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_000); expect([s.offered.mock.calls.length, opens()]).toEqual([2, 0]);
+    // It offers it now, but its waiting questions didn't arrive.
+    await vi.advanceTimersByTimeAsync(2_000); expect([s.offered.mock.calls.length, opens()]).toEqual([3, 1]);
+    await vi.advanceTimersByTimeAsync(5_000); expect([s.offered.mock.calls.length, opens()]).toEqual([4, 2]);
+    expect((await s.ask(LAPTOP, { kind: "places" })).answer()!.places).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(600_000); expect(s.offered).toHaveBeenCalledTimes(4);
+    const id = LAPTOP.slice(0, 8); expect(s.said).toEqual([`${id} hears later that this app carries work: what it offers couldn't be read.`, `${id} hears later that this app carries work: it didn't take it.`]);
+    // After a pause the same: what was open stays open.
+    s.read.mockImplementationOnce(async () => ({ ok: false, reason: "no-answer" }) as never).mockImplementation(answers);
+    await s.carrier.again(LAPTOP); expect((await s.ask(LAPTOP, { kind: "places" })).answer()!.places).toHaveLength(4);
+  });
+
+  it("stops asking with the line, starts anew with the next one, and never asks an older computer twice", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); onTestFinished(() => { vi.useRealTimers(); });
+    const s = await setup(); s.offered.mockResolvedValue(undefined); s.become(null);
+    void s.carrier.connected(LAPTOP); await tick(); expect([s.offered.mock.calls.length, s.said]).toEqual([0, [`${LAPTOP.slice(0, 8)} hears later that this app carries work: nobody is signed in.`]]);
+    s.become({ accountId: ME }); await vi.advanceTimersByTimeAsync(1_000); expect(s.offered).toHaveBeenCalledTimes(1); s.carrier.gone(LAPTOP);
+    await vi.advanceTimersByTimeAsync(600_000); expect(s.offered).toHaveBeenCalledTimes(1);
+    void s.carrier.connected(LAPTOP); await tick(); void s.carrier.connected(LAPTOP); await vi.advanceTimersByTimeAsync(1_000);
+    expect(s.offered).toHaveBeenCalledTimes(4);
+    // After 1, 2, 5 and 10 seconds, then every 30.
+    s.offered.mockClear(); const at: number[] = [], from = 1; for (let second = from; second <= 80; second++) { await vi.advanceTimersByTimeAsync(1_000); if (s.offered.mock.calls.length > at.length) at.push(second); }
+    expect(at).toEqual([2, 7, 17, 47, 77]);
+    s.offered.mockResolvedValue(null); await vi.advanceTimersByTimeAsync(30_000); s.offered.mockClear();
+    await vi.advanceTimersByTimeAsync(600_000); expect(s.offered).not.toHaveBeenCalled();
+  });
+
+  it("says once in the app's log why a computer hears of no others", async () => {
+    const s = await setup(), id = LAPTOP.slice(0, 8); await s.carrier.connected(LAPTOP);
+    const places = async () => { s.clock.now += 60_000; return (await s.ask(LAPTOP, { kind: "places" })).answer(); };
+    s.zeros.mockRejectedValueOnce(new Error("private words")).mockResolvedValueOnce(undefined); s.owners.delete(LAPTOP);
+    expect([await places(), await places(), await places(), await places()]).toEqual([{ away: true }, { away: true }, { unlisted: true }, { unlisted: true }]);
+    s.owners.set(LAPTOP, null); expect((await places())!.places).toHaveLength(4);
+    s.computers.mockRejectedValueOnce(new TypeError("private words")); await places();
+    expect(s.said).toEqual([`${id} can't be told of other computers: Zeros' list couldn't be read.`, `${id} can't be told of other computers: Zeros' list doesn't have it.`, `${id} can't be told of other computers: TypeError.`]);
   });
 
   it("asks Zeros once a minute at most, however often a computer asks, and sooner only for one that is new", async () => {
@@ -65,10 +111,17 @@ describe("an app that carries work for another computer", () => {
 
   it("goes nowhere while Zeros can't be reached, and asks again soon", async () => {
     const s = await setup(); await s.carrier.connected(LAPTOP); s.zeros.mockRejectedValue(new Error("offline"));
-    const named = async () => (await s.ask(LAPTOP, { kind: "places" })).answer()!.places!.length;
-    expect([await named(), await named(), s.zeros.mock.calls.length]).toEqual([0, 0, 1]);
+    const named = async () => { const answer = (await s.ask(LAPTOP, { kind: "places" })).answer()!; return answer.places?.length ?? answer; };
+    // It says so. An empty list would say that there are none.
+    expect([await named(), await named(), s.zeros.mock.calls.length]).toEqual([{ away: true }, { away: true }, 1]);
     s.zeros.mockResolvedValue(new Map(s.owners)); s.clock.now += 10_000;
     expect([await named(), s.zeros.mock.calls.length]).toEqual([4, 2]);
+  });
+
+  it("says at once that it can't read the list, instead of leaving that computer to wait", async () => {
+    const s = await setup(); await s.carrier.connected(LAPTOP); s.computers.mockRejectedValueOnce(new Error("signed out"));
+    expect((await s.ask(LAPTOP, { kind: "places" })).answer()).toEqual({ away: true });
+    expect((await s.ask(LAPTOP, { kind: "places" })).answer()!.places).toHaveLength(4);
   });
 
   it("names every other computer to one of the person's own, and to an organization's only that organization's", async () => {

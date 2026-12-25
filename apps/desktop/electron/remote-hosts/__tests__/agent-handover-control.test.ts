@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentHandoverSchema, type AgentHandover } from "@zeros/protocol/agent-handover";
-import { handoverFrom, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverSent, type HandoverStopped } from "../../../shared/agent-handover";
+import { HANDOVER_RESULTS, handoverFrom, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverSent, type HandoverStopped } from "../../../shared/agent-handover";
 import { AgentHandoverControl, type HandoverHosts, handoverAlways } from "../agent-handover-control";
 
 const ACCOUNT = randomUUID(), THIS = randomUUID(), HOST = randomUUID(), AWAY = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), ORGANIZATION = randomUUID();
@@ -168,6 +168,37 @@ describe("the way from the engine to another computer", () => {
     expect((await ask({ action: "computers" }))?.data).toMatchObject([{ takesWork: "no", agents: [] }, {}]);
   });
 
+  it("answers with all of them after five seconds when one never does, and says which one that was", async () => {
+    vi.useFakeTimers(); onTestFinished(() => { vi.useRealTimers(); });
+    const { ask, control, hosts } = setup(), [server] = hosts.list(), SLOW = randomUUID(), read = vi.mocked(hosts.read), before = read.getMockImplementation()!;
+    hosts.list = () => [server!, { ...server!, hostId: SLOW, name: "Lab" }, { ...server!, hostId: AWAY, name: "Tower" }];
+    read.mockImplementation((host, ...rest) => host === SLOW ? new Promise(() => {}) : before(host, ...rest));
+    const listed = ask({ action: "computers" }), carried = control.computers({ own: true, may: () => true, cloud: { organization: null } }), at = Date.now();
+    let after = 0; void listed.then(() => { after = Date.now() - at; });
+    await vi.advanceTimersByTimeAsync(4_999); expect(after).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    const note = "It didn't answer just now. Try again in a moment.", three = [{ name: "Server", takesWork: "asks", agents: ["claude"] }, { computer: SLOW, name: "Lab", online: true, takesWork: "no", agents: [], note }, { name: "Tower", takesWork: "asks" }];
+    expect([(await listed)?.data, after]).toMatchObject([three, 5_000]); expect(await carried).toMatchObject(three);
+    expect(HANDOVER_RESULTS.computers.safeParse(await carried).success).toBe(true);
+  });
+
+  it("doesn't take a computer that can't be read now for an older one", async () => {
+    const { ask, hosts } = setup(); vi.mocked(hosts.takes).mockResolvedValue(null);
+    expect((await ask({ action: "computers" }))?.data).toMatchObject([{ name: "Server", takesWork: "no", note: "It didn't answer just now. Try again in a moment." }, { name: "Mac mini" }]);
+    expect((await ask({ action: "send", draft: draft(), agreed: true }))?.data).toEqual({ state: "failed", message: "Server didn't answer. Nothing was started there." });
+    expect(hosts.operate).not.toHaveBeenCalled();
+    vi.mocked(hosts.takes).mockResolvedValue(false); expect(((await ask({ action: "computers" }))?.data as HandoverComputer[])[0]).not.toHaveProperty("note");
+  });
+
+  it("says of Cloud too that it didn't answer, since an agent would take a list without it for a no", async () => {
+    const { ask, cloud, control } = setup(), row = { computer: "cloud", name: "Cloud", online: true, takesWork: "no", repositories: [], agents: [], note: "It didn't answer just now. Try again in a moment." };
+    cloud.row.mockRejectedValue(new Error("offline"));
+    expect(((await ask({ action: "computers" }))?.data as HandoverComputer[]).at(-1)).toEqual(row);
+    expect(await control.computers({ own: false, may: () => false, cloud: { organization: ORGANIZATION } })).toEqual([row]);
+    // Without a way there it still isn't named.
+    cloud.row.mockResolvedValue(null); expect((await ask({ action: "computers" }))?.data).toHaveLength(2);
+  });
+
   it("tells an agent what the person chose there, and still that a computer asks when it can't say", async () => {
     const { ask, control, hosts } = setup(), WEB = { projectId: "web", revision: null }, APP = { projectId: "app", revision: null }, read = vi.mocked(hosts.read), before = read.getMockImplementation()!;
     const says = async (setting: object | null, change: object = {}) => {
@@ -292,7 +323,7 @@ describe("the way from the engine to another computer", () => {
     const carried = { own: false, may: () => false, cloud: { organization: ORGANIZATION } };
     expect((await control.computers(carried)).map(({ computer }) => computer)).toEqual(["cloud"]);
     expect(await control.deliver(work, true, carried)).toMatchObject({ state: "started" });
-    expect([cloud.row.mock.calls, cloud.deliver.mock.calls.at(-1)]).toEqual([[[ORGANIZATION, 2_000]], [work, true, ORGANIZATION]]);
+    expect([cloud.row.mock.calls, cloud.deliver.mock.calls.at(-1)]).toEqual([[[ORGANIZATION, 10_000]], [work, true, ORGANIZATION]]);
     expect(control.carriedCloud()).toBe(cloud); expect(hosts.operate).not.toHaveBeenCalled();
   });
 
