@@ -44,7 +44,7 @@ it("folds what lies deeper and counts all of it", () => {
 });
 
 it("opens one layer, with its own styles", () => {
-  expect(look('<main data-oid="root"><p data-oid="text">Text</p></main>', { styles: { gap: "8px" } }).split("\n")[1]).toBe(" #root main L1 {gap: 8px}");
+  expect(look('<main data-oid="root"><p data-oid="text">Text</p></main>', { styles: { gap: "8px" } })!.split("\n")[1]).toBe(" #root main L1 {gap: 8px}");
   expect(look(HOME, { target: "hero", depth: 1, styles: { display: "flex" } })).toBe([
     `${FILE}#hero`, '#hero section name="Hero" L5 {display: flex}', ' #title h1 "Build today" +1 L6', " #send zd-button +1 L7",
   ].join("\n"));
