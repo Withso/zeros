@@ -377,9 +377,11 @@ describe("KeyedAsyncCache", () => {
     const version = () => cache.peekSnapshot("workspace").invalidationVersion;
     cache.patchData("workspace", "changed");
     expect(version()).toBe(0);
+    expect(cache.owesRead("workspace")).toBe(false);
     // Nobody shows the key, so nothing reads it yet.
     cache.invalidate("workspace");
     cache.patchData("workspace", "changed while stale");
+    expect(cache.owesRead("workspace")).toBe(true);
     const answers = [deferred<string>(), deferred<string>()];
     const fetcher = vi.fn(() => answers[fetcher.mock.calls.length - 1]!.promise);
     const load = () => cache.load("workspace", fetcher, { maxAgeMs: 60_000 });
@@ -400,11 +402,13 @@ describe("KeyedAsyncCache", () => {
     await first;
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
     expect(cache.peekSnapshot("workspace").data).toBe("changed again");
+    expect(cache.owesRead("workspace")).toBe(true);
     expect(settled).not.toHaveBeenCalled();
     answers[1]!.resolve("everything");
     await expect(Promise.all(next)).resolves.toEqual(["everything", "everything"]);
     await settling;
     expect(cache.peekSnapshot("workspace")).toMatchObject({ data: "everything", refreshing: false });
+    expect(cache.owesRead("workspace")).toBe(false);
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 

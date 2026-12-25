@@ -1480,20 +1480,34 @@ export function observeDesignDirectory(workspaceId: string, snapshot: DesignWork
   ui.bindDirectory(workspaceId, snapshot.directoryId);
 }
 
+/** A write's answer names every frame and the newest styles, but no warnings of
+ * the frames it did not touch. When it ends a read that was to bring those,
+ * the frames on the canvas are linted again with their preparation, keeping
+ * their rows until then, and the rest start unchecked, as after that read. */
+function withOwedLint(workspaceId: string, next: DesignWorkspaceSnapshotWire): DesignWorkspaceSnapshotWire {
+  const preparation = next.preparation!, current = new Set(preparation.current);
+  const demanded = new Set(designFramePreparation.demanded(workspaceId));
+  const relint = next.lint.checkedFiles.filter((file) => !current.has(file) && demanded.has(file));
+  const kept = new Set([...current, ...relint]);
+  return { ...next, lint: { ...next.lint, checkedFiles: next.lint.checkedFiles.filter((file) => kept.has(file)),
+    violations: next.lint.violations.filter((row) => kept.has(row.file) || RUNTIME_AUDIT_RULE_IDS.has(row.ruleId)) },
+    preparation: { ...preparation, ...(relint.length ? { relint } : {}) } };
+}
+
 function publishDesignWorkspaceSnapshot(
   workspaceId: string,
   next: DesignWorkspaceSnapshotWire,
+  { partial = false } = {},
 ): DesignWorkspaceSnapshotWire {
   const previous = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
   next = projectDesignMutationSnapshot(previous, next);
+  if (!partial && next.preparation && designWorkspaceSnapshotCache.owesRead(workspaceId)) next = withOwedLint(workspaceId, next);
   if ((pendingLocalMutationByWorkspace.get(workspaceId)?.depth ?? 0) > 0) {
     rememberAdvancedFrameRuntimeAudits(workspaceId, previous, next);
   }
   const retained = applyRetainedRuntimeAuditViolations(workspaceId, next);
   const stable = stabilizeDesignWorkspaceSnapshot(previous, retained);
-  // With a preparation it vouches only for the frames named current, and never
-  // for the other frames' warnings: a read under way still has to bring those.
-  if (stable.preparation) designWorkspaceSnapshotCache.patchData(workspaceId, stable);
+  if (partial) designWorkspaceSnapshotCache.patchData(workspaceId, stable);
   else designWorkspaceSnapshotCache.setData(workspaceId, stable);
   // Pages the engine no longer matches stay visible as last confirmed while a
   // replacement read fetches them.
@@ -1591,7 +1605,7 @@ function publishPreparedFrameAudit({ workspaceId, frame, sourceVersion, director
     violations: [...current.lint.violations.filter((row) => row.file !== frame || !RUNTIME_AUDIT_RULE_IDS.has(row.ruleId)), ...violations],
   } };
   // An unchanged audit would still notify every subscriber of the cache.
-  if (stabilizeDesignWorkspaceSnapshot(current, next) !== current) publishDesignWorkspaceSnapshot(workspaceId, next);
+  if (stabilizeDesignWorkspaceSnapshot(current, next) !== current) publishDesignWorkspaceSnapshot(workspaceId, next, { partial: true });
 }
 
 /** Replace a carried runtime audit only after the browser's exact new

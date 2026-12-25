@@ -227,7 +227,7 @@ it.each([
     engine.set("frame-0.html", "d".repeat(24));
     named("frame-0.html");
   } },
-  ...["personal", "cloud://organization/workspace"].map(shown => ({ name: `an edit is answered in ${shown}`, shown, answer: 1, act: (engine: Map<string, string>) => {
+  ...["personal", "cloud://organization/workspace"].map(shown => ({ name: `an edit is answered in ${shown}`, shown, answer: 1, reads: 1, act: (engine: Map<string, string>) => {
     engine.set("frame-1.html", "d".repeat(24));
     primeDesignWorkspaceSnapshot(shown, writeAck(prepared(20), "frame-1.html", "d".repeat(24)));
   } })),
@@ -275,9 +275,40 @@ it.each([
       expect(data!.frames.map(frame => [frame.file, frame.sourceVersion])).toEqual([...engine]);
       expect(data!.lint.violations).toHaveLength(rows);
     });
-    // An audit waits for the read; a change or an edit sends it back to its start.
+    // An audit waits for the read, an edit's answer ends it, a named change sends it back to its start.
     expect(producer.navigation).toHaveBeenCalledTimes(reads);
   } finally { stop(); }
+});
+
+it("prepares and lints the other frames at once when an edit is answered during a page read", async () => {
+  const before = prepared(20);
+  const files = before.frames.map(frame => frame.file);
+  designWorkspaceSnapshotCache.setData(workspaceId, { ...before, lint: { ...before.lint, checkedFiles: files,
+    violations: [lintRow("frame-3.html", "unknown-class", "shown"), lintRow("frame-19.html", "unknown-class", "out of view")] } });
+  let endRead!: () => void;
+  producer.navigation.mockImplementation(() => new Promise(resolve => { endRead = () => resolve(before); }));
+  let endBatch!: () => void;
+  const batch = new Promise<void>(resolve => { endBatch = resolve; });
+  producer.prepare.mockImplementation(async (_workspace: string, _directory: string, _revision: string, asked: string[], lintFiles: string[] = []) => {
+    await batch;
+    return { catalogRevision: revision, errors: [], lint: { checkedFiles: lintFiles, violations: [] }, frames: before.frames.filter(frame => asked.includes(frame.file)) };
+  });
+  designFramePreparation.setDemand(token, { workspaceId, files: files.slice(0, 10) });
+  designWorkspaceSnapshotCache.invalidate(workspaceId);
+  const read = designWorkspaceSnapshotCache.load(workspaceId, () => fetchDesignWorkspaceSnapshot(workspaceId)).catch(() => {});
+  await vi.waitFor(() => expect(producer.navigation).toHaveBeenCalledTimes(1));
+  primeDesignWorkspaceSnapshot(workspaceId, writeAck(before, "frame-1.html", "d".repeat(24)));
+  designFramePreparation.resume();
+  const rows = () => designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!.lint.violations.map(row => row.file);
+  // A shown frame keeps its warning until it is linted again.
+  expect(rows()).toEqual(["frame-3.html"]);
+  endBatch();
+  await vi.waitFor(() => expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!.preparation!.current).toHaveLength(10));
+  expect(rows()).toEqual([]);
+  expect(producer.navigation).toHaveBeenCalledTimes(1);
+  endRead();
+  await read;
+  expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!.preparation!.current).toHaveLength(10);
 });
 
 it("still re-reads everything on opening when a frame changed after a refresh nobody was there for", async () => {
