@@ -1709,6 +1709,8 @@ export class LocalOrchestrationService {
   private async chatCancel(ctx: CallContext, args: LocalArgs<"chat.cancel">) {
     const { chat } = this.visibleChat(ctx, args.chat);
     if (chat.id === ctx.scope.chatId) throw new LocalOrchestrationError("USAGE", "Use your own Stop; a chat cannot cancel itself.");
+    // Also between two turns: what it had handed on would wake it again after its own requester ended it.
+    this.results.stopped(chat.id);
     const outcome = await this.ports.cancelTurn(chat.id);
     this.changed(chat.id);
     return { chatId: chat.id, link: this.chatLink(chat.id), outcome };
