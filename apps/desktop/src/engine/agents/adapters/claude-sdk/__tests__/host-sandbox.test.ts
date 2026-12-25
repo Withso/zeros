@@ -51,6 +51,17 @@ describe("a host's Claude sandbox", () => {
     expect(claudeHostSandbox([netrc], checkout).filesystem?.allowRead).toBeUndefined();
   });
 
+  it("shows a folder in the profile only to commands, and only to read, also to a checkout outside of it", () => {
+    const shown = path.join(profile, "runtime", "agent-shells");
+    mkdirSync(shown);
+    for (const at of [checkout, repo]) {
+      const { filesystem } = claudeHostSandbox([profile], at, [shown]);
+      expect(filesystem?.denyRead).toEqual([profile]);
+      expect(filesystem?.allowRead).toEqual(at === checkout ? [checkout, shown] : [shown]);
+      expect(filesystem?.denyWrite).toContain(shown);
+    }
+  });
+
   it("denies Claude's own file tools every hidden path, but never the checkout", () => {
     const rules = claudeHostDenyRules([profile], checkout);
     expect(rules).toContain(`Read(${rulePath(path.join(profile, "unlock-key"))})`);

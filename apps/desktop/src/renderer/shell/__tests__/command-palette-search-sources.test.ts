@@ -14,6 +14,7 @@ import {
 } from "../command-palette-model";
 import {
   MESSAGE_SEARCH_CLOUD_WORKSPACES,
+  MESSAGE_SEARCH_REMOTE_WORKSPACES,
   messageSearchPlan,
   searchPaletteMessages,
 } from "../command-palette-messages";
@@ -237,6 +238,59 @@ describe("message search", () => {
       search,
     );
     expect(down).toEqual({ hits: [], failed: true });
+  });
+
+  describe("on other computers", () => {
+    const at = (n: number) => remoteWorkspaceKey({ ...target, workspaceId: `bbbbbbbb-bbbb-4bbb-8bbb-${String(n).padStart(12, "0")}` });
+    const chatId = remoteScopedId(target, "cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+    const hit = (id: string, createdAt: number) => ({ chatId: id, msgId: `m${createdAt}`, payload: JSON.stringify({ text: "the flaky test" }), createdAt });
+
+    it("asks for the newest workspaces that a computer can answer for, each by its key", () => {
+      const rows = Array.from({ length: MESSAGE_SEARCH_REMOTE_WORKSPACES + 2 }, (_, n) => ({ key: at(n), updatedAt: n }));
+      expect(messageSearchPlan("ab", [], rows)).toBeNull();
+      const plan = messageSearchPlan("flaky", [], [...rows, { key: at(99), updatedAt: null }])!;
+      expect([plan.local, plan.cloudFolders, plan.remoteFolders]).toEqual([false, [], rows.slice(2).reverse().map(({ key }) => key)]);
+    });
+
+    it("shows what is found here at once, and then a computer's hits with the chat's name from there", async () => {
+      let answer!: () => void;
+      const slow = new Promise<void>((resolve) => { answer = resolve; }), here: string[][] = [];
+      const search = vi.fn(async (_query: string, _limit: number, folder?: string) => {
+        if (!folder) return [hit("local-chat", 1)];
+        await slow;
+        return folder === at(1) ? [hit(chatId, 2)] : [];
+      });
+      const chatsOf = vi.fn(async (folder: string) => [chat(chatId, folder, { title: "Tests that fail now and then" })]);
+      const done = searchPaletteMessages({ query: "flaky", local: true, cloudFolders: [], remoteFolders: [at(1), at(2)] }, search, { chatsOf, onHere: (hits) => here.push(hits.map((found) => found.chatId)) });
+      await vi.waitFor(() => expect(here).toEqual([["local-chat"]]));
+      answer();
+      const result = await done, row = workspace("there", { id: at(1), path: at(1), repoRoot: at(1), repoSlug: at(1) });
+      expect(search.mock.calls).toEqual([["flaky", 40], ["flaky", 10, at(1)], ["flaky", 10, at(2)]]);
+      // Only a workspace with a hit is asked for its chats' names.
+      expect([chatsOf.mock.calls, result.failed, result.missed]).toEqual([[[at(1)]], false, undefined]);
+      const entries = messagePaletteEntries(result.hits, [chat("local-chat", local.path)], [local, row], [local, row]);
+      expect(entries.map((entry) => [entry.label, entry.target])).toEqual([
+        ["Tests that fail now and then", { type: "chat", chatId, folder: at(1), workspace: row }],
+        ["local-chat", { type: "chat", chatId: "local-chat", folder: local.path, workspace: local }],
+      ]);
+    });
+
+    it("says when a computer didn't answer, and keeps the rest", async () => {
+      const search = vi.fn(async (_query: string, _limit: number, folder?: string) => {
+        if (folder) throw new Error("offline");
+        return [hit("local-chat", 1)];
+      });
+      const chatsOf = async () => [];
+      expect(await searchPaletteMessages({ query: "flaky", local: true, cloudFolders: [], remoteFolders: [at(1)] }, search, { chatsOf })).toMatchObject({ failed: false, missed: true, hits: [{ chatId: "local-chat" }] });
+      expect(await searchPaletteMessages({ query: "flaky", local: false, cloudFolders: [], remoteFolders: [at(1)] }, search, { chatsOf })).toEqual({ hits: [], failed: true, missed: true });
+    });
+
+    it("finds a chat there by its name, and not by the letters of its key", () => {
+      const row = workspace("there", { id: at(1), path: at(1), repoRoot: at(1), repoSlug: at(1), branch: "zeros/fix", title: "boston" });
+      const entries = chatPaletteEntries([chat(chatId, at(1), { title: "Fix the login" })], [row], [row], NOW);
+      const found = (query: string) => selectPaletteEntries(entries, "chats", query).length;
+      expect([found("login"), found("remote"), found("bbbb")]).toEqual([1, 0, 0]);
+    });
   });
 
   it("shows one row per visible chat, newest first, with the matching line", () => {

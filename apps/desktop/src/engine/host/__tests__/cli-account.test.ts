@@ -1708,7 +1708,7 @@ it("names the login's end at each mirror start, and once a day while a service m
     } })).toBe(0);
     expect(lines.filter(line => line === notice)).toHaveLength(expected);
   }
-}, onWindows ? 240_000 : undefined);
+}, onWindows ? 240_000 : 60_000);
 
 it("says when Zeros sign-in is briefly unavailable to a one-time command", async () => {
   const { run, deps, lines } = setup();

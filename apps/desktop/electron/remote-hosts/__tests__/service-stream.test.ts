@@ -291,7 +291,7 @@ describe("chats kept on this device", () => {
     return { ...world, chat, seen, open, read: () => service.savedHistory(OWNER, chat), save: (under = seen) => service.saveHistory(OWNER, chat, under, page, names) };
   }
   const listed = (workspaceId: string, name = "zeros/fix") =>
-    ({ workspaceId, name, repository: { repositoryId: "web", name: "website" }, github: "acme/web", projectId: uuid(80), updatedAt: 7 });
+    ({ workspaceId, name, repository: { repositoryId: "web", name: "website" }, github: "acme/web", projectId: uuid(80), status: "in-review", updatedAt: 7 });
   const names = {
     workspace: { title: "Fix it", branch: "zeros/fix", repository: { repositoryId: "web", name: "web" } },
     chat: { title: "First", agentId: "opencode", updatedAt: 7 }, github: "acme/web",

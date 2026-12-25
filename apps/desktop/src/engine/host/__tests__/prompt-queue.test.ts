@@ -7,7 +7,8 @@ class Store implements HostPromptStore {
   outcomes = new Map<string, PromptStatus>();
   load() { return structuredClone([...this.chats.values()]); }
   status(id: string) { return this.outcomes.get(id); }
-  save(key: string, state: QueueState | null, changes: PromptStatus[]) {
+  save(key: string, state: QueueState | null, changes: PromptStatus[], record?: () => void) {
+    record?.();
     if (state) this.chats.set(key, structuredClone(state));
     else this.chats.delete(key);
     for (const change of changes) this.outcomes.set(change.sender.operationId, change);
@@ -21,11 +22,11 @@ const prompt = (text: string, from = sender()): HostPrompt => ({
   choice: { modeId: null, modelId: null },
 });
 
-function boot(store = new Store(), allowed = (_message: HostPrompt) => true) {
+function boot(store = new Store(), allowed = (_message: HostPrompt) => true, denied = (_message: HostPrompt) => {}) {
   const starts: string[] = [];
   const interrupted = vi.fn();
   const queue = new HostPromptQueue(store, {
-    allowed, interrupted, publish: vi.fn(), newId: randomUUID,
+    allowed, denied, interrupted, publish: vi.fn(), newId: randomUUID,
     start: async (item, dispatch) => { if (!dispatch()) return false; starts.push(item.prompt); return true; },
   });
   queue.recover();
@@ -98,6 +99,20 @@ describe("host prompt queue", () => {
     expect(store.status(next.sender.operationId)?.state).toBe("running");
     again.queue.finish(next);
     expect(boot(store).starts).toEqual([]);
+  });
+
+  it("tells of what may not start any more together with its drop, and not of what somebody took out", () => {
+    const store = new Store(), told: string[] = [], state = (message: HostPrompt) => store.status(message.sender.operationId)?.state;
+    let may = true;
+    const { queue } = boot(store, message => may || message.prompt !== "lost", message => { told.push(`${message.prompt} ${state(message)}`); });
+    const [first, lost, taken] = [prompt("first"), prompt("lost"), prompt("taken")];
+    for (const message of [first, lost, taken]) queue.send(message);
+    queue.withdraw(id => id === taken.sender.operationId);
+    may = false;
+    queue.recheck();
+    may = true;
+    queue.finish(first);
+    expect([told, state(lost), state(taken)]).toEqual([["lost queued"], "dropped", "dropped"]);
   });
 
   it("lets a sender's second device or the owner remove one waiting operation, exactly once", () => {

@@ -106,7 +106,7 @@ const deviceChange = z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), c
 const deviceRemoval = deviceChange.pick({ key: true }).extend({ remove: z.literal(true) });
 export const LocalDevicesArgs = z.union([deviceChange, deviceRemoval, z.strictObject({}).transform(() => undefined)]);
 export const ConsentAnswerArgs = z.strictObject({ id: uuid, allowed: z.boolean() });
-export const HandoutArgs = z.strictObject({ askId: uuid, yes: z.boolean() });
+export const HandoutArgs = z.strictObject({ askId: uuid, yes: z.boolean(), always: z.boolean().optional() });
 
 /** Each command's own, for whoever stands in for main. */
 export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {

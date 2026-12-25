@@ -873,7 +873,8 @@ export function chatPaletteEntries(
           keywords: [
             chat.agentName ?? "",
             workspace.branch,
-            workspace.repoSlug,
+            // Another computer's row has no slug here, only its key.
+            isRemoteDestinationValue(workspace.path) ? "" : workspace.repoSlug,
           ],
           icon:
             chat.kind === "terminal"
@@ -904,6 +905,8 @@ export interface PaletteMessageHit {
   /** The matching line of the message. */
   line: string;
   createdAt: number;
+  /** Its chat, as another computer names it: this window usually hasn't loaded it. */
+  chat?: ChatThread;
 }
 
 /** One row per chat: its newest matching message, newest chats first. */
@@ -920,7 +923,7 @@ export function messagePaletteEntries(
   for (const hit of [...hits].sort(
     (a, b) => b.createdAt - a.createdAt || a.msgId.localeCompare(b.msgId),
   )) {
-    const chat = byId.get(hit.chatId);
+    const chat = byId.get(hit.chatId) ?? hit.chat;
     if (!chat || seen.has(chat.id)) continue;
     const workspace = paletteWorkspaceForFolder(chat.folder, allWorkspaces);
     if (

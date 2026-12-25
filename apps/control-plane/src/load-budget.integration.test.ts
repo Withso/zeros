@@ -299,6 +299,11 @@ database("control-plane load budgets through the router and PostgreSQL", () => {
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ${schema}.audit_update()`);
       await expect(probe.measure("unsupported-deferred", () => withSystemTx(pool,
         tx => tx.query(`UPDATE ${schema}.items SET value=3 WHERE id=1`)), { writes: true })).rejects.toThrow("deferred trigger");
+      // It says nothing about a transaction that never wrote to that table, also right after one that did on the same connection.
+      const elsewhere = await probe.measure("deferred-elsewhere", () => withSystemTx(pool, async tx => {
+        await tx.query(`SELECT count(*) FROM ${schema}.items`); await tx.query(`INSERT INTO ${schema}.audit VALUES (9)`);
+      }), { writes: true });
+      expect(elsewhere.cost.background).toMatchObject({ writeTransactions: 1, writeStatements: 1, rowMutations: 1 });
     } finally { await pool.query(`DROP SCHEMA ${schema} CASCADE`); }
   });
 });

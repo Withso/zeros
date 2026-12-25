@@ -11,7 +11,7 @@ import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Textarea } from "../../shared/ui/primitives/textarea";
 import { nativeInvoke } from "../../platform/runtime";
 import { machineName, OTHER as other } from "./machine-text";
-import { dropMachine, machineAdded } from "./machine-people-store";
+import { dropMachine, machineAdded, useOwnMachines } from "./machine-people-store";
 import { isAlphaChannel } from "../../config/release-channel";
 import { useRemotePairing } from "../remote-hosts/use-remote-pairing";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
@@ -43,7 +43,6 @@ function failure(reason: string) {
   switch (reason) {
     case "invalid-invitation": return damaged;
     case "expired": return expired;
-    case "refused": case "cancelled": case "wrong-code": return "The other computer didn’t accept the code. Make a new invitation and try again.";
     case "already-paired": return "This machine is already on this Mac. To add it again, forget it first.";
     case "pairing-busy": case "pairing-pending": return "This machine is already being added.";
     case "approval-unknown": return "The connection ended before this Mac heard back. Open Add machine to continue.";
@@ -52,11 +51,14 @@ function failure(reason: string) {
   }
 }
 
+const REFUSED: ReadonlySet<string> = new Set(["refused", "cancelled", "wrong-code"]);
+
 type Attempt = { name: string; id?: string };
 type Close = { onClose(): void };
 
 export function AddMachine({ onClose }: Close) {
   const { client, snapshot } = useRemotePairing();
+  const { own } = useOwnMachines(true);
   const field = useRef<HTMLTextAreaElement>(null);
   const active = useRef<Attempt | null>(null);
   const answered = useRef<string | null>(null);
@@ -96,7 +98,9 @@ export function AddMachine({ onClose }: Close) {
         onClose();
       } else {
         setAttempt(undefined);
-        toast.error(failure(progress.reason));
+        // It stays in sight where the next invitation goes.
+        if (REFUSED.has(progress.reason)) setProblem(`${attempt.name} refused this Mac. Run the command there again.`);
+        else toast.error(failure(progress.reason));
       }
     } else if (progress.step === "confirm-code" && answered.current !== id) {
       answered.current = id;
@@ -158,7 +162,9 @@ export function AddMachine({ onClose }: Close) {
     field.current.value = "";
     setFilled(false);
     if (typeof parsed === "string") return setProblem(parsed);
-    send(parsed.name, { carrier: "relay", source: "copied-text", label: parsed.name, invitation: parsed.invitation });
+    const { invitation } = parsed, listed = own.find(({ hostId }) => hostId === invitation.hostId);
+    const label = listed ? machineName(listed.name) : parsed.name;
+    send(label, { carrier: "relay", source: "copied-text", label, invitation });
   };
   const disabled = !ready || (!pending && !filled) || !!attempt;
   return (

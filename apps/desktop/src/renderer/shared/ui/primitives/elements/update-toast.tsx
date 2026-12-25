@@ -33,11 +33,11 @@ export interface UpdateToastProps {
   title: string;
   description?: React.ReactNode;
   activity?: string;
-  /** Open the changelog. */
-  onSeeChanges: () => void;
+  /** Open the changelog. Omitted while the app restarts. */
+  onSeeChanges?: () => void;
   /** Restart + install now. Omitted while the update is still downloading. */
   onRestart?: () => void;
-  /** Downloading: the percent received, or null while the size is unknown. */
+  /** Downloading: the percent received, or null while the size is unknown or the app restarts. */
   progress?: number | null;
   restartLabel?: string;
   /** Defer the restart until active work finishes. */
@@ -70,16 +70,18 @@ function UpdateToastCard({
           {description}
           {activity && <span className="block text-accent-text">{activity}</span>}
           {progress !== undefined && (
-            <ProgressBar value={progress ?? undefined} aria-label="Update download" className="mt-2" />
+            <ProgressBar value={progress ?? undefined} aria-label={title} className="mt-2" />
           )}
         </>
       }
       onDismiss={onDismiss}
       actions={
         <>
-          <Button variant="secondary" onClick={onSeeChanges}>
-            See changes
-          </Button>
+          {onSeeChanges && (
+            <Button variant="secondary" onClick={onSeeChanges}>
+              See changes
+            </Button>
+          )}
           {onRestartWhenIdle && (
             <Button variant="secondary" onClick={onRestartWhenIdle}>
               Restart when idle
