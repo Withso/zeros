@@ -21,7 +21,10 @@ import type { RemotePromptAction, RemoteQueueView } from "../../../platform/brid
 import { blobBase64 } from "../../../shared/lib/blob-base64";
 import { newRemoteChat } from "../../../state/remote-new-chats";
 import { resetFileAttachmentTransfersForTests } from "../../agent/file-attachment-transfer";
+import { retainedAttachmentSourceIds } from "../../agent/attachment-source-retention";
 import { RemoteChatDock } from "../remote-chat-dock";
+import { createDrafts } from "../remote-create-drafts";
+import { storeBytes } from "./stored-bytes";
 
 const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-4444-8444-444444444444", CHAT = "55555555-5555-4555-8555-555555555555";
 const target = { hostId: HOST, workspaceId: WORKSPACE }, folder = remoteWorkspaceKey(target), chatId = remoteScopedId(target, CHAT);
@@ -296,4 +299,22 @@ it("goes by what the computer says now, in a chat with nothing to choose too, an
   expect(older.named("Add attachment")).not.toBeNull();
   await older.change({ connected: true });
   expect(older.named("Add attachment")).toBeNull();
+});
+
+it("finds the files of a first message on this device, when the app ended before they were on their computer", async () => {
+  const w = world(), files = [kept(1), kept(2, "notes.md", "text/markdown"), kept(3, "lost.png")], bytes = storeBytes();
+  w.disk[chatId] = { text: "Look at these", files };
+  for (const n of [1, 2]) bytes.set(kept(n + 6).attachmentId, new Blob(["abc"]));
+  createDrafts.move({ account: "me", hostId: HOST, repositoryId: "web" }, chatId, files.map((file, n) => ({ ...file, sourceRecoveryId: kept(n + 7).attachmentId })));
+  onTestFinished(() => createDrafts.clear());
+  const at = await open(w);
+  expect([...w.there.values()]).toEqual(["plan.png", "notes.md"]);
+  // They are on their computer. The third one is on neither.
+  expect([bytes.size, retainedAttachmentSourceIds()]).toEqual([0, [kept(9).attachmentId]]);
+  await at.send();
+  expect([w.acted, h.said.at(-1), at.pills()]).toEqual([[], "This file isn’t on that computer. Attach it again.", ["plan.png", "notes.md", "lost.png"]]);
+  await act(async () => at.named("Remove lost.png")!.click());
+  expect(createDrafts.size()).toBe(0);
+  await at.send();
+  expect(w.acted).toMatchObject([{ do: "save", text: "Look at these", files: files.slice(0, 2) }]);
 });

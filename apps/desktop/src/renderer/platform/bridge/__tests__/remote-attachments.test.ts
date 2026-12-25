@@ -98,7 +98,9 @@ it("looks whether its computer has a file from before the app's start, and doesn
 });
 
 it("sends one file after the other to a computer, whatever became of the one before, and doesn't wait for another computer's", async () => {
-  const w = setup([refused("failed")]), bytes = new Blob([bytesOf(3)]);
+  // The two computers are asked at the same time, in either order.
+  const first = (piece: AttachmentPiece) => piece.name === "1.txt" ? new RemoteRefusedError("failed") : undefined;
+  const w = setup([first, first]), bytes = new Blob([bytesOf(3)]);
   let go = () => {};
   w.at.hold = new Promise(resolve => { go = resolve; });
   const sent = [w.send(file(1, 3), bytes), w.send(file(2, 3), bytes), w.send(file(3, 3), bytes, elsewhere)];

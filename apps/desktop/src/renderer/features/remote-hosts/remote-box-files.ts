@@ -9,6 +9,7 @@ import { textToDoc, type ComposerInitialContent } from "../agent/composer-editor
 import { attachmentNodeContent } from "../agent/composer-editor/attachment-group";
 import { reportSkippedAttachments } from "../agent/encode-attachments";
 import { ensureFileAttachment } from "../agent/file-attachment-transfer";
+import { createDrafts } from "./remote-create-drafts";
 
 /** The files of a message that is written again. The first thing the box does is to look whether its computer has them. */
 const inBox = (file: MessageFile): ComposerAttachment => ({
@@ -27,18 +28,29 @@ export function boxContent(text: string, files: readonly MessageFile[] = []): Co
 export const boxFiles = (attachments: readonly ComposerAttachment[]): MessageFile[] =>
   [...new Map(attachments.filter(file => !file.unavailable && file.validation.ok).map(messageFile).map(file => [file.attachmentId, file])).values()];
 
-/** What a message with these takes along, once all of it is on its computer. Undefined: it can't go, and the person knows why. */
-export async function sentFiles(folder: string, attachments: readonly ComposerAttachment[]): Promise<MessageFile[] | undefined> {
+type Say = (why: string) => void;
+const sayError: Say = why => void toast.error(why);
+const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+/** The files of a message, or undefined where no computer would take it with them. `say` tells the person why. */
+export function filesToSend(attachments: readonly ComposerAttachment[], say = sayError): MessageFile[] | undefined {
   const refused = attachments.filter(file => !file.validation.ok), gone = attachments.find(file => file.unavailable), files = boxFiles(attachments);
+  const why = gone ? `The file for "${gone.name}" is unavailable — attach it again before sending`
+    : files.length > ATTACHMENT_LIMITS.perMessage ? `A message to another computer can have up to ${ATTACHMENT_LIMITS.perMessage} files.`
+      : files.reduce((sum, { size }) => sum + size, 0) > ATTACHMENT_LIMITS.workspaceBytes ? "A workspace on another computer can have up to 1 GB of sent files." : undefined;
+  if (why) return void say(why);
+  reportSkippedAttachments(refused.map(({ name, validation }) => ({ name, reason: validation.reason ?? "it can’t be attached" })), say);
+  return refused.length ? undefined : files;
+}
+
+/** What a message with these takes along, once all of it is on its computer. Undefined: it can't go, and the person knows why. */
+export async function sentFiles(folder: string, attachments: readonly ComposerAttachment[], say = sayError): Promise<MessageFile[] | undefined> {
+  const files = filesToSend(attachments, say);
   try {
-    if (gone) throw new Error(`The file for "${gone.name}" is unavailable — attach it again before sending`);
-    if (files.length > ATTACHMENT_LIMITS.perMessage) throw new Error(`A message to another computer can have up to ${ATTACHMENT_LIMITS.perMessage} files.`);
-    reportSkippedAttachments(refused.map(({ name, validation }) => ({ name, reason: validation.reason ?? "it can’t be attached" })), toast.error);
-    if (refused.length) return undefined;
-    await Promise.all(attachments.map(file => ensureFileAttachment(folder, file)));
+    if (files) await Promise.all(attachments.map(file => ensureFileAttachment(folder, file)));
     return files;
   } catch (error) {
-    if (!(error instanceof RemoteFileTakenOut)) toast.error(error instanceof Error ? error.message : String(error));
+    if (!(error instanceof RemoteFileTakenOut)) say(reasonOf(error));
     return undefined;
   }
 }
@@ -46,5 +58,7 @@ export async function sentFiles(folder: string, attachments: readonly ComposerAt
 /** The person took it out. A box can still hold it, as a file can be copied from one into another. `except`: the chat whose own box changes just now. */
 export function takeAway(folder: string, attachmentId: string, except?: string): void {
   const bridge = activeRemoteHostBridge(), target = parseRemoteWorkspaceKey(folder);
-  if (bridge && target && !bridge.queues.drafts.names(attachmentId, except)) bridge.attachments.remove(target, attachmentId);
+  if (!bridge || !target || bridge.queues.drafts.names(attachmentId, except)) return;
+  createDrafts.gone(attachmentId);
+  bridge.attachments.remove(target, attachmentId);
 }

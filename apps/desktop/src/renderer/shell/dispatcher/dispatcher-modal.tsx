@@ -16,7 +16,9 @@ import { isFeatureEnabled } from "../../config/release-channel";
 import { requestProviderSettings, requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { machineShownHere } from "../../features/remote-hosts/machine-owner";
-import { createDrafts, lastCreateMachine, machineOwner, pickForCreate, rememberCreateMachine } from "../../features/remote-hosts/remote-create-here";
+import { createDrafts } from "../../features/remote-hosts/remote-create-drafts";
+import { copyForComputer } from "../../features/remote-hosts/remote-create-files";
+import { lastCreateMachine, machineOwner, pickForCreate, rememberCreateMachine } from "../../features/remote-hosts/remote-create-here";
 import { remoteMachines, useRemoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
@@ -127,9 +129,8 @@ import { CloudWorkspacePausedNotice, useOrganizationCloudPaused } from "../../fe
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
 import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
-import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts } from "../../state/create-composer-drafts";
-import type { ComposerAttachment } from "../../features/agent/composer-attachments";
-import { CreateAttachmentPreviewPanel } from "./create-attachment-preview-panel";
+import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts, type CreateComposerDraft } from "../../state/create-composer-drafts";
+import { useCreateAttachmentPreview } from "./use-create-attachment-preview";
 import { cloudCreateConfiguration, missingCloudAgent, useCloudCreateAgents } from "./cloud-create-agents";
 
 interface DispatcherPageProps {
@@ -205,10 +206,10 @@ export function DispatcherPage(props: DispatcherPageProps) {
       picker={<RunOnMenu machines={machines} value={machine} disabled={!active} onMachine={next => choose(next.pairing)}
         onPlacement={placement => { rememberCreatePlacement(placement); choose(null); }} />} />
   );
-  return <ActiveDispatcherPage {...props} onRunOnMachine={(next, text) => {
+  return <ActiveDispatcherPage {...props} onRunOnMachine={(next, written) => {
     // A copy. What was written stays where it was.
     const scope = { account: account ?? "", hostId: next.hostId, repositoryId: null };
-    if (text.trim() && !createDrafts.get(scope)) createDrafts.set(scope, { text });
+    if (written && !createDrafts.get(scope)) createDrafts.set(scope, copyForComputer(written));
     choose(next.pairing);
   }} />;
 }
@@ -228,7 +229,7 @@ function ActiveDispatcherPage({
   onOpenProject,
   onOpenGithubProject,
   onQuickStart,
-}: DispatcherPageProps & { onRunOnMachine(machine: RemoteMachine, text: string): void }) {
+}: DispatcherPageProps & { onRunOnMachine(machine: RemoteMachine, written: CreateComposerDraft | undefined): void }) {
   const { projects: ownerProjects } = useOrganizationProjects();
   // unified-workspaces lists cloud repositories under an organization too; the
   // This Mac side shows local projects only.
@@ -421,26 +422,11 @@ function ActiveDispatcherPage({
     if (active && placement === "local" && selectedProject)
       createComposerDrafts.selectProject({ owner: "local", placement, project: selectedProject.repoRoot });
   }, [active, placement, selectedProject]);
-  const [preview, setPreview] = useState<{ draftKey: string; attachment: ComposerAttachment; returnFocus: HTMLElement | null } | null>(null);
-  const previewRef = useRef(preview);
-  previewRef.current = preview;
-  useEffect(() => { setPreview(null); }, [active, draftKey]);
-  const openAttachment = useCallback((attachment: ComposerAttachment) => {
-    if (active && draftKey) setPreview({ draftKey, attachment, returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null });
-  }, [active, draftKey]);
-  const attachmentsChanged = useCallback((attachments: ComposerAttachment[]) => {
-    const current = previewRef.current;
-    if (current?.draftKey === draftKey && !attachments.some(attachment => attachment.id === current.attachment.id)) setPreview(null);
-  }, [draftKey]);
-  const closePreview = () => {
-    if (preview?.returnFocus?.isConnected) preview.returnFocus.focus();
-    setPreview(null);
-  };
+  const preview = useCreateAttachmentPreview(active, draftKey);
   // Escape leaves Create the way Settings leaves: out of the prompt first, then
   // back through the sidebar's history. A shown attachment preview closes first.
   useSettingsEscape(active, () => {
-    if (preview?.draftKey === draftKey) closePreview();
-    else goBackInShellHistory();
+    if (!preview.close()) goBackInShellHistory();
   });
   const consumeDraft = (payload: DispatcherCreatePayload) => {
     if (payload.draft && createComposerDrafts.get(payload.draft.key)?.revision === payload.draft.revision) {
@@ -1059,7 +1045,7 @@ function ActiveDispatcherPage({
 
             {unified && cloudFeature && (machines.length ? (
               <RunOnMenu machines={machines} value={placement} disabled={busy || !active}
-                onPlacement={choosePlacement} onMachine={next => onRunOnMachine(next, (draftKey && createComposerDrafts.get(draftKey)?.draft.text) || "")} />
+                onPlacement={choosePlacement} onMachine={next => onRunOnMachine(next, draftKey ? createComposerDrafts.get(draftKey)?.draft : undefined)} />
             ) : (
               <Tabs
                 className="ml-auto"
@@ -1111,8 +1097,8 @@ function ActiveDispatcherPage({
                 : getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration}
               onConfigurationChange={setComposerConfiguration}
               active={active}
-              onOpenAttachment={openAttachment}
-              onAttachmentsChange={attachmentsChanged}
+              onOpenAttachment={preview.open}
+              onAttachmentsChange={preview.changed}
               agents={placement === "cloud" ? cloudAgents : agents}
               cwd={cloud.computerMode ? null : selectedProject?.repoRoot ?? null}
               localModelDiscovery={placement === "local"}
@@ -1135,10 +1121,7 @@ function ActiveDispatcherPage({
         </div>
       </div>
       </div>
-      {active && preview?.draftKey === draftKey && (
-        <CreateAttachmentPreviewPanel key={JSON.stringify([draftKey, preview.attachment.id])}
-          attachment={preview.attachment} onClose={closePreview} />
-      )}
+      {preview.panel}
     </main>
   );
 }

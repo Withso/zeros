@@ -5,17 +5,35 @@ import type { Editor } from "@tiptap/react";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-4444-8444-444444444444", OTHER = "55555555-5555-4555-8555-555555555555";
-const h = vi.hoisted(() => ({ page: undefined as (() => void) | undefined, bridge: null as never, listeners: new Set<() => void>(), open: vi.fn(async () => true), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), dismiss: vi.fn() } }));
+const h = vi.hoisted(() => ({ back: vi.fn(), reading: null as Promise<void> | null, page: undefined as (() => void) | undefined, bridge: null as never, listeners: new Set<() => void>(), open: vi.fn(async () => true), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), dismiss: vi.fn() } }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
 vi.mock("../../../features/remote-hosts/use-machine-page", async original => ({ ...await original<object>(), useMachinePage: () => h.page }));
+vi.mock("../../shell-tabs-actions", async original => ({ ...await original<object>(), goBackInShellHistory: h.back }));
+// A part of a file that the box still reads, such as the frames of a video.
+vi.mock("../../../features/agent/composer-editor", async original => {
+  const real = await original<typeof import("../../../features/agent/composer-editor")>();
+  return { ...real, useComposerEditor: (options: Parameters<typeof real.useComposerEditor>[0]) => {
+    const editor = real.useComposerEditor(options);
+    return { ...editor, hasPendingAttachmentReads: () => !!h.reading || editor.hasPendingAttachmentReads(), waitForAttachmentReads: () => h.reading ?? editor.waitForAttachmentReads() };
+  } };
+});
 vi.mock("../../../features/remote-hosts/open-remote-workspace", () => ({ openRemoteWorkspace: h.open }));
 vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: h.toast }));
 
+import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { ATTACHMENT_LIMITS } from "../../../../../shared/remote-attachment-contract";
+import { RemoteAttachments } from "../../../platform/bridge/remote-attachments";
+import { RemoteChatDrafts, type RemoteDraft } from "../../../platform/bridge/remote-chat-drafts";
+import { getFileAttachmentProgress, resetFileAttachmentTransfersForTests } from "../../../features/agent/file-attachment-transfer";
+import { retainedAttachmentSourceIds } from "../../../features/agent/attachment-source-retention";
+import { sendingFrom } from "../../../features/remote-hosts/box-sends";
+import { storeBytes } from "../../../features/remote-hosts/__tests__/stored-bytes";
 import type { RemoteCallResult } from "../../../features/remote-hosts/remote-create";
-import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
-import { createDrafts, forgetTyped, retainCreates } from "../../../features/remote-hosts/remote-create-here";
+import { createDrafts, RemoteCreateDrafts } from "../../../features/remote-hosts/remote-create-drafts";
+import { forgetTyped, retainCreates } from "../../../features/remote-hosts/remote-create-here";
 import { setModelPreference } from "../../../features/agent/model-preferences";
+import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { setDefaultAgentId } from "../../../features/settings/default-agent";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { RemoteCreatePage, remoteRepositories } from "../remote-create-page";
@@ -33,10 +51,29 @@ function computer() {
     "workspace.create": () => ({ ok: true, operationId: "op-1", result: { workspaceId: WORKSPACE } }),
     "chats.upsert": ({ params }) => ({ ok: true, operationId: "op-2", result: { chat: params.chat } }),
   };
+  /** `bytes`: a file as that computer got it. `disk`: what this device keeps sealed of a chat's box. */
+  const files = { takes: false, connected: true, there: new Map<string, string>(), slow: null as Promise<void> | null, refuses: null as string | null, disk: {} as Record<string, RemoteDraft> };
   const bridge = {
+    takesFiles: () => files.takes, readTakesFiles: async () => files.takes, connected: () => files.connected,
+    attachments: new RemoteAttachments({
+      connected: () => files.connected,
+      attach: async (_target, { attachmentId, offset, size, base64 }) => {
+        await files.slow;
+        if (files.refuses) throw new RemoteRefusedError(files.refuses);
+        if (!base64 && size) return { attachmentId, state: "receiving", received: offset };
+        files.there.set(attachmentId, Buffer.from(base64, "base64").toString());
+        return { attachmentId, state: "attached" };
+      },
+      detach: async () => {}, has: async (_target, attachmentId) => files.there.has(attachmentId),
+    }),
     host: () => host, rows: { subscribe: () => () => {}, view: () => rows, refresh: vi.fn(async () => {}) },
     agentLists: { subscribe: () => () => {}, view: () => list, refresh: async () => {} }, agents: async () => list,
-    queues: { drafts: new Map<string, string>(), act: vi.fn(async (_key: string, action: unknown) => { saved.push(action); }) },
+    queues: { drafts: new RemoteChatDrafts(async (chatKey, action) => {
+      if (action.do === "draft") return files.disk[chatKey] ?? { text: null };
+      const { do: _, ...draft } = action;
+      files.disk[chatKey] = draft;
+      return null;
+    }), act: vi.fn(async (_key: string, action: unknown) => { saved.push(action); }) },
     checkout: vi.fn(async () => ({ local: { names: ["main", "topic"], truncated: false }, remote: { names: ["origin/HEAD", "origin/main", "origin/next"], truncated: false } })),
     operate: async (destination: unknown, operation: string, params: Record<string, unknown>) => { const call = { destination, operation, params }; calls.push(call); return (answers[operation] ?? (() => ({ ok: true })))(call); },
     checkStatus: vi.fn(async () => statuses.shift() ?? { ok: false, reason: "uncertain" }), retry: vi.fn(async () => answers["workspace.create"]!(calls[0]!)),
@@ -44,7 +81,7 @@ function computer() {
   const list = { agents, checkedAt: 1 };
   h.bridge = bridge as never;
   const connect = async (connected: boolean, paused?: true) => { host = { ...host, connected, ...(paused && { paused }) }; await act(async () => { for (const listener of [...h.listeners]) listener(); }); await settle(); };
-  return { calls, saved, statuses, agents, rows, host, answers, bridge, connect, sent: () => calls.map(call => call.operation) };
+  return { files, calls, saved, statuses, agents, rows, host, answers, bridge, connect, sent: () => calls.map(call => call.operation) };
 }
 let c: ReturnType<typeof computer>;
 const settle = () => act(async () => { for (let n = 0; n < 12; n++) await Promise.resolve(); await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -89,6 +126,8 @@ const closed = (label: string) => vi.waitFor(async () => { await settle(); expec
 /** The line under the box, as on Local's Create page. */
 const line = () => document.querySelector("[role=status]")?.textContent ?? "";
 const offered = () => document.querySelector("[role=status] button")?.textContent ?? "";
+/** What a file says of itself comes as in every box, and so does what happens after the page. */
+const notice = () => { const [text, more] = h.toast.error.mock.calls.at(-1) ?? []; return [text, (more as { action?: { label: string } } | undefined)?.action?.label]; };
 const said = () => line().slice(0, line().length - offered().length);
 const off = () => button("Create")!.getAttribute("aria-disabled") === "true";
 const chatKey = () => `remote:${HOST}:${WORKSPACE}:${(c.calls[1]!.params.chat as { chatId: string }).chatId}`;
@@ -367,10 +406,10 @@ it("puts the message in the chat's box when this device can't keep it, or it isn
   await write("Fix the menu");
   c.bridge.queues.act.mockRejectedValueOnce(new Error("storage-locked"));
   await click("Create");
-  expect(c.bridge.queues.drafts.get(chatKey())).toBe("Fix the menu");
+  expect(c.bridge.queues.drafts.get(chatKey())).toEqual({ text: "Fix the menu" });
   await write("Later");
   await press("Enter", { altKey: true });
-  expect([...c.bridge.queues.drafts.values()].at(-1)).toBe("Later");
+  expect(c.bridge.queues.drafts.get(`remote:${HOST}:${WORKSPACE}:${(c.calls.at(-1)!.params.chat as { chatId: string }).chatId}`)).toEqual({ text: "Later" });
   expect(c.saved).toEqual([]);
 });
 
@@ -697,4 +736,206 @@ it("goes through the modes with Shift+Tab, and leaves the space bar to Create wh
   const space = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
   await act(async () => { document.activeElement!.dispatchEvent(space); });
   expect([document.activeElement, space.defaultPrevented]).toEqual([create(), false]);
+});
+
+const pick = async (...picked: File[]) => {
+  const input = document.querySelector("input[type=file]")!;
+  Object.defineProperty(input, "files", { configurable: true, value: picked });
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  await settle();
+};
+const file = (name: string, bytes = "abc", type = "image/png") => new File([bytes], name, { type });
+const pills = () => [...document.querySelectorAll("[data-attachment-pill]")].map(pill => pill.textContent);
+const tools = { account: "me", hostId: HOST, repositoryId: "tools" };
+/** A computer that takes files, and this device's store for them. */
+function withFiles() {
+  const bytes = storeBytes();
+  c.files.takes = true;
+  resetFileAttachmentTransfersForTests();
+  createDrafts.clear();
+  onTestFinished(() => { createDrafts.clear(); localStorage.clear(); });
+  return bytes;
+}
+/** Lets go of what waits for `c.files.slow`. */
+const slow = () => { let go = () => {}; c.files.slow = new Promise(resolve => { go = resolve; }); return () => { c.files.slow = null; go(); return settle(); }; };
+
+it("sends files with the first message, from the box of its new chat, and keeps them on this device until they are there", async () => {
+  const bytes = withFiles(), arrive = slow();
+  await show();
+  await pick(file("plan.png"));
+  await act(async () => { box().editor.commands.insertContent({ type: "text", text: "Look at this" }); });
+  const [kept] = createDrafts.get(tools)!.files!, { sourceRecoveryId: _, ...sent } = kept!;
+  expect([pills(), c.sent(), c.files.there.size, bytes.size]).toEqual([["plan.png"], [], 0, 1]);
+  await click("Create");
+  // The workspace is on screen at once, and what was written stands in its chat, also on the disk.
+  expect(h.open).toHaveBeenCalledExactlyOnceWith(chatKey());
+  expect([c.bridge.queues.drafts.get(chatKey()), c.files.disk[chatKey()]]).toEqual(Array(2).fill({ text: expect.stringContaining("Look at this"), files: [sent] }));
+  expect([c.saved, sendingFrom(chatKey()), createDrafts.get(tools), pills()]).toEqual([[], true, undefined, []]);
+  expect(getFileAttachmentProgress(remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }), sent.attachmentId)?.phase).toBe("saving");
+  expect(retainedAttachmentSourceIds()).toEqual([kept!.sourceRecoveryId]);
+  await arrive();
+  // Its bytes are checked beside this thread, which takes a moment more on a busy computer.
+  await vi.waitFor(() => expect(sendingFrom(chatKey())).toBeUndefined());
+  expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Look at this", files: [sent], modeId: null, modelId: null }]);
+  expect([[...c.files.there], c.bridge.queues.drafts.get(chatKey())]).toEqual([[[sent.attachmentId, "abc"]], undefined]);
+  // Nothing of it stays here.
+  expect([createDrafts.size(), retainedAttachmentSourceIds(), bytes.size]).toEqual([0, [], 0]);
+});
+
+it("has the files again after the app's end: on Create before there is a workspace, and for the chat's box after that", async () => {
+  withFiles();
+  const leave = await show();
+  await pick(file("plan.png"));
+  createDrafts.flush();
+  leave();
+  // What the next window reads.
+  const again = new RemoteCreateDrafts(localStorage), files = again.get(tools)!.files!;
+  expect(files).toEqual([{ attachmentId: expect.any(String), name: "plan.png", mimeType: "image/png", size: 3, sourceRecoveryId: expect.any(String) }]);
+  await show();
+  expect(pills()).toEqual(["plan.png"]);
+  c.files.refuses = "failed";
+  await click("Create");
+  // It didn't go, and says so. It stands in the box of the chat, where the person sends it again.
+  await vi.waitFor(() => expect(notice()).toEqual(["This file didn’t reach that computer. Send it again.", "Open"]));
+  expect(c.saved).toEqual([]);
+  expect(c.bridge.queues.drafts.get(chatKey())?.files).toHaveLength(1);
+  createDrafts.flush();
+  const later = new RemoteCreateDrafts(localStorage), { attachmentId } = files[0]!;
+  expect([later.going(attachmentId)?.name, later.get(tools)]).toEqual(["plan.png", undefined]);
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ATTACHMENT_LIMITS.unsentMs + 1_000 });
+  onTestFinished(() => { vi.useRealTimers(); });
+  expect(new RemoteCreateDrafts(localStorage).size()).toBe(0);
+});
+
+it("leaves the message with its files in the chat, unsent, when the person only creates", async () => {
+  withFiles();
+  await show();
+  await pick(file("plan.png"));
+  await press("Enter", { altKey: true });
+  expect([c.saved, c.files.there.size, c.bridge.queues.drafts.get(chatKey())?.files?.map(row => row.name), sendingFrom(chatKey())]).toEqual([[], 0, ["plan.png"], undefined]);
+});
+
+it("keeps a file that is added while it works for the next one", async () => {
+  withFiles();
+  let opened!: () => void;
+  h.open.mockImplementationOnce(() => new Promise<boolean>(resolve => { opened = () => resolve(true); }));
+  await show();
+  await pick(file("plan.png"));
+  const { text } = createDrafts.get(tools)!;
+  await press("Enter");
+  await act(async () => { box().editor.commands.clearContent(true); });
+  await pick(file("notes.png"));
+  expect(createDrafts.get(tools)!.text).toBe(text);
+  opened();
+  await settle();
+  expect([pills(), createDrafts.get(tools)?.files?.map(row => row.name)]).toEqual([["notes.png"], ["notes.png"]]);
+});
+
+it("waits for what the box still reads, and makes nothing for somebody who left meanwhile", async () => {
+  withFiles();
+  let read!: () => void;
+  const reads = () => { h.reading = new Promise(resolve => { read = () => { h.reading = null; resolve(); }; }); };
+  onTestFinished(() => { h.reading = null; });
+  const { render } = await show();
+  await pick(file("plan.png"));
+  reads();
+  await click("Create");
+  await render(false);
+  read();
+  await settle();
+  await render(true);
+  expect([c.calls, create().disabled, pills()]).toEqual([[], false, ["plan.png"]]);
+  reads();
+  await click("Create");
+  expect([c.calls, create().disabled]).toEqual([[], true]);
+  read();
+  await settle();
+  expect(c.sent()).toContain("workspace.create");
+});
+
+it("has its button for files as the computer said last, until it answers, and says nothing about them before", async () => {
+  withFiles();
+  c.bridge.readTakesFiles = () => new Promise<boolean>(() => {});
+  const leave = await show();
+  expect(button("Add attachment")).toBeDefined();
+  leave();
+  c.files.takes = false;
+  createDrafts.set(tools, { text: "Look", files: [{ attachmentId: OTHER, name: "plan.png", mimeType: "image/png", size: 3, sourceRecoveryId: OTHER }] });
+  await show();
+  expect([button("Add attachment"), line()]).toEqual([undefined, ""]);
+});
+
+it("shows the files of the repository that is chosen, also where the text is the same", async () => {
+  withFiles();
+  const row = (name: string, attachmentId: string) => ({ attachmentId, name, mimeType: "image/png", size: 3, sourceRecoveryId: attachmentId });
+  createDrafts.set(tools, { text: "Look", files: [row("plan.png", OTHER)] });
+  createDrafts.set({ ...tools, repositoryId: "web" }, { text: "Look", files: [row("menu.png", WORKSPACE)] });
+  await show();
+  expect(pills()).toEqual(["plan.png"]);
+  const website = (await menu("Choose repository")).find(row => row.textContent === "Website")!;
+  await act(async () => website.click());
+  await closed("Choose repository");
+  expect(pills()).toEqual(["menu.png"]);
+});
+
+it("opens a file beside the box, and closes it for Escape, or once it is taken out", async () => {
+  withFiles();
+  h.back.mockClear();
+  await show();
+  await pick(file("plan.png"));
+  const preview = () => document.querySelector("[aria-label=\"Attachment preview\"]"), pill = () => button("Open plan.png")!;
+  const opens = async () => { pill().focus(); await act(async () => pill().click()); await settle(); expect(preview()).not.toBeNull(); };
+  // A name shown for what has the focus would take the first Escape.
+  const escape = async () => { await act(async () => (document.activeElement as HTMLElement).blur()); await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); }); await settle(); };
+  await opens();
+  await escape();
+  expect([preview(), h.back.mock.calls.length, document.activeElement === pill()]).toEqual([null, 0, true]);
+  await opens();
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect(preview()).toBeNull();
+  await escape();
+  expect(h.back).toHaveBeenCalledOnce();
+});
+
+it("makes no workspace for files that no computer takes", async () => {
+  withFiles();
+  await show();
+  await pick(...Array.from({ length: 51 }, (_, n) => file(`${n}.png`)));
+  await click("Create");
+  expect([notice()[0], c.calls]).toEqual(["A message to another computer can have up to 50 files.", []]);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  const large = (name: string, size: number) => Object.defineProperty(file(name), "size", { value: size });
+  await pick(large("film.png", 100_000_001));
+  await click("Create");
+  expect([notice()[0], c.calls]).toEqual(['"film.png" wasn\'t sent — File exceeds the 100 MB limit for another computer.', []]);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  await pick(...Array.from({ length: 11 }, (_, n) => large(`${n}.png`, 100_000_000)));
+  await click("Create");
+  expect([notice()[0], c.calls]).toEqual(["A workspace on another computer can have up to 1 GB of sent files.", []]);
+  vi.stubGlobal("indexedDB", undefined);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  await pick(file("plan.png"));
+  await click("Create");
+  expect([notice()[0], c.calls]).toEqual(["Couldn't save an attachment on this device. Attach it again.", []]);
+});
+
+it("takes the files along to another repository, and leaves them behind with a sentence where its computer takes none", async () => {
+  withFiles();
+  c.files.takes = false;
+  createDrafts.set(tools, { text: "Look", files: [{ attachmentId: OTHER, name: "plan.png", mimeType: "image/png", size: 3, sourceRecoveryId: OTHER }] });
+  const leave = await show();
+  expect([pills(), prompt().value, line(), button("Add attachment")]).toEqual([[], "Look", "studio takes no files yet, so yours stayed on this Mac.", undefined]);
+  await write("Look here");
+  expect(createDrafts.get(tools)?.files).toHaveLength(1);
+  await click("Create");
+  expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Look here", modeId: null, modelId: null }]);
+  expect(createDrafts.size()).toBe(0);
+  leave();
+  c.files.takes = true;
+  await show();
+  await pick(file("plan.png"));
+  const website = (await menu("Choose repository")).find(row => row.textContent === "Website")!;
+  await act(async () => website.click());
+  await closed("Choose repository");
+  expect([pills(), line(), createDrafts.get({ ...tools, repositoryId: "web" })?.files?.length, createDrafts.get(tools)]).toEqual([["plan.png"], "", 1, undefined]);
 });
