@@ -881,9 +881,9 @@ export class RemoteHostBridge implements RemoteRouter {
     this.reports += 1;
     if (!message.enabled) {
       this.epoch += 1;
+      this.goingOn = [];
       this.handouts = [];
       this.handoutsElsewhere = [];
-      this.goingOn = [];
     }
     const changed: string[] = [], back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);

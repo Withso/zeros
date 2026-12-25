@@ -76,7 +76,7 @@ describe("work that an agent in Cloud wants to hand to one of the person's compu
     const question = { askId: randomUUID(), workspaceId: WORKSPACE, chatId: CHAT, times: 50 }, heard: unknown[] = [];
     const unwatch = watchRemotePrompts(() => heard.push(bridge.goOn(id())));
     await act(async () => { bridge.apply({ kind: "handouts", cards: [], elsewhere: [], goOn: [question] }); });
-    expect([bridge.goOn(id()), bridge.goOn(id("other")), marks()[0], shown()]).toEqual([question, null, "approval", ""]);
+    expect([bridge.goOn(id()), bridge.goOn(id("other")), marks()[0]]).toEqual([question, null, "approval"]);
     expect(bridge.goOn(id())).toBe(bridge.goOn(id()));
     expect(s.notified.mock.calls).toEqual([[id(), question.askId]]);
     expect(await bridge.pressHandout(question.askId, true)).toBe("taken");
@@ -85,6 +85,24 @@ describe("work that an agent in Cloud wants to hand to one of the person's compu
     expect([bridge.goOn(id()), marks()[0]]).toEqual([null, null]);
     unwatch();
     expect(heard).toEqual([question, null]);
+  });
+
+  it("asks whether agents may go on with this Mac's words, Stop here first, after a question about handing on", async () => {
+    const goOn = { askId: randomUUID(), workspaceId: WORKSPACE, chatId: CHAT, times: 50 }, mine = card();
+    const both = (cards: HandoutCard[]) => act(async () => { bridge.apply({ kind: "handouts", cards, elsewhere: [], goOn: [goOn] }); });
+    await both([mine]);
+    expect(shown()).toContain("Let this agent hand work to tower?");
+    await press("No"); await both([]);
+    expect(shown()).toContain("Agents passed work on 50 times without you. Continue?");
+    expect([...element.querySelectorAll("[data-permission-card] button")].map(item => item.textContent!.replace("↵", ""))).toEqual(["Continue", "Stop here"]);
+    expect(document.activeElement).toBe(button("Stop here"));
+    // Nobody could say whether it arrived, so it still waits.
+    pressed.mockResolvedValueOnce({ ok: false }); await press("Stop here");
+    expect([s.error.mock.lastCall, shown().includes("Continue?")]).toEqual([["Couldn't send your answer", { description: "Zeros couldn't confirm your answer. Try again.", id: `remote-answer-${goOn.askId}` }], true]);
+    await press("Continue");
+    expect([pressed.mock.calls, shown()]).toEqual([[[mine.askId, false, false], [goOn.askId, false, false], [goOn.askId, true, false]], ""]);
+    await show(false); await both([]);
+    expect(shown()).toBe("");
   });
 
   it("offers the project for good where its computer keeps such a choice, with No still first", async () => {
