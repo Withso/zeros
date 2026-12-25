@@ -10,8 +10,8 @@ import { handoutComputer } from "../../shared/agent-handout";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
-import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
-import { remoteGithubSigned, RemoteGithubProjectSchema, remotePullRequestText, RemotePublishRequestSchema, type RemoteGithubIntent, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
+import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS, type HostGithubRepository } from "@zeros/protocol/remote-host-github";
+import { remoteGithubSigned, RemoteGithubProjectSchema, remotePullRequestText, RemotePublishRequestSchema, type RemoteGithubIntent, type RemoteGithubStanding, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import {
   REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess,
@@ -2258,6 +2258,8 @@ export class RemoteHostSession {
     return !!this.access?.machine;
   }
   private accessEnded: RemoteHostStateReading | null = null;
+  /** This computer keeps the person's yes for its programs (`hostGithub.show`), so the window says so. */
+  private keepsGithub = false;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;
   private live = false;
@@ -2986,7 +2988,7 @@ export class RemoteHostSession {
     const confirm: GithubConfirmation | undefined = ask && (async ({ project }) => {
       if (this.refusal()) return false;
       const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
-      return await ask(this.host.label, name, project) && !this.refusal();
+      return await ask(this.host.label, name, project, this.keepsGithub) && !this.refusal();
     });
     if (!await this.controller.github.allows({ ...agreement, project: github }, confirm)) {
       const ended = this.refusal();
@@ -2998,6 +3000,38 @@ export class RemoteHostSession {
         !this.access.machine || this.controller.repositoryOf(hostId, destination.workspaceId) !== repositoryId ||
         this.refusal() || this.authorizeLocally(operation, destination)) return denied("access-changed");
     return null;
+  }
+
+  /** The repositories that programs on this person's own computer may use on GitHub, in its own words. Null: it keeps no such
+   * permission. Undefined: it hasn't said yet whose it is. */
+  async githubThere(): Promise<HostGithubRepository[] | null | undefined> {
+    if (!this.access) return undefined;
+    if (this.access.machine?.kind !== "personal" || !this.access.account || !this.options.signer) return null;
+    const { hostId } = this.host, reply = await this.read("hostGithub.show", { kind: "host", hostId });
+    this.keepsGithub = reply.ok;
+    return reply.ok ? HOST_GITHUB_READS["hostGithub.show"].result.parse(reply.result).repositories : null;
+  }
+
+  /** Lets programs there use this repository as this person, from now on for REMOTE_GITHUB_STANDING_MS. Null ends all of them there. */
+  async letGithub(project: string | null): Promise<boolean> {
+    const { signer } = this.options, { hostId, profileId } = this.principal;
+    if (this.access?.machine?.kind !== "personal" || !signer) return false;
+    const payload = project && canonicalRemoteJson({ format: 1, hostId, profileId, project, at: this.controller.clock() } satisfies RemoteGithubStanding);
+    const reply = await (payload
+      ? this.operate("hostGithub.allow", { kind: "host", hostId }, { standing: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("standing", payload)) } })
+      : this.operate("hostGithub.end", { kind: "host", hostId }));
+    // Whether it came through shows at the next look, and saying it twice changes nothing.
+    if (!reply.ok && reply.operationId) try { this.controller.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
+    return reply.ok;
+  }
+
+  /** The person's saved yes for exactly this repository there. Without one `ask` is asked, once: the app does so by itself. `shown`: they
+   * saw its name just now. On this computer they chose its projects in this same app. */
+  async agreedGithub({ repositoryId, project }: Pick<HostGithubRepository, "repositoryId" | "project">, given?: GithubDialog | "shown"): Promise<boolean> {
+    const { hostId, profileId } = this.principal, { pairingAlias, label, carrier } = this.host, ask = given ?? (carrier === "local" ? "shown" : undefined);
+    const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
+    return await this.controller.github.allows({ hostId, profileId, pairingAlias, repositoryId, project },
+      ask && (async () => ask === "shown" || (!this.refusal() && await ask(label, name, project, true) && !this.refusal())), true);
   }
 
   /** What Allow on a pull request carries: this device's word for exactly what its person read. */

@@ -1,5 +1,6 @@
 import type { ConsentDecision, DeviceQuestion } from "../../src/engine/host/admin-channel";
 import type { GithubDialog } from "./github-dialog";
+import type { GithubStandings, GithubStandingsDeps } from "./github-standings";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
 import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
@@ -313,6 +314,8 @@ export interface RemoteHostsServiceDeps {
   hostsChanged?: (any: boolean | null) => void;
   /** Carries work between the person's computers for agents on them. */
   handouts?: Pick<HandoutCarrier, "connected" | "again" | "gone" | "frame" | "press">;
+  /** Lets programs on the person's own computers use GitHub as them. */
+  github?: Pick<GithubStandings, "connected" | "used" | "first" | "shown">;
   /** What the person's computers ask about work of an agent in Cloud. */
   cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "has" | "press" | "seated" | "listed">;
   consent?: {
@@ -513,7 +516,9 @@ export class RemoteHostsService {
 
   /** What this device keeps for one chat. Needs no connection, except to take back what already waits on the host. */
   async devicePrompts(caller: RemoteHostsCaller, chat: DevicePromptChat, action: DevicePromptAction): Promise<RemoteCallResult> {
-    return this.refusal(caller) ?? this.prompts.act(chat, action);
+    const reply = this.refusal(caller) ?? await this.prompts.act(chat, action);
+    if (reply.ok && action.do === "save") this.githubUsed(chat.hostId, this.current()?.repositoryOf(chat.hostId, chat.workspaceId));
+    return reply;
   }
 
   /** Whether chats are kept on this device to read without a connection. Off also removes them. */
@@ -1201,6 +1206,7 @@ export class RemoteHostsService {
       void this.prompts.connected(hostId);
       // Nothing could be shown meanwhile.
       void this.deps.handouts?.again(hostId).catch(() => {});
+      void this.deps.github?.connected(hostId);
     }
   }
 
@@ -1389,6 +1395,33 @@ export class RemoteHostsService {
       pending: hostId => as(caller => this.pending(caller, hostId)),
       status: (hostId, operationId) => as(caller => this.checkStatus(caller, hostId, operationId)),
     };
+  }
+
+  /** The person's computers for {@link GithubStandings}. */
+  githubHosts(): GithubStandingsDeps["hosts"] {
+    return {
+      connected: () => [...this.sessions.keys()],
+      show: async hostId => await this.sessions.get(hostId)?.githubThere(),
+      allow: async (hostId, project) => await this.sessions.get(hostId)?.letGithub(project) ?? false,
+      agreed: async (hostId, repository, ask) => await this.sessions.get(hostId)?.agreedGithub(repository, ask) ?? false,
+    };
+  }
+
+  private githubUsed(hostId: string, repositoryId: string | undefined): void {
+    if (repositoryId) void this.deps.github?.used(hostId, repositoryId).catch(() => {});
+  }
+
+  /** The computer that the window's dialog added last. Only that dialog gives the person's word for what is there. */
+  private justAdded: { hostId: string; generation: number } | null = null;
+
+  /** `shown`: the person has seen what the first call answered. */
+  async githubAdded(caller: RemoteHostsCaller, hostId: string, shown: boolean): Promise<string[]> {
+    const { justAdded } = this, { github } = this.deps;
+    if (!github || this.refusal(caller) || justAdded?.hostId !== hostId || justAdded.generation !== this.generation) return [];
+    if (!shown) return github.first(hostId);
+    this.justAdded = null;
+    await github.shown(hostId);
+    return [];
   }
 
   /** Where {@link HandoutCarrier} shows its questions: in the chat that asks. */
@@ -1775,6 +1808,7 @@ export class RemoteHostsService {
     void (unconfirmed ? this.promptChats(hostId).catch(() => {}).then(() => this.prompts.connected(hostId)) : this.prompts.connected(hostId));
     void this.checkHistory(hostId);
     void this.deps.handouts?.connected(hostId).catch(() => {});
+    void this.deps.github?.connected(hostId);
     return { ok: true };
   }
 
@@ -1810,6 +1844,7 @@ export class RemoteHostsService {
       // A computer nobody enrolled answers for no organization.
       void this.learnOrganization(hostId, access.machine?.kind ?? "personal");
       this.personNamed(hostId, access);
+      if (this.sessions.has(hostId)) void this.deps.github?.connected(hostId);
       if (this.history.prohibits(hostId) !== before[0] || this.organizations.get(hostId) !== before[1]) this.publish();
       else this.watchExpiry();
     }
@@ -2059,7 +2094,12 @@ export class RemoteHostsService {
   async operate(
     caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown, ask?: GithubDialog,
   ): Promise<RemoteCallResult & { operationId?: string }> {
-    return this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params, ask));
+    let agreed = false;
+    const reply = await this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params, ask && (async (...about) => agreed = await ask(...about))));
+    // The same yes counts for programs there, from now on and not only from the next connection.
+    if (agreed) void this.deps.github?.connected(hostId);
+    if (reply.ok && destination.kind === "repository" && operation.startsWith("workspace.create")) this.githubUsed(hostId, destination.repositoryId);
+    return reply;
   }
 
   async read(
@@ -2320,6 +2360,7 @@ export class RemoteHostsService {
     if (outcome.ok) {
       // Adding a computer counts as pressing Connect. The one on this computer has its own rule (keepLocal).
       this.setReconnects(outcome.host.hostId, true);
+      this.justAdded = { hostId: outcome.host.hostId, generation: run.generation };
       const view = this.views().find(host => host.hostId === outcome.host.hostId);
       this.progress(pairingId, run, view ? { step: "approved", host: view } : { step: "failed", reason: "not-paired" });
       this.publish();

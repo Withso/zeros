@@ -65,6 +65,7 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
 async function connected(options: {
   timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled"; registrations?: ConstructorParameters<typeof RemoteHostsService>[0]["registrations"];
   handouts?: (service: () => RemoteHostsService, now: () => number) => HandoutCarrier;
+  github?: ConstructorParameters<typeof RemoteHostsService>[0]["github"];
 } = {}) {
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
@@ -123,6 +124,7 @@ async function connected(options: {
   const emitted: RemoteHostsEvent[] = [], alerts: RemoteNotice[] = [], open = new Set<string>();
   const service: RemoteHostsService = new RemoteHostsService({
     ...(options.handouts && { handouts: options.handouts(() => service, () => h.clock.now) }),
+    ...(options.github && { github: options.github }),
     notices: new RemoteNotices({
       show: notice => { alerts.push(notice); open.add(notice.chatId); },
       close: prefix => { for (const id of open) if (id.startsWith(prefix)) open.delete(id); },
@@ -1430,6 +1432,18 @@ describe("following up an uncertain send from the window", () => {
   });
 });
 
+it("looks at a computer's repositories again after an Allow at Push, which counts for programs there too, and not after a Cancel", async () => {
+  const github = { connected: vi.fn(async () => {}), used: vi.fn(async () => {}), first: vi.fn(async () => []), shown: vi.fn(async () => {}) };
+  const { service, h } = await connected({ shared: "enrolled", github }), { workspaceId } = await startTurn(service), project = "owner/web";
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  await until(() => github.connected.mock.calls.length > 0, "the connection");
+  github.connected.mockClear();
+  for (const [allowed, looks] of [[false, 0], [true, 1], [true, 1]] as const) {
+    await service.operate(OWNER, HOST, "git.push", workspaceDestination(workspaceId), { project, expectedHead: "a".repeat(40), expectedRemote: null }, async () => allowed);
+    expect(github.connected).toHaveBeenCalledTimes(looks);
+  }
+});
+
 it("asks once for simultaneous window pushes, remembers only Allow and never delivers a declined transfer", async () => {
   const { service, h, sent, c } = await connected({ shared: "enrolled" });
   const { workspaceId } = await startTurn(service);
@@ -1446,7 +1460,7 @@ it("asks once for simultaneous window pushes, remembers only Allow and never del
   expect(ask).not.toHaveBeenCalled();
   const both = Promise.all([send(), send()]);
   await until(() => ask.mock.calls.length > 0, "the GitHub question");
-  expect(ask).toHaveBeenCalledWith(c.controller.paired()[0]!.label, c.controller.repositoryLabels(HOST).web ?? "web", project);
+  expect(ask).toHaveBeenCalledWith(c.controller.paired()[0]!.label, c.controller.repositoryLabels(HOST).web ?? "web", project, false);
   await settle(50);
   expect(ask).toHaveBeenCalledOnce();
   answer(false);
@@ -1507,6 +1521,18 @@ it("signs an agent's pull request exactly as its person saw it, once they agreed
   await press({ decision: "deny" });
   expect((answers().at(-1)!.request as { response: object }).response).toEqual({ decision: "deny" });
   expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("counts a message as work in its repository, and nothing that the computer does by itself", async () => {
+  const github = { connected: vi.fn(async () => {}), used: vi.fn(async () => {}), first: vi.fn(async () => []), shown: vi.fn(async () => {}) };
+  const { service } = await connected({ shared: "enrolled", github }), { workspaceId, chatId } = await startTurn(service), chat = { hostId: HOST, workspaceId, chatId };
+  await until(() => github.connected.mock.calls.length > 0, "the connection");
+  expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toMatchObject({ ok: true });
+  github.used.mockClear();
+  expect(await service.devicePrompts(OWNER, chat, { do: "list" })).toMatchObject({ ok: true });
+  expect(github.used).not.toHaveBeenCalled();
+  expect(await service.devicePrompts(OWNER, chat, { do: "save", operationId: uuid(93), text: "later" })).toMatchObject({ ok: true });
+  expect(github.used.mock.calls).toEqual([[HOST, "web"]]);
 });
 
 it("reports a connection ending during GitHub consent without blaming the person or sending a push", async () => {
