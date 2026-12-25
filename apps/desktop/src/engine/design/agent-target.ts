@@ -29,8 +29,8 @@ export function designAgentPlace(workingFolder: string, checkouts: readonly { id
 
 /** A refusal the agent reads: nothing was written. */
 export class DesignAgentToolError extends Error {
-  constructor(readonly code: DesignToolErrorCode, readonly target?: string) {
-    super(DESIGN_TOOL_ERRORS[code]);
+  constructor(readonly code: DesignToolErrorCode, readonly target?: string, message: string = DESIGN_TOOL_ERRORS[code]) {
+    super(message);
   }
 }
 

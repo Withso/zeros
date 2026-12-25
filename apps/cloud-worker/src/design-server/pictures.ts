@@ -13,7 +13,7 @@ export interface DesignPictureHost {
 }
 
 /** The requests that need the browser. Stored pictures are read without it. */
-const DRAWING = new Set(["design.preview", "design.thumbnails.render", "design.look"]);
+const DRAWING = new Set(["design.preview", "design.thumbnails.render", "design.look", "design.picture"]);
 
 /** Pictures for the canvas are background work, so they wait while the machine is short of memory. */
 class PictureAdmission extends DesignCaptureAdmission {

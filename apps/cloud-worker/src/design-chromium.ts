@@ -7,7 +7,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { DESIGN_LIMITS, DESIGN_LAYER_PROPERTIES, DESIGN_RUNTIME_STYLE_PROPERTIES, type DesignLayers, type DesignLayerBox } from "@zeros/protocol/cloud-design";
 import { DESIGN_SURFACE_STATIC_CSS } from "@zeros/protocol/design-surface";
 import { designCaptureSheetDocument, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
-import { designMeasureScript, type DesignMeasurement, type DesignMeasureRequest } from "@zeros/design-runtime/agent-measure";
+import { designMeasureScript, drawDesignMeasurement, type DesignMeasurement, type DesignMeasureRequest } from "@zeros/design-runtime/agent-measure";
 import { DESIGN_STATIC_RENDER_CSS, type DesignBatchCaptureRequest, type DesignCaptureRequest } from "@zeros/protocol/design-capture";
 import { drawDesignSheets } from "./design-capture-sheets";
 import type { PreviewHost, SheetItem } from "./design-preview";
@@ -169,12 +169,17 @@ export class ChromiumPreview implements PreviewHost {
     return { bytes: picture.bytes, renderer };
   }
 
-  /** Where a frame's layers are drawn on this machine. */
+  /** Where a frame's layers are drawn on this machine, with a picture when one is asked for. */
   async measure(input: DesignMeasureRequest, signal: AbortSignal): Promise<DesignMeasurement> {
     const { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } = await import("@zeros/design-runtime/source");
     const html = insertDesignHeadMarkup(sanitizeDesignFrameMarkup(input.html), `<style>${DESIGN_STATIC_RENDER_CSS}</style>`);
     return this.withBrowser(signal, browser => this.withPage(browser, html, { width: input.width, height: input.height }, 1, signal, false,
-      page => page.evaluate<DesignMeasurement>(designMeasureScript(input.styles)), input.colorScheme));
+      async page => {
+        const measurement = await page.evaluate<DesignMeasurement>(designMeasureScript(input.styles));
+        if (!input.picture) return measurement;
+        const debug = await page.context().newCDPSession(page);
+        return drawDesignMeasurement(input, measurement, (method, params) => debug.send(method, params as never));
+      }, input.colorScheme));
   }
 
   async capture(source: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension: number = DESIGN_LIMITS.maxEdge) {

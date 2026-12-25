@@ -138,8 +138,12 @@ async function postWhenFree(post: () => Promise<Response>, signal: AbortSignal |
   return response;
 }
 
-/** Where a composed frame's layers are drawn, from this computer's browser
- * host, or null when it has none. */
+export class DesignBrowserBusyError extends Error {
+  constructor() { super("The browser is busy."); }
+}
+
+/** Where a composed frame's layers are drawn, with its picture when one is
+ * asked for, from this computer's browser host, or null when it has none. */
 export async function measureDesignFrame(
   input: Omit<z.input<typeof designMeasureRequestSchema>, "version">,
   requested?: AbortSignal,
@@ -158,7 +162,7 @@ export async function measureDesignFrame(
   }), signal);
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error(response.status === 429 ? "The browser is busy." : "This frame could not be measured.");
+    throw response.status === 429 ? new DesignBrowserBusyError() : new Error("This frame could not be measured.");
   }
   const { version: _version, revision, ...measurement } = designMeasureReplySchema.parse(JSON.parse(await readBounded(response, DESIGN_MEASURE_REPLY_BYTES)));
   if (revision !== input.revision) throw new Error("Another version of this frame was measured.");

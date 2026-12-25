@@ -154,3 +154,21 @@ it("measures a frame at its own size in a bounded hidden window that ends with t
   expect(mocks.contents.capturePage).not.toHaveBeenCalled();
   expect(mocks.destroy).toHaveBeenCalledTimes(1);
 });
+
+it("pictures one layer of the measured page before its window ends", async () => {
+  await startElectronDesignCapture();
+  mocks.contents.executeJavaScript.mockResolvedValueOnce({ layers: [["root", 0, 0, 390, 3000], ["card", 20, 2500, 133, 1024]] });
+  mocks.contents.debugger.sendCommand.mockImplementation(async (method: string) => {
+    expect(mocks.destroy).not.toHaveBeenCalled();
+    return method === "Page.captureScreenshot" ? { data: mocks.bytes.toString("base64") } : undefined;
+  });
+  const { picture } = await mocks.measure!({ version: 1, revision: "revision", html: "<main>Phone</main>", width: 390, height: 3600, colorScheme: "light", picture: { layer: "card", maxSize: 2048 } }, new AbortController().signal);
+  expect(picture).toEqual({ data: mocks.bytes.toString("base64"), width: 266, height: 2048, scale: 2 });
+  const clip = { x: 20, y: 2500, width: 133, height: 1024, scale: 2 };
+  expect(mocks.contents.debugger.sendCommand.mock.calls.slice(-3)).toEqual([
+    ["Emulation.setDefaultBackgroundColorOverride", { color: { r: 255, g: 255, b: 255, a: 1 } }],
+    ["Emulation.setDeviceMetricsOverride", { width: 390, height: 3600, deviceScaleFactor: 1, mobile: false, viewport: clip }],
+    ["Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: false, clip }],
+  ]);
+  expect(mocks.destroy).toHaveBeenCalledTimes(1);
+});

@@ -174,6 +174,23 @@ describe("the desktop Design engine on a VM checkout", () => {
       expect(host.renderer).toHaveBeenCalledTimes(1);
     });
 
+    it("lets an agent picture a layer with this VM's browser, and says when there is none", async () => {
+      const host = browser(), request = await page();
+      const { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
+      const file = request.frames[0]!.file;
+      await writeFile(join(root, directory, file), '<!doctype html><html><body><h1 data-oid="title">One</h1></body></html>');
+      const target = `${directory}/${file}#title`;
+      const take = () => engine.picture(DESIGN_TOOL_INPUTS.design_picture.parse({ target }), root);
+      await expect(take()).rejects.toMatchObject({ code: "unavailable", target });
+
+      const { bytes } = picture({ id: "one", html: "", viewport: { width: 200, height: 48 }, maxDimension: 200 });
+      const png = bytes.toString("base64");
+      host.measure.mockResolvedValue({ layers: [["title", 20, 30, 100, 24]], picture: { data: png, width: 200, height: 48, scale: 2 } });
+      await start(host);
+      expect(await take()).toEqual({ answer: { target, theme: null, width: 200, height: 48, scale: 2 }, png });
+      expect(host.measure).toHaveBeenCalledWith(expect.objectContaining({ width: 640, height: 400, picture: { layer: "title", maxSize: 1280 } }), expect.anything());
+    });
+
     it("answers large pictures a few at a time, so an edit's answer never waits long behind them", async () => {
       const host = browser(), request = await page();
       const filler = Buffer.alloc(600_000);

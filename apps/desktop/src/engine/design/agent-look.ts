@@ -3,18 +3,15 @@ import { designMeasuredBoxes } from "@zeros/design-runtime/agent-measure";
 import { DESIGN_TOOL_LIMITS, formatDesignAddress, formatDesignLook, type DesignAddress, type DesignLookRow, type DesignToolInput } from "@zeros/design-runtime/agent-tools";
 import { DESIGN_CANVAS_LINK_HEIGHT, DESIGN_CANVAS_SECTION_HEIGHT, type DesignCanvasItem } from "@zeros/protocol/design-canvas-items";
 import type { DesignPageSummary } from "@zeros/protocol/design-pages";
+import { drawDesignAgentFrame, readDesignAgentFrame } from "./agent-frame";
 import { designAgentFolders, DesignAgentToolError, designAgentTarget, readDesignAgentAddress, type DesignAgentFolder, type DesignAgentPlace } from "./agent-target";
 import { withDesignCanvasItems } from "./canvas-items";
-import { measureDesignFrame } from "./capture-client";
 import { designComponentRegistry } from "./component-registry";
 import { withDesignDirectoryNameLease } from "./directory-registry";
 import type { CanvasDocument } from "./document-model";
-import { DEFAULT_FRAME_HEIGHT, DEFAULT_FRAME_WIDTH, discoverFrameFiles, readBoundedDesignFrameSource, readSharedCanvasContext } from "./document-storage";
+import { discoverFrameFiles, readBoundedDesignFrameSource, readSharedCanvasContext } from "./document-storage";
 import { designCanvasPageCatalog } from "./pages";
-import { prepareFrameRenderSource } from "./render-preparation";
 import { getDesignSelection } from "./selection";
-import { withDesignTheme } from "./source";
-import { readDesignThemeCatalog } from "./themes";
 
 type Look = DesignToolInput<"design_look">;
 type Row = Omit<DesignLookRow, "depth">;
@@ -170,7 +167,7 @@ const itemLook = (folder: DesignAgentFolder, page: string, id: string, label: st
 
 async function frameRows(folder: DesignAgentFolder, file: string, options: Pick<Look, "depth" | "find" | "styles"> & { target?: string; after?: string }, signal?: AbortSignal): Promise<{ rows: DesignLookRow[] | null; note?: string }> {
   return inFolder(folder, async ({ canvas, components }) => {
-    const source = await readFrame(folder, file);
+    const source = await readDesignAgentFrame(folder, file);
     const layers = designFrameLayers(source);
     // One layer around everything else has the frame's own looks.
     const first = options.target === undefined ? layers[0] : layers.find(layer => layer.key === options.target);
@@ -190,7 +187,7 @@ async function selectedRows(folder: DesignAgentFolder, signal?: AbortSignal): Pr
   const label = `${folder.address}${frame}`;
   try {
     return await inFolder(folder, async ({ canvas, components }) => {
-      const source = await readFrame(folder, frame);
+      const source = await readDesignAgentFrame(folder, frame);
       if (!nodeIds.length) return [{ depth: 0, label, selected: true }];
       const layers = designFrameLayers(source);
       const selected = selectedKeys(folder, frame, layers);
@@ -214,21 +211,11 @@ function selectedKeys(folder: DesignAgentFolder, file: string, layers: readonly 
   return new Set(layers.filter(layer => selection.nodeIds.includes(layer.renderId)).map(layer => layer.key));
 }
 
-const readFrame = (folder: DesignAgentFolder, file: string) => readBoundedDesignFrameSource(folder.checkout.root, file).catch(() => {
-  throw new DesignAgentToolError("not_found", `${folder.address}${file}`);
-});
-
-/** Lays the frame out as the canvas shows it. Without a browser the list still
- * stands, and `note` says why it has no sizes. */
+/** Without a browser the list still stands, and `note` says why it has no sizes. */
 async function measured(folder: DesignAgentFolder, file: string, source: string, canvas: CanvasDocument, styles: string | undefined, signal?: AbortSignal) {
-  const place = canvas.frames[file];
-  const side = (value: number) => Math.min(DESIGN_TOOL_LIMITS.layoutSide, Math.max(1, Math.round(value)));
-  const width = side(place?.w ?? DEFAULT_FRAME_WIDTH), height = side(place?.h ?? DEFAULT_FRAME_HEIGHT);
   try {
-    const { sanitized, sourceVersion } = await prepareFrameRenderSource(folder.checkout.root, source, { width, height }, undefined, undefined, file, canvas);
-    const theme = readDesignThemeCatalog(canvas).baseId;
-    const measurement = await measureDesignFrame({ revision: sourceVersion, html: theme === null ? sanitized : withDesignTheme(sanitized, theme), width, height, ...(styles === undefined ? {} : { styles }) }, signal);
-    if (measurement) return { boxes: designMeasuredBoxes(measurement), styles: measurement.styles };
+    const drawn = await drawDesignAgentFrame(folder, file, source, canvas, { styles }, signal);
+    if (drawn) return { boxes: designMeasuredBoxes(drawn), styles: drawn.styles };
     return { note: "No sizes: this computer has no browser to measure with." };
   } catch (error) {
     if (signal?.aborted) throw error;

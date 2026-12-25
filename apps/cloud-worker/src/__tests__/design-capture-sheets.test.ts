@@ -42,13 +42,14 @@ it("keeps the browser while a group is drawn and lets it go when nothing is", as
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+/** The color in the middle of a picture, transparent or not. */
+const color = (bytes: Uint8Array) => {
+  const { width, height, channels, pixels } = decodePng(bytes), at = ((height >> 1) * width + (width >> 1)) * channels;
+  return [...pixels.subarray(at, at + channels), ...(channels === 3 ? [255] : [])];
+};
+
 it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("draws each frame of a group at its own size, with its stylesheet, theme and transparency, and nothing from outside", async () => {
   const host = new ChromiumPreview();
-  /** The color in the middle of a picture, transparent or not. */
-  const color = (bytes: Uint8Array) => {
-    const { width, height, channels, pixels } = decodePng(bytes), at = ((height >> 1) * width + (width >> 1)) * channels;
-    return [...pixels.subarray(at, at + channels), ...(channels === 3 ? [255] : [])];
-  };
   const link = `<link rel="stylesheet" href="${designCaptureSheetUrl(hash)}">`;
   const theme = "<style>body{background:rgb(0,0,255)}@media (prefers-color-scheme:dark){body{background:rgb(0,255,0)}}</style>";
   const frame = { viewport: { width: 640, height: 400 }, maxDimension: 128 };
@@ -91,5 +92,8 @@ it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("measures a frame's lay
   try {
     expect(await host.measure({ ...input, styles: "root" }, signal)).toMatchObject({ layers: [["root", 0, 0, 3000, 50]], styles: { display: "block" } });
     expect((await host.measure({ ...input, colorScheme: "dark" }, signal)).layers).toEqual([["root", 0, 0, 3000, 70]]);
+    const { picture } = await host.measure({ ...input, html: html.replace("main{", "main{background:rgb(1,2,3);width:200px;"), picture: { layer: "root", maxSize: 300 } }, signal);
+    expect(picture).toMatchObject({ width: 300, height: 75, scale: 1.5 });
+    expect(color(Buffer.from(picture!.data, "base64"))).toEqual([1, 2, 3, 255]);
   } finally { await host.dispose(); }
 });

@@ -1,23 +1,19 @@
-import { chromium, type Browser } from "@playwright/test";
-import { designMeasureScript, type DesignMeasurement } from "@zeros/design-runtime/agent-measure";
 import { DESIGN_TOOL_INPUTS } from "@zeros/design-runtime/agent-tools";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runGit } from "../../git/git-exec";
 import { lookAtDesign } from "../agent-look";
 import { designAgentPlace, type DesignAgentPlace } from "../agent-target";
 import { setDesignCaptureConfig } from "../capture-client";
 import { startDesignCaptureService, type DesignCaptureService, type DesignMeasureHost } from "../capture-service";
 import { forgetDesignSelection, setDesignSelection } from "../selection";
-import { sanitizeDesignFrameMarkup } from "../source";
+import { designTestBrowser } from "./design-test-browser";
 
-let browser: Browser;
+const { measure: measureInBrowser } = designTestBrowser();
 let service: DesignCaptureService | undefined;
 let folder: string;
-beforeAll(async () => { browser = await chromium.launch(); });
-afterAll(async () => { await browser.close(); });
 beforeEach(async () => { folder = await mkdtemp(path.join(tmpdir(), "zeros-design-look-")); });
 afterEach(async () => {
   setDesignCaptureConfig(undefined);
@@ -27,14 +23,6 @@ afterEach(async () => {
   await rm(folder, { recursive: true, force: true });
 });
 
-const measureInBrowser: DesignMeasureHost = async input => {
-  const context = await browser.newContext({ viewport: { width: input.width, height: input.height }, javaScriptEnabled: false });
-  try {
-    const page = await context.newPage();
-    await page.setContent(sanitizeDesignFrameMarkup(input.html));
-    return await page.evaluate<DesignMeasurement>(designMeasureScript(input.styles));
-  } finally { await context.close(); }
-};
 const useBrowser = async (measure: DesignMeasureHost = measureInBrowser) => {
   service = await startDesignCaptureService(async () => { throw new Error("No picture."); }, undefined, undefined, undefined, measure);
   setDesignCaptureConfig({ url: service.url, token: service.token });

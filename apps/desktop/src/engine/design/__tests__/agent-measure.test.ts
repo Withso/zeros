@@ -1,34 +1,21 @@
-import { chromium, type Browser } from "@playwright/test";
 import { designFrameLayers, designFrameLookRows } from "@zeros/design-runtime/agent-look";
-import { designMeasuredBoxes, designMeasureScript, type DesignMeasurement } from "@zeros/design-runtime/agent-measure";
+import { designMeasuredBoxes, type DesignMeasurement } from "@zeros/design-runtime/agent-measure";
 import { formatDesignLook } from "@zeros/design-runtime/agent-tools";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { measureDesignFrame } from "../capture-client";
 import { startDesignCaptureService, type DesignCaptureService, type DesignMeasureHost } from "../capture-service";
 import { expandDesignComponentsHtml } from "../components";
 import { healDesignOids } from "../node-identities";
-import { sanitizeDesignFrameMarkup } from "../source";
+import { designTestBrowser } from "./design-test-browser";
 
-let browser: Browser;
+const { measure: inBrowser, colors } = designTestBrowser();
 const services: DesignCaptureService[] = [];
-beforeAll(async () => { browser = await chromium.launch(); });
-afterAll(async () => { await browser.close(); });
 afterEach(async () => { await Promise.all(services.splice(0).map(service => service.stop())); });
 
 const start = async (measure?: DesignMeasureHost) => {
   const service = await startDesignCaptureService(async () => { throw new Error("No picture."); }, undefined, undefined, undefined, measure);
   services.push(service);
   return service;
-};
-/** A page as both hosts load it: the frame's own scripts are off. */
-const inBrowser: DesignMeasureHost = async (input, signal) => {
-  const context = await browser.newContext({ viewport: { width: input.width, height: input.height }, javaScriptEnabled: false, colorScheme: input.colorScheme });
-  try {
-    signal.throwIfAborted();
-    const page = await context.newPage();
-    await page.setContent(sanitizeDesignFrameMarkup(input.html));
-    return await page.evaluate<DesignMeasurement>(designMeasureScript(input.styles));
-  } finally { await context.close(); }
 };
 const page = (body: string, css = "") => `<!doctype html><html><head><style>*{margin:0;box-sizing:border-box;font:16px/20px monospace}${css}</style></head><body>${body}</body></html>`;
 const measure = async (html: string, more: Partial<Parameters<typeof measureDesignFrame>[0]> = {}) =>
@@ -79,6 +66,40 @@ it("tells the computed styles that say something, for one layer", async () => {
   // An item of a flex box has other plain values.
   expect((await measure(html, { styles: "text" })).styles).not.toHaveProperty("min-height");
   expect((await measure(html, { styles: "gone" })).styles).toBeUndefined();
+});
+
+it("pictures a frame on white, and a layer at twice its size with only what can be seen of it", async () => {
+  const html = page(`<div data-oid="card"></div><div data-oid="low"></div><div data-oid="edge"></div><p data-oid="empty"></p><p data-oid="off" hidden>Off</p>`, `
+    div{position:absolute}
+    [data-oid=card]{left:100px;top:50px;width:40px;height:20px;background:linear-gradient(90deg,red 50%,blue 50%)}
+    [data-oid=low]{left:0;top:700px;width:10px;height:10px;background:lime}
+    [data-oid=edge]{left:380px;top:280px;width:50px;height:50px;background:blue}`);
+  const red = [255, 0, 0, 255], blue = [0, 0, 255, 255], white = [255, 255, 255, 255];
+  const picture = async (picture: { layer?: string; maxSize: number }, more = {}) => (await measure(html, { picture, ...more })).picture;
+
+  const small = (await picture({ maxSize: 1280 }))!;
+  expect(small).toMatchObject({ width: 800, height: 600, scale: 2 });
+  expect(await colors(small.data, [[0, 0], [210, 110], [270, 110], [290, 110]])).toEqual([white, red, blue, white]);
+  const large = (await picture({ maxSize: 1000 }, { width: 2000, height: 1000 }))!;
+  expect(large).toMatchObject({ width: 1000, height: 500, scale: 0.5 });
+  expect(await colors(large.data, [[55, 30], [65, 30]])).toEqual([red, blue]);
+  expect(await picture({ maxSize: 1280 }, { width: 700 })).toMatchObject({ width: 700, height: 300, scale: 1 });
+
+  const card = (await picture({ layer: "card", maxSize: 1280 }))!;
+  expect(card).toMatchObject({ width: 80, height: 40, scale: 2 });
+  expect(await colors(card.data, [[1, 1], [78, 38]])).toEqual([red, blue]);
+  expect(await picture({ layer: "card", maxSize: 64 })).toMatchObject({ width: 64, height: 32 });
+  expect(await picture({ layer: "edge", maxSize: 1280 })).toMatchObject({ width: 40, height: 40 });
+  expect(await picture({ layer: "low", maxSize: 1280 }, { height: 800 })).toMatchObject({ width: 20, height: 20 });
+  for (const layer of ["low", "empty", "off", "gone"]) expect(await picture({ layer, maxSize: 1280 })).toBeUndefined();
+});
+
+it("makes a picture smaller until its file fits", async () => {
+  const noise = `<svg data-oid="noise" width="1200" height="1200"><filter id="n"><feTurbulence baseFrequency="0.9"/></filter><rect width="1200" height="1200" filter="url(#n)"/></svg>`;
+  const { picture } = await measure(page(noise), { width: 1200, height: 1200, picture: { maxSize: 2048 } });
+  expect(picture!.scale).toBeLessThan(1);
+  expect(picture!.width).toBe(Math.round(1200 * picture!.scale));
+  expect(Buffer.from(picture!.data, "base64").byteLength).toBeGreaterThan(200 * 1024);
 });
 
 it("measures a large frame in one answer", async () => {

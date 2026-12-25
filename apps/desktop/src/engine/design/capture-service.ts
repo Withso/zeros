@@ -202,7 +202,9 @@ export async function startDesignCaptureService(
       async run(value, signal) {
         const input = designMeasureRequestSchema.parse(value);
         if (Buffer.byteLength(input.html) > DESIGN_CAPTURE_HTML_BYTES) throw new Error("Frame is too large to measure.");
-        return designMeasureReplySchema.parse({ version: 1, revision: input.revision, ...await measureLayers(input, signal) });
+        const reply = designMeasureReplySchema.parse({ version: 1, revision: input.revision, ...await measureLayers(input, signal) });
+        if (reply.picture) assertDesignCapturePng(Buffer.from(reply.picture.data, "base64"), reply.picture.width, reply.picture.height);
+        return reply;
       },
       done(controller) {
         if (measureController === controller) measureController = null;
