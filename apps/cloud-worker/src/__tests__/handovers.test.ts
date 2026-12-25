@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { AGENT_HANDOVER_SERVER_LIMITS } from "@zeros/protocol/agent-handover-server";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { expect, it, vi } from "vitest";
+import { ELSEWHERE_QUEUED } from "@zeros/protocol/workspace-tools";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { CloudElsewhere, type AgentHandoverCall } from "../handovers";
 import { WorkspaceAgentTools } from "../mcp/agent-tools";
 import { WORKSPACE_TOOL_TIMEOUT_MS, type WorkspaceToolAccess } from "../mcp/workspace-tools";
@@ -158,7 +159,6 @@ it("goes on in that session: sends, reads, waits and stops", async () => {
   expect(f.asked.at(-1)).toEqual({ route: "/chat", path: "/chat", body: { chatId: "chat", computerId: COMPUTER, chat: CHAT } });
   expect((await f.run("message.list", at)).data).toEqual({ items: [{ messageId: done.handoverId, role: "agent", text: "Nothing got slower", truncated: false, createdAt: 7_000, senderSessionId: SESSION }], after: done.handoverId, hasMore: false });
   expect((await f.run("message.list", { ...at, after: done.handoverId })).data).toEqual({ items: [], after: done.handoverId, hasMore: false });
-  expect((await f.run("session.wait", { ...at, timeoutMs: 0 })).data).toMatchObject({ state: "working", timedOut: true });
   for (const [operation, input] of [["message.get", { ...at, messageId: "x" }], ["artifact.list", at], ["decision.list", at]] as const)
     expect(await f.run(operation, input)).toMatchObject({ error: { code: "NOT_FOUND", message: "That isn't possible with a session on another computer." } });
   const { cursor } = (await f.run("events.subscribe", at)).data;
@@ -184,10 +184,47 @@ it.each([["running", "working"], ["queued", "working"], ["needs_answer", "needs_
 it("waits for the oldest work that still runs, and ends as soon as that session does", async () => {
   const over = begun({ state: "done" }), first = begun(), second = begun({ state: "queued" }), end = (row: object) => ({ ...row, state: "done", revision: 9 });
   const f = agent({ "/chat": [{ handovers: [over, first, second] }, { handovers: [over, end(first), second] }, { handovers: [over, end(first), end(second)] }], "/one/read": [begun()] });
-  expect((await f.run("session.wait", { sessionId: SESSION, timeoutMs: 20_000 })).data).toMatchObject({ state: "idle", timedOut: false });
+  expect((await f.run("session.wait", { sessionId: SESSION, timeoutMs: 0 })).data).toMatchObject({ state: "idle", timedOut: false });
   expect(f.asked.map(({ path }) => path)).toEqual(["/chat", `/${first.handoverId}/read`, "/chat", `/${second.handoverId}/read`, "/chat"]);
-  for (const { body } of f.asked.filter(({ route }) => route === "/one/read")) expect(body).toMatchObject({ after: 3, waitMs: expect.toSatisfy((ms: number) => ms > 15_000 && ms <= 20_000) });
+  for (const { body } of f.asked.filter(({ route }) => route === "/one/read")) expect(body).toMatchObject({ after: 3, waitMs: 25_000 });
 });
+
+it("says of work that stands behind other work that it hasn't started", async () => {
+  const waits = begun({ state: "queued" }), at = { sessionId: SESSION };
+  const start = async (...answers: Answer[]) => {
+    const f = agent({ "": [waits], "/one/read": answers }), { data } = await f.start();
+    expect(f.asked.at(-1)!.body).toMatchObject({ after: 3, waitMs: 2_000 });
+    return data;
+  };
+  expect(await start(waits)).toMatchObject({ ...at, note: ELSEWHERE_QUEUED });
+  expect(await start(begun({ revision: 4 }))).not.toHaveProperty("note");
+  // It is there, so its session is named whatever comes of the second look.
+  expect(await start(refused(429))).toMatchObject({ ...at, note: ELSEWHERE_QUEUED });
+  const look = async (...handovers: object[]) => (await agent({ "/chat": [{ handovers }] }).run("session.status", at)).data;
+  expect(await look(begun({ state: "done" }), waits)).toMatchObject({ state: "working", note: ELSEWHERE_QUEUED });
+  for (const rows of [[begun(), waits], [begun({ state: "done" })]]) expect(await look(...rows)).not.toHaveProperty("note");
+});
+
+it("waits through a question there, and hears nothing of one that is answered meanwhile", async () => {
+  const [asks, runs, done] = [begun({ state: "needs_answer", revision: 4 }), begun({ revision: 5 }), begun({ state: "done", revision: 6 })];
+  const f = agent({ "/chat": [asks, runs, done].map(row => ({ handovers: [row] })), "/one/read": [runs, done] });
+  const { data } = await f.run("session.wait", { sessionId: SESSION });
+  expect(data).toMatchObject({ state: "idle", timedOut: false });
+  expect(data).not.toHaveProperty("note");
+  expect(f.asked.filter(({ route }) => route === "/one/read").map(({ body }) => body.after)).toEqual([4, 5]);
+});
+
+it.each([["needs_answer", "The person has to answer a question there first. Tell them so, then wait again."], ["running", "It still works. Wait again, or tell the person that it goes on without you."]])(
+  "says after ten minutes what to do about work that is %s", async (state, note) => {
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now), row = begun({ state });
+    onTestFinished(() => clock.mockRestore());
+    const f = agent({ "/chat": [{ handovers: [row] }], "/one/read": [({ waitMs }) => { now += Math.max(waitMs - 1_000, 1_000); return row; }] });
+    expect((await f.run("session.wait", { sessionId: SESSION, timeoutMs: 20_000 })).data).toMatchObject({ state: state === "running" ? "working" : state, timedOut: true, note });
+    const held = f.asked.filter(({ route }) => route === "/one/read").map(({ body }) => body.waitMs);
+    // The last one holds only for the time that is left.
+    expect([now >= 598_000 && now <= 600_000, held.slice(0, 24).every(ms => ms === 25_000), held.at(-1)! < 25_000]).toEqual([true, true, true]);
+  });
 
 it("stops what runs there, unless the user has written in that chat since", async () => {
   const cancel = (answers: Record<string, Answer[]>) => agent({ "/chat": [{ handovers: [begun({ state: "done" }), begun()] }], ...answers });
