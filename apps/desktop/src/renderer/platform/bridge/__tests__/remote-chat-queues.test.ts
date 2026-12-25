@@ -7,11 +7,11 @@ const id = (n: number) => `55555555-5555-4555-8555-${String(n).padStart(12, "0")
 const person = (n: number, name: string | null) => ({ accountId: id(100 + n), controllerId: id(200 + n), operationId: id(n), name });
 const own = (n: number, state: "unsent" | "uncertain" | "waiting") => ({ operationId: id(n), text: `mine ${n}`, state });
 
-type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null; choice?: RemoteChatChoice };
+type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null; choice?: RemoteChatChoice; waitsForOthers?: true };
 function setup(change: Partial<There> = {}, hasQueue = true) {
   const at: There = { connected: true, prompts: [], waiting: [], paused: null, turn: null, ...change };
   const prompts = vi.fn(async (_chat: string, _action: RemotePromptAction): Promise<unknown> => ({ prompts: at.prompts, failed: [], deviceId: DEVICE }));
-  const waiting = vi.fn(async (): Promise<RemoteChatQueue | null> => !hasQueue ? Promise.reject(new Error("not-available")) : ({ chatId: id(300), waiting: [...at.waiting], paused: at.paused, ...(at.choice && { choice: at.choice }) }));
+  const waiting = vi.fn(async (): Promise<RemoteChatQueue | null> => !hasQueue ? Promise.reject(new Error("not-available")) : ({ chatId: id(300), waiting: [...at.waiting], paused: at.paused, ...(at.choice && { choice: at.choice }), ...(at.waitsForOthers && { waitsForOthers: true }) }));
   const resume = vi.fn(async (): Promise<unknown> => { at.paused = null; return { resumed: true }; });
   const stop = vi.fn(async (_chat: string, _turn: string) => { at.paused = { reason: "stopped", by: { accountId: null, controllerId: DEVICE, name: null } }; });
   const choose = vi.fn(async (_chat: string, change: RemoteChoiceChange) => { at.choice = changedChoice(at.choice!, change); });
@@ -54,6 +54,18 @@ it("reads the host again on each event, and at most once more for a burst of the
   await w.queues["chats"].get(CHAT)!.reading;
   expect(w.queues.view(CHAT)).toBe(view);
   expect(w.listener).toHaveBeenCalledTimes(told);
+});
+
+it("knows that what waits there waits for other agents, until it runs", async () => {
+  const w = setup({ waiting: [{ sender: person(1, "Priya"), text: "next", cut: false }] });
+  await vi.waitFor(() => expect(w.shown()).toHaveLength(1));
+  expect(w.queues.view(CHAT)).not.toHaveProperty("waitsForOthers");
+  w.at.waitsForOthers = true;
+  w.queues.event(CHAT, { kind: "queue" });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.waitsForOthers).toBe(true));
+  // Before the next read is here.
+  w.queues.event(CHAT, { kind: "text", turnId: "t" });
+  expect(w.queues.view(CHAT)).not.toHaveProperty("waitsForOthers");
 });
 
 it("goes on after a pause, and says so once the host does", async () => {

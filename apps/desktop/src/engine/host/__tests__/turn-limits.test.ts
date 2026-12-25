@@ -70,6 +70,8 @@ async function world() {
     },
   });
   const workspace = { arun: await w.workspace("arun"), priya: await w.workspace("priya") };
+  const queueOf = async (who: "arun" | "priya", chatId: string, params: object = { includeReason: true }) =>
+    (await w.must<{ waitsForOthers?: true }>(w.read(who, "chats.queue", workspace[who], { chatId, ...params }))).waitsForOthers;
   const start = async (who: "arun" | "priya", chatId: string = randomUUID()) => {
     await w.must(w.operate(who, "chats.upsert", workspace[who], { chat: { chatId, agentId: "claude" } }));
     const { state } = await w.must<{ state: string }>(w.operate(who, "AGENT_PROMPT", workspace[who], { chatId, prompt: "go" }));
@@ -78,7 +80,7 @@ async function world() {
   const ask = (at: number) => events.onPermissionRequest("claude", randomUUID(), { sessionId: sessions[at]!.sessionId,
     toolCall: { toolCallId: "tool", title: "Bash", kind: "execute", rawInput: { command: "npm test" } },
     options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Deny", kind: "reject_once" }] } as never);
-  return { ...w, sessions, start, ask };
+  return { ...w, sessions, start, ask, queueOf };
 }
 
 describe("agents that start on a busy computer", () => {
@@ -86,7 +88,10 @@ describe("agents that start on a busy computer", () => {
     const w = await world();
     for (let n = 0; n < 8; n++) expect(await w.start("arun")).toBe("started");
     await vi.waitFor(() => expect(w.sessions).toHaveLength(8), wait);
-    expect(await w.start("arun")).toBe("queued");
+    const ninth = randomUUID();
+    expect(await w.start("arun", ninth)).toBe("queued");
+    // Only an app that asks for it can read it.
+    expect([await w.queueOf("arun", ninth), await w.queueOf("arun", ninth, {})]).toEqual([true, undefined]);
     // Nobody else waits for that person's agents.
     expect(await w.start("priya")).toBe("started");
     await vi.waitFor(() => expect(w.sessions).toHaveLength(9), wait);
@@ -96,6 +101,7 @@ describe("agents that start on a busy computer", () => {
     w.ask(0);
     w.ask(1);
     await vi.waitFor(() => expect(w.sessions).toHaveLength(10), wait);
+    expect(await w.queueOf("arun", ninth)).toBeUndefined();
     await new Promise(resolve => setTimeout(resolve, 500));
     expect(w.sessions).toHaveLength(10);
     w.sessions[2]!.finish();

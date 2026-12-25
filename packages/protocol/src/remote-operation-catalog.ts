@@ -81,8 +81,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.status': 3,
   /** `staged` removes a reviewed addition from the index and the worktree together. */
   'git.clean': 2,
-  /** `includeChoice`: the chat's mode and model, which an earlier app can't parse. 3: `includeEffort`, its effort and speed with them. */
-  'chats.queue': 3,
+  /** `includeChoice`: the chat's mode and model, which an earlier app can't parse. 3: `includeEffort`, its effort and speed with them. 4: `includeReason`. */
+  'chats.queue': 4,
   /** `candidates`: who the workspace's owner could share it with. */
   'workspace.access': 2,
   /** `archived`: those as well, and which ones this person may archive or restore (remote-archive.ts). */
