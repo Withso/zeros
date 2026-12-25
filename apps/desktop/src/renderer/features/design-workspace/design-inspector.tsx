@@ -1291,7 +1291,12 @@ export function InspectorEditField({
             >
               <SelectValue />
             </SelectTrigger>
-            <SelectContent align="end" data-design-popover="" className="min-w-20">
+            <SelectContent align="end" data-design-popover="" className="min-w-20" onCloseAutoFocus={(event) => {
+              if (!inCard) return;
+              // Back to the number, whose menu may be gone by now.
+              event.preventDefault();
+              inputRef.current?.focus({ preventScroll: true });
+            }}>
               {unitOptions.map((unit) => (
                 <SelectItem key={unit} value={unit}>
                   {unit}

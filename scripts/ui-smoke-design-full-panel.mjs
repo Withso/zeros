@@ -96,6 +96,7 @@ export async function runDesignFullPanelSmoke({ page, check }) {
   await shot("5-unit");
   await page.getByRole("option", { name: "rem" }).click();
   await expect.poll(async () => Math.abs(Number.parseFloat(await panel.getByRole("textbox", { name: "Size", exact: true }).inputValue()) - pixels / 16) < 0.01).toBe(true);
+  await expect(panel.getByRole("textbox", { name: "Size", exact: true })).toBeFocused();
   await canvas.focus();
   await expect(unit).toHaveText("rem");
   await expect.poll(async () => Math.abs(Number.parseFloat(await written()) - pixels) < 0.2).toBe(true);

@@ -10158,7 +10158,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ) : null}
         {newDesignTab ? (
           <DesignCanvasBar activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId} creatingFrame={creatingFrame}
-            itemsUnavailable={itemsUnavailable} presets={framePresets} focusCanvas={focusCanvas} asking={askRequested} setAskSlot={setAskSlot} />
+            itemsUnavailable={itemsUnavailable} presets={framePresets} focusCanvas={focusCanvas}
+            asking={askRequested} askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} onAsk={toggleAsk} setAskSlot={setAskSlot} />
         ) : (
           <>
             {askRequested ? (

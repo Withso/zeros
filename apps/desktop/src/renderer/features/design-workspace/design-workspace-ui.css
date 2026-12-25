@@ -1040,6 +1040,9 @@
   padding: 4px;
   gap: 2px;
   border-radius: var(--radius-xl);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 
 .zd-design-corner[data-ground] {

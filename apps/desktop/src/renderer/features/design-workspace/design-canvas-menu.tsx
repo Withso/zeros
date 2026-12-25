@@ -33,7 +33,10 @@ export function designMenuTarget(input: {
   const { layers, selected, frameSelected, deepest, hostOf } = input;
   if (!deepest && (frameSelected || layers.some(({ oid }) => selected.includes(oid)))) return { keep: true };
   const layer = layers[0]?.oid ?? null;
-  return { keep: false, layer: layer && !deepest ? hostOf(layer) : layer };
+  if (!layer || deepest) return { keep: false, layer };
+  // Inside an instance a click goes from part to part, and so does this one.
+  const host = hostOf(layer), entered = selected.some((oid) => oid !== host && hostOf(oid) === host);
+  return { keep: false, layer: entered ? layer : host };
 }
 
 interface Row { label: string; Icon: ComponentType; shortcut?: string; run(): void }
