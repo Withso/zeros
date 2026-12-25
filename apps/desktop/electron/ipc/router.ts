@@ -119,6 +119,7 @@ const commandTable: Record<string, CommandHandler> = {
   // ── Sidecar / engine lifecycle ────────────────────────────
   get_engine_port: notImpl("get_engine_port", 2),
   get_engine_token: notImpl("get_engine_token", 2),
+  engine_data_problem: notImpl("engine_data_problem", 2),
   get_engine_root: notImpl("get_engine_root", 2),
   open_project_folder: notImpl("open_project_folder", 2),
   open_project_folder_path: notImpl("open_project_folder_path", 2),

@@ -108,6 +108,7 @@ import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
 import { useRemoteCheckout } from "./shell/pr/remote-checkout";
 import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
+import { DataGate } from "./shell/data-unavailable";
 import { sidebarPeekShown, useSidebarPeekPhase } from "./shell/sidebar-peek";
 import { ShellTabStrip } from "./shell/shell-tab-strip";
 import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
@@ -1400,10 +1401,12 @@ export function AppShell() {
         <AuthSecurityEventHandler />
         <ArchivedSyncCleanupNotifications />
         <AuthGate>
-          <AppShellBody />
-          <LocalCommandApprovalHost />
-          <CloudHandoutHost />
-          <NotifyUserHost />
+          <DataGate>
+            <AppShellBody />
+            <LocalCommandApprovalHost />
+            <CloudHandoutHost />
+            <NotifyUserHost />
+          </DataGate>
         </AuthGate>
       </AuthProvider>
     </AppearanceProvider>
