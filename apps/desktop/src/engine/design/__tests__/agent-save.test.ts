@@ -368,9 +368,10 @@ it("removes frames, but no component that something still places", async () => {
   const before = order();
   const badge = { target: "Design/parts/badge.html", remove: true };
   expect(await refusal([badge])).toMatchObject({ code: "invalid", message: expect.stringContaining("<zd-badge> is still placed in Design/landing/draft.html") });
-  const answer = await change([{ target: "Design/landing/draft.html", remove: true }, badge, { target: "Design/landing/home.html", remove: true }, { target: "Design/landing/home.html#title", text: "x" }]);
+  const answer = await change([{ target: "Design/landing/draft.html", remove: true }, badge, { target: "Design/landing/home.html", remove: true }, { target: "Design/landing/home.html#title", text: "x" },
+    { target: "Design/landing/home.html", move: { to: "Design/landing/" } }]);
   expect(answer.touched).toEqual([{ target: "Design/landing/draft.html", name: "Draft", kind: "removed" }, { target: "Design/parts/badge.html", name: "Badge", kind: "removed" }, { target: "Design/landing/home.html", name: "landing/home.html", kind: "removed" }]);
-  expect(answer.skipped).toMatchObject([{ item: "edits[3]", code: "not_found", message: expect.stringContaining("took it away") }]);
+  expect(answer.skipped).toMatchObject(["edits[3]", "edits[4]"].map(item => ({ item, code: "not_found", message: expect.stringContaining("took it away") })));
   expect(existsSync(path.join(root, "Design/landing/home.html"))).toBe(false);
   expect(Object.keys(canvas().frames)).toEqual(["about"]);
   await person("design.history.undo");

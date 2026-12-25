@@ -158,6 +158,8 @@ export function createDesignAgentFrame(work: DesignAgentWork, { title: given, co
  * file. `file` is the one it had before this change. All of it lands or none. */
 export function changeDesignAgentFrame(work: DesignAgentWork, file: string, { target: _target, move: _move, name, box, remove, ...inside }: Edit, to?: string): void {
   const { canvas, draft, components } = work;
+  // Refuses a frame that an earlier edit took away.
+  draft.source(file);
   const now = draft.fileNow(file);
   const info: FrameInfo = canvas.frame_info[now] ?? { title: titleOf(path.posix.basename(now)), kind: "frame" };
   const component = [...components].find(([, main]) => main === now)?.[0];
