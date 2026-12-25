@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_GITHUB_PR_OPERATION, type DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
 import { DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS } from "@zeros/protocol/cloud-v2-reads";
+import { WebSocketServer, type WebSocket } from "ws";
+import type { AddressInfo } from "node:net";
 import { DirectReads, type ReadSocket } from "../cloud-reads/direct";
+import { dialReadSocket } from "../cloud-reads/socket";
 
 const W = "22222222-2222-4222-8222-222222222222", W2 = "33333333-3333-4333-8333-333333333333";
 const PORT_AUTH = "port-auth-secret-0123456789", GRANT = "grant.secret.value", INSTANCE = "instance-1";
@@ -23,6 +26,7 @@ class FakeSocket implements ReadSocket {
   terminated = false;
   pings = 0;
   answers = true;
+  bytes = 0;
   private listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   constructor(readonly url: string, readonly protocol: string, readonly headers: Record<string, string>) {}
   on(event: string, listener: (...args: any[]) => void) { this.listeners.set(event, [...this.listeners.get(event) ?? [], listener]); return this; }
@@ -37,6 +41,7 @@ class FakeSocket implements ReadSocket {
   close(code?: number) { this.closed.push(code ?? 1000); this.readyState = 3; }
   terminate() { this.terminated = true; this.readyState = 3; }
   ping() { this.pings++; if (this.answers) queueMicrotask(() => this.emit("pong")); }
+  received() { return this.bytes; }
   requests() { return this.sent.map(raw => JSON.parse(raw)).filter(frame => frame.type === "WORKSPACE_REQUEST"); }
   renewals() { return this.sent.map(raw => JSON.parse(raw)).filter(frame => frame.t === "renew"); }
 }
@@ -207,6 +212,46 @@ describe("requests", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     await expect(pending).resolves.toEqual({ relay: "closed" });
     expect(socket.terminated).toBe(true);
+  });
+
+  it("a large reply on a slow line keeps the socket while its bytes arrive, and a line that stops is still ended", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    // The pong is queued behind the reply, so it can't arrive before it.
+    socket.answers = false;
+    const large = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("large"), keep: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    for (let second = 0; second < 20; second++) { socket.bytes += 100_000; await vi.advanceTimersByTimeAsync(1_000); }
+    expect(socket.terminated).toBe(false);
+    expect(socket.pings).toBe(1);
+    socket.message({ type: "WORKSPACE_RESPONSE", requestId: "large", result: {} });
+    socket.emit("pong");
+    await expect(large).resolves.toMatchObject({ frame: { requestId: "large" } });
+    const lost = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("lost"), keep: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    socket.bytes += 1;
+    await vi.advanceTimersByTimeAsync(6_000);
+    await expect(lost).resolves.toEqual({ relay: "closed" });
+    expect(socket.terminated).toBe(true);
+  });
+
+  it("a dialled socket counts the bytes of a message that has not finished", async () => {
+    vi.useRealTimers();
+    const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    try {
+      await new Promise(resolve => server.once("listening", resolve));
+      const peer = new Promise<WebSocket>(resolve => server.once("connection", resolve));
+      const socket = dialReadSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}`, "read", {}, 1_000_000);
+      let messages = 0;
+      socket.on("message", () => { messages++; });
+      const worker = await peer;
+      worker.send("x".repeat(50_000), { fin: false });
+      await vi.waitFor(() => expect(socket.received!()).toBeGreaterThanOrEqual(50_000));
+      expect(messages).toBe(0);
+      worker.send("", { fin: true });
+      await vi.waitFor(() => expect(messages).toBe(1));
+      socket.terminate();
+    } finally { server.close(); }
   });
 
   it("a slow read on a healthy socket is pinged once per stall interval, not once per round trip", async () => {
