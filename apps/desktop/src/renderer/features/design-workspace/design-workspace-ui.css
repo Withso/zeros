@@ -949,6 +949,11 @@
   transform: translateX(-50%);
 }
 
+/* Only the canvas (⌘.): what stands around the design is away, not closed. */
+[data-design-only-canvas] :is([data-design-directory-header], [data-design-agent-activity], .zd-design-tools-rail, .zd-design-ask-slot) {
+  display: none;
+}
+
 /* Ask agent's composer sits above the tools, centred on the same space. */
 .zd-design-ask-slot {
   z-index: calc(var(--z-chrome) + 1);
@@ -960,6 +965,44 @@
 
 .zd-design-ask-slot > * {
   box-shadow: var(--shadow-dropdown);
+}
+
+/* The bar of the new Design tab. It turns into the chat box at the same place. */
+.zd-design-ask-slot.zd-design-ask-bar {
+  bottom: 8px;
+}
+
+/* One line until there is something to send. The model and the settings come
+ * with the first letter, and stay while the agent works or one of them is open. */
+.zd-design-ask-bar:has(.is-editor-empty):has([data-slot="prompt-input-submit"][data-status="ready"]:disabled):not(:has([data-slot="prompt-input-toolbar"] :is([aria-expanded="true"], [aria-label="Stop agent"]))) {
+  & [data-slot="prompt-input-toolbar"] {
+    display: none;
+  }
+
+  & .composer-pm {
+    min-height: 0;
+  }
+}
+
+.zd-design-tools-rail[data-asking] {
+  visibility: hidden;
+}
+
+.zd-design-bar .zd-canvas-tool[data-active]:not([data-tool]) {
+  background-color: var(--selected-bg);
+  color: var(--fg1);
+}
+
+/* What is left of the chat box while it becomes the bar again. */
+.zd-design-bar-ground {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  visibility: hidden;
+  border-radius: var(--radius-2xl);
+  background: var(--bg1-raised);
+  pointer-events: none;
+  transform: translateX(-50%);
 }
 
 /* The one labelled tool: a sparkle and "Ask agent". */
@@ -983,6 +1026,40 @@
 /* The former pill is now the full-width secondary workbench toolbar. */
 .zd-design-directory-pill {
   width: 100%;
+}
+
+/* The new Design tab: the same words, in the two upper corners of the canvas. */
+.zd-design-corners {
+  top: 8px;
+  right: 8px;
+  left: 8px;
+  gap: 8px;
+}
+
+.zd-design-corner {
+  padding: 4px;
+  gap: 2px;
+  border-radius: var(--radius-xl);
+}
+
+.zd-design-corner[data-ground] {
+  background: var(--bg2);
+  box-shadow:
+    0 0 0 1px var(--border2),
+    var(--shadow-dropdown);
+}
+
+.zd-design-corner .zd-design-directory-trigger {
+  border-radius: var(--radius-lg);
+  font-weight: normal;
+}
+
+.zd-design-corner .zd-design-directory-trigger > svg {
+  display: none;
+}
+
+.zd-design-corner [data-design-directory-trigger] {
+  color: var(--fg2);
 }
 
 .zd-design-directory-trigger {
@@ -1079,6 +1156,10 @@
 /* The properties panel floats over the canvas, 8px inside its edges. Its
  * edge is a ring, not a border, so the narrowest panel keeps all its width
  * for the fields. */
+.zd-design-corners ~ [data-design-canvas-area] .zd-design-floating-panel {
+  top: 52px;
+}
+
 .zd-design-floating-panel {
   top: 8px;
   right: 8px;
@@ -1102,6 +1183,21 @@
   transition:
     opacity var(--duration-fast) var(--ease-standard),
     translate var(--duration-base) var(--ease-standard);
+}
+
+/* The warnings stand where the full panel would, above the bar. */
+.zd-design-card[data-design-card="warnings"] {
+  top: 52px;
+  right: 8px;
+  left: auto;
+  width: 280px;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 116px);
+}
+
+.zd-design-warnings {
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .zd-design-card[data-aside] {
@@ -2470,7 +2566,7 @@
   justify-content: flex-start;
   color: var(--fg2);
   font-size: 13px;
-  font-weight: var(--weight-regular);
+  font-weight: normal;
   text-align: left;
   white-space: nowrap;
 }
@@ -2545,9 +2641,19 @@
   text-align: right;
 }
 
+.zd-card-rows .zd-inspector-field input:has(+ .zd-field-suffix) {
+  padding-right: 2px;
+}
+
 .zd-card-rows .zd-card-value input {
   min-width: 48px;
   padding-left: 8px;
+}
+
+/* Room for the sign of a value that can't be changed here. */
+.zd-card-field:is([data-design-origin="forced"], [data-design-origin="control"]) .zd-card-value,
+.zd-card-rows .zd-inspector-field:is([data-design-origin="forced"], [data-design-origin="control"]):not(.zd-card-field) {
+  padding-right: 16px;
 }
 
 /* The number is pulled like its name; a press on it starts typing. */
@@ -2616,10 +2722,70 @@
 }
 
 /* A popover opens beside the card, level with its row. */
-.zd-card-rows .zd-popover-edge-anchor {
+[data-design-inspector-view="card"] .zd-card-rows .zd-popover-edge-anchor {
   right: -8px;
   left: auto;
   width: 240px;
+}
+
+/* The full panel has the same rows, in parts with a name each. What a row
+ * opens stands in the panel too, in the place of all of them. */
+[data-design-inspector-view="panel"] .zd-card-rows {
+  padding: 0 8px 24px;
+}
+
+[data-design-inspector-view="panel"] .zd-card-row > .zd-card-values {
+  max-width: 200px;
+}
+
+.zd-panel-head {
+  display: flex;
+  height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 0 4px 0 8px;
+}
+
+.zd-panel-title {
+  color: var(--fg1);
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+}
+
+.zd-panel-rare {
+  width: 100%;
+  height: 28px;
+  justify-content: space-between;
+  padding-inline: 7px 9px;
+  color: var(--fg3);
+  font-size: 13px;
+  font-weight: normal;
+}
+
+[data-design-inspector-view="panel"] > [data-popover-pages]:not(:empty),
+[data-design-inspector-view="panel"] > [data-popover-pages] > [data-radix-popper-content-wrapper] {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+[data-design-inspector-view="panel"] .zd-card-page,
+[data-design-inspector-view="panel"] .zd-card-list {
+  max-height: none;
+}
+
+/* A long list takes the height there is, and scrolls below its search. */
+[data-design-inspector-view="panel"] > [data-popover-pages] :has(.zd-card-list),
+[data-design-inspector-view="panel"] .zd-card-list {
+  min-height: 0;
+  flex-shrink: 1;
+}
+
+.zd-card-values .zd-segmented {
+  width: auto;
 }
 
 /* The layer around: the one line of the card, then its name and its rows. */
@@ -2643,7 +2809,7 @@
   justify-content: flex-start;
   color: var(--fg2);
   font-size: 13px;
-  font-weight: var(--weight-regular);
+  font-weight: normal;
 }
 
 /* Design system Assets (frame DS-08): a quiet checkerboard under each asset,

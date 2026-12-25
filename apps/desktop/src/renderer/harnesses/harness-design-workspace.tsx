@@ -698,7 +698,7 @@ async function main() {
   // Files the canvas asked Files to open, in order.
   const openedFiles: string[] = [];
   (window as Window & { __zerosHarnessOpenedFiles?: string[] }).__zerosHarnessOpenedFiles = openedFiles;
-  const recordOpenedFile = (path: string) => { openedFiles.push(path); };
+  const recordOpenedFile = (path: string, place?: { line: number; column?: number }) => { openedFiles.push(place ? `${path}:${place.line}:${place.column ?? ""}` : path); };
   (window as Window & { __zerosHarnessWorkbenchOperations?: string[] }).__zerosHarnessWorkbenchOperations = workbenchOperations;
   localStorage.setItem(
     "zeros-projects-v1",
@@ -824,6 +824,16 @@ async function main() {
     });
   };
   retainMeasurementScope(workspacePath);
+  const pageWarnings = ([
+    ["contrast", "warning", "home.html", "home-copy", "Text contrast is 3.10:1; this text needs at least 4.5:1.", "Use a darker text color or a lighter background."],
+    ["contrast", "warning", "home.html", "home-services", "Text contrast is 2.80:1; this text needs at least 4.5:1.", "Use a darker text color or a lighter background."],
+    ["literal-token-value", "warning", "home.html", "home-action", "Write var(--ink) instead of the literal colour “black” (line 12).", "Use the token."],
+    ["contrast", "warning", "pricing.html", "pricing-start-copy", "Text contrast is 3.90:1; this text needs at least 4.5:1.", "Use a lighter text color or a darker background."],
+    ["contrast", "warning", "pricing.html", "pricing-scale-copy", "Text contrast is 3.20:1; this text needs at least 4.5:1.", "Use a lighter text color or a darker background."],
+    ["contrast", "warning", "pricing.html", "pricing-custom-copy", "Text contrast is 3.90:1; this text needs at least 4.5:1.", "Use a lighter text color or a darker background."],
+    ["unknown-token", "error", "pricing.html", "pricing-custom", "--plan-edge isn’t declared in this frame or in tokens.css.", "Declare --plan-edge or use an existing token."],
+  ] as const).map(([ruleId, severity, file, oid, message, fix], index) => ({ ruleId, severity, file, oid, message, fix, line: index + 12, column: 1 }));
+  const showsPageWarnings = new URLSearchParams(window.location.search).has("warnings");
   const reviewFindings = Array.from({ length: 95 }, (_, index) => ({
     ruleId: "spacing-scale" as const,
     severity: "warning" as const,
@@ -836,7 +846,8 @@ async function main() {
   }));
   designWorkspaceSnapshotCache.setData(workspaceId, {
     protocolCapability: null,
-    ...(selectionReferencesHarness || picturesHarness ? { directoryId: "design_harness", directory: "North One - Design" } : {}),
+    ...(selectionReferencesHarness || picturesHarness ? { directoryId: "design_harness", directory: "North One - Design" }
+      : new URLSearchParams(window.location.search).has("newDesignTab") ? { directory: "North One - Design" } : {}),
     frames: [
       {
         file: "home.html",
@@ -958,7 +969,7 @@ async function main() {
     lint: {
       workspacePath,
       checkedFiles: ["home.html", "pricing.html"],
-      violations: reviewFindings,
+      violations: showsPageWarnings ? pageWarnings : reviewFindings,
       healedOids: 0,
     },
   });
@@ -1565,6 +1576,9 @@ async function main() {
         if (String(message.params?.path ?? "").startsWith("North One - Design/design-system/")) await harnessDesignSystemReadGate();
         const read = harnessDesignSystemRead(message.params?.path, harnessDesignSystemServed());
         if (read) return { type: "WORKSPACE_RESPONSE", result: read };
+        const frameSource = message.params?.path === "North One - Design/home.html" ? currentHomeSource
+          : message.params?.path === "North One - Design/pricing.html" ? currentPricingSource : null;
+        if (frameSource) return { type: "WORKSPACE_RESPONSE", result: { kind: "text", path: message.params!.path, bytes: frameSource.length, content: frameSource } };
       }
       if (message.op === "file.write") {
         const params = message.params ?? {};
@@ -3063,8 +3077,9 @@ async function main() {
                 column: 1,
               }))
           : [];
-        const warnings =
-          runtimeWarnings.length > 0
+        const warnings = showsPageWarnings
+          ? pageWarnings.filter(({ file }) => file === frame)
+          : runtimeWarnings.length > 0
             ? runtimeWarnings
             : [
                 {

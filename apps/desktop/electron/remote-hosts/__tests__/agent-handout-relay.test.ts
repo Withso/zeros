@@ -55,7 +55,7 @@ it("takes an agent's work from one computer to another when the person's app rea
   // The app as it is put together in main, with its own lines to its computers.
   const cards: ComputerHandoutCard[] = [], owner = { contents: 1, document: 0, appWindow: true }, person = () => ({ accountId: account, name: "Priya" });
   const hosts = () => service.handoverHosts();
-  const control = new AgentHandoverControl({ hosts: { list: () => hosts().list(), takes: id => hosts().takes(id), carries: id => hosts().carries(id), pending: id => hosts().pending(id),
+  const control = new AgentHandoverControl({ hosts: { list: () => hosts().list(), takes: id => hosts().takes(id), carries: id => hosts().carries(id), findsModels: id => hosts().findsModels(id), pending: id => hosts().pending(id),
     operate: (...input) => hosts().operate(...input), read: (...input) => hosts().read(...input), status: (...input) => hosts().status(...input) },
     person, computerId: () => randomUUID(), entitled: () => true, any() {}, write: () => true,
     cloud: { row: async () => null, deliver: async () => ({ state: "failed", message: "" }), read: async () => { throw new Error(); }, stop: async () => { throw new Error(); } } });

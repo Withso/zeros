@@ -134,6 +134,12 @@ export const AGENT_HANDOVER_REFUSALS = {
   "unanswered": "The person didn't answer in time, so nothing was decided. Say what is open and end your turn.",
 } as const;
 export type AgentHandoverRefusal = keyof typeof AGENT_HANDOVER_REFUSALS;
+/** Which of a place's models an agent means by an ID: exactly that one, or else the one that differs only in the mark for a long context,
+ * which Cloud's list has and a computer's doesn't. Null: none of them, also for a short word. */
+export function agentModelThere(model: string, has: readonly string[]): string | null {
+  const plain = (id: string) => id.replace(/\[1m\]$/i, "");
+  return has.find(id => id === model) ?? has.find(id => plain(id) === plain(model)) ?? null;
+}
 const NAMED_MODELS = 20, MISSING_MODEL_CHARS = 900;
 /** What an agent hears when the place for its work has no model with the ID it named: handed over work never runs on another one.
  * `where`: "on mac-a", or "in Cloud". `has`: the IDs in that place's own order. A long list is cut, since an app from before reads

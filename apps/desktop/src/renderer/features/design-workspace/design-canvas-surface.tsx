@@ -1,7 +1,7 @@
 import React, { useCallback, useRef } from "react";
 import { DesignDirectoryPill, type DesignNavigation } from "./design-directory-pill";
 import { DesignFloatingPanel } from "./design-floating-panel";
-import { useDesignPanelShortcut } from "./design-canvas-controls";
+import { useDesignSurfaceChord } from "./design-canvas-controls";
 import "./design-workspace-ui.css";
 
 type Panel = Pick<React.ComponentProps<typeof DesignFloatingPanel>, "inspector" | "card" | "layersExpanded" | "layers" | "info">;
@@ -10,7 +10,7 @@ type Panel = Pick<React.ComponentProps<typeof DesignFloatingPanel>, "inspector" 
  * inspector content and painting backend. */
 export function DesignCanvasSurface({
   workspaceId, active, surfaceRef, navigation, panelVisible, onTogglePanel, panel,
-  children, cards, overlay, dialogs, ...events
+  children, cards, overlay, dialogs, onlyCanvas = false, ...events
 }: React.HTMLAttributes<HTMLElement> & {
   workspaceId: string | null;
   active: boolean;
@@ -22,6 +22,8 @@ export function DesignCanvasSurface({
   /** What floats over the canvas beside the panel. */
   cards?: React.ReactNode;
   overlay?: React.ReactNode;
+  /** Everything around the design is put away. */
+  onlyCanvas?: boolean;
   dialogs?: React.ReactNode;
 }) {
   const panelRef = useRef<HTMLElement>(null);
@@ -31,7 +33,7 @@ export function DesignCanvasSurface({
     }
     onTogglePanel();
   }, [panelVisible, surfaceRef, onTogglePanel]);
-  useDesignPanelShortcut(active, workspaceId, surfaceRef, toggle);
+  useDesignSurfaceChord("\\", active, workspaceId, surfaceRef, toggle);
 
   return (
     <section
@@ -40,6 +42,7 @@ export function DesignCanvasSurface({
       data-design-workspace-surface=""
       data-design-workspace-id={workspaceId ?? undefined}
       data-design-panel={panelVisible ? "open" : "closed"}
+      data-design-only-canvas={onlyCanvas ? "" : undefined}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg1"
       aria-label="Design workspace"
       {...events}

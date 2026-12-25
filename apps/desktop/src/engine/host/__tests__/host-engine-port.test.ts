@@ -2376,10 +2376,11 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
     const { nativeWorkspaceId: native } = await createVia(port, "repo-1"), chatId = randomUUID(), choice = { modeId: "plan", modelId: "claude-opus", effort: "high", speed: "ultrafast" } as const;
     expect([await port.agentAvailable(chatId, "claude"), await port.agentAvailable(chatId, "codex"), await port.agentAvailable(chatId)]).toEqual([true, false, false]);
-    // Only by the whole ID, and a provider that has listed none yet may have any.
-    expect(await Promise.all((["claude/claude-haiku-5-5", "claude/haiku", "opencode/haiku"]).map(id => port.modelOffered(id.split("/")[0]!, id.split("/")[1]!)))).toEqual([true, false, true]);
+    // Only by the whole ID, with or without the mark for a long context, and a provider that has listed none yet may have any.
+    expect(await Promise.all((["claude/claude-haiku-5-5", "claude/claude-haiku-5-5[1m]", "claude/haiku", "opencode/haiku"]).map(id => port.modelThere(id.split("/")[0]!, id.split("/")[1]!)))).toEqual(["claude-haiku-5-5", "claude-haiku-5-5", null, "haiku"]);
     // An effort only by the name its model has for it. A model that has none takes none, and neither does one that nobody has listed.
-    expect(await Promise.all(([["claude", "claude-opus-5-5", "high"], ["claude", "claude-opus-5-5", "highest"], ["claude", "claude-opus-5-5", "ultracode"], ["claude", "claude-haiku-4-5", "high"], ["opencode", "haiku", "high"]] as const).map(([provider, model, effort]) => port.modelOffered(provider, model, effort)))).toEqual([true, false, false, false, false]);
+    expect(await Promise.all(([["claude", "claude-opus-5-5", "high"], ["claude", "claude-opus-5-5[1m]", "high"], ["claude", "claude-opus-5-5", "highest"], ["claude", "claude-opus-5-5", "ultracode"], ["claude", "claude-haiku-4-5", "high"], ["opencode", "haiku", "high"]] as const).map(([provider, model, effort]) => port.modelThere(provider, model, effort))))
+      .toEqual(["claude-opus-5-5", "claude-opus-5-5", null, null, null, null]);
     await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude", choice });
     expect(port.chatChoice(chatId)).toEqual(choice);
     await port.upsertChatIfOwnedOrAbsent(native, { chatId, agentId: "claude", choice: { modeId: "default", modelId: null } });

@@ -92,8 +92,8 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
   it("begins with exactly the model that was named, or says which ones there are and leaves nothing", async () => {
     await ready();
     const before = await everything(), goals = (model: string) => [toNew({ model }), { ...toNew({ model }), workspace: { kind: "existing", workspaceId: f.workspace.id } }];
-    // Neither a short word nor an ID with something missing stands for one of them.
-    for (const model of ["haiku", "claude-opus-5-5"]) for (const to of goals(model)) for (const agreed of [false, true]) {
+    // Neither a short word nor an ID with something missing stands for one of them, but the mark for a long context may be left out.
+    for (const model of ["haiku", "claude-opus"]) for (const to of goals(model)) for (const agreed of [false, true]) {
       const [status, { error }] = await send(work({ to }), agreed);
       expect([status, error.code]).toEqual([409, "model_unavailable"]);
       expect(error.message).toMatch(new RegExp(`^Claude in Cloud has no model "${model}"\\. It has: claude-.*, claude-haiku-5-5.*\\. Without a model it takes its default\\.$`));
@@ -103,6 +103,9 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     expect((await send(known))[1]).toMatchObject({ state: "ask" });
     expect((await send(known, true))[1]).toMatchObject({ state: "queued" });
     expect((await outbox(known.handoverId))[0].payload).toMatchObject({ agentId: "claude", model: "claude-opus-5-5[1m]" });
+    const plain = work({ to: goals("claude-opus-5-5")[1] });
+    expect([(await send(plain))[1].state, (await send(plain, true))[1].state]).toEqual(["ask", "queued"]);
+    expect((await outbox(plain.handoverId))[0].payload).toMatchObject({ model: "claude-opus-5-5[1m]" });
   });
 
   it("takes an effort only for the model that is named with it, by a name that the model has, and says which there are", async () => {
@@ -118,6 +121,10 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     expect((await send(known))[1]).toMatchObject({ state: "ask" });
     expect((await send(known, true))[1]).toMatchObject({ state: "queued" });
     expect((await outbox(known.handoverId))[0].payload).toMatchObject({ model: "claude-opus-5-5[1m]", effort: "ultracode" });
+    // By the efforts of Cloud's own model, however the agent named it.
+    const plain = work({ to: goals({ model: "claude-opus-5-5", effort: "ultracode" })[1] });
+    expect([(await send(plain))[1].state, (await send(plain, true))[1].state]).toEqual(["ask", "queued"]);
+    expect((await outbox(plain.handoverId))[0].payload).toMatchObject({ model: "claude-opus-5-5[1m]", effort: "ultracode" });
   });
 
   it("makes a new workspace once, whole or not at all", async () => {

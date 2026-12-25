@@ -42,7 +42,8 @@ import {
 import { subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { DesignPreviewWorkspace } from "./design-preview-workspace";
 import { DesignWorkspaceColumn } from "./design-workspace";
-import { useOpenFileInWorkbench } from "../../shell/workbench/use-open-file";
+import { openDirectFileTab, useOpenFileInWorkbench } from "../../shell/workbench/use-open-file";
+import type { DesignOpenFile } from "./design-show-code";
 import { reportDesignDirectoryFailure } from "./design-directory-failure";
 import { DesignGitSetup } from "./design-git-setup";
 
@@ -128,7 +129,11 @@ function DesignEditorWorkspace({ workspace, folder, active }: WorkbenchProps) {
   const project = useProjectForFolder(folder);
   const [creating, setCreating] = useState(false);
   // A components/ file has no frame to select; its source opens in Files.
-  const openFile = useOpenFileInWorkbench();
+  const openInFiles = useOpenFileInWorkbench();
+  const openFile = useCallback<DesignOpenFile>(
+    (path, place) => place ? openDirectFileTab(folder, path, place) : openInFiles(path),
+    [folder, openInFiles],
+  );
   const loadError = target.error ?? checkout.error;
   useWorkbenchStatusSource(
     {

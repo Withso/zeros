@@ -4,6 +4,7 @@ import type { DesignCanvasFrameWire } from "../../platform/git";
 import { cn } from "../../shared/ui/cn";
 import { Button, Input, Tooltip } from "../../shared/ui/primitives";
 import { DesignAgentDraftFrameOverlay } from "./design-agent-drafts";
+import { DesignAgentFrameMark } from "./design-agent-mark";
 import { hasDesignAssetDrag } from "./design-assets";
 import { DESIGN_CANVAS_INVERSE_ZOOM, designCanvasScreenPixels } from "./design-canvas-camera";
 import type { DesignHighResolutionViewportTile } from "./design-canvas-math";
@@ -83,6 +84,8 @@ export interface DesignCanvasFrameProps {
   /** The frame root alone is selected and is a component. */
   rootSelected: boolean;
   renameDraft: string | null;
+  /** The name line says what an agent does here. */
+  agentMarks: boolean;
   /** Selection chrome below and above the hovered layer's outline. Null for
    * every frame without any, so those frames draw only when they change. */
   chromeBelowHover: React.ReactNode;
@@ -115,7 +118,7 @@ export const DesignCanvasFrame = React.memo(function DesignCanvasFrame({
   gpuCanvas, theme, baseTheme, x, y, width, height, z, component, identity, live, sourceSurface, onSourceReady,
   onSourceUnavailable, onSourceRetired, tile, tileDisabled,
   coverLevel, previewLevel, playbackSessionId, selected, frameSelected, hasSelection, selectedNodeIds, chromeProtected,
-  stackProtected, rootSelected, renameDraft, chromeBelowHover, chromeAboveHover,
+  stackProtected, rootSelected, renameDraft, agentMarks, chromeBelowHover, chromeAboveHover,
 }: DesignCanvasFrameProps) {
   const { file } = description;
   const element = useCallback((article: HTMLElement | null) => {
@@ -271,6 +274,8 @@ export const DesignCanvasFrame = React.memo(function DesignCanvasFrame({
             </Button>
             </Tooltip>
           )}
+          {agentMarks && workspaceId && !playing && renameDraft === null
+            ? <DesignAgentFrameMark workspaceId={workspaceId} folder={folder} directory={directory} file={file} selected={hasSelection} /> : null}
         </div>
       ) : null}
       {problem !== null && frame.kind !== "text" ? (
@@ -319,6 +324,7 @@ export const DesignCanvasFrame = React.memo(function DesignCanvasFrame({
           live={prepared && live}
           active={active}
           theme={theme}
+          named={agentMarks}
         />
       ) : null}
 

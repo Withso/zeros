@@ -2,7 +2,7 @@ import { withoutOwnGitLogin } from "../../../git-login";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClaudeHostSandboxStatus } from "../host-sandbox";
@@ -250,7 +250,9 @@ describe("Claude on a remote host", () => {
     expect(built.env).not.toHaveProperty("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD");
     expect((built.settings as { permissions: { deny: string[] } }).permissions.deny).toEqual([]);
     expect((built.systemPrompt as { append?: string }).append ?? "").not.toContain("AGENTS-TEXT");
-    expect(built.hooks?.PreToolUse).toBeUndefined();
+    // Only the one for a person who chooses Bypass during a turn, and it says nothing before that.
+    const [{ hooks: [bypass] }] = built.hooks!.PreToolUse as [{ hooks: [HookCallback] }];
+    expect([built.hooks!.PreToolUse!.length, await bypass({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "touch a" } } as never, "t1", { signal: new AbortController().signal })]).toEqual([1, {}]);
     expect(built).not.toHaveProperty("disallowedTools");
     expect(checks.count).toBe(0);
   });

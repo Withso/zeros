@@ -7,7 +7,7 @@ import { cloudAgentEfforts, cloudAgentModels } from "../agent-credentials/agent-
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
-import { AgentHandoverSchema, agentEffortMissing, agentHandoverMessage, agentModelMissing, type AgentChatPlace, type AgentHandover, type AgentHandoverRefusal } from "../remote-hosts/handover-contract.js";
+import { AgentHandoverSchema, agentEffortMissing, agentHandoverMessage, agentModelMissing, agentModelThere, type AgentChatPlace, type AgentHandover, type AgentHandoverRefusal } from "../remote-hosts/handover-contract.js";
 import { resultsOutstanding } from "../remote-hosts/handover-results.js";
 import { requireMayConnect } from "../remote-hosts/staff.js";
 import { securityStreamAuthority } from "../security-events.js";
@@ -167,16 +167,18 @@ export class CloudAgentHandovers {
     const agent = fresh ? to : await this.agentOf(workspaceId!, chatId), agentId = CloudV2AgentSchema.safeParse(agent.provider);
     if (!agentId.success) throw new Refused("not-possible");
     // Handed over work never runs on another model, or with another effort, than was named.
+    let { model } = agent;
     if (fresh && to.model !== null) {
       const has = cloudAgentModels(agentId.data);
-      if (!has.includes(to.model)) throw new HttpError(409, "model_unavailable", agentModelMissing(CLOUD_AGENT_NAMES[agentId.data], "in Cloud", to.model, has));
+      model = agentModelThere(to.model, has);
+      if (!model) throw new HttpError(409, "model_unavailable", agentModelMissing(CLOUD_AGENT_NAMES[agentId.data], "in Cloud", to.model, has));
     }
     if (fresh && to.effort !== null) {
-      const has = to.model === null ? [] : cloudAgentEfforts(agentId.data, to.model);
+      const has = model ? cloudAgentEfforts(agentId.data, model) : [];
       if (!has.includes(to.effort)) throw new HttpError(409, "effort_unavailable", agentEffortMissing(CLOUD_AGENT_NAMES[agentId.data], "in Cloud", to.model, to.effort, has));
     }
     const prompt: CloudApiPrompt = { chatId, userMessageId: handoverId, agentId: agentId.data, message: agentHandoverPrompt(handover.text),
-      ...(agent.model && { model: agent.model }), ...(agent.effort && { effort: agent.effort }), ...(fresh && to.name && { sessionName: to.name }),
+      ...(model && { model }), ...(agent.effort && { effort: agent.effort }), ...(fresh && to.name && { sessionName: to.name }),
       handedOver: { id: handoverId, digest, computerId: (from.chat as { computerId: string }).computerId, planOnly: fresh && to.mode === "plan",
         handOn: { count: handover.handOns, personAt: new Date(Math.min(handover.personAt, Date.now())).toISOString(), chain, from: null, depth: fresh ? from.depth + 1 : 0 } } };
     const admit = async (tx: Tx) => { await this.admit(tx, user, handover, chain, workspaceId, chatId); if (free) await this.unasked(tx, user, free, workspaceId === null); };

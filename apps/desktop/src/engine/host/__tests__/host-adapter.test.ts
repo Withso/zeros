@@ -6,9 +6,9 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
+import { agentModelThere, type AgentHandover, type RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { automationAllowing, type HostAutomation } from "@zeros/protocol/remote-host-automation";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
   canonicalRemoteOperationInput,
@@ -2716,7 +2716,7 @@ describe("shared host turns", () => {
       await choose(host, { ...always, computers: true });
       expect([await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask"]);
       expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => [row.operation, row.revision, row.state])).toEqual([
-        ["agent.handover", 2, "available"], ["agent.handoverApart", 2, "available"], ["agent.handoverState", 2, "available"], ["agent.handoverStop", 1, "available"]]);
+        ["agent.handover", 3, "available"], ["agent.handoverApart", 3, "available"], ["agent.handoverState", 2, "available"], ["agent.handoverStop", 1, "available"]]);
     });
 
     it("lets another computer send more only to a chat in which its own work began", async () => {
@@ -2794,14 +2794,17 @@ describe("shared host turns", () => {
 
     describe("what a new workspace begins from", () => {
       /** A person's own computer that may use this repository on GitHub. Each fetch waits until `go` ends it. */
-      async function own() {
-        const lines: string[] = [], github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => undefined, project: () => "test/web", ask: async () => { throw new Error("asked"); }, log: line => lines.push(line) });
-        const host = await handing(true, github), state = { works: ["test/web"] }, order: string[] = [], waiting: ((error?: Error) => void)[] = [];
+      async function own(platform: NodeJS.Platform = "linux") {
+        const real = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+        onTestFinished(() => real.mockRestore());
+        const state = { works: ["test/web"], project: "test/web" as string | null };
+        const lines: string[] = [], github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => undefined, project: () => state.project, ask: async () => { throw new Error("asked"); }, log: line => lines.push(line) });
+        const host = await handing(true, github), order: string[] = [], waiting: ((error?: Error) => void)[] = [];
         Object.assign(host.directory, { machine: { kind: "personal", id: senderId } });
         Object.assign(Reflect.get(host.adapter, "deps"), { standing: { projects: () => state.works, access: async () => ({ state: "token", token: "ghu_standing", expiresAt: Date.now() + 60_000 }) } });
-        const asked = vi.fn(async (_repository: string, base: string | undefined, target: { owner: string; name: string; token: Buffer }, authorized: () => boolean, until: number) => {
+        const asked = vi.fn(async (_repository: string, base: string | undefined, access: { owner: string; name: string; token: Buffer } | "own", authorized: () => boolean, until: number) => {
           order.push(`fetch ${base ?? "default"}`);
-          expect([target.owner, target.name, target.token.toString(), authorized()]).toEqual(["test", "web", "ghu_standing", true]);
+          expect([access === "own" ? access : [access.owner, access.name, access.token.toString()], authorized()]).toEqual([state.works.length ? ["test", "web", "ghu_standing"] : "own", true]);
           expect(until - Date.now()).toBeGreaterThan(29_000);
           expect(until - Date.now()).toBeLessThanOrEqual(30_000);
           await new Promise<void>((resolve, reject) => { waiting.push(error => error ? reject(error) : resolve()); });
@@ -2829,18 +2832,39 @@ describe("shared host turns", () => {
         expect(f.lines).toEqual([]);
       });
 
-      it("is what is here when GitHub doesn't answer or this computer has no access, and the log says so", async () => {
+      it("is what is here when GitHub doesn't answer, and the log says so", async () => {
         const f = await own(), created = f.create();
         await f.go(new TransferStopped("github-unreachable", "connect", "timeout"));
         expect(await created).toMatchObject({ ok: true });
         expect(f.lines).toEqual(["GitHub fetch for a new workspace stopped at connect: github-unreachable (timeout) after 0 s"]);
+      });
+
+      it("is fetched with a person's own computer's sign-in where Zeros has no access, and never with the one of an organization's administrator", async () => {
+        const f = await own();
+        for (const project of ["test/web", null]) {
+          f.state.works = []; f.state.project = project;
+          const created = f.create();
+          await f.go();
+          expect(await created).toMatchObject({ ok: true });
+        }
+        expect(f.asked).toHaveBeenCalledTimes(2);
+        for (const works of [[], ["test/web"]]) {
+          f.state.works = works; f.state.project = "test/web";
+          Object.assign(f.directory, { machine: { kind: "organization", id: uuid(10) } });
+          expect(await f.create()).toMatchObject({ ok: true });
+        }
+        expect(f.asked).toHaveBeenCalledTimes(2);
+        expect(f.lines).toEqual(Array(2).fill("GitHub fetch for a new workspace left out: no access"));
+      });
+
+      it.each(["darwin", "win32"] as const)("is never fetched with the computer's own sign-in on %s", async platform => {
+        const f = await own(platform), created = f.create();
+        await f.go();
+        expect(await created).toMatchObject({ ok: true });
         f.state.works = [];
         expect(await f.create()).toMatchObject({ ok: true });
-        f.state.works = ["test/web"];
-        Object.assign(f.directory, { machine: { kind: "organization", id: uuid(10) } });
-        expect(await f.create()).toMatchObject({ ok: true });
-        expect(f.asked).toHaveBeenCalledOnce();
-        expect(f.lines.slice(1)).toEqual(Array(2).fill("GitHub fetch for a new workspace left out: no access"));
+        expect(f.order).toEqual(["fetch default", "create default", "create default"]);
+        expect(f.lines).toEqual(["GitHub fetch for a new workspace left out: no access"]);
       });
 
       it("is fetched once for those that begin at the same moment, and one after the other for different ones", async () => {
@@ -3050,7 +3074,7 @@ describe("shared host turns", () => {
 
     it("refuses a model that isn't there before the person is asked, and at their yes when it has gone since", async () => {
       const host = await handing(), models = ["claude-opus"], { to } = host.handover();
-      Object.assign(host.port, { modelOffered: async (provider: string, modelId: string) => provider === "claude" && models.includes(modelId) });
+      Object.assign(host.port, { modelThere: async (provider: string, modelId: string) => provider === "claude" ? agentModelThere(modelId, models) : null });
       if (to.kind !== "new-chat") throw new Error("Expected a new chat");
       const work = (model: string | null) => host.handover({ to: { ...to, model } }), no = { state: "refused", reason: "not-possible" };
       const short = work("opus"), going = work("claude-opus");
@@ -3066,7 +3090,7 @@ describe("shared host turns", () => {
 
     it("begins with the effort that was named for its model, keeps it for the chat, and refuses one that the model doesn't have", async () => {
       const host = await handing(), efforts = ["low", "high"], { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
-      Object.assign(host.port, { modelOffered: async (_provider: string, modelId: string, effort?: string) => modelId === "claude-opus" && (!effort || efforts.includes(effort)) });
+      Object.assign(host.port, { modelThere: async (_provider: string, modelId: string, effort?: string) => modelId === "claude-opus" && (!effort || efforts.includes(effort)) ? modelId : null });
       const work = (model: string | null, effort: string) => host.handover({ to: { ...to, model, effort } }), no = { state: "refused", reason: "not-possible" };
       for (const other of [work("claude-opus", "max"), work(null, "high")]) for (const agreed of [false, true]) expect(await host.hand(other, agreed)).toEqual(no);
       const made = vi.spyOn(host.port, "upsertChatIfOwnedOrAbsent"), choice = { modeId: expect.any(String), modelId: "claude-opus", effort: "high" };
@@ -3086,6 +3110,15 @@ describe("shared host turns", () => {
       await host.begin(host.handover({ to: host.toChat(host.chatId), text: "Into their chat" })); await flush();
       expect(host.start.mock.calls.map(([input]) => [input.prompt.split("\n").at(-1), (input as { exactModel?: boolean }).exactModel]))
         .toEqual([["Run the benchmarks", true], ["Second", true], ["My own", false], ["Into their chat", false]]);
+    });
+
+    it("runs its own ID of a model that was named with the mark for a long context", async () => {
+      const host = await handing(), { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      Object.assign(host.port, { modelThere: async (_provider: string, modelId: string) => agentModelThere(modelId, ["claude-opus"]) });
+      const work = host.handover({ to: { ...to, model: "claude-opus[1m]", effort: "high" } });
+      expect(await host.hand(work)).toEqual({ state: "ask" });
+      expect((await host.hand(work, true)).state).toBe("started"); await flush();
+      expect(host.start.mock.calls.at(-1)![0]).toMatchObject({ choice: { modelId: "claude-opus", effort: "high" }, exactModel: true });
     });
 
     it("holds to a Stop that comes while a yes is on its way", async () => {

@@ -104,7 +104,7 @@ const registrations = new DeviceRegistrations({
 
 const person = () => { const user = signedInIdentity() && getSessionUserForMain(); return user ? { accountId: user.accountId, name: user.name ?? null } : null; };
 const handovers = new AgentHandoverControl({
-  hosts: { list: () => service.handoverHosts().list(), takes: host => service.handoverHosts().takes(host), carries: host => service.handoverHosts().carries(host), pending: host => service.handoverHosts().pending(host),
+  hosts: { list: () => service.handoverHosts().list(), takes: host => service.handoverHosts().takes(host), carries: host => service.handoverHosts().carries(host), findsModels: host => service.handoverHosts().findsModels(host), pending: host => service.handoverHosts().pending(host),
     operate: (...input) => service.handoverHosts().operate(...input), read: (...input) => service.handoverHosts().read(...input),
     status: (...input) => service.handoverHosts().status(...input) },
   person,

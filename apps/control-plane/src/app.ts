@@ -18,6 +18,7 @@ import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
 import { githubRoute, githubSwitchRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
 import type { AgentHandoverDelivery } from "./remote-hosts/handover-delivery.js";
 import { createHandoverAppRoutes } from "./remote-hosts/handover-routes.js";
+import type { RemoteMachineAdding } from "./remote-hosts/adding.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./remote-hosts/machine-routes.js";
 import { createRemotePauseRoutes } from "./remote-hosts/pause.js";
 import type { RemoteMachines } from "./remote-hosts/machines.js";
@@ -103,6 +104,8 @@ export type CreateAppDependencies = {
   remoteGithub?: RemoteGithubAccess;
   /** CLOUD_V2_AGENT_HANDOVERS, beside remoteMachines. */
   agentHandovers?: AgentHandoverDelivery;
+  /** Adding a personal computer from its row. */
+  remoteAdding?: RemoteMachineAdding;
 };
 
 export type ControlPlaneApp = Hono & {
@@ -433,7 +436,7 @@ export function createApp(
   if (mcp) app.route("/", createMcpPublicRoutes(mcp.oauth));
 
   if (dependencies.remoteMachines) {
-    app.route("/", createRemoteDirectoryRoute(dependencies.remoteMachines, dependencies.agentHandovers));
+    app.route("/", createRemoteDirectoryRoute(dependencies.remoteMachines, dependencies.agentHandovers, dependencies.remoteAdding));
     if (dependencies.remoteGithub) app.route("/", githubRoute(dependencies.remoteGithub));
   }
 
@@ -506,7 +509,7 @@ export function createApp(
     app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(config.remoteMachines.relaySecret, "alpha") }));
 
   if (dependencies.remoteMachines) {
-    app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay));
+    app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay, dependencies.remoteAdding));
     app.route("/", createRemotePauseRoutes(pool));
     if (dependencies.agentHandovers) app.route("/", createHandoverAppRoutes(dependencies.agentHandovers));
     if (dependencies.remoteGithub) {

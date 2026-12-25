@@ -318,36 +318,41 @@ export function InspectorSegmented<T extends string>({
       className={cn("zd-segmented", className)}
     >
       {options.map((option, index) => (
-        <Tooltip
+        <InspectorSegment
           key={option.value}
-          label={
+          tooltip={
             option.icon ? (option.tooltip ?? option.label) : option.tooltip
           }
+          disabled={disabled || option.disabled}
+          label={qualifiedNames ? `${label}: ${option.label}` : option.label}
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+          onKeyDown={(event) =>
+            inspectorSegmentedArrowKeyDown(
+              event,
+              index,
+              options.length,
+              (next) => !disabled && !options[next]!.disabled,
+              (next) => onChange(options[next]!.value),
+            )
+          }
         >
-          <button
-            type="button"
-            className="zd-segment"
-            disabled={disabled || option.disabled}
-            aria-label={
-              qualifiedNames ? `${label}: ${option.label}` : option.label
-            }
-            aria-pressed={value === option.value}
-            onClick={() => onChange(option.value)}
-            onKeyDown={(event) =>
-              inspectorSegmentedArrowKeyDown(
-                event,
-                index,
-                options.length,
-                (next) => !disabled && !options[next]!.disabled,
-                (next) => onChange(options[next]!.value),
-              )
-            }
-          >
-            {option.icon ?? option.label}
-          </button>
-        </Tooltip>
+          {option.icon ?? option.label}
+        </InspectorSegment>
       ))}
     </div>
+  );
+}
+
+/** One button in a segmented ground: a choice, a toggle or something done once. */
+export function InspectorSegment({ label, tooltip, ...props }: {
+  label: string;
+  tooltip?: React.ReactNode;
+} & Omit<React.ComponentPropsWithoutRef<"button">, "type" | "className" | "aria-label">) {
+  return (
+    <Tooltip label={tooltip}>
+      <button type="button" className="zd-segment" aria-label={label} {...props} />
+    </Tooltip>
   );
 }
 
@@ -641,11 +646,14 @@ export function focusDesignPopoverSurface(event: Event): void {
  * renders it — the inspector's content edge, or a parent popover's — so
  * `side="left" align="start"` lands every popover 8px clear of the panel,
  * level with the row that opened it. */
-/** True inside the style card, whose popovers open at its other side, away
- * from the frame it stands at. */
-export const DesignCardContext = React.createContext(false);
+/** The calm rows of the new Design tab: its small style card, or the full
+ * panel at the side. False in today's panel. */
+export type DesignCalmForm = "card" | "panel" | false;
+export const DesignCardContext = React.createContext<DesignCalmForm>(false);
 
-export const useDesignPopoverSide = (): "left" | "right" => React.useContext(DesignCardContext) ? "right" : "left";
+/** The card's popovers open at its other side, away from the frame it stands
+ * at; the panel's over the canvas. */
+export const useDesignPopoverSide = (): "left" | "right" => React.useContext(DesignCardContext) === "card" ? "right" : "left";
 
 /** From the keyboard a page starts at its first value, not at the way back. */
 function focusDesignCardPage(event: Event): void {
@@ -657,7 +665,8 @@ function focusDesignCardPage(event: Event): void {
   first.focus({ preventScroll: true });
 }
 
-/** Where the style card's own popovers open as its pages; null in the panel. */
+/** Where the popovers of the calm rows open as pages in their place; null in
+ * today's panel. */
 export const DesignCardPagesContext = React.createContext<HTMLElement | null>(null);
 
 interface DesignPropertyPopoverProps extends Omit<PopoverContentProps, "title" | "surface" | "container" | "padding"> {
@@ -724,11 +733,11 @@ export const DesignPropertyPopover = React.forwardRef<HTMLDivElement, DesignProp
   );
 });
 
-/** A row of the style card: its name and one or more values. A single number
+/** A calm row: its name and one or more values. A single number
  * is a field of its own with `row`, whose name scrubs. */
-export function DesignCardRow({ label, children }: { label: string; children: React.ReactNode }) {
+export function DesignCardRow({ label, children, ...rest }: { label: string; children: React.ReactNode } & React.HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className="zd-card-row" data-design-card-row={label}>
+    <div {...rest} className="zd-card-row" data-design-card-row={label}>
       <span className="zd-card-name">{label}</span>
       <div className="zd-card-values">{children}</div>
     </div>
