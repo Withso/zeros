@@ -13,6 +13,8 @@ vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await 
 
 import type { RemoteCallResult } from "../../../features/remote-hosts/remote-create";
 import { createDrafts, forgetTyped, retainCreates } from "../../../features/remote-hosts/remote-create-here";
+import { setModelPreference } from "../../../features/agent/model-preferences";
+import { setDefaultAgentId } from "../../../features/settings/default-agent";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { RemoteCreatePage, remoteRepositories } from "../remote-create-page";
 
@@ -326,7 +328,22 @@ it("creates with a model's effort and Fast as they are on the button", async () 
   expect(button("Model: Codex, Deep High Fast")).toBeDefined();
   await click("Create");
   expect(c.calls.filter(call => call.operation === "AGENT_SET_MODEL").map(call => call.params)).toEqual([{ chatId: expect.any(String), modelId: "deep", effort: "high", speed: "fast" }]);
-  expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Plan it", modelId: "deep", effort: "high", speed: "fast" }]);
+  expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Plan it", modeId: null, modelId: "deep", effort: "high", speed: "fast" }]);
+});
+
+it("creates with the person's own agent and model, until they pick another", async () => {
+  c.agents.push(agent("codex", { models: [{ id: "gpt-6.1-sol", name: "Sol", efforts: ["low", "high"], speeds: ["fast"] }] }));
+  setDefaultAgentId("codex");
+  setModelPreference("codex", "gpt-6.1-sol", { effort: "low", fast: true });
+  onTestFinished(() => localStorage.clear());
+  await show();
+  expect(button("Model: Codex, Sol Low Fast")).toBeDefined();
+  // As changed in a chat meanwhile.
+  await act(async () => setModelPreference("codex", "gpt-6.1-sol", { effort: "high", fast: false }));
+  expect(button("Model: Codex, Sol High")).toBeDefined();
+  await write("Plan it");
+  await click("Create");
+  expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Plan it", modeId: null, modelId: "gpt-6.1-sol", effort: "high" }]);
 });
 
 it("forgets what one account typed only when that account forgets the computer", () => {

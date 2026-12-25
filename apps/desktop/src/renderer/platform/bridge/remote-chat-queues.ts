@@ -38,6 +38,14 @@ export function changedChoice({ modeId, modelId, effort, speed }: RemoteChatChoi
   return { modeId, modelId: change.modelId, ...(change.effort && { effort: change.effort }), ...(change.speed && change.speed !== "off" && { speed: change.speed }) };
 }
 
+/** What a person picked for a chat that isn't there yet. What is missing they left open. */
+export type RemoteChatPicks = Partial<RemoteChatChoice>;
+export function withPick(picks: RemoteChatPicks, change: RemoteChoiceChange): RemoteChatPicks {
+  if ("modeId" in change) return { ...picks, modeId: change.modeId };
+  const { modeId } = picks, { modeId: _, ...model } = changedChoice({ modeId: null, modelId: null }, change);
+  return { ...(modeId !== undefined && { modeId }), ...model };
+}
+
 export interface RemoteQueuedMessage {
   operationId: string;
   text: string;
