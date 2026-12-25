@@ -142,7 +142,7 @@ async function runFramesNotOpen({ page, check }) {
   const roots = () => page.evaluate(() => {
     const found = {};
     for (let index = 0; index < 10; index++) {
-      const own = /data-zeros-frame-root[^>]*style="([^"]*)"/.exec(window.__zerosHarnessDesignSurface.lazy.source(`distant-${index}.html`))?.[1];
+      const own = /data-zeros-frame-root[^>]*?style="([^"]*)"/.exec(window.__zerosHarnessDesignSurface.lazy.source(`distant-${index}.html`))?.[1];
       found[own] = (found[own] ?? 0) + 1;
     }
     return found;
@@ -167,9 +167,12 @@ async function runFramesNotOpen({ page, check }) {
   await page.keyboard.press("Enter");
   await page.locator("[data-design-canvas-viewport]").focus();
   await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(operations, { timeout: 20_000 }).toEqual([...Array(10).fill("design.transaction.apply"), ...Array(10).fill("design.history.undo")]);
+  await expect.poll(roots).toEqual({ "width: 1440px; height: 900px": 10 });
+  await expect.poll(boxes).toBe("1440px");
+  check("a width reaches frames that aren't open, and one Undo waits for it and takes all of it back", true);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(roots, { timeout: 20_000 }).toEqual({ "width: 100%; height: 100vh;": 10 });
   await expect.poll(boxes).toBe("1000px");
-  await expect.poll(operations, { timeout: 20_000 }).toEqual([...Array(10).fill("design.transaction.apply"), "design.history.undo"]);
-  check("a width reaches the content of frames that aren't open, and Undo waits for it", true);
-  await expect.poll(roots).toEqual({ "width: 100%; height: 100vh;": 10 });
-  check("each root follows its frame", true);
+  check("then each root follows its frame", true);
 }

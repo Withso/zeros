@@ -8,6 +8,7 @@ import { designFramesAfter, type DesignFramesChange, type DesignPlacedFrame } fr
 import { errorMessage } from "../design-workspace-error";
 import { frameGeometry, paintDesignFrameGeometryPreview } from "../design-workspace-overlays";
 import { designWithoutBoundStyles } from "./design-component-bindings";
+import { designGroupedPlace, rememberDesignEditGroup, type DesignGroupedEdit } from "./design-edit-groups";
 import { knownDesignFrameRoot, readDesignFrameRoots } from "./design-frame-roots";
 import { designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
 import { applyDesignEditCached, designWorkspaceSnapshotCache, holdDesignHistory, moveDesignFramesCached } from "./design-workspace-cache";
@@ -40,26 +41,30 @@ const resized = (from: DesignFrameGeometryWire, to: DesignFrameGeometryWire) => 
 
 /** The root of a frame with a size of its own doesn't follow the frame, so its
  * new size is written with the frame's. */
-function ownResize(workspaceId: string, file: string, from: DesignFrameGeometryWire, to: DesignFrameGeometryWire, root: DesignRuntimeNodeDetails | null): Promise<unknown> | null {
+function ownResize(workspaceId: string, file: string, from: DesignFrameGeometryWire, to: DesignFrameGeometryWire, root: DesignRuntimeNodeDetails | null): Promise<DesignGroupedEdit> | null {
   const sized = root && designFrameResizeRootStyles(root, from, to);
   if (!sized) return null;
   const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).find((view) => view.file === file);
   if (!frame || !isPreparedDesignFrame(frame)) return Promise.reject(new Error("One of the frames is still loading."));
   const styles = designWithoutBoundStyles(workspaceId, frame, root.oid, sized);
   if (!styles) return null;
-  return applyDesignEditCached(workspaceId, frame, {
-    schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`, actor: { kind: "human", id: "desktop" },
-    intent: "Resize canvas frame", createdAt: Date.now(),
-    operations: [
-      { operationId: `layout:${crypto.randomUUID()}`, type: "node.set-styles", nodeId: root.oid, styles, scope: "auto", responsiveContext: "base", stateContext: "default" },
-      { operationId: `layout:${crypto.randomUUID()}`, type: "frame.set-geometry", frame: file, geometry: { x: to.x, y: to.y, width: to.w, height: to.h, z: to.z } },
-    ],
-  });
+  const intent = "Resize several frames";
+  let before = frame.sourceVersion;
+  return applyDesignEditCached(workspaceId, frame, () => {
+    before = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((saved) => saved.file === file)?.sourceVersion ?? before;
+    return {
+      schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`, actor: { kind: "human", id: "desktop" }, intent, createdAt: Date.now(),
+      operations: [
+        { operationId: `layout:${crypto.randomUUID()}`, type: "node.set-styles", nodeId: root.oid, styles, scope: "auto", responsiveContext: "base", stateContext: "default" },
+        { operationId: `layout:${crypto.randomUUID()}`, type: "frame.set-geometry", frame: file, geometry: { x: to.x, y: to.y, width: to.w, height: to.h, z: to.z } },
+      ],
+    };
+  }).then(({ snapshot }) => ({ frame: file, intent, before, after: snapshot?.frames.find((saved) => saved.file === file)?.sourceVersion ?? before }));
 }
 
 /** Changes several frames together. They show it at once and are saved in one
- * step, except frames whose content has a size of its own: each of them is a
- * step for itself. */
+ * write, except frames whose content has a size of its own: each of them has
+ * its own. For undo all of it is one step. */
 export async function changeDesignFrames(workspaceId: string, files: readonly string[], change: DesignFramesChange): Promise<void> {
   const before = placedFrames(workspaceId, files), after = designFramesAfter(before, change);
   previewDesignFramesChange(workspaceId, files, change);
@@ -69,21 +74,23 @@ export async function changeDesignFrames(workspaceId: string, files: readonly st
   queue.count++;
   const steps = after.map(({ file, geometry: to }) => ({ frame: file, from: before.find((frame) => frame.file === file)!.geometry, to }));
   for (const { frame, to } of steps) queue.frames.set(frame, to);
-  const save = (roots?: ReadonlyMap<string, DesignRuntimeNodeDetails | null>): Promise<unknown>[] => {
-    const moves: typeof steps = [], saves: Promise<unknown>[] = [];
+  const save = (roots?: ReadonlyMap<string, DesignRuntimeNodeDetails | null>): Promise<DesignGroupedEdit>[] => {
+    const moves: typeof steps = [], saves: Promise<DesignGroupedEdit>[] = [];
     for (const step of steps) {
       const own = resized(step.from, step.to)
         ? ownResize(workspaceId, step.frame, step.from, step.to, roots?.get(step.frame) ?? knownDesignFrameRoot(workspaceId, step.frame)) : null;
       if (own) saves.push(own);
       else moves.push(step);
     }
-    for (let at = 0; at < moves.length; at += DESIGN_FRAMES_MOVE_LIMIT) saves.push(moveDesignFramesCached(workspaceId, moves.slice(at, at + DESIGN_FRAMES_MOVE_LIMIT)));
+    for (let at = 0; at < moves.length; at += DESIGN_FRAMES_MOVE_LIMIT) saves.push(moveDesignFramesCached(workspaceId, moves.slice(at, at + DESIGN_FRAMES_MOVE_LIMIT))
+      .then(() => ({ frame: moves[at]!.frame, before: designGroupedPlace(moves[at]!.from), after: designGroupedPlace(moves[at]!.to) })));
+    rememberDesignEditGroup(workspaceId, Promise.allSettled(saves).then((saved) => saved.flatMap((save) => save.status === "fulfilled" ? [save.value] : [])));
     return saves;
   };
   let entered = false;
   try {
     const closed = steps.filter(({ frame, from, to }) => resized(from, to) && !knownDesignFrameRoot(workspaceId, frame)).map(({ frame }) => frame);
-    let saves: Promise<unknown>[];
+    let saves: Promise<DesignGroupedEdit>[];
     if (closed.length || queue.entering) {
       const earlier = queue.entering;
       const entering = (async () => {

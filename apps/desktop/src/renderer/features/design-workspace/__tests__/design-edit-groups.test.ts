@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { DesignHistoryPresses, designEditGroupGoesOn, designEditGroupsKnown, rememberDesignEditGroup } from "../state/design-edit-groups";
+import { designEditGroupGoesOn, designEditGroupsKnown, designGroupedPlace, rememberDesignEditGroup, type DesignGroupedEdit } from "../state/design-edit-groups";
 
 describe("design edit groups", () => {
-  const edits = [{ frame: "a.html", before: "a1", after: "a2" }, { frame: "b.html", before: "b1", after: "b2" }];
-  const goesOn = (workspaceId: string, direction: "undo" | "redo", frame: string, versions: Record<string, string>) =>
-    designEditGroupGoesOn(workspaceId, direction, frame, (file) => versions[file]);
+  const intent = "Set color in 2 frames";
+  const edits: DesignGroupedEdit[] = [{ frame: "a.html", intent, before: "a1", after: "a2" }, { frame: "b.html", intent, before: "b1", after: "b2" }];
+  const goesOn = (workspaceId: string, direction: "undo" | "redo", frame: string, versions: Record<string, string>, own: string | null = intent, place = "") =>
+    designEditGroupGoesOn(workspaceId, direction, { frame, intent: own === null ? undefined : `${direction === "undo" ? "Undo" : "Redo"}: ${own}` },
+      (file) => versions[file] === undefined ? undefined : { version: versions[file], place });
 
   const remember = (workspaceId: string, saved = edits) => {
     rememberDesignEditGroup(workspaceId, Promise.resolve(saved));
@@ -43,62 +45,19 @@ describe("design edit groups", () => {
     await designEditGroupsKnown("w4");
     expect(designEditGroupsKnown("w4")).toBeUndefined();
   });
-});
 
-describe("presses of undo and redo", () => {
-  /** Changes, newest last; each is the frames it saved. */
-  const history = (...changes: string[][]) => {
-    const past = changes.flatMap((frames, change) => frames.map((frame) => ({ frame, change }))), future: typeof past = [];
-    const state = { busy: false, answers: [] as Array<() => void> };
-    const presses = new DesignHistoryPresses({
-      step: (direction) => new Promise((resolve) => state.answers.push(() => {
-        const [from, to] = direction === "undo" ? [past, future] : [future, past], step = from.pop();
-        if (step) to.push(step);
-        resolve(step?.frame ?? null);
-      })),
-      goesOn: async (direction) => {
-        const [from, to] = direction === "undo" ? [past, future] : [future, past];
-        return from.at(-1) !== undefined && from.at(-1)!.change === to.at(-1)?.change;
-      },
-      busy: () => state.busy,
-    });
-    const answer = async () => {
-      while (state.answers.length) {
-        state.answers.shift()!();
-        for (let turn = 0; turn < 4; turn++) await Promise.resolve();
-      }
-      return past.length;
-    };
-    return { presses, state, answer };
-  };
-
-  it("take a whole change each, however fast they come", async () => {
-    const { presses, state, answer } = history(["a"], ["a", "b"], ["a", "b", "c"]);
-    presses.press("undo");
-    presses.press("undo");
-    expect(state.answers).toHaveLength(2);
-    expect(await answer()).toBe(1);
-    presses.press("undo");
-    presses.press("undo");
-    expect(await answer()).toBe(0);
-    presses.press("redo");
-    expect(await answer()).toBe(1);
-    presses.press("redo");
-    presses.press("redo");
-    expect(await answer()).toBe(6);
+  it("leaves an edit made by hand alone, also when a value comes back with it", async () => {
+    await remember("w5");
+    // The color of a.html went back to a1 by hand, on to a3, and that is undone.
+    expect(goesOn("w5", "undo", "a.html", { "a.html": "a1", "b.html": "b2" }, "Set color")).toBe(false);
   });
 
-  it("meet in the middle when the other key follows at once", async () => {
-    const { presses, answer } = history(["a", "b"]);
-    presses.press("undo");
-    presses.press("redo");
-    expect(await answer()).toBe(2);
-  });
-
-  it("leave an edit alone that was made meanwhile", async () => {
-    const { presses, state, answer } = history(["a", "b"]);
-    presses.press("undo");
-    state.busy = true;
-    expect(await answer()).toBe(1);
+  it("knows a step that only moved frames by the place of the first", async () => {
+    const at = (x: number) => designGroupedPlace({ x, y: 0, w: 100, h: 100, z: 0 });
+    const resize = "Resize several frames";
+    await remember("w6", [{ frame: "a.html", intent: resize, before: "a1", after: "a2" }, { frame: "b.html", before: at(200), after: at(300) }]);
+    expect(goesOn("w6", "undo", "b.html", { "a.html": "a2", "b.html": "b1" }, null, at(200))).toBe(true);
+    expect(goesOn("w6", "undo", "b.html", { "a.html": "a2", "b.html": "b1" }, null, at(250))).toBe(false);
+    expect(goesOn("w6", "redo", "a.html", { "a.html": "a2", "b.html": "b1" }, resize, at(200))).toBe(true);
   });
 });

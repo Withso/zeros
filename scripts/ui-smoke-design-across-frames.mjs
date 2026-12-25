@@ -154,6 +154,26 @@ export async function runDesignAcrossFramesSmoke({ page, check }) {
   await expect.poll(() => shown("opacity", headings[0], start)).toEqual(["1", "1"]);
   check("presses one after the other take one change each", true);
 
+  // A new value right after quick presses waits for all of them.
+  for (const value of ["80", "60"]) {
+    await field("Opacity").fill(value);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => shown("opacity", headings[0], start)).toEqual([`0.${value[0]}`, `0.${value[0]}`]);
+  }
+  await press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await field("Opacity").fill("30");
+  await page.keyboard.press("Enter");
+  const settled = () => page.evaluate(async (id) => {
+    const { hasPendingDesignEdits } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    return !hasPendingDesignEdits(id);
+  }, ID);
+  await expect.poll(settled).toBe(true);
+  await expect.poll(() => shown("opacity", headings[0], start)).toEqual(["0.3", "0.3"]);
+  await press("ControlOrMeta+z");
+  await expect.poll(() => shown("opacity", headings[0], start)).toEqual(["1", "1"]);
+  check("a new value right after quick undos stays, and stands on the first state", true);
+
   // A click takes one out again, or picks it alone.
   const click = async (target, ...keys) => {
     const { x, y, width, height } = await layer(target).boundingBox();
@@ -203,4 +223,23 @@ export async function runDesignAcrossFramesSmoke({ page, check }) {
   await select([HOME, "home-composer"], [PRICING, "cc-prompt"]);
   await expect.poll(words).toBe("2 layers in 2 frames Parts of components change one at a time.");
   check("a copy of a component is not changed with others", true);
+
+  // The same headline on five screens, all of them far from what is in view.
+  await page.goto(`${origin}/${HARNESS}?lazyPreparation&sizedFrames&layoutGestures&newDesignTab&panelClosed`, { waitUntil: "networkidle" });
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.release());
+  await page.locator(`[data-design-frame="${HOME}"] iframe[data-design-document-ready]`).first().waitFor({ timeout: 30_000 });
+  await select([HOME, "home-heading"]);
+  await press("s");
+  await expect(card).toBeVisible();
+  const far = [0, 1, 2, 3, 4].map((index) => [`distant-${index}.html`, "home-heading"]);
+  await select(...far);
+  await canvas.focus();
+  await page.keyboard.press("Shift+S");
+  await expect.poll(words, { timeout: 20_000 }).toContain("5 layers in 5 frames Look");
+  await field("Opacity").fill("40");
+  await page.keyboard.press("Enter");
+  const written = () => page.evaluate(() => [0, 1, 2, 3, 4].filter((index) =>
+    /data-oid="home-heading"[^>]*opacity: 0\.4/.test(window.__zerosHarnessDesignSurface.lazy.source(`distant-${index}.html`))).length);
+  await expect.poll(written).toBe(5);
+  check("layers of frames out of view change too", true);
 }
