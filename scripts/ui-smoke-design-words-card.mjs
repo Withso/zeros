@@ -303,6 +303,73 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   });
   check("a design's own color for its links is found", JSON.stringify(colors) === JSON.stringify([null, "tomato", "var(--accent)", "inherit", null]), JSON.stringify(colors));
 
+  // A value that is typed but not taken with Enter, and where the keyboard goes next.
+  const onCanvas = () => canvas.evaluate((element) => element === document.activeElement);
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName);
+  await open();
+  await type();
+  await mark(11, 6);
+  await size.click();
+  await size.fill("44");
+  const words = await field.boundingBox();
+  await page.mouse.click(words.x + 4, words.y + 8);
+  await expect(field).toBeFocused();
+  check("a press into the text takes a typed value, for the words that were marked", (await look("launch")).includes(" 44px ") && (await look("decisive")).includes(" 24px ") && await marked() === "",
+    `${await look("launch")}, ${await look("decisive")}`);
+  await mark(11, 6);
+  await card.getByRole("button", { name: "Edit color" }).click();
+  await card.getByRole("textbox", { name: "Color value" }).fill("2e8b57");
+  await page.mouse.click(words.x + 4, words.y + 8);
+  await expect(field).toBeFocused();
+  check("and a color", (await look("launch")).endsWith("rgb(46, 139, 87)"), await look("launch"));
+  await mark(11, 6);
+  await size.click();
+  await size.fill("36");
+  await press("Tab");
+  await page.waitForTimeout(150);
+  check("Tab takes a typed value and goes on to the next one", (await look("launch")).includes(" 36px ") && await focused() === "Edit color", `${await look("launch")}, ${await focused()}`);
+  for (let stop = 0; stop < 4 && !await field.evaluate((element) => element === document.activeElement); stop++) await press("Tab");
+  check("after the last value Tab goes back to the marked words", await field.evaluate((element) => element === document.activeElement) && await marked() === "launch", await focused());
+  await press("Tab");
+  await press("Shift+Tab");
+  check("and Shift+Tab from the first one too", await field.evaluate((element) => element === document.activeElement) && await marked() === "launch", await focused());
+  await card.getByRole("combobox", { name: "Weight" }).click();
+  await expect(page.getByRole("option", { name: "Medium" })).toBeVisible();
+  await page.mouse.click(300, 700);
+  await expect(page.getByRole("option", { name: "Medium" })).toHaveCount(0);
+  await page.waitForTimeout(150);
+  check("a press that closes a list closes only the list", await field.evaluate((element) => element === document.activeElement) && await marked() === "launch", await focused());
+  await press("ControlOrMeta+a");
+  await press("ControlOrMeta+u");
+  await mark(11, 6);
+  await press("ControlOrMeta+u");
+  await frame();
+  check("one word loses the line that the whole text has", !(await look("launch")).endsWith("underline") && (await look("surface")).endsWith("underline"), `${await look("launch")}, ${await look("surface")}`);
+  await size.click();
+  await size.fill("33");
+  const typed = await writes();
+  await page.mouse.click(300, 700);
+  await expect(field).toHaveCount(0);
+  await expect.poll(html).toContain("font-size: 33px");
+  check("a press outside takes the typed value, saves it and leaves the text", await writes() === typed + 1 && await onCanvas(), `${await writes() - typed} writes, ${await focused()}, ${await html()}`);
+
+  // With the full panel open the words have its place: a card or the panel, never both.
+  await open();
+  await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setPanels(id, { propertiesOpen: true }), ID);
+  await type();
+  await mark(11, 6);
+  await expect(card).not.toHaveAttribute("data-aside");
+  const panelBox = await page.locator("[data-design-floating-panel]").boundingBox();
+  check("with the full panel open the marked words take its place", JSON.stringify(await card.boundingBox()) === JSON.stringify(panelBox) && panelBox.width > 240, JSON.stringify([await card.boundingBox(), panelBox]));
+  await size.click();
+  await size.fill("30");
+  await press("Enter");
+  await expect(field).toBeFocused();
+  await press("ArrowRight");
+  await expect(card).toHaveCount(0);
+  check("and give it back with the marks", (await look("launch")).includes(" 30px ") && await page.locator("[data-design-floating-panel]").isVisible());
+  await leave();
+
   await open("");
   await type("home-season");
   await press("ControlOrMeta+a");

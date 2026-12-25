@@ -42,7 +42,7 @@ function cssOf(style: string): Record<string, string> | null {
 }
 
 /** Null when saving the text could lose or change something it holds: a word
- * from an option, an element without words, a note, a tag that never ends. */
+ * from an option, an element without a letter, a note, a tag that never ends. */
 export function readDesignMarkedText(source: string, file: string, nodeId: string, keeps: DesignTextKeeps): DesignMarkedText | null {
   const document = parse(source, { sourceCodeLocationInfo: true });
   // A file needs no ids of its own: the others have those the canvas uses.
@@ -60,12 +60,10 @@ export function readDesignMarkedText(source: string, file: string, nodeId: strin
 
   const marks: Record<string, DesignTextMark> = {}, runs: DesignTextRun[] = [];
   const read = (parent: Element, around: readonly string[]): boolean => {
-    let words = false;
     for (const child of parent.childNodes) {
       if (child.nodeName === "#text" && "value" in child) {
         // In a file a line may end anywhere; only `<br>` breaks it on screen.
         runs.push({ text: keeps.lines ? child.value : child.value.replace(/\n/g, " "), marks: around });
-        words ||= child.value.trim() !== "";
         continue;
       }
       if (!("tagName" in child)) return false;
@@ -94,11 +92,16 @@ export function readDesignMarkedText(source: string, file: string, nodeId: strin
         } } : {}),
       };
       if (!read(child, [...around, id])) return false;
-      words = true;
     }
-    return words;
+    return true;
   };
   if (!read(layer, []) || Object.keys(marks).length > DESIGN_MARKED_TEXT_MAX_MARKS) return null;
-  const folded = foldDesignTextRuns(runs, keeps);
-  return designRunsText(folded).length > DESIGN_MARKED_TEXT_MAX_LENGTH ? null : { runs: folded, marks, keeps };
+  const folded = foldDesignTextRuns(runs, keeps), text = designRunsText(folded);
+  if (!text.trim() || text.length > DESIGN_MARKED_TEXT_MAX_LENGTH) return null;
+  for (const [id, mark] of Object.entries(marks)) {
+    const inside = folded.filter((run) => run.marks.includes(id));
+    if (!inside.length) return null;
+    if (!inside.some((run) => run.text.trim())) marks[id] = { ...mark, blank: true };
+  }
+  return { runs: folded, marks, keeps };
 }

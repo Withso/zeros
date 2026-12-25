@@ -34,6 +34,8 @@ export interface DesignTextMark {
   link?: DesignTextLink;
   /** Its `style` attribute, or null when it says more than single values. */
   css: Readonly<Record<string, string>> | null;
+  /** The file has it around a space alone. */
+  blank?: boolean;
 }
 
 export interface DesignTextLink {
@@ -187,6 +189,13 @@ export function designMarkedTextLetters(runs: readonly DesignTextRun[], keeps: D
   return !keeps.lines && text.includes("\n") ? text : keptSpaces(text, keeps);
 }
 
+/** The marks that still have a letter. One whose words were deleted would lie
+ * unseen on the space beside them. */
+function withoutEmptyMarks(runs: readonly DesignTextRun[], marks: DesignMarkedText["marks"]): DesignTextRun[] {
+  const used = new Set(runs.flatMap((run) => run.text.trim() ? run.marks : run.marks.filter((mark) => marks[mark]!.blank)));
+  return joinDesignTextRuns(runs.map((run) => run.marks.every((mark) => used.has(mark)) ? run : { ...run, marks: run.marks.filter((mark) => used.has(mark)) }));
+}
+
 /** The inside of the layer, as its file gets it. */
 export function designMarkedTextHtml({ runs, marks, keeps }: Pick<DesignMarkedText, "runs" | "marks" | "keeps">): string {
   const open: string[] = [], opened = new Set<string>();
@@ -194,7 +203,7 @@ export function designMarkedTextHtml({ runs, marks, keeps }: Pick<DesignMarkedTe
   const closeTo = (depth: number) => {
     while (open.length > depth) html += marks[open.pop()!]!.close;
   };
-  for (const run of joinDesignTextRuns(runs)) {
+  for (const run of withoutEmptyMarks(runs, marks)) {
     let shared = 0;
     while (shared < open.length && open[shared] === run.marks[shared]) shared++;
     closeTo(shared);

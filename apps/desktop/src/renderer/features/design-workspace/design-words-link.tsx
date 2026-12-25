@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { Input } from "../../shared/ui/primitives";
@@ -46,7 +46,7 @@ export function DesignWordsLinkRow({ edit, words, resolve }: {
   const [takes] = useState(() => designTextTakesLinks(designRuntimeFrameState(workspaceId, frame)?.snapshot?.tree ?? [], nodeId));
   const { address, mixed } = words.link, shown = mixed ? "" : designShownLink(address, frame);
   const [draft, setDraft] = useState(shown);
-  useEffect(() => setDraft(shown), [shown, words.words]);
+  useLayoutEffect(() => setDraft(shown), [shown, words.words]);
   const overlays = useDesignFieldOverlays(), fieldRef = useRef<HTMLDivElement>(null), skipRef = useRef(false);
   const colorRef = useRef<string | null | undefined>(undefined);
   const readColor = () => {

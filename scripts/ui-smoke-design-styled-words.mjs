@@ -6,6 +6,7 @@ import { expect } from "@playwright/test";
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
 const ID = "ws_design_harness";
 const START = "A |bold:decisive| launch surface for |soft:teams |soft+strong:building| products & more.";
+const PLAIN = START.replace(/\|(?:[\w+]+:)?/g, "");
 
 export async function runDesignStyledWordsSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
@@ -143,6 +144,12 @@ export async function runDesignStyledWordsSmoke({ page, check }) {
   check("a word that is composed arrives once", await words() === `${START}日本`, await words());
   await press("ControlOrMeta+z");
   check("and goes with one undo", await words() === START, await words());
+  await page.keyboard.type(" and on");
+  await press("ControlOrMeta+a");
+  await page.keyboard.type("Other");
+  await press("ControlOrMeta+z");
+  check("what replaces marked words is a step of its own", await words() === `${START} and on`, await words());
+  await press("ControlOrMeta+z");
   const quiet = await writes();
   await press("Escape");
   await expect(field).toHaveCount(0);
@@ -164,6 +171,25 @@ export async function runDesignStyledWordsSmoke({ page, check }) {
   check("the Text tool on a styled word opens the whole text", await words() === START, await words());
   await press("Escape");
   await expect(field).toHaveCount(0);
+
+  // "building" and the letters of "teams" go, the space after them stays.
+  await select("home-copy");
+  await press("Enter");
+  await expect(field).toBeFocused();
+  await press("ControlOrMeta+Home");
+  await press("ArrowRight", PLAIN.indexOf("teams"));
+  await press("Delete", "teams".length);
+  await press("ArrowRight");
+  await press("Delete", "building".length);
+  await press("Escape");
+  await expect(field).toHaveCount(0);
+  await expect.poll(html).not.toContain("<em");
+  await press("Enter");
+  await expect(field).toBeFocused();
+  check("a style without a letter goes, and the text still opens as a whole", (await words()).startsWith("A |bold:decisive| launch"), await words());
+  await press("Escape");
+  await expect(field).toHaveCount(0);
+  await open();
 
   // Who picks one word keeps to that word.
   await select("copy-bold");
