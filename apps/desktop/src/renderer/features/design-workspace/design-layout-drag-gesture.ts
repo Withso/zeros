@@ -71,7 +71,8 @@ export function startDesignLayoutDrag(input: {
   held?: boolean;
   /** The press became a drag; called before the drag's first request. */
   activated?: () => void;
-  saving?: (save: Promise<void>) => void;
+  /** `settled` never fails and ends when nothing of the drag is left. */
+  saving?: (save: Promise<void>, settled: Promise<void>) => void;
   copied?: (frame: DesignCanvasFrameWire, nodeId: string) => void;
   /** Inside a row, a column or a grid the layer stays in the hand and the
    * others make room, instead of a line that shows where it goes. */
@@ -606,12 +607,14 @@ export function startDesignLayoutDrag(input: {
     await inFlight?.catch(() => {});
     if (
       dragOwners.get(article) !== ownership ||
-      designFrameRuntime(workspaceId, frame.file) !== runtime ||
-      runtime.sourceVersion !== sourceVersion
+      designFrameRuntime(workspaceId, frame.file) !== runtime
     ) {
       presentation?.remove();
       return;
     }
+    // Another edit was saved first. The document lives on with what the drag
+    // painted, so all of it still goes and the outline follows the layer.
+    const overtaken = runtime.sourceVersion !== sourceVersion && ownsPointer();
     if (previewedIds.size === 0 && !suppressed) {
       if (duplicateNodeId) await runtime.clearPreviewStructure?.(transactionId).catch(() => {});
       const restored = await runtime
@@ -620,7 +623,7 @@ export function startDesignLayoutDrag(input: {
       const current = restored.find(
         (candidate) => candidate.oid === details.oid,
       );
-      if (current && isCurrent())
+      if (current && (overtaken || isCurrent()))
         input.paint(
           current,
           restored.find(
@@ -649,7 +652,12 @@ export function startDesignLayoutDrag(input: {
       ),
     );
     if (duplicateNodeId) await runtime.clearPreviewStructure?.(transactionId).catch(() => {});
-    if (isCurrent())
+    if (overtaken) {
+      const [left] = await runtime
+        .previewLayout({ updates: [], nodeIds: [details.oid], children: false })
+        .catch(() => []);
+      if (left && ownsPointer()) input.paint(left);
+    } else if (isCurrent())
       input.paint(
         originalDetails,
         targets?.find((target) => target.oid === details.layout?.parentId),
@@ -842,8 +850,7 @@ export function startDesignLayoutDrag(input: {
       presentation?.remove();
     })();
     pendingSaves.set(saveKey, save);
-    input.saving?.(save);
-    void save
+    const settled = save
       .catch(async (error) => {
         stopped = true;
         await restore();
@@ -853,6 +860,7 @@ export function startDesignLayoutDrag(input: {
         if (pendingSaves.get(saveKey) === save) pendingSaves.delete(saveKey);
         resumeBackground();
       });
+    input.saving?.(save, settled);
   };
   event.preventDefault();
   event.stopPropagation();
