@@ -4,13 +4,14 @@ import type { HostSender } from "./prompt-queue";
 import type Database from "better-sqlite3";
 import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
+import { TAKEN_BACK } from "./rewinds";
 import { TRANSCRIPT_ENTRY_MAX_BYTES, TRANSCRIPT_WINDOW_LIMIT } from "./operation-params";
 import {
   REMOTE_HISTORY_REPLY_BYTES,
   RemoteAgentUpdateSchema, remoteUpdateText, REMOTE_SEARCH_DEFAULT_LIMIT, REMOTE_SEARCH_MAX_BYTES,
   type RemoteAgentUpdate, type RemoteMessageSearchResult,
 } from "@zeros/protocol/remote-agents";
-import { MessageSearchError, MessageSearchIndex, messageSearchInput } from "@zeros/protocol/agent-messages";
+import { MessageSearchError, MessageSearchIndex, messageSearchInput, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { openSqlite } from "../db/sqlite";
 
 /**
@@ -150,7 +151,7 @@ export class HostTranscript {
 
   previews(workspaceId: string, generation: number, chatIds: readonly string[]) {
     const rows = this.db.prepare<[string, string, number], Row>(`SELECT seq, turn_id, kind, body, recorded_at
-      FROM host_transcript WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? ORDER BY seq`);
+      FROM host_transcript WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? AND NOT ${TAKEN_BACK} ORDER BY seq`);
     let scanned = 0, bytes = 0, promptBytes = 0;
     const previews = [];
     for (const chatId of chatIds) {
@@ -196,7 +197,7 @@ export class HostTranscript {
     });
     try {
       const page = this.db.prepare<[string, string, number, number], Row>(`SELECT seq, turn_id, kind, body, recorded_at
-        FROM host_transcript WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? AND seq > ?
+        FROM host_transcript WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? AND seq > ? AND NOT ${TAKEN_BACK}
         ORDER BY seq LIMIT 32`);
       const messages: Hit[] = [];
       let scanned = 0, bytes = 0, incomplete = false;
@@ -264,11 +265,12 @@ export class HostTranscript {
   /**
    * The newest entries before `before` (all when absent), oldest first,
    * bounded by count and by bytes. Only the binding generation given counts.
+   * `whole`: also what somebody took back, for an app that wouldn't know why entries are missing.
    */
-  window(input: { workspaceId: string; bindingGeneration: number; chatId: string; before?: number; limit?: number }): HostTranscriptWindow {
+  window(input: { workspaceId: string; bindingGeneration: number; chatId: string; before?: number; limit?: number; whole?: boolean }): HostTranscriptWindow {
     const limit = Math.min(Math.max(1, input.limit ?? TRANSCRIPT_WINDOW_LIMIT), TRANSCRIPT_WINDOW_LIMIT);
     const rows = this.db.prepare(`SELECT seq, turn_id, kind, body, recorded_at FROM host_transcript
-      WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? AND seq < ?
+      WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? AND seq < ? ${input.whole ? "" : `AND NOT ${TAKEN_BACK}`}
       ORDER BY seq DESC LIMIT ?`)
       .all(input.workspaceId, input.chatId, input.bindingGeneration, input.before ?? Number.MAX_SAFE_INTEGER, limit + 1) as Row[];
     const picked: Row[] = [];
@@ -293,11 +295,11 @@ export class HostTranscript {
   /**
    * How a turn ended, and its last answer: the agent's own text since the last tool it started. Of a turn that ended early, all
    * it had written since a person's last message. Null while it runs. `whole` is false when that was too long to read all of it;
-   * what is returned then is its newest part.
+   * what is returned then is its newest part. What a person took back since has no answer any more.
    */
   ended(input: { workspaceId: string; chatId: string; turnId: string }): { stopReason: string; answer: string; whole: boolean; at: number } | null {
-    const rows = this.db.prepare(`SELECT seq, turn_id, kind, body, recorded_at FROM host_transcript
-      WHERE workspace_id = ? AND chat_id = ? AND turn_id = ? ORDER BY seq DESC`).iterate(input.workspaceId, input.chatId, input.turnId) as IterableIterator<Row>;
+    const rows = this.db.prepare(`SELECT seq, turn_id, kind, body, recorded_at, ${TAKEN_BACK} AS taken_back FROM host_transcript
+      WHERE workspace_id = ? AND chat_id = ? AND turn_id = ? ORDER BY seq DESC`).iterate(input.workspaceId, input.chatId, input.turnId) as IterableIterator<Row & { taken_back: number }>;
     let stopReason: string | null = null, at = 0, early = false, bytes = 0, scanned = 0, whole = true;
     const parts: string[] = [];
     // The parts before the last tool that split them, so that several tools in a row split them once.
@@ -307,6 +309,7 @@ export class HostTranscript {
       if (stopReason === null) {
         if (entry.kind !== "done") return null;
         stopReason = entry.stopReason; at = entry.recordedAt;
+        if (row.taken_back) break;
         early = stopReason === "cancelled" || stopReason === "interrupted";
         continue;
       }
@@ -334,6 +337,36 @@ export class HostTranscript {
     }
     if (split && parts.length === split) parts.pop();
     return stopReason === null ? null : { stopReason, answer: parts.reverse().join(""), whole, at };
+  }
+
+  /** What people and the agent said before this turn, the newest that `limit` messages hold, oldest first. `older`: there was more. */
+  said(input: { workspaceId: string; bindingGeneration: number; chatId: string; turnId: string; limit: number }): { messages: AgentTextMessage[]; older: boolean } {
+    const rows = this.db.prepare(`SELECT seq, turn_id, kind, body, recorded_at FROM host_transcript
+      WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? AND turn_id <> ? AND NOT ${TAKEN_BACK} ORDER BY seq DESC`)
+      .iterate(input.workspaceId, input.chatId, input.bindingGeneration, input.turnId) as IterableIterator<Row>;
+    type Said = Pick<AgentTextMessage, "role"> & { id: string; createdAt: number; parts: string[] };
+    const found: Said[] = [], keyed = new Map<string, Said>();
+    let leading: { turnId: string; said: Said } | undefined, scanned = 0, bytes = 0, older = false;
+    for (const row of rows) {
+      bytes += Buffer.byteLength(row.body);
+      if (++scanned > 10_000 || bytes > ANSWER_READ_BYTES) { older = true; break; }
+      const entry = entryOf(row);
+      const text = entry.kind === "user" || entry.kind === "text" ? entry.text : entry.kind === "update" ? remoteUpdateText(entry.update) : null;
+      if (!text) { leading = undefined; continue; }
+      const role = entry.kind === "user" ? "user" as const : "agent" as const;
+      // The parts of one message share its id, or else follow each other.
+      const messageId = entry.kind === "update" && entry.update.sessionUpdate === "agent_message_chunk" ? entry.update.messageId : undefined;
+      const key = messageId && JSON.stringify([entry.turnId, messageId]);
+      let said = key ? keyed.get(key) : role === "agent" && leading?.turnId === entry.turnId ? leading.said : undefined;
+      if (!said) {
+        if (found.length === input.limit) { older = true; break; }
+        found.push(said = { id: `${entry.seq}`, role, createdAt: entry.recordedAt, parts: [] });
+        if (key) keyed.set(key, said);
+      }
+      said.parts.push(text);
+      leading = key || role === "user" ? undefined : { turnId: entry.turnId, said };
+    }
+    return { messages: found.reverse().map(({ parts, ...message }) => ({ ...message, kind: "text", text: parts.reverse().join("") })), older };
   }
 }
 

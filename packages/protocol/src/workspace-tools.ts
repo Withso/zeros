@@ -105,6 +105,8 @@ export const ELSEWHERE_ENDED = "That work had already ended. Read the chat for i
 /** What a stop on this Mac or a computer answers. The row in the chat takes the word, and the agent the sentence. */
 export const elsewhereStopped = (stop: "ended" | "person-since" | "over") => stop === "ended" ? { outcome: "stopped" }
   : stop === "over" ? { outcome: "already-ended", note: ELSEWHERE_ENDED } : { outcome: "goes-on-for-a-person", note: ELSEWHERE_GOES_ON };
+/** The `note` of a chat here whose turn has ended and that goes on by itself with work it handed on. */
+export const ELSEWHERE_WAITED_FOR = "Its turn has ended, but its work hasn't: it waits for work it has handed on.";
 const ELSEWHERE_WAIT = "Waits until that work is over, at most ten minutes.";
 /** A question there doesn't end the wait: a person may answer it meanwhile. */
 export const elsewhereGoesOn = ({ state }: Pick<WorkspaceStatus, "state">) => state === "working" || state === "needs_answer";

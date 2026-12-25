@@ -89,6 +89,7 @@ const commands = {
   }),
   history: async () => ({ ok: false, reason: "not-available" }),
   prompts: async (_chat: unknown, action: RemotePromptAction | RemoteDraftAction) => ok(action.do === "draft" || action.do === "keep-draft" ? { text: null } : act(action)),
+  handout: async (_askId: string, yes: boolean) => { there.calls.push(`goOn: ${yes}`); return ok("taken"); },
   read: async (_host: string, operation: string) => ok(operation === "agents.list" ? agents : {
     chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused, ...(there.behind && { waitsForOthers: true }),
     waiting: [
@@ -149,6 +150,8 @@ const fixture = {
       requests: [{ ...at, kind: "permission", requestId: id(40 + asked++), resolverEpoch: 1, expiresAt: Date.now() + 600_000, title }],
     });
   },
+  /** Agents there have gone on often without the person. */
+  goOn(asks: boolean) { bridge.apply({ kind: "handouts", cards: [], elsewhere: [], goOn: asks ? [{ ...chat, askId: id(60 + asked++), times: 50 }] : [] }); },
   lose(lost: boolean) { there.loseAnswer = lost; },
   refuse(refused: boolean) { there.refuseChoice = refused; },
   empty() {

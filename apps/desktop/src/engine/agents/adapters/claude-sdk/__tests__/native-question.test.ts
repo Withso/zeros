@@ -77,3 +77,53 @@ it("keeps the person's ask rules for the rest of a turn in which they chose Bypa
     expect((await readdir(fixture.directory)).filter(name => name.endsWith(".txt")).sort()).toEqual(["first.txt", "second.txt"]);
   } finally { await adapter.dispose(); await fixture.close(); }
 }, 30_000);
+
+it("ends Claude's Plan once a Bypass that was chosen during the turn holds, so that it goes on and builds", async () => {
+  const run = (command: string) => ({ name: "Bash", input: { command, description: "Offline fixture" } });
+  const fixture = await claudeNativeApi(directory => [run("touch first.txt"), run("touch second.txt"), { name: "Write", input: { file_path: join(directory, "third.txt"), content: "3" } }]);
+  const cards: string[] = [], modes: string[] = [];
+  const adapter = new ClaudeSdkAdapter({ projectRoot: fixture.directory, mcpServers: [], sessionDirRoot: join(fixture.directory, "sessions"), personAnswersPermissions: true, emit: {
+    onSessionUpdate: (_agent, { update }: SessionNotification) => { if (update.sessionUpdate === "current_mode_update") modes.push(update.currentModeId); },
+    onAgentStderr: () => {}, onAgentExit: () => {}, onQuestionRequest: () => {},
+    onPermissionRequest: (_agent, permissionId, request) => {
+      cards.push(request.toolCall.title!);
+      // What Claude can't check in Plan needs the person's own look, also in Bypass. They take a little longer than it needs to hold.
+      void adapter.setMode({ sessionId: session.sessionId, modeId: "bypass" });
+      setTimeout(() => adapter.respondToPermission({ permissionId, response: { outcome: { outcome: "selected", optionId: "allow_once" } } }), 2_300);
+    },
+  } } as AgentAdapterContext, { queryFn: args => query({ ...args, options: {
+    ...args.options, env: fixture.env, spawnClaudeCodeProcess: fixture.spawnClaudeCodeProcess, persistSession: false, settingSources: [], strictMcpConfig: true,
+  } }) });
+  const { session } = await adapter.newSession({ cwd: fixture.directory, cliBinary: fixture.executable, env: { ...fixture.env, ANTHROPIC_MODEL: "claude-sonnet-4-6", ZEROS_PERMISSION_MODE: "plan" } });
+  try {
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Run the offline fixture tools." }] });
+    expect([cards, modes]).toEqual([["Bash"], ["bypass"]]);
+    expect((await readdir(fixture.directory)).filter(name => name.endsWith(".txt")).sort()).toEqual(["first.txt", "second.txt", "third.txt"]);
+    // Its own note, which it adds to the next request.
+    expect(fixture.requests.map(request => /exited plan mode/i.test(JSON.stringify(request.messages)))).toEqual([false, true, true, true]);
+  } finally { await adapter.dispose(); await fixture.close(); }
+}, 30_000);
+
+it("goes on in Bypass once a plan is approved in a chat that was in Bypass before, with no card but the plan's", async () => {
+  const fixture = await claudeNativeApi(directory => [...nativePlanSteps("Create two files."),
+    { name: "Write", input: { file_path: join(directory, "one.txt"), content: "1" } }, { name: "Bash", input: { command: "touch two.txt", description: "Offline fixture" } }]);
+  const cards: string[] = [], modes: string[] = [];
+  const adapter = new ClaudeSdkAdapter({ projectRoot: fixture.directory, mcpServers: [], sessionDirRoot: join(fixture.directory, "sessions"), personAnswersPermissions: true, emit: {
+    onSessionUpdate: (_agent, { update }: SessionNotification) => { if (update.sessionUpdate === "current_mode_update") modes.push(update.currentModeId); },
+    onAgentStderr: () => {}, onAgentExit: () => {}, onQuestionRequest: () => {},
+    onPermissionRequest: (_agent, permissionId, request) => {
+      cards.push(request.toolCall.title!);
+      adapter.respondToPermission({ permissionId, response: { outcome: { outcome: "selected", optionId: "allow_once" } } });
+      // As the window does: the mode from before Plan comes right after the yes.
+      if (request.toolCall.title === "ExitPlanMode") void adapter.setMode({ sessionId: session.sessionId, modeId: "bypass" });
+    },
+  } } as AgentAdapterContext, { queryFn: args => query({ ...args, options: {
+    ...args.options, env: fixture.env, spawnClaudeCodeProcess: fixture.spawnClaudeCodeProcess, persistSession: false, settingSources: [], strictMcpConfig: true,
+  } }) });
+  const { session } = await adapter.newSession({ cwd: fixture.directory, cliBinary: fixture.executable, env: { ...fixture.env, ANTHROPIC_MODEL: "claude-sonnet-4-6", ZEROS_PERMISSION_MODE: "plan" } });
+  try {
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Run the offline fixture tools." }] });
+    expect([cards, modes]).toEqual([["ExitPlanMode"], ["bypass"]]);
+    expect((await readdir(fixture.directory)).filter(name => name.endsWith(".txt")).sort()).toEqual(["one.txt", "two.txt"]);
+  } finally { await adapter.dispose(); await fixture.close(); }
+}, 30_000);

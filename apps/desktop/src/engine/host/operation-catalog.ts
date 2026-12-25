@@ -21,10 +21,11 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   "git.merge": 2, "git.abort": 2, "git.continue": 2, "git.fetch": 2, "git.push": 2,
   "git.branches": 2, "git.tagList": 2, "hostAgents.list": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "agents.list": 2, "workspace.access": 2, "agent.handover": 3, "agent.handoverApart": 3, AGENT_SET_MODEL: 2, AGENT_CANCEL: 2,
   "chats.queue": 5,
-  AGENT_PROMPT: 4,
+  AGENT_PROMPT: 5,
   AGENT_STEER: 2,
-  "handout.open": 4,
+  "handout.open": 5,
   "agent.handoverState": 2,
+  "hostUpdate.start": 2,
 });
 
 type Missing = Pick<UnsupportedOperation, "reason" | "detail">;
@@ -47,6 +48,7 @@ export const HOST_FEATURE_OPERATIONS = {
   terminalUse: { missing: absent, operations: ["PTY_WRITE", "PTY_RESIZE", "PTY_KILL", "PTY_LIST"] },
   names: { missing: absent, operations: ["workspace.rename", "chats.rename", "workspace.setStatus"] },
   archive: { missing: absent, operations: ["workspace.archive", "workspace.restore"] },
+  rewinds: { missing: absent, operations: ["chats.rewind", "chats.undoRewind"] },
   agents: { missing: absent, operations: ["agents.list"] },
   chatAgent: { missing: absent, operations: ["chats.agent"] },
   choices: { missing: absent, operations: ["AGENT_SET_MODE", "AGENT_SET_MODEL"] },

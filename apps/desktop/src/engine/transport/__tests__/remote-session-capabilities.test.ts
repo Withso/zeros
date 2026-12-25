@@ -296,3 +296,36 @@ describe("questions with their choices", () => {
     expect(h.port.answers).toEqual([{ providerRequestId: "ask", response: { unanswerable: true } }]);
   });
 });
+
+describe("what somebody took back in a chat", () => {
+  it("is left out for an app that knows of it, live and later, and stays for one from before", async () => {
+    const h = await host({ sharedTurns: true }), issued = () => h.controllers.issue({ repositories: { web: AGENT } });
+    const open = async ({ controllerId, secret }: ReturnType<typeof issued>, announce: readonly string[]) => {
+      const { client, principal } = await admit(h, controllerId, secret);
+      expect(await client.call("read", capabilities(principal, announce))).toEqual({ ok: true, result: { accepted: announce } });
+      return { client, principal };
+    };
+    const mine = issued(), knows = await open(mine, ["agent-sessions", "chat-rewinds"]), before = await open(issued(), ["agent-sessions"]);
+    for (const { client } of [knows, before]) expect(await client.call("resume", {})).toMatchObject({ ok: true });
+    const turn = await startTurn(knows.client, knows.principal, "web");
+    h.port.emit({ kind: "text", turnId: turn.turnId, text: "Done." });
+    h.port.emit({ kind: "done", turnId: turn.turnId, stopReason: "end_turn" });
+    const ended = (client: Client) => client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
+    await Promise.all([ended(knows.client), ended(before.client)]);
+    const window = async ({ client, principal }: typeof knows) => (await client.call("read", { request: { principal, operation: "messages.window",
+      destination: workspaceDestination(turn.workspaceId), params: { chatId: turn.chatId } } })).result as { entries: unknown[]; rewound?: unknown };
+    expect((await window(knows)).entries).toHaveLength(3);
+    const taken = await knows.client.call("operate", operation(knows.principal, "chats.rewind", workspaceDestination(turn.workspaceId), { chatId: turn.chatId, at: { from: 1, lastPrompt: 1 } }));
+    const { rewindId } = taken.result as { rewindId: string }, rewound = { ranges: [{ from: 1, to: 3 }], undo: { rewindId, by: { accountId: null, controllerId: mine.controllerId } } };
+    expect(taken).toEqual({ ok: true, result: { state: "rewound", rewindId, from: 1, to: 3 } });
+    expect([await window(knows), (await window(before)).entries.length, "rewound" in await window(before)]).toEqual([{ chatId: turn.chatId, entries: [], hasOlder: false, rewound }, 3, false]);
+    const told = ({ client }: typeof knows) => client.events().map(frame => frame.event).filter(event => event.kind === "rewound");
+    await expect.poll(() => told(knows)).toEqual([{ kind: "rewound", workspaceId: turn.workspaceId, chatId: turn.chatId, from: 1, to: 3, undone: false }]);
+    expect(told(before)).toEqual([]);
+    for (const [announce, shown] of [[["agent-sessions", "chat-rewinds"], { entries: [], rewound }], [["agent-sessions"], { entries: [{}, {}, {}] }]] as const) {
+      const { client } = await open(mine, announce), { transcripts } = (await client.call("snapshot", {})).result as { transcripts: { entries: unknown[]; rewound?: unknown }[] };
+      expect(transcripts).toMatchObject([shown]);
+      expect(transcripts[0]!.rewound !== undefined).toBe("rewound" in shown);
+    }
+  });
+});

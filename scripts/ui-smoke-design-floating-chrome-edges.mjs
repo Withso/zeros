@@ -339,7 +339,7 @@ export async function runDesignFloatingChromeEdgesSmoke({
     await page.getByRole("option").first().waitFor();
     await page.keyboard.press("Escape");
     await page.getByRole("option").first().waitFor({ state: "detached" });
-    // The focus comes back a moment after the list is gone.
+    // The list is gone a moment before the select has the focus again. Until then a letter is the canvas's.
     await waitFor(() => weight.evaluate((element) => element === document.activeElement));
     await page.keyboard.press("r");
     check(
@@ -352,7 +352,6 @@ export async function runDesignFloatingChromeEdgesSmoke({
     await page.getByRole("option").first().waitFor();
     await page.keyboard.press("Escape");
     await page.getByRole("option").first().waitFor({ state: "detached" });
-    await waitFor(() => page.evaluate(() => document.activeElement === document.body || !!document.activeElement?.closest("[data-design-canvas-viewport]")));
     await page.keyboard.press("t");
     check(
       "after a list opened with the pointer a letter is the canvas's again",

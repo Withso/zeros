@@ -96,6 +96,22 @@ it("closes what no longer holds: answered, run out, answered while away, or the 
   expect(w.shown).toHaveLength(4);
 });
 
+it("tells once whether agents may go on, however long it waits and however often the connection comes back", () => {
+  const w = setup(), question = { askId: randomUUID(), hostId: HOST, workspaceId: SHARED, chatId: CHAT, times: 50 };
+  w.notices.goOn(question);
+  expect(w.shown).toEqual([{ chatId: at(), workspaceName: "Checkout page", kind: "approval", about: question.askId }]);
+  vi.advanceTimersByTime(23 * 60 * 60_000);
+  expect(w.open.size).toBe(1);
+  w.notices.answered(HOST, question.askId);
+  w.notices.goOn(question);
+  w.notices.lost(HOST);
+  w.sync();
+  w.notices.goOn(question);
+  expect([w.shown.length, w.open.size]).toEqual([1, 0]);
+  w.notices.goOn({ ...question, askId: randomUUID() });
+  expect(w.shown).toHaveLength(2);
+});
+
 it("closes what someone may no longer see, and tells them nothing more of it", () => {
   const w = setup(), turn = randomUUID(), kept = randomUUID();
   w.message(turn);

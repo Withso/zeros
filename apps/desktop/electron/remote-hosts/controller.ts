@@ -80,11 +80,12 @@ import { HANDED_WORK_READS, HANDOUT_READS } from "../../shared/agent-handout";
 import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
-import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
+import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS, type HostUpdate } from "@zeros/protocol/remote-host-update";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
 import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
+import { RemoteRewindResultSchema, RemoteRewoundEventSchema, RemoteRewoundSchema, RemoteUndoRewindResultSchema } from "@zeros/protocol/remote-rewinds";
 import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
@@ -219,6 +220,11 @@ export interface PairInput {
   confirmCode(view: PairCodeView): Promise<boolean>;
   /** "Waiting for approval on <host>": the owner types the code on the host and chooses what to allow. */
   onWaiting?(view: PairCodeView): void;
+  /**
+   * After the host's approval, for a host that Zeros named and not the owner: whether that host says "Connected.". Another one
+   * could have taken the code. Until `until`. False, or left out: nothing of it is kept.
+   */
+  confirmConnected?(until: number): Promise<boolean>;
   /** Cancels the pairing at any step; the host is told whenever it can be. */
   signal?: AbortSignal;
   /**
@@ -424,7 +430,8 @@ const AgentSessionEntrySchema = z.discriminatedUnion("kind", [
 const windowOf = (entries: z.ZodType<z.infer<typeof AgentSessionEntrySchema>>) =>
   ({ chatId: uuid, entries: z.array(entries), hasOlder: z.boolean(), unrecorded: count.optional() });
 const transcriptWindow = windowOf(TranscriptEntrySchema);
-const agentSessionWindow = windowOf(AgentSessionEntrySchema);
+/** `rewound`: only to a session that announced `chat-rewinds`. */
+const agentSessionWindow = { ...windowOf(AgentSessionEntrySchema), rewound: RemoteRewoundSchema.optional() };
 const BoundWindowSchema = z.strictObject({
   ...agentSessionWindow,
   binding: z.strictObject({ workspaceId: uuid, repositoryId: workspaceRow.repository.shape.repositoryId, generation: z.int().positive() }),
@@ -454,7 +461,7 @@ export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
 ]);
 /** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
-  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   refusedEvent,
@@ -478,7 +485,7 @@ const ResumeResultSchema = z.object({
   cursor: RemoteEventCursorSchema,
   replayed: count,
 }).strict();
-const snapshotOf = (window: typeof agentSessionWindow) => z.object({
+const snapshotOf = (window: typeof transcriptWindow | typeof agentSessionWindow) => z.object({
   bootId: uuid,
   cursor: RemoteEventCursorSchema,
   workspaces: z.array(SnapshotWorkspaceSchema),
@@ -509,6 +516,8 @@ const OPERATION_RESULTS = {
   "workspace.archive": RemoteWorkspaceArchiveResultSchema,
   "workspace.restore": RemoteWorkspaceRestoreResultSchema,
   "chats.rename": z.strictObject({ chatId: uuid, title: z.string() }),
+  "chats.rewind": RemoteRewindResultSchema,
+  "chats.undoRewind": RemoteUndoRewindResultSchema,
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
   AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),
@@ -3053,6 +3062,19 @@ export class RemoteHostSession {
     const { hostId } = this.host, reply = await this.read("hostGithub.show", { kind: "host", hostId });
     this.keepsGithub = reply.ok;
     return reply.ok ? HOST_GITHUB_READS["hostGithub.show"].result.parse(reply.result).repositories : null;
+  }
+
+  /** Zeros on this person's own computer. Null: it isn't theirs, or can't say. */
+  async updateThere(): Promise<HostUpdate | null> {
+    if (this.access?.machine?.kind !== "personal") return null;
+    const reply = await this.read("hostUpdate.show", { kind: "host", hostId: this.host.hostId });
+    return reply.ok ? HOST_UPDATE_READS["hostUpdate.show"].result.parse(reply.result) : null;
+  }
+
+  /** Asks for its newest version without a press. It says its version either way, and asking twice is once. */
+  async followApp(): Promise<void> {
+    const reply = await this.operate("hostUpdate.start", { kind: "host", hostId: this.host.hostId }, { byItself: true });
+    if (!reply.ok && reply.operationId) try { this.controller.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
   }
 
   /** Lets programs there use this repository as this person, from now on for REMOTE_GITHUB_STANDING_MS. Null ends all of them there. */

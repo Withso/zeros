@@ -86,6 +86,24 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(status).toBeTruthy();
   });
 
+  it("answers a note and its Undo without reading the frames beside it", async () => {
+    type Reply = { page: { id: string }; item: { id: string }; snapshot: { frames: unknown[]; mutationCatalog: { frames: unknown[] }; pages: { id: string; items?: unknown[] }[] } };
+    const call = (op: string, params: Record<string, unknown> = {}) =>
+      engine.handle(op, { workspaceId: KEY, snapshotMode: "scoped", ...params }, admission) as Promise<Reply>;
+    await call("design.initialize");
+    const { page } = await call("design.page.create", { title: "Notes" });
+    await call("design.frame.create", { title: "Hero", pageId: page.id });
+    const put = await call("design.canvas.item.put", { pageId: page.id, item: { kind: "note", x: 0, y: 0, width: 200, height: 80, text: "Later" } });
+    const undone = await call("design.history.undo");
+    const items = (reply: Reply) => reply.snapshot.pages.find(({ id }) => id === page.id)!.items;
+    expect(items(put)).toEqual([put.item]);
+    expect(items(undone)).toBeUndefined();
+    for (const { snapshot } of [put, undone]) {
+      expect(snapshot.frames).toEqual([]);
+      expect(snapshot.mutationCatalog.frames.length).toBeGreaterThan(0);
+    }
+  });
+
   it("switches the active Design directory from the directory menu, keeping the pointer out of the checkout", async () => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" }).toString();
     const first = (await engine.handle("design.initialize", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot.directory;

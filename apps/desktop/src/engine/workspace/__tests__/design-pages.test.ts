@@ -327,6 +327,87 @@ describe("page operations through WorkspaceService", () => {
     expect(existsSync(path.join(root, initial.directory, file))).toBe(false);
   });
 
+  describe("scoped replies", () => {
+    type Scoped = {
+      page: Snapshot["pages"][number];
+      item?: { id: string };
+      frame: Snapshot["frames"][number];
+      snapshot: Omit<Snapshot, "pages"> & {
+        pages: Array<Snapshot["pages"][number] & { items?: unknown[] }>;
+        mutationCatalog: { frames: Array<{ source: string }> };
+      };
+    };
+    const call = (op: string, extra: Record<string, unknown> = {}) =>
+      service.handle(op, { ...params, snapshotMode: "scoped", ...extra }, { hostLocalResources: true }) as Promise<Scoped>;
+    const prepared = (reply: Scoped) => reply.snapshot.frames.map(frame => frame.file).sort();
+    const listed = (reply: Scoped) => reply.snapshot.mutationCatalog.frames.map(frame => frame.source).sort();
+    const note = { kind: "note", x: 0, y: 0, width: 200, height: 80, text: "Later" };
+
+    it("reads no frame for a page or note, and one for a frame title, in both history directions", async () => {
+      const pageId = initial.pages[0]!.id;
+      const first = (await call("design.frame.create", { title: "First", pageId })).frame.file;
+      const second = (await call("design.frame.create", { title: "Second", pageId })).frame.file;
+      const files = [...initial.frames.map(frame => frame.file), first, second].sort();
+
+      const added = await call("design.canvas.item.put", { pageId, item: note });
+      const page = await call("design.page.create", { title: "Checkout" });
+      const renamed = await call("design.page.rename", { pageId: page.page.id, title: "Purchase" });
+      const deleted = await call("design.page.delete", { pageId: page.page.id, expectedFrameIds: [] });
+      const undone = await call("design.history.undo");
+      const redone = await call("design.history.redo");
+      for (const reply of [added, page, renamed, deleted, undone, redone]) {
+        expect(prepared(reply)).toEqual([]);
+        expect(listed(reply)).toEqual(files);
+        expect(reply.snapshot.pages.find(({ id }) => id === pageId)?.items).toEqual([added.item]);
+      }
+      expect(undone.snapshot.pages.map(({ title }) => title)).toEqual(renamed.snapshot.pages.map(({ title }) => title));
+      expect(redone.snapshot.pages).toEqual(deleted.snapshot.pages);
+
+      const titled = await call("design.frame.rename", { frame: first, title: "Start" });
+      expect(titled.frame).toMatchObject({ file: first, title: "Start" });
+      for (const reply of [titled, await call("design.history.undo"), await call("design.history.redo")]) {
+        expect(prepared(reply)).toEqual([first]);
+        expect(listed(reply)).toEqual(files);
+      }
+    });
+
+    it("answers with every frame when a client asks for no scope", async () => {
+      const pageId = initial.pages[0]!.id;
+      const { frame } = await call("design.frame.create", { title: "First", pageId });
+      const reply = await call("design.canvas.item.put", { pageId, item: note, snapshotMode: undefined });
+      expect(prepared(reply)).toContain(frame.file);
+      expect(reply.snapshot).not.toHaveProperty("mutationCatalog");
+    });
+
+    it("lists every frame of a restored page and prepares as many as one reply holds", async () => {
+      const { page } = await call("design.page.create", { title: "Checkout" });
+      const frames: Scoped["frame"][] = [];
+      for (let index = 0; index < 17; index++)
+        frames.push((await call("design.frame.create", { title: `Step ${index}`, pageId: page.id })).frame);
+      await call("design.page.delete", { pageId: page.id, expectedFrameIds: frames.map(frame => frame.frameId) });
+      const restored = await call("design.history.undo");
+      expect(restored.snapshot.pages.find(({ id }) => id === page.id)?.frameFiles).toHaveLength(17);
+      expect(listed(restored)).toEqual(expect.arrayContaining(frames.map(frame => frame.file)));
+      expect(prepared(restored)).toHaveLength(16);
+    });
+
+    it("completes notes written while other replies wait for the same lane, each showing its own write", async () => {
+      const pageId = initial.pages[0]!.id;
+      const { frame } = await call("design.frame.create", { title: "First", pageId });
+      const replies = await Promise.all([
+        call("design.frame.rename", { frame: frame.file, title: "One" }),
+        call("design.canvas.item.put", { pageId, item: { ...note, text: "One" } }),
+        call("design.frame.rename", { frame: frame.file, title: "Two" }),
+        call("design.canvas.item.put", { pageId, item: { ...note, text: "Two" } }),
+        call("design.page.rename", { pageId, title: "Three" }),
+      ]);
+      const shown = (reply: Scoped) => reply.snapshot.pages.find(({ id }) => id === pageId)!;
+      expect(shown(replies[1])).toMatchObject({ title: initial.pages[0]!.title, items: [replies[1].item] });
+      expect(shown(replies[3])).toMatchObject({ title: initial.pages[0]!.title, items: [replies[1].item, replies[3].item] });
+      expect(shown(replies[4])).toMatchObject({ title: "Three", items: [replies[1].item, replies[3].item] });
+    });
+  });
+
   it("refuses a catalog inverse after an external metadata edit without consuming it", async () => {
     const pageId = initial.pages[0]!.id;
     await service.handle("design.page.rename", { ...params, pageId, title: "Renamed" }, options);

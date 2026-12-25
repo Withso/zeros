@@ -21,6 +21,7 @@
     "./remote-agents": "./src/remote-agents.ts",
     "./remote-history": "./src/remote-history.ts",
     "./remote-questions": "./src/remote-questions.ts",
+    "./remote-rewinds": "./src/remote-rewinds.ts",
     "./remote-chat-agent": "./src/remote-chat-agent.ts",
     "./remote-adding": "./src/remote-adding.ts",
     "./remote-scripts": "./src/remote-scripts.ts",
