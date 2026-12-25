@@ -24,12 +24,13 @@ import { parseRepositorySource } from "../repository-source";
 import { SERVICE_EXIT } from "../service-exit";
 import { writeServiceMarker } from "../service-marker";
 import { appRuns, runSetup, signerIn, type SetupDeps } from "../setup";
-import { chosenRepository, copyRepository, gitAuthorHere } from "../setup-repository";
+import { checkoutAt, chosenRepository, copyRepository, gitAuthorHere } from "../setup-repository";
+import { systemGit } from "../system-git";
 import { failed } from "../relay-host";
 import { openHostProfile } from "../start";
 
 const LEASE = "zd-1/0123456789ab", RELAY = "https://relay.example", key = generateDeviceKey().signer.publicKey;
-const git = (...args: string[]) => execFileSync("/usr/bin/git", args, { env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
+const git = (...args: string[]) => execFileSync(process.platform === "win32" ? systemGit() : "/usr/bin/git", args, { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdio: "pipe" });
 
 /** A fresh account on a fresh computer. The sign-in, its keys, the profile, the enrolment and the repositories are the real ones. */
 function computer() {
@@ -135,6 +136,42 @@ function computer() {
   };
   return { home, root, now, machines, phrases, deps, run, repository, approved, listed };
 }
+
+describe("the copy of a repository", () => {
+  it("copies all of a repository or nothing, and never into a folder that is there", async () => {
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-setup-"))), parent = join(home, "zeros");
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    const source = parseRepositorySource("https://example.invalid/acme/web.git")!;
+    const clone = (whole: boolean) => async (args: string[]) => {
+      expect(args.slice(0, -1)).toEqual(["clone", "--origin", "origin", "--", source.url]);
+      mkdirSync(args.at(-1)!);
+      writeFileSync(join(args.at(-1)!, "a"), "new");
+      return whole;
+    };
+    expect(await copyRepository(source, parent, clone(false))).toBeNull();
+    expect(readdirSync(parent)).toEqual([]);
+    expect(await copyRepository(source, parent, clone(true))).toEqual({ folder: join(parent, "web") });
+    writeFileSync(join(parent, "web", "a"), "mine");
+    expect(await copyRepository(source, parent, clone(true))).toEqual({ taken: join(parent, "web") });
+    // One that somebody makes while it copies.
+    rmSync(join(parent, "web"), { recursive: true });
+    expect(await copyRepository(source, parent, async args => { mkdirSync(join(parent, "web")); return clone(true)(args); })).toEqual({ taken: join(parent, "web") });
+    expect([readdirSync(parent), readdirSync(join(parent, "web"))]).toEqual([["web"], []]);
+  });
+
+  it("is a whole checkout with this account's own Git", async () => {
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-setup-"))), from = join(home, "from"), parent = join(home, "zeros");
+    onTestFinished(() => rmSync(home, { recursive: true, force: true, maxRetries: 10 }));
+    git("init", "-q", from);
+    writeFileSync(join(from, "a"), "new");
+    git("-C", from, "add", "a");
+    git("-C", from, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "a");
+    const source = parseRepositorySource("https://example.invalid/acme/web.git")!;
+    const copied = await copyRepository(source, parent, async args => { git(...args.slice(0, -2), from, args.at(-1)!); return true; });
+    expect(copied).toEqual({ folder: join(parent, "web") });
+    expect([readdirSync(parent), readdirSync(join(parent, "web")), checkoutAt(join(parent, "web"))]).toEqual([["web"], [".git", "a"], join(parent, "web")]);
+  });
+});
 
 describe.skipIf(process.platform === "win32")("zeros setup", () => {
   it("takes a fresh computer to a connected device, and asks for no phrase", async () => {
@@ -398,27 +435,6 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     git("init", "-q", world.home);
     const { asked } = await world.run("Studio", folder, "");
     expect(asked[1]).toBe("Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros, for example https://github.com/owner/repository: ");
-  });
-
-  it("copies all of a repository or nothing, and never into a folder that is there", async () => {
-    const home = realpathSync(mkdtempSync(join(tmpdir(), "zeros-setup-"))), parent = join(home, "zeros");
-    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
-    const source = parseRepositorySource("https://example.invalid/acme/web.git")!;
-    const clone = (whole: boolean) => async (args: string[]) => {
-      expect(args.slice(0, -1)).toEqual(["clone", "--origin", "origin", "--", source.url]);
-      mkdirSync(args.at(-1)!);
-      writeFileSync(join(args.at(-1)!, "a"), "new");
-      return whole;
-    };
-    expect(await copyRepository(source, parent, clone(false))).toBeNull();
-    expect(readdirSync(parent)).toEqual([]);
-    expect(await copyRepository(source, parent, clone(true))).toEqual({ folder: join(parent, "web") });
-    writeFileSync(join(parent, "web", "a"), "mine");
-    expect(await copyRepository(source, parent, clone(true))).toEqual({ taken: join(parent, "web") });
-    // One that somebody makes while it copies.
-    rmSync(join(parent, "web"), { recursive: true });
-    expect(await copyRepository(source, parent, async args => { mkdirSync(join(parent, "web")); return clone(true)(args); })).toEqual({ taken: join(parent, "web") });
-    expect([readdirSync(parent), readdirSync(join(parent, "web"))]).toEqual([["web"], []]);
   });
 
   const other = "zeros-repositories";

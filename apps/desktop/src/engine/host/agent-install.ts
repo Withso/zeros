@@ -11,6 +11,7 @@ import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../
 import { agentReleases, claudeLibraries, githubCliReleases, installedCursorRipgrep, type AgentDownload, type AgentRelease, type InstallableAgent, type InstalledPart } from "./agent-releases";
 import { hostAgentSettingsFile } from "./agent-settings";
 import { renameReadOnlyFolder } from "../agents/rename-folder";
+import { renamePatiently } from "./move-folder";
 import { filesDigest, type HostAgentFiles } from "./installed-files";
 import { trustedExecutable, trustedPath } from "./trusted-executable";
 import { prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
@@ -165,8 +166,9 @@ async function place(provider: InstalledPart, release: AgentRelease, root: strin
     await options.settled?.();
     options.signal?.throwIfAborted();
     const damaged = await lstat(root).then(() => join(parent, SCRATCH + randomUUID()), () => null);
-    if (damaged) await renameReadOnlyFolder(root, damaged);
-    await renameReadOnlyFolder(stage, root);
+    const move = async (from: string, to: string) => windows ? renamePatiently(from, to) : renameReadOnlyFolder(from, to);
+    if (damaged) await move(root, damaged);
+    await move(stage, root);
     if (damaged) await discard(damaged);
   } catch (error) {
     // Neither `tar` nor a program that can't write says that somebody else filled the disk meanwhile.

@@ -92,6 +92,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     "../../src/cli-place": { builtPlace: null },
     "../../src/engine/host/approval-args": { hostApprovalCode },
     "../../src/engine/host/private-file": {},
+    "../../src/engine/host/move-folder": { renamePatiently: (from: string, to: string) => (modules["node:fs"] as typeof fs).renameSync(from, to) },
     "../../src/engine/host/update-record": { PENDING_UPDATE: "pending-update", UPDATE_ID: "pending-update-id" },
     "../../src/engine/host/update-files": { UPDATE_FILES: [] },
     "../../src/engine/host/profile": { hostProfileLayout: (root: string) => ({ root }) },

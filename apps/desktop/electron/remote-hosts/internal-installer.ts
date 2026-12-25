@@ -17,6 +17,7 @@ import { SERVICE_EXIT } from "../../src/engine/host/service-exit";
 import { SERVICE_CONFIG_FILE, SERVICE_MARKER_FILE } from "../../src/engine/host/service-marker";
 import { acquireHostProfileLock, HostProfileBusyError, HostProfileHeldError } from "../../src/engine/host/profile-lock";
 import { readPrivateFile } from "../../src/engine/host/private-file";
+import { renamePatiently } from "../../src/engine/host/move-folder";
 import { hostProfileLayout } from "../../src/engine/host/profile";
 import { WINDOWS_START } from "../../src/engine/host/service-definition";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
@@ -228,7 +229,7 @@ function publish(root: string, from: string, release: ReturnType<typeof inspect>
     // A failed rename can leave the new build visible. Only the original
     // staging directory proves the move did not happen.
     publication.version = version;
-    renameSync(staging, join(root, "build-" + version));
+    renamePatiently(staging, join(root, "build-" + version));
   } catch (error) {
     requireStaging();
     delete publication.version;
@@ -372,7 +373,7 @@ function rollBack(root: string, expected?: { version: number; dev: bigint; ino: 
     // A crash during cleanup must not leave a partially deleted build selected by the launcher.
     const retired = join(root, ".stage-" + randomUUID());
     owned();
-    renameSync(path, retired);
+    renamePatiently(path, retired);
     if (!windows) syncDirectory(root);
     removeVersion(retired, newest, owned);
     if (!windows) syncDirectory(root);
@@ -404,7 +405,7 @@ function publishNext(root: string, source: string, retry: boolean, expected?: Up
         owned();
         activate();
         publication.version = version;
-        renameSync(source, join(root, "build-" + version));
+        renamePatiently(source, join(root, "build-" + version));
         if (!windows) syncDirectory(root);
       } else publish(root, source, next, latest, owned, publication);
       if (rejected && version >= rejected.version) writeRejected(root, null);
@@ -586,7 +587,7 @@ async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: b
     if (cached.record.equals(release) && (cached.update && metadata ? cached.update.equals(metadata) : cached.update === metadata)) return { source: ready, version, name };
     const retired = join(root, ".stage-" + randomUUID());
     owned();
-    renameSync(ready, retired);
+    renamePatiently(ready, retired);
     removeVersion(retired, cached.version, owned);
   }
   const staging = join(root, ".stage-" + randomUUID());
@@ -612,7 +613,7 @@ async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: b
     inspect(staging, true);
     if (!windows) syncDirectory(staging);
     check();
-    renameSync(staging, ready);
+    renamePatiently(staging, ready);
   } catch (error) {
     check();
     for (const file of created) unlinkSync(file);
@@ -831,7 +832,7 @@ function installUser() {
       throw error;
     }
     try {
-      renameSync(staged, root);
+      renamePatiently(staged, root);
     } catch (error) {
       if (!removed) rmdirSync(base);
       throw error;
