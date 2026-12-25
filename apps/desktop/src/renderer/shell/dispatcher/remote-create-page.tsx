@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Check, ChevronDown, CornerDownLeft, GitBranch, Plus } from "lucide-react";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
-import { changedChoice, type RemoteChatChoice } from "../../platform/bridge/remote-chat-queues";
+import { withPick } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
@@ -10,7 +10,8 @@ import { ComposerTray } from "../../features/agent/composer-tray";
 import { PermissionToggle, PlanModeFrame } from "../../features/agent/composer-pills";
 import { COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../../features/agent/composer-shell";
 import { permissionModeShowsFrame } from "../../features/agent/model-catalog";
-import { agentReason, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, shownModel } from "../../features/remote-hosts/offered-agents";
+import { agentReason, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, shownModel, useOwnModels } from "../../features/remote-hosts/offered-agents";
+import { agentForNewChat, startChoice } from "../../features/remote-hosts/new-remote-chat";
 import { offlineLine, refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
 import { remotePromptFits } from "../../features/remote-hosts/remote-create";
 import {
@@ -32,6 +33,7 @@ import { repositoryOriginKey } from "../../state/project-identity";
 import type { Project } from "../../state/projects-store";
 import { useCachedRead } from "../../state/use-cached-read";
 import { AgentModelPicker } from "./agent-model-picker";
+import { shownModes } from "../../features/remote-hosts/offered-agents";
 
 const NOTHING = () => {};
 const NO_ROWS: ReturnType<NonNullable<ReturnType<typeof activeRemoteHostBridge>>["rows"]["view"]> = [];
@@ -75,18 +77,11 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   /** They may run no agent here, so Create makes the workspace alone. */
   const empty = !!repository && !repository.agents;
   const branch = base && base.repositoryId === repository?.repositoryId ? base.branch : null;
-  const agentIn = (rows: typeof agents) => {
-    const ready = rows?.filter(row => !agentReason(row)) ?? [];
-    return ready.find(row => row.provider === picked.agent) ?? ready[0];
-  };
+  const agentIn = (rows: typeof agents) => agentForNewChat(rows?.filter(row => !agentReason(row)) ?? [], picked.agent ?? null);
   const agent = agentIn(agents), [asking, setAsking] = useState(false);
-  // A new chat starts in the mode its agent has for that.
-  const choice: RemoteChatChoice = { modeId: agent?.startModeId ?? null, modelId: null, ...(agent && choices[agent.provider]) }, shown = agent && !empty ? shownModel(agent, choice) : undefined;
-  const pickModel = (provider: RemoteAgentProvider, change: ModelChange) => {
-    // A mode counts as picked only once the person picked one.
-    const modeId = choices[provider]?.modeId, { modeId: _, ...model } = changedChoice({ modeId: null, modelId: null }, change);
-    pick({ agent: provider, choices: { ...choices, [provider]: { ...(modeId && { modeId }), ...model } } });
-  };
+  useOwnModels();
+  const choice = agent ? startChoice(agent, choices[agent.provider] ?? {}) : { modeId: null, modelId: null }, shown = agent && !empty ? shownModel(agent, choice) : undefined;
+  const pickModel = (provider: RemoteAgentProvider, change: ModelChange) => pick({ agent: provider, choices: { ...choices, [provider]: withPick(choices[provider] ?? {}, change) } });
   const offered = useMemo(() => offeredAgents(agents ?? []), [agents]);
   const catalog = useMemo(() => offeredCatalog(offered.find(row => row.id === agent?.provider)?.models ?? []), [agent?.provider, offered]);
 
@@ -143,7 +138,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
       // With a list, the line under the box says that none can.
       if (!starter) return rows ? undefined : void toast.error(refusalText(undefined));
     }
-    const { provider: agentId, startModeId } = starter, choice = { ...(startModeId && { modeId: startModeId }), ...choices[agentId] };
+    const { provider: agentId } = starter, choice = startChoice(starter, choices[agentId] ?? {});
     // Its workspace is there: another try is only for what is missing in it.
     if (flow?.snapshot().workspaceId) return retryCreate(flow, { agentId, choice, hold });
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
@@ -209,7 +204,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
                         if (next) pickModel(next.provider, pickedModel(next, model || null));
                       }} />
                     {!empty && agent && !!agent.permissionModes?.length && (
-                      <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={agent.permissionModes} currentModeId={currentRemoteMode(agent, choice)}
+                      <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={shownModes(agent, choice.modelId)} currentModeId={currentRemoteMode(agent, choice)}
                         disabled={busy || holding || !host?.connected} cycleRef={cycle}
                         onSelectMode={modeId => pick({ choices: { ...choices, [agent.provider]: { ...choices[agent.provider], modeId } } })} />
                     )}

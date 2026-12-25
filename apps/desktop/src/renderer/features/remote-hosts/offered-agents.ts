@@ -8,8 +8,11 @@ import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge
 import type { ChatEffort } from "../../state/store";
 import type { OfferedAgent } from "../agent/agent-model-menu";
 import { catalogModelId, effectiveEffort, effectiveModelSpeed, EFFORT_LABELS, type ModelOption, resolveModelOption } from "../agent/model-catalog";
-import { type ModelConfiguration, resolveModelConfiguration } from "../agent/model-preferences";
+import { type ModelConfiguration, resolveModelConfiguration, useModelPreferencesVersion } from "../agent/model-preferences";
+import { modelForNewChat } from "../agent/new-chat-defaults";
+import { useFavoritesVersion } from "../agent/model-favorites";
 import { DEFAULT_MODEL } from "./remote-chat-words";
+import { coerceModeIdForModel, permissionMenuItems } from "../agent/model-catalog";
 
 /** What the shared model menu and permission button are given for a chat on another computer. */
 
@@ -41,8 +44,26 @@ export function noAgentReady(agents: readonly RemoteAgentRow[], name: string, ma
   return manages ? `${signIn ? "Sign in" : "Install"} an agent on ${name} first.` : `No agent is ready on ${name}. Ask its administrator.`;
 }
 
-/** A host runs a chat nobody chose a mode for in the first one it offers. */
-export const currentRemoteMode = (agent: RemoteAgentRow, { modeId }: RemoteChatChoice) => modeId ?? agent.permissionModes?.[0]?.id ?? null;
+/** What this app offers for an agent on this Mac: `order` for that model, and what it leaves out because the model lacks it. */
+function modesHere(provider: string, modelId: string | null) {
+  const ids = (model: string | null) => permissionMenuItems(provider, model).map(({ modeId }) => modeId), order = ids(modelId);
+  return { order, lacks: new Set(ids(null).filter(id => !order.includes(id))) };
+}
+
+/** A computer's modes as they are shown here: those that both know in this app's order, the others where the computer has them. */
+export function shownModes({ provider, permissionModes = [] }: RemoteAgentRow, modelId: string | null) {
+  const { order, lacks } = modesHere(provider, modelId), offered = permissionModes.filter(({ id }) => !lacks.has(id));
+  const known = offered.filter(({ id }) => order.includes(id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  return offered.map(mode => order.includes(mode.id) ? known.shift()! : mode);
+}
+
+/** A host runs a chat nobody chose a mode for in the first one it offers. One that the model lacks shows as what it is then; the chat keeps it for the next model. */
+export function currentRemoteMode(agent: RemoteAgentRow, { modeId, modelId }: RemoteChatChoice): string | null {
+  const { provider, permissionModes } = agent, mode = modeId ?? permissionModes?.[0]?.id ?? null;
+  if (!mode || !modesHere(provider, modelId).lacks.has(mode)) return mode;
+  const near = coerceModeIdForModel(provider, modelId, mode);
+  return permissionModes?.some(({ id }) => id === near) ? near : mode;
+}
 
 const isEffort = (name: string): name is ChatEffort => Object.hasOwn(EFFORT_LABELS, name);
 /** Nobody knows which model that is, so there is nothing to set for it. */
@@ -90,6 +111,15 @@ export function pickedModel(agent: RemoteAgentRow, modelId: string | null): Mode
   const { effort, fast, speed } = resolveModelConfiguration(provider, catalogModelId(provider, model.id), offeredCatalog([option]));
   return { modelId, effort: option.effortLevels!.length ? effort : null, speed: chatSpeed(speed, fast) };
 }
+
+/** The model that this person's new chats with that agent begin with, as in a chat here, where the computer has it. */
+export function ownModel(agent: RemoteAgentRow): ModelChange {
+  const { provider, models } = agent, own = modelForNewChat(provider);
+  return pickedModel(agent, (own && models?.find(({ id }) => catalogModelId(provider, id) === catalogModelId(provider, own))?.id) || null);
+}
+
+/** Changes with what `ownModel` gives. */
+export const useOwnModels = () => `${useFavoritesVersion()} ${useModelPreferencesVersion()}`;
 
 /** Another effort or speed for the model a chat has there. */
 export const configuredModel = ({ modelId, effort, speed }: RemoteChatChoice, changed: Partial<ModelConfiguration>): ModelChange => ({

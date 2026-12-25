@@ -43,6 +43,7 @@ import { choicesFor, covered, keepable, onlyReads, type Keepable, type TurnAppro
 import { questionResponse, questionTexts, shownQuestion } from "./remote-questions";
 import { savedCursorLogin } from "./host-cli-login";
 import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
+import { CODEX_REVIEW_NOTICES } from "../agents/adapters/codex/safety-review";
 import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
 import { antigravityHostFolder } from "./agent-settings";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
@@ -83,17 +84,18 @@ const OPENCODE_HOST_ENV = {
  * picker: `until-listed`, where the provider's own list says what the account
  * may use, or `always`, where it names only the newest of each kind.
  * `planExit`: its prompt to leave planning. `errorsEnd`: what it notes as an
- * error ends the turn, and nothing else says why. `swaps`: it takes another
- * model by itself for one it doesn't have. `shells`: it starts the person's
- * shell for each command outside of any sandbox, and lets go of what that
- * leaves running.
+ * error ends the turn, and nothing else says why. `notices`: which of its
+ * other notes the chat shows, at once or as the reason of a turn it ended by
+ * itself. `swaps`: it takes another model by itself for one it doesn't have.
+ * `shells`: it starts the person's shell for each command outside of any
+ * sandbox, and lets go of what that leaves running.
  */
 const PROVIDER_SESSIONS: Record<HostSessionProvider, {
-  model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; swaps?: true; shells?: true;
+  model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; notices?: Readonly<Record<string, "now" | "refusal">>; swaps?: true; shells?: true;
   env?: Readonly<Record<string, string>>;
 }> = {
   claude: { model: { env: "ANTHROPIC_MODEL" }, catalog: "always", shells: true, planExit: request => request.toolCall?.title === "ExitPlanMode" },
-  codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed" },
+  codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed", notices: CODEX_REVIEW_NOTICES },
   opencode: { model: "option", env: OPENCODE_HOST_ENV, shells: true },
   antigravity: { model: "option", errorsEnd: true },
   cursor: { model: { env: "CURSOR_MODEL" }, swaps: true, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
@@ -195,8 +197,8 @@ export interface HostSessionEvents {
   onHandingTool(sessionId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult>;
 }
 
-/** The longest a turn runs. */
-export const HOST_TURN_BUDGET_MS = 60 * 60_000;
+/** How long an agent may say nothing before its turn ends, while none of its steps runs and nobody is asked. */
+const HOST_SILENCE_S = 60 * 60;
 /** Provider sessions kept open between turns; opening one more ends the least recently used idle one. */
 export const HOST_IDLE_SESSIONS = 8;
 /** The most models a host lists for one provider, as `agents.list` carries them. */
@@ -268,7 +270,7 @@ const TOOL_STATUSES_MAX = 1024;
 /** A reply longer than this, in UTF-8 bytes, ends its turn. */
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
-export const HOST_TURN_BUDGET_TEXT = "This turn ran for an hour, the longest one may take on this computer, so it was stopped.";
+export const HOST_SILENT_TEXT = "Nothing came from the agent for an hour, so this turn was stopped.";
 /** An end that the agent chose itself, which nobody could tell from a stop or a finished answer. */
 const ENDED_EARLY_TEXT: Partial<Record<StopReason, string>> = {
   max_tokens: "The answer reached the model's length limit and was cut off.",
@@ -353,6 +355,9 @@ interface Turn {
   /** A digest of the output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
   shown: Map<string, string>;
   statuses: Map<string, string>;
+  /** Seconds since the agent's last sign, and its steps that run now. */
+  silent: number;
+  steps: Set<string>;
   bytes: number;
   messages: Map<string, string>;
   /** The tripwire's scan of reply and of thinking text, and the message each last held text belongs to. */
@@ -363,6 +368,8 @@ interface Turn {
   overflowed: boolean;
   /** Why the provider ended the turn, in its adapter's words. */
   notice?: string;
+  /** The same for a turn it may yet end as a refusal. */
+  refusal?: string;
   /** Whether the agent has replied, and how its process ended when it did so during the turn. */
   replied?: boolean;
   exit?: { sessionId?: string; code: number | null };
@@ -452,7 +459,7 @@ export type HostSessionStart = {
  * through the Local agent gateway under its host policy, with the host
  * account's own provider logins. A turn starts only on the runtime the
  * inventory pinned, checked again before a session opens, and only while
- * `authorize` holds. Losing it, the run budget or the host stopping cancels
+ * `authorize` holds. Losing it, an hour of silence or the host stopping cancels
  * the turn, also while it waits on a prompt. Reply and thinking text, tool
  * calls with their plans and to-do lists, mode changes, permission prompts and
  * questions reach the adapter as host agent events. Every field is checked by
@@ -538,7 +545,7 @@ export class HostAgentSessions {
       authorize: () => input.authorize() && (!turn.free || turn.mayActFreely()) && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
       mayActFreely: () => !!input.mayActFreely && authorized(input.mayActFreely), free: false, wasFree: false, answersItself: false,
       abort: new AbortController(), ended: Promise.resolve(), finished: false,
-      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
+      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), silent: 0, steps: new Set(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
     for (const marked of this.marked) if (marked.chatId === chatId) marked.askedAt = Date.now();
@@ -877,12 +884,14 @@ export class HostAgentSessions {
   private async run(turn: Turn, input: HostSessionStart, runtime: HostAgentRuntime): Promise<void> {
     const { signal } = turn.abort;
     const allowed = () => this.allowed(turn);
-    const monitor = setInterval(allowed, 1_000);
-    const budget = setTimeout(() => {
+    const monitor = setInterval(() => {
       if (!allowed()) return;
-      turn.notice ??= HOST_TURN_BUDGET_TEXT;
+      const waits = turn.steps.size > 0 || [...this.pending.values()].some(asked => asked.turnId === turn.turnId);
+      turn.silent = waits ? 0 : turn.silent + 1;
+      if (turn.silent < HOST_SILENCE_S) return;
+      turn.notice ??= HOST_SILENT_TEXT;
       turn.abort.abort();
-    }, HOST_TURN_BUDGET_MS);
+    }, 1_000);
     let complete = false;
     let failed = false;
     let reason = HOST_FAILED_TURN_TEXT;
@@ -916,14 +925,14 @@ export class HostAgentSessions {
       prompt.catch(() => undefined);
       const response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
       complete = response?.stopReason === "end_turn" && allowed();
-      if (response && !["end_turn", "cancelled"].includes(response.stopReason) && allowed()) turn.notice ??= ENDED_EARLY_TEXT[response.stopReason] ?? HOST_FAILED_TURN_TEXT;
+      if (response && !["end_turn", "cancelled"].includes(response.stopReason) && allowed())
+        turn.notice ??= (response.stopReason === "refusal" ? turn.refusal : undefined) ?? ENDED_EARLY_TEXT[response.stopReason] ?? HOST_FAILED_TURN_TEXT;
     } catch (error) {
       failed = !signal.aborted;
       if (failed) reason = await this.failureText(turn, error);
     } finally {
       turn.finished = true;
       clearInterval(monitor);
-      clearTimeout(budget);
       if (turn.grace) clearTimeout(turn.grace);
       turn.abort.abort();
       if (turn.free && !turn.tripped) await this.rest(turn);
@@ -1710,6 +1719,7 @@ export class HostAgentSessions {
       update = { ...update, currentModeId };
     }
     const turn = this.activeTurn(sessionId, turnId);
+    if (turn) turn.silent = 0;
     if (update.sessionUpdate === "background_tasks_update") {
       const route = this.routes.get(sessionId);
       const session = route && this.sessions.get(route.chatId);
@@ -1723,10 +1733,19 @@ export class HostAgentSessions {
         update.parentToolId ?? undefined);
       return;
     }
-    if (update.sessionUpdate === "error_notice" && update.severity === "error" && PROVIDER_SESSIONS[turn.provider].errorsEnd) {
+    if (update.sessionUpdate === "error_notice") {
+      const { errorsEnd, notices } = PROVIDER_SESSIONS[turn.provider];
+      const ends = errorsEnd && update.severity === "error", shown = notices?.[update.code ?? ""];
+      if (!ends && !shown) return;
       const match = this.matches([update.message]);
       if (match) this.trip(turn, match);
-      else turn.notice ??= update.message;
+      else if (ends) turn.notice ??= update.message;
+      else if (shown === "refusal") turn.refusal = update.message;
+      else {
+        this.releaseHeld(turn);
+        this.flushAll(turn);
+        this.publish(turn, { kind: "text", turnId: turn.turnId, text: update.message });
+      }
       return;
     }
     // A tool still running shows less of its output: its completion shows it all.
@@ -1735,6 +1754,8 @@ export class HostAgentSessions {
       const status = typeof update.status === "string" ? update.status : turn.statuses.get(update.toolCallId);
       if (status && (turn.statuses.has(update.toolCallId) || turn.statuses.size < TOOL_STATUSES_MAX)) turn.statuses.set(update.toolCallId, status);
       running = status === "pending" || status === "in_progress";
+      if (status === "completed" || status === "failed") turn.steps.delete(update.toolCallId);
+      else if (turn.steps.size < TOOL_STATUSES_MAX) turn.steps.add(update.toolCallId);
     }
     const projected = remoteToolUpdate(update, { checkout: turn.cwd, home: this.home }, { running, plans: turn.provider === "claude" || turn.provider === "cursor" });
     if (!projected) return;

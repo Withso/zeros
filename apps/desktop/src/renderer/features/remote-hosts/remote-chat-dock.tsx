@@ -12,7 +12,7 @@ import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { ComposerReplacementBar } from "../../shell/composer-replacement-bar";
 import { usePaneComposerCollapsed } from "../../shell/conversation/pane-portal-store";
-import { chooseForNewRemoteChat, isNewRemoteChat, useIsNewRemoteChat, useNewRemoteChoice } from "../../state/remote-new-chats";
+import { chooseForNewRemoteChat, isNewRemoteChat, useIsNewRemoteChat, useNewRemotePicks } from "../../state/remote-new-chats";
 import { useActiveChatId, type ChatThread } from "../../state/store";
 import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { useMyUserId } from "../../platform/team-sharing-state";
@@ -34,12 +34,13 @@ import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyb
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
-import { configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useRemoteAgents } from "./offered-agents";
+import { configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useOwnModels, useRemoteAgents } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useManagesAgents } from "./use-machine-page";
+import { shownModes } from "./offered-agents";
 
 type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
 
@@ -126,14 +127,17 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   // The host gives a chat nobody named no title.
   const started = useSessionsStore(state => !canSwitchPristineChat({ ...chat, title: chat.title || "Untitled" }, state.sessions[chatId])) || messages.length > 0;
   const dispatch = useWorkspaceDispatch(), sessions = useOptionalAgentSessions();
-  const firstChoice = useNewRemoteChoice(chatId);
+  const picks = useNewRemotePicks(chatId), own = useOwnModels();
   // Until this device has read the chat's messages, as its computer had it last.
-  const had = isNew ? firstChoice : queued === EMPTY ? queues?.choice(chatId) : view.choice;
+  const had = isNew ? undefined : queued === EMPTY ? queues?.choice(chatId) : view.choice;
   const agents = useRemoteAgents(surfaceActive && (isNew || had) ? hostId : null);
   const ready = useMemo(() => readyAgents(agents), [agents]), manages = useManagesAgents(isNew ? hostId : null, surfaceActive);
   const agent = isNew ? agentForNewChat(ready, agentId) : agents?.agents.find(row => row.provider === agentId) ?? null;
-  // A new chat starts in the mode its agent has for that.
-  const choice = useMemo(() => isNew && agent ? startChoice(agent, firstChoice) : had, [agent, firstChoice, had, isNew]);
+  // A new chat follows this person's own defaults until its first message.
+  const choice = useMemo(() => {
+    void own;
+    return !isNew ? had : agent ? startChoice(agent, picks) : undefined;
+  }, [agent, had, isNew, own, picks]);
   const choose = useCallback((change: RemoteChoiceChange) => void queues?.choose(chatId, change)
     .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined))), [chatId, queues]);
 
@@ -314,7 +318,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     return <>
       <ModelPill offered={offered} agentId={agent.provider} initialize={catalog} value={model} effort={effort} fast={fast} speed={speed} active={surfaceActive} disabled={held}
         onRefreshModels={onAgents} onCloseFocus={onCloseFocus} onChange={onModel} onSelectAgentModel={picked => onAgent(picked.agentId, picked.model)} onConfigure={(_, changed) => onSettings(changed)} />
-      {!!agent.permissionModes?.length && <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={agent.permissionModes} currentModeId={currentRemoteMode(agent, choice)}
+      {!!agent.permissionModes?.length && <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={shownModes(agent, choice.modelId)} currentModeId={currentRemoteMode(agent, choice)}
         disabled={held} onSelectMode={modeId => onChoose({ modeId })} cycleRef={cycle} />}
     </>;
   }, [agent, catalog, choice, held, offered, onAgent, onAgents, onChoose, onCloseFocus, onModel, onSettings, surfaceActive]);

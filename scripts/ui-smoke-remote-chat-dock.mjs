@@ -70,6 +70,14 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await button("Resume").click();
   await expect(card).not.toContainText("Paused");
   await expect(button("Resume")).toHaveCount(0);
+  const reason = card.getByText("Starts when other agents on studio-linux are done.");
+  await expect(reason).toHaveCount(0);
+  await drive("behind", true);
+  await expect(reason).toBeVisible();
+  await shot("behind");
+  await drive("behind", false);
+  await expect(reason).toHaveCount(0);
+  check("What waits for other agents on that computer says so", true);
   await drive("away");
   await expect(card).toContainText("Paused while studio-linux was off");
   check("Resume continues the queue, and a machine that was off says so", (await calls()).at(-1) === "AGENT_RESUME_QUEUE");
@@ -281,6 +289,27 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
       rest.join() === 'AGENT_SET_MODE: {"modeId":"full"},AGENT_SET_MODEL: {"modelId":"gpt","effort":"high"},save: Fix the build (full, gpt, high, off)', [lost, made, ...rest].join());
     await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "Send follow up");
   }
+  // The person's own default, as in every other new chat, until they pick another for this one.
+  await page.evaluate(() => localStorage.setItem("zeros-default-model-selection", JSON.stringify({ agentId: "claude", model: "sonnet" })));
+  const first = [];
+  for (const other of [false, true]) {
+    await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new`);
+    await expect(model("Sonnet 5.6 Low")).toBeVisible();
+    if (!other) await shot("new-own-model");
+    else {
+      await model("Sonnet 5.6 Low").click();
+      await entry("claude:").click();
+      await expect(model("Claude, Default model")).toBeVisible();
+    }
+    await box.fill("Fix the build");
+    await box.press("Enter");
+    await expect(box).toHaveText("");
+    first.push(...(await calls()).slice(1));
+  }
+  check("A new chat begins with the person's own default model, unless they pick another for it",
+    first.join() === 'AGENT_SET_MODEL: {"modelId":"sonnet","effort":"low"},save: Fix the build (null, sonnet, low, off),save: Fix the build (null, null)', first.join());
+  await page.evaluate(() => localStorage.clear());
+
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new&signed-out`);
   await box.fill("Fix the build");
   await expect(button("Send message")).toHaveAttribute("aria-disabled", "true");

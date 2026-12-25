@@ -13,7 +13,6 @@
 import { describe, it, expect } from "vitest";
 
 import {
-  autoEditCanAutoApprove,
   codexCommandFacts,
   codexHostFacts,
   mapApprovalToCanonical,
@@ -91,7 +90,7 @@ describe("what a remote host is told of an approval", () => {
   it("says that a command stays in the sandbox only where nothing asks for more", () => {
     expect(facts({})).toEqual({ contained: true, outlastsChat: true });
     // Codex 0.180.0 sends both a step out of its sandbox and a retry without it with a reason, and nothing else.
-    for (const more of [{ reason: "need it" }, { kind: "writeStdin" }, { kind: "humanCommand" }, { networkApprovalContext: { host: "a" } }, { additionalPermissions: { network: { enabled: true } } }])
+    for (const more of [{ reason: "need it" }, { kind: "writeStdin" }, { kind: "humanCommand" }, { networkApprovalContext: { host: "a" } }, { additionalPermissions: { network: { enabled: true } } }, { availableDecisions: [{ acceptWithExecpolicyAmendment: {} }, "decline"] }])
       expect(facts(more).contained, JSON.stringify(more)).toBe(false);
     expect([facts({}, PERMS).contained, facts({ grantRoot: "/" }, FILE).contained, facts({}, FILE).contained]).toEqual([false, false, true]);
   });
@@ -322,31 +321,14 @@ describe("Codex ordered command approval decisions", () => {
     ).toEqual({ decision: "cancel" });
   });
 
-  it("does not silently auto-approve when direct acceptance is not offered", () => {
-    expect(
-      autoEditCanAutoApprove({
-        permissionId: "p",
-        method: EXEC,
-        params: { availableDecisions: [execAmendment, "decline"] },
-      } as never),
-    ).toBe(false);
-    expect(
-      autoEditCanAutoApprove({
-        permissionId: "p",
-        method: EXEC,
-        params: { availableDecisions: ["accept", "decline"] },
-      } as never),
-    ).toBe(true);
-  });
-
   it.each([
     { additionalPermissions: { fileSystem: { write: ["/outside"] } } },
     { networkApprovalContext: { host: "example.test", protocol: "https" } },
     { grantRoot: "/outside" },
     { sandboxPermissions: "require_escalated" },
-  ])("requires explicit consent for expanded authority: %j", (params) => {
+  ])("tells a remote host that a yes to expanded authority leaves the sandbox: %j", (params) => {
     for (const method of [EXEC, "execCommandApproval", "item/fileChange/requestApproval", "applyPatchApproval"]) {
-      expect(autoEditCanAutoApprove({ method, params } as never)).toBe(false);
+      expect(codexHostFacts({ method, params } as never).contained).toBe(false);
     }
   });
 });
@@ -580,9 +562,8 @@ describe("app-server fallbacks — no-handler auto-deny & timeout/dispose", () =
   });
 });
 
-it("requires a fresh human decision even under auto-edit and rejects stale persistent choices", () => {
+it("requires a fresh human decision and rejects stale persistent choices", () => {
   const params = { kind: "humanCommand", itemId: "i", command: "pwd", availableDecisions: ["acceptForSession", "accept", "decline"] };
-  expect(autoEditCanAutoApprove({ method: EXEC, params })).toBe(false);
   const gate = mapApprovalToCanonical({ zerosSessionId: "s", cwd: "/repo" } as never, { method: EXEC, params } as never);
   expect(gate).toMatchObject({ requiresExplicitApproval: true, approveOnce: true, allowLocalPolicies: false, title: "Your organization requires your approval for this command" });
   expect(gate.options.map(option => option.name)).toEqual(["Approve once", "No"]);

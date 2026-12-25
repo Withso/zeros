@@ -31,8 +31,8 @@ interface Tools { width: number; height: number }
  * the middle under a frame, under the right end of a layer, or else above.
  * They stay clear of `marks`, the names and handles around them; without such
  * a place they move up into the selection, and only a selection too small for
- * them has them over a mark. `chrome` would cover them: it ends the area above
- * itself. Null while nothing of the selection is in view. */
+ * them has them over a mark. `chrome` would cover them: it ends the area beside
+ * or above itself. Null while nothing of the selection is in view. */
 export function placeDesignSelectionTools(
   selection: DesignCanvasRect,
   target: "frame" | "layer",
@@ -56,6 +56,13 @@ export function placeDesignSelectionTools(
     outside[0] ?? at(area.bottom - tools.height);
   const covering = chrome.filter((rect) => overlap(rect, place));
   if (!covering.length) return { x: place.x, y: place.y };
+  // A card beside the selection leaves room next to itself.
+  const before = covering.filter((rect) => rect.x + rect.width <= selection.x), after = covering.filter((rect) => rect.x >= selection.x + selection.width);
+  const between = { ...area,
+    left: Math.max(area.left, ...before.map((rect) => rect.x + rect.width + MARK_GAP)),
+    right: Math.min(area.right, ...after.map((rect) => rect.x - MARK_GAP)) };
+  if (before.length + after.length === covering.length && between.right - between.left >= tools.width)
+    return placeDesignSelectionTools(selection, target, tools, between, chrome, marks);
   return placeDesignSelectionTools(selection, target, tools,
     { ...area, bottom: Math.min(...covering.map((rect) => rect.y)) - FRAME_GAP }, chrome, marks);
 

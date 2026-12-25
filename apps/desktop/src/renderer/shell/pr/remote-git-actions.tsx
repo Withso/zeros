@@ -11,7 +11,7 @@ import { gitPull, gitPush, type Workspace } from "../../platform/git";
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
-import { newRemoteChoice, useIsNewRemoteChat } from "../../state/remote-new-chats";
+import { newRemotePicks, useIsNewRemoteChat } from "../../state/remote-new-chats";
 import { useOptionalAgentSessions } from "../../features/agent/sessions-hooks";
 import { agentForNewChat, readyAgents, startChoice, startRemoteChat } from "../../features/remote-hosts/new-remote-chat";
 import { noAgentReady, sentChoice, useRemoteAgents } from "../../features/remote-hosts/offered-agents";
@@ -151,7 +151,7 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
         if (!chat || !parsed || remoteWorkspaceKey(parsed) !== id) return;
         const provider = useWorkspaceStore.getState().chats.find(row => row.id === chat)?.agentId;
         const its = starter ?? bridge.agentLists.view(parsed.hostId)?.agents.find(row => row.provider === provider) ?? null;
-        const choice = isNew ? starter ? startChoice(starter, newRemoteChoice(chat)) : newRemoteChoice(chat) : bridge.queues.view(chat)?.choice;
+        const choice = !isNew ? bridge.queues.view(chat)?.choice : starter ? startChoice(starter, newRemotePicks(chat)) : undefined;
         if (isNew && thread && starter) {
           await startRemoteChat(thread, starter, text, dispatch);
           void sessions?.hydrateChat(chat).catch(() => {});

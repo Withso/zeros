@@ -552,9 +552,10 @@ export class RemoteHostBridge implements RemoteRouter {
     },
     waiting: async chatKey => {
       const { target, chatId } = chatTarget(chatKey);
-      const takes = async (revision: number) => { const asked = await this.connection(target).supports("chats.queue", revision); return "supported" in asked && asked.supported; };
+      const connection = this.connection(target), takes = async (revision: number) => { const asked = await connection.supports("chats.queue", revision); return "supported" in asked && asked.supported; };
+      const [choice, effort, reason] = await Promise.all([takes(2), takes(3), takes(4)]);
       const queue = (await this.prepareRead("chats.queue", target.hostId, { kind: "workspace", ...target },
-        { chatId, ...(await takes(2) && { includeChoice: true }), ...(await takes(3) && { includeEffort: true }) }))();
+        { chatId, ...(choice && { includeChoice: true }), ...(effort && { includeEffort: true }), ...(reason && { includeReason: true }) }))();
       return queue.chatId === chatId ? queue : null;
     },
     resume: async chatKey => {

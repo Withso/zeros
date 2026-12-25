@@ -9,7 +9,6 @@
 import {
   AlertTriangle,
   Component as ComponentGlyph,
-  Diamond,
   Download,
   ExternalLink,
   File,
@@ -208,6 +207,7 @@ import {
   scrubDesignSteppedValue,
   withDesignPositionContext,
 } from "./design-style-values";
+import { tellDesignValueChange } from "./design-value-change";
 import { designPullRange, type DesignPullRange } from "./design-value-pull";
 import { designFieldMixed, designValuesMixed } from "./design-style-mixed";
 import { dispatchDesignWorkspaceShortcut } from "./design-workspace-shortcuts";
@@ -253,7 +253,7 @@ import {
   saveDesigns,
   updateDesignFrameGeometryCached,
   updateDesignNodeStylesCached,
-  moveDesignComponentCached, hasPendingDesignEdits } from "./state/design-workspace-cache";
+  hasPendingDesignEdits } from "./state/design-workspace-cache";
 import {
   designWorkspaceView,
   captureDesignPageOwner,
@@ -262,6 +262,8 @@ import {
 } from "./state/design-workspace-ui";
 
 import { errorMessage } from "./design-workspace-error";
+import { DesignComponentSign } from "./design-component-sign";
+import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
 import {
   designInspectorPreviewOverlay,
   frameGeometry,
@@ -2557,6 +2559,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     ) => {
       const context = styleOwner.contextRef.current;
       if (currentStyleOwnerRef.current !== styleOwner) return;
+      if (context.workspaceId) tellDesignValueChange(context.workspaceId, "tried");
       const request: DesignStylePreviewRequest = { styles, perNode };
       const generation = context.active ? context.elementDetails?.sourceVersion ?? null : null;
       styleOwner.gesturePreview.ask(request, generation);
@@ -2762,12 +2765,14 @@ export const DesignInspector = React.memo(function DesignInspector({
    * the source was never written. A commit landing mid-cancel makes the runtime
    * reject the clear, and that must not surface as a page error. */
   const clearSelectedStylePreview = useCallback(async () => {
+    const { workspaceId } = styleOwner.contextRef.current;
+    if (workspaceId) tellDesignValueChange(workspaceId, "settled");
     try {
       await restoreSelectedStylePreview();
     } catch {
       // Speculative cleanup only.
     }
-  }, [restoreSelectedStylePreview]);
+  }, [restoreSelectedStylePreview, styleOwner]);
 
   const commitSelectedStyles = useCallback(
     (
@@ -2786,6 +2791,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       // prepares the rest at its turn. Other edits wait for current details.
       if (currentStyleOwnerRef.current !== styleOwner || !(context.active || (options?.gesture && context.editable)))
         return Promise.resolve();
+      if (context.workspaceId) tellDesignValueChange(context.workspaceId, "settled");
       styleOwner.gesturePreview.clear();
       // A held state is view only, answered or not: no value reaches the source.
       if (context.workspaceId && context.frame && designHeldStateHolds(context.workspaceId, context.frame.file, context.styleNodeIds))
@@ -3038,6 +3044,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       );
       const historyPending = () => (pendingHistoryByOwnerRef.current.get(historyOwnerKey) ?? 0) > 0;
       if (!isCurrentDesignPageOwner(owner) || historyPending()) return;
+      tellDesignValueChange(context.workspaceId, "tried");
       const intent = ++stylePreviewIntentRef.current;
       const runtimeState =
         useDesignRuntimeStore.getState().byWorkspace[context.workspaceId]
@@ -3093,6 +3100,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       const styleNodeIds = [...(options?.nodeIds ?? currentContext.styleNodeIds)];
       if (!workspaceId || !frame || styleNodeIds.length === 0)
         return Promise.resolve();
+      tellDesignValueChange(workspaceId, "settled");
       if (designHeldStateHolds(workspaceId, frame.file, styleNodeIds))
         return Promise.resolve();
       const capturedFrame = { ...frame };
@@ -3852,24 +3860,11 @@ export const DesignInspector = React.memo(function DesignInspector({
     ? "Component"
     : missingComponent ? "Missing component"
     : selectionTitle && selectionTitle !== selectionName ? selectionName : null;
-  const openMain = (file: string, part: string | null, pageId?: string) => {
-    if (!workspaceId || !folder) return;
-    const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-    zoomActionsRef.current?.revealFrames?.({ files: [file], pageId: pageId ?? snapshot?.pages?.find((page) => page.frameFiles.includes(file))?.id });
-    // A part's layer on the main has the id the part was made from.
-    const nodeId = part ? part.replace(/#.*$/, "") : null;
-    void selectDesignTargets({ workspaceId, folder, targets: [{ frame: file, ...(nodeId ? { nodeId } : {}) }] })
-      .catch((error) => toast.error("Couldn’t open the main component", { description: errorMessage(error) }));
-  };
-  // A components/ file is not on the canvas; moving it there makes it a main
-  // frame like any other, which Edit main then opens.
   const editMain = () => {
-    if (!workspaceId || !folder || !componentHeader || !instanceHost) return;
-    const { component, part } = componentHeader;
-    if (component.frame) return openMain(component.file, part);
-    void moveDesignComponentCached(workspaceId, instanceHost.component, activePageId ?? undefined)
-      .then((moved) => openMain(moved.frame.file, part, moved.frame.pageId))
-      .catch((error) => toast.error("Couldn’t move the main to the canvas", { description: errorMessage(error) }));
+    const main = designMainComponentOf(frame, componentHeader && (selectedNodeId ?? componentHeader.host));
+    if (!workspaceId || !folder || !main) return;
+    void openDesignMainComponent({ workspaceId, folder, main, pageId: activePageId ?? undefined,
+      reveal: (target) => zoomActionsRef.current?.revealFrames?.(target) });
   };
   const SelectionGlyph =
     styleNodeIds.length > 1
@@ -3925,6 +3920,9 @@ export const DesignInspector = React.memo(function DesignInspector({
   const playbackButton = (file: string, label: string, stop: boolean) => (
     <DesignPlaybackButton file={file} label={label} stop={stop} disabled={playback?.disabled} toggle={file => playback?.toggle(file)} />
   );
+  const componentSign = componentHeader ? "instance"
+    : optionsTarget?.kind === "main" ? shownVariant ? "variant" : "main"
+    : missingComponent ? "main" : null;
   const inspectorSelectionHeader = (
     <section className="border-border1 shrink-0 border-b">
       <DesignSelectionHeader type={selectionName}
@@ -3947,10 +3945,8 @@ export const DesignInspector = React.memo(function DesignInspector({
             </span>
           </>
         ) : <>
-          {componentHeader || optionsTarget?.kind === "main" || missingComponent
-            ? componentHeader
-              ? <Diamond className="text-violet-text size-3.5 shrink-0" aria-hidden="true" />
-              : <ComponentGlyph className="text-violet-text fill-current size-3.5 shrink-0" aria-hidden="true" />
+          {componentSign
+            ? <DesignComponentSign kind={componentSign} className="size-3.5" />
             : <SelectionGlyph className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />}
           {componentHeader && headerInner ? (
             // The identity gives way first, so the layer's name always shows.
@@ -4050,6 +4046,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       ?? selectionTitle ?? selectionName;
   const cardHead = (
     <PanelHeader size="panel" divider={false} data-design-inspector-header="" data-design-selection-type={selectionName}>
+      {componentSign ? <DesignComponentSign kind={componentSign} className="size-3.5" /> : null}
       <PanelHeaderTitle data-design-inspector-title=""
         className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>
       <PanelHeaderActions>

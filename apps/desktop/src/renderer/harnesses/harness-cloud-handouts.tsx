@@ -87,8 +87,8 @@ Object.assign(window, { cloudHandouts: {
     useSessionsStore.getState().patchSession(chatId, { agentId, status: on ? "ready" : "streaming", foregroundTurnId: on ? null : "turn",
       messages: on ? [...messages, { id: "plan", kind: "text", role: "agent", messageId: "plan", text: "Measure, then compare.", codexPlanReady: true, createdAt: now }] as never : messages.filter(({ id }) => id !== "plan") });
   },
-  /** The turn has ended, and later the agent goes on because work that it handed on is over. */
-  over: () => {
+  /** The turn has ended, and later the agent goes on because work that it handed on is over. `local`: as a chat on this Mac keeps it. */
+  over: (local = false) => {
     const { messages } = useSessionsStore.getState().sessions[chatId]!, work = [
       { sessionId: remoteScopedId({ hostId: TOWER, workspaceId: target.workspaceId }, "66666666-6666-4666-8666-666666666666"), ended: "completed" as const },
       { sessionId: remoteScopedId({ hostId: target.organizationId, workspaceId: target.workspaceId }, "77777777-7777-4777-8777-777777777777"), ended: "failed" as const },
@@ -99,7 +99,9 @@ Object.assign(window, { cloudHandouts: {
     useSessionsStore.getState().patchSession(chatId, { status: "ready", foregroundTurnId: null, messages: [
       ...messages.map(message => message.kind === "tool" ? { ...message, status: "completed" } : message),
       { id: "waits", kind: "text", role: "agent", messageId: "waits", text: "The benchmarks run on tower. I go on once they are done.", createdAt: now },
-      { id: "over", kind: "text", role: "user", text: AGENT_HANDOVER_OVER_LABEL, retryText: agentHandoverOver(work), autoAction: AGENT_HANDOVER_OVER_ACTION, createdAt: now },
+      { id: "over", kind: "text", role: "user", createdAt: now, ...(local ? { text: "Work in 3 chats elsewhere is over.",
+        localNote: { chatId, title: "Benchmarks", agentId: "claude", link: "zeros-dev://chat/chat", event: "done", elsewhere: work.map((row, n) => ({ ...row, title: n === 1 ? "Lint" : null })) } }
+        : { text: AGENT_HANDOVER_OVER_LABEL, retryText: agentHandoverOver(work), autoAction: AGENT_HANDOVER_OVER_ACTION }) },
       { id: "answer", kind: "text", role: "agent", messageId: "answer", text: "The new build is 12% faster than the last one.", createdAt: now },
     ] as never });
   },

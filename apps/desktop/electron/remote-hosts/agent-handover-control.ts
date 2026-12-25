@@ -7,6 +7,7 @@ import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
   CLOUD, HANDOVER_START_MS, HANDOVER_STOPS, HandoverAnswerSchema, HandoverCancelSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent, type HandoverStopped,
 } from "../../shared/agent-handover";
+import { AGENT_HANDOVER_ENDS } from "@zeros/protocol/agent-handover-server";
 import { HANDED_WORK_READS } from "../../shared/agent-handout";
 
 import { HandoverRefused, type CloudHandovers } from "./cloud-handovers";
@@ -40,6 +41,8 @@ const OLDER: ReadonlySet<string | undefined> = new Set(["not-available", "unknow
 const AWAY: ReadonlySet<string | undefined> = new Set(["not-connected", "revalidating", "uncertain", "superseded"]);
 /** One computer that doesn't answer never holds back the list of all, which an agent on a computer gets within HANDOUT_LIMITS.placesMs. */
 const ROW_MS = 5_000, CLOUD_ROW_MS = 10_000;
+/** Before a chat goes on by itself, Zeros is asked whether it still may, if it hasn't been heard for that long. */
+const HEARD_MS = 5 * 60_000, ASKED_MS = 4_000;
 const NO_ANSWER = "It didn't answer just now. Try again in a moment.";
 const AGAIN_MS = 1_000, QUIET_MS = 60_000, CLOUD_AGAIN_MS = 10 * 60_000, CLOUD_LOST_MS = 60_000;
 const recorded = z.discriminatedUnion("state", [
@@ -75,8 +78,8 @@ export class AgentHandoverControl {
     hosts: HandoverHosts; cloud: Pick<CloudHandovers, "row" | "deliver" | "read" | "stop">;
     /** Whether main has read that this person may use other places. Zeros' server hears nothing from anybody else's app. */
     entitled(): boolean; person(): Person | null; computerId(accountId: string): string; write(line: string): boolean;
-    /** Tells the engine whether there is any other place. */
-    any(any: boolean): void;
+    /** Tells the engine whether there is any other place, and whether a chat here goes on by itself when its work there is over. */
+    any(any: boolean, results: boolean): void;
   }) {}
 
   /** An agent hears of other places only where there is one: a computer, or Cloud. `computers`: whether there is one. Null: nobody is admitted. */
@@ -85,7 +88,7 @@ export class AgentHandoverControl {
     if (this.reach.account !== account) this.reach = { account, computers: false, askedAt: -Infinity, cloud: false };
     const { reach } = this;
     reach.computers = computers === true;
-    this.deps.any(!!account && (reach.computers || reach.cloud));
+    this.tell();
     if (!account || !this.deps.entitled() || reach.cloud || Date.now() - reach.askedAt < CLOUD_AGAIN_MS) return;
     reach.askedAt = Date.now();
     const row = await this.deps.cloud.row().catch(() => undefined);
@@ -93,7 +96,26 @@ export class AgentHandoverControl {
     // No answer is no no: somebody without a computer has no other event after which the app would ask again.
     if (row === undefined) return void setTimeout(() => { reach.askedAt = -Infinity; if (this.reach === reach) void this.reaches(reach.computers); }, CLOUD_LOST_MS).unref?.();
     reach.cloud = !!row && row.takesWork !== "no";
-    if (reach.cloud) this.deps.any(true);
+    if (reach.cloud) this.tell();
+  }
+
+  /** Zeros' server said so. Without a word from it, a chat goes on. */
+  results(on: boolean): void {
+    this.heardAt = Date.now();
+    if (on === this.goOn) return;
+    this.goOn = on;
+    this.tell();
+  }
+  private goOn = true;
+  private heardAt = -Infinity;
+  /** For work on a computer nothing else asks Zeros. */
+  async mayGoOn(): Promise<boolean> {
+    if (this.deps.entitled() && Date.now() - this.heardAt >= HEARD_MS) await this.deps.cloud.row({}, ASKED_MS).catch(() => null);
+    return this.goOn;
+  }
+  private tell(): void {
+    const { account, computers, cloud } = this.reach, any = !!account && (computers || cloud);
+    this.deps.any(any, any && this.goOn);
   }
 
   async receive(raw: unknown): Promise<void> {
@@ -137,6 +159,7 @@ export class AgentHandoverControl {
   private async run(request: HandoverRequest, person: Person, signal: AbortSignal): Promise<HandoverResults[keyof HandoverResults]> {
     switch (request.action) {
       case "computers": return this.computers();
+      case "results": return this.mayGoOn();
       case "send": return this.send(request.draft, request.agreed, request.always === true, person);
       case "read": return request.hostId === CLOUD ? this.cloud.read(request, request.messages, { computer: this.deps.computerId(person.accountId) }, { known: request.known, after: request.after, signal }) : this.read(request);
       // Cloud ends all that a chat does at once.
@@ -272,7 +295,18 @@ export class AgentHandoverControl {
     return missing ? "nothing" : null;
   }
 
-  private async read({ hostId, workspaceId, chatId, messages: whole, after }: Extract<HandoverRequest, { action: "read" }>): Promise<HandoverChat> {
+  /** What that computer itself says of this work once the turn there has ended. It can go on, when something that it handed on may
+   * still wake it. `nothing`: a person stopped it, or it never began. Null: it doesn't say, as an older one. */
+  private async endOf(hostId: string, work: string): Promise<"goes-on" | "completed" | "failed" | "nothing" | null> {
+    const from = this.deps.person();
+    if (!from) return null;
+    const reply = await this.deps.hosts.read(hostId, "agent.handoverState", { kind: "host", hostId }, { handoverId: work, from: this.deps.computerId(from.accountId), known: null, waitMs: 0 }).catch(() => null);
+    const said = reply?.ok ? HANDED_WORK_READS["agent.handoverState"].result.safeParse(reply.result).data : undefined, state = said?.standing?.state;
+    if (!said) return null;
+    return !state ? "nothing" : !(AGENT_HANDOVER_ENDS as readonly string[]).includes(state) ? "goes-on" : state === "done" ? "completed" : state === "failed" ? "failed" : "nothing";
+  }
+
+  private async read({ hostId, workspaceId, chatId, messages: whole, after, work }: Extract<HandoverRequest, { action: "read" }>): Promise<HandoverChat> {
     const at = { kind: "workspace" as const, hostId, workspaceId }, { hosts } = this.deps;
     const window = async (from: { before?: number; limit?: number }) => {
       const reply = await hosts.read(hostId, "messages.window", at, { chatId, ...from });
@@ -320,7 +354,9 @@ export class AgentHandoverControl {
     const needs = (asks.result as { requests: { chatId: string; workspaceId: string }[] }).requests.some(ask => ask.chatId === chatId && ask.workspaceId === workspaceId);
     // What waits after a Stop hasn't ended either: it goes on once the person writes there.
     const waiting = !sent.waiting.length || (broken && sent.paused) ? undefined : needs || running ? "behind" as const : "first" as const;
-    const state = needs ? "needs_answer" as const : running || waiting ? "working" as const : broken ? "error" as const : "idle" as const;
-    return { state, ...(waiting && { waiting }), revision: `${last?.seq ?? 0}:${sent.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
+    const end = !needs && !running && !waiting && work ? await this.endOf(hostId, work) : null, busy = running || !!waiting || end === "goes-on";
+    const state = needs ? "needs_answer" as const : busy ? "working" as const : (end ? end === "failed" : broken) ? "error" as const : "idle" as const;
+    const stopped = !needs && !busy && (end ? end === "nothing" : last?.stopReason === "cancelled");
+    return { state, ...(waiting && { waiting }), ...(stopped && { stopped }), endedAt: needs || busy ? null : last?.recordedAt ?? null, revision: `${last?.seq ?? 0}:${sent.waiting.length}:${state}`, messages: after ? messages.filter(row => Number(row.id) > Number(after)) : messages };
   }
 }

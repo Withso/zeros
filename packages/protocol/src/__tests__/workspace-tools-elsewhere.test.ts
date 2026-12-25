@@ -51,6 +51,8 @@ describe("tools for another computer", () => {
       { ...status("idle"), timedOut: false }, { ...status("error"), timedOut: false }, { ...status("archived"), timedOut: false },
       { ...status("needs_answer"), timedOut: true, note: "The person has to answer a question there first. Tell them so, then wait again." },
       { ...status("working"), timedOut: true, note: "It still works. Wait again, or tell the person that it goes on without you." }]);
+    expect(elsewhereWaited(status("working"), true).note).toBe("It still works. Wait again, or end your turn: you'll be told when it's done.");
+    expect([elsewhereWaited(status("idle"), true), elsewhereWaited(status("needs_answer"), true)]).toEqual([elsewhereWaited(status("idle")), elsewhereWaited(status("needs_answer"))]);
     expect(elsewhereWaited({ ...status("working"), note: ELSEWHERE_QUEUED })).toMatchObject({ timedOut: true, note: ELSEWHERE_QUEUED });
     const run = vi.fn(async (_action: unknown) => elsewhereWaited(status("needs_answer"))), host = backend({ run }), wait = (sessionId: string, timeoutMs?: number) => executeWorkspaceTool(host, { operation: "session.wait", input: { sessionId, timeoutMs } });
     for (const sessionId of [remoteScopedId({ hostId: COMPUTER, workspaceId: COMPUTER }, "there"), "cloud:ws:there"]) expect(await wait(sessionId, 600_000), sessionId).toMatchObject({ ok: true, data: { timedOut: true, note: expect.stringContaining("Tell them so") } });

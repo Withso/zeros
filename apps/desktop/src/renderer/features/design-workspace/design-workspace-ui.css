@@ -1342,20 +1342,52 @@
 }
 
 /* In the new Design tab a selection at rest shows its outline and tools; its
- * size shows while it changes. A placed component keeps its name. */
+ * size shows while it changes. */
 [data-design-new-tab]:not([data-design-selection-changing="size"])
   :is(
     [data-design-frame-size-badge],
     [data-design-group-size],
-    [data-design-selection-dimensions],
-    [data-design-selection-size]:not([data-design-selection-component])
+    [data-design-selection-size]
   ) {
   display: none;
 }
-/* The name stays where it is when the size arrives beside it. */
-[data-design-new-tab] [data-design-selection-component] > [data-design-selection-dimensions] {
-  position: absolute;
-  left: calc(100% + 4px);
+
+/* While a hand changes the selection, the canvas shows only the result: no
+ * handles, marks or tools, and no line around it unless it is resized or
+ * turned. What the hand holds stays. */
+[data-design-new-tab]:is([data-design-in-hand="place"], [data-design-in-hand="value"])
+  .zd-design-selection-outline:not(.zd-design-frame) {
+  box-shadow: none;
+}
+[data-design-new-tab]:is([data-design-in-hand="place"], [data-design-in-hand="value"])
+  .zd-design-frame.zd-design-selection-outline:not([data-design-frame-kind="text"]) {
+  box-shadow: 0 0 0 calc(1px * var(--design-canvas-inverse-zoom)) var(--border2);
+}
+[data-design-new-tab]:is([data-design-in-hand="place"], [data-design-in-hand="value"])
+  .zd-design-frame.zd-design-selection-outline[data-design-frame-kind="text"] {
+  box-shadow: none;
+}
+[data-design-new-tab][data-design-in-hand]
+  :is(
+    [data-design-resize-handle],
+    [data-design-structure-parent],
+    [data-design-parent-guides],
+    .zd-design-hover-outline,
+    [data-design-corner-points]:not(:has([data-pulled])) > *,
+    .zd-design-tools-rail
+  ),
+[data-design-new-tab][data-design-in-hand]:not([data-design-in-hand="turn"]) [data-design-origin-root],
+[data-design-new-tab][data-design-in-hand]:not([data-design-in-hand="value"]) [data-design-inline-spacing-root] {
+  opacity: 0;
+}
+[data-design-new-tab][data-design-in-hand] .zd-design-tools-rail :where(*) {
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-design-new-tab][data-design-from-hand] :is(.zd-design-selection-outline, [data-design-resize-handle]),
+  [data-design-new-tab]:not([data-design-in-hand]) .zd-design-tools-rail {
+    transition: box-shadow var(--duration-fast) var(--ease-standard), opacity var(--duration-fast) var(--ease-standard);
+  }
 }
 
 /* Dashed and dotted chrome draws its dashes as gradients for the same

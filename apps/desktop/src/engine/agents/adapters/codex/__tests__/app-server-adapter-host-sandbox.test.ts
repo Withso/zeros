@@ -10,6 +10,7 @@ const native = vi.hoisted(() => ({
   resumed: [] as string[],
   respond: vi.fn(),
   dispose: vi.fn(async () => {}),
+  interrupt: vi.fn(async () => {}),
 }));
 
 vi.mock("../app-server", () => ({
@@ -29,7 +30,7 @@ vi.mock("../app-server", () => ({
       },
       respondToPermission: native.respond,
       runTurn: native.runTurn,
-      interruptTurn: vi.fn(async () => {}),
+      interruptTurn: native.interrupt,
       request: native.request,
       requestTyped: native.request,
       onNotification: (method: string, handler: (params: unknown) => void) => {
@@ -58,7 +59,7 @@ const notify = (method: string, params: unknown) => native.listeners.get(method)
 const DENIED = ["/host/profile", "/home/person/.netrc"];
 
 beforeEach(() => {
-  native.listeners.clear(); native.dispose.mockClear(); native.boots.length = 0; native.threads.length = 0; native.resumed.length = 0; native.respond.mockClear();
+  native.listeners.clear(); native.dispose.mockClear(); native.boots.length = 0; native.threads.length = 0; native.resumed.length = 0; native.respond.mockClear(); native.interrupt.mockClear();
   native.runTurn.mockReset().mockImplementation(async (_params, options) => {
     options.onTurnStarted("turn-1", "inProgress");
     notify("turn/started", { threadId: "thread-host", turn: { id: "turn-1", status: "inProgress" } });
@@ -109,7 +110,7 @@ describe("a remote host's Codex sandbox", () => {
     expect(args).not.toContain("default_permissions");
   });
 
-  it("asks the person in Approve for me about a patch that Codex asks about", async () => {
+  it("asks the person in Approve for me about whatever Codex asks", async () => {
     const asked = async (method: string, params: object) => {
       const onPermissionRequest = vi.fn(), respondToPermission = vi.fn();
       const adapter = new CodexAppServerAdapter({
@@ -126,7 +127,7 @@ describe("a remote host's Codex sandbox", () => {
     };
     const patch = { reason: null, grantRoot: null }, command = { command: "npm test", reason: "May I?", availableDecisions: ["accept", "cancel"] };
     expect(await asked("item/fileChange/requestApproval", patch)).toEqual([0, undefined]);
-    expect(await asked("item/commandExecution/requestApproval", command)).toEqual([1, "allow_once"]);
+    expect(await asked("item/commandExecution/requestApproval", command)).toEqual([0, undefined]);
   });
 
   describe("a command that Codex asks about", () => {
@@ -197,14 +198,14 @@ describe("what lies beside a remote host's checkout", () => {
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   async function host(more: object = {}) {
-    const onPermissionRequest = vi.fn();
+    const onPermissionRequest = vi.fn(), updates: { code?: string }[] = [];
     const adapter = new CodexAppServerAdapter({
       projectRoot: root, mcpServers: [], sessionDirRoot: "/tmp/sessions", personAnswersPermissions: true, hostSandboxDenied: () => [root], ...more,
-      emit: { onSessionUpdate: vi.fn(), onPermissionRequest, onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
+      emit: { onSessionUpdate: (_agent, { update }) => { updates.push(update as never); }, onPermissionRequest, onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
     });
     adapters.push(adapter);
     const { session } = await adapter.newSession({ cwd: checkout, env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: "ask" }, authenticationContext: "account" });
-    return { onPermissionRequest, send: () => adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] }) };
+    return { onPermissionRequest, updates, send: () => adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] }) };
   }
   const hidden = () => (native.boots.at(-1)!.configArgs as string[]).filter(arg => arg.startsWith("permissions.zeros-host.filesystem=")).join();
 
@@ -255,6 +256,27 @@ describe("what lies beside a remote host's checkout", () => {
     request("p2", path.join(checkout, "src"));
     expect(native.respond).toHaveBeenCalledOnce();
     expect(onPermissionRequest).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform === "win32")("ends the turn, a subagent's too, when Codex's checker is asked about a command whose folder is hidden", async () => {
+    const { updates, send } = await host();
+    const review = (threadId: string, turnId: string, action: object) => notify("item/autoApprovalReview/started", {
+      threadId, turnId, reviewId: "review", startedAtMs: 1, targetItemId: "item", review: { status: "inProgress", riskLevel: null, userAuthorization: null, rationale: null }, action });
+    const data = path.join(root, "data", "deep");
+    native.runTurn.mockImplementationOnce(async (_params, options) => {
+      options.onTurnStarted("turn-1", "inProgress");
+      review("thread-host", "turn-1", { type: "command", source: "unifiedExec", command: "pwd", cwd: path.join(checkout, "src") });
+      review("thread-host", "turn-1", { type: "mcpToolCall", server: "a", toolName: "b" });
+      expect(native.interrupt).not.toHaveBeenCalled();
+      review("thread-child", "turn-child", { type: "command", source: "unifiedExec", command: "pwd", cwd: data });
+      review("thread-host", "turn-1", { type: "execve", source: "shell", program: "pwd", argv: [], cwd: data });
+      notify("turn/completed", { threadId: "thread-host", turn: { id: "turn-1", status: "interrupted" } });
+      return { turnId: "turn-1", status: "cancelled", raw: {} };
+    });
+    expect(await send()).toMatchObject({ stopReason: "refusal" });
+    expect(native.interrupt.mock.calls).toEqual([["thread-child", "turn-child"], ["thread-host", "turn-1"]]);
+    expect(updates.flatMap(({ code }) => code ?? [])).toEqual(["subagent_folder_hidden", "command_folder_hidden"]);
+    expect(await send()).toMatchObject({ stopReason: "end_turn" });
   });
 });
 

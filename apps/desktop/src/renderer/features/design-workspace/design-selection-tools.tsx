@@ -8,10 +8,12 @@ import { observeDesignCanvasPaint, readDesignCanvasFrameBounds } from "./design-
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import type { DesignCanvasRect, DesignViewport } from "./design-canvas-math";
 import { isDesignCanvasGliding } from "./design-canvas-room";
+import { DesignComponentSign } from "./design-component-sign";
 import { Adjust, Agent, Layers } from "./design-icons";
 import { designSelectionTargetKey, type DesignSelectionTarget } from "./design-selected-targets";
 import { DESIGN_FRAME_NAME_LINE, designBoundsOf, keepDesignSelectionTools, placeDesignSelectionTools } from "./design-selection-placement";
 import { publishDesignSelectionRest, type DesignSelectionRest } from "./design-selection-rest";
+import { observeDesignValueChange } from "./design-value-change";
 import { toggleDesignLayersCard, toggleDesignStyleCard, useDesignCard } from "./state/design-cards";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
@@ -19,15 +21,16 @@ import { designWorkspaceView, useDesignWorkspaceUiStore } from "./state/design-w
 /** How long everything rests before the tools come back. */
 const REST_AFTER_CAMERA_MS = 200;
 const REST_AFTER_EDIT_MS = 300;
+/** Between two single steps of a value nothing comes back. */
+const REST_AFTER_STEP_MS = 1000;
 /** A press that moves less than this is a click. */
 const DRAG_THRESHOLD = 3;
 /** How often a held key's own rest is asked for again. */
 const HELD_CHECK_MS = 100;
 /** A second click within this time belongs to the first one. */
 const DOUBLE_CLICK_MS = 500;
+const CLICK_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"] as const;
 const EDGE = 8;
-/** A placed component names itself under its outline; the tools go below. */
-const COMPONENT_NAME_LINE = 24;
 /** Chrome that comes and goes at the bottom, where the tools go without room. */
 const PASSING_CHROME = "[data-design-canvas-ask], [data-design-agent-activity]";
 /** Lies over a frame that can't be shown, with a button to try again. */
@@ -36,12 +39,39 @@ const FRAME_RETRY = "[data-design-frame-retry]";
 /** Marks at the selection that a pointer takes hold of. */
 const HANDLES = "[data-design-inline-spacing], [data-design-radius-handle]";
 const CANVAS_TOOLS = '[data-design-canvas-tools-rail] [role="toolbar"]';
+/** The tools leave with the selection, so the second click of a double click
+ * would fall on what lies below. */
+function keepSecondClick({ clientX, clientY }: { clientX: number; clientY: number }): void {
+  const until = performance.now() + DOUBLE_CLICK_MS;
+  let second = false;
+  const keep = (event: MouseEvent) => {
+    if (event.type === "pointerdown") {
+      second = performance.now() < until && Math.hypot(event.clientX - clientX, event.clientY - clientY) <= DRAG_THRESHOLD;
+      if (!second) end();
+    }
+    if (!second) return;
+    event.preventDefault();
+    event.stopPropagation();
+    // The dblclick comes before the timer.
+    if (event.type === "click") window.setTimeout(end);
+  };
+  const end = () => { for (const type of CLICK_EVENTS) window.removeEventListener(type, keep, true); };
+  for (const type of CLICK_EVENTS) window.addEventListener(type, keep, true);
+  window.setTimeout(() => { if (!second) end(); }, DOUBLE_CLICK_MS);
+}
 /** The canvas around the tools, found from inside: when both mount together,
  * a ref of the canvas is set only after the first effects of the tools. */
 const canvasAround = (element: Element | null): HTMLElement | null =>
   element?.closest<HTMLElement>("[data-design-canvas-viewport]") ?? null;
 /** On the canvas while a press holds something, anywhere in the window. */
 export const DESIGN_PRESSED = "data-design-pressed";
+/** On the canvas while a hand changes the selection: its `place`, its `size`,
+ * its `turn` or a `value`. The stylesheet then shows only the result. Unlike
+ * `data-design-selection-changing` it stays away for keys, undo and agents. */
+const IN_HAND = "data-design-in-hand";
+/** For the moment in which the lines fade back. */
+const FROM_HAND = "data-design-from-hand";
+const BACK_MS = 150;
 
 export type DesignSelectionPanel = "layers" | "style" | "properties";
 
@@ -78,10 +108,15 @@ const surfaceOf = (element: Element) => element.closest("[data-design-workspace-
 const sameRect = (a: DesignCanvasRect, b: DesignCanvasRect): boolean =>
   (["x", "y", "width", "height"] as const).every((side) => Math.abs(a[side] - b[side]) < 0.5);
 
+type Held = "place" | "size" | "turn" | "value";
+/** What a press on the canvas may change of the selection. */
+const heldBy = (target: Element): Held => target.closest("[data-design-resize-handles]") ? "size"
+  : target.closest("[data-design-rotate-corner]") ? "turn" : target.closest(HANDLES) ? "value" : "place";
+
 type CanvasFrame = DesignCanvasRect & { file: string; kind?: string };
 
 export const DesignSelectionTools = memo(function DesignSelectionTools({
-  workspaceId, world, frames, frameElement, targets, quiet, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk,
+  workspaceId, world, frames, frameElement, targets, quiet, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk, mainAction, mainName, onOpenMain,
 }: {
   workspaceId: string;
   world: RefObject<HTMLDivElement>;
@@ -101,6 +136,11 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   askUnavailable: string | undefined;
   askOpen: boolean;
   onAsk(): void;
+  /** What the sign of a selected instance does, or null for all else. */
+  mainAction: string | null;
+  /** The component of the selected instance, with its variant. */
+  mainName: string | null;
+  onOpenMain(): void;
 }) {
   const elementRef = useRef<HTMLDivElement>(null);
   const cameraRef = useRef<DesignViewport | null>(null);
@@ -148,7 +188,6 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     if (!bounds) return false;
     const framed = targets.every((target) => framesByFile.get(target.frame)?.kind !== "text" &&
       (!target.nodeId || frameElement(target.frame)?.querySelector(FRAME_PROBLEM)));
-    if (canvas.querySelector("[data-design-selection-identity]")) bounds.height += COMPONENT_NAME_LINE;
     const insets = measureDesignCanvasInsets(canvas);
     const size = { width: element.offsetWidth, height: element.offsetHeight };
     const area = { left: insets.left + EDGE, top: insets.top + EDGE,
@@ -185,7 +224,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   const framesRef = useRef<() => HTMLElement[]>(() => []);
   framesRef.current = () => [...new Set(targets.map(({ frame }) => frame))].flatMap((file) => frameElement(file) ?? []);
 
-  const restRef = useRef({ timer: 0, due: 0, pressed: false, dragging: false });
+  const restRef = useRef({ timer: 0, due: 0, pressed: false, dragging: false, value: false });
   /** Where the last click on the canvas was: tools that arrive under it leave
    * the second click of a double-click to the canvas. */
   const clickRef = useRef({ x: 0, y: 0, until: 0, timer: 0 });
@@ -205,11 +244,25 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     const surface = elementRef.current && surfaceOf(elementRef.current);
     if (surface) publishDesignSelectionRest(surface, state);
   }, []);
+  /** The lines come back softly after a hand, at once after a key. */
+  const backRef = useRef(0);
+  const letGoRef = useRef<() => void>(() => {});
+  letGoRef.current = () => {
+    restRef.current.value = false;
+    const canvas = canvasAround(elementRef.current);
+    if (!canvas?.hasAttribute(IN_HAND)) return;
+    canvas.removeAttribute(IN_HAND);
+    if (getLastInputModality() === "keyboard") return;
+    canvas.setAttribute(FROM_HAND, "");
+    window.clearTimeout(backRef.current);
+    backRef.current = window.setTimeout(() => canvas.removeAttribute(FROM_HAND), BACK_MS);
+  };
   /** Whoever holds the selection settles it on release. */
   const settle = useCallback(() => {
     const rest = restRef.current, element = elementRef.current;
     if (rest.timer || rest.pressed || movingRef.current) return;
     if (!element) return;
+    letGoRef.current();
     canvasAround(element)?.removeAttribute("data-design-selection-changing");
     // Cards first: the tools keep clear of them.
     tell(quietRef.current ? "quiet" : "rest");
@@ -234,7 +287,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   const stepAside = useCallback((delay: number, state: "moving" | "changing" = "changing") => {
     const rest = restRef.current, element = elementRef.current;
     if (!element?.hasAttribute("data-aside")) element?.setAttribute("data-aside", "");
-    tell(state);
+    tell(rest.value && state === "changing" ? "value" : state);
     rest.due = Math.max(rest.due, performance.now() + delay);
     if (rest.timer) return;
     const wait = (time: number) => {
@@ -250,8 +303,14 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     wait(delay);
   }, [settle, tell]);
   /** Names what changes for the canvas stylesheet, which shows a changing size. */
-  const markChanging = useCallback((what: "place" | "size") =>
-    canvasAround(elementRef.current)?.setAttribute("data-design-selection-changing", what), []);
+  const markChanging = useCallback((what: "place" | "size") => {
+    // The row in the hand shows the number already.
+    if (!restRef.current.value) canvasAround(elementRef.current)?.setAttribute("data-design-selection-changing", what);
+  }, []);
+  const takeInHand = useCallback((what: Held) => {
+    if (what === "value") restRef.current.value = true;
+    canvasAround(elementRef.current)?.setAttribute(IN_HAND, what);
+  }, []);
 
   useLayoutEffect(() => {
     const element = elementRef.current, canvas = canvasAround(element), layer = world.current;
@@ -277,7 +336,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       Object.assign(click, { until: 0, timer: 0 });
       element.removeAttribute("data-yielding");
     };
-    let press: { x: number; y: number; what: "place" | "size" } | null = null;
+    let press: { x: number; y: number; what: Held } | null = null;
     // A press anywhere may hold a value of the selection, as a field of the
     // panel does; only one on the canvas drags the selection itself.
     const down = (event: PointerEvent) => {
@@ -285,7 +344,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       rest.pressed = true;
       canvas.setAttribute(DESIGN_PRESSED, "");
       if (canvas.contains(event.target)) press = { x: event.clientX, y: event.clientY,
-        what: event.target.closest("[data-design-resize-handles]") ? "size" : "place" };
+        what: heldBy(event.target) };
     };
     const end = () => {
       if (!rest.pressed) return;
@@ -294,7 +353,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       press = null;
       rest.pressed = false;
       canvas.removeAttribute(DESIGN_PRESSED);
-      if (rest.dragging) {
+      if (rest.dragging || rest.value) {
         rest.dragging = false;
         stepAside(REST_AFTER_EDIT_MS);
       } else settle();
@@ -307,7 +366,12 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       if (rest.pressed && !(event.buttons & 1)) { end(); return; }
       if (!press || rest.dragging || Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_THRESHOLD) return;
       rest.dragging = true;
-      markChanging(press.what);
+      // A value stepped by keys a moment ago is out of the hand now.
+      rest.value = false;
+      // A drag that starts beside the selection moves none of it. Only its
+      // paint tells a move from drawing a box around layers.
+      if (press.what !== "place") takeInHand(press.what);
+      if (press.what !== "value") markChanging(press.what === "size" ? "size" : "place");
       stepAside(REST_AFTER_EDIT_MS);
     };
     const options = { capture: true, passive: true };
@@ -315,6 +379,17 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     window.addEventListener("pointermove", move, options);
     for (const name of ["pointerup", "pointercancel"]) window.addEventListener(name, end, options);
     window.addEventListener("blur", blur, options);
+
+    const stopValues = observeDesignValueChange(workspaceId, (change) => {
+      if (change === "tried") {
+        takeInHand("value");
+        stepAside(rest.pressed ? REST_AFTER_EDIT_MS : REST_AFTER_STEP_MS);
+      } else if (rest.value && !rest.pressed) {
+        window.clearTimeout(rest.timer);
+        Object.assign(rest, { timer: 0, due: 0 });
+        stepAside(REST_AFTER_EDIT_MS);
+      }
+    });
 
     // Floating chrome takes and gives back room without moving the camera.
     const room = new Set<Element>();
@@ -333,8 +408,10 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
         else if (before.place !== now.place) what ??= "place";
       }
       if (!what) return;
-      // Dragging puts the tools away by itself, but may turn out to resize.
-      if (what === "size" || !rest.dragging) markChanging(what);
+      // Dragging puts the tools away by itself. A layer moved right after a
+      // step still gets the size that step saved.
+      if (!rest.dragging || (what === "size" && press?.what !== "place")) markChanging(what);
+      if (rest.dragging && press?.what === "place") takeInHand("place");
       if (!rest.dragging) stepAside(REST_AFTER_EDIT_MS);
     };
     const paintObserver = new MutationObserver(readPaint);
@@ -373,21 +450,22 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     };
     return () => {
       stopCamera();
+      stopValues();
       roomObserver.disconnect();
       paintObserver.disconnect();
       problemObserver.disconnect();
       watchRef.current = watchRoomRef.current = null;
       window.clearTimeout(rest.timer);
-      Object.assign(rest, { timer: 0, due: 0, pressed: false, dragging: false });
+      window.clearTimeout(backRef.current);
+      Object.assign(rest, { timer: 0, due: 0, pressed: false, dragging: false, value: false });
       stopYielding();
-      canvas.removeAttribute("data-design-selection-changing");
-      canvas.removeAttribute(DESIGN_PRESSED);
+      for (const name of ["data-design-selection-changing", DESIGN_PRESSED, IN_HAND, FROM_HAND]) canvas.removeAttribute(name);
       window.removeEventListener("pointerdown", down, options);
       window.removeEventListener("pointermove", move, options);
       for (const name of ["pointerup", "pointercancel"]) window.removeEventListener(name, end, options);
       window.removeEventListener("blur", blur, options);
     };
-  }, [markChanging, settle, stepAside, world]);
+  }, [markChanging, settle, stepAside, takeInHand, workspaceId, world]);
 
   useLayoutEffect(() => {
     if (movingRef.current === moving) return;
@@ -405,12 +483,19 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   useLayoutEffect(() => {
     const before = selectionRef.current;
     selectionRef.current = { selection, selectedFrame };
-    if (before.selection !== selection && restRef.current.pressed && !restRef.current.dragging) {
+    const rest = restRef.current;
+    // The value belonged to the selection before this one.
+    if (before.selection !== selection && rest.value) {
+      letGoRef.current();
+      window.clearTimeout(rest.timer);
+      Object.assign(rest, { timer: 0, due: 0 });
+    }
+    if (before.selection !== selection && rest.pressed && !rest.dragging) {
       hide();
       // Another layer of the same frame leaves the frame's card standing.
       if (before.selectedFrame !== selectedFrame) tell("moving");
     } else settle();
-  }, [agentWorking, askOpen, height, hide, layersShown, quiet, selectedFrame, selection, settle, styleShown, tell, width, x, y]);
+  }, [agentWorking, askOpen, height, hide, layersShown, mainAction, quiet, selectedFrame, selection, settle, styleShown, tell, width, x, y]);
   // React may have replaced an outline without moving it.
   useLayoutEffect(() => { watchRef.current?.(); });
 
@@ -426,6 +511,14 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       onMouseDown={(event) => event.preventDefault()}
       className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none data-measuring:pointer-events-none data-measuring:opacity-0 data-measuring:transition-none data-yielding:pointer-events-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
     >
+      {mainAction ? (
+        <Tooltip label={mainName ? `${mainName} · ${mainAction}` : mainAction} side="bottom">
+          <IconButton size="dense" label={mainAction} data-design-open-main=""
+            onClick={(event) => { if (event.detail) keepSecondClick(event); onOpenMain(); }}>
+            <DesignComponentSign kind="instance" />
+          </IconButton>
+        </Tooltip>
+      ) : null}
       <Tooltip label="Layers" shortcut="L" side="bottom">
         <IconButton size="dense" label="Layers" aria-pressed={layersShown} aria-keyshortcuts="L"
           onClick={() => toggleDesignSelectionPanel(workspaceId, "layers")}>

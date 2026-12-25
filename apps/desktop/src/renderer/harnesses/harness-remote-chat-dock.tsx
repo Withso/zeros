@@ -33,6 +33,7 @@ const there = {
   failed: [] as { operationId: string; text: string }[],
   refuseChoice: false,
   loseAnswer: false,
+  behind: false,
   choice: { modeId: null, modelId: "opus" } as RemoteChatChoice,
   calls: [] as string[],
 };
@@ -58,7 +59,7 @@ function act(action: RemotePromptAction) {
 
 /** `before`: a computer that takes no effort and no speed yet. */
 const query = new URLSearchParams(location.search), isNew = query.has("new"), before = query.has("before");
-const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 3, "agents.list": 2, AGENT_SET_MODEL: 2 };
+const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 4, "agents.list": 2, AGENT_SET_MODEL: 2 };
 const codex: RemoteAgentsList["agents"][number] = {
   provider: "codex", installed: { version: "1.4.0", supported: true }, runtime: { source: "installed", version: "1.4.0", supported: true },
   signIn: "signed-in", allowed: true, unavailable: [], models: [{ id: "gpt", name: "GPT 6.1", ...(!before && { efforts: ["low", "high"], speeds: ["fast", "ultrafast"] }) }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "full", name: "Full access" }],
@@ -88,7 +89,7 @@ const commands = {
   history: async () => ({ ok: false, reason: "not-available" }),
   prompts: async (_chat: unknown, action: RemotePromptAction) => ok(act(action)),
   read: async (_host: string, operation: string) => ok(operation === "agents.list" ? agents : {
-    chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused,
+    chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused, ...(there.behind && { waitsForOthers: true }),
     waiting: [
       ...there.hers.map(({ operationId, text }) => ({ sender: { ...by(PRIYA, "Priya"), operationId }, text, cut: false })),
       ...there.mine.filter(item => item.state === "waiting").map(({ operationId, text }) => ({ sender: { ...by(DEVICE, "Arun"), operationId }, text, cut: false })),
@@ -129,6 +130,7 @@ let asked = 0;
 const fixture = {
   calls: there.calls,
   away() { there.paused = { reason: "away" }; bridge.queues.changed(HOST); },
+  behind(behind: boolean) { there.behind = behind; bridge.queues.event(chatKey, { kind: "queue" }); },
   run() { bridge.queues.event(chatKey, { kind: "message", state: "running", turnId: TURN }); },
   connect(connected: boolean) { there.connected = connected; announce(); },
   plan(plan: string) {

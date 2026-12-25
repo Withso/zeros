@@ -38,6 +38,14 @@ export function changedChoice({ modeId, modelId, effort, speed }: RemoteChatChoi
   return { modeId, modelId: change.modelId, ...(change.effort && { effort: change.effort }), ...(change.speed && change.speed !== "off" && { speed: change.speed }) };
 }
 
+/** What a person picked for a chat that isn't there yet. What is missing they left open. */
+export type RemoteChatPicks = Partial<RemoteChatChoice>;
+export function withPick(picks: RemoteChatPicks, change: RemoteChoiceChange): RemoteChatPicks {
+  if ("modeId" in change) return { ...picks, modeId: change.modeId };
+  const { modeId } = picks, { modeId: _, ...model } = changedChoice({ modeId: null, modelId: null }, change);
+  return { ...(modeId !== undefined && { modeId }), ...model };
+}
+
 export interface RemoteQueuedMessage {
   operationId: string;
   text: string;
@@ -61,6 +69,8 @@ export interface RemoteQueueView {
   paused: RemoteChatQueue["paused"];
   /** Someone using this device paused it. */
   pausedHere: boolean;
+  /** What waits there starts once other agents on that computer are done. */
+  waitsForOthers?: true;
   /** The turn that runs there. */
   turnId: string | null;
   /** As last known, with what was chosen here since. Undefined where there is nothing to choose. */
@@ -303,5 +313,6 @@ function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: Remo
   return {
     messages: [...starting.values(), ...[...there, ...mine.values()].filter(message => !starting.has(message.operationId))], failed, ...(problem !== undefined && { problem }),
     paused, pausedHere: paused?.reason === "stopped" && paused.by.controllerId === deviceId, turnId,
+    ...(host?.waitsForOthers && !turnId && { waitsForOthers: true }),
   };
 }
