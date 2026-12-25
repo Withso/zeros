@@ -4180,8 +4180,8 @@ export class HostAdapter {
 
   /** One way, never a second one after it: the access Zeros was given here, the word of the person who asks, then the computer's own sign-in. */
   private fetchAccess(repositoryId: string, signed?: SignedFetch) {
-    // Not on Windows yet. Never on a Mac: its keychain, or an SSH key's agent, may ask on the screen, and that window outlives the fetch.
-    return this.standingFor(repositoryId) ?? signed ?? (this.deps.access?.machine?.kind === "personal" && process.platform === "linux" ? "own" : null);
+    // Never on a Mac: its keychain, or an SSH key's agent, may ask on the screen, and that window outlives the fetch.
+    return this.standingFor(repositoryId) ?? signed ?? (this.deps.access?.machine?.kind === "personal" && process.platform !== "darwin" ? "own" : null);
   }
 
   /** A workspace that goes on with a picked branch begins from what GitHub has of it now, or isn't made. */
