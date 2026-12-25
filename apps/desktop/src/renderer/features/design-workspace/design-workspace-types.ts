@@ -19,6 +19,7 @@ import {
 } from "../../platform/git";
 import type { DesignAgentBrief } from "./design-agent-brief";
 import type { DesignCanvasRect } from "./design-canvas-math";
+import type { DesignOpenFile } from "./design-show-code";
 import type { DesignCardKind } from "./state/design-cards";
 
 
@@ -31,8 +32,8 @@ export interface DesignWorkspaceColumnProps {
   folder: string | null;
   /** Hidden retained shells must not read, poll, focus, or attach shortcuts. */
   surfaceActive: boolean;
-  /** Open a Design-directory file in Files. */
-  onOpenFile?: (path: string) => void;
+  /** Open a Design-directory file in Files, at a line when one is known. */
+  onOpenFile?: DesignOpenFile;
 }
 
 export interface DesignCanvasProps {
@@ -59,7 +60,7 @@ export interface DesignCanvasProps {
   /** The Design toolbar slot for tools whose state the canvas owns. */
   headerActions?: HTMLElement | null;
   /** Open a workspace file in Files; a link card's only destination. */
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: DesignOpenFile;
 }
 
 export interface DesignInspectorProps {

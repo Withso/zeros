@@ -100,6 +100,9 @@ describe("component inspector tab ownership", () => {
     expect(designInspectorTabs("component-inner")).toEqual(["options"]);
     expect(designInspectorTabs("instances")).toEqual(["style"]);
     expect(designInspectorTabs("component-inner-many")).toEqual([]);
+    // Where the file itself can be opened there is no code in the panel.
+    expect(designInspectorTabs("ordinary", false)).toEqual(["style"]);
+    expect(designInspectorActiveTab("ordinary", "css", false)).toBe("style");
   });
 
   it("falls back to the selection's default when a stored tab no longer applies", () => {

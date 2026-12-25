@@ -21,9 +21,10 @@ import {
 
 // --- IMPORTS ---
 
-import { Frame, Image as ImageIcon, SwatchBook, Type } from "./design-icons";
+import { Braces, Frame, Image as ImageIcon, SwatchBook, Type } from "./design-icons";
 import React, {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -280,6 +281,7 @@ import { designCutPasteSupported } from "../../platform/bridge/design-bridge";
 import { useDesignHistoryGeometryPreview, useDesignHistorySelection } from "./state/design-history-presentation";
 import { useDesignFramePreparation } from "./state/use-design-frame-preparation";
 import { designBackgroundWork } from "./state/design-background-work";
+import { DesignShowCodeContext } from "./design-show-code";
 import { designSourceTiles } from "./design-source-tiles";
 import { activeDesignPreviewDemand, designPreviewCovers, designPreviewDemandItems, type DesignPreviewLevel } from "./state/design-frame-previews";
 import {
@@ -1629,8 +1631,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       reveal: (target) => zoomActionsRef.current?.revealFrames?.(target) });
   }, [focusCanvas, folder, workspaceId, zoomActionsRef]);
   const mainAction = selectedMain ? selectedMain.onCanvas ? "Go to main component" : "Move main to canvas" : null;
+  const showCode = useContext(DesignShowCodeContext);
   useDesignPalette(active && newDesignTab, { workspaceId, folder, viewport: viewportRef, zoomActions: zoomActionsRef,
-    main: mainAction ? { label: mainAction, open: openSelectedMain } : null });
+    main: mainAction ? { label: mainAction, open: openSelectedMain } : null, showCode });
 
   const { askHostAvailable, askRequested, toggleAsk, setAskSlot, liveAskAgent } =
     useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId);
@@ -9963,6 +9966,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 <Frame />
                 <span className="min-w-0 flex-1 truncate">Duplicate as independent frame</span>
               </ContextMenuItem>
+              {showCode ? (
+                <ContextMenuItem
+                  onSelect={() => {
+                    setHitStackMenu(null);
+                    showCode({ frame: hitStackMenu.frame.file, nodeId: hitStackMenu.layers[0]?.oid });
+                  }}
+                >
+                  <Braces />
+                  <span className="min-w-0 flex-1 truncate">Show the code</span>
+                </ContextMenuItem>
+              ) : null}
             </ContextMenuContent>
           </ContextMenu>
         ) : null}

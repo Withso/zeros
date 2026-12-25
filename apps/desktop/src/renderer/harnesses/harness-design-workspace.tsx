@@ -698,7 +698,7 @@ async function main() {
   // Files the canvas asked Files to open, in order.
   const openedFiles: string[] = [];
   (window as Window & { __zerosHarnessOpenedFiles?: string[] }).__zerosHarnessOpenedFiles = openedFiles;
-  const recordOpenedFile = (path: string) => { openedFiles.push(path); };
+  const recordOpenedFile = (path: string, place?: { line: number; column?: number }) => { openedFiles.push(place ? `${path}:${place.line}:${place.column ?? ""}` : path); };
   (window as Window & { __zerosHarnessWorkbenchOperations?: string[] }).__zerosHarnessWorkbenchOperations = workbenchOperations;
   localStorage.setItem(
     "zeros-projects-v1",
@@ -836,7 +836,8 @@ async function main() {
   }));
   designWorkspaceSnapshotCache.setData(workspaceId, {
     protocolCapability: null,
-    ...(selectionReferencesHarness || picturesHarness ? { directoryId: "design_harness", directory: "North One - Design" } : {}),
+    ...(selectionReferencesHarness || picturesHarness ? { directoryId: "design_harness", directory: "North One - Design" }
+      : new URLSearchParams(window.location.search).has("newDesignTab") ? { directory: "North One - Design" } : {}),
     frames: [
       {
         file: "home.html",
@@ -1565,6 +1566,9 @@ async function main() {
         if (String(message.params?.path ?? "").startsWith("North One - Design/design-system/")) await harnessDesignSystemReadGate();
         const read = harnessDesignSystemRead(message.params?.path, harnessDesignSystemServed());
         if (read) return { type: "WORKSPACE_RESPONSE", result: read };
+        const frameSource = message.params?.path === "North One - Design/home.html" ? currentHomeSource
+          : message.params?.path === "North One - Design/pricing.html" ? currentPricingSource : null;
+        if (frameSource) return { type: "WORKSPACE_RESPONSE", result: { kind: "text", path: message.params!.path, bytes: frameSource.length, content: frameSource } };
       }
       if (message.op === "file.write") {
         const params = message.params ?? {};

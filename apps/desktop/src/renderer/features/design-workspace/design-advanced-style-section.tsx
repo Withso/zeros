@@ -1,4 +1,4 @@
-import React, { useContext, useId, useMemo, useRef, useState } from "react";
+import React, { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Minus, Plus } from "./design-icons";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
@@ -7,6 +7,7 @@ import { Input } from "../../shared/ui/primitives";
 import { designCssPropertySuggestions } from "./design-computed-css";
 import { InspectorIconButton, InspectorSection } from "./design-inspector-kit";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
+import { DesignShowCodeContext } from "./design-show-code";
 import {
   designAdvancedDeclarationSupport,
   designAdvancedPropertyName,
@@ -39,6 +40,52 @@ function provenanceTitle(
   return `${row.property}: ${row.value}${where ? ` — from ${where}` : ""}`;
 }
 
+/** One declaration as written. Its own control shows what it comes to, or
+ * can't show it at all, so here it takes any value the browser accepts. */
+function WrittenStyleField({ property, value, disabled, onCommit }: {
+  property: string;
+  value: string;
+  disabled: boolean;
+  onCommit: (value: string | null) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const next = draft.trim();
+  const accepted = !next || designAdvancedDeclarationSupport(property, next).value;
+  const settle = () => {
+    if (!accepted || next === value) setDraft(value);
+    else onCommit(next || null);
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <span className="text-fg2 min-w-0 flex-1 truncate text-xs">{property}</span>
+      <div className="zd-field min-w-0 flex-1">
+        <Input
+          aria-label={property}
+          aria-invalid={!accepted}
+          value={draft}
+          disabled={disabled}
+          spellCheck={false}
+          autoComplete="off"
+          className="h-full px-2"
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={settle}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              settle();
+            } else if (event.key === "Escape" && draft !== value) {
+              event.preventDefault();
+              event.stopPropagation();
+              setDraft(value);
+            }
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
 /** More styles: the authored declarations no Style control above covers, so
  * CSS an agent or a stylesheet writes stays visible and editable, and any
  * property can be added by name. Classes belong to the markup and are not
@@ -49,7 +96,8 @@ export function DesignAdvancedStyleSection({
   onCommit,
   disabled = false,
 }: DesignAdvancedStyleSectionProps) {
-  const rows = useMemo(() => designAdvancedStyleRows(details), [details]);
+  const complete = useContext(DesignShowCodeContext) !== null;
+  const rows = useMemo(() => designAdvancedStyleRows(details, complete), [complete, details]);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
@@ -110,7 +158,10 @@ export function DesignAdvancedStyleSection({
           title={provenanceTitle(row, originLabel)}
         >
           <div className="min-w-0 flex-1">
-            {renderField(row.property, row.property, row.value)}
+            {row.written ? (
+              <WrittenStyleField property={row.property} value={row.value} disabled={disabled}
+                onCommit={(value) => onCommit({ [row.property]: value }, row.property)} />
+            ) : renderField(row.property, row.property, row.value)}
           </div>
           {/* Removing an inline declaration lets the class value show again;
               a rule-owned value is changed in place by editing it. */}

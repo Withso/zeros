@@ -254,7 +254,7 @@ function themesOf(
 const COMPUTED_FUNCTION =
   /(?:^|[^\w-])(calc|clamp|min|max|round|mod|rem|abs|sign|sqrt|pow|hypot|log|exp|sin|cos|tan|asin|acos|atan2?)\(/i;
 
-function computedFunction(value: string): string | undefined {
+export function designComputedFunction(value: string): string | undefined {
   return COMPUTED_FUNCTION.exec(value)?.[1]?.toLowerCase();
 }
 
@@ -316,7 +316,7 @@ function originOfStyle(
       };
       const themes = themesOf(style, context);
       if (themes) card.themes = themes;
-      const computed = computedFunction(style.value);
+      const computed = designComputedFunction(style.value);
       // Only the style attribute: the editor removes its declaration exactly.
       // A computed value is edited in CSS, so the card offers that instead.
       if (style.scope === "inline" && !computed) card.clear = { properties: [key], text: removalText(property, key, "Clear") };
@@ -339,7 +339,7 @@ function originOfStyle(
     if (replaced.others) {
       card.foot = `Used by ${plural(replaced.others, "other layer", "other layers")} in this frame`;
     }
-    return withWritten({ kind: "changed", from: "this layer", card }, style.value, computedFunction(style.value));
+    return withWritten({ kind: "changed", from: "this layer", card }, style.value, designComputedFunction(style.value));
   }
   const source = sourceOf(style, context);
   const from = style.state ? `${fromPhrase(source)}, ${stateClause(style.state)}` : fromPhrase(source);
@@ -351,7 +351,7 @@ function originOfStyle(
   if (label) rows.push({ key: "Source", text: label });
   rows.push(...tokenRows(style, label, context));
   const themes = themesOf(style, context);
-  const computed = computedFunction(style.value);
+  const computed = designComputedFunction(style.value);
   if (style.important) {
     const card: DesignStyleCard = { rows, forcedBy: source.name || (style.selector ?? "") };
     if (label) card.forcedSource = label;
@@ -443,6 +443,15 @@ const MODELS = new WeakMap<
   { context: DesignStyleOriginsContext; model: DesignStyleOrigins }
 >();
 
+/** The property a layer's file sets a value with: its own, or a shorthand. */
+export function designWrittenStyle(
+  details: Pick<DesignRuntimeNodeDetails, "authoredStyles">,
+  property: string,
+): string | undefined {
+  const styles = details.authoredStyles ?? {};
+  return styles[property] ? property : designStyleShorthands(property).find((shorthand) => styles[shorthand]);
+}
+
 /** One model per details object and context; fields ask it per property. */
 export function designStyleOrigins(
   details: DesignRuntimeNodeDetails,
@@ -453,7 +462,7 @@ export function designStyleOrigins(
   const styles = details.authoredStyles ?? {};
   const answers = new Map<string, DesignStyleOrigin | null>();
   const resolve = (property: string): DesignStyleOrigin | null => {
-    const key = styles[property] ? property : designStyleShorthands(property).find((shorthand) => styles[shorthand]);
+    const key = designWrittenStyle(details, property);
     const style = key ? styles[key] : undefined;
     if (style) return originOfStyle(property, style, details.oid, context, key);
     if (details.baseStyleProperties?.includes(property)) {

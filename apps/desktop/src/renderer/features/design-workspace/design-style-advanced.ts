@@ -4,6 +4,7 @@ import type {
 } from "@zeros/protocol/design-runtime";
 
 import { canonicalDesignCssProperty } from "./design-computed-css";
+import { designComputedFunction } from "./design-style-origins";
 import { readDesignComputedStyle } from "./design-style-values";
 
 /** Properties a dedicated Style control already shows, including the
@@ -50,6 +51,34 @@ export const DESIGN_STYLE_FIELD_PROPERTIES: ReadonlySet<string> = new Set([
   "transition-timing-function", "transition-delay",
 ]);
 
+const SHOWN_DISPLAYS: ReadonlySet<string> = new Set(["block", "inline", "flex", "inline-flex", "grid", "inline-grid"]);
+const FLEX_PROPERTIES: ReadonlySet<string> = new Set(["flex", "flex-grow", "flex-shrink", "flex-basis"]);
+
+/** Whether a property's own control can't show what is written: a value the
+ * browser works out, or one the control has no choice for, such as a sticky
+ * position. Listed only while nothing else in the panel shows the code. */
+function hiddenByItsControl(property: string, value: string, details: Pick<DesignRuntimeNodeDetails, "authoredStyleProperties" | "styles">): boolean {
+  if (designComputedFunction(value)) return true;
+  const computed = readDesignComputedStyle(details.styles, property);
+  if (FLEX_PROPERTIES.has(property)) {
+    // Fill and a fixed size are written as all three at once.
+    const written = new Set((details.authoredStyleProperties ?? []).map(canonicalDesignCssProperty));
+    const whole = written.has("flex") || ["flex-grow", "flex-shrink", "flex-basis"].every((name) => written.has(name));
+    const [grow, shrink, basis] = ["flex-grow", "flex-shrink", "flex-basis"].map((name) => readDesignComputedStyle(details.styles, name));
+    return !(whole && (basis === "auto" ? grow === "0" && shrink === "0" : Number.parseFloat(basis!) === 0 && grow === "1" && shrink === "1"));
+  }
+  switch (property) {
+    case "position": return computed === "sticky" || computed === "fixed";
+    case "display": return computed !== "" && !SHOWN_DISPLAYS.has(computed);
+    case "align-self":
+    case "justify-self": return !["", "auto", "normal", "stretch"].includes(computed);
+    case "justify-items": return !readDesignComputedStyle(details.styles, "display").includes("grid");
+    case "box-sizing": return computed === "content-box";
+    case "translate": return computed !== "" && computed !== "none";
+    default: return false;
+  }
+}
+
 const MARGIN_PROPERTIES: ReadonlySet<string> = new Set([
   "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
 ]);
@@ -70,6 +99,8 @@ export interface DesignAdvancedStyleRow {
   value: string;
   /** The winning declaration's origin, when the runtime knows it. */
   authored?: DesignRuntimeAuthoredStyle;
+  /** Its own control can't show the value, so it is typed here as written. */
+  written?: true;
 }
 
 const ANIMATION_PROPERTY = /^animation(?:-|$)/;
@@ -83,12 +114,14 @@ function internalProperty(property: string): boolean {
 /** Authored declarations on this layer that no dedicated Style control shows,
  * in authored order, each with the value as written. A winner from a shared
  * reset (a universal or type selector such as imported preflight) is not
- * this layer's design and stays out of the list. */
+ * this layer's design and stays out of the list. `complete` also lists what a
+ * control has no way to show, for a panel without the layer's code. */
 export function designAdvancedStyleRows(
   details: Pick<
     DesignRuntimeNodeDetails,
     "authoredStyleProperties" | "authoredStyles" | "styles" | "baseStyleProperties"
   >,
+  complete = false,
 ): DesignAdvancedStyleRow[] {
   const rows: DesignAdvancedStyleRow[] = [];
   const seen = new Set<string>();
@@ -105,12 +138,17 @@ export function designAdvancedStyleRows(
     if (
       seen.has(property) ||
       sharedReset ||
-      DESIGN_STYLE_FIELD_PROPERTIES.has(property) ||
-      (marginShown && MARGIN_PROPERTIES.has(property)) ||
       internalProperty(property)
     )
       continue;
     seen.add(property);
+    const field = DESIGN_STYLE_FIELD_PROPERTIES.has(property) || (marginShown && MARGIN_PROPERTIES.has(property));
+    if (field) {
+      const value = authored?.value || readDesignComputedStyle(details.styles, property);
+      if (complete && value && hiddenByItsControl(property, value, details))
+        rows.push({ property, value, written: true, ...(authored ? { authored } : {}) });
+      continue;
+    }
     // An imported framework's own variables (Tailwind's --tw-*) implement its
     // utilities; custom properties authored in this directory stay listed.
     if (property.startsWith("--") && authored?.origin === "source") continue;

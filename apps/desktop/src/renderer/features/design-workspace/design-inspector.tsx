@@ -111,6 +111,7 @@ import {
   type DesignFieldToken,
 } from "./design-token-picker";
 import { DesignFieldOverlays, readDesignCardField } from "./design-style-card";
+import { DesignShowCodeContext } from "./design-show-code";
 import { designInputResetsOnAltBackspace, useDesignFieldOverlays, type DesignFieldOverlaysApi } from "./design-field-overlays";
 import { designComputedValueBrief, designControlBoundValueBrief, designCreateComponentBrief, designForcedValueBrief } from "./design-agent-brief";
 import { DesignStyledByLine } from "./design-styled-by";
@@ -1815,13 +1816,13 @@ const DESIGN_INSPECTOR_TABS: Readonly<Record<DesignInspectorSelectionKind, reado
 };
 
 /** The panels a selection has, its default first. */
-export function designInspectorTabs(kind: DesignInspectorSelectionKind): readonly DesignInspectorTab[] {
-  return DESIGN_INSPECTOR_TABS[kind];
+export function designInspectorTabs(kind: DesignInspectorSelectionKind, code = true): readonly DesignInspectorTab[] {
+  return code ? DESIGN_INSPECTOR_TABS[kind] : DESIGN_INSPECTOR_TABS[kind].filter((tab) => tab !== "css");
 }
 
 /** A remembered tab the selection no longer has falls back to its default. */
-export function designInspectorActiveTab(kind: DesignInspectorSelectionKind, stored: DesignInspectorTab | null): DesignInspectorTab | null {
-  const tabs = designInspectorTabs(kind);
+export function designInspectorActiveTab(kind: DesignInspectorSelectionKind, stored: DesignInspectorTab | null, code = true): DesignInspectorTab | null {
+  const tabs = designInspectorTabs(kind, code);
   return stored && tabs.includes(stored) ? stored : tabs[0] ?? null;
 }
 
@@ -3816,9 +3817,11 @@ export const DesignInspector = React.memo(function DesignInspector({
   const storedTab = tabPreference?.key === inspectorTabKey
     ? tabPreference.value
     : designInspectorTabForSelection(tabPreferencesRef.current, inspectorTabKey, similarTabKey);
-  const inspectorTabs = designInspectorTabs(selectionKind);
+  // With the way to the file itself there is no code in the panel.
+  const showCode = React.useContext(DesignShowCodeContext);
+  const inspectorTabs = designInspectorTabs(selectionKind, !showCode);
   // The small card shows what a selection of this kind opens with.
-  const activeTab = designInspectorActiveTab(selectionKind, card ? null : storedTab) ?? "style";
+  const activeTab = designInspectorActiveTab(selectionKind, card ? null : storedTab, !showCode) ?? "style";
   // Under the Layers tab no inspector panel is shown, so none of them edits.
   const shownTab = layersShown ? null : activeTab;
   // An instance's Size sits in its Controls panel, so the style fields are
@@ -4097,6 +4100,10 @@ export const DesignInspector = React.memo(function DesignInspector({
                 onChooseToken={chooseFieldToken}
                 onReset={resetField}
                 onEditInCss={inspectorTabs.includes("css") ? editInCss : undefined}
+                onShowCode={showCode && frame ? (property) => {
+                  const written = controlOrigins.written(property);
+                  if (written) showCode({ frame: frame.file, nodeId: written.nodeId, style: written });
+                } : undefined}
                 onAskAgent={askAgentToChange}
                 onOpenControls={selectionKind === "main-root" ? () => selectInspectorTab("options") : undefined}
               >

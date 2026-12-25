@@ -62,6 +62,7 @@ import { DesignSavedEditingContext, DesignSavedEditingSession } from "./design-s
 import { DesignPagePicker } from "./design-page-picker";
 import { designLintFindingsByFrame } from "./design-lint-summary";
 import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
+import { DesignShowCodeContext, useDesignShowCode } from "./design-show-code";
 import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
@@ -154,6 +155,7 @@ export function DesignWorkspaceColumn({
   // a new chat with the person's default agent sets up syncing.
   const askAgent = useAskDesignAgent(folder);
   const loadedDirectory = snapshot.data?.directory ?? null;
+  const showCode = useDesignShowCode(workspaceId, folder, loadedDirectory, newDesignTab ? onOpenFile : undefined);
   // A component frame here: warm the Options section so selecting it waits on nothing.
   const snapshotFrames = snapshot.data?.frames;
   const hasComponentFrame = snapshotFrames?.some((frame) => frame.component || frame.instances) === true;
@@ -531,6 +533,7 @@ export function DesignWorkspaceColumn({
   // --- RENDER ---
 
   return (
+    <DesignShowCodeContext.Provider value={showCode}>
     <DesignSavedEditingContext.Provider value={savedEditing}>
     <DesignCanvasSurface
       workspaceId={workspaceId}
@@ -712,6 +715,7 @@ export function DesignWorkspaceColumn({
       />
     </DesignCanvasSurface>
     </DesignSavedEditingContext.Provider>
+    </DesignShowCodeContext.Provider>
   );
 }
 import { designFrameViews, designPresentedFrame } from "./state/design-frame-view";

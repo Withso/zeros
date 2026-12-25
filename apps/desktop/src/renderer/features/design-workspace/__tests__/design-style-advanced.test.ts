@@ -68,6 +68,35 @@ describe("More styles rows", () => {
     expect(DESIGN_STYLE_FIELD_PROPERTIES.has("clip-path")).toBe(false);
   });
 
+  it("also lists what a control can't show, once the panel has no code", () => {
+    const listed = (styles: Record<string, string>, written: Record<string, string>) => {
+      const details = {
+        authoredStyleProperties: Object.keys(written),
+        authoredStyles: Object.fromEntries(Object.entries(written).map(([name, value]) => [name, { origin: "inline" as const, value }])),
+        styles,
+      };
+      expect(designAdvancedStyleRows(details)).toEqual([]);
+      return designAdvancedStyleRows(details, true).map((row) => `${row.property}: ${row.value}`);
+    };
+    expect(listed({ width: "300px", height: "20px" }, { width: "calc(100% - 48px)", height: "20px" })).toEqual(["width: calc(100% - 48px)"]);
+    expect(listed({ position: "sticky", top: "0px" }, { position: "sticky", top: "0px" })).toEqual(["position: sticky"]);
+    expect(listed({ position: "relative" }, { position: "relative" })).toEqual([]);
+    expect(listed({ display: "inline-block" }, { display: "inline-block" })).toEqual(["display: inline-block"]);
+    expect(listed({ display: "flex", alignSelf: "center" }, { display: "flex", "align-self": "center" })).toEqual(["align-self: center"]);
+    expect(listed({ alignSelf: "stretch" }, { "align-self": "stretch" })).toEqual([]);
+  });
+
+  it("leaves Fill and a fixed size to the size control, and lists any other flex", () => {
+    const flex = (grow: string, shrink: string, basis: string, names = ["flex-grow", "flex-shrink", "flex-basis"]) => designAdvancedStyleRows({
+      authoredStyleProperties: names, styles: { flexGrow: grow, flexShrink: shrink, flexBasis: basis },
+    }, true).map(({ property }) => property);
+    expect(flex("1", "1", "0px")).toEqual([]);
+    expect(flex("1", "1", "0%", ["flex"])).toEqual([]);
+    expect(flex("0", "0", "auto")).toEqual([]);
+    expect(flex("0", "0", "auto", ["flex-shrink"])).toEqual(["flex-shrink"]);
+    expect(flex("2", "1", "0px")).toEqual(["flex-grow", "flex-shrink", "flex-basis"]);
+  });
+
   it("lists an authored animation, which no Style section shows", () => {
     const rows = designAdvancedStyleRows({
       authoredStyleProperties: ["animation-name", "animation-duration"],

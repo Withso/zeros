@@ -8,6 +8,7 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { designFrameDisplayName, designRuntimeLayerLabel, type DesignLayerLabel } from "./design-layer-label";
 import { designFrameLayerChildren } from "./design-layer-tree";
+import type { DesignCodeTarget } from "./design-show-code";
 import { designSelectableLayerTree } from "./state/design-component-bindings";
 import { designLayerDisplayName } from "./state/design-component-parts";
 import { designFrameViews, designPresentedFrame, type DesignFrameView } from "./state/design-frame-view";
@@ -112,6 +113,8 @@ interface DesignPaletteOwner {
   zoomActions: RefObject<DesignCanvasZoomActions | null>;
   /** The way to the main component of a selected instance, when there is one. */
   main: { label: string; open(): void } | null;
+  /** Opens the file of what is selected at its line. */
+  showCode: ((target: DesignCodeTarget) => void) | null;
 }
 
 /** The canvas in view answers ⌘K; a hidden one is never asked. */
@@ -122,7 +125,7 @@ export function useDesignPalette(on: boolean, input: Omit<DesignPaletteOwner, "w
   useLayoutEffect(() => ready ? provideDesignPalette(() => paletteOf(ref.current)) : undefined, [ready]);
 }
 
-function paletteOf({ workspaceId, folder, viewport, zoomActions, main }: DesignPaletteOwner): DesignPalette {
+function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode }: DesignPaletteOwner): DesignPalette {
   const view = designWorkspaceView(workspaceId), snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
   const frames = designFrameViews(snapshot), byFile = new Map(frames.map((frame) => [frame.file, frame]));
   const pages: readonly DesignPageSummary[] = snapshot?.pages ?? [];
@@ -151,6 +154,8 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main }: DesignP
   if (main) entries.splice(entries.findIndex((entry) => entry.id === "design:delete"), 0,
     { id: "design:main", group: selected, label: main.label, icon: "component", first: true, keywords: ["component", "main"],
       run: main.open });
+  if (showCode && targets.length === 1) entries.push({ id: "design:code", group: selected, label: "Show the code", icon: "command", first: false,
+    keywords: ["file", "source", "html", "css", "line"], run: () => showCode({ frame: target!.frame, nodeId: target!.nodeId }) });
   // One group each: what is selected, then its page.
   entries.sort((a, b) => Number(a.group !== selected) - Number(b.group !== selected));
 
