@@ -252,7 +252,7 @@ describe("work that an agent there wants to hand to another computer", () => {
     const { askId } = asked()[0]!;
     expect(asked()).toEqual([{ askId, hostId: HOST, workspaceId: w.workspaceId, chatId: w.chatId, times: 50 }]);
     sessionOf(w.service).close(); await until(() => asked().length === 0, "the end of the line"); await until(() => asked().length === 1, "the new line");
-    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "Untitled", kind: "approval", about: askId }]);
+    expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "studio.local", kind: "approval", about: askId }]);
     expect(await w.service.pressHandout(OWNER, askId, true)).toEqual({ ok: true, result: "taken" });
     expect([said.mock.calls, w.deliver.mock.calls, asked(), w.open.size]).toEqual([[[chat, true]], [], [], 0]);
     w.out.goOn([], said); w.out.goOn([chat], said); await until(() => asked().length === 1, "the next question");
