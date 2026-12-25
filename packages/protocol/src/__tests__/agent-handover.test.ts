@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
-  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverEnded, agentEffortMissing, agentHandoverMessage, agentHandoverStartedBy, agentModelMissing,
+  AGENT_HANDOVER_REFUSALS, AgentHandoverSchema, RemoteAutomationSchema, agentChainId, agentHandoverEnded, agentEffortMissing, agentHandoverMessage, agentHandoverStartedBy, agentModelMissing, agentModelThere,
   decideAgentHandover, type AgentHandover, type AgentHandoverDestination, type RemoteAutomation,
 } from "../agent-handover";
 import { WorkspaceStartedBySchema } from "../workspace-delegation";
@@ -28,6 +28,14 @@ const decide = (work: Partial<AgentHandover> = {}, here: Partial<AgentHandoverDe
   const answer = decideAgentHandover(handover(work), destination(here));
   return answer.decision === "no" ? answer.reason : answer.decision;
 };
+
+it("finds a place's own ID for a model named with or without the mark for a long context, and for nothing shorter", () => {
+  const cloud = ["claude-opus-5-5[1m]", "claude-haiku-5-5"], both = ["m[1m]", "m"];
+  expect(["claude-opus-5-5", "claude-opus-5-5[1m]", "claude-haiku-5-5[1M]", "claude-haiku-5-5"].map(id => agentModelThere(id, cloud))).toEqual([cloud[0], cloud[0], cloud[1], cloud[1]]);
+  // Where a place has both, the one that was named.
+  expect(["m", "m[1m]"].map(id => agentModelThere(id, both))).toEqual(["m", "m[1m]"]);
+  expect(["opus", "claude-opus-5", "Claude-Haiku-5-5", "claude-opus-5-5[2m]", "[1m]", ""].map(id => agentModelThere(id, cloud))).toEqual(Array(6).fill(null));
+});
 
 it("names the models that a place has when it doesn't have the one that was named, within what an older app reads", () => {
   expect(agentModelMissing("Claude", "on mac-a", "haiku", ["claude-haiku-5-5", "claude-sonnet-5-6"]))

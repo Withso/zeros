@@ -31,10 +31,12 @@ import { AgentHandoverControl, handoverAlways } from "../../remote-hosts/agent-h
 import { CloudHandovers } from "../../remote-hosts/cloud-handovers";
 import { HandoutCarrier } from "../../remote-hosts/handout-carrier";
 import { GithubStandings } from "../../remote-hosts/github-standings";
+import { ComputersFollow } from "../../remote-hosts/computers-follow";
 import { CloudQuestions } from "../../remote-hosts/cloud-questions";
 import { deviceIdFor, deviceNameFor } from "../../local-commands/device-identity";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { attachHandovers } from "../../sidecar";
+import { isVersionNewer } from "../../updater";
 import { getAppSetting, setAppSetting } from "./app";
 import {
   readSshIdentity, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
@@ -104,7 +106,7 @@ const registrations = new DeviceRegistrations({
 
 const person = () => { const user = signedInIdentity() && getSessionUserForMain(); return user ? { accountId: user.accountId, name: user.name ?? null } : null; };
 const handovers = new AgentHandoverControl({
-  hosts: { list: () => service.handoverHosts().list(), takes: host => service.handoverHosts().takes(host), carries: host => service.handoverHosts().carries(host), pending: host => service.handoverHosts().pending(host),
+  hosts: { list: () => service.handoverHosts().list(), takes: host => service.handoverHosts().takes(host), carries: host => service.handoverHosts().carries(host), findsModels: host => service.handoverHosts().findsModels(host), pending: host => service.handoverHosts().pending(host),
     operate: (...input) => service.handoverHosts().operate(...input), read: (...input) => service.handoverHosts().read(...input),
     status: (...input) => service.handoverHosts().status(...input) },
   person,
@@ -140,6 +142,11 @@ const github = new GithubStandings({
   ask: () => { const window = getMainWindow(); return githubDialog(window, () => getMainWindow() === window); },
 });
 
+const follow = new ComputersFollow({
+  hosts: { connected: () => service.followHosts().connected(), show: host => service.followHosts().show(host), follow: host => service.followHosts().follow(host) },
+  app: () => app.getVersion(), newer: isVersionNewer,
+});
+
 let noticeSink: RemoteNoticeSink | null = null;
 /** Where alerts are shown, once the app has a notification center. */
 export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
@@ -156,7 +163,7 @@ service = new RemoteHostsService({
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
   deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions, github,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions, github, follow,
   handedOn: { ended: (hostId, workspaceId, chatId) => handoverPipe.ended(remoteScopedId({ hostId, workspaceId }, chatId)), back: hostId => handoverPipe.back(hostId) },
   hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
   signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),

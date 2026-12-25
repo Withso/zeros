@@ -22,6 +22,7 @@
     "./remote-history": "./src/remote-history.ts",
     "./remote-questions": "./src/remote-questions.ts",
     "./remote-chat-agent": "./src/remote-chat-agent.ts",
+    "./remote-adding": "./src/remote-adding.ts",
     "./remote-scripts": "./src/remote-scripts.ts",
     "./remote-repositories": "./src/remote-repositories.ts",
     "./remote-authority": "./src/remote-authority.ts",

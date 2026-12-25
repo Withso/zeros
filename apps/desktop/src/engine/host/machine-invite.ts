@@ -141,8 +141,13 @@ async function offersFullTerminal(root: string, controllerId: string, signal: Ab
   return false;
 }
 
-async function allPersonalProjects(root: string, controllerId: string, signal: AbortSignal): Promise<boolean> {
-  for (const from = performance.now(); performance.now() - from < NAMED_MS; await sleep(500, undefined, { signal })) {
+/** `yes`: a device that asked through Zeros first asks its person whether this computer says "Connected." Then the wait lasts until the end. */
+async function allPersonalProjects(root: string, controllerId: string, signal: AbortSignal, yes?: () => void): Promise<boolean> {
+  for (const from = performance.now(); yes !== undefined || performance.now() - from < NAMED_MS; await sleep(500, undefined, { signal })) {
+    if (yes && performance.now() - from >= SAY_SO_MS) {
+      yes();
+      yes = () => {};
+    }
     const view = await callHostAdmin(root, { op: "devices.projects", controllerId });
     if (!view.ok || !("projects" in view)) continue;
     const choice = { capabilities: [...RemoteCapabilitySchema.options], preview: view.projects.preview };
@@ -181,7 +186,8 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
   terminal?.on("close", cancel);
   terminal?.on("SIGINT", cancel);
   process.once("SIGINT", cancel);
-  let invitationId: string | undefined;
+  /** The invitations to end when nobody used them. */
+  const open = new Set<string>();
   const expiresAt = Date.now() + 600_000;
   const timer = setTimeout(cancel, 600_000);
   try {
@@ -197,19 +203,28 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
     if (!issued.ok || !("invitation" in issued)) return fail("The host could not issue an invitation.");
     const invitation = RelayInvitationSchema.parse(issued.invitation);
     if (invitation.mode !== "pair" || invitation.profileId !== profileId || invitation.hostId !== hostId) return fail(chooseProfile);
-    invitationId = invitation.invitationId;
+    const line = invitation.invitationId;
+    open.add(line);
     stop.signal.throwIfAborted();
     out(JSON.stringify({ name: RemoteDeviceNameSchema.parse(shown.slice(0, 64)), expiresAt, invitation }));
+    // A device of this computer's owner can also ask through Zeros, beside the line, until one of them is in.
+    let listens = !!everything && before?.kind === "personal";
     while (!stop.signal.aborted) {
-      const review = await callHostAdmin(root, { op: "relay.review", invitationId });
+      if (listens) {
+        // A service that is still an earlier version closes the connection at a question it doesn't know.
+        const heard = await callHostAdmin(root, { op: "relay.listen" }).catch(() => null);
+        listens = !!heard?.ok && "adding" in heard;
+        if (heard?.ok && "adding" in heard && heard.adding.state === "asked") open.add(heard.adding.invitationId);
+      }
+      const review = await callHostAdmin(root, { op: "relay.review", invitationId: line });
       if (!review.ok || !("offer" in review)) break;
       const offer = review.offer;
-      if (!offer || offer.invitationId !== invitationId || offer.state !== "connected" || !offer.confirmed) {
+      if (!offer || !open.has(offer.invitationId) || offer.state !== "connected" || !offer.confirmed) {
         await sleep(500, undefined, { signal: stop.signal });
         continue;
       }
       const org = before?.kind === "organization";
-      err(`Pairing request from "${offer.name}".`);
+      err(`Pairing request from "${offer.name}", ${new Date().toTimeString().slice(0, 5)}.`);
       if (!org && !app) err(everything ? "It may use every repository Zeros has on this computer, also those you add later." : REMOTE_READ_SCOPE_NOTICE);
 
       const watch = new AbortController();
@@ -243,13 +258,13 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
       if (after === undefined || current?.bootId !== bootId || before?.machineId !== after?.machineId ||
           before?.kind !== after?.kind || stop.signal.aborted) break;
       if (after?.directoryExpired) return fail(directoryExpired);
-      invitationId = undefined;
+      open.delete(offer.invitationId);
       const result = await callHostAdmin(root, {
         op: "relay.approve", pairingId: offer.pairingId, code, repositories,
         ...(org && { organizationMachine: before!.machineId }),
       });
       if (!result.ok && result.reason === "not-confirmed") {
-        invitationId = offer.invitationId;
+        open.add(offer.invitationId);
         continue;
       }
       if (!result.ok && result.reason === "outdated-controller") return fail("Update Zeros on that Mac.");
@@ -258,8 +273,10 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
         try { writePrivateFile(root, lastChoice, JSON.stringify(selected), { exclusive: false }); }
         catch { err("Could not save the choices for next time."); }
       }
-      err("Device approved.");
+      err(everything ? "Connected." : "Device approved.");
       if (app) return 0;
+      // As long again for what is asked now, here and on the Mac.
+      timer.refresh();
       const { controllerId } = result.paired;
       await askFullTerminal({
         device: `"${offer.name}"`, enrolled: !!before,
@@ -269,8 +286,15 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
         ask: question => ask(stop.signal)(question).catch(() => null), out: err,
         allow: async () => (await callHostAdmin(root, { op: "grants.full-terminal", controllerId, allowed: true })).ok,
       });
-      if (everything && !org && !await allPersonalProjects(root, controllerId, stop.signal).catch(() => false))
-        err(`For repositories you add later, run zeros host devices projects ${controllerId} --all-personal --profile ${root}`);
+      if (!everything || org) return 0;
+      const throughZeros = offer.invitationId !== line;
+      if (await allPersonalProjects(root, controllerId, stop.signal, throughZeros ? () => err("Now press Yes on your Mac.") : undefined).catch(() => false)) return 0;
+      if (throughZeros) {
+        // Otherwise setup would find a device here the next time, and be done.
+        await callHostAdmin(root, { op: "grants.revoke", controllerId }).catch(() => {});
+        return fail("Your Mac didn't say Yes, so it isn't connected.");
+      }
+      err(`For repositories you add later, run zeros host devices projects ${controllerId} --all-personal --profile ${root}`);
       return 0;
     }
     return fail(PAIRING_ENDED);
@@ -280,6 +304,6 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
     clearTimeout(timer);
     process.off("SIGINT", cancel);
     terminal?.close();
-    if (invitationId) await callHostAdmin(root, { op: "relay.refuse", invitationId }).catch(() => {});
+    for (const invitationId of open) await callHostAdmin(root, { op: "relay.refuse", invitationId }).catch(() => {});
   }
 }

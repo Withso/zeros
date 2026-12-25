@@ -408,7 +408,7 @@ export function composeHostServices(
   detector?.useRuntime?.(profile.layout.runtimeDir);
   const installation = runningInstallation();
   const update = installation ? new HostUpdate({
-    installation, idle: () => !!sink.adapter?.idleForUpdate(), managed: updaterManages(installation.root, profile.layout.root), start: () => startUpdater(installation.root),
+    installation, idle: () => !!sink.adapter?.idleForUpdate(), own: () => access?.machine?.kind === "personal", quiet: async () => await sink.adapter?.quietForUpdate() ?? false, managed: updaterManages(installation.root, profile.layout.root), start: () => startUpdater(installation.root),
   }) : undefined;
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
   const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;

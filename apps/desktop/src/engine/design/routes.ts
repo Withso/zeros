@@ -6,7 +6,7 @@ import {
   designRelocationSchema,
 } from "@zeros/protocol/design-relocation";
 import { DESIGN_CATALOG_BATCH_ENTRIES, designCatalogReadSchema, designNavigationReadSchema, designPreparedFrameSchema, designFramesLintSchema, designFramesPrepareSchema, designPageHashesSchema, type DesignCatalogRead, type DesignCatalogReply, type DesignPageHashes } from "@zeros/protocol/design-catalog";
-import { confirmDesignFrames, lintDesignFramesAtVersions, prepareDesignNavigationFrames } from "./document";
+import { confirmDesignFrames, lintDesignFramesAtVersions, MAX_MUTATION_SNAPSHOT_FILES, prepareDesignNavigationFrames } from "./document";
 import { designFramesConfirmSchema } from "@zeros/design-runtime/frame-confirm";
 import type { DesignCatalogAdmission } from "./catalog";
 import { encodeDesignFramePath, isDesignComponentVariantName } from "@zeros/protocol/design-path";
@@ -238,6 +238,8 @@ export interface DesignWorkspaceRouteHost {
       fresh?: boolean;
       affectedFrames?: string[];
       knownPages?: DesignPageHashes;
+      /** Set while the workspace's mutation lane is held. */
+      insideMutation?: boolean;
       includeComponentIdentity?: boolean;
     },
   ): Promise<DesignWorkspaceSnapshot & { protocolCapability: string | null }>;
@@ -356,6 +358,23 @@ export async function handleDesignWorkspaceRoute(
         : {}),
       ...(params.includeComponentIdentity === true ? { includeComponentIdentity: true } : {}),
     });
+  /** After a write to the canvas file. It lists every page, because the page
+   * hashes a client holds do not cover the notes on a page. More frames than
+   * one reply prepares are prepared once they are shown. */
+  const catalogSnapshot = (
+    workspace: Parameters<DesignWorkspaceRouteHost["readDesignSnapshot"]>[0],
+    frames: readonly string[] = [],
+    affectedFiles: readonly string[] = [],
+  ) =>
+    params.snapshotMode === "scoped" && !affectedFiles.some(isSharedDesignSource)
+      ? host.readDesignSnapshot(workspace, remote, {
+        hostLocalResources,
+        fresh: true,
+        affectedFrames: frames.slice(0, MAX_MUTATION_SNAPSHOT_FILES),
+        insideMutation: true,
+        ...(params.includeComponentIdentity === true ? { includeComponentIdentity: true } : {}),
+      })
+      : freshAggregateSnapshot(workspace);
   const freshAggregateSnapshot = (
     workspace: Parameters<DesignWorkspaceRouteHost["readDesignSnapshot"]>[0],
   ) =>
@@ -761,7 +780,7 @@ export async function handleDesignWorkspaceRoute(
           const bytes = currentHistory.complete ? catalogDesignHistoryBytes(entry) : MAX_DESIGN_HISTORY_BYTES + 1;
           history.bytes += bytes - entry.bytes; entry.bytes = bytes;
           destination.push(entry); pruneWorkspaceDesignHistory(history);
-          const snapshot = await host.readDesignSnapshot(workspace, remote, { hostLocalResources, fresh: true });
+          const snapshot = await catalogSnapshot(workspace, changedFiles.filter(file => after.canvas.frames[file]), changedFiles);
           const page = snapshot.pages?.find(page => page.id === entry.pageId);
           const itemHistory = entry.itemId !== undefined;
           const historyPageId = page?.id ?? (itemHistory ? undefined : snapshot.pages?.[0]?.id);
@@ -1436,7 +1455,7 @@ export async function handleDesignWorkspaceRoute(
           );
           return {
             deleted: { pageId: input.pageId },
-            snapshot: await freshAggregateSnapshot(workspace),
+            snapshot: await catalogSnapshot(workspace),
           };
         }
         let page;
@@ -1450,7 +1469,7 @@ export async function handleDesignWorkspaceRoute(
           page = await renameDesignPage(workspace.path, input.pageId, input.title,
             change => host.recordDesignHistory(workspace.path, catalogDesignHistoryEntry(change, input.pageId)));
         }
-        return { page, snapshot: await freshAggregateSnapshot(workspace) };
+        return { page, snapshot: await catalogSnapshot(workspace) };
       });
     }
     case "design.canvas.item.put":
@@ -1467,7 +1486,7 @@ export async function handleDesignWorkspaceRoute(
           : { deleted: await deleteDesignCanvasItem(workspace.path, { pageId, itemId: params.itemId }, capture) };
         const itemId = "item" in result ? result.item?.id : result.deleted?.id;
         if (change && itemId) host.recordDesignHistory(workspace.path, catalogDesignHistoryEntry(change, pageId, [], true, itemId));
-        return { ...result, snapshot: await freshAggregateSnapshot(workspace) };
+        return { ...result, snapshot: await catalogSnapshot(workspace) };
       });
     }
     case "design.component.move": {
@@ -1571,7 +1590,7 @@ export async function handleDesignWorkspaceRoute(
       }
       return {
         frame,
-        snapshot: await freshAggregateSnapshot(workspace),
+        snapshot: await mutationSnapshot(workspace, [file]),
       };
     }
     case "design.frame.duplicate": {

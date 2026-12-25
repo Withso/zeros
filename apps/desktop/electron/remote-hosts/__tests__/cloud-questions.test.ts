@@ -355,6 +355,25 @@ describe("what a person's computers ask them through Zeros", () => {
     expect(await w.press(w.cards()[0]!.askId)).toBe("taken");
   });
 
+  it("asks at once when a computer is back after a pause, and not for one that comes at any other time", async () => {
+    const w = await world(), back = async () => { w.questions.computerBack(); await settled(); };
+    w.server.questions = [question(document(w.there.tower!.hostId))];
+    await w.hears(); const { list } = w.server, asked = () => w.server.asked.length; const before = asked();
+    await back(); expect(asked()).toBe(before);
+    w.server.list = async () => PAUSED; await w.hears();
+    expect([w.cards(), asked()]).toEqual([[], before + 1]);
+    // One that comes back while the pause still holds, as over the local network, changes nothing.
+    await back(); expect([w.cards(), asked()]).toEqual([[], before + 2]);
+    w.server.list = list; await vi.advanceTimersByTimeAsync(MINUTE); await back();
+    expect([w.cards().length, asked()]).toEqual([1, before + 3]);
+    await back(); expect(asked()).toBe(before + 3);
+    // Also when the half hour of reads is over.
+    w.server.list = async () => PAUSED; await w.hears();
+    for (let n = 0; n < 40; n++) { await vi.advanceTimersByTimeAsync(MINUTE); await settled(); }
+    w.server.list = list; w.server.questions = [question(document(w.there.tower!.hostId))]; await back();
+    expect(w.cards()).toHaveLength(1);
+  });
+
   it.each([["an older server, or one with the switch off", 404], ["a person without the role", 403]])("shows nothing and doesn't ask on with %s", async (_, status) => {
     const w = await world();
     w.server.questions = [question(document(w.there.tower!.hostId))];

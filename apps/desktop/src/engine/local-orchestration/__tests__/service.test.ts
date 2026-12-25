@@ -18,11 +18,12 @@ import type { ChatRow } from "../../db/chats";
 import type { EngineProject } from "../../db/projects";
 import { insertLocalLink, localFollowersOf, localRootOf } from "../../db/local-orchestration";
 import { upsertChatMessagesBulk } from "../../db/messages";
+import { finishTurn, startTurn } from "../../db/turns";
 import type { Workspace } from "../../git/types";
 import { handoverQuestion } from "../../../../shared/agent-handover";
 import { LocalOrchestrationService } from "../service";
 import { RESULT_ROUNDS } from "../results";
-import { ELSEWHERE_BEGUN, type TaskDispatch } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_BEGUN, ELSEWHERE_WAITED_FOR, type TaskDispatch } from "@zeros/protocol/workspace-tools";
 import type {
   LocalCallerScope,
   LocalCreateWorkspaceInput,
@@ -1937,6 +1938,155 @@ describe("work for another computer", () => {
         service.elsewhereEnded(remote); await settled();
       }
       expect(ports.started.filter(row => row.chatId === "asks")).toEqual([]);
+    });
+
+    describe("and the chat here that gave it the work", () => {
+      /** "p" gave its work to "b", which hands it on and ends its turn. */
+      const handsOn = async (chatId = "b") => {
+        ports.upsertChat(chat(chatId, WS_A));
+        const sent = ok<{ turnId: string }>(await call(scope("p"), "message.send", { chat: chatId, message: "Benchmark it", notify: true }));
+        ports.setLive(chatId, sent.turnId); there("working"); await tool("session.create", input, `for-${chatId}`, chatId);
+        await over(chatId, sent.turnId);
+        return sent.turnId;
+      };
+      const over = async (chatId: string, turnId: string, status = "completed") => { ports.setLive(chatId, null); service.onTurnTerminal({ chatId, turnId, status }); await settled(); };
+      const notes = () => ports.steered.filter(row => row.chatId === "p").map(row => row.presentation?.localNote?.status);
+      /** The result comes, and "b" goes on with it. */
+      const result = async (chatId = "b") => { there("idle"); service.elsewhereEnded(remote); await settled(); const { turnId } = ports.started.filter(row => row.chatId === chatId).at(-1)!; ports.setLive(chatId, turnId!); return turnId!; };
+      const state = async (chatId = "b") => data<{ state: string }>(await tool("session.status", { sessionId: chatId })).state;
+      beforeEach(() => { ports.setLive("p", "turn-p"); });
+
+      it("hears once that it's done, when it really is", async () => {
+        const note = async () => [data<{ note?: string }>(await tool("session.status", { sessionId: "b" })).note, ok<{ note?: string }>(await call(scope("p"), "chat.status", { chat: "b" })).note];
+        await handsOn();
+        expect([notes(), await state(), await note()]).toEqual([[], "working", [ELSEWHERE_WAITED_FOR, ELSEWHERE_WAITED_FOR]]);
+        const turn = await result();
+        expect([notes(), await state(), await note()]).toEqual([[], "working", [undefined, undefined]]);
+        await over("b", turn);
+        expect([notes(), await state()]).toEqual([["completed"], "idle"]);
+        await over("b", "the-persons-own");
+        expect(notes()).toEqual(["completed"]);
+      });
+
+      it("waits through it, also while the person writes there, and gets the last answer", async () => {
+        const first = await handsOn();
+        const wait = (timeoutMs: number) => call(scope("p"), "chat.wait", { targets: [{ chat: "b", turn: first }], until: "done", timeoutMs });
+        expect(ok<{ timedOut: boolean }>(await wait(20)).timedOut).toBe(true);
+        ports.setLive("b", "persons"); expect(ok<{ timedOut: boolean }>(await wait(20)).timedOut).toBe(true);
+        await over("b", "persons"); expect(notes()).toEqual([]);
+        const turn = await result(); expect(ok<{ timedOut: boolean }>(await wait(20)).timedOut).toBe(true);
+        const row = (turnId: string, text: string, at: number) => {
+          startTurn({ chatId: "b", turnId, workspaceId: null, folder: "/repo", agentId: "claude", summary: null, startedAt: at, preSnapshot: null });
+          upsertChatMessagesBulk("b", [{ msgId: turnId, kind: "text", payload: JSON.stringify({ id: turnId, kind: "text", role: "user", text: "Go", createdAt: at }), createdAt: at },
+            { msgId: `${turnId}-a`, kind: "text", payload: JSON.stringify({ id: `${turnId}-a`, kind: "text", role: "agent", text, createdAt: at + 1 }), createdAt: at + 1 }]);
+          finishTurn("b", turnId, { endedAt: at + 2, stopReason: "end_turn", status: "completed", postSnapshot: null, files: [] });
+        };
+        row(first, "I'll be told.", 10); row(turn, "12% faster.", 20);
+        await over("b", turn);
+        const done = ok<{ timedOut: boolean; results: { turnId: string; final: { text?: string } | null }[] }>(await wait(20));
+        expect([done.timedOut, done.results[0]!.turnId, JSON.stringify(done.results[0]!.final)]).toEqual([false, first, expect.stringContaining("12% faster.")]);
+      });
+
+      it("hears it at once where nothing can start it again: a Stop, or Zeros has it off", async () => {
+        await handsOn(); service.onHumanStop("b"); await settled();
+        expect([notes(), await state()]).toEqual([["cancelled"], "idle"]);
+        await handsOn("c"); elsewhere.resultsCome.mockReturnValue(false); service.elsewhereSettled(); await settled();
+        expect([notes(), await state("c")]).toEqual([["cancelled", "completed"], "idle"]);
+      });
+
+      it("hears it after a restart, and when the last thing it waited for ended without a turn", async () => {
+        await handsOn();
+        service.close(); service = new LocalOrchestrationService(ports, { isKnownAgent: () => true });
+        service.elsewhereBack(null); await settled();
+        expect(notes()).toEqual([]);
+        // The person stopped the work there: no result, and no turn here.
+        elsewhere.read.mockResolvedValue({ state: "idle", revision: "2", messages: [], endedAt: Date.now(), stopped: true });
+        service.elsewhereEnded(remote); await settled();
+        expect([notes(), await state()]).toEqual([["completed"], "idle"]);
+      });
+
+      it("hears it after a restart that cut off the turn with the result", async () => {
+        await handsOn(); await result();
+        service.close(); ports.setLive("b", null); service = new LocalOrchestrationService(ports, { isKnownAgent: () => true });
+        expect(notes()).toEqual([]);
+        service.elsewhereBack(null); await settled();
+        expect([notes(), await state()]).toEqual([["completed"], "idle"]);
+      });
+
+      it("hears it after a day when no other place is left that could say so", async () => {
+        await handsOn(); elsewhere.available.mockReturnValue(false); elsewhere.resultsCome.mockReturnValue(false);
+        service.elsewhereSettled(); await settled();
+        expect([notes(), await state()]).toEqual([[], "working"]);
+        vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 24 * 60 * 60_000 }); onTestFinished(() => { vi.useRealTimers(); });
+        expect(await state()).toBe("idle");
+        service.elsewhereSettled(); await settled();
+        expect(notes()).toEqual(["completed"]);
+      });
+
+      it("hears that the person has to say something first, at the limit, and that it's over once they say no", async () => {
+        let answer!: (said: "yes" | "no" | null) => void;
+        ports.askToGoOn = vi.fn(() => new Promise<"yes" | "no" | null>(resolve => { answer = resolve; }));
+        (service as unknown as { results: { rounds: Map<string, number> } }).results.rounds.set("b", RESULT_ROUNDS);
+        await handsOn(); there("idle"); service.elsewhereEnded(remote); await settled();
+        expect([notes(), await state()]).toEqual([[], "needs_answer"]);
+        answer("no"); await settled();
+        expect([notes(), await state()]).toEqual([["completed"], "idle"]);
+      });
+
+      it("hears it also of a chat whose result comes after they said stop here", async () => {
+        const { rounds } = (service as unknown as { results: { rounds: Map<string, number> } }).results;
+        ports.askToGoOn = vi.fn(async () => "no" as const);
+        rounds.set("b", RESULT_ROUNDS); rounds.set("c", RESULT_ROUNDS); await handsOn();
+        const other = CHAT.replaceAll("6", "7"), ask = { state: "ask" as const, computer: "Server", repository: "website" };
+        elsewhere.send.mockImplementation(async (_draft, agreed) => agreed ? { ...begun, chatId: other } : ask); await handsOn("c");
+        there("idle"); service.elsewhereEnded(remote); await settled();
+        expect([notes(), await state(), await state("c")]).toEqual([["completed"], "idle", "working"]);
+        service.elsewhereEnded(remote.replace(CHAT, other)); await settled();
+        expect([vi.mocked(ports.askToGoOn).mock.calls.length, notes(), await state("c")]).toEqual([1, ["completed", "completed"], "idle"]);
+      });
+
+      it("isn't over at the limit once they say yes, and is when nobody can be asked", async () => {
+        const rounds = (service as unknown as { results: { rounds: Map<string, number> } }).results.rounds;
+        ports.askToGoOn = vi.fn(async () => "yes" as const);
+        rounds.set("b", RESULT_ROUNDS); await handsOn(); const turn = await result();
+        expect(notes()).toEqual([]);
+        await over("b", turn); expect(notes()).toEqual(["completed"]);
+        ports.askToGoOn = vi.fn(async () => null);
+        rounds.set("c", RESULT_ROUNDS); await handsOn("c"); there("idle"); service.elsewhereEnded(remote); await settled();
+        expect([notes(), await state("c")]).toEqual([["completed", "completed"], "idle"]);
+      });
+
+      describe("through one more chat", () => {
+        /** "p" gave its work to "mid", and that one to "b", which handed it on. */
+        beforeEach(async () => {
+          ports.upsertChat(chat("mid", WS_A)); ports.upsertChat(chat("b", WS_A));
+          const mid = ok<{ turnId: string }>(await call(scope("p"), "message.send", { chat: "mid", message: "Lead it", notify: true })).turnId;
+          ports.setLive("mid", mid); const b = ok<{ turnId: string }>(await call(scope("mid"), "message.send", { chat: "b", message: "Benchmark it", notify: true })).turnId;
+          ports.setLive("b", b); there("working"); await tool("session.create", input, "for-b", "b");
+          await over("b", b); await over("mid", mid);
+        });
+
+        it("hears it last, as the one between waits for it too", async () => {
+          expect([notes(), await state("mid")]).toEqual([[], "working"]);
+          await over("b", await result());
+          const woken = ports.started.filter(row => row.chatId === "mid").at(-1)!.turnId!;
+          expect(notes()).toEqual([]);
+          ports.setLive("mid", woken); await over("mid", woken);
+          expect([notes(), await state("mid")]).toEqual([["completed"], "idle"]);
+        });
+
+        it("hears it at once when the person stops the one between", async () => {
+          service.onHumanStop("mid"); await settled();
+          expect([notes(), await state("mid"), await state()]).toEqual([["cancelled"], "idle", "working"]);
+        });
+      });
+
+      it("hears of a chat that handed nothing elsewhere as ever", async () => {
+        ports.upsertChat(chat("b", WS_A));
+        const { turnId } = ok<{ turnId: string }>(await call(scope("p"), "message.send", { chat: "b", message: "Look", notify: true }));
+        await over("b", turnId);
+        expect([notes(), await state()]).toEqual([["completed"], "idle"]);
+      });
     });
 
     it("for a message into a chat there as for new work", async () => {

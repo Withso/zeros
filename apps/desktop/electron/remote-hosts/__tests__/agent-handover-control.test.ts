@@ -18,7 +18,7 @@ function setup() {
       { hostId: HOST, name: "Server", online: true, repositories: { web: ["read", "run-agent", "create-workspace"], docs: ["read"], app: ["read", "run-agent"] }, labels: { web: "website" } },
       { hostId: AWAY, name: "Mac mini", online: false, repositories: { web: ["read", "run-agent"] }, labels: {} },
     ],
-    takes: vi.fn(async () => true), carries: vi.fn(async () => true),
+    takes: vi.fn(async () => true), carries: vi.fn(async () => true), findsModels: vi.fn(async (): Promise<boolean | null> => true),
     operate: vi.fn(async () => ({ ok: true, result: { state: "ask" } })),
     read: vi.fn(async (_host: string, operation: string) => operation === "agents.list" ? { ok: true, result: { checkedAt: 1, agents: [
       { provider: "claude", installed: null, runtime: null, signIn: "signed-in", allowed: true, unavailable: [] },
@@ -75,7 +75,7 @@ describe("the model that an agent names", () => {
   const named = (model: string | null, more: object = {}) => { const { to } = draft(); return { action: "send", agreed: false, draft: draft({ to: { ...to, model } as never }), ...more }; };
 
   it("has to be one of that computer's own before the person is asked, by its exact ID", async () => {
-    const { ask, hosts } = setup(); models(hosts, has);
+    const { ask, hosts } = setup(); models(hosts, has); vi.mocked(hosts.findsModels).mockResolvedValue(false);
     for (const model of ["haiku", "claude-haiku", "Claude-Haiku-5-5", "claude-haiku-5-5[1m]"]) expect((await ask(named(model)))?.data).toEqual({ state: "failed",
       message: `Claude on Server has no model "${model}". It has: claude-haiku-5-5, claude-haiku-4-5. Without a model it takes its default.` });
     expect(hosts.operate).not.toHaveBeenCalled();
@@ -93,9 +93,23 @@ describe("the model that an agent names", () => {
     expect(hosts.operate).not.toHaveBeenCalled();
     expect(await said("claude-haiku-5-5", "high")).toMatchObject({ state: "ask", model: "Claude Haiku 5.5" });
     expect(vi.mocked(hosts.operate).mock.calls[0]![3]).toMatchObject({ handover: { to: { model: "claude-haiku-5-5", effort: "high" } } });
+    // By the efforts of the model that it is there, however the agent named it.
+    expect(await said("claude-haiku-5-5[1m]", "high")).toMatchObject({ state: "ask", model: "Claude Haiku 5.5" });
+    expect(await said("claude-haiku-5-5[1m]", "max")).toMatchObject({ state: "failed", message: expect.stringContaining('no effort "max". It has: low, high.') });
     // Nobody here knows its efforts, so that computer decides.
     models(hosts, null);
     expect(await said("claude-haiku-5-5", "max")).toMatchObject({ state: "ask" });
+  });
+
+  it("may be named with or without the mark for a long context, where that computer finds it so too", async () => {
+    const { ask, hosts } = setup(); models(hosts, { models: [...has.models, { id: "claude-opus-5-5[1m]", name: "Claude Opus 5.5" }] });
+    for (const [model, name] of [["claude-haiku-5-5[1m]", "Claude Haiku 5.5"], ["claude-opus-5-5", "Claude Opus 5.5"]]) expect((await ask(named(model!)))?.data).toMatchObject({ state: "ask", model: name });
+    expect(vi.mocked(hosts.findsModels).mock.calls).toEqual([[HOST], [HOST]]);
+    // What was signed and what they said yes to stays as the agent named it.
+    expect(vi.mocked(hosts.operate).mock.calls.map(([, , , params]) => (params as { handover: AgentHandover }).handover.to)).toMatchObject([{ model: "claude-haiku-5-5[1m]" }, { model: "claude-opus-5-5" }]);
+    expect((await ask(named("claude-opus[1m]")))?.data).toMatchObject({ state: "failed" });
+    vi.mocked(hosts.findsModels).mockRejectedValue(new Error("gone"));
+    expect((await ask(named("claude-opus-5-5")))?.data).toMatchObject({ state: "failed", message: expect.stringContaining("claude-opus-5-5[1m]") });
   });
 
   it("holds for work that this app carries for another computer too", async () => {

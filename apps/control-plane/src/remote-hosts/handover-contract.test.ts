@@ -23,7 +23,7 @@ describe("the handover contract", () => {
   it("has the same names, limits and fields as the computer's", () => {
     // Only a computer cuts a result and names its repositories.
     const theirs: Module = Object.fromEntries(Object.entries(server).filter(([name]) => !["agentHandoverResult", "agentHandoverRepositories"].includes(name)));
-    for (const name of ["AGENT_HANDOVER_CONTEXT", "AgentChatPlaceSchema", "AgentHandoverSchema", "agentHandoverMessage", "AGENT_HANDOVER_REFUSALS", "agentModelMissing", "agentEffortMissing"]) theirs[name] = document[name];
+    for (const name of ["AGENT_HANDOVER_CONTEXT", "AgentChatPlaceSchema", "AgentHandoverSchema", "agentHandoverMessage", "AGENT_HANDOVER_REFUSALS", "agentModelMissing", "agentEffortMissing", "agentModelThere"]) theirs[name] = document[name];
     for (const name of ["AGENT_HANDOVER_OVER_ACTION", "AGENT_HANDOVER_OVER_LABEL", "agentHandoverOver"]) theirs[name] = over[name];
     expect(Object.keys(mirror).sort()).toEqual(Object.keys(theirs).sort());
     for (const [name, value] of Object.entries(mirror)) {

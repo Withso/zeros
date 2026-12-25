@@ -248,8 +248,8 @@ export interface HostEnginePort {
   promptScopeAllowed?(scope: RemotePrincipal & { repositoryId: string }): boolean;
   /** `provider`: for a chat that isn't there yet. */
   agentAvailable?(chatId: string, provider?: string): Promise<boolean>;
-  /** Whether the provider has this model here. Yes as well while it hasn't listed any. With an `effort`: only once that is known to be one of the model's. */
-  modelOffered?(provider: string, modelId: string, effort?: string): Promise<boolean>;
+  /** The provider's own ID here for the model that an agent named. Null: it has none. The ID itself while it hasn't listed any. With an `effort`: only once that is known to be one of the model's. */
+  modelThere?(provider: string, modelId: string, effort?: string): Promise<string | null>;
   chatProvider?(chatId: string): string | null;
   /** The mode the chat's open session is in now, whatever the chat has saved. */
   runningMode?(chatId: string): string | null;
@@ -272,6 +272,8 @@ export interface HostEnginePort {
   busyForUpdate?(): boolean;
   /** Whether agents left something running that an update by itself waits for. */
   leftRunning?(): Promise<boolean>;
+  /** The same now, without the days after which an update at night goes ahead. */
+  leftSomething?(): Promise<boolean>;
   /**
    * Opens a terminal running the provider's own login, while `authorized`
    * holds. "busy" while another controller signs in to that provider;
@@ -520,7 +522,7 @@ export interface HostAdapterDeps {
   /** Whether an open app of somebody who `may` answer shows several questions at once; null while none is open. */
   showsQuestions?: (may: (session: RemotePrincipal) => boolean) => boolean | null;
   /** Zeros' own updates, where an updater manages this installation. */
-  update?: Pick<HostUpdate, "show" | "start" | "cancel">;
+  update?: Pick<HostUpdate, "show" | "start" | "cancel" | "follow">;
   digest?: (canonical: string) => string;
   now?: () => number;
   newId?: () => string;
@@ -601,6 +603,9 @@ type Turn = {
   editAtStart: boolean;
   approvals?: TurnApprovals;
 };
+
+/** How long nothing may have run before an update that nobody pressed for. */
+const UPDATE_QUIET_MS = 5 * 60_000;
 
 /** `expiresAt` is fixed when the prompt is raised and nothing extends it, a reconnect included. */
 type Pending = RemotePendingAnswer & {
@@ -691,6 +696,7 @@ export class HostAdapter {
   private detachOwner?: () => void;
   private readonly localPriority = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly turns = new Map<string, Turn>();
+  private turnEndedAt = -Infinity;
   private readonly pending = new Map<string, Pending>();
   private readonly starting = new Map<string, Array<() => void>>();
   /** Creates this run started and has not finished; reconciliation leaves them alone. */
@@ -1725,6 +1731,12 @@ export class HostAdapter {
   }
 
   async leftRunning(): Promise<boolean> { return await this.deps.port.leftRunning?.() ?? false; }
+
+  /** A moment in the middle of a day for an update that nobody pressed for. Right after an answer the next message often comes. */
+  async quietForUpdate(): Promise<boolean> {
+    const quiet = () => this.idleForUpdate() && Math.abs(this.now() - this.turnEndedAt) >= UPDATE_QUIET_MS;
+    return quiet() && !await this.deps.port.leftSomething?.() && quiet();
+  }
 
   get outstandingEdits(): number {
     return this.editing.size;
@@ -3038,9 +3050,10 @@ export class HostAdapter {
     // What takes time comes first: between the decision and the start of work in a chat that is there, nothing can change.
     const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId &&
       (!carried || (handover.from.chat.at === "computer" && handovers.workedIn(chatId, handover.from.chat.computerId, sender.accountId ?? "")));
-    const available = (!port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider)) &&
-      // Which model an effort without one would be for, nobody knows here.
-      (to.kind === "chat" || (to.model === null ? to.effort === null : port.modelOffered ? await port.modelOffered(to.provider, to.model, to.effort ?? undefined) : to.effort === null));
+    const ready = !port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider);
+    const model = to.kind === "chat" || to.model === null || !ready ? null : port.modelThere ? await port.modelThere(to.provider, to.model, to.effort ?? undefined) : to.effort === null ? to.model : null;
+    // Which model an effort without one would be for, nobody knows here.
+    const available = ready && (to.kind === "chat" || (to.model === null ? to.effort === null : model !== null));
     this.assertAccess(session, "run-agent", place, destination);
     this.assertAccess(session, "read", place, destination);
     // Its number names the new chat, so it can't be one that somebody made otherwise.
@@ -3066,7 +3079,7 @@ export class HostAdapter {
     if (!available || modeId === undefined || !from.success || fresh?.name != null ||
         (to.kind === "new-chat" && !HostModelIdSchema.nullable().safeParse(to.model).success))
       return { state: "refused", reason: "not-possible" };
-    const choice = { ...(to.kind === "chat" ? saved : undefined), modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : to.model, ...(to.kind === "new-chat" && to.effort && { effort: to.effort }) } as HostPromptChoice;
+    const choice = { ...(to.kind === "chat" ? saved : undefined), modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : model, ...(to.kind === "new-chat" && to.effort && { effort: to.effort }) } as HostPromptChoice;
     if (!known) handovers.arrive(handover, this.now(), { repositoryId, workspaceId: destination });
     if (answer.decision === "ask" && (!agreed || !known)) return { state: "ask" };
     const start = (workspaceId: string, target: WorkspaceTarget): AgentHandoverResult => {
@@ -3316,7 +3329,7 @@ export class HostAdapter {
       }
     }
     for (const [id, pending] of this.pending) if (pending.turnId === turnId) this.pending.delete(id);
-    this.turns.delete(turnId);
+    if (this.turns.delete(turnId)) this.turnEndedAt = this.now();
   }
 
   private trustedBinding(workspaceId: string, archived = false): RemoteWorkspaceBinding | undefined {
@@ -3355,7 +3368,7 @@ export class HostAdapter {
     }
     if (operation === "hostUpdate.start" || operation === "hostUpdate.cancel") {
       if (!this.managesAgents(session)) throw new AccessChanged("capability-not-granted");
-      const done = operation === "hostUpdate.start" ? this.deps.update?.start() : this.deps.update?.cancel();
+      const done = operation === "hostUpdate.start" ? (params as { byItself?: true }).byItself ? this.deps.update?.follow() : this.deps.update?.start() : this.deps.update?.cancel();
       if (!done) throw new HostFailure("host-operation-failed");
       return done;
     }

@@ -2366,6 +2366,7 @@ export class WorkspaceService {
       fresh?: boolean;
       affectedFrames?: string[];
       knownPages?: DesignPageHashes;
+      insideMutation?: boolean;
       includeComponentIdentity?: boolean;
     } = {},
   ) {
@@ -2387,7 +2388,7 @@ export class WorkspaceService {
       return current;
     const request = (async () => {
       const snapshot = options.affectedFrames && hostLocalResources && !remote
-        ? await readDesignMutationSnapshot(root, options.affectedFrames, options.knownPages, { includeComponentIdentity: options.includeComponentIdentity })
+        ? await readDesignMutationSnapshot(root, options.affectedFrames, options.knownPages, { insideMutation: options.insideMutation, includeComponentIdentity: options.includeComponentIdentity })
         : await readDesignWorkspaceSnapshot(root, { writeBack, includeComponentIdentity: options.includeComponentIdentity });
       // The directory this desktop's canvas shows, for prompt change polling.
       if (!remote) noteDesignSnapshotDirectory(root, designDirectory);

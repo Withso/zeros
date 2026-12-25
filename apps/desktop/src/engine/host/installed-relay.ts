@@ -144,7 +144,11 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
   const over = new AbortController();
   let removed = false;
-  const enrolled = new EnrolledHost({ signal: over.signal, say: line => process.stderr.write(`${line}\n`), removed() { removed = true; requestStop(); } });
+  const pairing = {
+    busy: () => ingress.authority.review() !== undefined,
+    invite: async () => ingress.authority.invite(await ingress.publish(), "pair", "required"),
+  };
+  const enrolled = new EnrolledHost({ signal: over.signal, pairing, say: line => process.stderr.write(`${line}\n`), removed() { removed = true; requestStop(); } });
   const service = await serveHost(hostServeSteps({
     root, expectRoot,
     directory: enrolled.directory, handovers: enrolled.handovers,
@@ -214,6 +218,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const relay: RelayPairingAdmin = {
     invite: async mode => ingress.authority.invite(await ingress.publish(), mode),
     inviting: id => ingress.authority.inviting(id),
+    listen: () => enrolled.adding?.listen() ?? null,
     review: () => ingress.authority.review(),
     approve(pairingId, code, input) {
       const offer = ingress.authority.review();

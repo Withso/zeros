@@ -251,7 +251,7 @@ export class DesignEngine {
 
   private async readDesignSnapshot(workspace: Workspace, options: {
     root?: string; writeBack?: boolean; designDirectory?: string; hostLocalResources?: boolean; fresh?: boolean;
-    affectedFrames?: string[]; knownPages?: Parameters<typeof readDesignMutationSnapshot>[2]; includeComponentIdentity?: boolean;
+    affectedFrames?: string[]; knownPages?: Parameters<typeof readDesignMutationSnapshot>[2]; insideMutation?: boolean; includeComponentIdentity?: boolean;
   } = {}): Promise<Snapshot> {
     const root = options.root ?? workspace.path;
     const writeBack = options.writeBack ?? false;
@@ -264,7 +264,7 @@ export class DesignEngine {
     if (current && !options.fresh && this.joins(current, epoch)) return current;
     const request = (async () => {
       const snapshot = options.affectedFrames && hostLocalResources
-        ? await readDesignMutationSnapshot(root, options.affectedFrames, options.knownPages, { includeComponentIdentity: options.includeComponentIdentity })
+        ? await readDesignMutationSnapshot(root, options.affectedFrames, options.knownPages, { insideMutation: options.insideMutation, includeComponentIdentity: options.includeComponentIdentity })
         : await readDesignWorkspaceSnapshot(root, { writeBack, includeComponentIdentity: options.includeComponentIdentity });
       noteDesignSnapshotDirectory(root, designDirectory);
       return {

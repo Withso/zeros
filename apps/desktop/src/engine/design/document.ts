@@ -153,7 +153,7 @@ export { designDirectoryNameFor } from "./directory-registry";
 export { createDesignPage, deleteDesignPage, renameDesignPage } from "./page-lifecycle";
 export { type DesignCanvasFrame,type DesignElementOffset,type DesignFrameChange,type DesignFrameDocument,type DesignFrameGeometry,type DesignFrameRenderIdentity,type DesignFrameRenderSource,type DesignFrameRestorePoint,type DesignFrameSelectionIdentity,type DesignFrameSummary,type DesignFrameTreeNode,type DesignLintReport,type DesignLintSeverity,type DesignLintViolation,type DesignMutationResult,type DesignSourceSpan,type DesignTokenMutationResult,type DesignTokenSummary,type DesignTokensDocument,type DesignWorkspaceSnapshot } from "./document-model";
 export { DESIGN_TOKENS_FILE,DESIGN_TRANSACTION_JOURNAL_FILE,commitDesignWebDocumentState,designTransactionJournalPath,designTransactionRecoveryDirectory,designWebDocumentId,readDesignWebDocumentState,recoverDesignStorageForArchive,recoverPendingDesignTransaction } from "./document-transactions";
-export { captureDesignFrameRestorePoint,createDesignFrame,createDesignFrameWithRestorePoint,designFrameCreateBatchesForTests,deleteDesignFrame,designFrameComponentUsage,duplicateDesignFrame,healDesignOids,listDesignFrames,moveDesignFrameGeometries,readDesignFrameRenderIdentityFromSource,renameDesignFrame,replaceDesignFrameFromHistory,restoreDesignFrame,restoreDesignFrameChanges,sameDesignFrameRestorePoint,transferDesignNode,updateDesignFrameGeometry } from "./frame-lifecycle";
+export { captureDesignFrameRestorePoint,createDesignFrame,createDesignFrameWithRestorePoint,designFrameCreateBatchesForTests,deleteDesignFrame,designFrameComponentUsage,duplicateDesignFrame,hasDesignFrame,healDesignOids,listDesignFrames,moveDesignFrameGeometries,readDesignFrameRenderIdentityFromSource,renameDesignFrame,replaceDesignFrameFromHistory,restoreDesignFrame,restoreDesignFrameChanges,sameDesignFrameRestorePoint,transferDesignNode,updateDesignFrameGeometry } from "./frame-lifecycle";
 export { stripNonDesignOidsForRender } from "./node-identities";
 export { DesignRenderBudgetError } from "./render-budget";
 export {
@@ -1239,7 +1239,7 @@ function designNavigationView(metadata: Pick<DesignCatalogSnapshot, "pages" | "f
   return view;
 }
 
-const MAX_MUTATION_SNAPSHOT_FILES = 16;
+export const MAX_MUTATION_SNAPSHOT_FILES = 16;
 /** Acknowledgements waiting for the lock share one read once it is admitted:
  * each joined only after its own write committed, so the shared read is
  * fresh for every one of them, and it prepares the union of their frames. */
@@ -1256,8 +1256,18 @@ export function designMutationSnapshotReadsForTests(): number {
  * Legacy documents retain the aggregate contract; metadata races re-read
  * authoritatively instead of turning an applied write into an apparent failure. */
 export async function readDesignMutationSnapshot(workspacePath: string, files: readonly string[],
-  knownPages?: DesignPageHashes, options: { includeComponentIdentity?: boolean } = {}): Promise<DesignWorkspaceSnapshot> {
+  knownPages?: DesignPageHashes, { insideMutation, ...options }: { includeComponentIdentity?: boolean; insideMutation?: boolean } = {}): Promise<DesignWorkspaceSnapshot> {
   if (files.length > MAX_MUTATION_SNAPSHOT_FILES) return readDesignWorkspaceSnapshot(workspacePath, options);
+  const read = (names: Iterable<string>, known: DesignPageHashes[] | undefined, admitted?: () => void) => withDocumentWrite(workspacePath, async () => {
+    admitted?.();
+    mutationSnapshotReads++;
+    return (await readDesignNavigationSnapshotUnlocked(workspacePath, [...names], { known, ...options })).snapshot;
+  }).catch((error: unknown) => {
+    if (!(error instanceof DesignCatalogError)) throw error;
+    return readDesignWorkspaceSnapshot(workspacePath, options);
+  });
+  // A shared read may wait for the mutation that would wait for it here.
+  if (insideMutation) return read(files, knownPages && [knownPages]);
   const key = JSON.stringify([path.resolve(workspacePath), designDirectoryNameFor(workspacePath), knownPages ? "page-scoped" : "complete",
     ...(options.includeComponentIdentity ? ["component-identity"] : [])]);
   const open = mutationSnapshotBatches.get(key);
@@ -1271,14 +1281,7 @@ export async function readDesignMutationSnapshot(workspacePath: string, files: r
   mutationSnapshotBatches.set(key, batch);
   batch.snapshot = (async () => {
     try {
-      return await withDocumentWrite(workspacePath, async () => {
-        batch.sealed = true;
-        mutationSnapshotReads++;
-        return (await readDesignNavigationSnapshotUnlocked(workspacePath, [...batch.files], { known: batch.known, ...options })).snapshot;
-      });
-    } catch (error) {
-      if (!(error instanceof DesignCatalogError)) throw error;
-      return readDesignWorkspaceSnapshot(workspacePath, options);
+      return await read(batch.files, batch.known, () => { batch.sealed = true; });
     } finally {
       if (mutationSnapshotBatches.get(key) === batch) mutationSnapshotBatches.delete(key);
     }

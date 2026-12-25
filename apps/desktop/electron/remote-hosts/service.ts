@@ -1,5 +1,6 @@
 import type { ConsentDecision, DeviceQuestion } from "../../src/engine/host/admin-channel";
 import type { GithubDialog } from "./github-dialog";
+import type { ComputersFollow, ComputersFollowDeps } from "./computers-follow";
 import type { GithubStandings, GithubStandingsDeps } from "./github-standings";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
@@ -316,10 +317,12 @@ export interface RemoteHostsServiceDeps {
   handouts?: Pick<HandoutCarrier, "connected" | "again" | "gone" | "frame" | "press">;
   /** Lets programs on the person's own computers use GitHub as them. */
   github?: Pick<GithubStandings, "connected" | "used" | "first" | "shown">;
+  /** Has the person's own computers follow this app's version. */
+  follow?: Pick<ComputersFollow, "connected">;
   /** For work that chats on this Mac handed on: a turn ended in a chat there, and the line to that computer is up. */
   handedOn?: { ended(hostId: string, workspaceId: string, chatId: string): void; back(hostId: string): void };
   /** What the person's computers ask about work of an agent in Cloud. */
-  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "goesOn" | "has" | "press" | "seated" | "listed">;
+  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "goesOn" | "has" | "press" | "seated" | "listed" | "computerBack">;
   consent?: {
     devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
@@ -1386,16 +1389,18 @@ export class RemoteHostsService {
     this.deps.cloudQuestions?.seated();
   }
 
+  /** What a computer offers. An older one has no such list. Null: it can't be read now, which says nothing. */
+  private async offers(hostId: string) {
+    const caller = this.ownerCaller(), reply = caller ? await this.read(caller, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}) : refuse("feature-off");
+    if (!reply.ok && reply.reason !== "not-available") return null;
+    const catalog = reply.ok ? OperationCatalogSchema.safeParse(reply.result).data : undefined;
+    return (names: readonly string[], revision: number) => !!catalog && names.every(name => catalog.operations.some(row => row.operation === name && row.state === "available" && row.revision >= revision));
+  }
+
   /** The person's computers for work that an agent hands over. Empty while nobody is admitted, or their role is read again. */
   handoverHosts(): HandoverHosts & Pick<HandoutCarrierDeps, "owners" | "dates"> & { asks: HandoutCarrierDeps["offers"] } {
     const as = <T>(run: (caller: RemoteHostsCaller) => Promise<T>) => { const caller = this.ownerCaller(); return caller ? run(caller) : Promise.resolve(refuse("feature-off")); };
-    /** What it offers. An older one has no such list. Null: it can't be read now, which says nothing. */
-    const offers = async (hostId: string) => {
-      const reply = await as(caller => this.read(caller, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}));
-      if (!reply.ok && reply.reason !== "not-available") return null;
-      const catalog = reply.ok ? OperationCatalogSchema.safeParse(reply.result).data : undefined;
-      return (names: readonly string[], revision: number) => !!catalog && names.every(name => catalog.operations.some(row => row.operation === name && row.state === "available" && row.revision >= revision));
-    };
+    const offers = (hostId: string) => this.offers(hostId);
     const work = ["agent.handover", "agent.handoverApart"];
     return {
       list: () => {
@@ -1404,6 +1409,7 @@ export class RemoteHostsService {
       },
       takes: async hostId => (await offers(hostId))?.(work, 1) ?? null,
       carries: async hostId => (await offers(hostId))?.(work, 2) ?? null,
+      findsModels: async hostId => (await offers(hostId))?.(work, 3) ?? null,
       asks: async hostId => {
         const has = await offers(hostId);
         return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3), ends: has(["handout.open"], 4) } : null : undefined;
@@ -1427,6 +1433,15 @@ export class RemoteHostsService {
       show: async hostId => await this.sessions.get(hostId)?.githubThere(),
       allow: async (hostId, project) => await this.sessions.get(hostId)?.letGithub(project) ?? false,
       agreed: async (hostId, repository, ask) => await this.sessions.get(hostId)?.agreedGithub(repository, ask) ?? false,
+    };
+  }
+
+  /** The person's computers for {@link ComputersFollow}. */
+  followHosts(): ComputersFollowDeps["hosts"] {
+    return {
+      connected: () => [...this.sessions.keys()],
+      show: async hostId => (await this.offers(hostId))?.(["hostUpdate.start"], 2) ? await this.sessions.get(hostId)?.updateThere() ?? null : null,
+      follow: async hostId => { await this.sessions.get(hostId)?.followApp(); },
     };
   }
 
@@ -1839,7 +1854,9 @@ export class RemoteHostsService {
     void this.checkHistory(hostId);
     void this.deps.handouts?.connected(hostId).catch(() => {});
     void this.deps.github?.connected(hostId);
+    void this.deps.follow?.connected(hostId);
     this.deps.handedOn?.back(hostId);
+    this.deps.cloudQuestions?.computerBack();
     return { ok: true };
   }
 
@@ -1875,7 +1892,10 @@ export class RemoteHostsService {
       // A computer nobody enrolled answers for no organization.
       void this.learnOrganization(hostId, access.machine?.kind ?? "personal");
       this.personNamed(hostId, access);
-      if (this.sessions.has(hostId)) void this.deps.github?.connected(hostId);
+      if (this.sessions.has(hostId)) {
+        void this.deps.github?.connected(hostId);
+        void this.deps.follow?.connected(hostId);
+      }
       if (this.history.prohibits(hostId) !== before[0] || this.organizations.get(hostId) !== before[1]) this.publish();
       else this.watchExpiry();
     }
