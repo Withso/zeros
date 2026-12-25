@@ -262,7 +262,7 @@ export function designComputedFunction(value: string): string | undefined {
 /** "Reset", or what it removes when that is a whole shorthand. */
 function removalText(property: string, declared: string, action: "Reset" | "Clear"): string {
   return declared === property || !designStyleShorthands(property).includes(declared)
-    ? declared === property ? action : `${action}s ${declared}`
+    ? action
     : `${action}s ${declared} on all sides`;
 }
 
@@ -306,6 +306,9 @@ function originOfStyle(
   key = property,
 ): DesignStyleOrigin {
   const own = ownStyle(style, oid);
+  // `border` or `font` says more than this one value, so taking it away
+  // would take the rest too.
+  const partOnly = key !== property && !designStyleShorthands(property).includes(key);
   if (own) {
     const replaced = style.replaced;
     if (!replaced) {
@@ -320,7 +323,7 @@ function originOfStyle(
       const computed = designComputedFunction(style.value);
       // Only the style attribute: the editor removes its declaration exactly.
       // A computed value is edited in CSS, so the card offers that instead.
-      if (style.scope === "inline" && !computed) card.clear = { properties: [key], text: removalText(property, key, "Clear") };
+      if (style.scope === "inline" && !computed && !partOnly) card.clear = { properties: [key], text: removalText(property, key, "Clear") };
       return withWritten({ kind: "set-here", from: "this layer", card }, style.value, computed);
     }
     const declared = style.declared ?? key;
@@ -333,7 +336,7 @@ function originOfStyle(
           text: `${tokenPhrase(replaced.value, replaced.tokens, (name, resolved) => `${name} (${resolved})`)} from ${fromPhrase(sourceOf(replaced, context))}`,
         },
       ],
-      reset: { properties: [declared], text: removalText(property, declared, "Reset") },
+      ...(partOnly ? {} : { reset: { properties: [declared], text: removalText(property, declared, "Reset") } }),
     };
     const themes = themesOf(style, context);
     if (themes) card.themes = themes;

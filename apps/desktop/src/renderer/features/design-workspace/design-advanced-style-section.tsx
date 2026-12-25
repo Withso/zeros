@@ -4,6 +4,8 @@ import { Minus, Plus } from "./design-icons";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 import { Input } from "../../shared/ui/primitives";
+import { designInputResetsOnAltBackspace, useDesignFieldOverlays } from "./design-field-overlays";
+import { useDesignFieldOrigin } from "./design-field-origins";
 import { designCssPropertySuggestions } from "./design-computed-css";
 import { InspectorIconButton, InspectorSection } from "./design-inspector-kit";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
@@ -50,16 +52,20 @@ function WrittenStyleField({ property, value, disabled, onCommit }: {
 }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
+  const overlays = useDesignFieldOverlays();
+  const { hidden } = useDesignFieldOrigin(property);
+  const skipRef = useRef(false);
   const next = draft.trim();
   const accepted = !next || designAdvancedDeclarationSupport(property, next).value;
   const settle = () => {
-    if (!accepted || next === value) setDraft(value);
+    if (skipRef.current) skipRef.current = false;
+    else if (!accepted || next === value) setDraft(value);
     else onCommit(next || null);
   };
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2" data-design-filter-out={hidden ? "" : undefined}>
       <span className="text-fg2 min-w-0 flex-1 truncate text-xs">{property}</span>
-      <div className="zd-field min-w-0 flex-1">
+      <div className="zd-field min-w-0 flex-1" data-design-style-property={property} data-design-field-label={property}>
         <Input
           aria-label={property}
           aria-invalid={!accepted}
@@ -74,6 +80,13 @@ function WrittenStyleField({ property, value, disabled, onCommit }: {
             if (event.key === "Enter") {
               event.preventDefault();
               settle();
+            } else if (event.key === "Backspace" && event.altKey && !event.metaKey && !event.ctrlKey && designInputResetsOnAltBackspace(event.currentTarget)) {
+              event.preventDefault();
+              skipRef.current = true;
+              setDraft(value);
+              const input = event.currentTarget;
+              input.blur();
+              overlays.resetField(input);
             } else if (event.key === "Escape" && draft !== value) {
               event.preventDefault();
               event.stopPropagation();
