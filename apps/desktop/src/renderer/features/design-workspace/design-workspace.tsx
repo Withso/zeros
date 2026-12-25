@@ -38,6 +38,7 @@ import { designRuntimeFrameState, useDesignRuntimeStore } from "./state/design-r
 import { markDesignHistoryPortal } from "./state/design-history-commands";
 import { clearDesignHistoryPresentation, useDesignHistoryPresentation, useDesignHistorySelection } from "./state/design-history-presentation";
 import { selectDesignFrame, selectDesignTargets } from "./state/design-selection";
+import { readDesignCardAhead } from "./design-card-around";
 import { deleteDesignFrameCached, waitForPendingDesignEdits } from "./state/design-workspace-cache";
 import {
   bindDesignWorkspacePages,
@@ -455,15 +456,23 @@ export function DesignWorkspaceColumn({
   const inspectorSelection = inspectorSelectionPresented ? liveInspectorSelection : heldInspectorSelection.current.selection;
   const inspectorSettlingRef = useRef(false);
   inspectorSettlingRef.current = !inspectorSelectionPresented;
+  const readCardAheadRef = useRef<() => Promise<void> | null>(() => null);
+  readCardAheadRef.current = () => workspaceId && styleCardShown && selectedFrame && selectedNodeIds.length === 1
+    ? readDesignCardAhead({ workspaceId, frame: selectedFrame, nodeId: selectedNodeIds[0]! }) : null;
   useEffect(() => {
     if (inspectorSelectionPresented) return;
     // After the frame that paints the outline: a timer set in a frame
     // callback runs once that frame is on screen.
-    let timer = 0;
+    let timer = 0, gone = false;
+    const present = () => { if (!gone) setPresentedInspectorSelectionKey(inspectorSelectionKey); };
     const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => setPresentedInspectorSelectionKey(inspectorSelectionKey), 0);
+      timer = window.setTimeout(() => {
+        const reading = readCardAheadRef.current();
+        if (reading) void reading.then(present);
+        else present();
+      }, 0);
     });
-    return () => { cancelAnimationFrame(frame); window.clearTimeout(timer); };
+    return () => { gone = true; cancelAnimationFrame(frame); window.clearTimeout(timer); };
   }, [inspectorSelectionKey, inspectorSelectionPresented]);
 
   // A freshly provisioned design surface is ready when its first exact-key

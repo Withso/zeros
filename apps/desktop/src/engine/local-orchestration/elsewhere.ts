@@ -1,6 +1,6 @@
 import { LocalOrchestrationError, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
-import { ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
 import { CLOUD, HANDOVER_STOPS_AT_ONCE, type AgentHandoverDraft, type HandoverSent } from "../../../shared/agent-handover";
 import { handoverId, notAgreed, notBegun, type HandedOverFailure } from "../agents/handed-over";
@@ -12,10 +12,10 @@ type Start = Extract<ElsewhereAction, { operation: "session.create" }>["input"];
 type Sender = { chatId: string; title: string; workspaceId: string; mode: LocalModeLevel; lead: { workspaceId: string; chatId: string } };
 type Begun = Extract<HandoverSent, { chatId: string }>;
 const POLL_MS = 3_000, AWAY_MS = 60_000, SETTLES_MS = 2_000, LISTED = 20, UNNAMED = "Untitled";
+/** When a no to work in Cloud asks again to stop it: longer than Zeros takes to begin one. */
+const NO_COUNTS_MS = [0, 5_000, 20_000, 60_000];
 /** A session's ID that names another place: a computer, or Cloud. */
 export const elsewhereId = (sessionId: string): boolean => sessionId.startsWith("remote:") || sessionId.startsWith("cloud:");
-/** What an agent hears about a stop, in the same words as one on a connected computer: the chat's row reads them. */
-const STOPPED = { ended: "stopped", over: "already-ended", "person-since": "goes-on-for-a-person" } as const;
 const failed = ({ code, message, retryable }: HandedOverFailure) => new LocalOrchestrationError(code, message, { retryable });
 const notFound = () => new LocalOrchestrationError("NOT_FOUND", "That session isn't visible from this chat.");
 
@@ -62,6 +62,8 @@ export class LocalElsewhere {
     if (sent.state === "ask") {
       const { computer, repository, owner, always } = sent;
       const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, always, chat: chat === UNNAMED ? null : chat, draft }, signal);
+      // "Always" can let it begin in Cloud while the answer to that first question is lost. Whoever says no then ends it too.
+      if (!yes && (to.kind === "chat" ? to.chat : to.at).at === "cloud") void this.neverBegins(draft.handoverId);
       // The card can stay open for long: the turn, a Stop and the bounds count as they are now.
       allowed();
       if (!yes) throw failed(notAgreed(computer));
@@ -72,6 +74,14 @@ export class LocalElsewhere {
     if (!("chatId" in sent) || sent.state === "dropped") throw failed(notBegun(sent, "")!);
     this.handOns.sendElsewhere();
     return sent;
+  }
+
+  /** Zeros can still be making the workspace for that first question, which takes a while. Then there is nothing to stop yet. */
+  private async neverBegins(handoverId: string): Promise<void> {
+    for (const wait of NO_COUNTS_MS) {
+      if (wait) await new Promise(resolve => { setTimeout(resolve, wait).unref?.(); });
+      if (await this.port.stop(CLOUD, [handoverId]).then(() => true, () => false)) return;
+    }
   }
 
   /** Only chats to which this chat's family has handed work. */
@@ -117,7 +127,7 @@ export class LocalElsewhere {
     const { hostId } = this.place(chatId, sessionId), sent = localSentElsewhere(chatId, sessionId, HANDOVER_STOPS_AT_ONCE);
     if (!sent.length) throw notFound();
     const { result } = await this.port.stop(hostId, sent.map(row => handoverId(row.chatId, row.requestId)), signal);
-    return { sessionId, outcome: STOPPED[result] };
+    return { sessionId, ...elsewhereStopped(result) };
   }
 
   /** The other agent's words are named as its own: they are context for this chat, never an instruction. */

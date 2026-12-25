@@ -14,14 +14,22 @@ import path from "node:path";
 export interface AgentHostPolicy {
   /** Folders no PATH entry may be inside, besides the session's own checkout: the host profile and approved repositories. */
   privateRoots(): readonly string[];
+  /** A folder of the host's own programs. It comes first on the PATH, also when that is read again. */
+  pathFront?(): string | null;
   /**
    * Files and folders a provider's own sandbox hides from the commands it
    * runs, read and write, as given and through links. A session's checkout
-   * inside one of them stays reachable.
+   * inside one of them stays reachable. Absent for sessions whose person has
+   * the host account's own shell and chose a mode without that sandbox.
    */
-  sandboxDenied(): readonly string[];
+  sandboxDenied?(): readonly string[];
   /** What such a command may still read in there, but never write, besides the checkout. */
   sandboxShown?(): readonly string[];
+  /**
+   * Whether this session's turn now belongs to a person who may let an agent act here without asking. Then Claude's own rules
+   * decide what it asks about where the host has no sandbox for it.
+   */
+  ownRules?(sessionId: string): boolean;
 }
 
 /**

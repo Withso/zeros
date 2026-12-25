@@ -100,8 +100,10 @@ it("waits longer after each lost connection in a row, and starts over once a pic
   const page = await canvas(150, 4);
   /** Seconds until the page asks again. */
   const pause = async () => {
+    // Groups already in line still leave right after a loss.
+    await vi.advanceTimersByTimeAsync(1_000);
     const before = engine.requests.length;
-    let seconds = 0;
+    let seconds = 1;
     while (engine.requests.length === before && seconds < 300) { await vi.advanceTimersByTimeAsync(1_000); seconds++; }
     return seconds;
   };

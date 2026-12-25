@@ -1,3 +1,4 @@
+import { withoutOwnGitLogin } from "../../../git-login";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
@@ -6,6 +7,8 @@ const native = vi.hoisted(() => ({
   threads: [] as Array<Record<string, unknown>>,
   runTurn: vi.fn(),
   request: vi.fn(),
+  resumed: [] as string[],
+  respond: vi.fn(),
   dispose: vi.fn(async () => {}),
 }));
 
@@ -20,6 +23,11 @@ vi.mock("../app-server", () => ({
         native.threads.push(params);
         return { threadId: "thread-host", model: "gpt-5.5", raw: {} };
       },
+      resumeThread: async ({ threadId }: { threadId: string }) => {
+        native.resumed.push(threadId);
+        return { threadId, model: "gpt-5.5", raw: {} };
+      },
+      respondToPermission: native.respond,
       runTurn: native.runTurn,
       interruptTurn: vi.fn(async () => {}),
       request: native.request,
@@ -39,7 +47,7 @@ vi.mock("../../session-paths", () => ({
 }));
 
 import { CodexAppServerAdapter, modePolicyFor } from "../app-server-adapter";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { codexHostSandboxArgs } from "../host-sandbox";
@@ -50,7 +58,7 @@ const notify = (method: string, params: unknown) => native.listeners.get(method)
 const DENIED = ["/host/profile", "/home/person/.netrc"];
 
 beforeEach(() => {
-  native.listeners.clear(); native.dispose.mockClear(); native.boots.length = 0; native.threads.length = 0;
+  native.listeners.clear(); native.dispose.mockClear(); native.boots.length = 0; native.threads.length = 0; native.resumed.length = 0; native.respond.mockClear();
   native.runTurn.mockReset().mockImplementation(async (_params, options) => {
     options.onTurnStarted("turn-1", "inProgress");
     notify("turn/started", { threadId: "thread-host", turn: { id: "turn-1", status: "inProgress" } });
@@ -62,14 +70,14 @@ beforeEach(() => {
 });
 afterEach(async () => { await Promise.all(adapters.splice(0).map(adapter => adapter.dispose())); });
 
-async function turn(host: boolean, mode: string) {
+async function turn(host: boolean | "open", mode: string, env: Record<string, string> = {}) {
   const adapter = new CodexAppServerAdapter({
     projectRoot: "/tmp/proj", mcpServers: [], sessionDirRoot: "/tmp/sessions",
     emit: { onSessionUpdate: vi.fn(), onPermissionRequest: vi.fn(), onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
-    ...(host ? { personAnswersPermissions: true, hostSandboxDenied: () => DENIED } : {}),
+    ...(host ? { personAnswersPermissions: true, onHost: true, ...(host !== "open" && { hostSandboxDenied: () => DENIED }) } : {}),
   });
   adapters.push(adapter);
-  const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: mode } });
+  const { session } = await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: mode, ...env } });
   await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] });
   return { boot: native.boots.at(-1)!, thread: native.threads.at(-1)!, turn: native.runTurn.mock.calls.at(-1)![0] as Record<string, unknown> };
 }
@@ -91,6 +99,36 @@ describe("a remote host's Codex sandbox", () => {
       expect(params.permissions).toBe(profile);
     });
 
+  it("runs Full access as in Local for a person who chose it, but keeps the Git login it was given", async () => {
+    const { boot, thread, turn: params } = await turn("open", "full-access", withoutOwnGitLogin());
+    expect(thread).toMatchObject({ sandbox: "danger-full-access", approvalPolicy: "never" });
+    expect(params).toMatchObject({ sandboxPolicy: { type: "dangerFullAccess" }, approvalPolicy: "never" });
+    expect([thread, params].some(sent => "permissions" in sent)).toBe(false);
+    const args = (boot.configArgs as string[]).join("\n");
+    expect(args).toContain("shell_environment_policy.set=");
+    expect(args).not.toContain("default_permissions");
+  });
+
+  it("asks the person in Approve for me about a patch that Codex asks about", async () => {
+    const asked = async (method: string, params: object) => {
+      const onPermissionRequest = vi.fn(), respondToPermission = vi.fn();
+      const adapter = new CodexAppServerAdapter({
+        projectRoot: "/tmp/proj", mcpServers: [], sessionDirRoot: "/tmp/sessions",
+        emit: { onSessionUpdate: vi.fn(), onPermissionRequest, onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
+        personAnswersPermissions: true, onHost: true, hostSandboxDenied: () => DENIED,
+      });
+      adapters.push(adapter);
+      await adapter.newSession({ cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: "auto-edit" } });
+      const runtime = (adapter as unknown as { sessions: Map<string, { runtime: object }> }).sessions.values().next().value!.runtime;
+      Object.assign(runtime, { respondToPermission });
+      (native.boots.at(-1) as { onApprovalRequest(request: object): void }).onApprovalRequest({ permissionId: "p", rpcRequestId: 1, method, params: { threadId: "thread-host", itemId: "i", ...params } });
+      return [respondToPermission.mock.calls.length, onPermissionRequest.mock.calls[0]?.[2].autoResolution];
+    };
+    const patch = { reason: null, grantRoot: null }, command = { command: "npm test", reason: "May I?", availableDecisions: ["accept", "cancel"] };
+    expect(await asked("item/fileChange/requestApproval", patch)).toEqual([0, undefined]);
+    expect(await asked("item/commandExecution/requestApproval", command)).toEqual([1, "allow_once"]);
+  });
+
   it("leaves Local's sandbox modes and launch exactly as they were", async () => {
     for (const mode of ["ask", "auto-edit", "full-access", "read-only"] as const) {
       const { boot, thread, turn: params } = await turn(false, mode);
@@ -100,6 +138,66 @@ describe("a remote host's Codex sandbox", () => {
       expect(params).toMatchObject({ sandboxPolicy: modePolicyFor(mode).sandboxPolicy, approvalPolicy: modePolicyFor(mode).approvalPolicy });
       expect(params).not.toHaveProperty("permissions");
     }
+  });
+});
+
+describe("what lies beside a remote host's checkout", () => {
+  let root: string, checkout: string;
+  beforeEach(() => {
+    root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-beside-")));
+    checkout = path.join(root, "workspaces", "a");
+    mkdirSync(checkout, { recursive: true });
+    mkdirSync(path.join(root, "data"));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  async function host() {
+    const onPermissionRequest = vi.fn();
+    const adapter = new CodexAppServerAdapter({
+      projectRoot: root, mcpServers: [], sessionDirRoot: "/tmp/sessions", personAnswersPermissions: true, hostSandboxDenied: () => [root],
+      emit: { onSessionUpdate: vi.fn(), onPermissionRequest, onQuestionRequest: vi.fn(), onAgentStderr: vi.fn(), onAgentExit: vi.fn() },
+    });
+    adapters.push(adapter);
+    const { session } = await adapter.newSession({ cwd: checkout, env: { OPENAI_MODEL: "gpt-5.5", ZEROS_PERMISSION_MODE: "ask" }, authenticationContext: "account" });
+    return { onPermissionRequest, send: () => adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] }) };
+  }
+  const hidden = () => (native.boots.at(-1)!.configArgs as string[]).filter(arg => arg.startsWith("permissions.zeros-host.filesystem=")).join();
+
+  it.skipIf(process.platform === "win32")("starts Codex again with the same conversation when another checkout has come since, and only then", async () => {
+    const { send } = await host();
+    await send(); await send();
+    expect(native.boots).toHaveLength(1);
+    const late = path.join(root, "workspaces", "b");
+    mkdirSync(late);
+    await send(); await send();
+    expect(native.boots).toHaveLength(2);
+    expect(native.resumed).toEqual(["thread-host"]);
+    expect(hidden()).toContain(`${JSON.stringify(late)}="none"`);
+    rmSync(late, { recursive: true });
+    await send();
+    expect(native.boots).toHaveLength(2);
+  });
+
+  it.skipIf(process.platform === "win32")("doesn't start Codex again before it has written the conversation down", async () => {
+    const { send } = await host();
+    mkdirSync(path.join(root, "workspaces", "b"));
+    await send();
+    expect([native.boots.length, native.resumed]).toEqual([1, []]);
+    await send();
+    expect([native.boots.length, native.resumed]).toEqual([2, ["thread-host"]]);
+  });
+
+  it.skipIf(process.platform === "win32")("answers no for a command whose folder is hidden, and asks about one in the checkout", async () => {
+    const { onPermissionRequest, send } = await host();
+    await send();
+    const ask = native.boots[0]!.onApprovalRequest as (request: unknown) => void;
+    const request = (permissionId: string, cwd: string) => ask({ permissionId, method: "item/commandExecution/requestApproval", params: { threadId: "thread-host", turnId: "turn-1", itemId: permissionId, command: "rm -rf dist", cwd } });
+    request("p1", path.join(root, "data", "deep"));
+    expect(native.respond.mock.calls).toEqual([["p1", { decision: "decline" }]]);
+    expect(onPermissionRequest).not.toHaveBeenCalled();
+    request("p2", path.join(checkout, "src"));
+    expect(native.respond).toHaveBeenCalledOnce();
+    expect(onPermissionRequest).toHaveBeenCalledOnce();
   });
 });
 
@@ -137,21 +235,36 @@ describe("Stop on a remote host", () => {
 });
 
 describe("codexHostSandboxArgs", () => {
-  /** What each profile hides, for a checkout at `/home/a/.zeros/workspaces/w`. */
-  const hides = (...denied: string[]) => Object.fromEntries(codexHostSandboxArgs(denied, "/home/a/.zeros/workspaces/w", "linux").flatMap(arg => {
-    const [, id, table] = /^permissions\.([\w-]+)\.filesystem=(.*)$/.exec(arg) ?? [];
-    return id ? [[id, [...table!.matchAll(/"([^"]+)"="none"/g)].map(match => match[1])]] : [];
-  }));
+  let home: string, checkout: string;
+  beforeEach(() => {
+    home = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-hidden-")));
+    checkout = path.join(home, ".zeros", "workspaces", "w");
+    for (const dir of [checkout, path.join(home, ".zeros", "data"), path.join(home, ".zeros", "workspaces", "other"), path.join(home, ".zeros-cli-dev")]) mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(home, ".zeros", "unlock-key"), "");
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+  const at = (...names: string[]) => path.join(home, ...names);
 
-  it("names a folder hidden inside another one only once, and one that only begins the same", () => {
-    const both = ["/home/a/.zeros", "/home/a/.zeros-cli-dev"];
-    expect(hides("/home/a/.zeros/data", ...both, "/home/a/.zeros/data/host.db")).toEqual({ "zeros-host-ask": both, "zeros-host": both, "zeros-host-read": both });
+  /** What each profile hides, named from the home folder. */
+  const hides = (platform: NodeJS.Platform, ...denied: string[]) => Object.fromEntries(codexHostSandboxArgs(denied, checkout, platform).flatMap(arg => {
+    const [, id, table] = /^permissions\.([\w-]+)\.filesystem=(.*)$/.exec(arg) ?? [];
+    return id ? [[id, [...table!.matchAll(/"([^"]+)"="none"/g)].map(match => path.relative(home, match[1]!))]] : [];
+  }));
+  const all = (...entries: string[]) => ({ "zeros-host-ask": entries, "zeros-host": entries, "zeros-host-read": entries });
+
+  it.each(["linux", "darwin"] as const)("on %s never hides a folder that holds the checkout, but everything beside the way to it", platform => {
+    symlinkSync(home, at(".zeros", "link"));
+    expect(hides(platform, at(".zeros"), at(".zeros", "data", "host.db"), at(".zeros-cli-dev")))
+      .toEqual(all(".zeros-cli-dev", ".zeros/data", ".zeros/unlock-key", ".zeros/workspaces/other"));
   });
 
-  it("still names what is hidden in the checkout, wherever that is opened again inside a hidden folder", () => {
-    const login = "/home/a/.zeros/workspaces/w/login", open = ["/home/a/.zeros", login];
-    expect(hides("/home/a/.zeros", login)).toEqual({ "zeros-host-ask": open, "zeros-host": open, "zeros-host-read": ["/home/a/.zeros"] });
-    expect(hides("/home/a/.zeros", login, login + "/key")["zeros-host-ask"]).toEqual(open);
+  it("names a folder hidden inside another one only once, and one that only begins the same", () => {
+    expect(hides("linux", at(".zeros", "data", "x"), at(".zeros", "data"), at(".zeros", "data-2"))).toEqual(all(".zeros/data", ".zeros/data-2"));
+  });
+
+  it("still names what is hidden in the checkout", () => {
+    const login = path.join(checkout, "login"), named = ".zeros/workspaces/w/login";
+    expect(hides("linux", at(".zeros"), login, path.join(login, "key"))["zeros-host"]).toEqual([named, ".zeros/data", ".zeros/unlock-key", ".zeros/workspaces/other"]);
   });
 
   it("hides each denied path in every profile, opens network only in Ask, and untrusts the checkout and its repository", () => {
@@ -160,6 +273,7 @@ describe("codexHostSandboxArgs", () => {
       const checkout = path.join(root, "profile", "workspaces", "a");
       const admin = path.join(root, "repo", ".git", "worktrees", "a");
       mkdirSync(checkout, { recursive: true });
+      mkdirSync(path.join(root, "profile", "data"));
       mkdirSync(admin, { recursive: true });
       writeFileSync(path.join(checkout, ".git"), `gitdir: ${admin}\n`);
       writeFileSync(path.join(admin, "commondir"), "../..\n");
@@ -167,7 +281,7 @@ describe("codexHostSandboxArgs", () => {
       const args = codexHostSandboxArgs([path.join(root, "profile"), '/odd "name"'], checkout, "linux");
       const values = args.filter((_, index) => index % 2 === 1);
       const repoGit = JSON.stringify(path.join(root, "repo", ".git"));
-      const hidden = `${JSON.stringify(path.join(root, "profile"))}="none","/odd \\"name\\""="none"`;
+      const hidden = `"/odd \\"name\\""="none",${JSON.stringify(path.join(root, "profile", "data"))}="none"`;
       expect(values).toEqual([
         `permissions.zeros-host-ask.filesystem={"/"="read",${hidden},":workspace_roots"="write",":tmpdir"="write","/tmp"="write",${JSON.stringify(path.join(checkout, ".git"))}="read",${repoGit}="read"}`,
         "permissions.zeros-host-ask.network.enabled=true",

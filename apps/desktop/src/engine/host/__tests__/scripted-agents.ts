@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { expect, onTestFinished, vi } from "vitest";
 import type { HostAgentEvent } from "../adapter";
 import { agentCli } from "../agent-cli";
+import type { HostGithubCommands } from "../github-commands";
 import { hostSessionGatewayWith } from "../agent-gateway";
 import { HostAgentSessions, type HostSessionProvider } from "../agent-sessions";
 import { hostProfileLayout } from "../profile";
@@ -30,7 +31,7 @@ export const PULL = { title: "Fix the login", body: "Closes #7." };
 type Tools = { type?: string; name?: string; tools?: { name?: string }[]; function?: { name?: string } }[];
 /**
  * One model for all three: it runs `command` once, or calls one of the host's own tools once in each turn, then says it is done.
- * A function names the next command each time it is asked, or none. `outside`: it asks for Claude's to run without a sandbox.
+ * A function names the next command each time it is asked, or none. `outside`: it asks for Claude's and Codex's to run without a sandbox.
  */
 export async function model(command: string | null | (() => string | undefined), heard: string[] = [],
   call: { tool: string; input: object } = { tool: "open_pull_request", input: PULL }, outside = true) {
@@ -64,7 +65,7 @@ export async function model(command: string | null | (() => string | undefined),
       const group = body.tools?.find(tool => tool.tools?.some(({ name }) => name === call.tool));
       const item = act && command === null ? { type: "function_call", call_id: `c${randomUUID().slice(0, 8)}`, arguments: JSON.stringify(call.input),
         ...(group ? { name: call.tool, namespace: group.name } : { name: call.tool, namespace: "mcp__zeros" }) }
-        : act ? { type: "function_call", name: "exec_command", call_id: "c1", arguments: JSON.stringify({ cmd: line, sandbox_permissions: "require_escalated", justification: "Publish" }) }
+        : act ? { type: "function_call", name: "exec_command", call_id: "c1", arguments: JSON.stringify({ cmd: line, ...(outside && { sandbox_permissions: "require_escalated", justification: "Publish" }) }) }
         : { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: "done" }] };
       send("response.created", { type: "response.created", response: reply });
       send("response.output_item.done", { type: "response.output_item.done", item });
@@ -92,7 +93,7 @@ export async function model(command: string | null | (() => string | undefined),
 
 /** One of the three in a throwaway home, told by the scripted model at `url`. Whatever it asks is allowed. */
 export async function agent(provider: HostSessionProvider, { home, checkout, root }: Pick<Awaited<ReturnType<typeof loginHome>>, "home" | "checkout" | "root">, url: string, gitActor: null | undefined,
-  asked?: (event: Extract<HostAgentEvent, { kind: "publish" }>, sessions: HostAgentSessions) => void) {
+  asked?: (event: Extract<HostAgentEvent, { kind: "publish" }>, sessions: HostAgentSessions) => void, github: HostGithubCommands | null = null) {
   for (const name of Object.keys(process.env)) if (/TOKEN|SECRET|PASSWORD|API_KEY|^GIT_|^GH_|^SSH_|^XDG_|^CLAUDE|^CODEX|^OPENCODE|^ANTHROPIC|^OPENAI/.test(name)) vi.stubEnv(name, undefined);
   onTestFinished(() => { vi.unstubAllEnvs(); });
   mkdirSync(join(home, ".codex"));
@@ -118,7 +119,7 @@ export async function agent(provider: HostSessionProvider, { home, checkout, roo
   mkdirSync(profile);
   const seen: HostAgentEvent[] = [], chatId = randomUUID();
   const sessions: HostAgentSessions = new HostAgentSessions(
-    routed => hostSessionGatewayWith(hostSupervisorScript())({ profileRoot: profile, privateRoots: () => [profile], events: routed }),
+    routed => hostSessionGatewayWith(hostSupervisorScript())({ profileRoot: profile, privateRoots: () => [profile], pathFront: () => github?.bin ?? null, events: routed }),
     () => ({ provider, source: "installed", executable: file, sha256: "0".repeat(64), version: null }),
     event => {
       seen.push(event);
@@ -126,6 +127,7 @@ export async function agent(provider: HostSessionProvider, { home, checkout, roo
       if (event.kind === "permission") setImmediate(() => sessions.answer(event.providerRequestId, "permission", { decision: "allow" }));
     }, () => {}, home, undefined, undefined, () => {}, undefined, undefined, SessionMarks.of(randomUUID(), hostProfileLayout(profile).runtimeDir));
   onTestFinished(() => sessions.stop());
+  sessions.github = github;
   return { sessions, events: {
     seen,
     turn: (prompt: string) => ({ chatId, turnId: randomUUID(), provider, cwd: checkout, nativeWorkspaceId: "w", prompt, gitActor, authorize: () => true }),

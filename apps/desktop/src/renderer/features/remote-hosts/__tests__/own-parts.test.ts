@@ -22,6 +22,7 @@ const OWN_PARTS: Record<string, string> = {
   "features/remote-hosts/remote-model-picker.tsx": `${REPLACED}the model menu.`,
   "features/remote-hosts/remote-share-dialog.tsx": "Asks before a repository is shared with a computer, which this Mac and Cloud don't need.",
   "features/settings/agents-elsewhere.tsx": SETTINGS,
+  "features/settings/kept-approvals.tsx": SETTINGS,
   "features/settings/mac-remote-access.tsx": SETTINGS,
   "features/settings/machine-agent-sign-in.tsx": SETTINGS,
   "features/settings/machine-agents.tsx": SETTINGS,

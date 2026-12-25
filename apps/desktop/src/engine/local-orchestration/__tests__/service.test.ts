@@ -4,7 +4,7 @@ import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
 // the caller's-turn rule, receipts, delivery, the user's Stop, waits, follows
 // and the card guard.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1799,6 +1799,19 @@ describe("work for another computer", () => {
     service.onUserMessagePersisted({ chatId: "p", messageId: "m", text: "Test this on the server", human: true });
   });
 
+  it("leaves one line in the engine's log for a fault that nobody foresaw, without its words, and none for a refusal", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => { log.mockRestore(); });
+    const broken = async (): Promise<never> => { throw new TypeError("words of a chat"); };
+    elsewhere.computers.mockImplementation(broken);
+    expect(why(await asAgent("computer.list"))).toEqual(["UNAVAILABLE", "The workspace request did not complete."]);
+    expect(log.mock.calls).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=computer\.list fault=TypeError at=/)]]);
+    ports.getChat = () => { throw new RangeError("words of a chat"); };
+    expect((await call(scope("p"), "whoami")).ok).toBe(false);
+    expect(log.mock.calls.slice(1)).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=whoami fault=RangeError at=/)]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("words");
+  });
+
   it("asks the person in the sending chat, and sends the same work again with their yes", async () => {
     expect(data(await tool("session.create", { ...input, baseBranch: "feature-x", effort: "low", name: "Tests" }, "one"))).toEqual({ sessionId: remote, workspaceId: THERE, name: "Tests", agent: "claude", link: null });
     const [[first, before], [second, after]] = elsewhere.send.mock.calls as [[Parameters<LocalElsewherePort["send"]>[0], boolean], [unknown, boolean]];
@@ -1974,9 +1987,11 @@ describe("work for another computer", () => {
     await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
     const numbers = elsewhere.send.mock.calls.filter(([, agreed]) => agreed).map(([draft]) => draft.handoverId);
     expect(new Set(numbers).size).toBe(2);
-    for (const [result, outcome] of [["ended", "stopped"], ["person-since", "goes-on-for-a-person"], ["over", "already-ended"]] as const) {
+    for (const [result, answer] of [["ended", { outcome: "stopped" }],
+      ["person-since", { outcome: "goes-on-for-a-person", note: "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so." }],
+      ["over", { outcome: "already-ended", note: "That work had already ended. Read the chat for its answer." }]] as const) {
       elsewhere.stop.mockResolvedValueOnce({ result });
-      expect(data(await tool("session.cancel", { sessionId: remote }))).toEqual({ sessionId: remote, outcome });
+      expect(data(await tool("session.cancel", { sessionId: remote }))).toEqual({ sessionId: remote, ...answer });
     }
     expect(elsewhere.stop.mock.calls.map(([hostId, sent]) => [hostId, sent])).toEqual(Array.from({ length: 3 }, () => [HOST, [...numbers].reverse()]));
   });
@@ -1996,6 +2011,32 @@ describe("work for another computer", () => {
         expect(code(await tool(operation, { sessionId: cloud, ...args }, undefined, from)), operation).toBe("NOT_FOUND");
       for (const other of [`cloud:${ORG}:${THERE}:${ORG}`, `cloud:${THERE}:${THERE}:${CHAT}`, "cloud:x"]) expect(code(await tool("session.status", { sessionId: other })), other).toBe("NOT_FOUND");
       expect(elsewhere.read).not.toHaveBeenCalled();
+    });
+
+    it("ends with a no what may have begun there, since Cloud's answer to the first question can be lost", async () => {
+      elsewhere.confirm.mockResolvedValue(null);
+      expect(code(await tool("session.create", there, "one"))).toBe("UNAVAILABLE");
+      expect(elsewhere.stop.mock.calls).toEqual([["cloud", [elsewhere.send.mock.calls[0]![0].handoverId]]]);
+      // A computer says itself by the number whether it has begun.
+      expect(code(await tool("session.create", input, "two"))).toBe("UNAVAILABLE");
+      expect(elsewhere.stop).toHaveBeenCalledTimes(1);
+      elsewhere.confirm.mockResolvedValue("once"); await tool("session.create", there, "three");
+      expect(elsewhere.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks for that stop until the work is there to stop, and gives up once it can't begin any more", async () => {
+      vi.useFakeTimers();
+      try {
+        elsewhere.confirm.mockResolvedValue(null); const gone = new Error("That work isn't here.");
+        // Zeros was still making its workspace when the person said no.
+        elsewhere.stop.mockRejectedValueOnce(gone).mockRejectedValueOnce(gone).mockResolvedValueOnce({ result: "ended" });
+        await tool("session.create", there, "late"); await vi.advanceTimersByTimeAsync(200_000);
+        const [first] = elsewhere.stop.mock.calls;
+        expect(elsewhere.stop.mock.calls).toEqual([first, first, first]);
+        elsewhere.stop.mockReset().mockRejectedValue(gone);
+        await tool("session.create", there, "never"); await vi.advanceTimersByTimeAsync(600_000);
+        expect(elsewhere.stop).toHaveBeenCalledTimes(4);
+      } finally { vi.useRealTimers(); }
     });
 
     it("stops the last work it sent there, and says when that went on or was over", async () => {
@@ -2066,6 +2107,10 @@ describe("work for another computer", () => {
       ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "bypass" });
       await tool("session.create", there, "three");
       expect(card(2)).toEqual(["Claude · Default model", "New workspace in web", "Uses your Claude sign-in in Cloud"]);
+      // "Always" holds for their chats that ask for every step as well, so it says there what it opens.
+      elsewhere.send.mockResolvedValueOnce({ state: "ask", computer: "Cloud", repository: "web", always: "web" });
+      await tool("session.create", there, "four");
+      expect(card(3)).toEqual(["Claude · Default model", "New workspace in web", "Uses your Claude sign-in in Cloud", alone]);
     });
 
     it("says the chat's own mode, whatever the agent says of itself", async () => {

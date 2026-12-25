@@ -11,7 +11,8 @@ const h = vi.hoisted(() => {
 });
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: () => () => {} }));
-vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null }));
+vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useRemoteAsk: () => ({ prompt: null }) }));
+vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
 vi.mock("../../../platform/skill-catalog", async original => ({ ...await original<object>(), fetchSkillCatalog: h.ask("skills"), loadSkillCatalog: h.ask("skills") }));
 vi.mock("../../../platform/runtime", async original => ({ ...await original<object>(), nativeInvoke: h.ask("native") }));
 vi.mock("../../../platform/bridge/active-bridge", async original => ({ ...await original<object>(), getActiveBridge: () => ({ request: h.ask("engine") }) }));

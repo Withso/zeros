@@ -125,7 +125,7 @@ function nativeDesignPreview(owner: DesignPreviewOwner, input: { file: string; s
  * 64-frame batches it runs at once while the next fills. Larger levels stay
  * few: zooming in asks for many at once, and each is a large render, decode
  * and encode that would otherwise saturate the renderer mid-gesture. */
-const DESIGN_THUMBNAIL_BATCH_CONCURRENCY = 128;
+const DESIGN_THUMBNAIL_BATCH_CONCURRENCY = 192;
 const DESIGN_LARGE_PICTURE_CONCURRENCY: Partial<Record<DesignPreviewLevel, number>> = { overview: 16, detail: DESIGN_SOURCE_PREVIEW_CONCURRENCY };
 
 /** An engine with a capture host, on this device or on the cloud machine,
@@ -154,17 +154,17 @@ export const designFramePreviews = new DesignFramePreviews({
   // Frames the source vector can represent are pictured from it in the
   // renderer: milliseconds each, several at once, the same pixels the canvas
   // tiles draw. Anything else (and any vector failure) keeps the native host.
-  render: async (owner, input, signal) => {
+  render: async (owner, input, signal, recall) => {
     if (thumbnailsAvailable(owner)) {
       try {
         // Today's previews render in the light scheme; batches keep the same pixels.
         const reply = await designThumbnailBatches.request({ workspaceId: owner.workspaceId, directoryId: owner.directoryId,
           theme: input.theme, colorScheme: "light", maxDimension: input.maxDimension },
-        { file: input.file, sourceVersion: input.sourceVersion }, signal);
+        { file: input.file, sourceVersion: input.sourceVersion }, signal, recall);
         sourcePreviewUsage.batched++;
         return reply;
       } catch (error) {
-        if (signal?.aborted || designPreviewConnectionLost(error)) throw error;
+        if (signal?.aborted || (recall?.signal.aborted && error === recall.signal.reason) || designPreviewConnectionLost(error)) throw error;
         sourcePreviewUsage.fallbacks++;
         sourcePreviewUsage.lastFallback = (error instanceof Error ? error.message : String(error)).slice(0, 120);
         if (!sourcePreviewUsage.firstBatchFailure) {
@@ -193,6 +193,9 @@ export const designFramePreviews = new DesignFramePreviews({
   concurrency: (owner, level) => (cloudWithoutThumbnails(owner) ? 1
     : !thumbnailsAvailable(owner) ? DESIGN_SOURCE_PREVIEW_CONCURRENCY
     : (level && DESIGN_LARGE_PICTURE_CONCURRENCY[level]) ?? DESIGN_THUMBNAIL_BATCH_CONCURRENCY),
+  // One batch's small pictures arrive together. Were each to hold its slot
+  // until it is encoded, the next batch would leave with the first few.
+  freesOnArrival: (owner, level) => DESIGN_LARGE_PICTURE_CONCURRENCY[level] === undefined && thumbnailsAvailable(owner),
   quietMs: () => designBackgroundWork.quietRemainingMs(),
   // A render waits for a quiet slot in the canvas's background lane and then
   // leaves it, so tiles and audits never queue behind its round trip. Each

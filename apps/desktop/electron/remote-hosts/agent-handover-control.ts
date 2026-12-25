@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AgentHandover } from "@zeros/protocol/agent-handover";
-import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { RemoteAgentUpdateSchema, remoteUpdateText, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { automationAllowing, HostAutomationSchema, type HandoverWay } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
@@ -45,7 +45,9 @@ const recorded = z.discriminatedUnion("state", [
   z.object({ state: z.enum(["unconfirmed", "accepted", "unknown"]) }), z.object({ state: z.literal("succeeded"), result: HandoverAnswerSchema }),
   z.object({ state: z.literal("failed"), error: z.object({ code: z.string(), message: z.string() }) }),
 ]);
-const entries = z.object({ entries: z.array(z.object({ seq: z.number(), turnId: z.string(), recordedAt: z.number(), kind: z.string(), text: z.string().optional(), stopReason: z.string().optional() })) });
+const entries = z.object({ entries: z.array(z.object({ seq: z.number(), turnId: z.string(), recordedAt: z.number(), kind: z.string(), text: z.string().optional(), update: z.unknown().optional(), stopReason: z.string().optional() })), hasOlder: z.boolean().optional() });
+/** How often one reading asks for older entries. A computer gives 200 at once, about twenty seconds of an agent that writes. */
+const WINDOWS = 10;
 
 /** What "Always allow" would keep on that computer for this project, under the project's name. Null where it wouldn't count: a chat
  * with full access always asks, and a chat that is there already may be in any project. */
@@ -162,7 +164,7 @@ export class AgentHandoverControl {
    * this app only carries, and only those that it may know of. */
   async computers(carried?: Carried): Promise<HandoverComputer[]> {
     const wanted = this.deps.entitled() && (!carried || carried.cloud);
-    const [computers, cloud] = await Promise.all([this.hosts(carried), wanted ? this.deps.cloud.row(carried?.cloud?.organization ?? null, CLOUD_ROW_MS)
+    const [computers, cloud] = await Promise.all([this.hosts(carried), wanted ? this.deps.cloud.row(carried ? { organization: carried.cloud!.organization } : { own: true }, CLOUD_ROW_MS)
       .catch((): HandoverComputer => ({ computer: CLOUD, name: "Cloud", online: true, takesWork: "no", repositories: [], agents: [], note: NO_ANSWER })) : null]);
     return cloud ? [...computers, cloud] : computers;
   }
@@ -199,18 +201,18 @@ export class AgentHandoverControl {
     if (agreed && always) {
       await (await handoverAlways(this.deps.hosts, handover, "app"))?.save();
     }
-    const sent = await this.deliver(handover, agreed);
+    const sent = await this.deliver(handover, agreed, undefined, always);
     const allowed = sent.state === "ask" ? await handoverAlways(this.deps.hosts, handover, "app") : null;
     return allowed ? { ...sent, always: allowed.name } as HandoverSent : sent;
   }
 
-  async deliver(handover: AgentHandover, agreed: boolean, by?: Omit<Carried, "may">): Promise<HandoverSent> {
+  async deliver(handover: AgentHandover, agreed: boolean, by?: Omit<Carried, "may">, always = false): Promise<HandoverSent> {
     const carried = by && { own: by.own };
     const { to } = handover, goal = to.kind === "chat" ? to.chat : to.at, failed = (message: string) => ({ state: "failed" as const, message });
     if (goal.at === "cloud") {
-      if (!by) return this.cloud.deliver(handover, agreed);
+      if (!by) return this.cloud.deliver(handover, agreed, { own: true, always });
       // Whoever asks from an organization's computer may reach that one's places alone.
-      return by.cloud && this.deps.entitled() ? this.deps.cloud.deliver(handover, agreed, by.cloud.organization) : failed("This account can't hand work to Cloud yet.");
+      return by.cloud && this.deps.entitled() ? this.deps.cloud.deliver(handover, agreed, { organization: by.cloud.organization }) : failed("This account can't hand work to Cloud yet.");
     }
     const host = goal.at === "computer" ? this.deps.hosts.list().find(row => row.hostId === goal.computerId) : undefined;
     if (!host) return failed("That computer isn't in the list. Read computer.list again.");
@@ -260,16 +262,45 @@ export class AgentHandoverControl {
 
   private async read({ hostId, workspaceId, chatId, messages: whole, after }: Extract<HandoverRequest, { action: "read" }>): Promise<HandoverChat> {
     const at = { kind: "workspace" as const, hostId, workspaceId }, { hosts } = this.deps;
-    const [window, queue, asks] = await Promise.all([hosts.read(hostId, "messages.window", at, { chatId, ...(!whole && { limit: 1 }) }), hosts.read(hostId, "chats.queue", at, { chatId }), hosts.pending(hostId)]);
-    if (!window.ok || !queue.ok || !asks.ok) throw new Error("Unavailable");
-    const rows = entries.parse(window.result).entries, messages: HandoverChat["messages"] = [];
-    let joins = false;
-    for (const { seq, kind, text = "", recordedAt } of whole ? rows : []) {
-      const role = kind === "user" ? "user" as const : kind === "text" ? "assistant" as const : null;
-      // An agent's text comes in pieces. What stands between two of them, such as a tool, ends the first.
-      if (role === "assistant" && joins) messages.at(-1)!.text += text;
-      else if (role) messages.push({ id: String(seq), role, text, createdAt: recordedAt });
-      joins = role === "assistant";
+    const window = async (from: { before?: number; limit?: number }) => {
+      const reply = await hosts.read(hostId, "messages.window", at, { chatId, ...from });
+      if (!reply.ok) throw new Error("Unavailable");
+      return entries.parse(reply.result);
+    };
+    let cut = false;
+    /** Back to `after`, or to where a turn begins, so that no answer comes without its first words. */
+    const steps = async () => {
+      let { entries: rows, hasOlder } = await window({});
+      for (let left = WINDOWS; hasOlder; left -= 1) {
+        const from = after ? (Number(after) >= rows[0]!.seq - 1 ? 0 : -1) : rows.findIndex(row => row.turnId !== rows[0]!.turnId);
+        if (from >= 0) return rows.slice(from);
+        if (left === 0) { cut = true; break; }
+        const older = await window({ before: rows[0]!.seq });
+        rows = [...older.entries, ...rows]; hasOlder = older.hasOlder;
+      }
+      return rows;
+    };
+    const [rows, queue, asks] = await Promise.all([whole ? steps() : window({ limit: 1 }).then(read => read.entries), hosts.read(hostId, "chats.queue", at, { chatId }), hosts.pending(hostId)]);
+    if (!queue.ok || !asks.ok) throw new Error("Unavailable");
+    const messages: HandoverChat["messages"] = [];
+    // An agent's words come in pieces, and one message can go on after a tool. Pieces without its number end at whatever stands between them.
+    const known = new Map<string, HandoverChat["messages"][number]>();
+    let open: HandoverChat["messages"][number] | undefined;
+    for (const { seq, turnId, kind, text, update, recordedAt } of whole ? rows : []) {
+      if (kind === "gap") known.clear();
+      const step = kind === "update" ? RemoteAgentUpdateSchema.safeParse(update).data : undefined, said = kind === "user" || kind === "text" ? text ?? "" : step ? remoteUpdateText(step) : null;
+      if (said === null) { open = undefined; continue; }
+      const key = step?.sessionUpdate === "agent_message_chunk" && step.messageId ? `${turnId}/${step.messageId}` : undefined;
+      let message = key ? known.get(key) : kind === "user" ? undefined : open;
+      if (message) message.text += said;
+      else messages.push(message = { id: String(seq), role: kind === "user" ? "user" : "assistant", text: said, createdAt: recordedAt });
+      if (key) known.set(key, message);
+      open = key || kind === "user" ? undefined : message;
+    }
+    // Of a very long turn, the newest messages. The first of them may have begun earlier.
+    if (cut && messages[0]?.role === "assistant") {
+      messages.shift();
+      if (!messages.length) throw new HandoverRefused("The other computer's answer is too long.");
     }
     const last = rows.at(-1), sent = (queue.result as { waiting: unknown[]; paused: unknown }), running = !!last && last.kind !== "done" && last.kind !== "gap";
     // One that ended with its computer, or in the middle, isn't done.

@@ -220,7 +220,7 @@ it("hands an agent's work on that computer to Cloud, once its person has agreed,
   said = [...said, { id: "2", content: { id: "2", kind: "text", role: "agent", text: "All pass." }, createdAt: new Date(2_000).toISOString() }];
   expect((await agent.call("message.list", { sessionId, after: "1" })).data).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ messageId: "2", role: "agent", text: "All pass.", senderSessionId: sessionId, truncated: false })]), hasMore: false });
   expect((await agent.call("session.cancel", { sessionId })).data).toEqual({ sessionId, outcome: "stopped" });
-  expect((await agent.call("session.cancel", { sessionId })).data).toEqual({ sessionId, outcome: "already-ended" });
+  expect((await agent.call("session.cancel", { sessionId })).data).toEqual({ sessionId, outcome: "already-ended", note: "That work had already ended. Read the chat for its answer." });
   expect((await agent.call("session.wait", { sessionId, timeoutMs: 1_000 })).data).toMatchObject({ state: "idle", timedOut: false });
   expect(await agent.call("session.status", { sessionId: `cloud:${organization}:${randomUUID()}:${randomUUID()}` })).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
   // Every question names the organization, and each about that work the computer that sent it.

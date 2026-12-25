@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { randomToken, relayContext } from "@zeros/protocol/relay/credentials";
 import { beginRelay } from "@zeros/protocol/relay/noise";
 import { RelayKeys } from "@zeros/protocol/relay/rotation";
@@ -22,16 +22,17 @@ function setup(pump = new RelayPump(null), streamId = 1n) {
       lanes.push(packet[2]);
       controller.packet(packet);
     },
-    close() {},
+    close(why?: string) { ended.push(why); },
   };
+  const ended: (string | undefined)[] = [], refuses = { on: false };
   const host = new RelayWire(pump, id, b.session, sink, "host", bytes => back.push(decodeRelayFrame(bytes)));
   const controller = new RelayWire(new RelayPump(null), id, a.finish(b.message), {
-    send(packet) { host.packet(packet); }, close() {},
-  }, "controller", bytes => out.push(decodeRelayFrame(bytes)));
+    send(packet) { host.packet(packet); }, close(why) { ended.push(why); },
+  }, "controller", bytes => { if (refuses.on) throw new Error("refused"); out.push(decodeRelayFrame(bytes)); });
   host.stream.admit();
   controller.stream.admit();
   onTestFinished(() => { host.destroy(); controller.destroy(); });
-  return { host, controller, out, back, lanes, sink, pump };
+  return { host, controller, out, back, lanes, sink, pump, ended, refuses };
 }
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -127,4 +128,23 @@ it("paces at a new share from then on, keeping what was already spent", () => {
     pace.spend("bulk", 1);
   }
   expect(pace.wait("bulk", 1)).toBe(25);
+});
+
+it("tells its carrier why it ended the stream by itself, and nothing when the reader or the other side did", async () => {
+  const damaged = setup();
+  damaged.controller.packet(new Uint8Array(64)); expect(damaged.ended).toEqual(["damaged-record"]);
+  const full = setup();
+  for (let i = 0; i <= 2048; i++) full.controller.write(encodeRemoteFrame(i));
+  expect([full.controller.destroyed, full.ended]).toEqual([true, ["too-much-waiting"]]);
+  // The reader names the message that it refuses.
+  const refused = setup(); refused.refuses.on = true; refused.host.writeControl(encodeRemoteFrame("later"));
+  await expect.poll(() => refused.controller.destroyed).toBe(true); expect(refused.ended).toEqual([undefined]);
+  const closed = setup(); closed.host.end(encodeRemoteFrame("last"));
+  await expect.poll(() => [closed.host.destroyed, closed.controller.destroyed]).toEqual([true, true]); expect(closed.ended).toEqual([undefined, undefined]);
+});
+
+it("ends a stream after a day, and says that", () => {
+  vi.useFakeTimers(); onTestFinished(() => { vi.useRealTimers(); });
+  const { ended } = setup(); vi.advanceTimersByTime(86_400_000 - 1); expect(ended).toEqual([]);
+  vi.advanceTimersByTime(1); expect(ended).toEqual(["lasted-a-day", "lasted-a-day"]);
 });

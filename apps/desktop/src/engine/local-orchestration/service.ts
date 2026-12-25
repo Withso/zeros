@@ -63,6 +63,7 @@ import {
   type LocalTurnSummary,
   type LocalWorkspaceSummary,
 } from "@zeros/protocol/local-orchestration";
+import { logCallFault } from "../agents/call-fault";
 import type { ChatRow } from "../db/chats";
 import {
   claimLocalRequest,
@@ -216,6 +217,7 @@ export class LocalOrchestrationService {
       if (error instanceof LocalOrchestrationError) {
         return localFail(error.code, error.message, { ...error.options, meta: this.meta() });
       }
+      if (!signal?.aborted) logCallFault(parsed.command, error);
       return localFail("INTERNAL", error instanceof Error ? error.message : "Zeros could not complete the command.", {
         meta: this.meta(),
       });

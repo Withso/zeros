@@ -342,6 +342,10 @@ export class DesignFramePreparation {
     this.pump();
   }
   resume(): void { this.pump(); }
+  /** Whether the canvas asks for any of these files. */
+  demands(workspaceId: string, files: readonly string[]): boolean {
+    return this.demand?.input.workspaceId === workspaceId && this.demand.input.files.some(file => files.includes(file));
+  }
 
   /** Validate a warm surface before publishing its navigation result. The
    * caller's cache retains its confirmed aggregate throughout the source read.

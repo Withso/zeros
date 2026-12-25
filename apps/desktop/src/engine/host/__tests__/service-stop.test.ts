@@ -26,8 +26,9 @@ async function supervisor() {
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import { acquireExclusiveLock } from ${JSON.stringify(resolve("scripts/exclusive-file-lock.mjs"))};
-    const release = acquireExclusiveLock({ file: ${JSON.stringify(join(dir, SERVICE_LOCK_FILE))}, record: { kind: "test-service", profileRoot: ${JSON.stringify(dir)} }, classify: () => "live" });
+    let release = () => {};
     process.once("SIGTERM", () => { release(); process.exit(0); });
+    release = acquireExclusiveLock({ file: ${JSON.stringify(join(dir, SERVICE_LOCK_FILE))}, record: { kind: "test-service", profileRoot: ${JSON.stringify(dir)} }, classify: () => "live" });
     setInterval(() => {}, 1000);`], { stdio: "ignore" });
   cleanups.push(() => child.kill("SIGKILL"));
   await vi.waitFor(() => expect(existsSync(join(dir, SERVICE_LOCK_FILE))).toBe(true), 5000);

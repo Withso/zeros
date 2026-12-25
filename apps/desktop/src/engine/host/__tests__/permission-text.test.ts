@@ -43,6 +43,8 @@ describe("what a remote approver reads", () => {
 
   it("shows a command and input shown whole verbatim, where `~` or `.` would change their meaning", () => {
     const command = `cd ${roots.checkout} && ls "~/x" /home/ada`;
+    // OpenCode names a folder that the model chose `workdir`.
+    expect(permissionText(request({ title: "rm -rf build", kind: "execute", rawInput: { command: "rm -rf build", workdir: "/home/ada/other" } }), roots, MAX)).toBe("Run command: rm -rf build\nIn: ~/other");
     expect(permissionText(request({ title: "Bash", rawInput: { command, cwd: `${roots.checkout}/web` } }), roots, MAX).split("\n"))
       .toEqual([`Bash: ${command}`, "In: ./web"]);
     expect(permissionText(request({ title: "mcp__fs__copy", rawInput: { to: `${roots.checkout}/a` } }), roots, MAX))

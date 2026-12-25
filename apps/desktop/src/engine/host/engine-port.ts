@@ -5,10 +5,12 @@ import { accountGitAuthor, hasGitAuthor, missingGitAuthor, writesCommit, type Gi
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { TerminalIsolation } from "./launch-decision";
 import { accountShell } from "./account-shell";
+import type { HostGithubCommands } from "./github-commands";
 import type { HostSpaces } from "./spaces";
 import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
-import { HOST_SESSION_MODES, isHostSessionProvider, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
+import { firstMode, hostModes } from "./session-modes";
+import { isHostSessionProvider, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSync, openSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -39,6 +41,7 @@ import {
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace, deleteWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
+import { keepWorktrees } from "../git/worktree-registry";
 import { submodulesWithOwnCommits } from "../git/submodule-commits";
 import { unseenSubmodules } from "../git/submodules";
 import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
@@ -47,7 +50,7 @@ import {
   setWorkspaceMeta, updateWorkspace,
 } from "../git/state";
 import type {
-  HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
+  HostAgentEvent, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
   HostDiffView, HostEnginePort, HostWorkspaceView,
 } from "./adapter";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
@@ -126,6 +129,16 @@ export const hostChatChoices: HostChatChoices = {
       };
     });
   },
+  beforePlan: {
+    get: chatId => getChat(chatId)?.prePlanModeId ?? null,
+    set(chatId, modeId) {
+      const folder = getChat(chatId)?.folder;
+      if (folder) upsertChatIfOwnedOrAbsent(chatId, folder, existing => {
+        if (!existing) throw new HostEnginePortError("The chat is gone.");
+        return { ...existing, prePlanModeId: modeId };
+      });
+    },
+  },
   // No chat field holds it: the host's own record, removed with the chat's workspace.
   sessionDefault: {
     get(chatId, session) {
@@ -167,14 +180,20 @@ export class RealHostEnginePort implements HostEnginePort {
   /** Uploads in flight, staged inside the host profile. */
   private readonly uploads: HostCheckoutUploads | null;
   /** The agents this host can run; absent when the host runs none of the providers' own agents. */
-  readonly listAgents?: (params: { refresh?: boolean; models?: boolean }) => Promise<RemoteAgentsList>;
+  readonly listAgents?: HostEnginePort["listAgents"];
   readonly hostAgents?: HostAgents;
   /** The providers' own sessions, on a host composed with its inventory and a gateway and without a text provider. */
   private readonly sessions: HostAgentSessions | null;
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
-  readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
+  readonly setChatMode?: HostEnginePort["setChatMode"];
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
+  private github: HostGithubCommands | null = null;
+  useGithub(commands: HostGithubCommands | null): void {
+    this.github = commands;
+    if (this.sessions) this.sessions.github = commands;
+  }
+
   /**
    * Nobody untrusted without a closed space. The separated shell runs as the
    * account that runs this host and everyone's agents, with no limit on its
@@ -211,14 +230,14 @@ export class RealHostEnginePort implements HostEnginePort {
     signIns?: HostSignIns,
     readonly spaces?: HostSpaces,
   ) {
-    if (agents) this.listAgents = params => this.agentRows(agents, params);
+    if (agents) this.listAgents = (params, person) => this.agentRows(agents, params, person);
     this.signIns = signIns ?? null;
     this.installs = agents ? new HostInstalls(agents) : null;
     if (agents && signIns) this.hostAgents = new HostAgents(agents, signIns, this.installs!);
     this.scriptDetector = sessions?.tripwire;
     const profile = repositories.profileRoot, { profileId } = repositories;
     this.sessions = agents && sessions && !textTurns
-      ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
+      ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), pathFront: () => this.github?.bin ?? null, events }),
         provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings, undefined, hostChatChoices, undefined,
         profileId ? SessionMarks.of(profileId, hostProfileLayout(profile).runtimeDir) : undefined)
       : null;
@@ -233,9 +252,9 @@ export class RealHostEnginePort implements HostEnginePort {
           return !!chat && !chat.archived && chat.agentId === provider && chat.folder === getWorkspaceById(native)?.path && authorize();
         });
       };
-      this.setChatMode = async (native, chatId, modeId, authorize) => {
+      this.setChatMode = async (native, chatId, modeId, rights) => {
         const provider = await this.sessionChatProvider(native, chatId);
-        return provider ? chooser.chooseMode(chatId, provider, modeId, authorize) : "not-available";
+        return provider ? chooser.chooseMode(chatId, provider, modeId, rights) : "not-available";
       };
       this.setChatModel = async (native, chatId, modelId, authorize) => {
         const provider = await this.sessionChatProvider(native, chatId);
@@ -767,16 +786,17 @@ export class RealHostEnginePort implements HostEnginePort {
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
   }
 
-  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean }): Promise<RemoteAgentsList> {
+  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean },
+    { free, last }: NonNullable<Parameters<NonNullable<HostEnginePort["listAgents"]>>[1]> = { free: false, last: () => null }): Promise<RemoteAgentsList> {
     const list = await agents.list(params);
     const sessions = this.sessions;
     const rows = await Promise.all(list.agents.map(async row => {
       if (!sessions || !isHostSessionProvider(row.provider)) {
         return row.allowed ? { ...row, allowed: false, unavailable: [...row.unavailable, "not-allowed" as const] } : row;
       }
-      const modes = HOST_SESSION_MODES[row.provider];
+      const modes = hostModes(row.provider, free), startModeId = firstMode(row.provider, free, last(row.provider));
       const models = params.models ? await sessions.models(row.provider) : null;
-      return { ...row, ...(modes.length ? { permissionModes: modes.map(mode => ({ ...mode })) } : {}), ...(models ? { models } : {}) };
+      return { ...row, ...(modes.length ? { permissionModes: modes.map(({ id, name }) => ({ id, name })) } : {}), ...(startModeId !== null && { startModeId }), ...(models ? { models } : {}) };
     }));
     return { ...list, agents: rows };
   }
@@ -869,7 +889,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
       prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, controllerId: input.scope?.controllerId,
-      authorize, dispatch: input.dispatch, room: input.room,
+      authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals,
     });
   }
 
@@ -886,6 +906,15 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async leftRunning(): Promise<boolean> { return await this.sessions?.leftRunning() ?? false; }
+
+  async keepCheckouts(): Promise<void> {
+    const made = listWorkspaces().filter(row => row.archivedAt == null);
+    for (const id of this.repositories.approvedIds()) {
+      const root = this.repositories.recordedRoot(id);
+      // One that Git can't answer for now is tried again at the next start.
+      if (root) await keepWorktrees(root, made.filter(row => row.repoRoot === root).map(row => row.path)).catch(() => undefined);
+    }
+  }
 
   async stopTurns(): Promise<void> {
     await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop(), this.installs?.stop(), this.spaces?.stop()]);
@@ -955,13 +984,13 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!proof || !authorized()) return null;
     const valid = () => this.sameWorktree(proof) && authorized();
     if (command.operation === "PTY_CREATE") return this.terminals.open(scope, proof.path, command.params, valid,
-      scope.space ? { spawn: this.spaces!.shell(native, scope.space), readyMs: 60_000 } : scope.fullTerminal ? { spawn: accountShell } : undefined);
+      scope.space ? { spawn: this.spaces!.shell(native, scope.space), readyMs: 60_000 } : scope.fullTerminal ? { spawn: accountShell(this.github) } : undefined);
     if (command.operation === "PTY_LIST") return this.terminals.list(scope, command.params);
     return this.terminals.control(scope, command);
   }
 
-  async answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean> {
-    if (this.sessions?.owns(input.providerRequestId)) return this.sessions.answer(input.providerRequestId, input.kind, input.response);
+  async answer(input: Parameters<HostEnginePort["answer"]>[0]): Promise<boolean> {
+    if (this.sessions?.owns(input.providerRequestId)) return this.sessions.answer(input.providerRequestId, input.kind, input.response, input.controllerId);
     return this.provider.answer(input.providerRequestId, input.kind, input.response);
   }
 

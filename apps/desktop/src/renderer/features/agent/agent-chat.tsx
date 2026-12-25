@@ -1317,7 +1317,6 @@ function AgentChatBody({
       const currentId =
         session.currentModeId ?? chatThread.lastModeId ?? autoAgentModeId;
       void session.setMode?.(planAgentModeId);
-      rememberPermissionMode(chatAgentId, planAgentModeId);
       updateChatSettings({
         lastModeId: planAgentModeId,
         permissionMode: "plan",
