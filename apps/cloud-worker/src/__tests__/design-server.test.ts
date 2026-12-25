@@ -2,10 +2,12 @@ import { execFileSync } from "node:child_process";
 import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DESIGN_PREVIEW_JOB_TIMEOUT_MS, designCaptureRasterSize, type DesignBatchCaptureRequest, type DesignThumbnailsReply } from "@zeros/protocol/design-capture";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesignEngine } from "../design-server/engine";
 import { configureDesignHost } from "../design-server/host-state";
 import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
+import type { DesignPictureHost } from "../design-server/pictures";
 import { resolveGitdir } from "../design-server/git-dir";
 import { opSettingsResolve, opSettingsWrite } from "../design-server/host/settings-ops";
 
@@ -101,6 +103,96 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(await engine.handle("design.directory.activate", { workspaceId: KEY, directory: first }, admission)).toEqual({ directory: first });
     expect(await active()).toBe(first);
     expect(git("status", "--porcelain")).toBe(status);
+  });
+
+  describe("pictures of saved frames", () => {
+    const picture = (item: DesignBatchCaptureRequest["items"][number]) => {
+      const raster = designCaptureRasterSize(item.viewport, item.maxDimension), bytes = Buffer.alloc(33);
+      Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(bytes);
+      bytes.writeUInt32BE(raster.width, 16);
+      bytes.writeUInt32BE(raster.height, 20);
+      return { id: item.id, bytes: Buffer.concat([bytes, Buffer.from("0000000049454e44ae426082", "hex")]) };
+    };
+    const browser = () => ({
+      renderer: vi.fn(async () => "cloud/chromium-1"),
+      draw: vi.fn<DesignPictureHost["draw"]>(async () => { throw new Error("Not a group."); }),
+      drawBatch: vi.fn<DesignPictureHost["drawBatch"]>(async input => ({ renderer: "cloud/chromium-1", items: input.items.map(picture) })),
+    });
+    /** Three frames, and the request the canvas sends for them. */
+    const page = async () => {
+      const { directoryId } = (await engine.handle("design.initialize", { workspaceId: KEY }, admission) as { snapshot: { directoryId: string } }).snapshot;
+      let frames: { file: string; sourceVersion: string }[] = [];
+      for (const title of ["One", "Two", "Three"])
+        frames = (await engine.handle("design.frame.create", { workspaceId: KEY, title, x: 0, y: 0, w: 640, h: 400, z: 1 }, admission) as { snapshot: { frames: typeof frames } }).snapshot.frames;
+      return { workspaceId: KEY, directoryId, theme: null, colorScheme: "light", maxDimension: 128, frames: frames.map(({ file, sourceVersion }) => ({ file, sourceVersion })) };
+    };
+    const start = async (host: DesignPictureHost, underPressure = () => false) => {
+      await engine.stop();
+      engine = new DesignEngine({ pictures: host, underPressure });
+    };
+    afterEach(() => engine.stop());
+
+    it("draws a group with this VM's browser and answers it from the store the next time", async () => {
+      const host = browser(), request = await page();
+      await start(host);
+      const drawn = await engine.handle("design.thumbnails.render", request, admission) as DesignThumbnailsReply;
+      expect(drawn.failed).toEqual([]);
+      expect(drawn.pictures.map(({ file, width, height }) => ({ file, width, height }))).toEqual(request.frames.map(({ file }) => ({ file, width: 128, height: 80 })));
+      expect(drawn.pipeline).toMatch(/cloud\/chromium-1$/);
+      expect(host.drawBatch).toHaveBeenCalledTimes(1);
+      expect(await engine.handle("design.thumbnails.render", request, admission)).toMatchObject({ pictures: drawn.pictures });
+      expect(host.drawBatch).toHaveBeenCalledTimes(1);
+      expect(host.renderer).toHaveBeenCalledTimes(1);
+
+      // An updated browser draws them again.
+      const updated = { ...browser(), renderer: vi.fn(async () => "cloud/chromium-2"),
+        drawBatch: vi.fn<DesignPictureHost["drawBatch"]>(async input => ({ renderer: "cloud/chromium-2", items: input.items.map(picture) })) };
+      await start(updated);
+      expect((await engine.handle("design.thumbnails.render", request, admission) as DesignThumbnailsReply).pictures).toHaveLength(3);
+      expect(updated.drawBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("runs and cancels a job of a desktop whose clock is minutes away", async () => {
+      const host = browser(), request = await page();
+      await start(host);
+      for (const [index, minutes] of [-10, 10].entries()) {
+        const job = { jobId: `00000000-0000-4000-8000-00000000000${index}`, deadline: Date.now() + minutes * 60_000 + DESIGN_PREVIEW_JOB_TIMEOUT_MS };
+        expect((await engine.handle("design.thumbnails.render", { ...request, ...job }, admission) as DesignThumbnailsReply).pictures).toHaveLength(3);
+      }
+      const job = { jobId: "00000000-0000-4000-8000-000000000009", deadline: Date.now() - 600_000 };
+      const aborted = new Promise<void>(resolve => {
+        host.drawBatch.mockImplementationOnce((_input, signal) => new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => { resolve(); reject(signal.reason); }, { once: true });
+        }));
+      });
+      const running = engine.handle("design.thumbnails.render", { ...request, colorScheme: "dark", ...job }, admission);
+      const failed = expect(running).rejects.toThrow(/cancelled/);
+      await vi.waitFor(() => expect(host.drawBatch).toHaveBeenCalledTimes(2));
+      expect(await engine.handle("design.preview.cancel", { workspaceId: KEY, directoryId: request.directoryId, ...job }, admission)).toEqual({ settled: true });
+      await Promise.all([aborted, failed]);
+    });
+
+    it("lets a group wait while the machine is short of memory", async () => {
+      const host = browser(), request = await page();
+      let short = true;
+      const asked = vi.fn(() => short);
+      await start(host, asked);
+      const running = engine.handle("design.thumbnails.render", request, admission) as Promise<DesignThumbnailsReply>;
+      await vi.waitFor(() => expect(asked.mock.calls.length).toBeGreaterThan(1));
+      expect(host.drawBatch).not.toHaveBeenCalled();
+      short = false;
+      expect((await running).pictures).toHaveLength(3);
+    });
+
+    it("draws nothing without a browser and tries again after one that did not start", async () => {
+      const request = await page();
+      await expect(engine.handle("design.thumbnails.render", request, admission)).rejects.toThrow(/No qualified Design capture host/);
+      const host = browser();
+      host.renderer.mockRejectedValueOnce(new Error("Cloud Computer needs Chromium."));
+      await start(host);
+      await expect(engine.handle("design.thumbnails.render", request, admission)).rejects.toThrow(/needs Chromium/);
+      expect((await engine.handle("design.thumbnails.render", request, admission) as DesignThumbnailsReply).pictures).toHaveLength(3);
+    });
   });
 
   it("refuses a workspace the VM does not serve", async () => {

@@ -5,13 +5,13 @@ import { DESIGN_CATALOG_READ_CAPABILITY, DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY,
   DESIGN_COMPONENT_OPTIONS_CAPABILITY, DESIGN_FRAMES_LINT_CAPABILITY, DESIGN_FRAMES_PREPARE_LINT_CAPABILITY,
   DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY,
   DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY } from "@zeros/protocol/design-catalog";
-import { DESIGN_THUMBNAILS_STORE_CAPABILITY } from "@zeros/protocol/design-capture";
+import { DESIGN_PREVIEW_JOBS_CAPABILITY, DESIGN_THUMBNAILS_CAPABILITY, DESIGN_THUMBNAILS_PREPARE_CAPABILITY, DESIGN_THUMBNAILS_STORE_CAPABILITY } from "@zeros/protocol/design-capture";
 import { DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_CUT_PASTE_CAPABILITY, DESIGN_LINKED_COMPONENT_COPY_CAPABILITY } from "@zeros/protocol/design-relocation";
 import { DESIGN_SOURCE_SURFACES_CAPABILITY } from "@zeros/protocol/design-surface";
 import type { WorkspaceScope } from "../workspace/scope";
 import type { DesignHostCheckout } from "./host-state";
 
-/** The desktop engine's Local Design capabilities this VM serves. Capture-backed ones (previews, thumbnails, recordings) need a capture host;
+/** The desktop engine's Local Design capabilities this VM serves. Recordings need the desktop's recorder;
  * frame changes need a pushed DB_CHANGED, so a Cloud canvas re-reads on each Git refresh instead. */
 export const DESIGN_ENGINE_CAPABILITIES: readonly string[] = [DESIGN_CATALOG_READ_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY,
   DESIGN_SOURCE_SURFACES_CAPABILITY, DESIGN_COMPONENT_OPTIONS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY, DESIGN_FRAMES_PREPARE_LINT_CAPABILITY,
@@ -19,6 +19,8 @@ export const DESIGN_ENGINE_CAPABILITIES: readonly string[] = [DESIGN_CATALOG_REA
   DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, DESIGN_CUT_PASTE_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY,
   DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, DESIGN_THUMBNAILS_STORE_CAPABILITY, DESIGN_CANVAS_ITEMS_CAPABILITY,
   DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY, DESIGN_FRAMES_CONFIRM_CAPABILITY];
+/** Served as well where this VM has a browser to draw frames with. */
+export const DESIGN_PICTURE_CAPABILITIES: readonly string[] = [DESIGN_PREVIEW_JOBS_CAPABILITY, DESIGN_THUMBNAILS_CAPABILITY, DESIGN_THUMBNAILS_PREPARE_CAPABILITY];
 
 /** The desktop engine's Git-index and ref transitions among Design operations (WorkspaceService's SERIALIZED_GIT_MUTATION_OPS). */
 export const GIT_MUTATIONS = new Set(["design.initialize", "design.stage", "design.unstage", "design.commit"]);
