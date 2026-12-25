@@ -275,9 +275,11 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(page.getByText("Plan ready for review")).toBeVisible();
   await expect(box).toBeVisible();
   await shot("plan-ready");
-  await button("Approve").click();
+  await expect(box).toHaveText("Not yet");
+  await button("Approve with note").click();
   await expect(page.getByText("Plan ready for review")).toHaveCount(0);
-  check("A finished plan that stands in the chat has Local's card above the message box, and before that a card with its words", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
+  await expect(box).toHaveText("");
+  check("A finished plan that stands in the chat has Local's card above the message box, and before that a card with its words", (await calls()).slice(-2).join() === 'answer: {"decision":"allow"},save: Not yet', (await calls()).slice(-2).join());
 
   for (const theme of ["", "&light"]) {
     await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new${theme}`);

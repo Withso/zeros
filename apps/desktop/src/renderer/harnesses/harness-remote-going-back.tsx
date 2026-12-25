@@ -88,7 +88,7 @@ const read = async (_host: string, operation: string, _to: unknown, { before = I
     return ok({ workspaceId: WORKSPACE, accessRevision: "r1", github: null, may: { capabilities: ["read", "run-agent"], share: owner === ME, agents: true, terminal: "none", untrackedFiles: false },
       sharing: { projectId: id(11), creator: whose, owner: whose, ownerRevision: 1, visibility: "project", sharedWith: [], revision: 1 } });
   }
-  if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [] });
+  if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [], ...(query.has("plan") && { choice: { modeId: "plan", modelId: null } }) });
   if (operation !== "messages.window") return { ok: false, reason: "not-available" };
   const left = entries.filter(entry => entry.seq < before && !taken.some(({ from, to }) => entry.seq >= from && entry.seq <= to)), page = left.slice(-limit);
   return ok({ chatId: CHAT, entries: structuredClone(page), hasOlder: left.length > page.length, ...(taken.length && { rewound: { ranges: taken.map(({ rewindId: _, ...range }) => range) } }) });
@@ -97,12 +97,15 @@ const hosts = (): RemoteHostView[] => [{ hostId: HOST, name: "studio-linux", hos
   connected: true, reconnects: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32) }];
 const refused = async () => ({ ok: false, reason: "not-available" });
 const commands = {
-  list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: refused, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
-  prompts: async () => ok({ prompts: [], failed: [], deviceId: DEVICE }),
+  list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: async (_host: string, _request: unknown, response: object) => { calls.push(`answer ${JSON.stringify(response)}`); return ok(); }, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
+  prompts: async (_chat: unknown, action: { do: string; text?: string; modeId?: string }) => {
+    if (action.do === "save") calls.push(`save ${JSON.stringify({ text: action.text, modeId: action.modeId })}`);
+    return ok({ prompts: [], failed: [], deviceId: DEVICE });
+  },
   open: async () => ok({ scope: { placement: "remote", accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE,
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" } }),
   operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "workspace.access"].map(operation =>
-    ({ operation, revision: operation === "AGENT_PROMPT" ? 5 : 1, state: "available" })) }),
+    ({ operation, revision: operation === "AGENT_PROMPT" || operation === "chats.queue" ? 5 : 1, state: "available" })) }),
 } as unknown as RemoteHostCommands;
 
 window.__ZEROS_NATIVE__ = { on: () => () => {}, invoke: async <T,>() => null as T };

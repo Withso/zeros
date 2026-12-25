@@ -91,4 +91,21 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   check("A plan can be read while it waits for the person", read.y + read.height <= bar.y, JSON.stringify({ read, bar }));
   await shot("plan");
 
+  // The turn waits for the person: there is a message to send, and nothing to stop.
+  await expect(button("Stop agent")).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Message" }).fill("Stop after two minutes, please.");
+  await expect(button("Approve with note")).toBeVisible();
+  await shot("plan-note");
+  await button("Send message").click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveText("");
+  const refused = await page.evaluate(() => globalThis.goingBack.calls);
+  check("A message refuses the waiting plan and is sent to be planned again", refused.join() === 'answer {"decision":"deny"},save {"text":"Stop after two minutes, please.","modeId":"plan"}', refused.join());
+  await expect(button("Approve with note")).toHaveCount(0);
+
+  await open("?plan");
+  await page.getByRole("textbox", { name: "Message" }).fill("Then run the tests.");
+  await button("Approve with note").click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveText("");
+  const approved = await page.evaluate(() => globalThis.goingBack.calls);
+  check("Approve takes what is written along, and not to be planned", approved.join() === 'answer {"decision":"allow"},save {"text":"Then run the tests."}', approved.join());
 }

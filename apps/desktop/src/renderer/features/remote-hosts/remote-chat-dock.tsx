@@ -5,7 +5,7 @@ import { copyToClipboard } from "@/renderer/shared/lib/clipboard";
 import { useLatestCallback } from "@/renderer/shared/lib/use-latest-callback";
 import { TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import type { RemoteChoiceChange, RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
+import type { RemoteChoiceChange, RemoteQueuedMessage, RemoteQueueView, SentChoice } from "../../platform/bridge/remote-chat-queues";
 import { workOverWords, type RemotePrompt } from "../../platform/bridge/remote-transcripts";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
@@ -190,8 +190,10 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     return () => { shown = false; };
   }, [chatId, composer.editor, queues, showEarlier]);
 
+  const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt);
   const busy = useRef(false);
-  const submit = async () => {
+  /** A plan that waits is answered first, as on this Mac: a message refuses it, and "Approve" takes along what is written. */
+  const submit = async (decision: "allow" | "deny" = "deny") => {
     const typed = composer.serialize();
     if (busy.current || !typed || typed.isEmpty) return;
     const text = typed.displayText;
@@ -202,12 +204,16 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     if (isNew && !agent) return;
     busy.current = true;
     setStarting(isNew);
-    const saved = await attempt(async () => {
+    const answered = plan === null || !ask.prompt || await ask.answer(ask.prompt, { decision });
+    const saved = answered && await attempt(async () => {
       if (agent && isNewRemoteChat(chatId)) {
         await startRemoteChat(chat, agent, text, dispatch);
         void sessions?.hydrateChat(chatId).catch(NOTHING);
       }
-      await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...(choice && sentChoice(agent, choice)) });
+      const { modeId, ...rest }: Partial<SentChoice> = choice ? sentChoice(agent, choice) : {};
+      // With its plan approved the chat has left Plan there, for a mode that this window may not have heard of yet.
+      const left = plan !== null && decision === "allow";
+      await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...rest, ...(modeId !== undefined && !left && { modeId }) });
     });
     busy.current = false;
     setStarting(false);
@@ -261,7 +267,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const stop = useLatestCallback(() => void attempt(() => queues?.stop(chatId)));
 
   const activeChatId = useActiveChatId(), collapsed = usePaneComposerCollapsed(paneId) && surfaceActive;
-  const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt), handoutAsks = useHandoutAsks(chatId);
+  const handoutAsks = useHandoutAsks(chatId);
   const { concealed, cardHoldsKeyboard } = composerCardDock({
     interactive: surfaceActive, permissionCardActive: (ask.prompt?.kind === "permission" && plan === null) || handoutAsks, blockingQuestionActive: ask.prompt?.kind === "question",
   });
@@ -269,12 +275,12 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     chatId, activeChatId, surfaceActive, interactive: surfaceActive, composerConcealed: concealed, cardHoldsKeyboard, askCollapsed: collapsed, canvasComposerSlot: null,
     composerEditor: composer.editor, focusComposer: composer.focus, composerCardRef: cardRef, composerDockRef: dockRef, askLabelRef, askPillRef,
   });
-  useStopTurnKeys({ chatId, live: surfaceActive && mayRun && !collapsed && turnId !== null, stop, composerCardRef: cardRef, composerDockRef: dockRef, canvasComposerSlotRef: NO_CANVAS });
+  const submitState = composerSubmitState({ streaming: turnId !== null && plan === null, hasDraft: !composer.isEmpty, editingQueuedMessage: editingId !== null, followUpPolicy: "steer" });
+  useStopTurnKeys({ chatId, live: surfaceActive && mayRun && !collapsed && submitState.stop, stop, composerCardRef: cardRef, composerDockRef: dockRef, canvasComposerSlotRef: NO_CANVAS });
   const activate = useCallback(() => dispatch({ type: "SET_ACTIVE_CHAT", id: chatId }), [chatId, dispatch]);
 
   const guarded = !!choice && !!agent && permissionModeShowsFrame(agent.provider, currentRemoteMode(agent, choice));
   const blocked = !isNew ? undefined : !connected ? firstWaits(host, machine) : agents && !agent && bridge?.agentLists.answered(hostId) ? noAgentReady(agents.agents, host, manages) : undefined;
-  const submitState = composerSubmitState({ streaming: turnId !== null, hasDraft: !composer.isEmpty, editingQueuedMessage: editingId !== null, followUpPolicy: "steer" });
   const send = composerSendButton({ ...submitState, followUpBehaviorOverride: undefined }, {
     preparing: starting, failed: false, held: false, empty: composer.isEmpty, canSend: !composer.isEmpty && !(isNew && connected && !agent), canSave: !composer.isEmpty,
   });
@@ -316,7 +322,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       steeringSupported streaming={false} active={surfaceActive} agentName=""
     />
   ), [copiedId, mayRun, onCopyReturned, onEditAgain, onForget, onSendAgain, problem, returned, returnedCollapsed, surfaceActive]);
-  const asks = useMemo(() => <RemoteApprovals plan={plan} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, chatId, plan, surfaceActive]);
+  const onNote = useLatestCallback(() => void submit("allow")), noted = plan !== null && editingId === null && !composer.isEmpty;
+  const asks = useMemo(() => <RemoteApprovals plan={plan} onNote={noted ? onNote : undefined} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, chatId, noted, onNote, plan, surfaceActive]);
   const held = !connected || starting;
   const offered = useMemo(() => agent && offeredAgents(isNew ? ready : [agent]), [agent, isNew, ready]);
   const catalog = useMemo(() => offeredCatalog(offered?.find(row => row.id === agent?.provider)?.models ?? []), [agent, offered]);
