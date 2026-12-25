@@ -1885,6 +1885,16 @@ describe("work for another computer", () => {
       expect(turns()).toEqual([]);
     });
 
+    it("and says so as soon as the work has begun, after what it still waits for", async () => {
+      there("working");
+      const said = async (request: string) => data<{ note?: string }>(await tool("session.create", input, request)).note;
+      expect(await said("one")).toBe("You'll be told when it's done; to hear it now, call session.wait.");
+      elsewhere.send.mockResolvedValueOnce({ ...begun, state: "queued" } as never); elsewhere.read.mockResolvedValue({ state: "working", waiting: "first", revision: "1", messages: [] });
+      expect(await said("two")).toBe("It hasn't started yet: other work there comes first, or the person stopped that chat. Tell them so. You'll be told when it's done; to hear it now, call session.wait.");
+      elsewhere.resultsCome.mockReturnValue(false);
+      expect(await said("three")).toBeUndefined();
+    }, 15_000);
+
     it("and says so on the card and to an agent that waits, only where it's so", async () => {
       const said = async (request: string) => {
         there("working"); await tool("session.create", input, request);
