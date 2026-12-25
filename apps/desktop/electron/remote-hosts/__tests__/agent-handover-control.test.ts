@@ -287,6 +287,34 @@ describe("the way from the engine to another computer", () => {
     expect(cut.messages.slice(1).map(({ text }) => text)).toEqual(["It is not ", "ready."]);
   });
 
+  it("reads as far back as an answer begins, or as the message the agent has read", async () => {
+    const { ask, hosts } = setup(), [first, second] = [randomUUID(), randomUUID()], words = Array.from({ length: 450 }, (_, at) => `w${at} `);
+    const says = (turnId: string, text: string) => ({ turnId, kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId: "a", text } });
+    const all: { seq: number; [key: string]: unknown }[] = [{ turnId: first, kind: "user", text: "Look" }, ...words.map(word => says(first, word)), { turnId: first, kind: "done", stopReason: "end_turn" },
+      { turnId: second, kind: "user", text: "Explain" }, ...words.map(word => says(second, word)), { turnId: second, kind: "done", stopReason: "end_turn" }].map((row, at) => ({ seq: at + 1, recordedAt: 5, ...row }));
+    // As a computer answers: the newest 200 before the one given.
+    const read = async (after?: string) => {
+      vi.mocked(hosts.read).mockImplementation(async (_host, operation, _at, params) => {
+        if (operation === "chats.queue") return { ok: true, result: { chatId: CHAT, waiting: [], paused: null } };
+        const { before = Infinity, limit = 200 } = params as { before?: number; limit?: number }, older = all.filter(row => row.seq < before);
+        return { ok: true, result: { entries: older.slice(-limit), hasOlder: older.length > limit } };
+      });
+      const { messages } = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: true, ...(after && { after }) }))?.data as { messages: { id: string; text: string }[] };
+      return messages.map(({ id, text }) => [id, text]);
+    };
+    const answer = words.join("");
+    expect(await read()).toEqual([["453", "Explain"], ["454", answer]]);
+    expect(await read("1")).toEqual([["2", answer], ["453", "Explain"], ["454", answer]]);
+    expect(await read("453")).toEqual([["454", answer]]);
+    // A turn too long for that: its newest messages, never one that is cut, and nothing when that is all.
+    const long = Array.from({ length: 3_000 }, () => says(first, "x")), tool = { turnId: first, kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "t", title: "Run", kind: "execute", status: "completed" } };
+    const end = { turnId: first, kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId: "b", text: "Done." } };
+    all.splice(1, all.length, ...[...long, tool, end].map((row, at) => ({ seq: at + 2, recordedAt: 5, ...row })));
+    for (const seen of [undefined, "1"]) expect(await read(seen)).toEqual([["3003", "Done."]]);
+    all.splice(-2);
+    expect(await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: true })).toMatchObject({ refused: "The other computer's answer is too long." });
+  });
+
   it("hands work for Cloud to Zeros' server as this person's, and never what it only carries", async () => {
     const { ask, cloud, hosts, control } = setup(), { to } = draft();
     if (to.kind !== "new-chat") throw new Error("Expected a new chat");
