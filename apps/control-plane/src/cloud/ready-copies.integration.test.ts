@@ -317,6 +317,30 @@ d("cloud v2 ready copies", () => {
     });
   });
 
+  it("creates from a project where no copy can be made: the project says so, and the workspace checks out directly at once", async () => {
+    await liveBase();
+    // What a Zeros Dev preview's provider answers for a copy's machine.
+    boat.refuseNextCreate = true;
+    await copyBuilder().tick();
+    expect(await row(1)).toMatchObject({ state: "failed", failureStep: "machine", machineId: null });
+    const store = new CloudV2Store(pool), id = randomUUID(), base = (await copies.base(org))!;
+    await store.createWorkspace({ id, organizationId: org, creatorUserId: member, name: "zeros", repository: "withso/zeros",
+      branch: "zeros/w", baseBranch: "main", computerBuildId: base.buildId, projectId: zeros, ...one("withso/zeros", "zeros/w") });
+    const before = boat.calls.length, prepareRepository = vi.fn(async () => {});
+    await new CloudV2Lifecycle({ store, compute: boat, readyCopies: forks(), runtime, prepareRepository,
+      publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
+      sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
+      sandboxName: () => `zeros-fixture-${id}`, sleep: async () => {}, now: () => clock, logger,
+    }).tick();
+    const made = (await pool.query("SELECT state, error_code, boat_sandbox_id FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0];
+    expect(made).toMatchObject({ state: "creating", error_code: null });
+    expect(boat.machine(made.boat_sandbox_id)).toMatchObject({ source: null, from: expect.stringMatching(/^zeros-alpha-.*-v1$/), state: "running" });
+    expect(boat.calls.slice(before).filter(call => ["create", "fork"].includes(call.op))).toHaveLength(1);
+    expect(boat.commands.some(command => command.machineId === made.boat_sandbox_id && command.command.includes(CLOUD_V2_WORKER_TOKEN_PATH))).toBe(true);
+    // Nothing is tried again before its time, so the next one doesn't wait either.
+    expect(await copies.building(org, zeros)).toBeFalsy();
+  });
+
   it("asks for a forked workspace's route only once its machine accepts commands", async () => {
     await liveBase();
     await copyBuilder().tick();

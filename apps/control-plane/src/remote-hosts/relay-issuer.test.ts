@@ -44,6 +44,18 @@ it("derives stable, separate keys and opaque owners from one secret", () => {
   expect(() => relayIssuer(randomBytes(31), "dev")).toThrow();
 });
 
+it("signs with the newest of several secrets, while each account keeps its rooms", () => {
+  const [first, second, third] = [randomBytes(32), randomBytes(32), randomBytes(32)], account = randomUUID();
+  const before = relayIssuer(first, "production"), after = relayIssuer([first, second, third], "production");
+  expect(relayIssuer([first], "production").publicKeys).toEqual(before.publicKeys);
+  expect(after.owner(account)).toBe(before.owner(account));
+  expect(after.publicKeys).toEqual(relayIssuer(third, "production").publicKeys);
+  const removal = after.request("remove", after.owner(account), id(16), id(16));
+  expect([before, after].map(({ publicKeys }) => relay.verify(publicKeys.request, removal.proof, relay.issuerMessage(removal.body)))).toEqual([false, true]);
+  expect(() => relayIssuer([], "production")).toThrow();
+  expect(() => relayIssuer([first, randomBytes(31)], "production")).toThrow();
+});
+
 it("owns rooms exactly as the Relay's reference account adapter does", async () => {
   const secret = randomBytes(32), account = randomUUID();
   const owners: string[] = [];
