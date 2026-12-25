@@ -22,12 +22,12 @@ export async function resultsOutstanding(tx: Tx, workspaceId: string, chatId: st
       EXISTS (SELECT 1 FROM ${FROM} LEFT JOIN agent_handover_computers s ON s.machine_id=m.id WHERE h.workspace_id=$1 AND h.chat_id=$2 AND ${GOES_ON}
         AND (${OVER} OR h.ended_at IS NULL AND s.asked_at>clock_timestamp()-interval '24 hours')) AS waits,
       greatest((SELECT max(terminal_at) FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2),
-        (SELECT max(ended_at) FROM agent_handovers WHERE workspace_id=$1 AND chat_id=$2 AND returns IS NOT NULL)) AS ended_at`, [workspaceId, chatId]);
+        (SELECT max(ended_at) FROM agent_handovers WHERE workspace_id=$1 AND chat_id=$2 AND returns)) AS ended_at`, [workspaceId, chatId]);
   return { waits: row!.waits, endedAt: row!.ended_at?.getTime() ?? null };
 }
 
 type Waiting = {
-  workspace_id: string; chat_id: string; user_id: string; agent: string | null; model: string | null; effort: string | null; plan: boolean;
+  workspace_id: string; chat_id: string; user_id: string; agent: string | null; model: string | null; effort: string | null;
   hand_ons: number; person_at: string; since_ms: number; chain_workspace_id: string | null; chain_chat_id: string | null; chain_computer: string | null;
   work: { id: string; computerId: string; workspaceId: string; chatId: string; state: "done" | "failed" }[];
 };
@@ -76,7 +76,7 @@ export class HandoverResults {
 
   private async waiting(): Promise<Waiting[]> {
     return (await withSystemTx(this.pool, tx => tx.query<Waiting>(`SELECT s.*, extract(epoch FROM clock_timestamp()-s.person_at::timestamptz)::float8*1000 AS since_ms FROM (
-      SELECT h.workspace_id,h.chat_id,h.user_id,k.row->>'agentId' AS agent,k.row->>'model' AS model,k.row->>'effort' AS effort,bool_or(h.returns='plan') AS plan,
+      SELECT h.workspace_id,h.chat_id,h.user_id,k.row->>'agentId' AS agent,k.row->>'model' AS model,k.row->>'effort' AS effort,
         c.agent_hand_ons AS hand_ons,coalesce(c.person_wrote_at,min(h.created_at))::text AS person_at,c.chain_workspace_id,c.chain_chat_id,c.chain_computer,min(h.ended_at) AS first,
         jsonb_agg(jsonb_build_object('id',h.id,'computerId',m.host_id,'workspaceId',h.destination_workspace_id,'chatId',h.destination_chat_id,'state',h.state) ORDER BY h.ended_at,h.id) AS work
       FROM ${FROM} JOIN cloud_v2_prompt_chats c ON c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id JOIN cloud_v2_chats k ON k.workspace_id=h.workspace_id AND k.chat_id=h.chat_id
@@ -87,7 +87,7 @@ export class HandoverResults {
   private async tell(chat: Waiting): Promise<void> {
     const messageId = randomUUID(), ids = chat.work.map(({ id }) => id);
     const mark = async (tx: Tx) => {
-      const { rowCount } = await tx.query(`UPDATE agent_handovers SET told_at=clock_timestamp(),told_by=$2 WHERE told_at IS NULL AND returns IS NOT NULL
+      const { rowCount } = await tx.query(`UPDATE agent_handovers SET told_at=clock_timestamp(),told_by=$2 WHERE told_at IS NULL AND returns
         AND id IN (SELECT h.id FROM ${FROM} WHERE h.id=ANY($1) AND ${DUE})`, [ids, messageId]);
       if (rowCount !== ids.length) throw new NoLonger();
     };
@@ -98,9 +98,8 @@ export class HandoverResults {
     await this.prompts.enqueueApi(chat.workspace_id, chat.user_id, {
       chatId: chat.chat_id, userMessageId: messageId, agentId: CloudV2AgentSchema.parse(chat.agent), message: agentHandoverOver([...sessions.values()]),
       ...(chat.model && { model: chat.model }), ...(chat.effort && { effort: chat.effort }),
-      // Without a mode of its own it runs in the chat's.
-      over: { planOnly: chat.plan, handOn: { count: chat.hand_ons + 1, personAt: chat.person_at, from: null, depth: 0,
-        chain: chat.chain_computer !== null ? { computer: chat.chain_computer } : chat.chain_workspace_id !== null ? { workspaceId: chat.chain_workspace_id, chatId: chat.chain_chat_id! } : null } },
+      over: { count: chat.hand_ons + 1, personAt: chat.person_at, from: null, depth: 0,
+        chain: chat.chain_computer !== null ? { computer: chat.chain_computer } : chat.chain_workspace_id !== null ? { workspaceId: chat.chain_workspace_id, chatId: chat.chain_chat_id! } : null },
     }, undefined, async tx => { if (!marked) { marked = true; await mark(tx); } });
   }
 }

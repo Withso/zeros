@@ -36,8 +36,9 @@ export type CloudApiPrompt = {
   senderCredential?: { kind: "api_key" | "workspace_token"; credentialId: string; contextId?: string | undefined; workspaceId?: string | undefined } | undefined;
   /** Work an agent on one of the person's computers handed over, already decided (agent-handovers.ts). Its number is the sender. */
   handedOver?: HandedOver | undefined;
-  /** Zeros tells the chat that work it handed elsewhere is over (remote-hosts/handover-results.ts). */
-  over?: { planOnly: boolean; handOn: AgentHandOn } | undefined;
+  /** Zeros tells the chat that work it handed elsewhere is over (remote-hosts/handover-results.ts). It runs in the chat's own
+   * mode: nobody sent it, so it changes nothing that the person chose. */
+  over?: AgentHandOn | undefined;
 };
 /** `digest`: of the whole document, so that its number stands for exactly this work. `computerId`: where the agent that sent it works. */
 export type HandedOver = { id: string; digest: string; computerId: string; planOnly: boolean; handOn: AgentHandOn };
@@ -153,7 +154,7 @@ export class CloudV2PromptOutbox {
     const { chatId, userMessageId, agentId, model, effort, message, mode, over } = input;
     const payload: CloudV2Prompt = { chatId, userMessageId, agentId, startedAt: input.startedAt ?? Date.now(),
       prompt: [{ type: "text", text: message }], ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
-      ...(mode === undefined ? {} : { mode }), ...(input.handedOver?.planOnly || over?.planOnly ? { permissionMode: "plan" as const } : {}),
+      ...(mode === undefined ? {} : { mode }), ...(input.handedOver?.planOnly ? { permissionMode: "plan" as const } : {}),
       ...(over ? { bubble: { retryText: message, displayText: AGENT_HANDOVER_OVER_LABEL, autoAction: AGENT_HANDOVER_OVER_ACTION } } : {}) };
     // API retries carry text and an ID, not the producer's original timestamp.
     // This digest survives terminal payload compaction just like native receipts.
@@ -217,7 +218,7 @@ export class CloudV2PromptOutbox {
       const chat = await this.ensureChat(tx, id, payload.chatId), token = options?.senderCredential?.kind === "workspace_token", fromAgent = token || !!options?.handedOver || !!options?.over;
       if (fromAgent && chat.stopped_by_person)
         throw new HttpError(409, "stopped_by_person", "The user stopped that chat. Agents cannot restart it until the user sends a message there.");
-      const handOn = options?.handedOver?.handOn ?? options?.over?.handOn ?? (token ? await nextAgentHandOn(tx, { userId, workspaceId: options!.senderCredential!.workspaceId, contextId: options!.senderCredential!.contextId,
+      const handOn = options?.handedOver?.handOn ?? options?.over ?? (token ? await nextAgentHandOn(tx, { userId, workspaceId: options!.senderCredential!.workspaceId, contextId: options!.senderCredential!.contextId,
         chatId: options!.createdBySessionId }, { workspaceId: id, chatId: payload.chatId }) : null);
       const chain = handOn?.chain && "chatId" in handOn.chain ? handOn.chain : null;
       // Bound retained bytes as well as pending bytes. Terminal prompt bodies
@@ -429,7 +430,7 @@ export class CloudV2PromptOutbox {
         cancel_cause=CASE WHEN cancel_requested THEN cancel_cause ELSE $3::text END,
         updated_at=clock_timestamp() WHERE workspace_id=$1 AND chat_id=$2 AND state IN ${PENDING}`, [id, chatId, cause]);
       // Nor does the chat go on later by itself, when work that it handed elsewhere is over.
-      await tx.query("UPDATE agent_handovers SET returns=NULL WHERE workspace_id=$1 AND chat_id=$2 AND returns IS NOT NULL AND told_at IS NULL", [id, chatId]);
+      await tx.query("UPDATE agent_handovers SET returns=false WHERE workspace_id=$1 AND chat_id=$2 AND returns AND told_at IS NULL", [id, chatId]);
       await this.execution?.ended(tx, id, chatId);
       await notify(tx, id);
       return { chatId, epoch };
@@ -571,7 +572,7 @@ export class CloudV2PromptOutbox {
       if (input.state !== "accepted") {
         const { queued, over } = (await tx.query<{ queued: boolean; over: boolean }>(`SELECT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2
             AND state IN ('queued','inboxed') AND user_message_id<>$3) AS queued,
-          EXISTS (SELECT 1 FROM agent_handovers WHERE workspace_id=$1 AND chat_id=$2 AND returns IS NOT NULL AND told_at IS NULL AND ended_at IS NOT NULL) AS over`,
+          EXISTS (SELECT 1 FROM agent_handovers WHERE workspace_id=$1 AND chat_id=$2 AND returns AND told_at IS NULL AND ended_at IS NOT NULL) AS over`,
         [workspace.id, row.chat_id, row.user_message_id])).rows[0]!;
         if (queued) await notify(tx, workspace.id);
         else if (over) await tx.query("SELECT pg_notify('zeros_agent_handover',$1)", [workspace.id]);

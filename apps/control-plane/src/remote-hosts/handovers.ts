@@ -77,7 +77,7 @@ export type HandoverRow = {
   reason: AgentHandoverRefusal | null; destination_workspace_id: string | null; destination_chat_id: string | null; result: unknown; revision: number;
   counter: number; report_sha256: Buffer | null; challenge: string | null; answer: AgentHandoverAnswer | null; refused_answers: RefusedAnswer[]; created_at: Date; deadline: Date;
   stop_requested_at: Date | null; stop_result: "ended" | "person-since" | null; may_have_started: boolean; ended_at: Date | null;
-  returns: "plan" | "full" | null; told_at: Date | null; comes_back: boolean;
+  returns: boolean; told_at: Date | null; comes_back: boolean;
   host_id: string; computer: string | null; maybe: boolean; left_ms: number; ends_as: AgentHandoverState | null;
 };
 
@@ -98,7 +98,7 @@ const SENDER = `(w.archived_at IS NULL AND w.state NOT IN ('deleting','deleted')
 const ROUNDS_WITHOUT_PERSON = 50;
 /** Its end can still start a turn in the chat that sent it. Not after any stop, of that work or of that chat, by a person or
  * an agent. A person's stop of the whole machine is one for the chat that worked then. */
-const COMES_BACK = `(h.returns IS NOT NULL AND h.told_at IS NULL AND h.stop_requested_at IS NULL AND EXISTS (SELECT 1 FROM cloud_v2_prompt_chats c
+const COMES_BACK = `(h.returns AND h.told_at IS NULL AND h.stop_requested_at IS NULL AND EXISTS (SELECT 1 FROM cloud_v2_prompt_chats c
   JOIN cloud_v2_chats k ON k.workspace_id=c.workspace_id AND k.chat_id=c.chat_id AND k.row->>'archived' IS DISTINCT FROM 'true'
   WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id AND NOT c.stopped_by_person AND c.agent_hand_ons<${agentHandOnsAllowed(Infinity)}
     AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=c.workspace_id AND p.chat_id=c.chat_id AND p.sequence=c.next_sequence AND p.cancel_requested AND p.cancel_cause='user')
@@ -131,7 +131,7 @@ export const settle = (which: string) => `UPDATE agent_handovers h SET state=s.e
 export const HANDOVERS_FORGOTTEN = [
   "UPDATE agent_handovers SET document=NULL WHERE ended_at IS NULL AND document IS NOT NULL AND deadline<=clock_timestamp()",
   "UPDATE agent_handovers SET result=NULL WHERE result IS NOT NULL AND ended_at<=clock_timestamp()-interval '24 hours'",
-  "UPDATE agent_handovers SET returns=NULL WHERE returns IS NOT NULL AND told_at IS NULL AND ended_at<=clock_timestamp()-interval '24 hours'",
+  "UPDATE agent_handovers SET returns=false WHERE returns AND told_at IS NULL AND ended_at<=clock_timestamp()-interval '24 hours'",
   "DELETE FROM agent_handover_lookups WHERE created_at<=clock_timestamp()-interval '1 minute'",
   "DELETE FROM agent_handovers WHERE ended_at<=clock_timestamp()-interval '30 days'",
 ];
@@ -243,7 +243,7 @@ export class AgentHandovers {
       const work = await this.document(tx, { userId, workspaceId, chatId: input.chatId, messageId }, { handoverId, computerId, to, text });
       await tx.query(`INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,document,deadline,returns)
         VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+$8*interval '1 millisecond',$9)`,
-      [handoverId, userId, workspaceId, input.chatId, computer.id, hash, sealHandover(work, { kind: "document", id: handoverId, userId }, this.keys), L.answerWithinMs, this.options.comeBack ? work.from.mode : null]);
+      [handoverId, userId, workspaceId, input.chatId, computer.id, hash, sealHandover(work, { kind: "document", id: handoverId, userId }, this.keys), L.answerWithinMs, this.options.comeBack === true]);
       const row = await this.row(tx, handoverId);
       if (row.ends_as) throw actorChanged();
       return { receipt: this.receipt(row), replay: false };
@@ -305,7 +305,7 @@ export class AgentHandovers {
       SELECT min(CASE WHEN ends_as IS NOT NULL THEN clock_timestamp() WHEN deadline>clock_timestamp() THEN deadline
         WHEN document IS NOT NULL THEN clock_timestamp() WHEN maybe THEN deadline+interval '24 hours' END) AS at FROM (${SNAPSHOT} WHERE h.ended_at IS NULL) open
       UNION ALL SELECT min(ended_at)+interval '24 hours' FROM agent_handovers WHERE result IS NOT NULL
-      UNION ALL SELECT min(ended_at)+interval '24 hours' FROM agent_handovers WHERE returns IS NOT NULL AND told_at IS NULL AND ended_at IS NOT NULL
+      UNION ALL SELECT min(ended_at)+interval '24 hours' FROM agent_handovers WHERE returns AND told_at IS NULL AND ended_at IS NOT NULL
       UNION ALL SELECT min(created_at)+interval '1 minute' FROM agent_handover_lookups
       UNION ALL SELECT min(ended_at)+interval '30 days' FROM agent_handovers WHERE ended_at IS NOT NULL) due`), { consistentRead: true });
     return due?.ms === null || due?.ms === undefined ? null : Math.max(0, Number(due.ms));
