@@ -15,10 +15,22 @@ describe("authored render source sanitization", () => {
     for (const address of ["https://example.com/a?b", "//example.com", "/\\example.com", " ht&#x9;tps://example.com", "HTTP:example.com", "mailto:a@example.com", "zeros-design://x"])
       expect(sanitizeDesignFrameMarkup(`<body><p><a class="more" href="${address}" target="_blank">more</a></p></body>`), address)
         .toBe(`<body><p><a class="more" href="${away}" target="_blank">more</a></p></body>`);
-    expect(sanitizeDesignFrameMarkup('<body><div><template shadowrootmode="closed"><a href=https://example.com>more</a></template></div><svg><a xlink:href="https://example.com"/></svg></body>'))
-      .toBe(`<body><div><template shadowrootmode="closed"><a href="${away}">more</a></template></div><svg><a xlink:href="${away}"/></svg></body>`);
+    expect(sanitizeDesignFrameMarkup('<body><div><template shadowrootmode="open"><a href=https://example.com>more</a></template></div><svg><a xlink:href="https://example.com"/></svg></body>'))
+      .toBe(`<body><div><template shadowrootmode="open"><a href="${away}">more</a></template></div><svg><a xlink:href="${away}"/></svg></body>`);
     const inside = '<body><a href="#details">1</a><a href="pricing.html#plans">2</a><a href="../page-2/a:b.html">3</a><a>4</a></body>';
     expect(sanitizeDesignFrameMarkup(inside)).toBe(inside);
+  });
+  it("shows a link without an address where the runtime can't hear it", () => {
+    for (const [source, shown] of [
+      ['<x-a><template shadowrootmode="closed"><p><a class="more" href="#details">1</a></p><area href="pricing.html"></template></x-a>',
+        '<x-a><template shadowrootmode="closed"><p><a class="more">1</a></p><area></template></x-a>'],
+      ['<x-a><template shadowrootmode="closed"><x-b><template shadowrootmode="open"><a href="#details">1</a></template></x-b></template></x-a>',
+        '<x-a><template shadowrootmode="closed"><x-b><template shadowrootmode="open"><a>1</a></template></x-b></template></x-a>'],
+      ['<svg><a href="#x"><set attributeName="href" to="https://example.com"/><animate attributeName="xlink:href" values="a;b"/><animate attributeName="x" values="0;9"/></a></svg>',
+        '<svg><a href="#x"><animate attributeName="x" values="0;9"/></a></svg>'],
+      ['<select><option title="<a href=x>" onclick="<a >">One<a href="https://example.com" title="a>b">two</a><!-- <a href=x> --></option></select>',
+        '<select><option title="<a href=x>">Onetwo<!-- <a href=x> --></option></select>'],
+    ] as const) expect(sanitizeDesignFrameMarkup(`<body>${source}</body>`)).toBe(`<body>${shown}</body>`);
   });
   it("handles deeply nested generated markup without exhausting the JavaScript stack", () => {
     const source =
