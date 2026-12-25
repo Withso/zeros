@@ -51,6 +51,9 @@ export class HostHandouts {
     return true;
   }
 
+  /** Whether this chat's agent waits for its person's yes. */
+  asks(chatId: string): boolean { return [...this.cards.values()].some(({ draft }) => draft.from.chatId === chatId); }
+
   press(app: HandoutApp, askId: string, yes: boolean): boolean {
     const known = this.apps.get(app), card = this.cards.get(askId);
     return !!known && !!card && card.accountId === app.accountId && card.press(known, yes);

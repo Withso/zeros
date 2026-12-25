@@ -182,8 +182,6 @@ export interface HostSessionEvents {
   onHandingTool(sessionId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult>;
 }
 
-/** Turns running at once on the host, and for one controller. A chat runs one. */
-export const HOST_SESSION_LIMITS = Object.freeze({ host: 4, controller: 2 });
 /** The longest a turn runs. */
 export const HOST_TURN_BUDGET_MS = 60 * 60_000;
 /** Provider sessions kept open between turns; opening one more ends the least recently used idle one. */
@@ -230,9 +228,9 @@ export const HOST_UPDATE_RATE = Object.freeze({ perSecond: 15, burst: 10, bytesP
 /**
  * What a turn may have waiting, as bytes (each update counted with
  * `OUTGOING_OVERHEAD`) and as the updates it would be sent as; a provider
- * that outruns either fails its turn. What the host's four turns could flush
- * at once (16 MiB, 1536 updates) stays under what a connection may queue
- * (32 MiB, 2048 frames).
+ * that outruns either fails its turn. A connection may queue 32 MiB in 2048
+ * frames: when more than five turns flush all of this at once, it ends, and
+ * an app that comes back reads what it missed.
  */
 export const HOST_OUTBOX_MAX = Object.freeze({ bytes: 4 * 1024 * 1024, updates: 384 });
 /** What a waiting update costs beyond its text or JSON: its objects and their fields. */
@@ -381,6 +379,8 @@ export type HostSessionStart = {
   sender?: HostSender;
   choice?: HostPromptChoice;
   controllerId?: string; authorize: () => boolean; dispatch?: () => boolean;
+  /** Whether one more turn may start on this host, asked right before it does. */
+  room?: () => boolean;
 };
 
 /**
@@ -459,9 +459,7 @@ export class HostAgentSessions {
     const { chatId, turnId, provider } = input;
     const controllerId = input.sender?.controllerId ?? input.controllerId;
     if (input.controllerId && input.controllerId !== controllerId) return false;
-    if (this.stopped || this.turns.has(chatId) || this.sessions.get(chatId)?.commands.compacting || this.turns.size >= HOST_SESSION_LIMITS.host) return false;
-    if (controllerId && [...this.turns.values()].filter(turn => turn.controllerId === controllerId).length >= HOST_SESSION_LIMITS.controller)
-      return false;
+    if (this.stopped || this.turns.has(chatId) || this.sessions.get(chatId)?.commands.compacting || input.room?.() === false) return false;
     const selected = this.runtime(provider);
     if (!selected || !authorized(input.authorize) || input.dispatch?.() === false) return false;
     const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
