@@ -37,7 +37,9 @@ import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
 import { useMachineWorkspaceList } from "../features/remote-hosts/machine-workspaces";
-import { openRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
+import { openRemoteWorkspace, remoteChatThread } from "../features/remote-hosts/open-remote-workspace";
+import { knownRemoteChats } from "../features/remote-hosts/remote-preview";
+import { useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { isRemoteDestinationValue } from "../state/remote-destination";
 import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 import type { Workspace } from "../platform/git";
@@ -117,7 +119,7 @@ import { chatToCopy, copyActiveChat } from "./use-copy-chat-hotkey";
 import { CommandPalette } from "./command-palette";
 import { useRequestReview } from "./pr/use-request-review";
 import { useCommandPaletteFiles } from "./command-palette-files";
-import { useCommandPaletteMessages } from "./command-palette-messages";
+import { MESSAGE_SEARCH_MIN_LENGTH, MESSAGE_SEARCH_REMOTE_WORKSPACES, useCommandPaletteMessages } from "./command-palette-messages";
 import {
   actionPaletteEntries,
   chatPaletteEntries,
@@ -406,6 +408,16 @@ function CommandPaletteSession({
   );
   const machines = useMachineWorkspaceList(undefined, openElsewhere)?.rows;
   const unopened = useMemo(() => unopenedMachineWorkspaces(machines ?? [], allWorkspaces), [machines, allWorkspaces]);
+  const computers = useRemoteMachines();
+  const answering = useMemo(() => {
+    const connected = new Set(computers.filter((computer) => computer.connected).map((computer) => computer.hostId));
+    return (machines ?? []).filter((row) => connected.has(remoteTargetForValue(row.key)?.hostId ?? ""));
+  }, [computers, machines]);
+  // The window has loaded no chat of a workspace it hasn't opened, but knows their names.
+  const elsewhere = useMemo(() => {
+    const rows = unopened.map(({ workspace }) => workspace), bridge = activeRemoteHostBridge();
+    return { rows, chats: rows.flatMap((row) => knownRemoteChats(bridge, row.path).map((chat) => remoteChatThread(row.path, chat))) };
+  }, [unopened]);
   const workspaceEntries = useMemo(() => {
     void prIslandVersion;
     const repositories = new Map(unopened.map(({ workspace, repository }) => [workspace.id, repository]));
@@ -437,17 +449,18 @@ function CommandPaletteSession({
     return apps.filter((app): app is DetectedOpenApp => !!app);
   }, [detectedApps, capabilities.revealFolder]);
   const chatEntries = useMemo(
-    () => chatPaletteEntries(chats, visible, allWorkspaces, openedAt),
-    [chats, visible, allWorkspaces, openedAt],
+    () => chatPaletteEntries([...chats, ...elsewhere.chats], [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows], openedAt),
+    [chats, elsewhere, visible, allWorkspaces, openedAt],
   );
   const messages = useCommandPaletteMessages(
     query,
     category === "all" || category === "chats",
     visible,
+    answering,
   );
   const messageEntries = useMemo(
-    () => messagePaletteEntries(messages.hits, chats, visible, allWorkspaces),
-    [messages.hits, chats, visible, allWorkspaces],
+    () => messagePaletteEntries(messages.hits, chats, [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows]),
+    [messages.hits, chats, elsewhere, visible, allWorkspaces],
   );
   const groupProjects = localWorkShowsEverywhere();
   const projectGroupOf = useMemo(
@@ -703,6 +716,8 @@ function CommandPaletteSession({
             .chats.find(
               (row) => row.id === target.chatId && row.folder === target.folder,
             );
+          // One this window hasn't loaded opens by its id, with its workspace.
+          if (!chat && isRemoteDestinationValue(target.folder)) return openElsewhere(target.chatId);
           if (!chat || (chat.archived && workspaceIsReadOnly(target.workspace)))
             return;
           // A closed chat reopens, as the session list's open does.
@@ -818,7 +833,8 @@ function CommandPaletteSession({
           : live.loading || archives.loading || (category === "chats" && messages.loading)
       }
       notice={notice}
-      chatsElsewhere={(category === "all" || category === "chats") && !!machines?.length}
+      chatsElsewhere={(category === "all" || category === "chats") && query.trim().length >= MESSAGE_SEARCH_MIN_LENGTH &&
+        (messages.missed || answering.length > MESSAGE_SEARCH_REMOTE_WORKSPACES || answering.length < (machines?.length ?? 0))}
       onRetry={retry}
       onDismiss={onDismiss}
       onSelect={select}

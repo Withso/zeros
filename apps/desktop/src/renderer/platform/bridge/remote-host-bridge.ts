@@ -167,7 +167,7 @@ export interface RemoteHostCommands {
   prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction): Promise<CallResult>;
   history(action: RemoteHistoryAction): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
-  handout(askId: string, yes: boolean): Promise<CallResult>;
+  handout(askId: string, yes: boolean, always?: boolean): Promise<CallResult>;
   pending(hostId: string): Promise<CallResult>;
   /** Makes the host's connection again from a fresh snapshot: only for a host the owner connected. */
   resync(hostId: string): Promise<CallResult>;
@@ -567,8 +567,8 @@ export class RemoteHostBridge implements RemoteRouter {
   }
 
   /** With what the person pressed on that card. */
-  async pressHandout(askId: string, yes: boolean): Promise<HandoutPressed> {
-    const answer = await this.deps.commands.handout(askId, yes).catch(() => null);
+  async pressHandout(askId: string, yes: boolean, always = false): Promise<HandoutPressed> {
+    const answer = await this.deps.commands.handout(askId, yes, always).catch(() => null);
     return answer?.ok ? answer.result as HandoutPressed : "again";
   }
 

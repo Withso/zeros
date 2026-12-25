@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { expect, it, onTestFinished } from "vitest";
+import { AGENT_HANDOVER_SERVER_LIMITS } from "@zeros/protocol/agent-handover-server";
 import { openHostStateDb } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 import { HostPromptQueue } from "../prompt-queue";
@@ -36,6 +37,27 @@ it("removes ended text but retains each sender and the outcome under the origina
   expect(saved.states.map(row => row?.state)).toEqual(["running", "running", "dropped"]);
   expect(saved.entries).toMatchObject([{ sender: message(2).sender, turnId: id(42), text: message(2).prompt }]);
   expect(saved.senders).toEqual({ n: 1 });
+});
+
+it("gives the last answer of a turn that ended by itself, and all that one cut off early had written since a person's message", () => {
+  const { db } = fixture(), transcript = new HostTranscript(db, () => 10), chat = { workspaceId: id(30), chatId: id(31), bindingGeneration: 2 };
+  const text = (words: string) => ({ kind: "text" as const, text: words }), tool = (toolCallId: string, parentToolId?: string) =>
+    ({ kind: "update" as const, update: { sessionUpdate: "tool_call" as const, toolCallId, title: "Run", ...(parentToolId ? { parentToolId } : {}) } });
+  const turn = (n: number, stopReason: string, ...entries: (ReturnType<typeof text> | ReturnType<typeof tool> | { kind: "user"; text: string })[]) => {
+    const at = { ...chat, turnId: id(n) };
+    for (const entry of entries) transcript.append({ ...at, ...entry });
+    expect(transcript.ended(at)).toBeNull();
+    transcript.append({ ...at, kind: "done", stopReason });
+    return transcript.ended(at);
+  };
+  const work = [text("Before"), { kind: "user" as const, text: "And the docs" }, text("I look."), tool("one"), tool("two"), text("Found "), tool("inner", "two"), text("it."), tool("three")];
+  expect(turn(60, "end_turn", ...work, text("Done."))).toEqual({ stopReason: "end_turn", answer: "Done.", whole: true });
+  for (const [n, stopReason] of [[61, "cancelled"], [62, "interrupted"]] as const)
+    expect(turn(n, stopReason, ...work)).toEqual({ stopReason, answer: "I look.\n\nFound it.", whole: true });
+  expect(turn(63, "cancelled", tool("one"))).toEqual({ stopReason: "cancelled", answer: "", whole: true });
+  // Of more than the sender may hear, what came last.
+  const long = "a".repeat(AGENT_HANDOVER_SERVER_LIMITS.resultBytes / 2);
+  expect(turn(64, "cancelled", text(long), text(long), tool("one"), text("Now the end."))).toEqual({ stopReason: "cancelled", answer: `${long}\n\nNow the end.`, whole: false });
 });
 
 it("never reports a finished turn as interrupted after a crash between its transcript and queue writes", () => {

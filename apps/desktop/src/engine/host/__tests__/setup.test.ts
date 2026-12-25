@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { RemoteDirectorySchema } from "@zeros/protocol/remote-directory";
 import { RemoteMachineEnrollSchema } from "@zeros/protocol/remote-machines";
+import { claimProfile } from "../../profile-owner";
 import { runCliAccount } from "../../../cli-account";
 import { accountVault } from "../../../cli-vault";
 import { HostNotRunningError } from "../admin-channel";
@@ -17,10 +18,11 @@ import { runEnrollment } from "../enrollment-cli";
 import { runHostCli } from "../cli";
 import { readHostIdentity } from "../host-db";
 import { runInternalHost } from "../internal-launch";
+import { PAIRING_ENDED } from "../machine-invite";
 import { parseRepositorySource } from "../repository-source";
 import { SERVICE_EXIT } from "../service-exit";
 import { writeServiceMarker } from "../service-marker";
-import { runSetup, type SetupDeps } from "../setup";
+import { appRuns, runSetup, type SetupDeps } from "../setup";
 import { chosenRepository, copyRepository, gitAuthorHere } from "../setup-repository";
 import { failed } from "../relay-host";
 import { openHostProfile } from "../start";
@@ -35,7 +37,7 @@ function computer() {
   const account = randomUUID(), machines: { machineId: string; hostId: string; name: string; account: string }[] = [], phrases = new Set<string>();
   const session = { providerSubject: "fixture", email: "tester@example.invalid", sessionId: "synthetic", accessToken: randomUUID(), refreshToken: randomUUID(),
     expiresAt: Date.now() + 300_000, name: null, clientKind: "desktop" as const, authenticationMethod: null };
-  const now = { person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: "linux" as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined };
+  const now = { person: account as string, silent: false, serving: false, devices: 0, ended: false, signedOut: false, git: true, author: true, relay: 0, alone: false, stays: true, kept: [] as string[], platform: "linux" as NodeJS.Platform, launcher: null as string | null, invited: undefined as string | undefined, app: false, unused: false };
   const plane = {
     wait: async () => {}, client: { verifyIssuedSession: async () => session, refresh: async () => ({ status: "terminal" }) },
     send: async (url: string, init: RequestInit) => {
@@ -89,7 +91,13 @@ function computer() {
       if (args[0] === "status") io!.out("Host service: enabled, not running.");
       return 0;
     },
-    invite: async (args, io) => { expect(io.everything).toBe(true); now.invited = io.name; did.push("invite"); now.devices++; io.out("{line}"); return 0; },
+    invite: async (args, io) => {
+      expect(io.everything).toBe(true); now.invited = io.name; did.push("invite"); io.out("{line}");
+      if (now.unused) { io.err(PAIRING_ENDED); return 1; }
+      now.devices++;
+      return 0;
+    },
+    app: () => now.app, appMs: 60,
     admin: (async (_root: string, { op }: { op: string }) => {
       if (!now.serving || op !== "status") throw new HostNotRunningError("/none");
       return { ok: true, status: { services: { relay: true }, controllers: { active: now.devices } } };
@@ -133,7 +141,7 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     const first = await world.run("", folder, "", "");
     expect(first).toMatchObject({ code: 0, unasked: 0, did: ["init", "login", "enroll", "relay", "enable --profile --relay https://relay.example --terminal", "invite"] });
     expect(first.asked).toEqual([
-      expect.stringMatching(/^What should this computer be called\? \[.+\] $/), "Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros: ",
+      expect.stringMatching(/^What should this computer be called\? \[.+\] $/), "Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros, for example https://github.com/owner/repository: ",
       "Pushes and pull requests go to acme/web on GitHub? [Y/n] ", "Another repository? A folder, an address to copy into ~/zeros, or Enter for none: ",
     ]);
     expect(first.said).toContainEqual(expect.stringContaining("example.authkit.app/device"));
@@ -151,6 +159,51 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(again).toMatchObject({ code: 0, unasked: 0, did: [] });
     expect(again.asked.at(-1)).toBe("Connect another device? [y/N] ");
     expect(world.machines).toHaveLength(1);
+  });
+
+  it("needs no line for the Zeros app on the same Mac, which adds the computer by itself", async () => {
+    const world = computer(), folder = world.repository("web"), said: string[] = [];
+    Object.assign(world.now, { platform: "darwin", app: true });
+    const waits = { ...world.deps(["Studio", folder, "", ""]), appMs: 20_000, out: (line: string) => { said.push(line); if (line.startsWith("Waiting for")) setTimeout(() => { world.now.devices = 1; }, 20); } };
+    expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], waits)).toBe(0);
+    expect(said.slice(-3)).toEqual(["Waiting for the Zeros app on this Mac…", "The Zeros app on this Mac has it already.", "Done."]);
+    // Somebody who wants another device gets the line for it.
+    expect(await world.run("", "y")).toMatchObject({ code: 0, did: ["invite"], asked: [expect.anything(), "Connect another device? [y/N] "] });
+  });
+
+  it("goes on with the line when the app doesn't come, and looks for one only on a Mac where it runs", async () => {
+    const mac = computer(), folder = mac.repository("web");
+    Object.assign(mac.now, { platform: "darwin", app: true });
+    const first = await mac.run("Studio", folder, "");
+    expect(first).toMatchObject({ code: 0, did: expect.arrayContaining(["invite"]), said: expect.arrayContaining(["Waiting for the Zeros app on this Mac…"]) });
+    for (const other of [{ platform: "darwin", app: false }, { platform: "linux", app: true }] as const) {
+      const world = computer();
+      Object.assign(world.now, other);
+      expect((await world.run("Studio", world.repository("web"), "")).said.filter(line => line.startsWith("Waiting"))).toEqual([]);
+    }
+  });
+
+  it("is done when nobody used the line but a device came another way, and not finished without any", async () => {
+    const world = computer(), folder = world.repository("web");
+    world.now.unused = true;
+    const none = await world.run("Studio", folder, "");
+    expect([none.code, none.said.slice(-2)]).toEqual([1, [PAIRING_ENDED, "Not finished. Run zeros setup again to go on."]]);
+    const invite: SetupDeps["invite"] = async (_, io) => { io.out("{line}"); world.now.devices = 1; io.err(PAIRING_ENDED); return 1; }, said: string[] = [];
+    expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...world.deps([""]), invite, out: line => said.push(line) })).toBe(0);
+    expect(said).not.toContain(PAIRING_ENDED);
+    expect(said.slice(-2)).toEqual(["Nobody used the line, but a device is connected already. For another one, run zeros setup again.", "Done."]);
+    // Another reason stays one.
+    const refused: SetupDeps["invite"] = async (_, io) => { io.err("Pairing refused. Check the code and try again."); return 1; };
+    expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...world.deps(["", "y"]), invite: refused, out: line => said.push(line) })).toBe(1);
+  });
+
+  it("knows whether the app runs by the folder that it holds", () => {
+    const folder = mkdtempSync(join(tmpdir(), "zeros-app-"));
+    onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+    expect([appRuns(join(folder, "none")), appRuns(folder)]).toEqual([false, false]);
+    const app = claimProfile(folder, "service");
+    try { expect(appRuns(folder)).toBe(true); } finally { app.release(); }
+    expect(appRuns(folder)).toBe(false);
   });
 
   it("goes on where it stopped, whatever step that was, and never makes a second computer", async () => {
@@ -311,11 +364,18 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect(said.at(-1)).toBe("Relay host unavailable.");
   });
 
+  it("asks again with an example where a name is neither a folder nor an address", async () => {
+    const world = computer(), folder = world.repository("web");
+    const { said, asked } = await world.run("Studio", "zeros-alpha-trial", "https://me:planted@github.com/acme/web", folder, "");
+    expect(said.filter(line => line === "Give a folder on this computer or an address, for example https://github.com/owner/repository.")).toHaveLength(2);
+    expect([asked[1], asked[2], said.join("\n").includes("planted")]).toEqual([asked[3], asked[3], false]);
+  });
+
   it("offers no home folder that is under Git, since this computer's own folder is in it", async () => {
     const world = computer(), folder = world.repository("web");
     git("init", "-q", world.home);
     const { asked } = await world.run("Studio", folder, "");
-    expect(asked[1]).toBe("Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros: ");
+    expect(asked[1]).toBe("Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/zeros, for example https://github.com/owner/repository: ");
   });
 
   it("copies all of a repository or nothing, and never into a folder that is there", async () => {
@@ -339,26 +399,24 @@ describe.skipIf(process.platform === "win32")("zeros setup", () => {
     expect([readdirSync(parent), readdirSync(join(parent, "web"))]).toEqual([["web"], []]);
   });
 
-  it("copies only into a folder of its own, never into another repository, and names it before anything is copied", async () => {
-    const other = "zeros-repositories", source = "https://github.com/acme/web";
-    for (const [there, name] of [
-      [() => {}, "zeros"],
-      [(home: string) => mkdirSync(join(home, "zeros")), "zeros"],
-      [(home: string) => git("init", "-q", join(home, "zeros")), other],
-      [(home: string) => git("init", "-q", "--bare", join(home, "zeros")), other],
-      [(home: string) => { git("init", "-q", join(home, "app")); mkdirSync(join(home, "app", "sub")); symlinkSync(join(home, "app", "sub"), join(home, "zeros")); }, other],
-      [(home: string) => writeFileSync(join(home, "zeros"), ""), other],
-      [(home: string) => symlinkSync(join(home, "gone"), join(home, "zeros")), other],
-      // A home that is a repository itself has no folder outside of it.
-      [(home: string) => git("init", "-q", home), "zeros"],
-    ] as const) {
-      const world = computer(), into: string[] = [];
-      there(world.home);
-      const answers = ["Studio", source, "", ""], deps = world.deps(answers), asked: string[] = [];
-      expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...deps, ask: question => { asked.push(question); return deps.ask!(question); },
-        copy: async (_, parent) => { into.push(parent); return { folder: world.repository(`copied-${name}`) }; } })).toBe(0);
-      expect([into, asked[1]]).toEqual([[join(world.home, name)], `Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/${name}: `]);
-    }
+  const other = "zeros-repositories";
+  it.each<[string, (home: string) => unknown, string]>([
+    ["nothing", () => {}, "zeros"],
+    ["a folder", home => mkdirSync(join(home, "zeros")), "zeros"],
+    ["another repository", home => git("init", "-q", join(home, "zeros")), other],
+    ["one without files", home => git("init", "-q", "--bare", join(home, "zeros")), other],
+    ["a link into one", home => { git("init", "-q", join(home, "app")); mkdirSync(join(home, "app", "sub")); symlinkSync(join(home, "app", "sub"), join(home, "zeros")); }, other],
+    ["a file", home => writeFileSync(join(home, "zeros"), ""), other],
+    ["a link to nothing", home => symlinkSync(join(home, "gone"), join(home, "zeros")), other],
+    // A home that is a repository itself has no folder outside of it.
+    ["a home that is a repository", home => git("init", "-q", home), "zeros"],
+  ])("copies only into a folder of its own, and names it before anything is copied, with %s there", async (_, there, name) => {
+    const world = computer(), into: string[] = [];
+    there(world.home);
+    const answers = ["Studio", "https://github.com/acme/web", "", ""], deps = world.deps(answers), asked: string[] = [];
+    expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], { ...deps, ask: question => { asked.push(question); return deps.ask!(question); },
+      copy: async (_, parent) => { into.push(parent); return { folder: world.repository(`copied-${name}`) }; } })).toBe(0);
+    expect([into, asked[1]]).toEqual([[join(world.home, name)], `Which repository should Zeros use here? A folder on this computer, or an address to copy into ~/${name}, for example https://github.com/owner/repository: `]);
   });
 
   it("knows a folder from an address, and takes no address with a password in it", () => {
