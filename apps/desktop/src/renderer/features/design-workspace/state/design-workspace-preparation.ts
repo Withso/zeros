@@ -376,6 +376,10 @@ export class DesignFramePreparation {
     this.pump();
   }
   resume(): void { this.pump(); }
+  /** Whether the canvas asks for any of these files. */
+  demands(workspaceId: string, files: readonly string[]): boolean {
+    return this.demand?.input.workspaceId === workspaceId && this.demand.input.files.some(file => files.includes(file));
+  }
 
   /** The sources of these frames changed: a preparation from before that is
    * not published any more. The caller records the change before it resumes. */
