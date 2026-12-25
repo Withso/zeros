@@ -117,6 +117,7 @@ const originalOrder = [
   "design-ask-agent",
   "design-style-refinements",
   "design-pages",
+  "design-folders",
   "design-workspace-canvas",
   "file-prefetch",
   "personal-organization",
