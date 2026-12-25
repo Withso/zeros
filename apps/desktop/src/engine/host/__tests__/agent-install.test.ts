@@ -94,6 +94,21 @@ describe.skipIf(process.platform === "win32")("installing an agent on a host", (
     expect([asked, left(at)]).toEqual([[], ""]);
   });
 
+  it("says that there is no space when the disk got full meanwhile, whatever failed for it", async () => {
+    const at = home(), source = mkdtempSync(join(realpathSync(tmpdir()), "zeros-agent-archive-")), body = program("2.0.0");
+    onTestFinished(() => rmSync(source, { recursive: true, force: true }));
+    writeFileSync(join(source, "claude"), body, { mode: 0o755 });
+    const archive = execFileSync("tar", ["-czf", "-", "claude"], { cwd: source }), broken = single("2.0.0", "#!/bin/sh\nexit 3\n"), good = single("3.0.0");
+    const packed: AgentRelease = { ...single("1.0.0"), url: "https://maker.invalid/p.tgz", bytes: archive.length, digest: ["sha256", sha(archive)], members: ["claude", "not-there"] };
+    maker({ [packed.url]: () => new Response(new Uint8Array(archive)), [broken.url]: () => new Response("#!/bin/sh\nexit 3\n"), [good.url]: () => new Response(program("3.0.0")) });
+    const room = (...bytes: number[]) => ({ freeBytes: async () => bytes.length > 1 ? bytes.shift()! : bytes[0]! }), plenty = 1e12;
+    expect([await failure(install(at, [packed], room(plenty))), await failure(install(at, [packed], room(plenty, 5_000)))]).toEqual(["failed", "no-space"]);
+    expect([await failure(install(at, [broken], room(plenty))), await failure(install(at, [broken], room(plenty, 5_000)))]).toEqual(["not-started", "no-space"]);
+    // An account with a limit of its own.
+    expect(await failure(install(at, [good], { check: async () => { throw Object.assign(new Error("full"), { code: "EDQUOT" }); } }))).toBe("no-space");
+    expect(left(at)).toBe("");
+  });
+
   it("stops when it is cancelled, also while it waits for another installation", async () => {
     const at = home(), release = single("2.0.0"), first = new AbortController(), second = new AbortController();
     maker({ "https://maker.invalid/2.0.0/claude": () => new Response(new ReadableStream({ start(stream) { stream.enqueue(new TextEncoder().encode("#!")); } })) });
