@@ -13,8 +13,8 @@ and forks; the maintainer does not currently review external pull requests. See
 - **Parallel workspaces:** run independent agent tasks in separate worktrees
   without switching or stashing the primary checkout.
 - **Local agent runtimes:** use Claude Code, Codex, or Cursor. Credentials are
-  stored locally; prompts, code context, and model traffic go directly to the
-  provider selected by the user rather than through Zeros.
+  stored locally, and each agent talks directly to the provider selected by the
+  user rather than through Zeros.
 - **Integrated review:** inspect all, staged, unstaged, and uncommitted changes,
   repository files, and pull-request metadata in the workbench.
 - **Browser and design workflows:** preview a local app, select page context for
@@ -164,15 +164,20 @@ points live in [GitHub Actions](.github/workflows).
 ## Data, telemetry, and security
 
 The engine database is stored below the macOS application-support directory;
-release channels use isolated data. Agent credentials use their native provider
-storage or the macOS credential store and are not hosted by Zeros. Agent inputs
-and outputs are still processed under the selected provider's terms and privacy
-policy.
+release channels use isolated data. Agent credentials for local work use their
+native provider storage or the macOS credential store and are not hosted by
+Zeros. Agent inputs and outputs are still processed under the selected
+provider's terms and privacy policy.
 
-Metadata-only product analytics can be disabled in Settings → Profile → Usage
-data. The analytics contract excludes code, prompts, file paths, credentials,
-and account identifiers. Please report vulnerabilities privately through
-[SECURITY.md](SECURITY.md).
+With a signed-in account, the beginning of a new chat is sent to the Zeros
+server, which has it named and doesn't keep it. Cloud workspaces, connected
+computers and GitHub also use that server. The
+[privacy page](https://zeros.build/privacy) says what it keeps and for how long.
+
+Metadata-only product analytics can be disabled in Settings → General → Share
+anonymous usage data. The analytics contract excludes code, prompts, file paths,
+credentials, and account identifiers. Please report vulnerabilities privately
+through [SECURITY.md](SECURITY.md).
 
 ## License and third-party software
 
