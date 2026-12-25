@@ -1983,14 +1983,15 @@ describe("work for another computer", () => {
 
     it("hears what ended in Cloud while no app was there, once one is back", async () => {
       elsewhere.send.mockResolvedValue({ ...begun, state: "running", organizationId: "0c3f6f3e-8a57-4d2e-9f5e-7d0a52b6f001", workspaceId: "0c3f6f3e-8a57-4d2e-9f5e-7d0a52b6f002", chatId: "chat" } as never);
-      await tool("session.create", { ...input, computer: "cloud" }, "one"); await end();
+      // Only this app's own lists could name its number, so there is no link yet.
+      expect(data(await tool("session.create", { ...input, computer: "cloud" }, "one"))).toMatchObject({ sessionId: cloud, link: null }); await end();
       there("idle"); service.elsewhereBack(null); await settled();
       expect(turns().map(row => row.text.includes(cloud))).toEqual([true]);
     });
   });
 
   it("asks the person in the sending chat, and sends the same work again with their yes", async () => {
-    expect(data(await tool("session.create", { ...input, baseBranch: "feature-x", effort: "low", name: "Tests" }, "one"))).toEqual({ sessionId: remote, workspaceId: THERE, name: "Tests", agent: "claude", link: null, note: ELSEWHERE_BEGUN });
+    expect(data(await tool("session.create", { ...input, baseBranch: "feature-x", effort: "low", name: "Tests" }, "one"))).toEqual({ sessionId: remote, workspaceId: THERE, name: "Tests", agent: "claude", link: `${ports.scheme}://computer/${HOST}/w/${THERE}?session=${CHAT}`, note: ELSEWHERE_BEGUN });
     const [[first, before], [second, after]] = elsewhere.send.mock.calls as [[Parameters<LocalElsewherePort["send"]>[0], boolean], [unknown, boolean]];
     expect([before, after, second]).toEqual([false, true, first]);
     expect(first).toMatchObject({ lead: { workspaceId: "ws_a", chatId: "p" }, from: { workspaceId: "ws_a", chatId: "p", title: "Parent", depth: 0, mode: "auto" }, handOns: 1, text: "Run the tests",
