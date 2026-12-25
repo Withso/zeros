@@ -627,6 +627,16 @@ export function designFrameVersionSince(workspaceId: string, frame: string, save
   return confirmed && !older ? confirmed : saved;
 }
 
+/** Whether a shown version already holds a save: that one, or one made after it. */
+export function designFrameVersionHolds(workspaceId: string, frame: string, saved: string, shown: string | undefined): boolean {
+  if (!shown) return false;
+  if (shown === saved || shown === designFrameVersionSince(workspaceId, frame, saved)) return true;
+  const lineage = localFrameGenerationByOwner.get(frameMutationKey(workspaceId, frame));
+  const line = lineage ? [...lineage.ancestors, lineage.current] : [];
+  const at = line.lastIndexOf(saved);
+  return at >= 0 && line.lastIndexOf(shown) > at;
+}
+
 /** Match only optimistic-concurrency rejections — the engine's compat guards
  * ("… changed before the mutation …") and Foundation revision conflicts. The
  * write was rejected outright for these, so retrying cannot double-apply.

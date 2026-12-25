@@ -86,6 +86,7 @@ import type {
   DesignWorkspaceSnapshotWire,
 } from "../../../platform/git";
 import {
+  designFrameVersionHolds,
   designFrameVersionSince,
   applyDesignWorkspaceRefreshVersion,
   appendDesignNodeHtmlCached,
@@ -2330,6 +2331,12 @@ describe("design workspace cache", () => {
     // A view from before the save doesn't hold it yet.
     show("a".repeat(24));
     expect(since("b".repeat(24))).toBe("b".repeat(24));
+    // Of several saves in a row the frame may show one in the middle.
+    const holds = (saved: string, shown?: string) => designFrameVersionHolds(workspaceId, frame.file, saved, shown);
+    expect(holds("a".repeat(24), "b".repeat(24))).toBe(true);
+    expect(holds("b".repeat(24), "a".repeat(24))).toBe(false);
+    expect(holds("a".repeat(24), "d".repeat(24))).toBe(false);
+    expect(holds("a".repeat(24))).toBe(false);
   });
 
   it("starts a replacement directory's Layers folded, without the old directory's pending reveal", () => {

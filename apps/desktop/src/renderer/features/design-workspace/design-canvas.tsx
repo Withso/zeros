@@ -313,6 +313,7 @@ import {
   createDesignFrameAndRefresh,
   designFoundationCache,
   designFoundationKey,
+  designFrameVersionHolds,
   designFrameVersionSince,
   designWorkspaceSnapshotCache,
   duplicateDesignFrameCached,
@@ -2478,9 +2479,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const displayed = frameElement.querySelector<HTMLIFrameElement>(
         'iframe[data-design-document-buffer="displayed"]',
       );
-      if (
-        displayed?.dataset.designDocumentSourceVersion !== sourceVersion
-      ) {
+      if (!designFrameVersionHolds(workspaceId, edit.frame!, edit.sourceVersion!, displayed?.dataset.designDocumentSourceVersion)) {
         return false;
       }
       settled = true;
