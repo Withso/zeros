@@ -69,7 +69,7 @@ export class LocalElsewhere {
     let sent = await this.port.send(draft, false, signal);
     if (sent.state === "ask") {
       const { computer, repository, owner, always, model } = sent;
-      const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, always, model, chat: chat === UNNAMED ? null : chat, draft }, signal);
+      const yes = await this.port.confirm(from.chatId, { computer, repository, ...(owner !== undefined && { owner }), mode: from.mode, always, model, chat: chat === UNNAMED ? null : chat, ...(this.results && { goesOn: "here" as const }), draft }, signal);
       // "Always" can let it begin in Cloud while the answer to that first question is lost. Whoever says no then ends it too.
       if (!yes && (to.kind === "chat" ? to.chat : to.at).at === "cloud") void this.neverBegins(draft.handoverId);
       // The card can stay open for long: the turn, a Stop and the bounds count as they are now.
@@ -134,7 +134,7 @@ export class LocalElsewhere {
       if (elsewhereGoesOn(status) && rest > 0) await new Promise(resolve => setTimeout(resolve, rest));
       signal?.throwIfAborted();
     }
-    return elsewhereWaited(status);
+    return elsewhereWaited(status, !!this.results);
   }
 
   /** Ends the work there. Not a person's: what they wrote there since goes on. */
