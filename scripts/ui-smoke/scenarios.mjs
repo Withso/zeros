@@ -267,6 +267,7 @@ export const scenarioRegistry = [
   shared("design-style-card", "design-style-card", "runDesignStyleCardSmoke"),
   shared("design-canvas-marks", "design-canvas-marks", "runDesignCanvasMarksSmoke"),
   shared("design-step-aside", "design-step-aside", "runDesignStepAsideSmoke"),
+  shared("design-component-signs", "design-component-signs", "runDesignComponentSignsSmoke"),
   shared("design-camera", "design-camera", "runDesignCameraSmoke"),
   shared("design-preview", "design-preview", "runDesignPreviewSmoke"),
   fresh("design-gpu-canvas", "design-gpu-canvas", "runDesignGpuCanvasSmoke", 1280, 720),

@@ -8,6 +8,7 @@ import { observeDesignCanvasPaint, readDesignCanvasFrameBounds } from "./design-
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import type { DesignCanvasRect, DesignViewport } from "./design-canvas-math";
 import { isDesignCanvasGliding } from "./design-canvas-room";
+import { DesignComponentSign } from "./design-component-sign";
 import { Adjust, Agent, Layers } from "./design-icons";
 import { designSelectionTargetKey, type DesignSelectionTarget } from "./design-selected-targets";
 import { DESIGN_FRAME_NAME_LINE, designBoundsOf, keepDesignSelectionTools, placeDesignSelectionTools } from "./design-selection-placement";
@@ -28,9 +29,8 @@ const DRAG_THRESHOLD = 3;
 const HELD_CHECK_MS = 100;
 /** A second click within this time belongs to the first one. */
 const DOUBLE_CLICK_MS = 500;
+const CLICK_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "dblclick"] as const;
 const EDGE = 8;
-/** A placed component names itself under its outline; the tools go below. */
-const COMPONENT_NAME_LINE = 24;
 /** Chrome that comes and goes at the bottom, where the tools go without room. */
 const PASSING_CHROME = "[data-design-canvas-ask], [data-design-agent-activity]";
 /** Lies over a frame that can't be shown, with a button to try again. */
@@ -39,6 +39,26 @@ const FRAME_RETRY = "[data-design-frame-retry]";
 /** Marks at the selection that a pointer takes hold of. */
 const HANDLES = "[data-design-inline-spacing], [data-design-radius-handle]";
 const CANVAS_TOOLS = '[data-design-canvas-tools-rail] [role="toolbar"]';
+/** The tools leave with the selection, so the second click of a double click
+ * would fall on what lies below. */
+function keepSecondClick({ clientX, clientY }: { clientX: number; clientY: number }): void {
+  const until = performance.now() + DOUBLE_CLICK_MS;
+  let second = false;
+  const keep = (event: MouseEvent) => {
+    if (event.type === "pointerdown") {
+      second = performance.now() < until && Math.hypot(event.clientX - clientX, event.clientY - clientY) <= DRAG_THRESHOLD;
+      if (!second) end();
+    }
+    if (!second) return;
+    event.preventDefault();
+    event.stopPropagation();
+    // The dblclick comes before the timer.
+    if (event.type === "click") window.setTimeout(end);
+  };
+  const end = () => { for (const type of CLICK_EVENTS) window.removeEventListener(type, keep, true); };
+  for (const type of CLICK_EVENTS) window.addEventListener(type, keep, true);
+  window.setTimeout(() => { if (!second) end(); }, DOUBLE_CLICK_MS);
+}
 /** The canvas around the tools, found from inside: when both mount together,
  * a ref of the canvas is set only after the first effects of the tools. */
 const canvasAround = (element: Element | null): HTMLElement | null =>
@@ -96,7 +116,7 @@ const heldBy = (target: Element): Held => target.closest("[data-design-resize-ha
 type CanvasFrame = DesignCanvasRect & { file: string; kind?: string };
 
 export const DesignSelectionTools = memo(function DesignSelectionTools({
-  workspaceId, world, frames, frameElement, targets, quiet, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk,
+  workspaceId, world, frames, frameElement, targets, quiet, moving, measuring, agentWorking, askUnavailable, askOpen, onAsk, mainAction, mainName, onOpenMain,
 }: {
   workspaceId: string;
   world: RefObject<HTMLDivElement>;
@@ -116,6 +136,11 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
   askUnavailable: string | undefined;
   askOpen: boolean;
   onAsk(): void;
+  /** What the sign of a selected instance does, or null for all else. */
+  mainAction: string | null;
+  /** The component of the selected instance, with its variant. */
+  mainName: string | null;
+  onOpenMain(): void;
 }) {
   const elementRef = useRef<HTMLDivElement>(null);
   const cameraRef = useRef<DesignViewport | null>(null);
@@ -163,7 +188,6 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     if (!bounds) return false;
     const framed = targets.every((target) => framesByFile.get(target.frame)?.kind !== "text" &&
       (!target.nodeId || frameElement(target.frame)?.querySelector(FRAME_PROBLEM)));
-    if (canvas.querySelector("[data-design-selection-identity]")) bounds.height += COMPONENT_NAME_LINE;
     const insets = measureDesignCanvasInsets(canvas);
     const size = { width: element.offsetWidth, height: element.offsetHeight };
     const area = { left: insets.left + EDGE, top: insets.top + EDGE,
@@ -471,7 +495,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       // Another layer of the same frame leaves the frame's card standing.
       if (before.selectedFrame !== selectedFrame) tell("moving");
     } else settle();
-  }, [agentWorking, askOpen, height, hide, layersShown, quiet, selectedFrame, selection, settle, styleShown, tell, width, x, y]);
+  }, [agentWorking, askOpen, height, hide, layersShown, mainAction, quiet, selectedFrame, selection, settle, styleShown, tell, width, x, y]);
   // React may have replaced an outline without moving it.
   useLayoutEffect(() => { watchRef.current?.(); });
 
@@ -487,6 +511,14 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
       onMouseDown={(event) => event.preventDefault()}
       className="z-chrome ease-standard data-instant:transition-none data-aside:pointer-events-none data-aside:opacity-0 data-aside:transition-none data-measuring:pointer-events-none data-measuring:opacity-0 data-measuring:transition-none data-yielding:pointer-events-none absolute top-0 left-0 transition-opacity duration-fast motion-reduce:transition-none"
     >
+      {mainAction ? (
+        <Tooltip label={mainName ? `${mainName} · ${mainAction}` : mainAction} side="bottom">
+          <IconButton size="dense" label={mainAction} data-design-open-main=""
+            onClick={(event) => { if (event.detail) keepSecondClick(event); onOpenMain(); }}>
+            <DesignComponentSign kind="instance" />
+          </IconButton>
+        </Tooltip>
+      ) : null}
       <Tooltip label="Layers" shortcut="L" side="bottom">
         <IconButton size="dense" label="Layers" aria-pressed={layersShown} aria-keyshortcuts="L"
           onClick={() => toggleDesignSelectionPanel(workspaceId, "layers")}>

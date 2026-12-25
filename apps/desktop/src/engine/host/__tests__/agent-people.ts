@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { PermissionOption, RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import type { PermissionOption, RequestPermissionRequest, SessionUpdate } from "@zeros/protocol/agent-events";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { afterEach, expect, vi } from "vitest";
 import type { HostAgentInventory } from "../agent-inventory";
@@ -59,5 +59,6 @@ export async function agentWorld(names: readonly ("ada" | "ben")[] = ["ada", "be
   const waiting = async (name: Name) => (await w.must<{ requests: { title: string; turnId: string }[] }>(w.services.adapter.pendingRequests(w.principals[name]) as never)).requests;
   const offered = async (name: Name) => (await w.must<RemoteAgentsList>(w.read(name, "agents.list", undefined, {}))).agents[0]!.permissionModes!.map(mode => mode.name);
   const starts = async (name: Name) => (await w.must<RemoteAgentsList>(w.read(name, "agents.list", undefined, {}))).agents[0]!.startModeId ?? null;
-  return { ...w, starts, steered, opened, answers, modes, running, rights, chat, choice, setMode, start, ask, waiting, offered };
+  const update = (sessionId: string, change: SessionUpdate) => events.onSessionUpdate("claude", { sessionId, update: change });
+  return { ...w, update, starts, steered, opened, answers, modes, running, rights, chat, choice, setMode, start, ask, waiting, offered };
 }

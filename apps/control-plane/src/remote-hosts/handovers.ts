@@ -241,9 +241,10 @@ export class AgentHandovers {
       if (open >= OPEN_PER_PERSON)
         throw new HttpError(429, "handovers_limited", `${OPEN_PER_PERSON} pieces of this person's work are under way on other computers, the most at once. Wait until one has finished.`);
       const work = await this.document(tx, { userId, workspaceId, chatId: input.chatId, messageId }, { handoverId, computerId, to, text });
-      await tx.query(`INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,document,deadline,returns)
-        VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+$8*interval '1 millisecond',$9)`,
-      [handoverId, userId, workspaceId, input.chatId, computer.id, hash, sealHandover(work, { kind: "document", id: handoverId, userId }, this.keys), L.answerWithinMs, this.options.comeBack === true]);
+      await tx.query(`INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,document,deadline,returns,sent_by,history_revision)
+        VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+$8*interval '1 millisecond',$9,$10,
+          coalesce((SELECT (row->'historyState'->>'revision')::bigint FROM cloud_v2_chats WHERE workspace_id=$3 AND chat_id=$4),0))`,
+      [handoverId, userId, workspaceId, input.chatId, computer.id, hash, sealHandover(work, { kind: "document", id: handoverId, userId }, this.keys), L.answerWithinMs, this.options.comeBack === true, messageId]);
       const row = await this.row(tx, handoverId);
       if (row.ends_as) throw actorChanged();
       return { receipt: this.receipt(row), replay: false };

@@ -1,8 +1,10 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { remoteGithubSigned } from "@zeros/protocol/remote-github";
 import { startGitFixture } from "../../../../electron/remote-hosts/__tests__/git-http-fixture";
+import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { setWorkspacePushTarget } from "../../git/push-target";
 import { getWorkspaceById } from "../../git/state";
 import { publishBinding } from "../publish-branch";
@@ -111,3 +113,30 @@ for (const [where, personal] of [["a person's own", true], ["an organization's",
     expect(await target()).toEqual({ base: "main", published: personal ? git(w.checkout(id), "branch", "--show-current") : "zeros/" + id });
     expect(await w.must(w.read("arun", "git.target", id, {}))).toEqual({ base: "main" });
   }, 60_000);
+
+itDirectHost("says how far a workspace and GitHub are apart, as Git there knows it", async () => {
+  const home = realpathSync(mkdtempSync("/tmp/zhg-"));
+  vi.stubEnv("HOME", home);
+  cleanups.push(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
+  const w = await peopleOnOneHost(["arun"], clean => cleanups.push(clean), true), id = await w.workspace("arun"), at = w.checkout(id);
+  git(w.repo, "remote", "set-url", "origin", "git@github.com:withso/web.git");
+  w.services.repositories.confirmGithub("web", "withso/web");
+  const target = () => w.must<{ tracking: unknown; agentsPush: boolean }>(w.read("arun", "git.target", id, { published: true, tracking: true }));
+  const commit = (message: string) => git(at, "commit", "-q", "--allow-empty", "-m", message);
+  expect(await target()).toMatchObject({ tracking: null, agentsPush: false });
+  // What a push leaves, an agent's own as well.
+  git(at, "update-ref", "refs/remotes/origin/" + git(at, "branch", "--show-current"), "HEAD");
+  expect(await target()).toMatchObject({ tracking: { ahead: 0, behind: 0 } });
+  commit("one"); commit("two");
+  expect(await target()).toMatchObject({ tracking: { ahead: 2, behind: 0 } });
+  git(at, "update-ref", "refs/remotes/origin/" + git(at, "branch", "--show-current"), "HEAD");
+  git(at, "reset", "-q", "--hard", "HEAD~1");
+  expect(await target()).toMatchObject({ tracking: { ahead: 0, behind: 1 }, agentsPush: false });
+  // From here on `git push` in a chat there works with GitHub.
+  const arun = w.principals.arun, payload = JSON.stringify({ format: 1, hostId: arun.hostId, profileId: arun.profileId, project: "withso/web", at: Date.now() });
+  const standing = { payload, deviceKey: w.people.arun.key.publicKey, signature: w.people.arun.key.sign(remoteGithubSigned("standing", payload)) };
+  w.plane.githubUse(() => ({ state: "token", token: "ghu_a_test", expiresInMs: 500_000 }));
+  const sent = operation(arun, "hostGithub.allow", { kind: "host", hostId: arun.hostId }, { standing });
+  await w.must(w.services.adapter.operate(arun, sent.request, sent.params));
+  await vi.waitFor(async () => expect(await target()).toMatchObject({ agentsPush: true }), { timeout: 5_000, interval: 20 });
+}, 60_000);

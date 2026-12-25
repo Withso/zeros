@@ -9,7 +9,7 @@ import { DESIGN_CANVAS_INVERSE_ZOOM, designCanvasScreenPixels } from "./design-c
 import type { DesignHighResolutionViewportTile } from "./design-canvas-math";
 import { DesignFrameLoadError, DesignFrameProblemLabel, DesignFrameProblemMark } from "./design-frame-load-error";
 import { DesignFrameCover, DesignFrameRenderSurface } from "./design-frame-render-surface";
-import { Component as ComponentGlyph, Diamond } from "./design-icons";
+import { DesignComponentSign, type DesignComponentSignKind } from "./design-component-sign";
 import { DesignLayerHoverOverlay, designStrokeWidth } from "./design-workspace-overlays";
 import { designFrameMissingComponents, designFrameOptionsProblem } from "./state/design-component-parts";
 import type { DesignPreviewLevel, DesignPreviewOwner } from "./state/design-frame-previews";
@@ -58,7 +58,7 @@ export interface DesignCanvasFrameProps {
   width: number;
   height: number;
   z: number;
-  component: "main" | "instance" | null;
+  component: DesignComponentSignKind | null;
   /** The name a component or an instance shows instead of the frame's title. */
   identity: string | null;
   live: boolean;
@@ -256,11 +256,7 @@ export const DesignCanvasFrame = React.memo(function DesignCanvasFrame({
                 actions.startRename(frame);
               }}
             >
-              {component ? component === "main" ? (
-                <ComponentGlyph data-design-component-mark="main" className="text-violet-text fill-current size-[11px] shrink-0" aria-hidden="true" />
-              ) : (
-                <Diamond data-design-component-mark="instance" className="text-violet-text size-[11px] shrink-0" aria-hidden="true" />
-              ) : null}
+              {component ? <DesignComponentSign kind={component} data-design-component-mark={component} className="size-[11px]" /> : null}
               {problem !== null ? <DesignFrameProblemMark message={problem} /> : null}
               {missingComponents.length ? (
                 <DesignFrameProblemMark kind="missing-component" message={designMissingComponentsLabel(missingComponents)} />

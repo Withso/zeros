@@ -4,7 +4,7 @@ import { activeRemoteHostBridge, type RemoteChatView, type RemoteHostBridge } fr
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import type { AgentMessage } from "../agent/use-agent-session";
 
-type PreviewChat = Pick<RemoteChatView, "title" | "updatedAt">;
+type PreviewChat = Pick<RemoteChatView, "key" | "title" | "updatedAt">;
 export interface RemotePreview { chat: PreviewChat | null; messages: readonly AgentMessage[] }
 
 const NOTHING: readonly AgentMessage[] = [];

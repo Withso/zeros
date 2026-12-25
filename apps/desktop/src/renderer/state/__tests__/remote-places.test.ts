@@ -70,17 +70,36 @@ it("names what came back from this device's saved copy, and has it as its comput
   expect(after.state().activeChatId).toBe(chatIn(HOST, "a"));
 });
 
-it("keeps nothing of a place that isn't open here any more, nor of a chat its computer doesn't have yet", async () => {
-  const before = await start(), { newRemoteChat } = await import("../remote-new-chats");
+it("keeps nothing of a place that isn't open here any more", async () => {
+  const before = await start();
   before.show(folder, [], "none");
-  const fresh = newRemoteChat(folder);
-  before.state().dispatch({ type: "ADD_CHAT", chat: fresh });
   before.show(second, [thread(chatIn(OTHER, "c"), second, 1)], chatIn(OTHER, "c"));
   before.forgetRemoteWorkspaces(({ hostId }) => hostId !== OTHER);
   before.quit();
   expect(JSON.stringify({ ...localStorage })).not.toContain(OTHER);
-  expect(JSON.stringify({ ...localStorage })).not.toContain(fresh.id);
   expect(JSON.parse(localStorage.getItem(PLACES)!)).toEqual({ owner: "one", places: [{ folder, chats: [] }] });
+});
+
+it("comes back to a chat its computer doesn't have yet, with the agent, mode and model picked for it", async () => {
+  const before = await start(), fresh = await import("../remote-new-chats");
+  before.show(folder, [thread(chatIn(HOST, "a"), folder, 1)], chatIn(HOST, "a"));
+  const chat = fresh.newRemoteChat(folder), sent = fresh.newRemoteChat(folder), closed = fresh.newRemoteChat(folder);
+  for (const row of [closed, sent, chat]) before.state().dispatch({ type: "ADD_CHAT", chat: row });
+  before.state().dispatch({ type: "DELETE_CHAT", id: closed.id });
+  fresh.confirmNewRemoteChat(sent.id);
+  before.state().dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chat.id, updates: { agentId: "claude" } });
+  before.state().dispatch({ type: "SET_ACTIVE_CHAT", id: chat.id });
+  fresh.chooseForNewRemoteChat(chat.id, { modeId: "plan" });
+  before.quit();
+
+  const after = await start(), again = await import("../remote-new-chats");
+  const shown = () => after.state().chats.filter(row => row.folder === folder).sort((a, b) => a.createdAt - b.createdAt).map(({ id, title, agentId }) => [id, title, agentId]);
+  expect(shown()).toEqual([[chatIn(HOST, "a"), "", null], [sent.id, "", null], [chat.id, "Untitled", "claude"]]);
+  expect(after.state().activeChatId).toBe(chat.id);
+  expect([again.isNewRemoteChat(chat.id), again.newRemotePicks(chat.id), again.isNewRemoteChat(sent.id)]).toEqual([true, { modeId: "plan" }, false]);
+  // The computer doesn't name it, and it stays: nothing was sent yet.
+  await after.confirmRemoteWorkspaces(await computer(true, [], ["a"]));
+  expect(shown().map(([id]) => id)).toEqual([chatIn(HOST, "a"), chat.id]);
 });
 
 it("takes a forgotten place out of every organization's saved tabs", async () => {
