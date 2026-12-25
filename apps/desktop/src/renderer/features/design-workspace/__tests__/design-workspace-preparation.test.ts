@@ -230,6 +230,19 @@ it("prepares a frame again when its source changes before its preparation is pub
   expect([waiting, sent, files[37]!].map(version)).toEqual(["b", "b", "a"]);
 });
 
+it("prepares a frame again that changed while its batch failed", async () => {
+  const { state, files, asked, coordinator, answer, settle } = lane(3);
+  coordinator.setDemand({}, { workspaceId: "personal", files });
+  coordinator.forget("personal", [files[1]!]);
+  asked[0]!.answer.reject(new Error("The engine was busy."));
+  await settle();
+  // Only the frames that did not change keep the error of that batch.
+  expect(Object.keys(state.current.preparation!.errors)).toEqual([files[0], files[2]]);
+  expect(asked.map((batch) => batch.files)).toEqual([files, [files[1]]]);
+  await answer();
+  expect(state.current.preparation!.current).toEqual([files[1]]);
+});
+
 it("never publishes what it holds over a newer catalog or another visit", async () => {
   const { state, files, asked, coordinator, answer, settle } = lane(100);
   const token = {};

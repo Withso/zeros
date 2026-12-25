@@ -3215,7 +3215,7 @@ export function designFramesChangesSupported(workspaceId: string): boolean {
  * A catalog, whole-directory or other-directory change re-reads the snapshot
  * as a Git refresh did. */
 export function applyDesignFramesChange(workspaceId: string, change: DesignFramesChange): void {
-  // This may publish frames that were waiting, so the snapshot is read after it.
+  // Preparation resumes below, once the snapshot names the frames to lint again.
   designFramePreparation.forget(workspaceId, change.frames);
   const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
   if (change.all || change.catalog || !snapshot?.preparation || snapshot.directoryId !== change.directoryId) {
@@ -3227,7 +3227,10 @@ export function applyDesignFramesChange(workspaceId: string, change: DesignFrame
   // Source changed outside Zeros: its lint rows come with the re-preparation.
   const relint = [...new Set([...(preparation.relint ?? []), ...[...preparation.current, ...snapshot.lint.checkedFiles].filter((file) => changed.has(file))])];
   if (relint.length === (preparation.relint?.length ?? 0) &&
-    !preparation.current.some((file) => changed.has(file)) && !Object.keys(preparation.errors).some((file) => changed.has(file))) return;
+    !preparation.current.some((file) => changed.has(file)) && !Object.keys(preparation.errors).some((file) => changed.has(file))) {
+    designFramePreparation.resume();
+    return;
+  }
   // A local edit's receipt owns the next generation of its own frames.
   const mutation = pendingLocalMutationByWorkspace.get(workspaceId);
   if (mutation) {

@@ -338,12 +338,11 @@ export class DesignFramePreparation {
   resume(): void { this.pump(); }
 
   /** The sources of these frames changed: a preparation from before that is
-   * not published any more. */
+   * not published any more. The caller records the change before it resumes. */
   forget(workspaceId: string, files: readonly string[]): void {
     if (this.demand?.input.workspaceId !== workspaceId) return;
     if (this.running) for (const file of files) this.outdated.add(file);
     if (this.held) this.held = { ...this.held, reply: withoutFiles(this.held.reply, new Set(files)) };
-    this.pump();
   }
 
   /** Validate a warm surface before publishing its navigation result. The
@@ -461,8 +460,8 @@ export class DesignFramePreparation {
     const { workspaceId } = demand.input;
     const { epoch, revision } = snapshot.preparation!;
     void this.prepare(workspaceId, snapshot, files, () => this.owns(demand) && this.deps.canPrepare(workspaceId))
-      .catch((error: unknown): PreparationReply => ({ catalogRevision: revision, frames: [],
-        errors: files.map(file => ({ file, message: error instanceof Error ? error.message : "Could not prepare this frame." })) }))
+      .catch((error: unknown): PreparationReply => withoutFiles({ catalogRevision: revision, frames: [],
+        errors: files.map(file => ({ file, message: error instanceof Error ? error.message : "Could not prepare this frame." })) }, this.outdated))
       .then(reply => {
         const current = this.deps.snapshot(workspaceId);
         if (!reply || current?.preparation?.epoch !== epoch || current.directoryId !== snapshot.directoryId ||
