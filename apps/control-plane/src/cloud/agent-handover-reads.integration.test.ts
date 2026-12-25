@@ -53,7 +53,7 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       await pool.query("INSERT INTO remote_machine_people(machine_id,user_id) VALUES($1,$2)", [machine, f.creator.id]);
       await pool.query("INSERT INTO agent_handover_computers(machine_id,takes) VALUES($1,true)", [machine]);
       await pool.query(`INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,state,deadline,destination_workspace_id,destination_chat_id,returns)
-        VALUES($1,$2,$3,$4,$5,sha256('x'),$6,clock_timestamp()+interval '30 minutes','ws','there','full')`, [id, f.creator.id, f.workspace.id, chatId, machine, state]);
+        VALUES($1,$2,$3,$4,$5,sha256('x'),$6,clock_timestamp()+interval '30 minutes','ws','there',true)`, [id, f.creator.id, f.workspace.id, chatId, machine, state]);
       return { id, machine };
     };
     const stands = async (id: string) => { const [status, { state, endedAt }] = await get(at(id)); expect(status).toBe(200); return [state, endedAt]; };
@@ -73,7 +73,7 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       const chat = (what: string) => `UPDATE cloud_v2_prompt_chats SET ${what} WHERE chat_id=$1`;
       await undone(chat("stopped_by_person=true"), chat("stopped_by_person=false"), id);
       await undone(chat("agent_hand_ons=500"), chat("agent_hand_ons=1"), id);
-      await undone("UPDATE agent_handovers SET returns=NULL WHERE id=$1", "UPDATE agent_handovers SET returns='full' WHERE id=$1", work.id);
+      await undone("UPDATE agent_handovers SET returns=false WHERE id=$1", "UPDATE agent_handovers SET returns=true WHERE id=$1", work.id);
       // Over, and its turn hasn't begun: nobody hears "idle" in between.
       await pool.query("UPDATE agent_handovers SET state='done',ended_at=clock_timestamp() WHERE id=$1", [work.id]);
       expect(await stands(id)).toEqual(["working", null]);
@@ -90,7 +90,7 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       expect((await held)[1]).toMatchObject({ state: "needs_answer", endedAt: null });
       await becomes(id, "failed");
       expect(await stands(id)).toEqual(["working", null]);
-      await pool.query("UPDATE agent_handovers SET returns=NULL WHERE id=$1", [work]);
+      await pool.query("UPDATE agent_handovers SET returns=false WHERE id=$1", [work]);
       expect(await stands(id)).toEqual(["error", expect.any(Number)]);
     });
 
@@ -100,7 +100,7 @@ describe.skipIf(!url)("what the app reads for an agent that hands work to Cloud"
       expect(await stop()).toEqual({ result: "over" });
       const work = await handedOn(id);
       expect(await stop()).toEqual({ result: "ended" });
-      expect((await pool.query("SELECT state,returns FROM agent_handovers WHERE id=$1", [work.id])).rows).toEqual([{ state: "running", returns: null }]);
+      expect((await pool.query("SELECT state,returns FROM agent_handovers WHERE id=$1", [work.id])).rows).toEqual([{ state: "running", returns: false }]);
       expect([await stands(id), await stop()]).toEqual([["idle", expect.any(Number)], { result: "over" }]);
     });
 

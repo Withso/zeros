@@ -300,7 +300,7 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     comeBack = false;
     expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number) }]);
     comeBack = true;
-    await pool.query("UPDATE agent_handovers SET returns=NULL WHERE id=$1", [handoverId]);
+    await pool.query("UPDATE agent_handovers SET returns=false WHERE id=$1", [handoverId]);
     expect((await phone.sees(undefined, "?results=1")).questions).toEqual([{ ...question, leftMs: expect.any(Number) }]);
     expect(await phone.says("yes", question)).toEqual(TAKEN);
     expect((await phone.sees()).questions).toEqual([]);

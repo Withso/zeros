@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "../cloud/execution/test-fixture.js";
+import { withSystemTx } from "../db.js";
 import { sealHandover } from "./handover-envelope.js";
 import { HandoverResults } from "./handover-results.js";
 import { handoverUpkeep, type AgentHandoverReceipt } from "./handovers.js";
@@ -46,6 +47,11 @@ const id = randomUUID, MINUTE = 60_000;
   const begins = (handoverId: string, chat = "there") => set("state='running',counter=1,document=NULL,delivered_at=clock_timestamp(),destination_workspace_id='ws',destination_chat_id=$2", handoverId, chat);
   const ends = (handoverId: string, state = "done") => set("state=$2,counter=2,ended_at=clock_timestamp(),result=$3", handoverId, state,
     sealHandover({ text: "SECRET ANSWER", cut: false }, { kind: "result", id: handoverId, userId: f.viewer.id }, f.keys));
+  /** As the server writes these tables: under the workspace's lock, which their triggers don't wait for. */
+  const write = (sql: string, values: unknown[]) => withSystemTx(pool, async tx => {
+    await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [f.workspace.id]);
+    return tx.query(sql, values);
+  });
   const session = (chat = "there") => `remote:${computerId}:ws:${chat}`;
   const over = async (chat = "there", state = "done") => { const handoverId = await handOn(); await begins(handoverId, chat); await ends(handoverId, state); return handoverId; };
   /** The messages that Zeros sent this chat, the oldest first. */
@@ -78,7 +84,7 @@ const id = randomUUID, MINUTE = 60_000;
     await ends(runs);
     await results.start();
     expect(await messages()).toHaveLength(1);
-    await pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE user_message_id=$1", [message.id]);
+    await write("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE user_message_id=$1", [message.id]);
     await results.start(); await results.start();
     expect((await messages()).map(({ payload }) => payload.prompt[0].text.split("\n")[1])).toEqual([`- ${session("one")}: completed`, `- ${session("three")}: completed`]);
   });
@@ -124,27 +130,19 @@ const id = randomUUID, MINUTE = 60_000;
     expect((await f.send(waits, f.viewer)).status).toBe(201);
     await turnEnds(); await results.start();
     expect(await messages()).toEqual([]);
-    await pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE user_message_id=$1", [waits.userMessageId]);
+    await write("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE user_message_id=$1", [waits.userMessageId]);
     await results.start();
     expect(await messages()).toHaveLength(1);
   });
 
-  it("runs in the stricter of two modes: as it handed the work on, and as the chat is now", async () => {
-    const planning = "UPDATE cloud_v2_prompt_outbox SET payload=payload||'{\"permissionMode\":\"plan\"}' WHERE workspace_id=$1 AND user_message_id=$2";
-    await pool.query(planning, [f.workspace.id, running.input.userMessageId]);
+  it("runs in the mode that the chat has then, also when the agent handed the work on in Plan", async () => {
+    const chosen = async (id: string) => (await pool.query("SELECT payload->>'permissionMode' AS mode FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [id])).rows[0].mode;
+    await write("UPDATE cloud_v2_prompt_outbox SET payload=payload||'{\"permissionMode\":\"plan\"}' WHERE workspace_id=$1 AND user_message_id=$2", [f.workspace.id, running.input.userMessageId]);
     await over("planned");
-    await turnEnds();
-    await turn();
-    await over("free");
+    expect(await chosen(running.input.userMessageId)).toBe("plan");
     await turnEnds(); await results.start();
-    const [planned] = await messages();
-    expect(planned.payload).toMatchObject({ permissionMode: "plan", prompt: [{ text: expect.stringContaining("planned: completed") }] });
-    await pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE user_message_id=$1", [planned.id]);
-    // Without a mode in the message its worker takes the chat's.
-    await turn();
-    await over("free");
-    await turnEnds(); await results.start();
-    expect((await messages()).map(({ payload }) => payload.permissionMode)).toEqual(["plan", undefined]);
+    // Without a mode in the message its worker takes the chat's own.
+    expect(await chosen((await messages())[0].id)).toBeNull();
   });
 
   it("wakes a machine that sleeps, and doesn't count that as something a person did", async () => {
@@ -158,11 +156,11 @@ const id = randomUUID, MINUTE = 60_000;
   const stopChat = async (by: "person" | "agent") => f.cp.store.prompts.stop(f.workspace.id, f.viewer.id, "chat", String((await chat()).epoch), undefined, by);
   const inWorkspace = (what: string) => () => pool.query(`UPDATE cloud_v2_workspaces SET ${what} WHERE id=$1`, [f.workspace.id]);
   const inChat = (what: string) => () => pool.query(`UPDATE cloud_v2_prompt_chats SET ${what} WHERE workspace_id=$1`, [f.workspace.id]);
-  const asSaved = (what: string) => () => pool.query(`UPDATE cloud_v2_chats SET ${what} WHERE workspace_id=$1 AND chat_id='chat'`, [f.workspace.id]);
+  const asSaved = (what: string) => () => write(`UPDATE cloud_v2_chats SET ${what} WHERE workspace_id=$1 AND chat_id='chat'`, [f.workspace.id]);
   it.each<[string, (handoverId: string) => Promise<unknown>]>([
     ["the person has stopped the chat", () => stopChat("person")],
     ["the agent that gave the chat its work has stopped it", () => stopChat("agent")],
-    ["the person has stopped the machine while the chat worked", () => pool.query("UPDATE cloud_v2_prompt_outbox SET cancel_requested=true,cancel_cause='user' WHERE workspace_id=$1", [f.workspace.id])],
+    ["the person has stopped the machine while the chat worked", () => write("UPDATE cloud_v2_prompt_outbox SET cancel_requested=true,cancel_cause='user' WHERE workspace_id=$1", [f.workspace.id])],
     ["the work itself was stopped", handoverId => set("state='stopped',result=NULL", handoverId)],
     ["its agent asked for a stop, and a person took over there", handoverId => set("stop_requested_at=clock_timestamp(),stop_result='person-since'", handoverId)],
     ["the workspace is archived", inWorkspace("archived_at=clock_timestamp()")],
@@ -206,7 +204,7 @@ const id = randomUUID, MINUTE = 60_000;
       await pool.query("DELETE FROM agent_handovers WHERE id<>$1", [last]);
       // Two pieces of work told by one message are one round.
       await pool.query(`INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,state,deadline,ended_at,returns,told_at,told_by)
-        SELECT gen_random_uuid(),user_id,workspace_id,chat_id,machine_id,input_sha256,'done',deadline,ended_at,'full',clock_timestamp()-interval '1 hour',('00000000-0000-4000-8000-'||lpad(round::text,12,'0'))::uuid
+        SELECT gen_random_uuid(),user_id,workspace_id,chat_id,machine_id,input_sha256,'done',deadline,ended_at,true,clock_timestamp()-interval '1 hour',('00000000-0000-4000-8000-'||lpad(round::text,12,'0'))::uuid
         FROM agent_handovers,generate_series(1,$2::int) round,generate_series(1,2) WHERE id=$1`, [last, rounds]);
     };
     await before(50);
@@ -261,7 +259,7 @@ const id = randomUUID, MINUTE = 60_000;
     const handoverId = await over(), said = vi.spyOn(console, "error").mockImplementation(() => {});
     await turnEnds();
     await pool.query("DELETE FROM cloud_agent_organization_connections WHERE user_id=$1", [f.viewer.id]).catch(() => null);
-    await pool.query("UPDATE cloud_v2_chats SET row=row||'{\"agentId\":\"codex\"}' WHERE workspace_id=$1 AND chat_id='chat'", [f.workspace.id]);
+    await write("UPDATE cloud_v2_chats SET row=row||'{\"agentId\":\"codex\"}' WHERE workspace_id=$1 AND chat_id='chat'", [f.workspace.id]);
     await results.start();
     expect([await messages(), await told(handoverId), said.mock.calls.length]).toEqual([[], false, 1]);
   });
@@ -288,11 +286,11 @@ const id = randomUUID, MINUTE = 60_000;
     upkeep.start();
     try { await vi.waitFor(async () => expect(await messages()).toHaveLength(1), { timeout: 10_000 }); }
     finally { await upkeep.stop(); }
-    const later = await (async () => { await pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE workspace_id=$1", [f.workspace.id]); await turn(); return over(); })();
+    const later = await (async () => { await write("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE workspace_id=$1", [f.workspace.id]); await turn(); return over(); })();
     await set("ended_at=clock_timestamp()-interval '25 hours'", later);
     expect(await f.cp.workers.agentHandovers!.nextDue()).toBe(0);
     await f.cp.workers.agentHandovers!.sweep();
-    expect((await pool.query("SELECT returns FROM agent_handovers WHERE id=$1", [later])).rows).toEqual([{ returns: null }]);
+    expect((await pool.query("SELECT returns FROM agent_handovers WHERE id=$1", [later])).rows).toEqual([{ returns: false }]);
   });
 
   it("isn't promised for work from before once its switch is off", async () => {
