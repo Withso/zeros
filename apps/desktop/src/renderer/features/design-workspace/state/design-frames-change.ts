@@ -1,4 +1,5 @@
 import { DESIGN_FRAMES_MOVE_LIMIT } from "@zeros/protocol/design-relocation";
+import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 import type { DesignFrameGeometryWire } from "../../../platform/git";
 import { toast } from "../../../shared/ui/primitives";
@@ -7,14 +8,15 @@ import { designFramesAfter, type DesignFramesChange, type DesignPlacedFrame } fr
 import { errorMessage } from "../design-workspace-error";
 import { frameGeometry, paintDesignFrameGeometryPreview } from "../design-workspace-overlays";
 import { designWithoutBoundStyles } from "./design-component-bindings";
+import { knownDesignFrameRoot, readDesignFrameRoots } from "./design-frame-roots";
 import { designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
-import { designRuntimeFrameState } from "./design-runtime-store";
-import { applyDesignEditCached, designWorkspaceSnapshotCache, moveDesignFramesCached } from "./design-workspace-cache";
+import { applyDesignEditCached, designWorkspaceSnapshotCache, holdDesignHistory, moveDesignFramesCached } from "./design-workspace-cache";
 import { captureDesignPageOwner, isCurrentDesignPageOwner } from "./design-workspace-ui";
 
 /** Where changes that are still being saved leave their frames: the next one
- * starts there. */
-const saving = new Map<string, { count: number; frames: Map<string, DesignFrameGeometryWire> }>();
+ * starts there. `entering` is the last one that still opens frames. */
+interface Saving { count: number; readonly frames: Map<string, DesignFrameGeometryWire>; entering?: Promise<unknown> }
+const saving = new Map<string, Saving>();
 
 function placedFrames(workspaceId: string, files: readonly string[]): DesignPlacedFrame[] {
   const views = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data), ahead = saving.get(workspaceId)?.frames;
@@ -34,15 +36,15 @@ export function previewDesignFramesChange(workspaceId: string, files: readonly s
   paint(workspaceId, frames.map((frame) => after.find(({ file }) => file === frame.file) ?? frame));
 }
 
+const resized = (from: DesignFrameGeometryWire, to: DesignFrameGeometryWire) => from.w !== to.w || from.h !== to.h;
+
 /** The root of a frame with a size of its own doesn't follow the frame, so its
  * new size is written with the frame's. */
-function ownResize(workspaceId: string, file: string, from: DesignFrameGeometryWire, to: DesignFrameGeometryWire): Promise<unknown> | null {
-  if (from.w === to.w && from.h === to.h) return null;
-  const runtime = designRuntimeFrameState(workspaceId, file), shown = runtime?.snapshot?.frame;
-  const root = shown && (runtime.detailsByNode[shown.oid] ?? shown);
-  const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).find((view) => view.file === file);
+function ownResize(workspaceId: string, file: string, from: DesignFrameGeometryWire, to: DesignFrameGeometryWire, root: DesignRuntimeNodeDetails | null): Promise<unknown> | null {
   const sized = root && designFrameResizeRootStyles(root, from, to);
-  if (!sized || !frame || !isPreparedDesignFrame(frame)) return null;
+  if (!sized) return null;
+  const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).find((view) => view.file === file);
+  if (!frame || !isPreparedDesignFrame(frame)) return Promise.reject(new Error("One of the frames is still loading."));
   const styles = designWithoutBoundStyles(workspaceId, frame, root.oid, sized);
   if (!styles) return null;
   return applyDesignEditCached(workspaceId, frame, {
@@ -62,25 +64,49 @@ export async function changeDesignFrames(workspaceId: string, files: readonly st
   const before = placedFrames(workspaceId, files), after = designFramesAfter(before, change);
   previewDesignFramesChange(workspaceId, files, change);
   if (!after.length) return;
-  const owner = captureDesignPageOwner(workspaceId), queue = saving.get(workspaceId) ?? { count: 0, frames: new Map() };
+  const owner = captureDesignPageOwner(workspaceId), queue: Saving = saving.get(workspaceId) ?? { count: 0, frames: new Map() };
   saving.set(workspaceId, queue);
   queue.count++;
-  try {
-    const moves: { frame: string; from: DesignFrameGeometryWire; to: DesignFrameGeometryWire }[] = [], saves: Promise<unknown>[] = [];
-    for (const { file, geometry: to } of after) {
-      const from = before.find((frame) => frame.file === file)!.geometry, own = ownResize(workspaceId, file, from, to);
+  const steps = after.map(({ file, geometry: to }) => ({ frame: file, from: before.find((frame) => frame.file === file)!.geometry, to }));
+  for (const { frame, to } of steps) queue.frames.set(frame, to);
+  const save = (roots?: ReadonlyMap<string, DesignRuntimeNodeDetails | null>): Promise<unknown>[] => {
+    const moves: typeof steps = [], saves: Promise<unknown>[] = [];
+    for (const step of steps) {
+      const own = resized(step.from, step.to)
+        ? ownResize(workspaceId, step.frame, step.from, step.to, roots?.get(step.frame) ?? knownDesignFrameRoot(workspaceId, step.frame)) : null;
       if (own) saves.push(own);
-      else moves.push({ frame: file, from, to });
-      queue.frames.set(file, to);
+      else moves.push(step);
     }
     for (let at = 0; at < moves.length; at += DESIGN_FRAMES_MOVE_LIMIT) saves.push(moveDesignFramesCached(workspaceId, moves.slice(at, at + DESIGN_FRAMES_MOVE_LIMIT)));
+    return saves;
+  };
+  let entered = false;
+  try {
+    const closed = steps.filter(({ frame, from, to }) => resized(from, to) && !knownDesignFrameRoot(workspaceId, frame)).map(({ frame }) => frame);
+    let saves: Promise<unknown>[];
+    if (closed.length || queue.entering) {
+      const earlier = queue.entering;
+      const entering = (async () => {
+        await earlier;
+        return save(await readDesignFrameRoots(workspaceId, closed, () => isCurrentDesignPageOwner(owner)));
+      })();
+      queue.entering = entering;
+      holdDesignHistory(workspaceId, entering);
+      try {
+        saves = await entering;
+      } finally {
+        if (queue.entering === entering) delete queue.entering;
+      }
+    } else saves = save();
+    entered = true;
     const failed = (await Promise.allSettled(saves)).find((save) => save.status === "rejected");
     if (failed) throw failed.reason;
   } catch (error) {
     queue.frames.clear();
-    if (!isCurrentDesignPageOwner(owner)) return;
-    paint(workspaceId, placedFrames(workspaceId, files));
-    toast.error("Couldn’t change the frames", { description: errorMessage(error) });
+    const current = isCurrentDesignPageOwner(owner);
+    if (current) paint(workspaceId, placedFrames(workspaceId, files));
+    // What never came to be saved is told on the next page too.
+    if (current || !entered) toast.error("Couldn’t change the frames", { id: "design-frames-change", description: errorMessage(error) });
   } finally {
     queue.count--;
     if (!queue.count && saving.get(workspaceId) === queue) saving.delete(workspaceId);

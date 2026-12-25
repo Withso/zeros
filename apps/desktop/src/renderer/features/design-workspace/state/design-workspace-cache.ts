@@ -111,6 +111,7 @@ const pendingLocalMutationByWorkspace = new Map<
   { depth: number; deferredRefresh: boolean }
 >();
 const localMutationTailByWorkspace = new Map<string, Promise<void>>();
+const changesGettingReady = new Map<string, Promise<void>>();
 const editLifetimeListeners = new Map<string, Set<() => void>>();
 export function hasPendingDesignEdits(workspaceId: string): boolean {
   return pendingLocalMutationByWorkspace.has(workspaceId) || localMutationTailByWorkspace.has(workspaceId);
@@ -2931,11 +2932,22 @@ export async function trackDesignRootSizing<T>(workspaceId: string, work: Promis
   }
 }
 
+/** For a change that reads something before it can be saved: undo and redo
+ * pressed meanwhile come after it. */
+export function holdDesignHistory(workspaceId: string, ready: Promise<unknown>): void {
+  const held = Promise.allSettled([ready, changesGettingReady.get(workspaceId)]).then(() => {
+    if (changesGettingReady.get(workspaceId) === held) changesGettingReady.delete(workspaceId);
+  });
+  changesGettingReady.set(workspaceId, held);
+}
+
 export async function applyDesignHistoryCached(
   workspaceId: string,
   frame: string | null,
   direction: "undo" | "redo",
 ): Promise<DesignApiMutationReplyWire> {
+  const ready = changesGettingReady.get(workspaceId);
+  if (ready) await ready;
   return trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction));
 }
 
@@ -3187,6 +3199,7 @@ export function resetDesignWorkspaceCacheForTests(): void {
   historyVisualRuntimeByWorkspace.clear();
   pendingEditPresentationByWorkspace.clear();
   localMutationTailByWorkspace.clear();
+  changesGettingReady.clear();
   localFrameGenerationByOwner.clear();
   localTokenGenerationByWorkspace.clear();
   localFoundationRevisionByFrame.clear();
