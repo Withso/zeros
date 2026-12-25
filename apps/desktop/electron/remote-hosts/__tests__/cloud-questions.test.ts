@@ -55,7 +55,8 @@ async function world({ computers = ["tower"], registrations }: { computers?: str
     return server.take(input);
   };
   const events: RemoteHostsEvent[] = [];
-  const questions = new CloudQuestions({ seat: () => service.cloudSeat(), request, sign: (...input) => service.signHandover(...input), changed: () => service.tellHandouts() });
+  const always = vi.fn<ConstructorParameters<typeof CloudQuestions>[0]["always"]>(async () => null);
+  const questions = new CloudQuestions({ seat: () => service.cloudSeat(), request, sign: (...input) => service.signHandover(...input), changed: () => service.tellHandouts(), always });
   const service: RemoteHostsService = new RemoteHostsService({ controller: account => account === ME ? c.controller : null, identity: () => identity, authorizer: { entitled: () => true }, emit: (_owner, event) => events.push(event),
     cloudQuestions: questions, ...(registrations && { registrations }) });
   cleanups.push(() => { service.contentsEnded(CALLER.contents); });
@@ -63,9 +64,9 @@ async function world({ computers = ["tower"], registrations }: { computers?: str
   open();
   const shown = () => events.filter((event): event is Cards => event.kind === "handouts").at(-1) ?? { cards: [], elsewhere: [] };
   return {
-    c, server, service, questions, events, there, open, shown, cards: () => shown().cards,
+    c, server, service, questions, events, there, open, shown, always, cards: () => shown().cards,
     async hears(opened = false) { questions.heard(opened); await settled(); },
-    async press(askId: string, yes = true) { const reply = await service.pressHandout(CALLER, askId, yes); return reply.ok ? reply.result : reply.reason; },
+    async press(askId: string, yes = true, always = false) { const reply = await service.pressHandout(CALLER, askId, yes, always); return reply.ok ? reply.result : reply.reason; },
     signOut() { service.signingOut(); identity = null; service.accountChanged(); }, become(next: RemoteHostsIdentity) { identity = next; service.accountChanged(); },
     session: () => identity!,
   };
@@ -332,6 +333,78 @@ describe("what a person's computers ask them through Zeros", () => {
     await w.service["registerDevice"](hostId); await settled();
     expect(start).toHaveBeenCalledOnce();
     expect([w.cards().map(({ computer }) => computer), w.shown().elsewhere]).toEqual([["tower"], []]);
+  });
+
+  it("offers to allow the project for good under the name that its computer gives it, and keeps that before the yes", async () => {
+    const w = await world(), asked = question(document(w.there.tower!.hostId)), order: string[] = [];
+    w.always.mockImplementation(async handover => ({ name: "Acme web", save: async () => { expect(handover).toEqual(asked.handover); order.push("kept"); } }));
+    const take = w.server.take.bind(w.server);
+    w.server.take = async input => { order.push(input.answer.decision); return take(input); };
+    for (const [pressed, did] of [[[true, true], ["kept", "yes"]], [[true, false], ["yes"]], [[false, true], ["no"]]] as const) {
+      w.server.questions = [asked]; w.questions["answered"].clear(); order.length = 0;
+      await w.hears();
+      expect(w.cards()).toMatchObject([{ always: "Acme web" }]);
+      expect([await w.press(w.cards()[0]!.askId, ...pressed), order]).toEqual(["taken", did]);
+    }
+  });
+
+  it("keeps nothing that the button didn't name, and answers all the same", async () => {
+    const w = await world(), save = vi.fn(async () => {});
+    for (const later of [{ name: "Everything", save }, null, new Error("away")]) {
+      w.server.questions = [question(document(w.there.tower!.hostId))];
+      w.always.mockResolvedValueOnce({ name: "Acme web", save });
+      await w.hears();
+      w.always.mockImplementationOnce(async () => { if (later instanceof Error) throw later; return later; });
+      expect(await w.press(w.cards()[0]!.askId, true, true)).toBe("taken");
+    }
+    expect([save.mock.calls, w.server.sent.length]).toEqual([[], 3]);
+    // Not offered, so whatever the window sends.
+    w.server.questions = [question(document(w.there.tower!.hostId))];
+    await w.hears();
+    w.always.mockResolvedValue({ name: "Acme web", save });
+    expect([await w.press(w.cards()[0]!.askId, true, true), save.mock.calls]).toEqual(["taken", []]);
+  });
+
+  it("shows a card once with all its choices, and waits three seconds at most for them and for a choice to be kept", async () => {
+    const w = await world(), said = deferred<Awaited<ReturnType<typeof w.always>>>();
+    w.always.mockReturnValueOnce(said.promise);
+    w.server.questions = [question(document(w.there.tower!.hostId))];
+    await w.hears();
+    expect(w.cards()).toEqual([]);
+    said.done({ name: "Acme web", save: () => new Promise(() => {}) }); await settled();
+    expect(w.cards()).toMatchObject([{ always: "Acme web" }]);
+    w.always.mockReturnValueOnce(new Promise(() => {}));
+    const pressed = w.press(w.cards()[0]!.askId, true, true);
+    await settled(); expect(w.server.sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect([await pressed, w.server.sent.length]).toEqual(["taken", 1]);
+    w.always.mockReturnValueOnce(new Promise(() => {}));
+    w.server.questions = [question(document(w.there.tower!.hostId))];
+    await w.hears(); expect(w.cards()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3_000); await settled();
+    expect(w.cards()).toHaveLength(1);
+    expect(w.cards()[0]).not.toHaveProperty("always");
+  });
+
+  it("asks that computer once for a question, also after an answer that didn't count", async () => {
+    const w = await world(), asked = question(document(w.there.tower!.hostId));
+    w.always.mockResolvedValue({ name: "Acme web", save: async () => {} });
+    w.server.questions = [asked];
+    await w.hears();
+    w.server.questions = [{ ...asked, refused: "signature" }];
+    await w.hears();
+    expect(w.cards()).toMatchObject([{ always: "Acme web", refused: "signature" }]);
+    expect(w.always).toHaveBeenCalledOnce();
+  });
+
+  it("changes nothing on that computer for an account that has signed out meanwhile", async () => {
+    const w = await world(), save = vi.fn(async () => {}), said = deferred<Awaited<ReturnType<typeof w.always>>>();
+    w.always.mockResolvedValueOnce({ name: "Acme web", save }).mockReturnValueOnce(said.promise);
+    w.server.questions = [question(document(w.there.tower!.hostId))];
+    await w.hears();
+    const pressed = w.press(w.cards()[0]!.askId, true, true);
+    w.signOut(); said.done({ name: "Acme web", save });
+    expect([await pressed, save.mock.calls, w.server.sent]).toEqual(["over", [], []]);
   });
 
   it("signs nothing for a pairing whose key can't be read, and keeps the card", async () => {

@@ -1149,7 +1149,8 @@ export interface QuestionAnswer {
 export type QuestionOutcome =
   | { outcome: "answered"; answers: QuestionAnswer[] }
   | { outcome: "declined" }
-  | { outcome: "dismissed" };
+  /** `unanswerable`: nobody could be shown the question, so asking again is no use. */
+  | { outcome: "dismissed"; unanswerable?: true };
 
 export interface QuestionResponse {
   outcome: QuestionOutcome;

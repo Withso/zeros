@@ -19,6 +19,8 @@ export interface CloudQuestionsDeps {
   request: MachineRequest;
   /** With the key of the pairing with the computer that the document names, and only while `still`. Null when it can't. */
   sign(handover: AgentHandover, said: Pick<AgentHandoverAnswer, "decision" | "challenge">, still: () => boolean): Promise<AgentHandoverAnswer | null>;
+  /** What "Always allow" would keep for this work on the computer it is for, or null where the card doesn't offer it. */
+  always(handover: AgentHandover): Promise<{ name: string; save(): Promise<void> } | null>;
   changed(): void;
   now?(): number;
   wait?(ms: number, signal: AbortSignal): Promise<void>;
@@ -28,10 +30,20 @@ const RETRY_MS: readonly number[] = [1_000, 3_000, 9_000, 30_000];
 /** A pause that was short changed nothing that the stream could tell of. After half an hour nothing from before it waits any more. */
 const PAUSED_MS: readonly number[] = Array.from({ length: 6 }, () => 5 * 60_000);
 const SEND_AGAIN_MS: readonly number[] = [1_000, 3_000];
+/** A question waits this long at most for what its card can offer, and a yes for that to be kept. The computer may be away. */
+const ALWAYS_MS = 3_000;
+const soon = <T>(work: Promise<T>): Promise<T | null> => {
+  let ends: NodeJS.Timeout | undefined;
+  return Promise.race([work, new Promise<null>(resolve => { ends = setTimeout(resolve, ALWAYS_MS, null); })]).catch(() => null).finally(() => clearTimeout(ends));
+};
 const NOTHING: AgentHandoverQuestionsReply = { questions: [], elsewhere: [] };
 
 /** `key`: the document and the challenge together, so that nothing else can take this one's place. */
-type Asked = Pick<AgentHandoverQuestion, "handover" | "challenge" | "refused"> & { askId: string; key: string; until: number; ends: NodeJS.Timeout; sending: boolean; said?: AgentHandoverAnswer };
+type Asked = Pick<AgentHandoverQuestion, "handover" | "challenge" | "refused"> & {
+  askId: string; key: string; until: number; ends: NodeJS.Timeout; sending: boolean; said?: AgentHandoverAnswer;
+  /** The project that a yes can stand for from now on. Null: not offered. Undefined until that computer has answered. */
+  always: string | null | undefined;
+};
 
 /**
  * What the person's computers ask them through Zeros about work that an agent in Cloud wants to hand over. Nothing of it is
@@ -58,10 +70,11 @@ export class CloudQuestions {
 
   cards(): HandoutCard[] {
     const computers = this.deps.seat()?.computers ?? [];
-    return [...this.open.values()].flatMap(({ askId, handover: { from: { chat, title, depth, mode }, to, text }, until, refused }) => {
-      const there = computers.find(row => row.hostId === handoutComputer({ to }));
+    return [...this.open.values()].flatMap(({ askId, handover: { from: { chat, title, depth, mode }, to, text }, until, refused, always }) => {
+      // Another choice must not come under the pointer of somebody who is about to press.
+      const there = always !== undefined && computers.find(row => row.hostId === handoutComputer({ to }));
       return there ? [{ askId, hostId: null, draft: { from: { workspaceId: chat.workspaceId, chatId: chat.chatId, title, depth, mode }, to, text }, computer: there.name,
-        repository: to.kind === "chat" ? null : there.labels[to.projectId] ?? to.projectId, until, ...(refused && { refused }) }] : [];
+        repository: to.kind === "chat" ? null : there.labels[to.projectId] ?? to.projectId, until, ...(refused && { refused }), ...(always && { always }) }] : [];
     });
   }
   elsewhere(): readonly HandoutElsewhere[] { return this.away; }
@@ -86,8 +99,8 @@ export class CloudQuestions {
   /** Zeros has just listed this device for a computer: what waited there for another device can be answered here now. */
   listed(): void { if (this.told) void this.refresh(); }
 
-  /** What the person pressed on the card. */
-  async press(askId: string, yes: boolean): Promise<HandoutPressed> {
+  /** What the person pressed on the card. `always`: and for this project from now on. */
+  async press(askId: string, yes: boolean, always = false): Promise<HandoutPressed> {
     const asked = [...this.open.values()].find(row => row.askId === askId), { signal } = this.stop;
     if (!asked || !this.has(askId)) return "over";
     if (asked.sending) return "taken";
@@ -95,6 +108,8 @@ export class CloudQuestions {
     const still = () => !signal.aborted && this.open.get(handoverId) === asked && this.now() < asked.until;
     asked.sending = true;
     try {
+      // Before the work: the next piece may follow at once. If it can't be kept, that computer asks again.
+      if (yes && always && asked.always) await soon(this.deps.always(handover).then(async found => { if (found && found.name === asked.always && still()) await found.save(); }));
       // The one that was sent before without an answer from Zeros may have arrived: signed anew it would come second.
       const answer = asked.said?.decision === decision ? asked.said : await this.deps.sign(handover, { decision, challenge }, still).catch(() => null);
       if (!still()) { this.drop(asked); return "over"; }
@@ -170,7 +185,7 @@ export class CloudQuestions {
       listed.add(key);
       if (handover.from.chat.at !== "cloud" || handover.startedBy.accountId !== account || open.has(handoverId) || (this.answered.get(key) ?? 0) >= number) continue;
       const same = held?.key === key && (!refused || held.sending || refused === held.refused);
-      open.set(handoverId, same ? held : this.asked({ handover, challenge, refused, key, until: this.now() + leftMs }));
+      open.set(handoverId, same ? held : this.asked({ handover, challenge, refused, key, until: this.now() + leftMs, always: held?.key === key ? held.always : undefined }));
     }
     for (const [handoverId, asked] of this.open) if (open.get(handoverId) !== asked) clearTimeout(asked.ends);
     for (const [key, last] of this.answered) if (last < number && !listed.has(key)) this.answered.delete(key);
@@ -180,17 +195,21 @@ export class CloudQuestions {
   }
   private shown(): string { return JSON.stringify([[...this.open.values()].map(({ askId }) => askId), this.away]); }
 
-  private asked(question: Pick<Asked, "handover" | "challenge" | "refused" | "key" | "until">): Asked {
+  private asked(question: Pick<Asked, "handover" | "challenge" | "refused" | "key" | "until" | "always">): Asked {
     const asked: Asked = { ...question, askId: randomUUID(), sending: false, ends: setTimeout(() => this.drop(asked), question.until - this.now()) };
     asked.ends.unref?.();
+    if (asked.always === undefined) void soon(this.deps.always(asked.handover)).then(found => {
+      asked.always = found?.name ?? null;
+      if (this.open.get(asked.handover.handoverId) === asked) this.deps.changed();
+    });
     return asked;
   }
   /** Zeros itself didn't take it, for the same reason as that computer would have. */
   private refuse(asked: Asked, refused: AgentHandoverAnswerRefusal): HandoutPressed {
-    const { handover, challenge, key, until } = asked;
+    const { handover, challenge, key, until, always } = asked;
     if (this.open.get(handover.handoverId) !== asked) return "over";
     clearTimeout(asked.ends);
-    this.open.set(handover.handoverId, this.asked({ handover, challenge, key, until, refused }));
+    this.open.set(handover.handoverId, this.asked({ handover, challenge, key, until, refused, always }));
     this.deps.changed();
     return "taken";
   }

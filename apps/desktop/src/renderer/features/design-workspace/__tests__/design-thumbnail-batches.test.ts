@@ -94,6 +94,15 @@ it("rejects every caller when the batch fails and keeps one frame per batch", as
   expect(render).toHaveBeenCalledTimes(2);
 });
 
+it("keeps asking for a full batch while small replies bring a few pictures each", async () => {
+  const render = vi.fn<DesignThumbnailBatchRender>(async (_group, frames) => ({
+    pictures: frames.slice(0, 5).map(frame => pictureOf(frame.file, frame.sourceVersion)), stale: [], failed: [], deferred: frames.slice(5) }));
+  const { batches } = harness(render);
+  const pictures = await Promise.all(Array.from({ length: 64 }, (_, index) => batches.request(group, { file: `f${index}.html`, sourceVersion: version(index) })));
+  expect(pictures.map(picture => "data" in picture && picture.data)).toEqual(Array.from({ length: 64 }, (_, index) => `png:f${index}.html`));
+  expect(render).toHaveBeenCalledTimes(13);
+});
+
 it("asks again for frames a reply deferred, first in the next batch, and stops after repeated deferrals", async () => {
   const seen: string[][] = [];
   const render = vi.fn<DesignThumbnailBatchRender>(async (_group, frames) => {
@@ -118,8 +127,9 @@ it("asks again for frames a reply deferred, first in the next batch, and stops a
   // Deferred frames leave before newer requests and keep their order.
   expect(seen[0]).toEqual(["a.html", "b.html", "stuck.html"]);
   expect(seen[1]).toEqual(["b.html", "stuck.html"]);
-  expect(seen.slice(2, 4)).toEqual([["stuck.html"], ["stuck.html"]]);
-  expect(seen.at(-1)).toEqual(["c.html"]);
+  expect(seen.find(files => files.includes("c.html"))).toEqual(["stuck.html", "c.html"]);
+  // Only replies without a single picture count against the stuck frame.
+  expect(seen.filter(files => files.length === 1)).toEqual(Array(4).fill(["stuck.html"]));
 });
 
 it("keeps as many batches at the engine as it runs at once, so one composes while another captures", async () => {
@@ -207,6 +217,26 @@ it("keeps a batch at the engine for a frame that came back into view after its r
   expect(render.mock.calls.map(call => call[2].aborted)).toEqual([false, false]);
   for (const done of finish.splice(0)) done();
   expect((await Promise.all(requests)).map(reply => "data" in reply && reply.data)).toEqual(["png:a.html", "png:b.html", "png:c.html", "png:d.html"]);
+});
+
+it("asks no more for a deferred frame that was taken back while its batch was at the engine", async () => {
+  // A cloud machine answers a group in parts of about 1 MB.
+  const replies: Array<() => void> = [];
+  const render = vi.fn<DesignThumbnailBatchRender>((_group, frames) => new Promise(resolve => replies.push(() =>
+    resolve({ pictures: [pictureOf(frames[0]!.file, frames[0]!.sourceVersion)], stale: [], failed: [], deferred: frames.slice(1) }))));
+  const { batches } = harness(render, 4);
+  const near = new Set(["c"]);
+  const recalls = new Map(["a", "b", "c", "d"].map(name => [name, new AbortController()]));
+  const [, left, back, wanted] = [...recalls].map(([name, recall]) => batches.request(group, { file: `${name}.html`, sourceVersion: version(1) }, undefined,
+    recalled(recall, () => !near.has(name))));
+  for (const name of ["b", "c"]) recalls.get(name)!.abort(new Error("made way"));
+  replies[0]!();
+  await expect(left).rejects.toThrow("made way");
+  expect(render.mock.calls[1]![1].map(frame => frame.file)).toEqual(["c.html", "d.html"]);
+  replies[1]!();
+  await expect(back).resolves.toMatchObject({ data: "png:c.html" });
+  replies[2]!();
+  await expect(wanted).resolves.toMatchObject({ data: "png:d.html" });
 });
 
 it("keeps no request that was taken back in a batch that goes on waiting", async () => {

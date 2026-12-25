@@ -187,7 +187,7 @@ describe("work that an agent there wants to hand to another computer", () => {
     const tower = { hostId: TOWER, name: "tower", online: true, repositories: {}, labels: { web: "website" } };
     const w = await connected({ shared: "enrolled", registrations: { start: () => {}, forget: () => {}, stop: () => {}, organizationOf: async () => undefined, owners: async () => new Map([[HOST, null], [TOWER, null]]) } as never,
       handouts: (service, now) => new HandoutCarrier({
-        control: { deliver: deliver as never, computers: async () => [there] },
+        control: { deliver: deliver as never, computers: async () => [there], carriedCloud: () => null },
         person: () => ({ accountId: ME }), offers: host => service().handoverHosts().asks(host), owners: () => service().handoverHosts().owners(),
         hosts: { list: () => { const own = service().handoverHosts().list(); return own.length ? [...own, tower] : []; }, read: (...input) => service().handoverHosts().read(...input) },
         cards: { show: card => service().handoutCards.show(card), over: askId => service().handoutCards.over(askId) }, now,
@@ -208,7 +208,8 @@ describe("work that an agent there wants to hand to another computer", () => {
     expect(w.alerts).toEqual([{ chatId: `remote:${HOST}:${w.workspaceId}:${w.chatId}`, workspaceName: "Untitled", kind: "approval", about: askId }]);
     expect(await w.service.pressHandout(SECOND, askId, true)).toEqual({ ok: false, reason: "not-authorized" });
     expect(w.deliver.mock.calls.map(([, agreed]) => agreed)).toEqual([false]);
-    expect(await w.service.pressHandout(OWNER, askId, true)).toEqual({ ok: true, result: "taken" });
+    // A page that asks for more than its card offers gets this one yes, and nothing is kept.
+    expect(await w.service.pressHandout(OWNER, askId, true, true)).toEqual({ ok: true, result: "taken" });
     expect(await done).toEqual({ state: "started", workspaceId: uuid(56), chatId: uuid(57) });
     expect(w.deliver.mock.calls.map(([, agreed]) => agreed)).toEqual([false, true]);
     expect([w.cards(), w.open.size, await w.service.pressHandout(OWNER, askId, true)]).toEqual([[], 0, { ok: true, result: "over" }]);
@@ -291,7 +292,7 @@ describe("chats kept on this device", () => {
     return { ...world, chat, seen, open, read: () => service.savedHistory(OWNER, chat), save: (under = seen) => service.saveHistory(OWNER, chat, under, page, names) };
   }
   const listed = (workspaceId: string, name = "zeros/fix") =>
-    ({ workspaceId, name, repository: { repositoryId: "web", name: "website" }, github: "acme/web", projectId: uuid(80), updatedAt: 7 });
+    ({ workspaceId, name, repository: { repositoryId: "web", name: "website" }, github: "acme/web", projectId: uuid(80), status: "in-review", updatedAt: 7 });
   const names = {
     workspace: { title: "Fix it", branch: "zeros/fix", repository: { repositoryId: "web", name: "web" } },
     chat: { title: "First", agentId: "opencode", updatedAt: 7 }, github: "acme/web",

@@ -7,15 +7,17 @@ import { handoverQuestion } from "../../../../shared/agent-handover";
 import type { HandoutCard } from "../../../../shared/agent-handout";
 import { PermissionCard } from "../agent/permission-card";
 
-const ALLOW = "allow", DENY = "deny";
+const ALLOW = "allow", ALWAYS = "always", DENY = "deny";
 
 /** The words that a chat on this Mac has for the same question. */
 function handoutRequest(chatId: string, card: HandoutCard, chat: string | null): RequestPermissionRequest {
-  const { title, text, details } = handoverQuestion({ ...card, chat }, id => AGENT_PROVIDERS[id as AgentProviderId]?.name ?? id);
+  const { title, text, details, always } = handoverQuestion({ ...card, mode: card.draft.from.mode, chat }, id => AGENT_PROVIDERS[id as AgentProviderId]?.name ?? id);
   return {
     sessionId: chatId, nativeRequestId: card.askId, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true,
     title, text, contextItems: details, toolCall: { toolCallId: card.askId, title, kind: "other" },
-    options: [{ optionId: ALLOW, name: "Approve once", kind: "allow_once" }, { optionId: DENY, name: "No", kind: "reject_once" }],
+    ...(always && { offersAlways: true }),
+    options: [{ optionId: ALLOW, name: "Approve once", kind: "allow_once" }, ...(always ? [{ optionId: ALWAYS, name: always, kind: "allow_always" as const }] : []),
+      { optionId: DENY, name: "No", kind: "reject_once" }],
   };
 }
 
@@ -51,9 +53,9 @@ export function HandoutApproval({ chatId, active, disabledReason }: { chatId: st
   const now = () => activeRemoteHostBridge()?.handout(chatId) ?? null, asked = useSyncExternalStore(watchRemotePrompts, now, now);
   // The next one waits until this one is settled.
   const card = asked && !sending.has(asked.askId) ? asked : null;
-  const press = useCallback(async ({ askId, hostId }: HandoutCard, yes: boolean) => {
+  const press = useCallback(async ({ askId, hostId }: HandoutCard, chosen: string | null) => {
     setSending(current => new Set(current).add(askId));
-    const pressed = await activeRemoteHostBridge()?.pressHandout(askId, yes) ?? "again";
+    const pressed = await activeRemoteHostBridge()?.pressHandout(askId, chosen === ALLOW || chosen === ALWAYS, chosen === ALWAYS) ?? "again";
     if (pressed === "over") toast.info("That request is no longer waiting.", { id: `remote-answer-${askId}` });
     if (pressed === "paused") toast.error("Couldn't send your answer", { description: "Zeros has paused connections between computers. Try again later.", id: `remote-answer-${askId}` });
     if (pressed !== "again") return;
@@ -70,5 +72,5 @@ export function HandoutApproval({ chatId, active, disabledReason }: { chatId: st
   // A hidden chat's card would still hear the keyboard.
   if (!active || !card || !request) return null;
   return <PermissionCard key={card.askId} request={request} disabledReason={disabledReason ?? (card.refused === "app" ? refused : undefined)}
-    onRespond={({ outcome }: RequestPermissionResponse) => void press(card, outcome.outcome === "selected" && outcome.optionId === ALLOW)} />;
+    onRespond={({ outcome }: RequestPermissionResponse) => void press(card, outcome.outcome === "selected" ? outcome.optionId : null)} />;
 }

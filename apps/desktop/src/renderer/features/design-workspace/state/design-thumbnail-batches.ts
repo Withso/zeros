@@ -33,7 +33,8 @@ export interface DesignPreviewRecall {
   stands(): boolean;
 }
 
-/** Asks for one frame before it fails over to the next picture route. */
+/** Replies without one answered frame before a deferred frame fails over to
+ * the next picture route. */
 const MAX_DEFERRALS = 4;
 
 interface Entry {
@@ -169,6 +170,7 @@ export class DesignThumbnailBatches {
       const stale = new Map(reply.stale.map((frame) => [frame.file, frame]));
       const failed = new Map(reply.failed.map((frame) => [frame.file, frame]));
       const deferred = new Set((reply.deferred ?? []).map((frame) => frame.file));
+      const progressed = reply.pictures.length + reply.stale.length + reply.failed.length > 0;
       const again: Entry[] = [];
       for (const entry of entries) {
         const picture = pictures.get(entry.frame.file);
@@ -177,7 +179,9 @@ export class DesignThumbnailBatches {
           entry.resolve({ sourceVersion: picture.sourceVersion, theme: group.theme, mimeType: "image/png",
             width: picture.width, height: picture.height, data: picture.data });
         } else if (moved) entry.resolve({ stale: true, sourceVersion: moved.sourceVersion });
-        else if (deferred.has(entry.frame.file) && ++entry.deferrals < MAX_DEFERRALS) again.push(entry);
+        // Nothing takes back what waits again after its recall.
+        else if (deferred.has(entry.frame.file) && entry.recall?.signal.aborted && entry.recall.stands()) entry.reject(entry.recall.signal.reason);
+        else if (deferred.has(entry.frame.file) && (progressed || ++entry.deferrals < MAX_DEFERRALS)) again.push(entry);
         else if (deferred.has(entry.frame.file)) entry.reject(new Error("Design thumbnail batch kept deferring this frame."));
         else entry.reject(new Error(failed.get(entry.frame.file)?.error ?? "Design thumbnail batch did not picture this frame."));
       }

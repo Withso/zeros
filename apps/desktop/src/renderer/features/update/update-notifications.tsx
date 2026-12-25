@@ -127,6 +127,9 @@ export function UpdateNotifications(): ReactElement | null {
   const setupWaitExpired = setupWaitExpiredVersion === version;
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
     (!shouldRestartWhenIdle || setupWaitExpired) && !restarting;
+  // macOS takes in the update only now, which can take a minute. Without a word the app would look broken until it closes. A press
+  // that comes while a newer version is still downloading is remembered by main, which restarts once that is there.
+  const showRestartingToast = restarting && !required;
   const showDownloadToast = followedVersion !== null && !required &&
     (status.kind === "checking" || status.kind === "available" || status.kind === "downloading");
   const percent = downloadPercent(status);
@@ -194,7 +197,6 @@ export function UpdateNotifications(): ReactElement | null {
   // ── Action handlers (stable identities) ──
   const handleRestart = useCallback(() => {
     setStartingRestart(true);
-    dismissUpdateToast();
     void install(setupWaitExpired ? { requireReady: true } : undefined).finally(() => setStartingRestart(false));
   }, [install, setupWaitExpired]);
 
@@ -222,6 +224,7 @@ export function UpdateNotifications(): ReactElement | null {
 
   // ── Show / update / hide the persistent toast ──
   useEffect(() => {
+    if (showRestartingToast) return;
     if (!showReadyToast) {
       if (!showDownloadToast) {
         dismissUpdateToast();
@@ -250,6 +253,7 @@ export function UpdateNotifications(): ReactElement | null {
       onDismiss: handleDismiss,
     });
   }, [
+    showRestartingToast,
     showReadyToast,
     showDownloadToast,
     downloadVersion,
@@ -263,6 +267,16 @@ export function UpdateNotifications(): ReactElement | null {
     handleRestartWhenIdle,
     handleDismiss,
   ]);
+
+  // ── The same toast from the chosen restart until the app closes or it fails ──
+  useEffect(() => {
+    if (showRestartingToast) showUpdateToast({
+      title: "Restarting to update",
+      description: "Zeros closes and opens again by itself. This can take a minute.",
+      progress: percent,
+      onDismiss: () => {},
+    });
+  }, [showRestartingToast, percent]);
 
   // ── Surface persistent, actionable update failures (e.g. disk full) ──
   useEffect(() => {

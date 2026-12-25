@@ -45,6 +45,18 @@ it("offers the person's computers only where the turn's person has one", async (
   expect(none.asked).toEqual([]);
 });
 
+it("points from the list for single commands to the one for agents, only where the turn's person has a computer", async () => {
+  const targets = async (access: object) => {
+    const tools = new WorkspaceAgentTools({ assertCurrent: () => {}, terminalOutput: async () => undefined, diff: async () => ({ text: "", truncated: false }),
+      localCommands: { run: vi.fn(), checkout: "/tmp", targets: async () => [{ kind: "mac", name: "Laptop", platform: "darwin", shell: "posix", reachable: true, isDefault: true }] } as never,
+      coordination: () => ({ env: {}, writable: true, check: () => {}, ...access }), handovers: { call: vi.fn(), workspaceId: FROM, chatId: "chat" } });
+    return [tools.listTools().find(tool => tool.name === "ListCommandTargets")!.description, (await tools.callTool("ListCommandTargets", {}, new AbortController().signal)).content[0]!.text];
+  };
+  // Asked for "my computers", an agent looked here and said that no other one could take work.
+  for (const said of await targets({ elsewhere: {} })) expect(said).toMatch(/another of the person's computers, use CallWorkspaceTool with computer\.list\.$/);
+  for (const said of await targets({})) expect(said).not.toContain("computer.list");
+});
+
 it("lists each computer with where its agents may work, and asks only one that is there", async () => {
   const [ready, off, away, silent] = Array.from({ length: 4 }, () => randomUUID());
   const f = agent({ "/computers": [{ computers: [["Studio", ready, "ready", true], ["Office", off, "off", true], ["Laptop", away, "away", false], ["Box", silent, "ready", true]]
@@ -92,6 +104,7 @@ it.each<[string, Record<string, Answer[]>, string, RegExp, boolean?]>([
   ["a newer computer has another reason", { "/one/read": [ended("refused", { refusal: { reason: "later", message: "Its own words." } })] }, "UNAVAILABLE", /^Its own words\.$/],
   ["it ended before it began", { "/one/read": [ended("dropped")] }, "UNAVAILABLE", /^Studio didn't start this work\. Nothing runs there/],
   ["the computer never said", { "/one/read": [ended("no-answer", { mayHaveStarted: true })] }, "OUTCOME_UNKNOWN", /may have started there\. Tell the user; don't send it again\.$/],
+  ["the person lost access after their yes", { "/one/read": [ended("refused", { mayHaveStarted: true, refusal: { reason: "no-access", message: "The person may not run agents there." } })] }, "OUTCOME_UNKNOWN", /may have started there\. Tell the user; don't send it again\.$/],
   ["the computer took it and fell silent", { "/one/read": [receipt({ leftMs: 0, mayHaveStarted: true })] }, "OUTCOME_UNKNOWN", /may have started there/],
   ["the computer isn't there", { "/one/read": [receipt()], "/one/stop": [ended("stopped")] }, "UNAVAILABLE", /^Studio isn't connected right now\. Nothing was started there, so you can send this work again later under a new requestId\.$/],
   ["it comes back as the agent gives up", { "/one/read": [receipt(), ended("stopped", { revision: 3, stop: "ended" })], "/one/stop": [receipt({ revision: 2, state: "asking", stop: "asked" })] }, "UNAVAILABLE", /^Studio didn't start this work/],
@@ -185,6 +198,28 @@ it("stops what runs there, unless the user has written in that chat since", asyn
   const idle = agent({ "/chat": [{ handovers: [begun({ state: "done" })] }] });
   expect((await idle.run("session.cancel", { sessionId: SESSION })).data).toMatchObject({ outcome: "idle" });
   expect(idle.asked).toHaveLength(1);
+});
+
+it("says why work ended that isn't done, beside what the agent there had written, and never parts the two", async () => {
+  const refusal = (reason: string) => ({ reason, message: "The server's own words." }), half = { text: "Looking.", cut: false };
+  const rows = [begun({ state: "failed", refusal: refusal("no-access"), result: half }), begun({ state: "refused", refusal: refusal("no-access") }), begun({ state: "failed", refusal: refusal("unanswered"), result: { text: "", cut: false } }),
+    begun({ state: "refused", refusal: refusal("newer") }), begun({ state: "failed", refusal: refusal("newer"), result: half }), begun({ state: "stopped" }), begun({ state: "dropped", mayHaveStarted: false }), begun({ state: "done", result: { text: "", cut: false } }), begun({ state: "dropped", mayHaveStarted: true })].map((row, endedAt) => ({ ...row, endedAt }));
+  const f = agent({ "/chat": [{ handovers: [...rows, begun()] }] }), page = async (input: object = {}) => (await f.run("message.list", { sessionId: SESSION, ...input })).data;
+  const all = await page();
+  expect(all.items.map(({ messageId, role, text }: { messageId: string; role: string; text: string }) => [rows.findIndex(row => row.handoverId === messageId), role, text])).toEqual([
+    [0, "agent", "Looking."], [0, "notice", "This work was ended before it was done, because the person has no access there any more."],
+    [1, "notice", "The person may not run agents there."],
+    [2, "notice", "This work was ended before it was done. The person didn't answer in time, so nothing was decided. Say what is open and end your turn."],
+    [3, "notice", "The server's own words."], [4, "agent", "Looking."], [4, "notice", "This work was cut off there before it was done."],
+    [5, "notice", "This work was stopped before it was done."], [6, "notice", "This work was dropped before it began."], [7, "notice", "It ended without an answer."],
+    // That computer was removed, or silent for a week. What had begun there may go on.
+    [8, "notice", "Zeros doesn't hear from that computer about this work any more. It may still run there."]]);
+  expect([all.after, all.hasMore]).toEqual([rows[8]!.handoverId, false]);
+  const first = await page({ limit: 1 });
+  expect([first.items.length, first.after, first.hasMore]).toEqual([2, rows[0]!.handoverId, true]);
+  expect((await page({ limit: 1, after: first.after })).items).toMatchObject([{ messageId: rows[1]!.handoverId, role: "notice" }]);
+  // Three pieces of the four that are left, though they fill four rows.
+  expect(await page({ limit: 3, after: rows[3]!.handoverId })).toMatchObject({ after: rows[6]!.handoverId, hasMore: true });
 });
 
 it("gives long answers a page each, and never loses one", async () => {

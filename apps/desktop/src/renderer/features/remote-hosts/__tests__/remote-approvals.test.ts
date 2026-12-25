@@ -82,6 +82,31 @@ it("asks one at a time, a question by its text, and only in the chat it is for",
   expect(element.textContent).toBe("");
 });
 
+it("shows several questions on one card with their choices, and answers each by its place", async () => {
+  const asked = ask({ kind: "question", title: undefined, prompt: "As text", questions: [
+    { prompt: "Which runner?", choices: [{ label: "Vitest", description: "As today" }, { label: "Jest" }], several: false, other: true },
+    { prompt: "Which checks?", choices: [{ label: "Types" }, { label: "Lint" }, { label: "Smoke" }], several: true, other: false },
+  ] });
+  await event(JSON.parse(JSON.stringify(asked)));
+  expect(element.textContent).toContain("Which runner?");
+  expect(element.textContent).toContain("As today");
+  expect(element.textContent).not.toContain("As text");
+  await press("Jest");
+  await act(async () => { element.querySelector<HTMLButtonElement>("[aria-label='Question 2']")!.click(); });
+  expect(element.textContent).not.toContain("Type something");
+  await press("Types");
+  await press("Smoke");
+  await act(async () => { element.querySelector<HTMLButtonElement>("[aria-label='Submit answer']")!.click(); });
+  expect(answer).toHaveBeenCalledExactlyOnceWith(HOST, { destination: { hostId: HOST, workspaceId: WORKSPACE }, requestId: asked.requestId, resolverEpoch: 1, turnId: asked.turnId, kind: "question" },
+    { answers: [{ choices: [1] }, { choices: [0, 2] }] });
+});
+
+it("leaves a question with choices unanswered with an empty text, as one without", async () => {
+  await event(JSON.parse(JSON.stringify(ask({ kind: "question", title: undefined, prompt: "?", questions: [{ prompt: "Which?", choices: [{ label: "A" }, { label: "B" }], several: false, other: true }] }))));
+  await act(async () => { element.querySelector<HTMLButtonElement>("[aria-label^='Dismiss']")!.click(); });
+  expect(answer.mock.calls[0]![2]).toEqual({ text: "" });
+});
+
 it.each(["permission", "question"])("keeps a %s in sight through a drop, off with the reason, and gone once it ran out there", async kind => {
   await event(kind === "permission" ? ask({ expiresAt: Date.now() + 1 }) : JSON.parse(JSON.stringify(ask({ kind, title: undefined, prompt: "Which port?" }))));
   await act(async () => { bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ connected: false, reconnects: true })] }); });
@@ -173,7 +198,7 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     expect(element.querySelector("[data-permission-text]")?.textContent).toBe("Run the benchmarks and send me the numbers.");
     expect(details()).toEqual(["Codex · gpt-6", "New workspace in website, from main", "Uses the sign-in on tower"]);
     await press("Approve once");
-    expect(handout).toHaveBeenCalledExactlyOnceWith(mine.askId, true);
+    expect(handout).toHaveBeenCalledExactlyOnceWith(mine.askId, true, false);
     await cards();
     expect([element.textContent, bridge.activity(remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE }))]).toEqual(["", null]);
   });
@@ -189,6 +214,19 @@ describe("work that an agent in this chat wants to hand to another computer", ()
     });
     await cards(card({ to }));
     expect(details()[0]).toBe("In the chat “Load test”");
+  });
+
+  it("asks for Cloud in the words of a chat on this Mac: whose it is, whose sign-in, and that nobody is asked there", async () => {
+    const at = { at: "cloud" as const }, { draft: { to } } = card(), start = (mode: string, change = {}) => ({ ...card({ from: { workspaceId: WORKSPACE, chatId: CHAT, title: "Benchmarks", depth: 0, mode: mode as never }, to: { ...to, at, ...change } as never }), computer: "Cloud", owner: "Acme" });
+    await cards(start("ask"));
+    expect(element.textContent).toContain("Let this agent hand work to Cloud?");
+    expect(details()).toEqual(["Codex · gpt-6", "New workspace in website, from main · Acme", "Uses your Codex sign-in in Cloud", "Works on its own machine in Cloud without asking"]);
+    // Once or not at all: "Always" for Cloud isn't there from here.
+    expect([...element.querySelectorAll("button")].map(button => button.textContent).filter(text => /approve|allow|always|^no/i.test(text ?? ""))).toEqual(["Approve once", "No↵"]);
+    // Where the asking chat works without questions itself, the last line says nothing new.
+    await cards(start("full")); expect(details()).toHaveLength(3);
+    await cards({ ...start("ask"), repository: null, draft: { ...start("ask").draft, to: { kind: "chat", chat: { at: "cloud", workspaceId: THERE, chatId: EARLIER } } } });
+    expect(details()).toEqual(["In an earlier chat · Acme", "Uses your sign-in in Cloud", "Works on its own machine in Cloud without asking"]);
   });
 
   it("waits behind the agent's own request, stays when no answer came, and says when it was too late", async () => {

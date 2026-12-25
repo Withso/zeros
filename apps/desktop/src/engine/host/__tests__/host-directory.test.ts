@@ -615,6 +615,26 @@ describe("a workspace", () => {
     expect(host.port.workspaces.size).toBe(1);
   });
 
+  it("says who may still run agents there by the list alone, whichever app of theirs is paired", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    const access = host.services.adapter["deps"].access!, id = await workspaceOf(host, host.people.arun), binding = host.services.adapter["trustedBinding"](id)!, arun = await connect(host, "arun");
+    const may = () => [access.mayRunAgents!(ARUN, "web", binding), access.mayRunAgents!(PRIYA, "web", binding), access.mayRunAgents!(PRIYA, "web", null)];
+    expect([may(), access.mayRunAgents!(randomUUID(), "web", null)]).toEqual([[true, false, true], false]);
+    await arun.share(id, "shared", [PRIYA]);
+    host.services.controllers.revoke(host.people.priya.controllerId);
+    expect(may()).toEqual([true, true, true]);
+    const [project] = host.priya.projects;
+    for (const [change, says] of [[{ projects: [{ ...project!, revision: 2, capabilities: ALL.filter(name => name !== "create-workspace") }] }, [true, true, false]], [{ trusted: false }, [true, false, false]], [{ projects: [] }, [true, false, false]]] as const) {
+      host.plane.publish({ members: [host.arun, { ...host.priya, ...change } as Member] });
+      await answered(host);
+      expect(may(), JSON.stringify(change)).toEqual(says);
+    }
+    const own = await enrolledHost({ kind: "personal" });
+    await answered(own);
+    expect([ARUN, PRIYA].map(person => own.services.adapter["deps"].access!.mayRunAgents!(person, "web", null))).toEqual([true, false]);
+  });
+
   it("is no longer shared with someone who lost the project, even once they have it again", async () => {
     const host = await enrolledHost();
     await answered(host);

@@ -7,23 +7,23 @@ import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { generateDeviceKey } from "../device-keys";
 import { askHandoversAt, HandoverRequests, HandoversNotAnswered, type AskHandovers } from "../handover-requests";
 import { hostMigrations } from "../host-db";
-import { handoverEnd, type HandoverStanding } from "../handovers";
+import { handoverEnd, type HandoverCutOff, type HandoverStanding } from "../handovers";
 import { ServerHandovers } from "../server-handovers";
 
 const HOUR = 60 * 60_000;
 const standing = (state: HandoverStanding["state"], chat: HandoverStanding["chat"], more: Partial<HandoverStanding> = {}): HandoverStanding =>
-  ({ state, chat, result: null, personSince: false, senderStopped: false, ...more });
+  ({ state, reason: null, chat, result: null, personSince: false, senderStopped: false, ...more });
 
 /**
  * One computer's record of handed over work, with an adapter that asks first and starts after a yes from its one app. `take`
- * also waits for what runs beside the questions; a yes waits for `hold` while it is set.
+ * also waits for what runs beside the questions; a yes waits for `hold` while it is set, and finds that the work has `ended`.
  */
 function computer() {
   const db = new Database(":memory:");
   onTestFinished(() => { db.close(); });
   db.exec(hostMigrations().find(migration => migration.version === 28)!.sql);
   const hostId = randomUUID(), key = generateDeviceKey().signer, started: string[] = [];
-  const state: { knowsPeople: boolean; now: number; hold: Promise<void> | null; work: Map<string, HandoverStanding> } = { knowsPeople: true, now: Date.now(), hold: null, work: new Map() };
+  const state: { knowsPeople: boolean; now: number; hold: Promise<void> | null; ended: HandoverStanding | null; work: Map<string, HandoverStanding> } = { knowsPeople: true, now: Date.now(), hold: null, ended: null, work: new Map() };
   const grant: RemoteGrant = { hostId, profileId: randomUUID(), controllerId: randomUUID(), epoch: 1, repositories: { web: ["run-agent"] }, issuedAt: 1 };
   const inbox = new ServerHandovers(db, {
     adapter: {
@@ -33,6 +33,7 @@ function computer() {
         if (!agreed) return { state: "ask" };
         await state.hold;
         if (stopped.has(handover.handoverId)) return { state: "unavailable" };
+        if (state.ended) return state.work.set(handover.handoverId, state.ended), { state: "dropped", ...state.ended.chat! };
         started.push(handover.handoverId);
         state.work.set(handover.handoverId, standing("running", { workspaceId: "there", chatId: handover.handoverId }));
         return { state: "started", workspaceId: "there", chatId: handover.handoverId };
@@ -152,7 +153,35 @@ describe("what becomes of handed over work, and its sender's stop", () => {
   it("says that an answer it couldn't read whole was cut, however short, and gives none for a stopped turn", () => {
     expect([handoverEnd({ stopReason: "interrupted", answer: "Half", whole: false }), handoverEnd({ stopReason: "end_turn", answer: "All", whole: true }),
       handoverEnd({ stopReason: "cancelled", answer: "Looking", whole: true })]).toEqual([
-      { state: "failed", result: { text: "Half", cut: true } }, { state: "done", result: { text: "All", cut: false } }, { state: "stopped", result: null }]);
+      { state: "failed", reason: null, result: { text: "Half", cut: true } }, { state: "done", reason: null, result: { text: "All", cut: false } }, { state: "stopped", reason: null, result: null }]);
+  });
+
+  it("calls a turn stopped only when somebody stopped it, and keeps an answer that came all the same", () => {
+    const end = (stopReason: string, cutOff: HandoverCutOff) => handoverEnd({ stopReason, answer: "Looking", whole: true }, cutOff), result = { text: "Looking", cut: false };
+    expect([end("cancelled", "no-access"), end("cancelled", "unanswered"), end("cancelled", "other"), end("interrupted", "no-access"), end("end_turn", "no-access")]).toEqual([
+      { state: "failed", reason: "no-access", result }, { state: "failed", reason: "unanswered", result }, { state: "failed", reason: null, result },
+      { state: "failed", reason: "no-access", result }, { state: "done", reason: null, result }]);
+  });
+
+  it("reports why work ended: refused in its chat's queue without the chat, and cut off with what was written", async () => {
+    const one = computer(), result = { text: "Half", cut: false };
+    for (const [state, reason, wrote] of [["refused", "no-access", null], ["failed", "unanswered", result]] as const) {
+      const work = one.handover();
+      await one.take([{ kind: "handover", handover: work, leftMs: HOUR / 4 }]);
+      await one.take([{ kind: "answer", handover: work, answer: one.yes(work, one.last(work.handoverId)!.challenge!) }]);
+      const chat = { workspaceId: "there", chatId: work.handoverId };
+      expect(one.last(work.handoverId)).toMatchObject({ counter: 2, state: "running", chat });
+      one.state.work.set(work.handoverId, { ...standing(state, chat), reason, result: wrote });
+      expect(one.inbox.refresh(work.handoverId)).toBe(true);
+      expect(one.last(work.handoverId)).toMatchObject({ counter: 3, state, reason, chat: state === "refused" ? null : chat, result: wrote, stop: null });
+      expect(one.inbox.refresh(work.handoverId)).toBe(false);
+    }
+    // Asked again about work that ended before this computer could say so.
+    const work = one.handover(), chat = { workspaceId: "there", chatId: work.handoverId };
+    await one.take([{ kind: "handover", handover: work, leftMs: HOUR / 4 }]);
+    one.state.ended = standing("refused", chat, { reason: "no-access" });
+    await one.take([{ kind: "answer", handover: work, answer: one.yes(work, one.last(work.handoverId)!.challenge!) }]);
+    expect(one.last(work.handoverId)).toMatchObject({ counter: 2, state: "refused", reason: "no-access", chat: null });
   });
 });
 

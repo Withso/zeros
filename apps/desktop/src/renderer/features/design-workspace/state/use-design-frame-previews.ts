@@ -22,12 +22,14 @@ import { loadDesignSurfaceVector, rasterizeDesignVector, renderDesignSourcePrevi
 import { designWorkspaceSnapshotCache } from "./design-workspace-cache";
 import { DesignThumbnailBatches } from "./design-thumbnail-batches";
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
+import { subscribeCloudDesignEngine } from "../../../platform/bridge/direct-design-engine";
 import { bridgeDesignThumbnailsRender } from "../../../platform/bridge/design-bridge";
 import { DESIGN_THUMBNAILS_CAPABILITY } from "@zeros/protocol/design-capture";
 import {
   DESIGN_PREVIEW_LEVELS,
   DesignFramePreviews,
   createDesignFramePicturedReader,
+  designPreviewConnectionLost,
   designPreviewFrameKey,
   type DesignPreviewDemand,
   type DesignPreviewLevel,
@@ -43,9 +45,9 @@ const previewEncoder = createDesignPreviewEncoder(typeof Worker === "undefined" 
 // holds its render slot, so a single worker starves the engine's batches.
 Math.min(4, Math.max(1, Math.floor((globalThis.navigator?.hardwareConcurrency ?? 2) / 2))));
 
-/** A cloud picture starts a capture browser on the VM the agents run on, so
- * cloud canvases render only frames near the screen, with a pause between
- * pictures that leaves the VM's capture host free for agent captures. */
+/** A cloud machine that draws no batches pictures one frame at a time on the
+ * VM the agents run on, so its canvas renders only frames near the screen,
+ * with a pause between pictures. */
 const CLOUD_PREVIEW_RENDER_GAP_MS = 2_000;
 
 let cloudScope: string | null = null;
@@ -126,11 +128,14 @@ function nativeDesignPreview(owner: DesignPreviewOwner, input: { file: string; s
 const DESIGN_THUMBNAIL_BATCH_CONCURRENCY = 192;
 const DESIGN_LARGE_PICTURE_CONCURRENCY: Partial<Record<DesignPreviewLevel, number>> = { overview: 16, detail: DESIGN_SOURCE_PREVIEW_CONCURRENCY };
 
-/** Local engines with a capture host render many frames per capture, out of
- * the renderer process. */
+/** An engine with a capture host, on this device or on the cloud machine,
+ * renders many frames per capture, out of the renderer process. */
 function thumbnailsAvailable(owner: DesignPreviewOwner): boolean {
-  return !isCloudWorkspace(owner.workspaceId) &&
-    getActiveBridge()?.supportsEngineCapability?.(DESIGN_THUMBNAILS_CAPABILITY, owner.workspaceId) === true;
+  return getActiveBridge()?.supportsEngineCapability?.(DESIGN_THUMBNAILS_CAPABILITY, owner.workspaceId) === true;
+}
+
+function cloudWithoutThumbnails(owner: DesignPreviewOwner): boolean {
+  return isCloudWorkspace(owner.workspaceId) && !thumbnailsAvailable(owner);
 }
 
 /** The engine runs two thumbnail batches at once: one composes while the other captures. */
@@ -159,7 +164,7 @@ export const designFramePreviews = new DesignFramePreviews({
         sourcePreviewUsage.batched++;
         return reply;
       } catch (error) {
-        if (signal?.aborted || (recall?.signal.aborted && error === recall.signal.reason)) throw error;
+        if (signal?.aborted || (recall?.signal.aborted && error === recall.signal.reason) || designPreviewConnectionLost(error)) throw error;
         sourcePreviewUsage.fallbacks++;
         sourcePreviewUsage.lastFallback = (error instanceof Error ? error.message : String(error)).slice(0, 120);
         if (!sourcePreviewUsage.firstBatchFailure) {
@@ -185,7 +190,7 @@ export const designFramePreviews = new DesignFramePreviews({
     sourcePreviewUsage.native++;
     return nativeDesignPreview(owner, input, signal);
   },
-  concurrency: (owner, level) => (isCloudWorkspace(owner.workspaceId) ? 1
+  concurrency: (owner, level) => (cloudWithoutThumbnails(owner) ? 1
     : !thumbnailsAvailable(owner) ? DESIGN_SOURCE_PREVIEW_CONCURRENCY
     : (level && DESIGN_LARGE_PICTURE_CONCURRENCY[level]) ?? DESIGN_THUMBNAIL_BATCH_CONCURRENCY),
   // One batch's small pictures arrive together. Were each to hold its slot
@@ -211,8 +216,8 @@ export const designFramePreviews = new DesignFramePreviews({
     const target = parseCloudWorkspaceKey(owner.workspaceId);
     return !!target && owner.scope === cloudScope && canBackgroundSyncCloudWorkspace(target);
   },
-  rendersFar: (owner) => !isCloudWorkspace(owner.workspaceId),
-  renderGapMs: (owner) => (isCloudWorkspace(owner.workspaceId) ? CLOUD_PREVIEW_RENDER_GAP_MS : 0),
+  rendersFar: (owner) => !cloudWithoutThumbnails(owner),
+  renderGapMs: (owner) => (cloudWithoutThumbnails(owner) ? CLOUD_PREVIEW_RENDER_GAP_MS : 0),
   createUrl: (blob) => URL.createObjectURL(blob),
   revokeUrl: (url) => URL.revokeObjectURL(url),
   now: () => Date.now(),
@@ -239,6 +244,8 @@ if (typeof document !== "undefined") {
 }
 // A VM that starts running lets its canvas render the pictures it is missing.
 subscribeCloudWorkspaceRefresh(() => designFramePreviews.resume());
+// Far frames wait until the VM has said that it draws batches.
+subscribeCloudDesignEngine(() => designFramePreviews.resume());
 
 async function accountDigest(account: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(account)));

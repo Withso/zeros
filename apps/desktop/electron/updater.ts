@@ -10,6 +10,7 @@ import { IS_PACKAGED } from "./runtime-mode";
 import { channel, type Channel } from "../src/engine/runtime";
 import { mergeClientUpgradeRequired, parseClientUpgradeRequired, type ClientUpgradeRequired } from "../shared/client-compatibility";
 import { onClientUpgrade } from "./client-upgrade-signal";
+import { installedVersion } from "./installed-version";
 import { startUpdateRelaunchGuard } from "./relaunch-guard";
 import { readReleaseCandidatesEnabled, RELEASE_CANDIDATE_FEED, writeReleaseCandidatesEnabled } from "./release-candidates";
 import type { ChildProcess } from "node:child_process";
@@ -123,7 +124,7 @@ let installWhenReady = false;
 /** Set from the chosen Restart until the app quits or the install fails. On
  *  macOS Squirrel ingests the zip only after quitAndInstall (about 9 s on a real
  *  Mac), so its failure arrives later as an error event. */
-type Install = { ownsGuard: boolean; timer: ReturnType<typeof setTimeout> | null };
+type Install = { ownsGuard: boolean; timer: ReturnType<typeof setTimeout> | null; reopening?: true };
 let installing: Install | null = null;
 /** How long the chosen install may take before the app gives up and keeps
  *  running; under the relaunch guard's 120 s wait for this process to exit. */
@@ -242,6 +243,24 @@ function markUpdateStaged(version: string): void {
     installWhenReady = false;
     applyAndRelaunch();
   }
+}
+
+/** The version on disk when it is newer than this running app: another person
+ * on this Mac updated it. Squirrel can't install over it then, because the
+ * running app no longer matches its own bundle. */
+function newerOnDisk(): string | null {
+  const version = installedVersion();
+  return version && isVersionNewer(version, app.getVersion()) ? version : null;
+}
+
+/** Offers Restart for a newer program on disk; true when there is one, so no
+ * feed needs to be asked. One below a required version is no answer: that
+ * version still has to be downloaded. */
+function offerNewerOnDisk(): boolean {
+  const version = newerOnDisk();
+  if (!version || (requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, version))) return false;
+  if (currentStatus.kind !== "ready" || stagedVersion !== version) markUpdateStaged(version);
+  return true;
 }
 
 function clearAutomaticCheckTimer(): void {
@@ -414,6 +433,10 @@ function checkAutomatically(reason: string): void {
   // A check error would read as the install failing, and a replacement
   // download would clear the zip Squirrel is reading.
   if (installing) return;
+  if (offerNewerOnDisk()) {
+    if (!automaticCheckTimer) scheduleAutomaticCheck();
+    return;
+  }
   // The interval timer is itself the cadence: it is armed only when a check
   // completes, so its own tick is never throttled. A small wall-clock step
   // could otherwise read the tick as "too soon" and end the background chain.
@@ -496,16 +519,23 @@ export function isDiskFullError(err: unknown): boolean {
  *  "Restart to Update" item) only appear in the ready state, so false means a
  *  stale click raced a state change and should do nothing. */
 export function installStagedUpdate(): boolean {
+  logRestartChosen();
   if (!updateDownloaded) return false;
   if (requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, stagedVersion)) return false;
   applyAndRelaunch();
   return true;
 }
 
-function armRelaunchGuard(): ChildProcess | null {
-  if (relaunchGuard) return relaunchGuard;
-  const guard = startUpdateRelaunchGuard();
+/** The press itself, so that a log tells it from what came of it. */
+function logRestartChosen(): void {
+  console.log(`[updater] restart chosen: ${updateDownloaded ? `${stagedVersion} is ready` : `${pendingVersion || "an update"} is still downloading`}`);
+}
+
+function armRelaunchGuard(reopen = false): ChildProcess | null {
+  if (relaunchGuard && !reopen) return relaunchGuard;
+  const guard = startUpdateRelaunchGuard({ reopen });
   if (!guard) return null;
+  relaunchGuard?.kill();
   relaunchGuard = guard;
   guard.once("exit", () => {
     if (relaunchGuard === guard) relaunchGuard = null;
@@ -526,14 +556,11 @@ function applyAndRelaunch(): void {
   // First the quit steps (a refresh in flight stores its rotated refresh token), each bounded.
   setImmediate(() => { void runQuitSteps().then(install); });
   function install(): void {
-    if (installing !== started) return;
+    if (installing !== started || reopenNewerOnDisk(started)) return;
     const armedEarlier = relaunchGuard !== null;
     const guard = armRelaunchGuard();
     started.ownsGuard = !!guard && !armedEarlier;
-    started.timer = setTimeout(() => {
-      if (installing === started) failInstall(INSTALL_FAILED_MESSAGE);
-    }, INSTALL_WAIT_MS);
-    started.timer.unref?.();
+    boundInstall(started);
     try {
       skipQuitConfirm();
       autoUpdater.quitAndInstall(false, true);
@@ -541,6 +568,28 @@ function applyAndRelaunch(): void {
       abortInstall(err instanceof Error ? err.message : String(err));
     }
   }
+}
+
+function boundInstall(install: Install): void {
+  if (install.timer) clearTimeout(install.timer);
+  install.timer = setTimeout(() => {
+    if (installing === install) failInstall(INSTALL_FAILED_MESSAGE);
+  }, INSTALL_WAIT_MS);
+  install.timer.unref?.();
+}
+
+/** With a newer program on disk there is nothing to install: close, and open
+ * that one. False without one, or when nothing could wait to open it. */
+function reopenNewerOnDisk(install: Install): boolean {
+  const version = newerOnDisk();
+  if (!version || !armRelaunchGuard(true)) return false;
+  console.log(`[updater] ${version} is already on disk: reopening instead of installing`);
+  install.ownsGuard = true;
+  install.reopening = true;
+  boundInstall(install);
+  skipQuitConfirm();
+  app.quit();
+  return true;
 }
 
 /** The installer failed or never finished after quitAndInstall: check again at
@@ -682,6 +731,7 @@ export function setupUpdater(): void {
     // causes: 404 before first release, offline, rate-limited.
     console.warn("[updater] error:", err?.message ?? err);
     if (installing) {
+      if (installing.reopening || reopenNewerOnDisk(installing)) return;
       failInstall(isDiskFullError(err) ? DISK_FULL_MESSAGE : INSTALL_FAILED_MESSAGE);
       return;
     }
@@ -730,7 +780,7 @@ export const updaterCheck: CommandHandler = async () => {
   // the same shape as an up-to-date stable. Polling here would 404 against a
   // prefix that was never populated.
   if (!updaterEnabled()) return null;
-  if (installing) return { version: stagedVersion };
+  if (installing || offerNewerOnDisk()) return { version: stagedVersion };
   // Never re-run Squirrel for the same staged update. The main scheduler's
   // metadata preflight independently notices and downloads a newer release.
   if (updateDownloaded && requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, stagedVersion)) {
@@ -761,6 +811,7 @@ export const updaterCheck: CommandHandler = async () => {
 export const updaterInstall: CommandHandler = async (args) => {
   if (args.requireReady !== undefined && typeof args.requireReady !== "boolean") throw new Error("Invalid update restart request");
   if (!updaterEnabled()) return;
+  logRestartChosen();
   if (!updateDownloaded && (requiredUpgrade || args.requireReady === true)) throw new Error("The update must be staged before restarting");
   if (updateDownloaded && requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, stagedVersion)) throw new Error("A compatible update must be staged before restarting");
   if (updateDownloaded) {

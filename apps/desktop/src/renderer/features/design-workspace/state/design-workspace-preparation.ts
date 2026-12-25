@@ -2,6 +2,7 @@ import { designBackgroundWork } from "./design-background-work";
 import { DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, designCatalogOwnerSchema, designPageHashesSchema, type DesignCatalogFrame, type DesignCatalogOwner } from "@zeros/protocol/design-catalog";
 import type { RuntimeClient } from "../../../platform/bridge/ws-client";
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
+import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { workspaceOp } from "../../../platform/bridge/workspace-bridge";
 import { isDesignWorkspaceSnapshotWire, type DesignWorkspaceSnapshotWire } from "../../../platform/bridge/design-bridge";
 import { DesignCatalogReadAdapter } from "./design-catalog-read-adapter";
@@ -137,7 +138,7 @@ export async function readDesignNavigation(workspaceId: string, previous?: Desig
       if (raw.unavailable === "unsupported-layout" || raw.unavailable === "unsettled") return null;
       if (raw.unavailable === "stale" && attempt === 0) continue;
       const owner = designCatalogOwnerSchema.parse(raw.owner);
-      if (owner.placement !== "local" || owner.workspaceId !== workspaceId ||
+      if (owner.placement !== (isCloudWorkspace(workspaceId) ? "cloud" : "local") || owner.workspaceId !== workspaceId ||
         !isDesignWorkspaceSnapshotWire(raw.snapshot) || raw.snapshot.directoryId !== owner.directoryId ||
         raw.snapshot.frames.length !== 0 || !/^[a-f0-9]{64}$/.test(raw.catalogRevision ?? ""))
         throw new Error("Invalid Design navigation response.");
