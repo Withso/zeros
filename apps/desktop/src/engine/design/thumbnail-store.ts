@@ -295,8 +295,7 @@ export async function storeDesignThumbnail(
 }
 
 /** Keeps every workspace's pictures within its share and all of them within
- * the total, removing the least recently used first. A deleted workspace's
- * pictures are never read again, so they go first. */
+ * the total, removing the least recently used first. */
 export async function sweepDesignThumbnails(
   limits: { workspace: number; total: number } = { workspace: WORKSPACE_BYTES, total: TOTAL_BYTES },
 ): Promise<{ removed: number; bytes: number }> {
