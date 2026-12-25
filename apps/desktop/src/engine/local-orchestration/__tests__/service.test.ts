@@ -1884,6 +1884,19 @@ describe("work for another computer", () => {
       expect(turns()).toEqual([]);
     });
 
+    it("and says so on the card and to an agent that waits, only where it's so", async () => {
+      const said = async (request: string) => {
+        there("working"); await tool("session.create", input, request);
+        const wait = data<{ note: string }>(await call(scope("p"), "tools", { operation: "session.wait", input: { sessionId: remote, timeoutMs: 20 } })).note;
+        return [handoverQuestion(elsewhere.confirm.mock.calls.at(-1)![1], () => "Claude").details.at(-1), wait];
+      };
+      expect(await said("one")).toEqual(["This chat goes on by itself when the work is done", "It still works. Wait again, or end your turn: you'll be told when it's done."]);
+      elsewhere.resultsCome.mockReturnValue(false);
+      expect(await said("two")).toEqual(["Uses the sign-in on Server", "It still works. Wait again, or tell the person that it goes on without you."]);
+      const ask = elsewhere.confirm.mock.calls[0]![1];
+      expect(handoverQuestion({ ...ask, goesOn: "cloud" }, () => "Claude").details.at(-1)).toBe("This chat goes on by itself when the work is done, and wakes its machine");
+    });
+
     it("for a message into a chat there as for new work", async () => {
       await tool("session.create", input, "one"); there("idle"); await tool("session.status", { sessionId: remote });
       await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");

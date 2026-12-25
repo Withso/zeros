@@ -104,10 +104,10 @@ export const elsewhereStopped = (stop: "ended" | "person-since" | "over") => sto
 const ELSEWHERE_WAIT = "Waits until that work is over, at most ten minutes.";
 /** A question there doesn't end the wait: a person may answer it meanwhile. */
 export const elsewhereGoesOn = ({ state }: Pick<WorkspaceStatus, "state">) => state === "working" || state === "needs_answer";
-/** What that wait answers. */
-export const elsewhereWaited = (status: WorkspaceStatus) => ({ ...status, timedOut: elsewhereGoesOn(status),
+/** What that wait answers. `comes`: the asking chat goes on by itself once the work is over. */
+export const elsewhereWaited = (status: WorkspaceStatus, comes = false) => ({ ...status, timedOut: elsewhereGoesOn(status),
   ...(status.state === "needs_answer" ? { note: "The person has to answer a question there first. Tell them so, then wait again." }
-    : status.state === "working" ? { note: status.note ?? "It still works. Wait again, or tell the person that it goes on without you." } : {}) });
+    : status.state === "working" ? { note: status.note ?? `It still works. Wait again, or ${comes ? "end your turn: you'll be told when it's done." : "tell the person that it goes on without you."}` } : {}) });
 /** By its ID. This Mac names a session in Cloud `cloud:…`. */
 const isElsewhere = (sessionId: unknown) => !!parseRemoteScopedId(sessionId) || typeof sessionId === "string" && sessionId.startsWith("cloud:");
 export type ElsewhereAction = { [K in keyof typeof elsewhereOperations]: {
