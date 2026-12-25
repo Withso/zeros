@@ -18,6 +18,8 @@ import {
   Spline,
   StylePanel,
   Type,
+  X,
+  NewDesignIconsContext,
 } from "./design-icons";
 import React, {
   useCallback,
@@ -148,6 +150,7 @@ import {
   DesignCardContext,
   DesignCardPagesContext,
   DesignCardRow,
+  type DesignCalmForm,
   InspectorGlyph,
   InspectorSection,
   InspectorSelect,
@@ -181,6 +184,7 @@ import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
 import { DesignCardAround, designLayoutAround } from "./design-card-around";
+import { DesignPanelGroup } from "./design-style-panel";
 import { DesignAddableSections, DesignCardAdd } from "./design-addable-sections";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
 import {
@@ -975,7 +979,10 @@ export function InspectorEditField({
         ? "°"
         : compact && percentage
           ? "%"
-          : null));
+          // Pixels go without saying; 1.5 of something else doesn't.
+          : inCard && compact && presentation.unit !== "px"
+            ? presentation.unit
+            : null));
   // A token reads as the value only while nothing is being edited.
   const tokenShown =
     Boolean(token) && !typingOverToken && !focused && draft === String(value);
@@ -1889,6 +1896,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   onLayersShownChange,
   selectionSettlingRef,
 }: DesignInspectorProps) {
+  const newDesignTab = React.useContext(NewDesignIconsContext);
   const styleOriginLabel = useDesignStyleOriginLabel(workspaceId);
   const playback = useDesignFramePlayback(workspaceId);
   const tokenCatalog = useDesignFrameTokenCatalog(workspaceId, frame?.file);
@@ -3827,8 +3835,12 @@ export const DesignInspector = React.memo(function DesignInspector({
   // With the way to the file itself there is no code in the panel.
   const showCode = React.useContext(DesignShowCodeContext);
   const inspectorTabs = designInspectorTabs(selectionKind, !showCode);
-  // The small card shows what a selection of this kind opens with.
-  const activeTab = designInspectorActiveTab(selectionKind, card ? null : storedTab, !showCode) ?? "style";
+  // The new Design tab has no tabs in here: the small card shows what a
+  // selection of this kind opens with, and the full panel everything, a main's
+  // controls first.
+  const form: DesignCalmForm = card ? "card" : newDesignTab ? "panel" : false, panelForm = form === "panel";
+  const controlsAbove = panelForm && selectionKind === "main-root";
+  const activeTab = controlsAbove ? "style" : designInspectorActiveTab(selectionKind, form ? null : storedTab, !showCode) ?? "style";
   // Under the Layers tab no inspector panel is shown, so none of them edits.
   const shownTab = layersShown ? null : activeTab;
   // An instance's Size sits in its Controls panel, so the style fields are
@@ -3917,7 +3929,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     : optionsTarget?.kind === "main" ? shownVariant ? "variant" : "main"
     : missingComponent ? "main" : null;
   const inspectorSelectionHeader = (
-    <section className="border-border1 shrink-0 border-b">
+    <section className={cn("shrink-0", !panelForm && "border-border1 border-b")}>
       <DesignSelectionHeader type={selectionName}
         component={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}>
         {playing ? (
@@ -3940,7 +3952,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         ) : <>
           {componentSign
             ? <DesignComponentSign kind={componentSign} className="size-3.5" />
-            : <SelectionGlyph className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />}
+            : panelForm ? null : <SelectionGlyph className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />}
           {componentHeader && headerInner ? (
             // The identity gives way first, so the layer's name always shows.
             <span data-design-inspector-title="" className="text-violet-text flex min-w-0 flex-1 gap-1 text-xs font-medium">
@@ -3969,7 +3981,7 @@ export const DesignInspector = React.memo(function DesignInspector({
               </span>
             )
           )}
-          {componentHeader ? (
+          {componentHeader ? panelForm ? null : (
             <Button type="button" variant="ghost" size="compact" data-design-edit-main="" disabled={!componentHeader.component.frame && !active} onClick={editMain}>
               {componentHeader.component.frame ? "Edit main" : "Move main to canvas"}
             </Button>
@@ -3994,7 +4006,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             <span data-design-hidden="ancestor" className="text-fg3 shrink-0 text-3xxs leading-4">In a hidden layer</span>
           ) : null}
           {playableFrame ? playbackButton(playableFrame.file, `Play ${playableFrame.title}`, false) : null}
-          {componentCandidate ? (
+          {componentCandidate && !panelForm ? (
             <Tooltip label="Create component">
               <IconButton
                 size="compact"
@@ -4008,6 +4020,13 @@ export const DesignInspector = React.memo(function DesignInspector({
             </Tooltip>
           ) : null}
         </>}
+        {panelForm ? (
+          <Tooltip label="Close" shortcut="⇧S">
+            <IconButton size="compact" label="Close the full panel" onClick={() => workspaceId && useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: false })}>
+              <X />
+            </IconButton>
+          </Tooltip>
+        ) : null}
       </DesignSelectionHeader>
       {/* The frame's findings: one quiet row, not a chip beside the name. */}
       {!playing && frame && workspaceId && folder ? (
@@ -4052,23 +4071,38 @@ export const DesignInspector = React.memo(function DesignInspector({
       </PanelHeaderActions>
     </PanelHeader>
   );
+  const exportScaleSelect = (
+    <InspectorSelect
+      label="Export scale"
+      value={String(exportScale)}
+      options={[
+        { value: "0.5", label: "0.5x" },
+        { value: "1", label: "1x" },
+        { value: "2", label: "2x" },
+      ]}
+      onChange={(value) => setExportScale(Number(value))}
+    />
+  );
   const exportSection =
-    !card && frame && folder && (frameSelected || selectedNodeId) ? (
+    !card && frame && folder && (frameSelected || selectedNodeId) ? panelForm ? (
+      <DesignPanelGroup title="Export" data-design-export-section="">
+        <DesignCardRow label="Picture">
+          {exportScaleSelect}
+          <Button type="button" variant="ghost" size="compact" className="zd-field zd-card-word" disabled={frameAction !== null} aria-label="Export PNG" onClick={() => void exportPng()}>
+            {frameAction === "export" ? "Exporting…" : "Save PNG"}
+          </Button>
+        </DesignCardRow>
+        <DesignCardRow label="Preview">
+          <Button type="button" variant="ghost" size="compact" className="zd-field zd-card-word" disabled={openingPreview || !active || !previewAllowed} aria-label="Open preview" onClick={() => void openPreview()}>Open</Button>
+        </DesignCardRow>
+      </DesignPanelGroup>
+    ) : (
       <InspectorSection title="Export" data-design-export-section="">
         <Button type="button" variant="secondary" size="compact" className="w-full" disabled={openingPreview || !active || !previewAllowed} onClick={() => void openPreview()}>
           <ExternalLink /> Open preview
         </Button>
         <div className="grid grid-cols-[76px_minmax(0,1fr)] gap-2">
-          <InspectorSelect
-            label="Export scale"
-            value={String(exportScale)}
-            options={[
-              { value: "0.5", label: "0.5x" },
-              { value: "1", label: "1x" },
-              { value: "2", label: "2x" },
-            ]}
-            onChange={(value) => setExportScale(Number(value))}
-          />
+          {exportScaleSelect}
           <Button
             type="button"
             variant="secondary"
@@ -4112,13 +4146,13 @@ export const DesignInspector = React.memo(function DesignInspector({
                   if (written) showCode({ frame: frame.file, nodeId: written.nodeId, style: written });
                 } : undefined}
                 onAskAgent={askAgentToChange}
-                onOpenControls={selectionKind === "main-root" ? () => selectInspectorTab("options") : undefined}
+                onOpenControls={controlsAbove ? () => inspectorRef.current?.querySelector("[data-design-panel-controls]")?.scrollIntoView({ block: "start" })
+                  : selectionKind === "main-root" ? () => selectInspectorTab("options") : undefined}
               >
                 <DesignColorRevalidatingContext.Provider value={!elementDetails && !editsDisabled && styleActive}>
                 <DesignStyleEditor
                   key={styleOwner.key}
                   only={only}
-                  card={card}
                   boundSize={boundSize}
                   details={shownDetails ?? details}
                   livePreviewOwner={
@@ -4273,11 +4307,105 @@ export const DesignInspector = React.memo(function DesignInspector({
     </DesignStyleOriginLabelContext.Provider>
   ) : null;
 
+  const frameFields = !frame || !workspaceId ? [] : (
+    [
+      ["X", "x", frame.x],
+      ["Y", "y", frame.y],
+      ["W", "w", frame.width],
+      ["H", "h", frame.height],
+    ] as const
+  ).map(([label, key, value]) => (
+      <InspectorFrameGeometryField
+        key={key}
+        active={active && styleActive}
+        workspaceId={workspaceId}
+        frame={frame.file}
+        geometryKey={key}
+        saved={value}
+        disabled={!active || !styleActive}
+        label={label}
+        compact
+        whole
+        range={
+          key === "w" || key === "h"
+            ? DESIGN_FRAME_SIZE_RANGE
+            : DESIGN_FRAME_POSITION_RANGE
+        }
+        applied
+        onPreview={(next) => {
+          const number = Number(next);
+          if (!Number.isFinite(number)) return;
+          const geometry = paintedDesignFrameGeometry(
+            workspaceId,
+            frame.file,
+            frameGeometry(frame),
+          );
+          paintDesignFrameGeometryPreview(
+            workspaceId,
+            frame.file,
+            { ...geometry, [key]: number },
+          );
+        }}
+        onCancelPreview={() =>
+          paintDesignFrameGeometryPreview(
+            workspaceId,
+            frame.file,
+            frameGeometry(frame),
+          )
+        }
+        onCommit={async (next) => {
+          const number = Number(next);
+          if (!Number.isFinite(number)) {
+            throw new Error("Enter a finite number.");
+          }
+          await updateDesignFrameGeometryCached(
+            workspaceId,
+            frame.file,
+            { ...frameGeometry(frame), [key]: number },
+            [key],
+          );
+        }}
+      />
+  ));
+  const styledByLine = !card && styleContext && presentedElementDetails && defaultOrigins.styledBy ? (
+    <DesignStyledByLine
+      key={styleOwnerKey}
+      styledBy={defaultOrigins.styledBy}
+      filter={heldState ? null : defaultOrigins.filter}
+      inert={heldState !== null}
+      onFilter={(key) => setSourceFilter(key ? { owner: styleOwnerKey, key } : null)}
+    />
+  ) : null;
+  const optionsActive = controlsAbove ? stylePanel.active : optionsPanel.active;
+  const componentOptions = optionsFrame && controlsTarget && workspaceId ? (
+    <DesignTokenCatalogContext.Provider value={tokenCatalog}>
+      <React.Suspense fallback={null}>
+        <DesignComponentOptions
+          key={JSON.stringify([workspaceId, designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directoryId ?? "", optionsFrame.file,
+            controlsTarget.kind === "instance" ? [controlsTarget.nodeId, controlsTarget.host.component] : "main"])}
+          workspaceId={workspaceId}
+          frame={optionsFrame}
+          target={controlsTarget}
+          directory={designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directory ?? ""}
+          lint={lint}
+          active={active && optionsActive}
+          shownVariant={shownVariant}
+          disabled={!active || !optionsActive}
+          {...(layerControls ? { only: layerControls } : {})}
+          {...(instanceSizeControls.length ? { except: instanceSizeControls } : {})}
+          onAskAgent={onAskAgent}
+        >
+          {selectionKind === "instance" && form ? styleEditor("size", instanceBoundSize) : null}
+        </DesignComponentOptions>
+      </React.Suspense>
+    </DesignTokenCatalogContext.Provider>
+  ) : null;
+
   // Width, placement, and the popover boundary belong to the floating panel
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
-    <DesignCardContext.Provider value={card}>
-    <DesignCardPagesContext.Provider value={card ? cardPages : null}>
+    <DesignCardContext.Provider value={form}>
+    <DesignCardPagesContext.Provider value={form ? cardPages : null}>
     <DesignAddableSections selectionKey={styleOwnerKey} active={card}>
     <aside
       ref={inspectorRef}
@@ -4285,11 +4413,11 @@ export const DesignInspector = React.memo(function DesignInspector({
       data-design-inspector=""
       data-design-source-filter={fieldOrigins.filter ? "" : undefined}
       data-design-state-held={heldState ?? undefined}
-      data-design-inspector-view={layersShown ? "layers" : card ? "card" : undefined}
+      data-design-inspector-view={layersShown ? "layers" : form || undefined}
       data-design-inspector-behind={card && handed ? "" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
-      {card ? <PopoverPages ref={setCardPages} /> : null}
+      {form ? <PopoverPages ref={setCardPages} /> : null}
       <Tabs
         value={shownTab ?? "layers"}
         onValueChange={(value) => {
@@ -4307,7 +4435,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         {layersShown ? null : card ? cardHead : inspectorSelectionHeader}
         {/* With Layers offered the strip always shows: it is the way back to
             Layers for a selection with no tabs of its own. */}
-        {!card && (onLayersShownChange || inspectorTabs.length > 1) ? (
+        {!form && (onLayersShownChange || inspectorTabs.length > 1) ? (
           <DesignInspectorTabs
             workspaceId={workspaceId}
             options={inspectorTabs.includes("options")}
@@ -4332,35 +4460,13 @@ export const DesignInspector = React.memo(function DesignInspector({
         {shownState && frame && workspaceId && !layersShown ? (
           <DesignStateVariantNote state={shownState} onBack={() => showDesignComponentVariant(workspaceId, frame.file, null)} />
         ) : null}
-        {workspaceId && frame && inspectorTabs.includes("options") ? (
+        {workspaceId && frame && inspectorTabs.includes("options") && !controlsAbove ? (
           <InertTabsContent value="options" forceMount inert={optionsPanel.inert ? "" : undefined} aria-hidden={optionsPanel.ariaHidden}
             data-design-options-panel="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
             <ScrollArea className="min-h-0 flex-1">
-              <div className={card ? "zd-card-rows" : "flex flex-col pb-6"}>
-              {selectionKind === "instance" && !card ? styleEditor("size", instanceBoundSize) : null}
-              {optionsFrame && controlsTarget ? (
-                <DesignTokenCatalogContext.Provider value={tokenCatalog}>
-                  <React.Suspense fallback={null}>
-                    <DesignComponentOptions
-                      key={JSON.stringify([workspaceId, designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directoryId ?? "", optionsFrame.file,
-                        controlsTarget.kind === "instance" ? [controlsTarget.nodeId, controlsTarget.host.component] : "main"])}
-                      workspaceId={workspaceId}
-                      frame={optionsFrame}
-                      target={controlsTarget}
-                      directory={designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directory ?? ""}
-                      lint={lint}
-                      active={active && optionsPanel.active}
-                      shownVariant={shownVariant}
-                      disabled={!active || !optionsPanel.active}
-                      {...(layerControls ? { only: layerControls } : {})}
-                      {...(instanceSizeControls.length ? { except: instanceSizeControls } : {})}
-                      onAskAgent={onAskAgent}
-                    >
-                      {selectionKind === "instance" && card ? styleEditor("size", instanceBoundSize) : null}
-                    </DesignComponentOptions>
-                  </React.Suspense>
-                </DesignTokenCatalogContext.Provider>
-              ) : null}
+              <div className={form ? "zd-card-rows" : "flex flex-col pb-6"}>
+              {selectionKind === "instance" && !form ? styleEditor("size", instanceBoundSize) : null}
+              {componentOptions}
               {/* Export is the frame's: an instance offers it, its parts and slots do not. */}
               {selectionKind === "instance" ? exportSection : null}
               {optionsPanel.active ? aroundPart : null}
@@ -4372,13 +4478,14 @@ export const DesignInspector = React.memo(function DesignInspector({
         <InertTabsContent value="style" forceMount inert={stylePanel.inert ? "" : undefined} aria-hidden={stylePanel.ariaHidden}
           data-design-style-panel="" className="mt-0 min-h-0 flex-1 overflow-hidden data-[state=active]:flex data-[state=inactive]:!hidden">
           <ScrollArea className="min-h-0 flex-1">
-            <div className={card ? "zd-card-rows" : "flex flex-col pb-6"} {...(handed ? ({ inert: "" } as React.HTMLAttributes<HTMLDivElement>) : null)}>
+            <div className={form ? "zd-card-rows" : "flex flex-col pb-6"} {...(handed ? ({ inert: "" } as React.HTMLAttributes<HTMLDivElement>) : null)}>
               {textLock?.kind === "option" ? (
               <p data-design-text-set-by="" className="border-border1 text-fg2 border-b px-3 py-2 text-3xxs leading-4">{textLock.message}</p>
             ) : null}
             {heldState && heldChanges ? (
               <DesignHeldStateNote state={heldState} count={heldChanges.count} onBack={() => pickLayerState(null)} />
             ) : null}
+            {controlsAbove ? <div data-design-panel-controls="" className="contents">{componentOptions}</div> : null}
             {mainLayerControls?.length && frame && workspaceId && mainComponent ? (
               <DesignTokenCatalogContext.Provider value={tokenCatalog}>
                 <React.Suspense fallback={null}>
@@ -4398,15 +4505,7 @@ export const DesignInspector = React.memo(function DesignInspector({
                 </React.Suspense>
               </DesignTokenCatalogContext.Provider>
             ) : null}
-            {!card && styleContext && presentedElementDetails && defaultOrigins.styledBy ? (
-              <DesignStyledByLine
-                key={styleOwnerKey}
-                styledBy={defaultOrigins.styledBy}
-                filter={heldState ? null : defaultOrigins.filter}
-                inert={heldState !== null}
-                onFilter={(key) => setSourceFilter(key ? { owner: styleOwnerKey, key } : null)}
-              />
-            ) : null}
+            {form ? null : styledByLine}
 
             {styleTargetNodeId && errors.length > 0 ? (
               <Tooltip label={`${errors[0]?.message} · ${firstBlockingReason}`}>
@@ -4431,7 +4530,7 @@ export const DesignInspector = React.memo(function DesignInspector({
                 onCancelPreview={cancelCanvasBackgroundPreview}
                 onCommit={commitCanvasBackground}
               />
-            ) : frame && workspaceId && designInspectorPendingGeometry({ frameSelected, selectedNodeId, count: styleNodeIds.length }) === "size" ? card ? (
+            ) : frame && workspaceId && designInspectorPendingGeometry({ frameSelected, selectedNodeId, count: styleNodeIds.length }) === "size" ? form ? (
               <DesignCardRow label="Size">
                 {(["W", "H"] as const).map((label) => (
                   <Input key={label} className="zd-field" aria-label={label} placeholder={label} disabled />
@@ -4445,73 +4544,16 @@ export const DesignInspector = React.memo(function DesignInspector({
                   ))}
                 </div>
               </InspectorSection>
-            ) : frame && workspaceId ? (
-              <InspectorSection title="Frame">
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      ["X", "x", frame.x],
-                      ["Y", "y", frame.y],
-                      ["W", "w", frame.width],
-                      ["H", "h", frame.height],
-                    ] as const
-                  ).map(([label, key, value]) => (
-                    <InspectorFrameGeometryField
-                      key={key}
-                      active={active && styleActive}
-                      workspaceId={workspaceId}
-                      frame={frame.file}
-                      geometryKey={key}
-                      saved={value}
-                      disabled={!active || !styleActive}
-                      label={label}
-                      compact
-                      whole
-                      range={
-                        key === "w" || key === "h"
-                          ? DESIGN_FRAME_SIZE_RANGE
-                          : DESIGN_FRAME_POSITION_RANGE
-                      }
-                      applied
-                      onPreview={(next) => {
-                        const number = Number(next);
-                        if (!Number.isFinite(number)) return;
-                        const geometry = paintedDesignFrameGeometry(
-                          workspaceId,
-                          frame.file,
-                          frameGeometry(frame),
-                        );
-                        paintDesignFrameGeometryPreview(
-                          workspaceId,
-                          frame.file,
-                          { ...geometry, [key]: number },
-                        );
-                      }}
-                      onCancelPreview={() =>
-                        paintDesignFrameGeometryPreview(
-                          workspaceId,
-                          frame.file,
-                          frameGeometry(frame),
-                        )
-                      }
-                      onCommit={async (next) => {
-                        const number = Number(next);
-                        if (!Number.isFinite(number)) {
-                          throw new Error("Enter a finite number.");
-                        }
-                        await updateDesignFrameGeometryCached(
-                          workspaceId,
-                          frame.file,
-                          { ...frameGeometry(frame), [key]: number },
-                          [key],
-                        );
-                      }}
-                    />
-                  ))}
-                </div>
-              </InspectorSection>
+            ) : frame && workspaceId ? form ? (
+              <>
+                <DesignCardRow label="Place">{frameFields.slice(0, 2)}</DesignCardRow>
+                <DesignCardRow label="Size">{frameFields.slice(2)}</DesignCardRow>
+              </>
+            ) : (
+              <InspectorSection title="Frame"><div className="grid grid-cols-2 gap-2">{frameFields}</div></InspectorSection>
             ) : null}
             {exportSection}
+            {panelForm ? styledByLine : null}
             {stylePanel.active ? aroundPart : null}
           </div>
           </ScrollArea>

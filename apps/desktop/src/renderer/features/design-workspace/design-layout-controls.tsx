@@ -32,11 +32,15 @@ import {
   DropdownMenuSeparator,
 } from "../../shared/ui/primitives";
 import {
+  DesignCardRow,
   InspectorCheckboxRow,
   InspectorIconButton,
   InspectorSection,
   InspectorSelect,
+  type InspectorGlyphName,
 } from "./design-inspector-kit";
+import { DesignSideRows } from "./design-auto-layout-controls";
+import { DesignPanelGroup, DesignPanelSwitch } from "./design-style-panel";
 import {
   designLayoutAbsolutePosition,
   designLayoutConstraint,
@@ -174,6 +178,121 @@ function PinnedEdges({
   );
 }
 
+/** Buttons that each do something once, in one ground. */
+function ActionGroup({ label, disabled, actions, onAction }: {
+  label: string; disabled: boolean;
+  actions: readonly (readonly [string, React.ComponentType, DesignLayoutAction])[];
+  onAction: (action: DesignLayoutAction) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="zd-segmented">
+      {actions.map(([name, Icon, action]) => (
+        <Tooltip key={name} label={name}>
+          <button type="button" className="zd-segment" aria-label={name} disabled={disabled} onClick={() => onAction(action)}>
+            <Icon />
+          </button>
+        </Tooltip>
+      ))}
+    </div>
+  );
+}
+
+const alignActions = (axis: DesignLayoutAxis) => ALIGNMENTS.filter(([own]) => own === axis)
+  .map(([, value, label, Icon]) => [label, Icon, { type: "align", axis, value, target: "self" } as const] as const);
+const DISTRIBUTE = [
+  ["Distribute horizontally", AlignHorizontalDistributeCenter, { type: "distribute", axis: "x", target: "self" }],
+  ["Distribute vertically", AlignVerticalDistributeCenter, { type: "distribute", axis: "y", target: "self" }],
+] as const;
+
+/** Which selected layers can be aligned or spread: those their parent doesn't
+ * place, together in one parent. */
+function arrangementOf(selection: readonly DesignRuntimeNodeDetails[]) {
+  const loose = selection.filter((node) => node.visible && node.layout?.parentId && !designLayoutPlacedByParent(node));
+  const mixedParents = loose.length > 1 && new Set(loose.map((node) => node.layout?.parentId)).size > 1;
+  return { loose, blocked: selection.length > 1 && (loose.length < 2 || mixedParents) };
+}
+
+/** Align and spread for several selected layers, on top of the card and the
+ * full panel. */
+export function DesignArrangeRows({ selection, disabled, onAction }: {
+  selection: readonly DesignRuntimeNodeDetails[]; disabled: boolean; onAction: (action: DesignLayoutAction) => void;
+}) {
+  const { loose, blocked } = arrangementOf(selection);
+  if (loose.length < 2) return null;
+  return (
+    <>
+      <DesignCardRow label="Align" data-design-position-align="">
+        <ActionGroup label="Align horizontally" disabled={disabled || blocked} actions={alignActions("x")} onAction={onAction} />
+        <ActionGroup label="Align vertically" disabled={disabled || blocked} actions={alignActions("y")} onAction={onAction} />
+      </DesignCardRow>
+      {loose.length >= 3 ? (
+        <DesignCardRow label="Spread" data-design-position-distribute="">
+          <ActionGroup label="Spread evenly" disabled={disabled || blocked} actions={DISTRIBUTE} onAction={onAction} />
+        </DesignCardRow>
+      ) : null}
+    </>
+  );
+}
+
+/** Position in the full panel: where the layer sits and what keeps it there. */
+export function DesignPositionRows({ details, renderField, onAction, disabled, frameSelected, layoutParents }: {
+  details: DesignRuntimeNodeDetails;
+  renderField: RenderField;
+  onAction: (action: DesignLayoutAction) => void;
+  disabled: boolean;
+  frameSelected?: boolean;
+  layoutParents?: readonly DesignRuntimeNodeDetails[];
+}) {
+  const selection = layoutParents?.length ? layoutParents : [details];
+  const placed = !frameSelected && selection.some(designLayoutPlacedByParent);
+  const free = !frameSelected && !placed && selection.every((node) => node.layout?.parentId);
+  const absolute = frameSelected ? null : designLayoutAbsolutePosition(selection);
+  const field = (label: string, property: string, extra: DesignLayoutFieldOptions = {}) =>
+    renderField(label, property, designLayoutFieldValue(details, property), { whole: true, compact: true, geometry: true, ...extra });
+  const value = (property: string, fallback = "") => readDesignComputedStyle(details.styles, property) || fallback;
+  return (
+    <DesignPanelGroup title="Position" data-design-position-section="">
+      {absolute ? (
+        <DesignPanelSwitch label="Free in its frame" checked={absolute === "on"} mixed={absolute === "mixed"} disabled={disabled}
+          data-design-position-absolute={absolute}
+          onChange={() => onAction({ type: absolute === "on" ? "join-auto-layout" : "place-freely" })} />
+      ) : null}
+      {free && selection.length === 1 ? (
+        <DesignCardRow label="Align" data-design-position-align="">
+          <ActionGroup label="Align horizontally" disabled={disabled} actions={alignActions("x")} onAction={onAction} />
+          <ActionGroup label="Align vertically" disabled={disabled} actions={alignActions("y")} onAction={onAction} />
+        </DesignCardRow>
+      ) : null}
+      {placed ? null : <DesignCardRow label="Place">{field("X", "left")}{field("Y", "top")}</DesignCardRow>}
+      <DesignCardRow label="Turn">
+        {field("Rotation", "rotate")}
+        <ActionGroup label="Rotate and flip" disabled={disabled} actions={ROTATE_AND_FLIP} onAction={onAction} />
+      </DesignCardRow>
+      {free ? (
+        <>
+          <DesignCardRow label="Stays at" data-design-layout-constraints="">
+            {(["x", "y"] as const).map((axis) => {
+              const kept = shared(selection.map((node) => designLayoutConstraint(node, axis)));
+              return (
+                <InspectorSelect key={axis} label={axis === "x" ? "Horizontal constraint" : "Vertical constraint"}
+                  value={kept === "mixed" ? "" : kept} placeholder="Mixed" disabled={disabled}
+                  options={CONSTRAINT_ORDER.map((constraint) => ({ value: constraint, label: CONSTRAINT_LABELS[axis][constraint] }))}
+                  onChange={(next) => onAction({ type: "constraint", axis, value: next, target: "self" })} />
+              );
+            })}
+          </DesignCardRow>
+          {renderField("Order", "z-index", value("z-index", "auto"), { compact: true, whole: true, row: true })}
+        </>
+      ) : null}
+      {frameSelected ? null : (
+        <DesignSideRows name="Margin" property="margin" value={value} disabled={disabled}
+          field={(label, property, fallback = "0px", linkedProperties, icon?: InspectorGlyphName, mixed = false) =>
+            renderField(label, property, mixed ? "" : value(property, fallback), { linkedProperties, whole: true, compact: true, icon, placeholder: mixed ? "Mixed" : undefined })} />
+      )}
+    </DesignPanelGroup>
+  );
+}
+
 /** Position: where the selected layer sits and what it keeps when its parent
  * resizes. Every action acts on the selected layers themselves; a layer of an
  * auto layout parent offers Absolute position, and its X and Y lock while
@@ -197,15 +316,8 @@ export function DesignPositionSection({
   const selection = layoutParents?.length ? layoutParents : [details];
   const placed = !frameSelected && selection.some(designLayoutPlacedByParent);
   const free = !frameSelected && !placed && selection.every((node) => node.layout?.parentId);
-  const arrangementSelection = selection.filter(
-    (node) => node.visible && node.layout?.parentId && !designLayoutPlacedByParent(node),
-  );
-  const mixedParents =
-    arrangementSelection.length > 1 &&
-    new Set(arrangementSelection.map((node) => node.layout?.parentId)).size > 1;
-  const arrangementDisabled =
-    disabled ||
-    (selection.length > 1 && (arrangementSelection.length < 2 || mixedParents));
+  const { loose: arrangementSelection, blocked } = arrangementOf(selection);
+  const arrangementDisabled = disabled || blocked;
   const absolute = frameSelected ? null : designLayoutAbsolutePosition(selection);
   const field = (label: string, property: string, extra: DesignLayoutFieldOptions = {}) =>
     renderField(label, property, designLayoutFieldValue(details, property), {

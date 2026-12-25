@@ -16,6 +16,7 @@ import {
   AlignTextBottom,
   AlignTextTop,
   ChevronDown,
+  Italic,
   Plus,
   Settings2,
   Strikethrough,
@@ -36,9 +37,11 @@ import {
   PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
+  Tooltip,
 } from "../../shared/ui/primitives";
 import { DesignColorField } from "./design-color-picker";
 import {
+  DesignCardContext,
   DesignCardRow,
   InspectorGroup,
   InspectorIconButton,
@@ -49,6 +52,7 @@ import {
   focusDesignPopoverSurface,
   useDesignPopoverSide,
 } from "./design-inspector-kit";
+import { DesignPanelGroup, DesignPanelMark, DesignPanelRare, DesignPanelSwitch } from "./design-style-panel";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
 import { DESIGN_TYPOGRAPHY_PROPERTIES } from "./design-style-advanced";
 import { readDesignComputedStyle } from "./design-style-values";
@@ -301,6 +305,18 @@ function normalizedAlign(value: string): string {
   return value || "start";
 }
 
+const ACROSS_TEXT = [
+  { value: "start", label: "Align text left", icon: <AlignLeft /> },
+  { value: "center", label: "Align text center", icon: <AlignCenter /> },
+  { value: "end", label: "Align text right", icon: <AlignRight /> },
+  { value: "justify", label: "Justify text", icon: <AlignJustify /> },
+];
+const DOWN_TEXT = [
+  { value: "start", label: "Align text top", icon: <AlignTextTop /> },
+  { value: "center", label: "Align text middle", icon: <AlignTextMiddle /> },
+  { value: "end", label: "Align text bottom", icon: <AlignTextBottom /> },
+];
+
 /** A text layer's box places its lines with align-content, which Chromium
  * honours on block containers; in a flex or grid box it means something else. */
 const BLOCK_TEXT_DISPLAYS = new Set(["block", "flow-root", "inline-block", "list-item"]);
@@ -444,28 +460,7 @@ export function DesignTypographySection({
                       label="Horizontal alignment"
                       value={designMixedSegment(mixed("text-align"), normalizedAlign(read("text-align", "start")))}
                       disabled={disabled}
-                      options={[
-                        {
-                          value: "start",
-                          label: "Align text left",
-                          icon: <AlignLeft />,
-                        },
-                        {
-                          value: "center",
-                          label: "Align text center",
-                          icon: <AlignCenter />,
-                        },
-                        {
-                          value: "end",
-                          label: "Align text right",
-                          icon: <AlignRight />,
-                        },
-                        {
-                          value: "justify",
-                          label: "Justify text",
-                          icon: <AlignJustify />,
-                        },
-                      ]}
+                      options={ACROSS_TEXT}
                       onChange={choose("text-align", "text align")}
                     />
                     {verticalAlignable ? (
@@ -473,11 +468,7 @@ export function DesignTypographySection({
                         label="Vertical alignment"
                         value={designMixedSegment(mixed("align-content"), verticalAlign(read("align-content", "normal")))}
                         disabled={disabled}
-                        options={[
-                          { value: "start", label: "Align text top", icon: <AlignTextTop /> },
-                          { value: "center", label: "Align text middle", icon: <AlignTextMiddle /> },
-                          { value: "end", label: "Align text bottom", icon: <AlignTextBottom /> },
-                        ]}
+                        options={DOWN_TEXT}
                         onChange={choose("align-content", "vertical alignment")}
                       />
                     ) : null}
@@ -543,10 +534,20 @@ const TEXT_ALIGNMENTS = [
   { value: "justify", label: "Justify" },
 ] as const;
 
-/** The type rows of the small card. */
+const CASES = [
+  { value: "none", label: "As typed" },
+  { value: "uppercase", label: "Upper case" },
+  { value: "lowercase", label: "Lower case" },
+  { value: "capitalize", label: "Title case" },
+] as const;
+
+/** The type rows of the small card; the full panel has all there are. */
 export function DesignTypographyRows({
-  details, selection, selectionCount = 1, disabled, renderField, onPreview, onCommit,
-}: Pick<DesignTypographySectionProps, "details" | "selection" | "selectionCount" | "disabled" | "renderField" | "onPreview" | "onCommit">) {
+  details, selection, selectionCount = 1, textLayer, disabled, renderField, onPreview, onCancelPreview, onCommit,
+}: Omit<DesignTypographySectionProps, "isAuthored">) {
+  const panel = useContext(DesignCardContext) === "panel";
+  const textStyle = useDesignTextStyle(details, selection, selectionCount);
+  const colorToken = useDesignStyleToken(details, "color");
   const read = (property: string, fallback = "") => readDesignComputedStyle(details.styles, property) || fallback;
   const mixed = (property: string) => designStyleMixed(selection ?? [details], selectionCount, property);
   const choose = (property: string, label: string) => (value: string) => {
@@ -554,10 +555,23 @@ export function DesignTypographyRows({
     onPreview?.({ [property]: value });
     onCommit({ [property]: value }, label);
   };
+  const write = (styles: Record<string, string | null>, label: string) => {
+    onPreview?.(styles);
+    onCommit(styles, label);
+  };
+  const lines = mixed("text-decoration-line") || mixed("text-decoration") ? []
+    : read("text-decoration-line", read("text-decoration", "none")).split(/\s+/).filter((line) => line === "underline" || line === "line-through");
+  const decorate = (line: string, on: boolean) => {
+    const next = on ? [...lines, line] : lines.filter((own) => own !== line);
+    write({ "text-decoration": next.join(" ") || "none" }, "decoration");
+  };
+  const setting = (property: keyof typeof TYPE_SELECTS) =>
+    <TypeSelect property={property} mixed={mixed(property)} read={read} disabled={disabled} choose={choose} />;
   const number = (label: string, property: string, icon?: DesignLayoutFieldOptions["icon"]) =>
     renderField(label, property, mixed(property) ? "" : read(property), { compact: true, icon, mixed: mixed(property), ...(icon ? null : { shortLabel: "" }) });
   return (
     <>
+      {panel ? <DesignTextStyleRow textStyle={textStyle} disabled={disabled} onCommit={(styles) => write(styles, "text style")} /> : null}
       <DesignCardRow label="Font">
         <FontFamilyField
           value={mixed("font-family") ? "" : read("font-family")}
@@ -579,17 +593,91 @@ export function DesignTypographyRows({
         {number("Line height", "line-height", "line-height")}
         {number("Letter spacing", "letter-spacing", "letter-spacing")}
       </DesignCardRow>
-      <DesignCardRow label="Align">
-        <InspectorSelect
-          label="Align"
-          {...designMixedSelect(mixed("text-align"), normalizedAlign(read("text-align", "start")), TEXT_ALIGNMENTS)}
-          disabled={disabled}
-          onChange={choose("text-align", "text align")}
-        />
-      </DesignCardRow>
-      <div className="zd-card-gap" />
+      {panel ? (
+        <>
+          <DesignCardRow label="Align">
+            <InspectorSegmented label="Horizontal alignment" value={designMixedSegment(mixed("text-align"), normalizedAlign(read("text-align", "start")))}
+              disabled={disabled} options={ACROSS_TEXT} onChange={choose("text-align", "text align")} />
+            {textLayer && BLOCK_TEXT_DISPLAYS.has(read("display", "block")) ? (
+              <InspectorSegmented label="Vertical alignment" value={designMixedSegment(mixed("align-content"), verticalAlign(read("align-content", "normal")))}
+                disabled={disabled} options={DOWN_TEXT} onChange={choose("align-content", "vertical alignment")} />
+            ) : null}
+          </DesignCardRow>
+          <DesignCardRow label="Style">
+            <div role="group" aria-label="Style" className="zd-segmented">
+              {([
+                ["Italic", Italic, !mixed("font-style") && read("font-style", "normal") !== "normal", (on: boolean) => write({ "font-style": on ? "italic" : "normal" }, "font style")],
+                ["Underline", Underline, lines.includes("underline"), (on: boolean) => decorate("underline", on)],
+                ["Strikethrough", Strikethrough, lines.includes("line-through"), (on: boolean) => decorate("line-through", on)],
+              ] as const).map(([label, Icon, on, set]) => (
+                <Tooltip key={label} label={label}>
+                  <button type="button" className="zd-segment" aria-label={label} aria-pressed={on} disabled={disabled} onClick={() => set(!on)}><Icon /></button>
+                </Tooltip>
+              ))}
+            </div>
+          </DesignCardRow>
+          <DesignCardRow label="Case">
+            <InspectorSelect label="Case" {...designMixedSelect<string>(mixed("text-transform"), read("text-transform", "none"), CASES)} disabled={disabled}
+              onChange={choose("text-transform", "case")} />
+          </DesignCardRow>
+          <DesignCardRow label="Lines">{setting("text-wrap")}</DesignCardRow>
+          <DesignPanelSwitch label="Cut with “…”" checked={read("text-overflow") === "ellipsis"} mixed={mixed("text-overflow")} disabled={disabled}
+            onChange={(on) => write(designTextCutStyles(on, read), "text overflow")} />
+          <DesignCardRow label="Color">
+            <DesignColorField value={read("color", "currentColor")} label="Color" property="color" disabled={disabled} mixed={mixed("color")} {...colorToken}
+              onPreview={(color) => onPreview?.({ color })} onCancelPreview={onCancelPreview} onCommit={(color) => onCommit({ color }, "text color")} />
+          </DesignCardRow>
+          <DesignPanelRare of="Text">
+            {TYPE_RARE.map((property) => (
+              <DesignCardRow key={property} label={TYPE_SELECTS[property].label}>{setting(property)}</DesignCardRow>
+            ))}
+            {([["Indent", "text-indent", "0px"], ["Word gap", "word-spacing", "0px"], ["Stretch", "font-stretch", "100%"]] as const).map(([label, property, fallback]) => (
+              <React.Fragment key={property}>
+                {renderField(label, property, mixed(property) ? "" : read(property, fallback), { compact: true, row: true, mixed: mixed(property) })}
+              </React.Fragment>
+            ))}
+          </DesignPanelRare>
+        </>
+      ) : (
+        <>
+          <DesignCardRow label="Align">
+            <InspectorSelect
+              label="Align"
+              {...designMixedSelect(mixed("text-align"), normalizedAlign(read("text-align", "start")), TEXT_ALIGNMENTS)}
+              disabled={disabled}
+              onChange={choose("text-align", "text align")}
+            />
+          </DesignCardRow>
+          <div className="zd-card-gap" />
+        </>
+      )}
     </>
   );
+}
+
+/** Text in the full panel. A layer without words of its own can still set how
+ * the words inside it look, once it is asked to. */
+export function DesignTypographyGroup({ isAuthored, ...rows }: DesignTypographySectionProps) {
+  const [asked, setAsked] = useState(false);
+  const open = rows.textLayer || asked || DESIGN_TYPOGRAPHY_PROPERTIES.some(isAuthored);
+  return (
+    <DesignPanelGroup title="Text" data-design-typography-section=""
+      actions={open ? undefined : <DesignPanelMark kind="add" label="Text" disabled={rows.disabled} onClick={() => setAsked(true)} />}>
+      {open ? <DesignTypographyRows {...rows} /> : null}
+    </DesignPanelGroup>
+  );
+}
+
+/** Text cut at the end of its line with dots needs one line and a box that
+ * hides the rest; without them nothing would be cut. Turned off, both go
+ * again. */
+export function designTextCutStyles(on: boolean, read: (property: string) => string): Record<string, string | null> {
+  if (on) return { "text-overflow": "ellipsis", overflow: "hidden", "white-space": "nowrap" };
+  return {
+    "text-overflow": "clip",
+    ...(read("overflow") === "hidden" ? { overflow: null } : {}),
+    ...(read("white-space") === "nowrap" ? { "white-space": null } : {}),
+  };
 }
 
 /** The CSS each part of a text style sets, beside its size. */
@@ -648,6 +736,7 @@ function DesignTextStyleRow({
   disabled?: boolean;
   onCommit: (styles: Record<string, string | null>) => void;
 }) {
+  const calm = useContext(DesignCardContext);
   const detach = useDesignTokenDetach();
   const overlays = useDesignFieldOverlays();
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -696,8 +785,7 @@ function DesignTextStyleRow({
       }
     },
   };
-  return (
-    <InspectorGroup label="Style">
+  const field = (
       <div
         ref={rowRef}
         data-design-text-style={current?.name ?? ""}
@@ -737,8 +825,8 @@ function DesignTextStyleRow({
           </span>
         ) : null}
       </div>
-    </InspectorGroup>
   );
+  return calm ? <DesignCardRow label="Text style">{field}</DesignCardRow> : <InspectorGroup label="Style">{field}</InspectorGroup>;
 }
 
 function SettingRow({
@@ -753,6 +841,59 @@ function SettingRow({
       <span className="zd-row-label">{label}</span>
       {children}
     </div>
+  );
+}
+
+/** The type settings that are one choice of words. */
+const TYPE_SELECTS = {
+  "text-wrap": { label: "Line wrap", fallback: "wrap", change: "line wrap", options: [
+    { value: "wrap", label: "Wrap" }, { value: "nowrap", label: "No wrap" }, { value: "balance", label: "Balance" },
+    { value: "pretty", label: "Pretty" }, { value: "stable", label: "Stable" },
+  ] },
+  "white-space": { label: "White space", fallback: "normal", change: "wrap", options: [
+    { value: "normal", label: "Normal" }, { value: "nowrap", label: "No wrap" }, { value: "pre-wrap", label: "Preserve" },
+    { value: "break-spaces", label: "Break spaces" },
+  ] },
+  "word-break": { label: "Word break", fallback: "normal", change: "word break", options: [
+    { value: "normal", label: "Normal" }, { value: "break-all", label: "Break all" }, { value: "keep-all", label: "Keep all" },
+    { value: "break-word", label: "Break word" },
+  ] },
+  "-webkit-font-smoothing": { label: "Smoothing", fallback: "auto", change: "smoothing", options: [
+    { value: "auto", label: "Auto" }, { value: "antialiased", label: "Antialiased" }, { value: "subpixel-antialiased", label: "Subpixel" },
+  ] },
+  "overflow-wrap": { label: "Long words", fallback: "normal", change: "long word wrapping", options: [
+    { value: "normal", label: "Normal" }, { value: "break-word", label: "Break word" }, { value: "anywhere", label: "Anywhere" },
+  ] },
+  "vertical-align": { label: "Vertical", fallback: "baseline", change: "vertical alignment", options: [
+    { value: "baseline", label: "Baseline" }, { value: "middle", label: "Middle" }, { value: "top", label: "Top" },
+    { value: "bottom", label: "Bottom" }, { value: "text-top", label: "Text top" }, { value: "text-bottom", label: "Text bottom" },
+    { value: "sub", label: "Subscript" }, { value: "super", label: "Superscript" },
+  ] },
+  "writing-mode": { label: "Writing", fallback: "horizontal-tb", change: "writing mode", options: [
+    { value: "horizontal-tb", label: "Horizontal" }, { value: "vertical-rl", label: "Vertical right" },
+    { value: "vertical-lr", label: "Vertical left" },
+  ] },
+  "hyphens": { label: "Hyphens", fallback: "manual", change: "hyphens", options: [
+    { value: "none", label: "None" }, { value: "manual", label: "Manual" }, { value: "auto", label: "Auto" },
+  ] },
+} as const;
+
+/** What the full panel keeps behind Rarely used. */
+const TYPE_RARE = ["white-space", "word-break", "overflow-wrap", "hyphens", "vertical-align", "writing-mode", "-webkit-font-smoothing"] as const;
+
+/** A select over one property; Mixed while the selected layers differ. */
+function TypeSelect({ property, mixed, read, disabled, choose }: {
+  property: keyof typeof TYPE_SELECTS;
+  mixed: boolean;
+  read: (property: string, fallback?: string) => string;
+  disabled?: boolean;
+  choose: (property: string, label: string) => (value: string) => void;
+}) {
+  const { label, fallback, change, options } = TYPE_SELECTS[property];
+  const choice = designMixedSelect<string>(mixed, read(property, fallback), options);
+  return (
+    <InspectorSelect label={label} value={choice.value} disabled={disabled} options={choice.options}
+      onChange={(next) => next !== DESIGN_MIXED_VALUE && choose(property, change)(next)} />
   );
 }
 
@@ -773,28 +914,9 @@ function TypeSettings({
     "text-decoration-line",
     read("text-decoration", "none"),
   ).split(/\s+/)[0]!;
-  /** A select over one property; Mixed while the selected layers differ. */
-  const select = (
-    label: string,
-    property: string,
-    fallback: string,
-    options: readonly { value: string; label: string }[],
-    commitLabel: string,
-  ) => {
-    const choice = designMixedSelect(mixed(property), read(property, fallback), options);
-    const commit = choose(property, commitLabel);
-    return (
-      <InspectorSelect
-        label={label}
-        value={choice.value}
-        disabled={disabled}
-        options={choice.options}
-        onChange={(next) => {
-          if (next !== DESIGN_MIXED_VALUE) commit(next);
-        }}
-      />
-    );
-  };
+  const select = (property: keyof typeof TYPE_SELECTS) => (
+    <TypeSelect property={property} mixed={mixed(property)} read={read} disabled={disabled} choose={choose} />
+  );
   return (
     <div className="zd-popover">
       <div className="zd-popover-header">
@@ -815,33 +937,10 @@ function TypeSettings({
         />
       </SettingRow>
       <SettingRow label="Wrap">
-        {select(
-          "Line wrap",
-          "text-wrap",
-          "wrap",
-          [
-            { value: "wrap", label: "Wrap" },
-            { value: "nowrap", label: "No wrap" },
-            { value: "balance", label: "Balance" },
-            { value: "pretty", label: "Pretty" },
-            { value: "stable", label: "Stable" },
-          ],
-          "line wrap",
-        )}
+        {select("text-wrap")}
       </SettingRow>
       <SettingRow label="White space">
-        {select(
-          "White space",
-          "white-space",
-          "normal",
-          [
-            { value: "normal", label: "Normal" },
-            { value: "nowrap", label: "No wrap" },
-            { value: "pre-wrap", label: "Preserve" },
-            { value: "break-spaces", label: "Break spaces" },
-          ],
-          "wrap",
-        )}
+        {select("white-space")}
       </SettingRow>
       <SettingRow label="Truncation">
         <InspectorSegmented
@@ -856,18 +955,7 @@ function TypeSettings({
         />
       </SettingRow>
       <SettingRow label="Word break">
-        {select(
-          "Word break",
-          "word-break",
-          "normal",
-          [
-            { value: "normal", label: "Normal" },
-            { value: "break-all", label: "Break all" },
-            { value: "keep-all", label: "Keep all" },
-            { value: "break-word", label: "Break word" },
-          ],
-          "word break",
-        )}
+        {select("word-break")}
       </SettingRow>
       <SettingRow label="Indent">
         {renderField("Indent", "text-indent", read("text-indent", "0px"), {
@@ -875,17 +963,7 @@ function TypeSettings({
         })}
       </SettingRow>
       <SettingRow label="Smoothing">
-        {select(
-          "Smoothing",
-          "-webkit-font-smoothing",
-          "auto",
-          [
-            { value: "auto", label: "Auto" },
-            { value: "antialiased", label: "Antialiased" },
-            { value: "subpixel-antialiased", label: "Subpixel" },
-          ],
-          "smoothing",
-        )}
+        {select("-webkit-font-smoothing")}
       </SettingRow>
       <SettingRow label="Decoration">
         <InspectorSegmented
@@ -923,61 +1001,16 @@ function TypeSettings({
         />
       </SettingRow>
       <SettingRow label="Long words">
-        {select(
-          "Long words",
-          "overflow-wrap",
-          "normal",
-          [
-            { value: "normal", label: "Normal" },
-            { value: "break-word", label: "Break word" },
-            { value: "anywhere", label: "Anywhere" },
-          ],
-          "long word wrapping",
-        )}
+        {select("overflow-wrap")}
       </SettingRow>
       <SettingRow label="Vertical">
-        {select(
-          "Vertical",
-          "vertical-align",
-          "baseline",
-          [
-            { value: "baseline", label: "Baseline" },
-            { value: "middle", label: "Middle" },
-            { value: "top", label: "Top" },
-            { value: "bottom", label: "Bottom" },
-            { value: "text-top", label: "Text top" },
-            { value: "text-bottom", label: "Text bottom" },
-            { value: "sub", label: "Subscript" },
-            { value: "super", label: "Superscript" },
-          ],
-          "vertical alignment",
-        )}
+        {select("vertical-align")}
       </SettingRow>
       <SettingRow label="Writing">
-        {select(
-          "Writing",
-          "writing-mode",
-          "horizontal-tb",
-          [
-            { value: "horizontal-tb", label: "Horizontal" },
-            { value: "vertical-rl", label: "Vertical right" },
-            { value: "vertical-lr", label: "Vertical left" },
-          ],
-          "writing mode",
-        )}
+        {select("writing-mode")}
       </SettingRow>
       <SettingRow label="Hyphens">
-        {select(
-          "Hyphens",
-          "hyphens",
-          "manual",
-          [
-            { value: "none", label: "None" },
-            { value: "manual", label: "Manual" },
-            { value: "auto", label: "Auto" },
-          ],
-          "hyphens",
-        )}
+        {select("hyphens")}
       </SettingRow>
       <SettingRow label="Word gap">
         {renderField("Word gap", "word-spacing", read("word-spacing", "0px"), {

@@ -91,8 +91,7 @@ describe("More styles rows", () => {
     // Each kind of layer has its own controls.
     const button = { padding: "16px 24px", "border-radius": "999px", "background-image": "linear-gradient(red, blue)", color: "red" };
     const look = { backgroundImage: "linear-gradient(red, blue)", display: "block" };
-    expect(listed(look, button, { tag: "button", text: "Save", textEditable: true })).toEqual([
-      "padding: 16px 24px", "border-radius: 999px", "background-image: linear-gradient(red, blue)"]);
+    expect(listed(look, button, { tag: "button", text: "Save", textEditable: true })).toEqual(["background-image: linear-gradient(red, blue)"]);
     expect(listed({ ...look, display: "flex" }, button, { tag: "div" })).toEqual([]);
     expect(listed({ display: "flex", rowGap: "4px", columnGap: "9px" }, { gap: "4px 9px", "white-space": "nowrap" })).toEqual(["gap: 4px 9px", "white-space: nowrap"]);
     // Spread evenly, a gap is only the least there is, and no control says it.

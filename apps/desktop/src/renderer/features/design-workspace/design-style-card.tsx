@@ -140,7 +140,7 @@ export function DesignFieldOverlays({
 }) {
   const catalog = useDesignTokens();
   const delay = useTooltipDelay();
-  const smallCard = useContext(DesignCardContext);
+  const smallCard = useContext(DesignCardContext) === "card";
   const [card, setCard] = useState<CardTarget | null>(null);
   const [picker, setPicker] = useState<DesignPickerRequest | null>(null);
   const [message, setMessage] = useState<{ field: HTMLElement; text: string; tone: DesignFieldMessageTone } | null>(null);

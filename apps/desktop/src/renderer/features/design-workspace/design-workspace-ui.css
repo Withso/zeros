@@ -2518,9 +2518,19 @@
   text-align: right;
 }
 
+.zd-card-rows .zd-inspector-field input:has(+ .zd-field-suffix) {
+  padding-right: 2px;
+}
+
 .zd-card-rows .zd-card-value input {
   min-width: 48px;
   padding-left: 8px;
+}
+
+/* Room for the sign of a value that can't be changed here. */
+.zd-card-field:is([data-design-origin="forced"], [data-design-origin="control"]) .zd-card-value,
+.zd-card-rows .zd-inspector-field:is([data-design-origin="forced"], [data-design-origin="control"]):not(.zd-card-field) {
+  padding-right: 16px;
 }
 
 /* The number is pulled like its name; a press on it starts typing. */
@@ -2589,10 +2599,70 @@
 }
 
 /* A popover opens beside the card, level with its row. */
-.zd-card-rows .zd-popover-edge-anchor {
+[data-design-inspector-view="card"] .zd-card-rows .zd-popover-edge-anchor {
   right: -8px;
   left: auto;
   width: 240px;
+}
+
+/* The full panel has the same rows, in parts with a name each. What a row
+ * opens stands in the panel too, in the place of all of them. */
+[data-design-inspector-view="panel"] .zd-card-rows {
+  padding: 0 8px 24px;
+}
+
+[data-design-inspector-view="panel"] .zd-card-row > .zd-card-values {
+  max-width: 200px;
+}
+
+.zd-panel-head {
+  display: flex;
+  height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 0 4px 0 8px;
+}
+
+.zd-panel-title {
+  color: var(--fg1);
+  font-size: 13px;
+  font-weight: var(--weight-medium);
+}
+
+.zd-panel-rare {
+  width: 100%;
+  height: 28px;
+  justify-content: space-between;
+  padding-inline: 7px 9px;
+  color: var(--fg3);
+  font-size: 13px;
+  font-weight: var(--weight-regular);
+}
+
+[data-design-inspector-view="panel"] > [data-popover-pages]:not(:empty),
+[data-design-inspector-view="panel"] > [data-popover-pages] > [data-radix-popper-content-wrapper] {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+[data-design-inspector-view="panel"] .zd-card-page,
+[data-design-inspector-view="panel"] .zd-card-list {
+  max-height: none;
+}
+
+/* A long list takes the height there is, and scrolls below its search. */
+[data-design-inspector-view="panel"] > [data-popover-pages] :has(.zd-card-list),
+[data-design-inspector-view="panel"] .zd-card-list {
+  min-height: 0;
+  flex-shrink: 1;
+}
+
+.zd-card-values .zd-segmented {
+  width: auto;
 }
 
 /* The layer around: the one line of the card, then its name and its rows. */

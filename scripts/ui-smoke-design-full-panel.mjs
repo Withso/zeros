@@ -1,0 +1,129 @@
+import { expect } from "@playwright/test";
+
+// The full panel of the new Design tab (a staff switch, off by default): every
+// property a layer can have, in one column, what isn't set with a plus.
+// DESIGN_PANEL_SHOTS=<dir> saves pictures for review.
+const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
+
+export async function runDesignFullPanelSmoke({ page, check }) {
+  const origin = new URL(page.url()).origin;
+  const canvas = page.locator("[data-design-canvas-viewport]").first();
+  const panel = page.locator('[data-design-inspector][data-design-inspector-view="panel"]');
+  const shot = async (name) => {
+    if (process.env.DESIGN_PANEL_SHOTS) await page.screenshot({ path: `${process.env.DESIGN_PANEL_SHOTS}/${name}.png` });
+  };
+  const open = async (query) => {
+    await page.goto(`${origin}/${HARNESS}?${query}&panelClosed`, { waitUntil: "networkidle" });
+    await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first().waitFor({ timeout: 30_000 });
+    await page.evaluate(() => {
+      const ui = window.__zerosHarnessDesignSurface.ui.getState();
+      ui.setViewport("ws_design_harness", { zoom: 0.4, panX: 60, panY: 120 });
+      ui.setPanels("ws_design_harness", { propertiesOpen: false, layersDrawerOpen: false });
+    });
+  };
+  const select = async (...nodes) => {
+    await page.evaluate(async (ids) => {
+      const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
+      const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
+      const { folder } = useDesignRuntimeStore.getState().byWorkspace.ws_design_harness;
+      await selectDesignTargets({ workspaceId: "ws_design_harness", folder, targets: ids.map((nodeId) => ({ frame: "home.html", nodeId })) });
+    }, nodes);
+    await page.waitForTimeout(400);
+  };
+  const row = (name) => panel.locator(`[data-design-card-row="${name}"]`).first();
+  const parts = () => panel.locator("[data-design-panel-group]").evaluateAll((all) => all.map((part) => part.dataset.designPanelGroup).join(" "));
+  const focused = () => page.evaluate(() => {
+    const at = document.activeElement;
+    return `${at.closest("[data-design-card-row]")?.dataset.designCardRow}: ${at.value || at.getAttribute("aria-label")}`;
+  });
+  const scrolled = () => panel.locator("[data-radix-scroll-area-viewport]").first().evaluate((view) => view.scrollTop);
+
+  // Three boxes in a row.
+  await open("layoutGestures&newDesignTab");
+  await select("home-heading");
+  await canvas.focus();
+  await page.keyboard.press("Shift+S");
+  await expect(panel).toBeVisible();
+  check("a box shows its layout first, then every other part", await parts() === "Layout Size Position Look Text Motion More styles Export" &&
+    await panel.locator('[role="tab"]').count() === 0);
+  await shot("1-box");
+
+  for (const name of ["Stroke", "Outline", "Drop shadow", "Layer blur", "Background blur", "Transition", "Smallest", "Largest"]) {
+    await expect(row(name).getByRole("button", { name: `Add ${name.toLowerCase()}` })).toBeAttached();
+  }
+  check("what isn't set stands in its place with a plus", true);
+
+  await row("Stroke").getByRole("button").click();
+  await expect.poll(focused).toBe("Stroke: 1");
+  await page.keyboard.type("3");
+  await page.keyboard.press("Tab");
+  const frame = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').first().contentFrame();
+  const border = () => frame.locator('[data-oid="home-heading"]').evaluate((node) => getComputedStyle(node).borderTopWidth);
+  await expect.poll(border).toBe("3px");
+  await shot("2-stroke");
+  await row("Stroke").getByRole("button", { name: "Remove stroke" }).click();
+  await expect.poll(border).toBe("0px");
+  await expect.poll(focused).toBe("Stroke: Add stroke");
+  await canvas.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(border).toBe("3px");
+  check("a plus adds it with the number ready, a minus takes it away, one step back each", true);
+
+  await panel.locator('[data-design-panel-group="Text"] button').first().click();
+  await expect(row("Font")).toBeVisible();
+  await row("Color").scrollIntoViewIfNeeded();
+  const at = await scrolled();
+  const windows = await page.locator("[role=dialog]").count();
+  await row("Color").getByRole("button").first().click();
+  await expect(panel.locator("[data-popover-pages]").getByText("Custom", { exact: true })).toBeVisible();
+  const inside = await page.locator("[role=dialog]").evaluateAll((all) => all.every((page) => page.closest("[data-design-inspector]")));
+  await shot("3-color");
+  await page.keyboard.press("Escape");
+  await expect(row("Color")).toBeVisible();
+  check("a color opens in the panel itself and leads back to its row", inside && windows === 0 && await scrolled() === at);
+
+  await panel.getByRole("button", { name: "Rarely used: Text" }).click();
+  await expect(row("Hyphens")).toBeVisible();
+  await shot("4-rare");
+  await select("home-copy");
+  await row("Free in its frame").scrollIntoViewIfNeeded();
+  const place = () => row("Smallest").evaluate((node) => node.offsetTop);
+  const first = await place();
+  await select("home-heading");
+  check("a row stands at the same place for a layer of the same kind", await place() === first);
+
+  await select("home-heading", "home-copy");
+  await expect(panel.locator("[data-design-inspector-title]")).toHaveText("2 layers");
+  check("several layers share the panel", (await parts()).endsWith("Look Text Motion More styles Export"));
+
+  await panel.getByRole("button", { name: "Close the full panel" }).click();
+  await expect(panel).toBeHidden();
+  check("its cross closes it", true);
+
+  await open("newDesignTab");
+  await select("home-heading");
+  await canvas.focus();
+  await page.keyboard.press("Shift+S");
+  await expect(row("Font")).toBeVisible();
+  check("a text shows its text first", (await parts()).startsWith("Text Size Position Look"));
+  await panel.getByRole("button", { name: "Rarely used: Text" }).click();
+  await expect(row("Hyphens")).toBeVisible();
+  await shot("5-text");
+  await select("home-copy");
+  await expect(row("Hyphens")).toBeVisible();
+  check("what is rarely used opens in its place and stays open", true);
+
+  await open("styleOrigins&componentOptions&newDesignTab");
+  await select("home-composer");
+  await canvas.focus();
+  await page.keyboard.press("Shift+S");
+  await expect(panel.getByText("Toolbar", { exact: true })).toBeVisible();
+  check("a copy shows its controls, not the parts of its main", await parts() === "Size Export");
+  await shot("6-copy");
+
+  await open("layoutGestures");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setPanels("ws_design_harness", { propertiesOpen: true }));
+  const today = page.locator("[data-design-inspector]");
+  await expect(today.getByRole("tab").first()).toBeVisible();
+  check("with the switch off the panel is as it was", await today.locator("[data-design-panel-group]").count() === 0);
+}

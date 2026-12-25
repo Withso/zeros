@@ -71,8 +71,8 @@ const TEXT_CHOICES: Readonly<Record<string, RegExp>> = {
 };
 
 /** Whether this layer's own controls show what is written. They differ by
- * the kind of layer: a text layer has no padding, only auto layout has a gap,
- * and a sticky position or a value the browser works out is in none. */
+ * the kind of layer: only auto layout has a gap, a text layer no gradient, and
+ * a sticky position or a value the browser works out is in none. */
 function shownByItsControl(property: string, value: string, layer: LayerFacts): boolean {
   if (designComputedFunction(value)) return false;
   const read = (name: string) => readDesignComputedStyle(layer.styles, name);
@@ -84,7 +84,6 @@ function shownByItsControl(property: string, value: string, layer: LayerFacts): 
   // Between layers that are spread evenly there is no gap to show.
   const spread = flex && read("justify-content").startsWith("space-");
   if (TEXT_PROPERTIES.test(property)) return (text || DESIGN_TYPOGRAPHY_PROPERTIES.some(wrote)) && (TEXT_CHOICES[property]?.test(read(property)) ?? true);
-  if (property.startsWith("padding")) return grid || flex;
   if (property.startsWith("flex") && !/^flex-(?:direction|wrap|flow)$/.test(property)) {
     // Fill and a fixed size are written as all three at once.
     const names = ["flex-grow", "flex-shrink", "flex-basis"], [grow, shrink, basis] = names.map(read);
@@ -123,11 +122,6 @@ function shownByItsControl(property: string, value: string, layer: LayerFacts): 
     case "overflow":
     case "overflow-x":
     case "overflow-y": return container && ["overflow-x", "overflow-y"].every((axis) => ["", "visible", "hidden", "clip"].includes(read(axis)));
-    case "border-radius":
-    case "border-top-left-radius":
-    case "border-top-right-radius":
-    case "border-bottom-right-radius":
-    case "border-bottom-left-radius":
     case "background-image":
     case "background-blend-mode": return !text;
     case "background-position":
@@ -204,7 +198,7 @@ export function designAdvancedStyleRows(
   const rows: DesignAdvancedStyleRow[] = [];
   const seen = new Set<string>();
   const base = new Set(details.baseStyleProperties ?? []);
-  const marginShown = designLayerHasMargin(details);
+  const marginShown = complete || designLayerHasMargin(details);
   for (const raw of details.authoredStyleProperties ?? []) {
     const property = canonicalDesignCssProperty(raw);
     const authored = details.authoredStyles?.[property];
@@ -213,7 +207,7 @@ export function designAdvancedStyleRows(
     // selector (`main { animation: … }`) still lists; an imported reset's
     // does not.
     const sharedReset = shared && !(ANIMATION_PROPERTY.test(property) && authored?.origin !== "source") &&
-      !(complete && !resetRule(authored) && (marginShown || !MARGIN_PROPERTIES.has(property)));
+      !(complete && !resetRule(authored));
     if (
       seen.has(property) ||
       sharedReset ||
