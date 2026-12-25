@@ -97,6 +97,8 @@ export const ELSEWHERE_PAUSE_MS = 1_000;
 export const ELSEWHERE_QUEUED = "It hasn't started yet: other work there comes first, or the person stopped that chat. Tell them so.";
 /** The `note` of work that has just begun there. Nothing else in that answer says how it goes on. */
 export const ELSEWHERE_BEGUN = "It works there now. Its answer doesn't come by itself: wait with session.wait and this sessionId, then read it with message.list.";
+/** The same where the answer does come by itself. */
+export const ELSEWHERE_COMES_BACK = "You'll be told when it's done; to hear it now, call session.wait.";
 /** The `note` of a stop that left the work to a person, and of one that found nothing to stop. */
 export const ELSEWHERE_GOES_ON = "The person has written in that chat since, so its work goes on, and only they can stop it. Tell them so.";
 export const ELSEWHERE_ENDED = "That work had already ended. Read the chat for its answer.";
@@ -106,10 +108,10 @@ export const elsewhereStopped = (stop: "ended" | "person-since" | "over") => sto
 const ELSEWHERE_WAIT = "Waits until that work is over, at most ten minutes.";
 /** A question there doesn't end the wait: a person may answer it meanwhile. */
 export const elsewhereGoesOn = ({ state }: Pick<WorkspaceStatus, "state">) => state === "working" || state === "needs_answer";
-/** What that wait answers. */
-export const elsewhereWaited = (status: WorkspaceStatus) => ({ ...status, timedOut: elsewhereGoesOn(status),
+/** What that wait answers. `comesBack`: the agent hears the end also without waiting. */
+export const elsewhereWaited = (status: WorkspaceStatus, comesBack = false) => ({ ...status, timedOut: elsewhereGoesOn(status),
   ...(status.state === "needs_answer" ? { note: "The person has to answer a question there first. Tell them so, then wait again." }
-    : status.state === "working" ? { note: status.note ?? "It still works. Wait again, or tell the person that it goes on without you." } : {}) });
+    : status.state === "working" ? { note: status.note ?? `It still works. Wait again, or ${comesBack ? "end your turn: you'll be told when it's done" : "tell the person that it goes on without you"}.` } : {}) });
 /** By its ID. This Mac names a session in Cloud `cloud:…`. */
 const isElsewhere = (sessionId: unknown) => !!parseRemoteScopedId(sessionId) || typeof sessionId === "string" && sessionId.startsWith("cloud:");
 /** What an agent hears once its work or its message is there. Where the place says something itself, that stays. */
