@@ -9,6 +9,7 @@ import { HttpError } from "../authz.js";
 import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL } from "../remote-hosts/handover-contract.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { securityStreamAuthority } from "../security-events.js";
+import { openingWords } from "./opening-words.js";
 import { hashCloudV2Token } from "./tokens.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
 import type { LocalDeviceBinding } from "./local-commands/contract.js";
@@ -163,7 +164,8 @@ export class CloudV2PromptOutbox {
       ? ["cloud-api-session-v1", chatId, message, agentId, model, effort, input.sessionName, input.createdBySessionId]
       : ["cloud-api-v0", chatId, message];
     const requestHash = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
-    return this.enqueue(id, userId, payload, undefined, { tx, requestHash, apiSession: true, sessionName: input.sessionName,
+    // Only a chat on screen asks for a name, and this one may never be opened. A chat that exists keeps its own.
+    return this.enqueue(id, userId, payload, undefined, { tx, requestHash, apiSession: true, sessionName: input.sessionName ?? openingWords(message),
       createdBySessionId: input.createdBySessionId, senderCredential: input.senderCredential, handedOver: input.handedOver, over, authorize, ...(executionAdmission ? { executionAdmission } : {}) });
   }
 
