@@ -18,6 +18,8 @@ export interface DesignHostConfig {
   /** Private Design state (transactions, storage, recognition, fonts): outside every checkout. */
   dataDir: string;
   checkouts(): readonly DesignHostCheckout[];
+  /** Whether an agent works on this machine. */
+  agentsAtWork?(): boolean;
   /** A Design checkpoint commit, made by the checkout's own Git service. */
   commit?(workspaceId: string, message: string): Promise<unknown>;
   /** A Git panel read (`git.status`, `git.diff`) on the checkout's own Git service, for Design review. */

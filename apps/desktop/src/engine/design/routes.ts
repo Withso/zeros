@@ -55,12 +55,9 @@ import { retryDesignFonts } from "./style-fonts";
 import { designStyleBuildSettings, forgetDesignStyleSourceCaches } from "./style-sources";
 import {
   designDirectoryFromSettings,
-  designDocumentMetadataPath,
-  readDesignDirectoryRegistry,
   readDesignStorageFile,
 } from "./metadata";
 import { MAX_DESIGN_TEXT_BYTES } from "./render-budget";
-import * as fs from "node:fs";
 import { GitError } from "../git/errors";
 import type { Workspace } from "../git";
 import { isKnownRepoRoot } from "./host/db-projects";
@@ -112,13 +109,10 @@ import {
   type DesignLintViolation,
   type DesignWorkspaceSnapshot,
 } from "./document";
-import {
-  discoverDesignDirectories,
-  previewDesignDirectoryForEnter,
-  resolveDesignDirectoryPointerState,
-} from "./directory";
+import { designDirectoryChangeRequestSchema } from "@zeros/design-runtime/directories";
+import { changeDesignDirectory, type DesignDirectoryChangeHost } from "./directory-changes";
+import { readDesignDirectoryListing } from "./directory-listing";
 import { DEFAULT_DESIGN_DIRECTORY_NAME } from "./directory-registry";
-import { stickyRecognizedDesignDirectories } from "./recognition-store";
 import { withDesignWorkspaceMutation } from "./document-write-lock";
 import { withMeasuredDesignMovement } from "./movement-guard";
 import { upsertDesignTheme } from "./theme-lifecycle";
@@ -201,7 +195,10 @@ export interface DesignReadWorkspace {
   writeBack: boolean;
   designDirectory: string;
 }
-export interface DesignWorkspaceRouteHost {
+export interface DesignWorkspaceRouteHost extends DesignDirectoryChangeHost {
+  /** Runs a change to the workspace's Design folders alone: no other write to
+   * its document, and no agent's Design tool, starts before it is done. */
+  withDesignDirectoryChange<T>(workspaceId: string, run: (workspace: Workspace) => Promise<T>): Promise<T>;
   readDesignNavigation(workspaceId: string, remote: boolean, hostLocalResources: boolean, options?: { pageHashes?: boolean }): Promise<unknown>;
   previewJobs: DesignPreviewJobs;
   /** A smaller limit for the picture data of one design.thumbnails.render reply. */
@@ -315,6 +312,7 @@ const DESIGN_WORKSPACE_ROUTES = new Set([
   "design.save",
   "design.commit",
   "design.listDirectories",
+  "design.directory.change",
   "design.previewExistingDirectory",
   "design.adoptDirectory",
   "design.removeDirectory",
@@ -2175,45 +2173,22 @@ export async function handleDesignWorkspaceRoute(
         });
       }
       const workspace = getWorkspaceById(target);
-      const repoRoot = workspace?.repoRoot ?? cwd;
-      const [directories, pointerState, sticky] = await Promise.all([
-        discoverDesignDirectories(cwd),
-        resolveDesignDirectoryPointerState(
-          workspace
-            ? { repoRoot, workspacePath: workspace.path }
-            : { repoRoot },
-        ),
-        stickyRecognizedDesignDirectories(cwd),
-      ]);
-      const pointer = pointerState.directory;
-      let entryTarget: { directory: string; exists: boolean } | null = null;
-      try {
-        const directory = await previewDesignDirectoryForEnter(
-          { path: cwd, repoRoot },
-          { strict: false, additionalRecognized: sticky },
-        );
-        entryTarget = {
-          directory,
-          // Code-agent admission may reserve an empty directory so a future
-          // Design switch cannot race its sandbox boundary. That vnode is
-          // not a Design document yet: only the canvas marker means the
-          // requested "Create design directory" action has completed.
-          exists: fs.existsSync(designDocumentMetadataPath(cwd, directory)),
-        };
-      } catch {
-        entryTarget = null;
-      }
-      return {
-        directories,
-        directoryIds: Object.fromEntries(
-          Object.entries(
-            readDesignDirectoryRegistry(cwd)?.directories ?? {},
-          ).map(([id, entry]) => [entry.path, id]),
-        ),
-        pointer,
-        active: designDirectoryNameFor(cwd),
-        target: entryTarget,
-      };
+      return readDesignDirectoryListing({
+        path: cwd,
+        repoRoot: workspace?.repoRoot ?? cwd,
+        ...(workspace ? { workspacePath: workspace.path } : {}),
+      });
+    }
+
+    case "design.directory.change": {
+      if (remote)
+        throw new GitError({
+          code: "REMOTE_RESTRICTED",
+          message: "Design folders are managed in the desktop app.",
+        });
+      const input = designDirectoryChangeRequestSchema.parse(params);
+      return host.withDesignDirectoryChange(input.workspaceId, (workspace) =>
+        changeDesignDirectory(workspace, input.change, host));
     }
 
     case "design.previewExistingDirectory":
