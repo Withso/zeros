@@ -255,26 +255,28 @@ function describes(description: FrameDescription | undefined, frame: DesignWorks
     .every(key => description[key] === frame[key]) && (description.kind ?? "frame") === (frame.kind ?? "frame");
 }
 
-/** Demanded frames that were prepared and linted in `held` and that `next`
- * still shows, with what the engine compares them by. */
+/** Demanded frames that were prepared in `held` and that `next` still shows,
+ * with what the engine compares them by. */
 function confirmableFrames(held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire, demand: Demand): Array<{ file: string; key: string }> {
   const prepared = new Set(held.preparation?.current);
-  const linted = new Set(held.lint.checkedFiles);
-  const relint = new Set([...held.preparation?.relint ?? [], ...held.preparation?.lintPending ?? []]);
   const frames = new Map(held.frames.map(frame => [frame.file, frame]));
   const shown = new Set(next.frames);
   const descriptions = new Map(next.preparation!.descriptions.map(frame => [frame.file, frame]));
   return pendingFiles(next, demand).flatMap(file => {
     const frame = frames.get(file);
-    return frame && shown.has(frame) && prepared.has(file) && linted.has(file) && !relint.has(file) && describes(descriptions.get(file), frame)
+    return frame && shown.has(frame) && prepared.has(file) && describes(descriptions.get(file), frame)
       ? [{ file, key: designPreparedFrameKey(frame) }] : [];
   });
 }
 
-/** Confirmed frames are prepared again as they are, with their lint rows. */
+/** Confirmed frames are prepared again as they are. Lint also reads files their
+ * identity does not cover (other stylesheets, legacy components, a main's
+ * options), so their rows stay only until the background lint replaces them. */
 function applyConfirmedFrames(held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire, confirmed: readonly string[]): DesignWorkspaceSnapshotWire {
-  return { ...next, lint: withSourceLintRows(next.lint, new Set(confirmed), held.lint.violations),
-    preparation: { ...next.preparation!, current: [...new Set([...next.preparation!.current, ...confirmed])] } };
+  const checked = new Set(held.lint.checkedFiles);
+  return { ...next, lint: withSourceLintRows(next.lint, new Set(confirmed.filter(file => checked.has(file))), held.lint.violations),
+    preparation: { ...next.preparation!, current: [...new Set([...next.preparation!.current, ...confirmed])],
+      lintPending: [...new Set([...next.preparation!.lintPending ?? [], ...confirmed])] } };
 }
 
 /** Only engine results for this exact catalog become prepared generations. */
