@@ -64,6 +64,26 @@ it("re-prepares only the frames an engine change names, keeping the others and t
   expect(producer.navigation).not.toHaveBeenCalled();
 });
 
+it("prepares a frame again that changes while its first preparation is under way", async () => {
+  const before = prepared();
+  designWorkspaceSnapshotCache.setData(workspaceId, { ...before, frames: [], preparation: { ...before.preparation!, current: [] } });
+  const answers: Array<() => void> = [];
+  producer.prepare.mockImplementation((_workspace: string, _directory: string, _revision: string, files: string[]) => new Promise((resolve) => {
+    const sourceVersion = (answers.length ? "c" : "b").repeat(24);
+    answers.push(() => resolve({ catalogRevision: revision, errors: [],
+      frames: before.frames.filter(frame => files.includes(frame.file)).map(frame => ({ ...frame, sourceVersion })) }));
+  }));
+  designFramePreparation.setDemand(token, { workspaceId, files: before.frames.map(frame => frame.file) });
+  // No frame is current yet, so the change alone starts nothing.
+  applyDesignFramesChange(workspaceId, { directoryId: "design_test", sequence: 1, frames: ["frame-1.html"], catalog: false, all: false });
+  answers[0]!();
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  answers[1]!();
+  await vi.waitFor(() => expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames).toHaveLength(3));
+  expect(producer.prepare.mock.calls.map(call => call[3])).toEqual([before.frames.map(frame => frame.file), ["frame-1.html"]]);
+  expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!.frames.map(frame => frame.sourceVersion![0])).toEqual(["b", "c", "b"]);
+});
+
 it("replaces a changed frame's source lint rows with those of its new preparation, keeping its runtime audit and other frames' rows", async () => {
   const before = prepared();
   const row = (file: string, ruleId: string, message: string) => ({ ruleId, severity: "warning" as const, message, file, line: 1, column: 1 });

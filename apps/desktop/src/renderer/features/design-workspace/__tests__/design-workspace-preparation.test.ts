@@ -112,6 +112,143 @@ it("starts no new preparation batch while a camera gesture is live, then resumes
   } finally { vi.useRealTimers(); }
 });
 
+/** A page of `count` frames whose batches the test answers one by one. */
+function lane(count: number) {
+  const state = { current: snapshot(1, count), quiet: 0, published: [] as number[], log: [] as string[] };
+  const files = state.current.preparation!.descriptions.map(({ file }) => file);
+  const asked: Array<{ files: readonly string[]; answer: ReturnType<typeof deferred<ReturnType<typeof reply>>> }> = [];
+  const coordinator = new DesignFramePreparation({ snapshot: () => state.current, canPrepare: () => true, quietMs: () => state.quiet,
+    publish: (_, value) => { state.current = value; state.published.push(value.preparation!.current.length); state.log.push("publish"); },
+    prepare: (_workspace, _directory, _revision, batch) => {
+      const answer = deferred<ReturnType<typeof reply>>();
+      asked.push({ files: batch, answer });
+      state.log.push("ask");
+      return answer.promise;
+    } });
+  const settle = async () => { for (let turn = 0; turn < 12; turn++) await Promise.resolve(); };
+  const answer = async (batches = 1, version = "a") => {
+    for (let index = 0; index < batches; index++) {
+      const { files: batch, answer } = asked.at(-1)!;
+      answer.resolve({ ...reply(batch), frames: batch.map((file) => ({ ...frame(file), sourceVersion: version.repeat(24) })) });
+      await settle();
+    }
+  };
+  return { state, files, asked, coordinator, answer, settle };
+}
+
+it("publishes the first batches at once and the rest of a large page in growing steps", async () => {
+  // Every publication re-renders the whole canvas: 1,000 frames took 63 of them.
+  const { state, files, asked, coordinator, answer } = lane(1_000);
+  coordinator.setDemand({}, { workspaceId: "personal", files });
+  await answer();
+  expect(state.published).toEqual([16]);
+  // The engine has the next batch before the canvas renders this one.
+  expect(state.log).toEqual(["ask", "ask", "publish"]);
+  await answer(62);
+  expect(asked).toHaveLength(63);
+  expect(asked.flatMap((batch) => batch.files)).toEqual(files);
+  expect(state.published).toEqual([16, 32, 64, 128, 256, 384, 512, 640, 768, 896, 1_000]);
+  expect(state.current.frames).toHaveLength(1_000);
+  expect(coordinator.usage()).toMatchObject({ running: 0, prepared: 1_000 });
+});
+
+it("starts with small steps again when a moved camera wants other frames first", async () => {
+  const { state, files, asked, coordinator, answer } = lane(600);
+  const token = {};
+  coordinator.setDemand(token, { workspaceId: "personal", files });
+  await answer(8);
+  expect(state.published).toEqual([16, 32, 64, 128]);
+  // The same order again, as after a selection, keeps the larger steps.
+  coordinator.setDemand(token, { workspaceId: "personal", files: [...files] });
+  await answer();
+  expect(state.published).toHaveLength(4);
+  const wanted = files.slice(400, 416);
+  coordinator.setDemand(token, { workspaceId: "personal", files: [...wanted, ...files] });
+  // What was waiting is shown now, the batch under way and the wanted one as soon as they arrive.
+  expect(state.published.at(-1)).toBe(144);
+  await answer();
+  expect(asked.at(-1)!.files).toEqual(wanted);
+  await answer();
+  expect(state.published).toEqual([16, 32, 64, 128, 144, 160, 176]);
+  expect(wanted.every((file) => state.current.preparation!.current.includes(file))).toBe(true);
+  await answer(2);
+  expect(state.published).toEqual([16, 32, 64, 128, 144, 160, 176, 208]);
+});
+
+it("renders nothing during a camera gesture, and shows what is prepared once it rests", async () => {
+  vi.useFakeTimers();
+  try {
+    const { state, files, asked, coordinator, answer } = lane(100);
+    coordinator.setDemand({}, { workspaceId: "personal", files });
+    await answer(3);
+    state.quiet = 120;
+    await answer();
+    expect(state.published).toEqual([16, 32]);
+    expect(asked).toHaveLength(4);
+    state.quiet = 0;
+    await vi.advanceTimersByTimeAsync(120);
+    expect(state.published).toEqual([16, 32, 64]);
+    expect(asked).toHaveLength(5);
+  } finally { vi.useRealTimers(); }
+});
+
+it("shows what is prepared after half a second when the engine is slow", async () => {
+  vi.useFakeTimers();
+  try {
+    const { state, files, asked, coordinator, answer } = lane(200);
+    coordinator.setDemand({}, { workspaceId: "personal", files });
+    await answer(3);
+    expect(state.published).toEqual([16, 32]);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(state.published).toEqual([16, 32]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.published).toEqual([16, 32, 48]);
+    // The batch under way is asked for only once.
+    expect(asked).toHaveLength(4);
+    await answer(2);
+    expect(state.published).toEqual([16, 32, 48, 80]);
+    expect(new Set(asked.flatMap((batch) => batch.files)).size).toBe(96);
+  } finally { vi.useRealTimers(); }
+});
+
+it("prepares a frame again when its source changes before its preparation is published", async () => {
+  const { state, files, asked, coordinator, answer } = lane(100);
+  coordinator.setDemand({}, { workspaceId: "personal", files });
+  await answer(3);
+  expect(state.published).toEqual([16, 32]);
+  // One waits for the next step, the other is at the engine.
+  const waiting = files[36]!, sent = files[52]!;
+  expect(asked[2]!.files).toContain(waiting);
+  expect(asked[3]!.files).toContain(sent);
+  coordinator.forget("other", [files[37]!]);
+  coordinator.forget("personal", [waiting, sent]);
+  await answer(1);
+  expect(asked[4]!.files.slice(0, 2)).toEqual([waiting, sent]);
+  await answer(4, "b");
+  expect(state.current.frames).toHaveLength(100);
+  const version = (file: string) => state.current.frames.find((entry) => entry.file === file)!.sourceVersion[0];
+  expect([waiting, sent, files[37]!].map(version)).toEqual(["b", "b", "a"]);
+});
+
+it("never publishes what it holds over a newer catalog or another visit", async () => {
+  const { state, files, asked, coordinator, answer, settle } = lane(100);
+  const token = {};
+  coordinator.setDemand(token, { workspaceId: "personal", files });
+  await answer(3);
+  state.current = snapshot(2, 100);
+  await answer();
+  expect(state.published).toEqual([16, 32]);
+  expect(asked[4]!.files).toEqual(files.slice(0, 16));
+  await answer(3);
+  expect(state.published).toEqual([16, 32, 16, 32]);
+  coordinator.setDemand(token, null);
+  await settle();
+  coordinator.setDemand(token, { workspaceId: "personal", files });
+  await answer();
+  expect(state.published).toEqual([16, 32, 16, 32]);
+  expect(asked.at(-1)!.files).toEqual(files.slice(32, 48));
+});
+
 it("fences late batches across identical catalog revisions, owner switches, and mutation publication", async () => {
   let current = snapshot();
   const pending = [deferred<ReturnType<typeof reply>>(), deferred<ReturnType<typeof reply>>()];

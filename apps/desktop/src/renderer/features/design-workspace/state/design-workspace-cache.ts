@@ -3221,6 +3221,7 @@ export function applyDesignFramesChange(workspaceId: string, change: DesignFrame
     return;
   }
   const changed = new Set(change.frames);
+  designFramePreparation.forget(workspaceId, change.frames);
   const preparation = snapshot.preparation;
   if (!preparation.current.some((file) => changed.has(file)) && !Object.keys(preparation.errors).some((file) => changed.has(file))) return;
   // A local edit's receipt owns the next generation of its own frames.
