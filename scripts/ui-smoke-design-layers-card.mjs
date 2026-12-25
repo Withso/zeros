@@ -54,7 +54,9 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   await shown();
   await page.waitForTimeout(400);
   const covered = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest("[data-design-card]"), rest);
-  check("nothing is pointed at below a card", covered && await pointed() === null, `${covered} ${await pointed()}`);
+  // The browser tells a still pointer in its own time what is under it now.
+  await expect.poll(pointed).toBe(null);
+  check("nothing is pointed at below a card", covered, String(covered));
 
   await open("newDesignTab&panelClosed");
   await surface(page, "view", { zoom, panX, panY });
