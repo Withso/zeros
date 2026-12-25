@@ -1961,6 +1961,16 @@ describe("work for another computer", () => {
       expect([ask.mock.calls.length, turns().length]).toEqual([1, 1]);
     });
 
+    it("starts nothing for what waited once the person says stop here, also after they write again", async () => {
+      ports.askToGoOn = vi.fn(async () => "no" as const);
+      (service as unknown as { results: { rounds: Map<string, number> } }).results.rounds.set("p", RESULT_ROUNDS);
+      await tool("session.create", input, "one"); there("idle"); service.elsewhereEnded(remote); await end();
+      expect([vi.mocked(ports.askToGoOn).mock.calls.length, turns()]).toEqual([1, []]);
+      service.onUserMessagePersisted({ chatId: "p", messageId: "again", text: "Something else", human: true });
+      ports.setLive("p", "turn-p"); await end();
+      expect(turns()).toEqual([]);
+    });
+
     it("hears what ended in Cloud while no app was there, once one is back", async () => {
       elsewhere.send.mockResolvedValue({ ...begun, state: "running", organizationId: "0c3f6f3e-8a57-4d2e-9f5e-7d0a52b6f001", workspaceId: "0c3f6f3e-8a57-4d2e-9f5e-7d0a52b6f002", chatId: "chat" } as never);
       await tool("session.create", { ...input, computer: "cloud" }, "one"); await end();
