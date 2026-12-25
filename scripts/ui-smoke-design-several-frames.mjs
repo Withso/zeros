@@ -67,6 +67,17 @@ export async function runDesignSeveralFramesSmoke({ page, check }) {
   await expect.poll(places).toEqual({ "home.html": "0 0 1440 900", "pricing.html": "1560 0 1440 900" });
   check("each change is one step back, and both stay selected", await selected() === both && await title() === "2 frames", await selected());
 
+  await field("Width").fill("1000");
+  await page.keyboard.press("Enter");
+  await expect.poll(places).toEqual({ "home.html": "0 0 1000 900", "pricing.html": "1120 0 1000 900" });
+  await undo();
+  await field("Height").fill("500");
+  await page.keyboard.press("Enter");
+  await expect.poll(places).toEqual({ "home.html": "0 0 1440 500", "pricing.html": "1560 0 1440 500" });
+  await undo();
+  await expect.poll(places).toEqual({ "home.html": "0 0 1440 900", "pricing.html": "1560 0 1440 900" });
+  check("a new value right after an undo starts where the undo leaves them", true);
+
   // Without a move in between, a click means this one.
   await page.waitForTimeout(600);
   await pick("home.html");

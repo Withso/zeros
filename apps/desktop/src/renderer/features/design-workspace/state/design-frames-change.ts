@@ -11,7 +11,7 @@ import { designWithoutBoundStyles } from "./design-component-bindings";
 import { designGroupedPlace, rememberDesignEditGroup, type DesignGroupedEdit } from "./design-edit-groups";
 import { knownDesignFrameRoot, readDesignFrameRoots } from "./design-frame-roots";
 import { designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
-import { applyDesignEditCached, designWorkspaceSnapshotCache, holdDesignHistory, moveDesignFramesCached } from "./design-workspace-cache";
+import { applyDesignEditCached, designWorkspaceSnapshotCache, designHistoryRunning, holdDesignHistory, moveDesignFramesCached } from "./design-workspace-cache";
 import { captureDesignPageOwner, isCurrentDesignPageOwner } from "./design-workspace-ui";
 
 /** Where changes that are still being saved leave their frames: the next one
@@ -66,6 +66,23 @@ function ownResize(workspaceId: string, file: string, from: DesignFrameGeometryW
  * write, except frames whose content has a size of its own: each of them has
  * its own. For undo all of it is one step. */
 export async function changeDesignFrames(workspaceId: string, files: readonly string[], change: DesignFramesChange): Promise<void> {
+  const undoing = designHistoryRunning(workspaceId);
+  if (!undoing) return changeFrames(workspaceId, files, change);
+  // Until an undo is through, some of the frames stand where they were before
+  // it. The next undo comes after this change.
+  const owner = captureDesignPageOwner(workspaceId);
+  let inLine = () => {};
+  holdDesignHistory(workspaceId, new Promise<void>((resolve) => { inLine = resolve; }));
+  try {
+    await undoing;
+    if (isCurrentDesignPageOwner(owner)) await changeFrames(workspaceId, files, change, inLine);
+    else toast.error("Couldn’t change the frames", { id: "design-frames-change", description: "Another page was opened before it could be saved." });
+  } finally {
+    inLine();
+  }
+}
+
+async function changeFrames(workspaceId: string, files: readonly string[], change: DesignFramesChange, inLine?: () => void): Promise<void> {
   const before = placedFrames(workspaceId, files), after = designFramesAfter(before, change);
   previewDesignFramesChange(workspaceId, files, change);
   if (!after.length) return;
@@ -106,6 +123,7 @@ export async function changeDesignFrames(workspaceId: string, files: readonly st
       }
     } else saves = save();
     entered = true;
+    inLine?.();
     const failed = (await Promise.allSettled(saves)).find((save) => save.status === "rejected");
     if (failed) throw failed.reason;
   } catch (error) {
