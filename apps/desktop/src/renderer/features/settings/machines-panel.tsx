@@ -324,9 +324,9 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       <PairedMachines surfaceActive={surfaceActive} />
       <OfflineChats surfaceActive={surfaceActive} />
       <AgentsElsewhere machines={machines} surfaceActive={surfaceActive} />
+      {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
       {/* The others have it on their page. */}
       <KeptApprovals machines={machines.filter(row => !mayOpen(row))} surfaceActive={surfaceActive} />
-      {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
       {endings}
       {surfaceActive && losing && <RemoveDevice name={losing.name} description="It can no longer open this Mac, and agents it started here stop. It deletes its saved chats when it next connects. You can add it again later."
         remove={() => change({ key: losing.key, remove: true })} onClose={() => setLosing(null)} />}
