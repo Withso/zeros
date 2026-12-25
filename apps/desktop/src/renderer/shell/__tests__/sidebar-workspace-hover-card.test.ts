@@ -300,7 +300,7 @@ describe("sidebar workspace hover of another computer", () => {
     const pr = { prNumber: 42, prState: "ready", prUrl: "https://github.com/example/web/pull/42" } as const;
     const computer = (change: Partial<Workspace> = {}, rest: Partial<RemoteCheckout> = {}): RemoteCheckout => ({
       workspace: { ...there, baseBranch: "main", prNumber: null, prState: null, prUrl: null, ...change }, originUrl: "https://github.com/example/web",
-      head: "alex/fix-login", connected: true, settled: true, agentsPush: true, renames: true, refusals: {}, ...rest,
+      head: "alex/fix-login", connected: true, settled: true, account: "", agentsPush: true, publishes: true, renames: true, refusals: {}, ...rest,
     });
     const button = (name: string) => [...host.querySelectorAll("button")].find(({ textContent }) => textContent === name);
     beforeEach(() => { mocks.remote = { chat: { key: "chat-there", title: "Fix login redirect", updatedAt: 1 }, messages: [] }; });
