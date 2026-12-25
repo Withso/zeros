@@ -41,6 +41,8 @@ import { atomicWriteDesignStorageFile, syncDesignStorageDirectory } from "./meta
 import { renamedDesignStyles } from "./page-history";
 import { designPagesMigrationGeneration } from "./pages-migration";
 import { forgetRecognizedDesignDirectory, rememberRecognizedDesignDirectories } from "./recognition-store";
+import { renameDesignRuntimeAudits } from "./runtime-audits";
+import { renameDesignSelection } from "./selection";
 import { fenceDesignSnapshotReads } from "./snapshot-epoch";
 import type { DesignDirectoryRename } from "./workspace-history";
 import { assertDesignWriteAuthorized } from "./write-authority";
@@ -260,6 +262,8 @@ async function rename(workspace: Workspace, from: string, requested: string, hos
   if (active === from) primeDesignDirectoryName(root, to);
   else await keepChosen(workspace, active);
   renameWorkspaceDesignApi(root, renamed);
+  renameDesignRuntimeAudits(root, renamed);
+  renameDesignSelection(workspace.id, from, to);
   host.renameDesignHistory(root, renamed);
   await forgetRecognizedDesignDirectory(root, from);
   await rememberRecognizedDesignDirectories(root, [to]);

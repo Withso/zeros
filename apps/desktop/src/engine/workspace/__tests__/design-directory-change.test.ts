@@ -12,9 +12,11 @@ import { resetWorkspaceDesignApisForTests } from "../../design/design-api";
 import { forgetRecognizedDesignDirectory } from "../../design/recognition-store";
 import { commitDesignMetadata } from "../../design/metadata";
 import * as metadataStorage from "../../design/metadata-storage";
+import { getDesignRuntimeAudit, setDesignRuntimeAudit } from "../../design/runtime-audits";
+import { getDesignSelection, setDesignSelection } from "../../design/selection";
 import { WorkspaceService } from "../service";
 
-type Frame = { file: string; frameId: string; title: string; pageId: string; x: number; y: number };
+type Frame = { file: string; frameId: string; title: string; pageId: string; x: number; y: number; sourceVersion: string };
 type Snapshot = { directory: string; directoryId: string; frames: Frame[]; pages: { id: string; title: string; frameFiles: string[]; items?: { id: string }[] }[] };
 type Reply = { snapshot: Snapshot; result: unknown; page: { id: string } };
 
@@ -132,6 +134,17 @@ describe("changing a workspace's Design folders", () => {
     const redone = await snapshot();
     expect({ frames: redone.frames, pages: redone.pages }).toEqual({ frames: before.frames, pages: before.pages });
     expect(existsSync(file(first))).toBe(false);
+  });
+
+  it("keeps the selected layer and the warnings measured in a frame", async () => {
+    const { frames } = (await call("design.frame.create", { title: "Hero" })).snapshot;
+    const { file: frame, sourceVersion } = frames[0]!;
+    const warnings = [{ ruleId: "contrast", severity: "warning" as const, file: frame, message: "Hard to read." }];
+    setDesignRuntimeAudit({ workspacePath: checkout, frame, sourceVersion, warnings });
+    setDesignSelection(workspaceId, { frame, filePath: `${first}/${frame}`, sourceVersion, nodeIds: ["title"], breadcrumb: [], rects: [], keyComputedStyles: {}, updatedAt: 1 });
+    await change({ kind: "rename", directory: first, name: "Renamed" });
+    expect(getDesignRuntimeAudit(checkout, frame, sourceVersion)).toEqual(warnings);
+    expect(getDesignSelection(workspaceId)).toMatchObject({ frame, filePath: `Renamed/${frame}`, nodeIds: ["title"] });
   });
 
   it("still opens the renamed folder after a restart, while Git holds the old name", async () => {
