@@ -39,15 +39,16 @@ const signed = (key: KeyObject, domain: string, text: string) =>
 /**
  * One secret yields three independent keys. The owner key turns an account
  * into the Relay's opaque quota owner; the Relay never sees the account.
- * Replacing the secret changes every owner, so existing rooms stay with the
- * old owner until their alarms remove them.
+ * Of several secrets, oldest first, the newest signs and the first one's owner
+ * key stays, since a new one would leave every room with an owner nobody is.
  */
-export function relayIssuer(secret: Buffer, environment: RelayEnvironment, now: () => number = Date.now): RelayIssuer {
-  if (secret.length < 32) throw new Error("Relay issuer secret too short");
-  const derive = (purpose: string) => Buffer.from(hkdfSync("sha256", secret, "zeros.relay.issuer.v1", purpose, 32));
-  const ownerKey = derive("owner");
-  const requests = signingKey(derive("request"));
-  const tickets = signingKey(derive("ticket"));
+export function relayIssuer(secrets: Buffer | readonly Buffer[], environment: RelayEnvironment, now: () => number = Date.now): RelayIssuer {
+  const all = Buffer.isBuffer(secrets) ? [secrets] : secrets, first = all[0], newest = all.at(-1);
+  if (!first || !newest || all.some(secret => secret.length < 32)) throw new Error("Relay issuer secret too short");
+  const derive = (secret: Buffer, purpose: string) => Buffer.from(hkdfSync("sha256", secret, "zeros.relay.issuer.v1", purpose, 32));
+  const ownerKey = derive(first, "owner");
+  const requests = signingKey(derive(newest, "request"));
+  const tickets = signingKey(derive(newest, "ticket"));
   return {
     environment,
     publicKeys: { request: requests.publicKey, ticket: tickets.publicKey },

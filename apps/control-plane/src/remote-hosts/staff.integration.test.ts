@@ -20,6 +20,7 @@ import { RemoteGithubAccess } from "./github-access.js";
 import { AgentHandoverDelivery } from "./handover-delivery.js";
 import { RemoteMachines } from "./machines.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
+import { relayIssuer } from "./relay-issuer.js";
 
 /** What belongs to connected computers, by its address. */
 const OURS = /^\/v1\/(?:remote-hosts\/|cloud-v2\/(?:.*\/)?(?:machines|device-pairings|device-approvals|device-approvers|command-approvals|file-links)(?:\/|$))/;
@@ -197,12 +198,18 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
     for (const path of ["/v1/remote-hosts/handovers", "/v1/remote-hosts/handovers/report"]) expect([path, await asks(service(), path)]).toEqual([path, [400, 400]]);
   });
 
-  it("read the role at each request, and have an issuer that calls itself Alpha's", async () => {
+  it.each([["alpha", 1], ["production", 2]] as const)("read the role at each request, and have an issuer of %s's own", async (place, secrets) => {
+    const before = { ...env }, all = Array.from({ length: secrets }, () => randomBytes(32));
+    Object.assign(env, { RAILWAY_ENVIRONMENT_NAME: place, REMOTE_RELAY_SECRET: secrets === 1 ? all[0]!.toString("hex") : all.map((secret, index) => `${index + 1}:${secret.toString("hex")}`).join(",") });
     const app = service(), { id, call } = await person(app), may = async () => (await call("GET", "/v1/remote-hosts/relay/issuer")).body;
     expect(await may()).toMatchObject({ error: { code: "remote_machines_not_available", message: "Your account can't connect computers yet." } });
     await pool.query("UPDATE users SET staff_role='developer' WHERE id=$1", [id]);
-    expect(await may()).toMatchObject({ environment: "alpha" });
+    const issuer = relayIssuer(all, place), roomKey = randomBytes(32).toString("base64url"), roomId = randomBytes(16).toString("base64url");
+    expect(await may()).toEqual({ environment: place, requestKey: issuer.publicKeys.request, ticketKey: issuer.publicKeys.ticket });
+    const { request } = (await call("POST", "/v1/remote-hosts/relay/reserve", { roomId, roomKey })).body as unknown as { request: { body: string } };
+    expect(JSON.parse(request.body)).toMatchObject({ environment: place, owner: relayIssuer(all[0]!, place).owner(id), roomId, roomKey });
     await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [id]);
     expect(await may()).toMatchObject({ error: { code: "remote_machines_not_available" } });
+    Object.assign(env, before);
   });
 });
