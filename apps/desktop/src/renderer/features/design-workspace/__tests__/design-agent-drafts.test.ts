@@ -11,11 +11,13 @@ import {
   DESIGN_AGENT_DRAFT_SAVED_MS,
   designAgentDraftsByFile,
   designAgentStylesheetPreviews,
+  forgetDesignAgentChange,
   receiveDesignAgentDraft,
   resetDesignAgentDraftsForTests,
   retireDesignAgentDraft,
   setDesignAgentFollowing,
   sweepDesignAgentDrafts,
+  useDesignAgentChangeStore,
   useDesignAgentDraftStore,
   useDesignAgentFollowStore,
 } from "../state/design-agent-drafts";
@@ -45,6 +47,20 @@ const drafts = (workspaceId = "ws_local") =>
 afterEach(() => resetDesignAgentDraftsForTests());
 
 describe("Design agent draft store", () => {
+  it("keeps a saved frame as changed until someone looked at it", () => {
+    const changed = (workspaceId = "ws_local") => useDesignAgentChangeStore.getState().byWorkspace[workspaceId] ?? [];
+    receiveDesignAgentDraft("ws_local", draft(), 10);
+    receiveDesignAgentDraft("ws_local", draft({ id: "draft2", file: "tokens.css", phase: "saved", preview: undefined }), 10);
+    expect(changed()).toEqual([]);
+    receiveDesignAgentDraft("ws_local", draft({ revision: 2, phase: "saved", preview: undefined }), 20);
+    expect(changed()).toEqual(["App - Design/page-1/card.html"]);
+    forgetDesignAgentChange("ws_local", "App - Design/page-1/card.html");
+    // The same save, told again, is no new change.
+    receiveDesignAgentDraft("ws_local", draft({ revision: 3, phase: "saved", preview: undefined }), 30);
+    expect(changed()).toEqual([]);
+    expect(changed("ws_other")).toEqual([]);
+  });
+
   it("keeps the newest revision and its last preview through preview-less phases", () => {
     receiveDesignAgentDraft("ws_local", draft(), 10);
     receiveDesignAgentDraft("ws_local", draft({ revision: 3, phase: "saving", preview: undefined }), 20);

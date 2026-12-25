@@ -20,6 +20,7 @@ import { useChats } from "../../state/workspace-store";
 import { useAnyChatAgentActivity } from "../agent/sessions-store";
 import { normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
 import { designSyncBrief } from "./design-agent-brief";
+import { DesignAgentPageMark } from "./design-agent-mark";
 import { useAskDesignAgent } from "./design-agent-sync";
 import {
   useCallback,
@@ -99,7 +100,7 @@ function isDesignTreeSelection(target: EventTarget | null): boolean {
 
 /** Surfaces that edit no frame: the agent's activity and the Design system
  * view never start, or wait on, saved-source editing. */
-const SAVED_EDITING_EXEMPT = "[data-design-agent-activity], [data-design-system-view]";
+const SAVED_EDITING_EXEMPT = "[data-design-agent-activity], [data-design-agent-mark], [data-design-system-view]";
 const NO_TARGETS: readonly DesignSelectionTarget[] = [];
 const NO_VIOLATIONS: readonly DesignLintViolationWire[] = [];
 
@@ -630,6 +631,10 @@ export function DesignWorkspaceColumn({
               active={surfaceActive && !designSystemOpen}
             />
           ) : null,
+        afterPage: newDesignTab && workspaceId && pageSnapshot ? (
+          <DesignAgentPageMark workspaceId={workspaceId} directory={pageSnapshot.directory} pages={pageSnapshot.pages} activePageId={activePageId}
+            frames={corners.frames} active={surfaceActive && !designSystemOpen} zoomActionsRef={zoomActionsRef} />
+        ) : undefined,
       } : null}
       panel={{
         card: styleCardShown,

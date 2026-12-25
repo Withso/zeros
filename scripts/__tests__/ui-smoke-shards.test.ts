@@ -93,6 +93,7 @@ const originalOrder = [
   "design-corners",
   "design-bar",
   "design-warnings",
+  "design-agent-mark",
   "design-camera",
   "design-preview",
   "design-gpu-canvas",

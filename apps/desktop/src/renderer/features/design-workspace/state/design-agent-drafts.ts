@@ -168,8 +168,33 @@ export function receiveDesignAgentDraft(
   useDesignAgentDraftStore.setState({
     byWorkspace: bound({ ...byWorkspace, [workspaceId]: nextDrafts }),
   });
+  if (draft.phase === "saved" && !existing?.savedAt && /\.html$/i.test(draft.file))
+    noteDesignAgentChange(workspaceId, `${draft.directory}/${draft.file}`);
   scheduleSweep();
 }
+
+const MAX_CHANGED_FRAMES = 256;
+
+/** Frames an agent saved and nobody has looked at since, by workspace and by
+ * path. In memory only, like the drafts. */
+export const useDesignAgentChangeStore = create<{ byWorkspace: Readonly<Record<string, readonly string[]>> }>(() => ({ byWorkspace: {} }));
+
+function noteDesignAgentChange(workspaceId: string, path: string): void {
+  const { [workspaceId]: paths = [], ...others } = useDesignAgentChangeStore.getState().byWorkspace;
+  useDesignAgentChangeStore.setState({ byWorkspace: {
+    ...Object.fromEntries(Object.entries(others).slice(1 - MAX_DRAFT_WORKSPACES)),
+    [workspaceId]: [...paths.filter((other) => other !== path), path].slice(-MAX_CHANGED_FRAMES),
+  } });
+}
+
+export function forgetDesignAgentChange(workspaceId: string, path: string): void {
+  const { byWorkspace } = useDesignAgentChangeStore.getState();
+  if (byWorkspace[workspaceId]?.includes(path))
+    useDesignAgentChangeStore.setState({ byWorkspace: { ...byWorkspace, [workspaceId]: byWorkspace[workspaceId].filter((other) => other !== path) } });
+}
+
+export const useDesignAgentChanged = (workspaceId: string, path: string): boolean =>
+  useDesignAgentChangeStore((state) => state.byWorkspace[workspaceId]?.includes(path) === true);
 
 /** The canvas painted the saved generation (or gave up waiting for it). */
 export function retireDesignAgentDraft(workspaceId: string, draftId: string): void {
@@ -332,4 +357,5 @@ export function resetDesignAgentDraftsForTests(): void {
   sweepTimer = null;
   useDesignAgentDraftStore.setState({ byWorkspace: {} });
   useDesignAgentFollowStore.setState({ following: {} });
+  useDesignAgentChangeStore.setState({ byWorkspace: {} });
 }

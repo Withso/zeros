@@ -366,6 +366,7 @@ import {
   useDesignAgentDraftFrameFiles,
   type DesignAgentRevealTarget,
 } from "./design-agent-drafts";
+import { DesignAgentFrameMark } from "./design-agent-mark";
 import { useDesignAgentDrafts } from "./state/design-agent-drafts";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { errorMessage } from "./design-workspace-error";
@@ -1948,6 +1949,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     ],
     [frameViews],
   );
+  const agentGhostMark = useCallback((file: string) => workspaceId ? (
+    <DesignAgentFrameMark workspaceId={workspaceId} folder={folder} directory={snapshot?.directory} file={file} selected={false} />
+  ) : null, [folder, snapshot?.directory, workspaceId]);
   const revealAgentTarget = useCallback(
     (target: DesignAgentRevealTarget) => {
       if (!workspaceId) return;
@@ -9322,6 +9326,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 stackProtected={framePlaying || renaming || editingText || frameHasSelection}
                 rootSelected={frameSelectedOnly && frameComponentPresentation !== null && paintedSelectedTargets.length === 1}
                 renameDraft={renaming ? renameDraft : null}
+                agentMarks={newDesignTab}
                 chromeBelowHover={chromeBelowHover}
                 chromeAboveHover={chromeAboveHover}
               />
@@ -9960,6 +9965,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               frames={frameViews}
               active={active}
               theme={frameTheme}
+              mark={newDesignTab ? agentGhostMark : undefined}
             />
           ) : null}
           {inlineTextEdit?.kind === "new" &&
@@ -10188,7 +10194,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           headerActions,
         ) : null}
 
-        {workspaceId && snapshot ? (
+        {workspaceId && snapshot && !newDesignTab ? (
           <DesignAgentActivityChip
             workspaceId={workspaceId}
             directory={snapshot.directory}
