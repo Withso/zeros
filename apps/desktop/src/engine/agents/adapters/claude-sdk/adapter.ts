@@ -183,7 +183,7 @@ import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-a
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
 import {
-  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostAsksUnsandboxed, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
+  CLAUDE_CHECKOUT_TOOLS_MATCHER, CLAUDE_HOST_DISALLOWED_TOOLS, CLAUDE_HOST_TURN_RULE, CLAUDE_READ_TOOLS_MATCHER, CLAUDE_WRITE_TOOLS_MATCHER, claudeHostAsksUnsandboxed, claudeHostCheckoutRefusal, claudeHostDenyRules, claudeHostInstructions, claudeHostReadPath, claudeHostSandbox,
   claudeHostSandboxStatus, claudeHostWriteRefusal,
   claudeToolRunsOutsideSandbox, type ClaudeHostSandboxStatus,
 } from "./host-sandbox";
@@ -4779,7 +4779,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       (state.territory
         ? buildCodeAgentDesignTerritoryNotice(state.territory.designDirectory)
         : "");
-    const systemAppend = [appendSys, nativeInstruction, host?.instructions]
+    const systemAppend = [appendSys, nativeInstruction, host && CLAUDE_HOST_TURN_RULE, host?.instructions]
       .filter((value): value is string => Boolean(value))
       .join("\n\n");
     // Zeros no longer configures an overload backup or a spend ceiling.

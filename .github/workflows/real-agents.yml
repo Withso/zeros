@@ -56,7 +56,7 @@ jobs:
         run: |
           mkdir "$HOME/homes"
           ZEROS_TEST_HOMES="$HOME/homes" bash scripts/ci/with-userns.sh pnpm exec vitest run --reporter=verbose apps/desktop/src/engine/agents/__tests__/rename-folder.test.ts \
-            apps/desktop/src/engine/host/__tests__/{agent-install,agent-install-real,agent-steps-real,host-modes-real}.test.ts
+            apps/desktop/src/engine/host/__tests__/{agent-install,agent-install-real,agent-steps-real,agent-waits-real,host-modes-real}.test.ts
 
   host:
     name: ${{ matrix.script }} on ${{ matrix.runner }}
