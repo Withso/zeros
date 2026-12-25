@@ -38,6 +38,8 @@ export function composeMacHost(options: Options) {
   if (!directory) throw new Error("This Mac needs its own signed directory.");
   const requests = new DirectoryRequests(directory, options.askDirectory, { problem: reason => { if (reason === "refused") options.doubted(); } });
   const bindings = new HostWorkspaceBindings(db);
+  // A Mac takes no work from other places. Before it does, results there need two rules of the computers: the turn that one begins has the
+  // rights of the work it belongs to, never the person's "Always allow", and what can't start is tried again by the minute's look.
   const adapter: HostAdapter = new HostAdapter({
     ...identity, bindings, port, access: directory, grant: id => controllers.grant(id),
     ledger: new HostReceiptLedger(db, bootId), promptStore: new SqlitePromptStore(db),

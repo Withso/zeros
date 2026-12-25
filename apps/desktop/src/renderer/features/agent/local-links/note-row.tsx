@@ -3,6 +3,7 @@ import type { LocalMessageNote } from "@zeros/protocol/agent-messages";
 import { LocalLinkPill } from "./pill";
 import { useLocalLinks } from "./context";
 import { localLinkSpans } from "./model";
+import { WorkOverRows } from "../renderers/handover-row";
 
 const LABELS = {
   done: "Chat finished",
@@ -12,6 +13,10 @@ const LABELS = {
 } as const;
 
 export function LocalNoteRow({ note }: { note: LocalMessageNote }) {
+  return note.elsewhere ? <WorkOverRows work={note.elsewhere} /> : <NoteRow note={note} />;
+}
+
+function NoteRow({ note }: { note: LocalMessageNote }) {
   const links = useLocalLinks();
   const detail = note.event === "done" ? note.status : note.cardTitle;
   const related = links.enabled && detail

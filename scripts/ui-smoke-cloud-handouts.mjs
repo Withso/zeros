@@ -150,5 +150,13 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     await shoot(`over-narrow-${theme}`);
     await page.setViewportSize(size);
     check(`Work that is over is a row of its own and nobody's message in ${theme}`, true);
+
+    await page.goto(`${base}?theme=${theme}`);
+    await expect(state).toHaveText("running");
+    await drive("over", true);
+    await expect(rows).toHaveText([/^Chat finishedCodexBenchmarks of the new buildon tower · completed$/, /^Chat finishedLinton another computer · failed$/, /^Chat finishedClaudeCompare the numbers .*in Cloud · completed$/]);
+    await expect(page.locator("[data-user-bubble]")).toHaveCount(1);
+    await shoot(`over-local-${theme}`);
+    check(`A chat on this Mac shows the same row in ${theme}`, true);
   }
 }

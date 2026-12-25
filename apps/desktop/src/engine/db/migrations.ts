@@ -2009,6 +2009,26 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 57,
+  name: "work that chats here handed to Cloud or a computer, until its chat was told of the end",
+  up: `
+    -- open: it works there. over: it ended, and its chat hasn't heard so. telling: claimed for one turn, so that a crash
+    -- tells it never rather than twice. told, dropped: settled.
+    CREATE TABLE local_orchestration_elsewhere (
+      chat_id TEXT NOT NULL,
+      request_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('open', 'over', 'telling', 'told', 'dropped')),
+      status TEXT,
+      heard_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      PRIMARY KEY (chat_id, request_id)
+    );
+    CREATE INDEX idx_local_orch_elsewhere_state ON local_orchestration_elsewhere(state, session_id);
+  `,
+});
+
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
  *  `policies` tables. They're empty in every known build, but a DROP is
  *  irrecoverable — so if any of them actually holds rows, RENAME it to
