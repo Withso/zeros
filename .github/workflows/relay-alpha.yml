@@ -41,4 +41,4 @@ jobs:
           MODE: ${{ inputs.mode }}
           # Reaches this one Worker, and nothing else in the account.
           RELAY_ALPHA_API_TOKEN: ${{ secrets.RELAY_ALPHA_API_TOKEN }}
-        run: pnpm exec tsx apps/relay/deploy/alpha.ts "$MODE"
+        run: pnpm exec tsx apps/relay/deploy/relay.ts alpha "$MODE"

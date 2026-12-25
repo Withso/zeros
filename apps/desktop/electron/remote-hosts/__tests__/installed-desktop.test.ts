@@ -41,7 +41,7 @@ import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from ".
 import { clickJourney } from "./relay-clicks-desktop";
 import { handover, pause } from "./relay-journey-handover";
 import { ownerJourney, type Questions } from "./live-shared-desktop";
-import { handsAt, picturesOf, turnOnRemote } from "./live-shared-window";
+import { handsAt, picturesOf } from "./live-shared-window";
 
 /** The repository's own untyped scripts. */
 const script = <T>(name: string) => import(pathToFileURL(resolve("scripts", name)).href) as Promise<T>;
@@ -154,14 +154,8 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       await pause(2_000, AbortSignal.timeout(10_000));
       return this.signIn(account, again - 1);
     },
-    /** By the staff switch in Settings. Main still checks the account's role. */
-    async turnOnRemote() {
-      await turnOnRemote(win!);
-      await win!.reload({ waitUntil: "domcontentloaded" });
-      await win!.waitForSelector("#root > *", { state: "attached", timeout: 60_000 });
-      await listen();
-      await expect.poll(async () => (await hosts()).enabled, { timeout: 60_000, interval: 500 }).toBe(true);
-    },
+    /** Nothing to press: the window turns computers on once the server says that the account may use them. */
+    computersOn: () => expect.poll(async () => (await hosts()).enabled, { timeout: 60_000, interval: 500 }).toBe(true),
     attached: (hostId: string, timeout = 60_000) => expect.poll(async () => (await hosts()).hosts, { timeout, interval: 500 })
       .toMatchObject([{ hostId, carrier: "local", connected: true }]),
   };
@@ -207,7 +201,7 @@ function mainService(home: string, account = randomUUID()): Desktop {
     events, hosts: async () => current!.hosts(caller),
     async launch() {
       const identity = { account, session: randomUUID() };
-      const authorizer = new RemoteHostsEntitlements({ api: () => "https://example.invalid", lookup: async () => ({ accountId: account, staffRole: "developer" }) });
+      const authorizer = new RemoteHostsEntitlements({ api: () => "https://example.invalid", lookup: async () => ({ accountId: account, remoteMachines: true }) });
       await authorizer.ensure(identity);
       current = new RemoteHostsService({ controller: () => controller, authorizer, identity: () => identity, emit: (_, event) => events.push(event) });
       expect(current.setEnabled(caller, true)).toEqual({ enabled: true });
@@ -392,7 +386,7 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
         await handedOver("role.json", 10 * 60_000);
         await app.quit();
         await app.launch();
-        await app.turnOnRemote();
+        await app.computersOn();
         return account;
       },
     });

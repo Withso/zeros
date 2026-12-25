@@ -58,7 +58,9 @@ const targetOf = ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId 
   ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId });
 const failed = z.array(draft).refine(items => new Set(items.map(item => item.operationId)).size === items.length);
 const choice = z.string().min(1).max(128).nullable().optional();
-const prompt = draft.extend({ modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional() });
+const prompt = draft.extend({ modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional(),
+  /** The waiting one whose place it took on its computer, which asks for it whenever it is asked about this one. */
+  replaces: promptFields().operationId.optional() });
 type Prompt = z.infer<typeof prompt>;
 /** Taken back here, and their computer doesn't know yet. */
 const removed = z.array(z.strictObject({ operationId: prompt.shape.operationId, target }));
@@ -263,6 +265,8 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Prompt | null>;
   restoreUnsent(scope: RemoteScope, operationId: string): Promise<void>;
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
+  /** Its computer took other words for one that waits there. They stand in its place, or behind the others where it isn't kept here. */
+  changeWaiting(scope: RemoteScope, next: Prompt & { replaces: string }): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
   dismissUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
   /** Takes back a message that may be on its computer, which is to hear of it. */
@@ -490,6 +494,14 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       const sent = uncertain(items, id);
       if (sent) Object.assign(sent, { state: "waiting", receiptHeld: true });
     })),
+    changeWaiting: (scope, input) => protect(async () => {
+      const item: Row = { ...prompt.parse(input), state: "waiting", receiptHeld: true, target: targetOf(scope) };
+      return update(scope, items => {
+        const at = items.findIndex(row => row.operationId === item.replaces && row.state === "waiting");
+        if (at < 0) items.splice(items.filter(row => row.state === "waiting").length, 0, item);
+        else items[at] = item;
+      }, undefined, STATE_ROOM);
+    }),
     canRetry: (scope, id) => protect(() => update(scope, items => {
       const sent = uncertain(items, id);
       return !!sent && !sent.receiptHeld && !heldFor(sent, scope);

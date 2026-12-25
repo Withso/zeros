@@ -1,5 +1,6 @@
 import { directory, empty, exact } from "./access";
 import type { Bindings } from "./index";
+import { requestKeys, ticketKeys } from "./keys";
 import { issuerMessage, issuerRequestLife, validId, validKey, verify } from "./ticket";
 
 const MAX_BODY = 1024;
@@ -9,10 +10,10 @@ const fields = {
 } as const;
 export type IssuerAction = keyof typeof fields;
 
-/** The route exists only with a valid issuer key that differs from the ticket key. */
+/** The route exists only with valid issuer keys that differ from the ticket keys. */
 export function issuerMounted(env: Bindings) {
-  const key = env.ISSUER_KEY;
-  return typeof key === "string" && key !== env.TICKET_PUBLIC_KEY && validKey(key);
+  const tickets = ticketKeys(env);
+  return env.ISSUER_KEY !== undefined && requestKeys(env).every(key => validKey(key) && !tickets.includes(key));
 }
 
 async function signedBody(req: Request, env: Bindings, action: IssuerAction, now: number) {
@@ -54,7 +55,7 @@ async function signedBody(req: Request, env: Bindings, action: IssuerAction, now
     typeof roomId !== "string" ||
     !validId(roomId, 16) ||
     typeof value !== "string" ||
-    !verify(env.ISSUER_KEY!, proof, issuerMessage(text))
+    !requestKeys(env).some(key => verify(key, proof, issuerMessage(text)))
   )
     return null;
   return { nonce, owner, roomId, value };

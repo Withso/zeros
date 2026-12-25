@@ -42,7 +42,7 @@ import { TeamSharingReadOnlyBar } from "../team-sharing-read-only-bar";
 import { NoCreatorBar } from "../no-creator-bar";
 import { WorkspaceHistoryBar } from "../workspace-history-bar";
 import { RemoteChatDock } from "../../features/remote-hosts/remote-chat-dock";
-import { useInternalFeatureActive } from "../../features/settings/internal-features";
+import { useComputersActive } from "../../features/remote-hosts/computers-gate";
 
 const MAX_RETAINED_CHAT_VIEWS = 12;
 const NO_CHATS: readonly string[] = [];
@@ -51,7 +51,7 @@ export function ChatDeck({
   workspace = null,
 }: { workspace?: Workspace | null } = {}) {
   const sessions = useAgentSessions();
-  const remoteActive = useInternalFeatureActive("remoteWorkspaces");
+  const remoteActive = useComputersActive();
   const allChats = useWorkspaceStore(
     useShallow((state) =>
       state.chats.filter((chat) => chat.kind !== "terminal"),

@@ -155,9 +155,11 @@ export interface UseComposerEditorOpts {
   portableAttachmentSources?: boolean;
   /** No workspace exists yet in cloud Create; never discover Local skills there. */
   discoverSkills?: boolean;
-  /** Set where the chat's place takes letters only so far: "/", "@" and "#" stay letters, a long paste stays text, and
-   *  a pasted or dropped file goes here instead of into the message. */
-  lettersOnly?: { onFiles: () => void };
+  /** What the chat's place doesn't take so far. "/", or "@" and "#", then stay letters. Without files a long paste stays text,
+   *  and a pasted or dropped file goes to `files` instead of into the message. */
+  without?: { commands?: true; mentions?: true; files?: () => void };
+  /** Which of the "/" list the chat's place can do. */
+  offersCommand?: (command: AvailableCommand) => boolean;
   /** A pre-workspace surface can preview sources without opening a file tab. */
   onOpenAttachment?: (attachment: ComposerAttachment) => void;
   /** False before a workspace exists; source references remain removable. */
@@ -478,7 +480,7 @@ export function useComposerEditor(
   browserSelectionRef.current = browserSelection;
 
   const { slashCommands, skillSources } = useSlashCommands({
-    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false,
+    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false, offers: opts.offersCommand,
   });
   const skillSourcesRef = useRef(skillSources);
   skillSourcesRef.current = skillSources;
@@ -776,7 +778,7 @@ export function useComposerEditor(
       AttachmentNode,
       SkillNode,
       LocalLinkNode,
-      SlashCommandDecoration.configure({ commands: () => optsRef.current.lettersOnly ? [] : slashCommandsRef.current }),
+      SlashCommandDecoration.configure({ commands: () => optsRef.current.without?.commands ? [] : slashCommandsRef.current }),
       ComposerKeymap.configure({
         onSubmit: handleSubmit,
         onEscape: handleEscape,
@@ -796,7 +798,8 @@ export function useComposerEditor(
         getSlashItems,
         getPrItems,
         getStatus,
-        enabled: () => !optsRef.current.lettersOnly,
+        mentionsEnabled: () => !optsRef.current.without?.mentions,
+        commandsEnabled: () => !optsRef.current.without?.commands,
         onMentionOpen: () => {
           if (optsRef.current.attachmentImagesActive !== false)
             filesSearch.refresh(optsRef.current.cwd, filesQueryRef.current);
@@ -854,13 +857,13 @@ export function useComposerEditor(
         cut: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
       },
       handlePaste: (view, event) => {
-        const { lettersOnly } = optsRef.current;
-        if (lettersOnly && event.clipboardData?.types.includes("Files")) {
+        const refuseFiles = optsRef.current.without?.files;
+        if (refuseFiles && event.clipboardData?.types.includes("Files")) {
           event.preventDefault();
-          lettersOnly.onFiles();
+          refuseFiles();
           return true;
         }
-        if (!lettersOnly && pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
+        if (!refuseFiles && pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
           placed => copyCloudAttachmentsRef.current(placed))) return true;
         const pasted = droppedItems(event.clipboardData);
         if (hasDroppedFolder(pasted)) {
@@ -868,7 +871,7 @@ export function useComposerEditor(
           void insertDroppedItemsRef.current(pasted);
           return true;
         }
-        const payload = lettersOnly ? null : classifyComposerPaste(event.clipboardData);
+        const payload = refuseFiles ? null : classifyComposerPaste(event.clipboardData);
         if (!payload) {
           // A paste is its own undo step: never merged with the typing just
           // before it, nor with the typing that follows.
@@ -877,7 +880,7 @@ export function useComposerEditor(
           const links = localLinksRef.current;
           const text = event.clipboardData?.getData("text/plain");
           // Letter by letter, without what the clipboard says about how they look.
-          const slice = text && lettersOnly ? textPasteSlice(text, view.state.schema)
+          const slice = text && refuseFiles ? textPasteSlice(text, view.state.schema)
             : text ? localLinkPasteSlice(text, view.state.schema, links.enabled || links.cloud || links.computers ? links.scheme : undefined, true, links) : null;
           if (!slice) return false;
           event.preventDefault();
@@ -1325,7 +1328,7 @@ export function useComposerEditor(
       onDragEnter: (e: React.DragEvent) => {
         if (!looksLikeFileDrag(e)) return;
         e.preventDefault();
-        if (optsRef.current.lettersOnly) return;
+        if (optsRef.current.without?.files) return;
         dragDepth.current += 1;
         setDragActive(true);
       },
@@ -1345,7 +1348,7 @@ export function useComposerEditor(
         e.preventDefault();
         dragDepth.current = 0;
         setDragActive(false);
-        if (optsRef.current.lettersOnly) { optsRef.current.lettersOnly.onFiles(); return; }
+        if (optsRef.current.without?.files) { optsRef.current.without.files(); return; }
         const tree = readWorkspacePathDrag(e.dataTransfer);
         if (tree) {
           if (tree.owner !== optsRef.current.cwd) return;

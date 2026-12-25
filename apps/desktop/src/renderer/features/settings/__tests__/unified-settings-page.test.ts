@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   cloudProjects: undefined as CloudProjects | undefined,
   unified: true,
   staff: false,
+  computers: undefined as true | undefined,
   paired: true,
   sharedDesktopApp: true,
   cloudRead: "ready",
@@ -43,7 +44,8 @@ vi.mock("../../../config/release-channel", async (original) => ({
 vi.mock("../../team/team-store", async (original) => ({
   ...(await original<typeof import("../../team/team-store")>()),
   useActiveOrganization: () => state.organization,
-  useTeams: () => ({ me: { user: { id: "member", staffRole: state.staff ? "developer" : null } } }),
+  useTeams: () => ({ me: { user: { id: "member", staffRole: state.staff ? "developer" : null },
+    capabilities: { createOrganization: false, remoteMachines: state.computers } } }),
   getActiveOrganizationIdSnapshot: () =>
     state.organization && !state.organization.isPersonal ? state.organization.id : null,
 }));
@@ -213,6 +215,7 @@ beforeEach(() => {
   document.body.append(container);
   state.unified = true;
   state.staff = false;
+  state.computers = undefined;
   state.paired = true;
   state.organization = null;
   state.saved.clear();
@@ -235,38 +238,31 @@ describe("unified Settings rail", () => {
   const section = (label: string) =>
     [...container.querySelectorAll<HTMLButtonElement>('nav [role="tab"]')].find(el => el.textContent === label);
 
-  it("lets staff enable Remote workspaces and reach Add machine before their first pairing", () => {
-    state.staff = true;
+  it("shows Machines with Add machine before the first pairing to an account that may use computers", () => {
+    state.computers = true;
     state.paired = false;
     render();
-    act(() => section("Internal")!.click());
-    const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Remote workspaces"]');
-    expect(toggle?.getAttribute("aria-checked")).toBe("false");
-    expect(container.textContent).toContain("Open and run workspaces on other computers.");
-    act(() => toggle!.click());
+    expect(section("Internal")).toBeUndefined();
     act(() => section("Machines")!.click());
     expect(heading()).toBe("Machines");
     const group = container.querySelector('section[aria-label="Machines"]');
     expect(group?.textContent).toBe("MachinesAdd machine");
   });
 
-  it("keeps Machines off the staff rail while the feature is off even with a saved pairing", () => {
-    state.staff = true;
-    render();
-    expect(section("Internal")).toBeDefined();
-    expect(section("Machines")).toBeUndefined();
-  });
-
-  it("keeps both Internal and Machines off a non-staff rail even with the preference on", () => {
+  it("keeps Machines off the rail of an account that may not, staff or not, whatever an older version saved", () => {
     setInternalFeatureEnabled("remoteWorkspaces", true);
     render();
     expect(section("Internal")).toBeUndefined();
     expect(section("Machines")).toBeUndefined();
+    state.staff = true;
+    render();
+    act(() => section("Internal")!.click());
+    expect(section("Machines")).toBeUndefined();
+    expect(container.querySelector('[role="switch"][aria-label="Remote workspaces"]')).toBeNull();
   });
 
-  it("shows current machine states under the Remote gate and drops the page when disabled", () => {
-    state.staff = true;
-    setInternalFeatureEnabled("remoteWorkspaces", true);
+  it("shows current machine states and drops the page once the account may no longer use computers", () => {
+    state.computers = true;
     render();
     const tab = section("Machines");
     expect(tab).toBeDefined();
@@ -274,7 +270,8 @@ describe("unified Settings rail", () => {
     expect(heading()).toBe("Machines");
     expect(container.textContent).toContain("studio-linuxOnline");
     expect(container.textContent).toContain("build-pcOffline");
-    act(() => setInternalFeatureEnabled("remoteWorkspaces", false));
+    state.computers = undefined;
+    render();
     expect(heading()).not.toBe("Machines");
     expect(container.textContent).not.toContain("studio-linux");
   });

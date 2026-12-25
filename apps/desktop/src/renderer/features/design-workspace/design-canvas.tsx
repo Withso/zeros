@@ -216,6 +216,7 @@ import { designAcrossSelection, designFramesCopyGeometry } from "./design-frames
 import { designBoundsOf } from "./design-selection-placement";
 import { designFrameCopyGeometry, presentDesignFrameCopy, startDesignFrameCopy } from "./design-frame-copy-gesture";
 import { handDesignSelectionPresentation } from "./state/design-selection-handoff";
+import { measureDesignMoveAgain } from "./design-move-measurement";
 import { DESIGN_REPARENT_HYSTERESIS_PIXELS, designMovementDelta, designNodeMovementStyles, designNudgeStep } from "./design-movement-geometry";
 import { designSelectionFitRects, designSelectionMutationTargets, designSelectionSpansFrames, type DesignSelectionTarget } from "./design-selected-targets";
 import {
@@ -3515,11 +3516,22 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (queued.then) void Promise.resolve(nudgeCommitRef.current).then(() => viewportRef.current?.dispatchEvent(queued.then!));
   }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge]);
 
+  // A drag of several layers, let go while a save before it still ran.
+  const dropWaitingMoveRef = useRef<(() => void) | null>(null);
+
   // An arrow key that still waits for a save has written nothing: Undo drops
-  // it, or the copy that waits behind it, and there is nothing to redo.
+  // it, or the copy that waits behind it, and there is nothing to redo. The
+  // same goes for a drag that waits.
   useEffect(() => {
     if (!active || !workspaceId) return;
     return answerWaitingDesignHistory(workspaceId, (direction) => {
+      if (dropWaitingMoveRef.current) {
+        if (direction === "undo") {
+          dropWaitingMoveRef.current();
+          dropWaitingMoveRef.current = null;
+        }
+        return true;
+      }
       const queued = queuedNudgeRef.current;
       if (!queued || !isCurrentDesignPageOwner(queued.owner) || queued.lifetime !== nudgeLifetimeRef.current ||
         queued.selectionEvent !== designWorkspaceView(workspaceId).selectionEvent) return false;
@@ -5325,6 +5337,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     });
   };
 
+  const snapPeersRef = useRef({ peers: peerGeometryDetails, parent: parentOutlineDetails });
+  snapPeersRef.current = { peers: peerGeometryDetails, parent: parentOutlineDetails };
+
+  /** An arrow key pressed right after a drag waits until its layers have
+   * their place, and moves them on from there. */
+  const holdNudgesFor = useCallback((work: Promise<unknown>) => {
+    const placed: Promise<void> = work.then(() => {}, () => {}).finally(() => {
+      if (nudgeCommitRef.current === placed) nudgeCommitRef.current = null;
+      setNudgeCommitVersion((version) => version + 1);
+    });
+    nudgeCommitRef.current = placed;
+  }, []);
+
   const startNodeGroupMove = useCallback(
     (
       event: React.PointerEvent<HTMLElement>,
@@ -5357,11 +5382,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       };
       event.preventDefault();
       event.stopPropagation();
-      const runtime = designFrameRuntime(workspaceId, frame.file);
-      if (!runtime?.supports("previewLayout") || runtime.sourceVersion !== frame.sourceVersion) {
+      const pressedRuntime = designFrameRuntime(workspaceId, frame.file);
+      if (!pressedRuntime?.supports("previewLayout") || pressedRuntime.sourceVersion !== frame.sourceVersion) {
         toast.error("Wait for the selected scene to finish loading");
         return true;
       }
+      let runtime = pressedRuntime;
       const duplicate = event.altKey;
       if (duplicate && (!runtime.previewStructure || !runtime.supports("commitStructure"))) {
         toast.error("Wait for this document to update before copying layers");
@@ -5374,12 +5400,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const owner = captureDesignPageOwner(workspaceId);
       const selection = designWorkspaceView(workspaceId);
       const lifetime = ++nudgeLifetimeRef.current;
-      const revision = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.revision;
+      const shownRevision = () => useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.revision;
+      let revision = shownRevision();
       let cancelled = false;
-      const isCurrent = () => !cancelled && isCurrentDesignPageOwner(owner) && nudgeLifetimeRef.current === lifetime &&
-        designWorkspaceView(workspaceId).selectionEvent === selection.selectionEvent && designWorkspaceView(workspaceId).activeTheme === selection.activeTheme &&
-        designFrameRuntime(workspaceId, frame.file) === runtime && runtime.sourceVersion === frame.sourceVersion &&
-        useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.revision === revision;
+      const isOwned = () => !cancelled && isCurrentDesignPageOwner(owner) && nudgeLifetimeRef.current === lifetime &&
+        designWorkspaceView(workspaceId).selectionEvent === selection.selectionEvent && designWorkspaceView(workspaceId).activeTheme === selection.activeTheme;
+      const isCurrent = () => isOwned() && designFrameRuntime(workspaceId, frame.file) === runtime &&
+        runtime.sourceVersion === frame.sourceVersion && shownRevision() === revision;
       const overlays = new Map(
         Array.from(
           article.querySelectorAll<HTMLElement>(
@@ -5392,31 +5419,29 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       );
       const starts = nodes.map((details) => ({ details }));
       const painted = selectedNodeDetailsList.map((details) => ({
+        nodeId: details.oid,
         overlay: overlays.get(details.oid) ?? null,
         // A rotated member's overlay is anchored on its pivot, so a group move
         // has to translate that placement rather than its bounding box.
         overlayFrame: designSelectionOverlayFrame(designSelectionBox(details)),
       }));
-      const groupBounds = {
-        x: Math.min(...starts.map(({ details }) => details.rect.x)),
-        y: Math.min(...starts.map(({ details }) => details.rect.y)),
-        width: 0,
-        height: 0,
+      const startBounds = () => {
+        const x = Math.min(...starts.map(({ details }) => details.rect.x));
+        const y = Math.min(...starts.map(({ details }) => details.rect.y));
+        return {
+          x,
+          y,
+          width: Math.max(...starts.map(({ details }) => details.rect.x + details.rect.width)) - x,
+          height: Math.max(...starts.map(({ details }) => details.rect.y + details.rect.height)) - y,
+        };
       };
-      groupBounds.width =
-        Math.max(
-          ...starts.map(({ details }) => details.rect.x + details.rect.width),
-        ) - groupBounds.x;
-      groupBounds.height =
-        Math.max(
-          ...starts.map(({ details }) => details.rect.y + details.rect.height),
-        ) - groupBounds.y;
+      let groupBounds = startBounds();
       const selectedIds = new Set(starts.map(({ details }) => details.oid));
-      const peerRects = [
-        ...peerGeometryDetails
+      const peerRects = () => [
+        ...snapPeersRef.current.peers
           .filter((details) => !selectedIds.has(details.oid))
           .map((details) => details.rect),
-        ...(parentOutlineDetails ? [parentOutlineDetails.rect] : []),
+        ...(snapPeersRef.current.parent ? [snapPeersRef.current.parent.rect] : []),
       ];
       const grab = pointInFrame(event);
       let delta = { x: 0, y: 0 };
@@ -5477,7 +5502,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           overlay.style.left = `${overlayFrame.left}px`;
           overlay.style.top = `${overlayFrame.top}px`;
         }
-        if (overtaken) return;
+        if (!moved) return;
         void Promise.all(
           starts.map((start) =>
             clearDesignNodeStylePreviewTransient({
@@ -5489,15 +5514,55 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           ),
         ).catch(() => {});
       };
+      // Set while the drag waits for a save that was still running.
+      let waiting: { pointer: PointerEvent; released: boolean } | null = null;
+      let endPointer = () => {};
+      let measured: Promise<void> = Promise.resolve();
+      const drop = () => { cancelled = true; };
+      const waitForSave = (pointer: PointerEvent) => {
+        const held = (waiting = { pointer, released: false });
+        const nodeIds = [...starts.map(({ details }) => details.oid), ...painted.map(({ nodeId }) => nodeId)];
+        measured = measureDesignMoveAgain(workspaceId, frame, nodeIds)
+          .then((fresh) => {
+            if (cancelled) return;
+            if (!isOwned()) throw new Error("The selection changed before the move.");
+            ({ frame, runtime } = fresh);
+            revision = shownRevision();
+            for (const start of starts) start.details = fresh.details(start.details.oid);
+            for (const outline of painted) outline.overlayFrame = designSelectionOverlayFrame(designSelectionBox(fresh.details(outline.nodeId)));
+            groupBounds = latestRawBounds = startBounds();
+            waiting = null;
+            move(held.pointer);
+            if (held.released) finish();
+          })
+          .catch((error) => {
+            if (cancelled) return;
+            endPointer();
+            toast.error("Couldn’t move the selected elements", { description: errorMessage(error) });
+          })
+          .finally(() => {
+            if (dropWaitingMoveRef.current === drop) dropWaitingMoveRef.current = null;
+          });
+        savedEditingSession?.retain(measured);
+      };
       const move = (pointerEvent: PointerEvent) => {
+        if (waiting) {
+          waiting.pointer = pointerEvent;
+          return;
+        }
         // A trackpad pinch repaints the camera up to 80ms before the store
         // learns the new zoom, so travel divides by what is on screen now.
         const zoom = liveDesignZoom();
-        if (!isCurrent()) return;
+        if (moved && !isCurrent()) return;
         const point = pointInFrame(pointerEvent);
         const rawX = point.x - grab.x;
         const rawY = point.y - grab.y;
         if (!moved && Math.hypot(rawX, rawY) < 3 / zoom) return;
+        if (!moved && isOwned() && (hasPendingDesignEdits(workspaceId) || !isCurrent())) {
+          waitForSave(pointerEvent);
+          return;
+        }
+        if (!isCurrent()) return;
         if (!moved) for (const node of nodes) releaseDesignNodeStateOn(workspaceId, frame.file, node.oid);
         moved = true;
         releasePointer = { x: grab.x + rawX, y: grab.y + rawY };
@@ -5510,7 +5575,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const snapped =
           pointerEvent.metaKey || pointerEvent.ctrlKey
             ? { rect: moving, guides: {} }
-            : snapDesignRect(moving, peerRects, 6 / zoom);
+            : snapDesignRect(moving, peerRects(), 6 / zoom);
         delta = designWholeMoveDelta(snapped.rect, groupBounds);
         const margin = DESIGN_REPARENT_HYSTERESIS_PIXELS / zoom;
         if (selection.selectedTargets.length > 1 && starts.some(({ details }) => {
@@ -5530,11 +5595,24 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (committing) loop.finish();
         else loop.stop();
         paintGuides({});
-        gestureCancelRef.current = null;
+        if (gestureCancelRef.current === endPointer) gestureCancelRef.current = null;
       };
       const finish = () => {
+        if (waiting) {
+          waiting.released = true;
+          dropWaitingMoveRef.current = drop;
+          gestureCancelRef.current = null;
+          holdNudgesFor(measured);
+          return;
+        }
         cleanup(moved && isCurrent() && !designGestureRectUnchanged(groupBounds, latestRawBounds));
-        if (!isCurrent()) { restore(); return; }
+        // A click still picks its layer when a save ended while it was held.
+        if (moved ? !isCurrent() : !isOwned()) {
+          restore();
+          if (moved && isOwned())
+            toast.error("Couldn’t move the selected elements", { description: "The frame changed during the move. Try again." });
+          return;
+        }
         if (!moved) {
           if (clicked) { clicked(); return; }
           if (!folder) return;
@@ -5669,6 +5747,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           }
         })();
         savedEditingSession?.retain(save);
+        holdNudgesFor(save);
         void save.catch((error) => {
           restore();
           toast.error("Couldn’t move the selected elements", {
@@ -5683,7 +5762,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       };
 
       gestureCancelRef.current?.();
-      gestureCancelRef.current = beginDesignPointerGesture({
+      gestureCancelRef.current = endPointer = beginDesignPointerGesture({
         target: event.currentTarget,
         pointerId: event.pointerId,
         cursor: DESIGN_ARROW_CURSOR,
@@ -5699,9 +5778,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       editMarkedText,
       finishInlineTextTool,
       folder,
+      holdNudgesFor,
       liveDesignZoom,
-      parentOutlineDetails,
-      peerGeometryDetails,
       selectedNodeDetailsList,
       savedEditingSession,
       showNestTarget,
@@ -6181,13 +6259,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             activated: () => releaseDesignNodeStateOn(workspaceId, frame.file, details.oid),
             saving: (save, settled) => {
               savedEditingSession?.retain(save);
-              // An arrow key pressed right after waits until the layer has its
-              // place, and moves it on from there.
-              const placed: Promise<void> = settled.finally(() => {
-                if (nudgeCommitRef.current === placed) nudgeCommitRef.current = null;
-                setNudgeCommitVersion((version) => version + 1);
-              });
-              nudgeCommitRef.current = placed;
+              holdNudgesFor(settled);
             },
             copied: (copyFrame, nodeId) => {
               if (folder) void selectDesignNode({ workspaceId, folder, frame: copyFrame, nodeId }).catch(() => {});
@@ -6691,6 +6763,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       activeTool,
       childGeometryDetails,
       folder,
+      holdNudgesFor,
       liveDesignZoom,
       newDesignTab,
       parentOutlineDetails,
@@ -7197,12 +7270,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const lifetime = canvasLifetimeRef.current;
         const current = () => lifetime === canvasLifetimeRef.current && isCurrentDesignPageOwner(owner) &&
           designSelectionUnchangedSince(workspaceId, shortcutView);
-        const save = (async () => {
+        const save = runDesignMeasuredCommand(workspaceId, shortcutFrame, current, async (measuredFrame) => {
           if (shortcutView.selectedTargets.some(t => t.frame !== shortcutFrame.file)) throw new Error("Select layers in one frame.");
           const ids = shortcutView.selectedNodeIds;
-          if (designCanvasStyleToolsBlocked(shortcutFrame, ids)) throw new Error("Wrap layers in their main component instead.");
-          const runtime = designFrameRuntime(workspaceId, shortcutFrame.file);
-          if (!runtime || runtime.sourceVersion !== shortcutFrame.sourceVersion) throw new Error("The frame is still preparing.");
+          if (designCanvasStyleToolsBlocked(measuredFrame, ids)) throw new Error("Wrap layers in their main component instead.");
+          const runtime = designFrameRuntime(workspaceId, measuredFrame.file);
+          if (!runtime || runtime.sourceVersion !== measuredFrame.sourceVersion) throw new Error("The frame is still preparing.");
           const nodes = await Promise.all(ids.map(id => runtime.getNodeDetails(id)));
           const parentId = nodes[0]?.layout?.parentId;
           const parent = parentId ? await runtime.getNodeDetails(parentId) : null;
@@ -7210,14 +7283,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (!current()) return;
           const id = `flow-${crypto.randomUUID()}`;
           const operations = designWrapInFlow(parent, nodes as DesignRuntimeNodeDetails[], id);
-          const result = await applyDesignEditCached(workspaceId, shortcutFrame, { schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`,
+          const result = await applyDesignEditCached(workspaceId, measuredFrame, { schemaVersion: 1, transactionId: `desktop:${crypto.randomUUID()}`,
             actor: { kind: "human", id: "desktop" }, intent: "Wrap selection in flow", createdAt: Date.now(), operations },
-            { isCurrent: current, movementGuard: { sourceVersion: shortcutFrame.sourceVersion, geometry: frameGeometry(shortcutFrame) } });
-          const frame = result.snapshot?.frames.find(f => f.file === shortcutFrame.file);
+            { isCurrent: current, movementGuard: { sourceVersion: measuredFrame.sourceVersion, geometry: frameGeometry(measuredFrame) } });
+          const frame = result.snapshot?.frames.find(f => f.file === measuredFrame.file);
           // The saved wrapper reaches the runtime with the next source; its
           // identity is selected now and its details follow.
           if (frame && current()) void selectDesignNode({ workspaceId, folder, frame, nodeId: id, owner }).catch(() => {});
-        })();
+        });
         savedEditingSession?.retain(save);
         void save.catch(error => { if (current()) toast.error("Couldn’t wrap selection in flow", { description: errorMessage(error) }); });
         return;
