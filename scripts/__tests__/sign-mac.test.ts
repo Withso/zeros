@@ -54,6 +54,10 @@ it("has everything that knows a file by its fingerprint know the signed one", ()
   renewed(b.root);
   expect(readFileSync(join(b.dir, "zeros"), "utf8")).toBe(startFile(process.platform, b.hash("node"), b.hash("manager.cjs")));
   expect(b.facts()).toEqual({ ...before, inventory: inventory(b.dir, b.names) });
+  // An installed host has its own Node 24, these tests may not.
+  const own = join(b.dir, "zeros.cjs"), text = readFileSync(own, "utf8"), needs = '!== "24"';
+  expect(text).toContain(needs);
+  writeFileSync(own, text.replace(needs, `!== "${process.versions.node.split(".")[0]}"`));
   expect(start()).toEqual([0, "host\n"]);
   writeFileSync(join(b.dir, "sqlite.node"), program("another"));
   expect(start()).toEqual([1, "Error: Incompatible platform or damaged host"]);
