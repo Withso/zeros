@@ -436,6 +436,15 @@ describe("batch Design thumbnails", () => {
       expect(hits).not.toHaveBeenCalled();
     });
 
+    it("stops answering a cancelled group from the store", async () => {
+      named("fixture");
+      const frames = await many(2);
+      const capture = host("fixture");
+      await renderDesignThumbnails(root, input(frames), { capture });
+      await expect(renderDesignThumbnails(root, input(frames), { capture, signal: AbortSignal.abort(new Error("cancelled")) })).rejects.toThrow("cancelled");
+      expect(capture).toHaveBeenCalledTimes(1);
+    });
+
     it("gives a new worktree the pictures of its repository, and draws only what changed there", async () => {
       named("fixture");
       const frames = await many(4), files = frames.map((frame) => frame.file);
