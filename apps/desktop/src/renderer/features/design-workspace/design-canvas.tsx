@@ -385,6 +385,7 @@ import {
   designStrokeWidth,
   frameGeometry,
   paintDesignConstraintGuides,
+  paintDesignFrameGeometryPreview,
   paintDesignInlineGapHandles,
   paintDesignInlinePaddingGeometry,
   paintDesignLabelText,
@@ -1435,6 +1436,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   }, [active, canvasDocumentOwner, folder, mountedFrames, view.panX, view.panY, view.zoom, viewportSize]);
   useLayoutEffect(() => active && worldRef.current ? observeDesignCanvasChrome(worldRef.current) : undefined,
     [active, canvasDocumentOwner]);
+  // A field paints its frame before the save. An Undo in the same commit as
+  // that save changes nothing for React, which would leave the field's value.
+  useLayoutEffect(() => {
+    if (!active || !workspaceId || !historyGeometry) return;
+    for (const [file, geometry] of historyGeometry.frames)
+      if (!frameGeometryPreviewsRef.current.has(`${canvasDocumentOwner}\0${file}`))
+        paintDesignFrameGeometryPreview(workspaceId, file, geometry);
+  }, [active, canvasDocumentOwner, historyGeometry, workspaceId]);
   const sourceSurfaceReady = useCallback((file: string, version: string) => {
     sourceSurfaceState.ready.set(file, version);
     refreshFrameResidency();
