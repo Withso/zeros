@@ -48,6 +48,19 @@ function setup() {
 }
 
 describe("an agent on a connected computer that hands work on", () => {
+  it("leaves one line in that computer's log for a fault that nobody foresaw, without its words, and none for a refusal", async () => {
+    const s = setup(), log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => { log.mockRestore(); });
+    expect(await s.failure(s.call("computer.list"))).toMatch(/^UNAVAILABLE: Zeros has to be open/);
+    expect(log).not.toHaveBeenCalled();
+    s.online();
+    const places = vi.spyOn(s.handouts, "places").mockRejectedValue(new TypeError("words of a chat"));
+    expect(await s.failure(s.call("computer.list"))).toBe("UNAVAILABLE: The workspace request did not complete.");
+    expect(log.mock.calls).toEqual([[expect.stringMatching(/^\[Zeros\] A call from an agent failed: operation=computer\.list fault=TypeError at=/)]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("words");
+    places.mockRestore();
+  });
+
   it("names only what it can do there, and says how to get to another computer when no app is open", async () => {
     const s = setup(), listed = await s.call("catalog");
     expect(listed.ok && (listed.data as { operations: { name: string; available: boolean }[] }).operations.map(({ name, available }) => `${name} ${available}`)).toEqual(

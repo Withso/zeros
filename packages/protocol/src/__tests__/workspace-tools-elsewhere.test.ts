@@ -1,11 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 import { remoteScopedId } from "../remote-host";
-import { ELSEWHERE_QUEUED, elsewhereToolDefinitions, elsewhereWaited, executeWorkspaceTool, HANDED_OVER_OPERATIONS, handedOverToolDefinitions, workspaceToolDefinitions, type WorkspaceBackend, type WorkspaceStatus } from "../workspace-tools";
+import { ELSEWHERE_QUEUED, elsewhereToolDefinitions, elsewhereWaited, executeWorkspaceTool, HANDED_OVER_OPERATIONS, handedOverToolDefinitions, WorkspaceToolError, workspaceToolDefinitions, type WorkspaceBackend, type WorkspaceStatus } from "../workspace-tools";
 
 const COMPUTER = "44444444-4444-4444-8444-444444444444";
 const backend = (extra: Partial<WorkspaceBackend> = {}): WorkspaceBackend => ({ placement: "local", writable: true, sessionId: "me", workspaceId: "ws", run: vi.fn(async () => ({ sessionId: "s", workspaceId: "ws", name: "n", agent: "claude", link: "l" })), ...extra });
 const start = { computer: COMPUTER, repository: "web", agent: "claude", text: "Run the tests" };
 const create = (host: WorkspaceBackend, input: object, requestId: string | undefined = "one") => executeWorkspaceTool(host, { operation: "session.create", input, ...(requestId ? { requestId } : {}) });
+
+it("tells the host of a fault that nobody foresaw, and of nothing else", async () => {
+  const lost = new TypeError("no such method"), fault = vi.fn(), stop = new AbortController();
+  const run = vi.fn().mockRejectedValueOnce(lost).mockRejectedValueOnce(lost).mockRejectedValueOnce(new WorkspaceToolError("NOT_FOUND", "No such session.")).mockImplementationOnce(() => { stop.abort(); throw lost; });
+  const host = backend({ run, fault }), send = { operation: "message.send", input: { sessionId: "s", text: "go" }, requestId: "one" };
+  expect(await executeWorkspaceTool(host, send)).toMatchObject({ ok: false, error: { code: "OUTCOME_UNKNOWN" } });
+  expect(await executeWorkspaceTool(host, { operation: "session.status", input: { sessionId: "s" } })).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(await executeWorkspaceTool(host, send)).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+  // The turn is over: nothing failed.
+  expect(await executeWorkspaceTool(host, send, stop.signal)).toMatchObject({ ok: false });
+  expect(await executeWorkspaceTool(host, { operation: "no.such", input: {} })).toMatchObject({ ok: false, error: { code: "USAGE" } });
+  expect(run).toHaveBeenCalledTimes(4);
+  expect(fault.mock.calls).toEqual([["message.send", lost], ["session.status", lost]]);
+});
 
 describe("tools for another computer", () => {
   it("say nothing about other computers to anyone who has none", async () => {

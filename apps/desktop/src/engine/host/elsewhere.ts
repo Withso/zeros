@@ -5,6 +5,7 @@ import { ELSEWHERE_PAUSE_MS, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesO
 import { HANDOUT_LIMITS, HANDOUT_STOPS, HandoutDraftSchema, type HandoutDraft, type HandoutStanding, type HandoutStop } from "../../../shared/agent-handout";
 import { CLOUD, type HandoverChat } from "../../../shared/agent-handover";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
+import { logCallFault } from "../agents/call-fault";
 import { handoverId, notAgreed, notBegun, tooDeep, tooManyAnHour, tooManyRounds, type HandedOverFailure } from "../agents/handed-over";
 import type { HandOns } from "./handovers";
 import type { HandoutNews, HandoutOutcome, HostHandouts } from "./handouts";
@@ -52,6 +53,7 @@ export class HostElsewhere {
       placement: "local", sessionId: turn.chatId, workspaceId: turn.workspaceId, writable: turn.mode !== "plan", only: HANDED_OVER_OPERATIONS,
       run: (action, signal) => this.run(turn, action, signal),
       elsewhere: (action, signal) => action.operation === "computer.list" ? this.computers(turn, signal) : this.start(turn, action.input, action.requestId, signal),
+      fault: logCallFault,
     };
   }
 

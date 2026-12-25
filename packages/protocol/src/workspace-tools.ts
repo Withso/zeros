@@ -132,6 +132,8 @@ export interface WorkspaceBackend {
   only?: ReadonlySet<WorkspaceOperation>;
   /** Set only while the person has another computer. */
   elsewhere?: ((action: ElsewhereAction, signal?: AbortSignal) => Promise<unknown>) | undefined;
+  /** Hears of a fault that nobody foresaw, for a log. The agent is told only that the call didn't complete. */
+  fault?(operation: string, error: unknown): void;
 }
 
 export class WorkspaceToolError extends Error {
@@ -273,6 +275,7 @@ export async function executeWorkspaceTool(host: WorkspaceBackend, raw: unknown,
     return { ...base, ok: true as const, operation: action.operation, presentation: spec.presentation,
       ...(request.requestId ? { requestId: request.requestId } : {}), data: spec.output.parse(result) };
   } catch (error) {
+    if (parsed.success && !(error instanceof WorkspaceToolError) && !signal?.aborted) host.fault?.(parsed.data.operation, error);
     const failure = error instanceof WorkspaceToolError ? error : writing
       ? new WorkspaceToolError("OUTCOME_UNKNOWN", "Could not confirm the change. Reconcile before retrying.")
       : new WorkspaceToolError("UNAVAILABLE", "The workspace request did not complete.");
