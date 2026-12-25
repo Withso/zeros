@@ -305,14 +305,14 @@ export async function prepareDesignMovementFrame(
   const owner = designMutationOwner(workspaceId);
   await waitForPendingDesignEdits(workspaceId);
   assertDesignMutationOwner(workspaceId, owner);
-  const epoch = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation?.epoch;
   const read = (): DesignCanvasFrameWire | null | undefined => {
     const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-    if (designMutationOwner(workspaceId) !== owner || snapshot?.preparation?.epoch !== epoch) return null;
+    if (designMutationOwner(workspaceId) !== owner) return null;
     const current = snapshot?.frames.find(candidate => candidate.file === frame.file);
     if (!current || snapshot?.preparation?.errors[frame.file]) return null;
     // A scoped acknowledgement may retain this frame only as a cover. Wait
-    // for the active preparation lane; old pixels cannot authorize a move.
+    // for the active preparation lane, also across a page read that restarts
+    // it; old pixels cannot authorize a move.
     if (snapshot?.preparation && !snapshot.preparation.current.includes(frame.file)) return undefined;
     return current;
   };
@@ -1483,7 +1483,6 @@ export function observeDesignDirectory(workspaceId: string, snapshot: DesignWork
 function publishDesignWorkspaceSnapshot(
   workspaceId: string,
   next: DesignWorkspaceSnapshotWire,
-  { partial = false } = {},
 ): DesignWorkspaceSnapshotWire {
   const previous = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
   next = projectDesignMutationSnapshot(previous, next);
@@ -1492,7 +1491,9 @@ function publishDesignWorkspaceSnapshot(
   }
   const retained = applyRetainedRuntimeAuditViolations(workspaceId, next);
   const stable = stabilizeDesignWorkspaceSnapshot(previous, retained);
-  if (partial) designWorkspaceSnapshotCache.patchData(workspaceId, stable);
+  // With a preparation it vouches only for the frames named current, and never
+  // for the other frames' warnings: a read under way still has to bring those.
+  if (stable.preparation) designWorkspaceSnapshotCache.patchData(workspaceId, stable);
   else designWorkspaceSnapshotCache.setData(workspaceId, stable);
   // Pages the engine no longer matches stay visible as last confirmed while a
   // replacement read fetches them.
@@ -1590,7 +1591,7 @@ function publishPreparedFrameAudit({ workspaceId, frame, sourceVersion, director
     violations: [...current.lint.violations.filter((row) => row.file !== frame || !RUNTIME_AUDIT_RULE_IDS.has(row.ruleId)), ...violations],
   } };
   // An unchanged audit would still notify every subscriber of the cache.
-  if (stabilizeDesignWorkspaceSnapshot(current, next) !== current) publishDesignWorkspaceSnapshot(workspaceId, next, { partial: true });
+  if (stabilizeDesignWorkspaceSnapshot(current, next) !== current) publishDesignWorkspaceSnapshot(workspaceId, next);
 }
 
 /** Replace a carried runtime audit only after the browser's exact new

@@ -227,6 +227,10 @@ it.each([
     engine.set("frame-0.html", "d".repeat(24));
     named("frame-0.html");
   } },
+  ...["personal", "cloud://organization/workspace"].map(shown => ({ name: `an edit is answered in ${shown}`, shown, answer: 1, act: (engine: Map<string, string>) => {
+    engine.set("frame-1.html", "d".repeat(24));
+    primeDesignWorkspaceSnapshot(shown, writeAck(prepared(20), "frame-1.html", "d".repeat(24)));
+  } })),
   ...["personal", "cloud://organization/workspace"].map(shown => ({ name: `a frame's audit settles in ${shown}`, shown, answer: 1, reads: 1, rows: 1, act: () => {
     void reconcileDesignWorkspaceRuntimeAudit({ workspaceId: shown, frame: "frame-1.html", sourceVersion: "b".repeat(24), warnings: [] });
   } })),
@@ -241,11 +245,13 @@ it.each([
   const answered = <T,>(value: T) => answers++ === answer
     ? new Promise<T>(resolve => { release.push(() => resolve(value)); }) : Promise.resolve(value);
   producer.navigation.mockImplementation(() => answered({ ...before, preparation: { ...before.preparation!, epoch: 3, current: [] } }));
-  producer.prepare.mockImplementation((_workspace: string, _directory: string, _revision: string, asked: string[]) =>
-    answered({ catalogRevision: revision, errors: [], frames: before.frames.filter(frame => asked.includes(frame.file))
+  producer.prepare.mockImplementation((_workspace: string, _directory: string, _revision: string, asked: string[], lintFiles: string[] = []) =>
+    answered({ catalogRevision: revision, errors: [], lint: { checkedFiles: lintFiles, violations: [] }, frames: before.frames.filter(frame => asked.includes(frame.file))
       .map(frame => ({ ...frame, sourceVersion: engine.get(frame.file)! })) }));
   producer.audit.mockResolvedValue({ sourceVersion: "b".repeat(24), violations: [lintRow("frame-1.html", "contrast", "audit")] });
-  designWorkspaceSnapshotCache.setData(shown, { ...before, preparation: { ...before.preparation!, current: files.slice(1) } });
+  // The old styles left a warning that the new ones don't.
+  designWorkspaceSnapshotCache.setData(shown, { ...before,
+    lint: { ...before.lint, checkedFiles: files, violations: [lintRow("frame-3.html", "unknown-class", "old styles")] }, preparation: { ...before.preparation!, current: files.slice(1) } });
   // The mounted canvas reads again whenever its snapshot is said to be old.
   let version = 0;
   const stop = designWorkspaceSnapshotCache.subscribe(shown, () => {
@@ -269,7 +275,7 @@ it.each([
       expect(data!.frames.map(frame => [frame.file, frame.sourceVersion])).toEqual([...engine]);
       expect(data!.lint.violations).toHaveLength(rows);
     });
-    // An audit waits for the read; a named change sends it back to its start.
+    // An audit waits for the read; a change or an edit sends it back to its start.
     expect(producer.navigation).toHaveBeenCalledTimes(reads);
   } finally { stop(); }
 });
