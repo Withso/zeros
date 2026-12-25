@@ -46,6 +46,8 @@ const Config = z.strictObject({
   launcher: z.string().min(1).max(4096),
 });
 type Config = z.infer<typeof Config>;
+/** Ten seconds in all. */
+const IDLE_TRIES = 20, IDLE_PAUSE_MS = 500;
 
 export interface ServiceCliDeps {
   inventory?: ServiceInventoryDeps;
@@ -62,6 +64,7 @@ export interface ServiceCliDeps {
   tempRoots?: readonly string[];
   stopHost?: (root: string) => Promise<boolean>;
   wait?: (ms: number) => Promise<void>;
+  admin?: typeof callHostAdmin;
   /** Whether a process still runs; a stopped supervisor must have exited, not only released its lock. */
   alive?: (pid: number) => boolean;
   run?: RunDeps;
@@ -231,7 +234,8 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
         const owner = serviceSupervisor(root);
         // A failed startup can leave neither an admin channel nor a
         // supervisor. Only a missing lock and an absent host prove this.
-        const status = await callHostAdmin(root, { op: "status" }).catch(error => {
+        const admin = deps.admin ?? callHostAdmin, wait = deps.wait ?? (ms => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
+        const status = await admin(root, { op: "status" }).catch(error => {
           if (error instanceof HostNotRunningError) return null;
           throw error;
         });
@@ -241,7 +245,13 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
         }
         if (owner && status?.ok && "status" in status && owner.token === serviceSupervisor(root)?.token) {
           // By itself it also has the host look through everything that runs there.
-          const stopped = await callHostAdmin(root, { op: "stop-if-idle", bootId: status.status.bootId, ...(command.byItself && { byItself: true }) }, command.byItself ? 30_000 : undefined);
+          const ask = () => admin(root, { op: "stop-if-idle", bootId: status.status.bootId, ...(command.byItself && { byItself: true }) }, command.byItself ? 30_000 : undefined);
+          let stopped = await ask();
+          // What an app asks in that very moment counts as work too. An update that nobody pressed for comes back later by itself.
+          for (let tries = command.byItself ? 0 : IDLE_TRIES; tries > 0 && !stopped.ok; tries--) {
+            await wait(IDLE_PAUSE_MS);
+            stopped = await ask();
+          }
           if (stopped.ok && "stopping" in stopped) {
             await waitForSupervisorExit(root, SERVICE_LOCK_KIND, owner, { what: "host service", wait: deps.wait, alive: deps.alive });
             if (!serviceSupervisor(root)) {
