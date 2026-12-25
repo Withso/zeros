@@ -70,8 +70,11 @@ const shows = (kind: DesignCardKind, card: DesignCardState | null | undefined, v
   if (!card) return false;
   // The full panel has everything of the style card, so only one is there.
   if (kind === "style" && view?.propertiesOpen) return false;
-  return card.frame === null || (!!view && card.frame === (kind === "layers" ? frameAtHand(view) : view.selectedFrame) &&
-    (kind === "layers" || hasDesignSelection(view)));
+  if (card.frame === null) return true;
+  if (!view) return false;
+  if (kind === "layers") return card.frame === frameAtHand(view);
+  // Something in one more frame joins the selection: the card is about all of it.
+  return hasDesignSelection(view) && (card.frame === view.selectedFrame || view.selectedTargets.some(({ frame }) => frame === card.frame));
 };
 
 /** The card that is open, also while another selection hides it. */

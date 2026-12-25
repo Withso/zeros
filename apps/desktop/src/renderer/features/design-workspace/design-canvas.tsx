@@ -100,7 +100,7 @@ import {
 } from "../../shared/ui/primitives";
 import { isEditableHotkeyTarget } from "../../shell/editable-target";
 import { handleShortcutLetter, matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
-import { beginDesignPointerGesture } from "./design-pointer-gesture";
+import { beginDesignClickGesture, beginDesignPointerGesture } from "./design-pointer-gesture";
 import { readDesignAssetDrag } from "./design-assets";
 import {
   canFillDesignContainer,
@@ -538,6 +538,10 @@ function designFrameSizeModes(
 
 const frameRootPreviewQueue = createDesignSerialQueue();
 const NO_SELECTED_TARGETS: readonly DesignSelectionTarget[] = [];
+
+const tellMixedMove = () => toast.error("Move frames or layers, not both", {
+  description: "Select only frames, or layers in one frame, to move them together. Nothing was moved.",
+});
 
 function blocksDesignCanvasDoubleClick(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -3002,7 +3006,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (roots.every((target) => !target.nodeId))
         return nudgeSelectedFrames(roots.map((target) => target.frame), deltaX, deltaY);
       if (roots.some((target) => target.frame !== selectedFrame.file)) {
-        toast.error("Move frames or layers, not both", { description: "Select only frames, or layers in one frame, to move them together. Nothing was moved." });
+        tellMixedMove();
         return true;
       }
       const runtime = designFrameRuntime(workspaceId, selectedFrame.file);
@@ -3315,10 +3319,25 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge]);
 
   /** Move/resize previews paint one node; release publishes one engine write. */
+  /** Frames and layers of different frames don't move together. A click on one
+   * of them still picks it, or takes it out. */
+  const refuseMixedMove = useCallback((event: React.PointerEvent<HTMLElement>, onClick: () => void) => {
+    gestureCancelRef.current?.();
+    gestureCancelRef.current = beginDesignClickGesture({
+      event,
+      onClick: () => { gestureCancelRef.current = null; onClick(); },
+      onEnd: (moved) => {
+        gestureCancelRef.current = null;
+        if (moved) tellMixedMove();
+      },
+    });
+  }, []);
+
   /** Several selected frames follow the pointer together, snap as one box
-   * and commit in one canvas write and one undo step. */
+   * and commit in one canvas write and one undo step. A click that moves
+   * nothing picks the `pressed` one alone. */
   const startFrameGroupMove = useCallback(
-    (event: React.PointerEvent<HTMLElement>, files: readonly string[]) => {
+    (event: React.PointerEvent<HTMLElement>, files: readonly string[], pressed: DesignFrameView) => {
       const viewport = viewportRef.current;
       if (!workspaceId || !viewport) return;
       const confirmed = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data ?? snapshot);
@@ -3447,6 +3466,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         gestureCancelRef.current = null;
         if (!ownerIsCurrent() || !moved || (offset.x === 0 && offset.y === 0)) {
           restore();
+          if (newDesignTab && !moved && ownerIsCurrent()) publishSelection(pressed, { selected: true });
           return;
         }
         completed = true;
@@ -3498,6 +3518,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       workspaceId,
       refreshFrameResidency,
       frameNudgeChrome,
+      newDesignTab,
+      publishSelection,
     ],
   );
 
@@ -3550,10 +3572,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
         // Selected frames move together in one write and one undo step.
         if (currentSelection.selectedTargets.every((target) => !target.nodeId)) {
-          startFrameGroupMove(event, currentSelection.selectedTargets.map((target) => target.frame));
+          startFrameGroupMove(event, currentSelection.selectedTargets.map((target) => target.frame), frame);
           return;
         }
-        toast.error("Move frames or layers, not both", { description: "Select only frames, or layers in one frame, to move them together. Nothing was moved." });
+        refuseMixedMove(event, () => publishSelection(frame, { selected: true, reveal: true }));
         return;
       }
       if (selectedScene) useDesignWorkspaceUiStore.getState().setSelectedTargets(workspaceId, currentSelection.selectedTargets, { activeFrame: frame.file });
@@ -4123,6 +4145,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       startFrameGroupMove,
       workspaceId,
       frameNudgeChrome,
+      refuseMixedMove,
     ],
   );
 
@@ -5838,6 +5861,41 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.stopPropagation();
         return;
       }
+      const overlay = event.currentTarget.closest<HTMLElement>(
+        "[data-design-element-overlay]",
+      );
+      const finishClickSelection = () => {
+        if (gestureMode !== "move" || !folder) return;
+        if (
+          event.detail > 1 &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey
+        )
+          return;
+        if (event.shiftKey) {
+          void toggleDesignNodeSelection({
+            workspaceId,
+            folder,
+            frame,
+            nodeId: details.oid,
+            details,
+          }).catch(() => {});
+          return;
+        }
+        const bounds = overlay
+          ?.closest<HTMLElement>("[data-design-frame]")
+          ?.getBoundingClientRect();
+        if (!bounds) return;
+        void selectDesignFrameBodyAtLocation({
+          workspaceId,
+          folder,
+          frame,
+          x: ((event.clientX - bounds.left) * frame.width) / bounds.width,
+          y: ((event.clientY - bounds.top) * frame.height) / bounds.height,
+          intent: event.metaKey || event.ctrlKey ? "deepest" : "plain",
+        }).catch(() => {});
+      };
       if (gestureMode === "move") {
         viewportRef.current?.focus({ preventScroll: true });
       }
@@ -5847,10 +5905,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           event.preventDefault();
           event.stopPropagation();
           if (targets.every((target) => !target.nodeId)) {
-            startFrameGroupMove(event, targets.map((target) => target.frame));
+            startFrameGroupMove(event, targets.map((target) => target.frame), frame);
             return;
           }
-          toast.error("Move frames or layers, not both", { description: "Select only frames, or layers in one frame, to move them together. Nothing was moved." });
+          refuseMixedMove(event, finishClickSelection);
           return;
         }
         const roots = designSelectionMutationTargets(targets, new Map([[frame.file, selectedRuntimeTree]]));
@@ -5886,42 +5944,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (startNodeGroupMove(event, frame, group, details)) return;
         }
       }
-      const overlay = event.currentTarget.closest<HTMLElement>(
-        "[data-design-element-overlay]",
-      );
       if (!overlay) return;
-      const finishClickSelection = () => {
-        if (gestureMode !== "move" || !folder) return;
-        if (
-          event.detail > 1 &&
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.shiftKey
-        )
-          return;
-        if (event.shiftKey) {
-          void toggleDesignNodeSelection({
-            workspaceId,
-            folder,
-            frame,
-            nodeId: details.oid,
-            details,
-          }).catch(() => {});
-          return;
-        }
-        const bounds = overlay
-          .closest<HTMLElement>("[data-design-frame]")
-          ?.getBoundingClientRect();
-        if (!bounds) return;
-        void selectDesignFrameBodyAtLocation({
-          workspaceId,
-          folder,
-          frame,
-          x: ((event.clientX - bounds.left) * frame.width) / bounds.width,
-          y: ((event.clientY - bounds.top) * frame.height) / bounds.height,
-          intent: event.metaKey || event.ctrlKey ? "deepest" : "plain",
-        }).catch(() => {});
-      };
       if (
         gestureMode === "move" &&
         view.selectedNodeIds.length <= 1 &&
@@ -6456,6 +6479,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       startNodeGroupMove,
       view.selectedNodeIds,
       workspaceId,
+      refuseMixedMove,
     ],
   );
 
@@ -9446,6 +9470,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             // label, Layers, and keyboard navigation.
             const frameSelectedOnly =
               paintedSelectedTargets.some(target => target.frame === file && !target.nodeId);
+            // Padding, gap and corners belong to one frame, not to several.
+            const frameToolsShown = frameSelectedOnly && (!newDesignTab || paintedSelectedTargets.length === 1);
             // The frame itself or a layer in it. `selected` also covers the
             // active frame an empty selection leaves for Layers and the inspector.
             const frameHasSelection = frameSelectedOnly ||
@@ -9990,7 +10016,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   />
                 ) : null}
 
-                {frameSelectedOnly &&
+                {frameToolsShown &&
                 frameLayoutOwnerDetails &&
                 !designCanvasStyleToolsBlocked(frame, [frameLayoutOwnerDetails.oid]) &&
                 workspaceId &&
@@ -10074,7 +10100,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   </span>
                 ) : null}
 
-                {frameSelectedOnly && frameLayoutOwnerDetails ? radiusControl(frame, frameLayoutOwnerDetails, true) : null}
+                {frameToolsShown && frameLayoutOwnerDetails ? radiusControl(frame, frameLayoutOwnerDetails, true) : null}
                 {frameSelectedOnly ? (
                   <DesignResizeHandles
                     label={frame.title}

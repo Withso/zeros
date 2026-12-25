@@ -1467,6 +1467,7 @@ async function main() {
   };
   const layoutUndo: Array<{
     source: string;
+    pricing?: string;
     snapshot: typeof currentWorkspaceSnapshot;
     kind?: "geometry" | "transfer";
     frame?: string;
@@ -1982,7 +1983,9 @@ async function main() {
       ) {
         layoutUndo.push({
           source: currentHomeSource,
+          pricing: currentPricingSource,
           snapshot: currentWorkspaceSnapshot,
+          frame: String(message.params?.frame ?? "home.html"),
         });
         layoutRedo.length = 0;
       }
@@ -2002,22 +2005,27 @@ async function main() {
         if (restored) {
           destination.push({
             source: currentHomeSource,
+            pricing: currentPricingSource,
             snapshot: currentWorkspaceSnapshot,
-            ...(restored.kind ? { kind: restored.kind, frame: restored.frame } : {}),
+            kind: restored.kind,
+            frame: restored.frame,
           });
           currentHomeSource = restored.source;
+          currentPricingSource = restored.pricing ?? currentPricingSource;
           currentWorkspaceSnapshot = restored.snapshot;
         }
         designShortcutOperations.push("history:confirmed");
+        const revision = (snapshot: typeof previous) =>
+          `harness:${(snapshot.frames.find((frame) => frame.file === restored?.frame) ?? snapshot.frames[0]!).sourceVersion}`;
         return {
           type: "WORKSPACE_RESPONSE",
           result: {
             result: restored && !restored.kind
               ? {
-                  revision: `harness:${currentWorkspaceSnapshot.frames[0]!.sourceVersion}`,
+                  revision: revision(currentWorkspaceSnapshot),
                   receipt: {
-                    beforeRevision: `harness:${previous.frames[0]!.sourceVersion}`,
-                    afterRevision: `harness:${currentWorkspaceSnapshot.frames[0]!.sourceVersion}`,
+                    beforeRevision: revision(previous),
+                    afterRevision: revision(currentWorkspaceSnapshot),
                     status: "applied",
                   },
                 }
@@ -2449,7 +2457,7 @@ async function main() {
           textTransactionCounter += 1;
           const nextSourceVersion = textTransactionCounter
             .toString(16)
-            .padStart(24, "b")
+            .padStart(24, "b0")
             .slice(-24);
           const nextWorkspaceSnapshot = {
             ...currentWorkspaceSnapshot,

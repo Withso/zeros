@@ -18,7 +18,6 @@ import {
   Spline,
   StylePanel,
   Type,
-  X,
   NewDesignIconsContext,
 } from "./design-icons";
 import React, {
@@ -94,6 +93,7 @@ import {
 import { normalizeDesignCanvasBackground } from "./design-canvas-background";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
 import { restoreDesignPageHistorySelection } from "./state/design-page-history";
+import { DesignHistoryPresses, designEditGroupGoesOn, designEditGroupsKnown } from "./state/design-edit-groups";
 import { useDesignFramePlayback } from "./state/design-frame-playback";
 import { saveDesignPicture } from "./design-picture";
 import { designCanvasItemOwner, setDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
@@ -279,7 +279,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
+import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignPanelClose, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -2086,9 +2086,9 @@ export const DesignInspector = React.memo(function DesignInspector({
     [],
   );
 
-  const runHistory = useCallback(
-    (direction: "undo" | "redo") => {
-      if (!workspaceId) return;
+  const stepHistory = useCallback(
+    async (direction: "undo" | "redo"): Promise<string | null> => {
+      if (!workspaceId) return null;
       const owner = captureDesignPageOwner(workspaceId);
       const view = useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId];
       const historyOwner = {
@@ -2107,9 +2107,9 @@ export const DesignInspector = React.memo(function DesignInspector({
       // Admit history before later edits; the workspace mutation lane orders
       // its bridge write with inspector and direct canvas mutations.
       beginDesignHistorySelection(workspaceId);
-      void applyDesignHistoryCached(workspaceId, frame?.file ?? null, direction)
+      return applyDesignHistoryCached(workspaceId, frame?.file ?? null, direction)
         .then((result) => {
-          if (!result || !isCurrentDesignPageOwner(owner)) return;
+          if (!result || !isCurrentDesignPageOwner(owner)) return null;
           // A frame-level step restores its own frame selection below; an
           // in-document step brings back the node selection of the state it
           // returns to.
@@ -2121,11 +2121,13 @@ export const DesignInspector = React.memo(function DesignInspector({
               description: errorMessage(selectionError),
             });
           });
+          return result.historyFrame ?? null;
         })
         .catch((historyError: unknown) => {
           toast.error(`Couldn’t ${direction} the design edit`, {
             description: errorMessage(historyError),
           });
+          return null;
         })
         .finally(() => {
           const pending = pendingHistoryByOwnerRef.current.get(historyOwnerKey) ?? 0;
@@ -2135,6 +2137,18 @@ export const DesignInspector = React.memo(function DesignInspector({
     },
     [frame, workspaceId],
   );
+  const stepHistoryRef = useRef(stepHistory);
+  stepHistoryRef.current = stepHistory;
+  const historyPresses = useMemo(() => workspaceId ? new DesignHistoryPresses({
+    step: (direction) => stepHistoryRef.current(direction),
+    goesOn: async (direction, changed) => {
+      await designEditGroupsKnown(workspaceId);
+      const frames = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames;
+      return designEditGroupGoesOn(workspaceId, direction, changed, (file) => frames?.find((entry) => entry.file === file)?.sourceVersion);
+    },
+    busy: () => hasPendingDesignEdits(workspaceId),
+  }) : null, [workspaceId]);
+  const runHistory = useCallback((direction: "undo" | "redo") => historyPresses?.press(direction), [historyPresses]);
 
   const readPreparedLayoutRuntime = useCallback(async (
     owner: string,
@@ -4019,13 +4033,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             </Tooltip>
           ) : null}
         </>}
-        {panelForm ? (
-          <Tooltip label="Close" shortcut="⇧S">
-            <IconButton size="compact" label="Close the full panel" onClick={() => workspaceId && useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: false })}>
-              <X />
-            </IconButton>
-          </Tooltip>
-        ) : null}
+        {panelForm ? <DesignPanelClose workspaceId={workspaceId} /> : null}
       </DesignSelectionHeader>
       {/* The frame's findings: one quiet row, not a chip beside the name. The
        * small card leaves them to the full panel and ⌘K. */}

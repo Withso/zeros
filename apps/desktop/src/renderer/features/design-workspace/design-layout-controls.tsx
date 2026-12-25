@@ -217,16 +217,21 @@ export function DesignArrangeRows({ selection, disabled, onAction }: {
   selection: readonly DesignRuntimeNodeDetails[]; disabled: boolean; onAction: (action: DesignLayoutAction) => void;
 }) {
   const { loose, blocked } = arrangementOf(selection);
-  if (loose.length < 2) return null;
+  return loose.length < 2 ? null : <DesignArrangeActionRows spread={loose.length >= 3} disabled={disabled || blocked} onAction={onAction} />;
+}
+
+export function DesignArrangeActionRows({ spread, disabled, onAction }: {
+  spread: boolean; disabled: boolean; onAction: (action: DesignLayoutAction) => void;
+}) {
   return (
     <>
       <DesignCardRow label="Align" data-design-position-align="">
-        <ActionGroup label="Align horizontally" disabled={disabled || blocked} actions={alignActions("x")} onAction={onAction} />
-        <ActionGroup label="Align vertically" disabled={disabled || blocked} actions={alignActions("y")} onAction={onAction} />
+        <ActionGroup label="Align horizontally" disabled={disabled} actions={alignActions("x")} onAction={onAction} />
+        <ActionGroup label="Align vertically" disabled={disabled} actions={alignActions("y")} onAction={onAction} />
       </DesignCardRow>
-      {loose.length >= 3 ? (
+      {spread ? (
         <DesignCardRow label="Spread" data-design-position-distribute="">
-          <ActionGroup label="Spread evenly" disabled={disabled || blocked} actions={DISTRIBUTE} onAction={onAction} />
+          <ActionGroup label="Spread evenly" disabled={disabled} actions={DISTRIBUTE} onAction={onAction} />
         </DesignCardRow>
       ) : null}
     </>

@@ -99,6 +99,8 @@ const originalOrder = [
   "design-styled-words",
   "design-words-card",
   "design-selection-actions",
+  "design-several-frames",
+  "design-across-frames",
   "design-camera",
   "design-preview",
   "design-gpu-canvas",

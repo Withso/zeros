@@ -1,5 +1,6 @@
 import { normalizeDesignPagesSnapshot, type DesignPageSummary } from "@zeros/protocol/design-pages";
 import type { DesignApiMutationReplyWire } from "../../../platform/git";
+import { designSeveralFrames } from "../design-selected-targets";
 import { designFrameViews } from "./design-frame-view";
 import { selectDesignFrame } from "./design-selection";
 import {
@@ -65,6 +66,8 @@ export async function restoreDesignPageHistorySelection(
   const selected = result.historySelection
     ? (frames.find((frame) => frame.file === result.historySelection) ?? null)
     : null;
+  // Frames that were changed together stay selected together.
+  if (selected && designSeveralFrames(designWorkspaceView(workspaceId).selectedTargets)?.includes(selected.file)) return;
   const restoredFrame = direction === "undo" && selected !== null;
   const selectionOwner = captureDesignPageOwner(workspaceId);
   await selectDesignFrame(workspaceId, selected, {
