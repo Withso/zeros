@@ -1,6 +1,6 @@
 import { REMOTE_QUEUE_TEXT_LENGTH, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
 import type { RemoteResolvedTarget } from "@zeros/protocol/remote-host";
-import { HOST_SESSION_LIMITS, type HostPromptChoice } from "./agent-sessions";
+import type { HostPromptChoice } from "./agent-sessions";
 
 export type HostSender = Pick<RemoteSender, "accountId" | "controllerId" | "operationId">;
 type Actor = Omit<HostSender, "operationId">;
@@ -42,6 +42,7 @@ type QueueHooks = {
   /** Saved together with its drop: it may not start any more, and nobody took it out. */
   denied?(message: HostPrompt): void;
   start(message: RunningPrompt, dispatch: (record?: () => void) => boolean): Promise<boolean>;
+  /** Whether it can start now. The next recheck asks again. */
   available?(message: HostPrompt): boolean;
   interrupted(message: RunningPrompt): void;
   publish(change: Change): void;
@@ -130,13 +131,14 @@ export class HostPromptQueue {
     return [...this.chats.values()].some(chat => chat.chatId === chatId && (chat.active ? !this.finishing.has(chat.active.turnId) : chat.waiting.length > 0 && !chat.pause));
   }
 
-  private ready(message: HostPrompt) {
+  /** Every turn that starts or runs, in all chats. */
+  open(): RunningPrompt[] {
     const active = [...this.preparing.values()];
     for (const chat of this.chats.values()) if (chat.active && !this.finishing.has(chat.active.turnId)) active.push(chat.active);
-    return active.length < HOST_SESSION_LIMITS.host &&
-      active.filter(turn => turn.sender.controllerId === message.sender.controllerId).length < HOST_SESSION_LIMITS.controller &&
-      this.hooks.available?.(message) !== false;
+    return active;
   }
+
+  private ready(message: HostPrompt) { return this.hooks.available?.(message) !== false; }
 
   close(): void { this.closed = true; }
 

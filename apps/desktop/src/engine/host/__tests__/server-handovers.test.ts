@@ -19,6 +19,9 @@ import { loopbackHandovers } from "./handover-fixtures";
 import { EVERYTHING, peopleOnOneHost } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
 
+// A computer on which few agents run at once, so that work soon waits.
+vi.mock("../turn-limits", async load => ({ ...await load<object>(), hostTurnLimits: () => ({ running: 2, open: 4 }) }));
+
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const wait = { timeout: 15_000, interval: 20 };
@@ -359,7 +362,7 @@ describe("what becomes of work handed over here", () => {
     const w = await world(), works = [w.handover(), w.handover(), w.handover()];
     await w.choose(w.principals.person, w.always);
     for (const work of works) w.server.hand(work);
-    // One app runs two turns at most here: the third waits.
+    // Two run at most here: the third waits.
     await vi.waitFor(() => expect(works.map(work => last(w, work)?.state).sort()).toEqual(["queued", "running", "running"]), wait);
     const waiting = works.find(work => last(w, work)!.state === "queued")!, [running, going] = works.filter(work => work !== waiting) as [AgentHandover, AgentHandover];
     w.server.offer([{ kind: "stop", handoverId: waiting.handoverId }, { kind: "stop", handoverId: running.handoverId }]);
@@ -452,7 +455,7 @@ describe("what becomes of work handed over here", () => {
     const running = [w.handover(), w.handover()];
     for (const work of running) w.server.hand(work);
     for (const work of running) await w.reaches(work, "running");
-    // One app runs two turns at most here: what comes next waits.
+    // Two run at most here: what comes next waits.
     const removed = w.handover(), archived = w.handover(), off = w.handover();
     archived.to = { ...archived.to, workspace: { kind: "existing", workspaceId: other } } as AgentHandover["to"];
     await queued(removed, archived, off);
