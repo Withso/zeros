@@ -198,7 +198,7 @@ describe.skipIf(process.platform === "win32")("gh", () => {
       [["pr", "list", "--repo=github.com/ME/API"], "ghu_api"], [["pr", "list", "-Rhttps://github.com/me/api"], "ghu_api"],
       [["pr", "view", "https://github.com/me/api/pull/3"], "ghu_api"], [["pr", "comment", "3", "--body", "https://github.com/me/api"], TOKEN],
       [["repo", "view", "me/api"], "ghu_api"], [["repo", "view"], TOKEN], [["repo", "clone", "me/api", "--", "--depth", "1"], "ghu_api"],
-      [["api", "-X", "POST", "repos/me/api/issues", "-f", "title=x"], "ghu_api"], [["api", "/repos/{owner}/{repo}/pulls"], TOKEN], [["api", "graphql", "-f", "query=x"], TOKEN],
+      [["api", "-X", "POST", "repos/me/api/issues", "-f", "title=x"], "ghu_api"], [["api", "https://api.github.com/repos/me/api/pulls"], "ghu_api"], [["api", "/repos/{owner}/{repo}/pulls"], TOKEN], [["api", "graphql", "-f", "query=x"], TOKEN],
       [["run", "list"], TOKEN],
     ];
     for (const [args, token] of cases) expect({ args, ...await gh(args) }).toMatchObject({ args, code: 0, token });
@@ -215,7 +215,8 @@ describe.skipIf(process.platform === "win32")("gh", () => {
 
   it("uses this computer's own login for everything else", async () => {
     for (const args of [["pr", "list", "-R", "other/thing"], ["repo", "list"], ["repo", "clone", "thing"], ["search", "prs"], ["api", "user"], ["auth", "status"], ["auth", "status", "--show-token"],
-      ["auth", "token"], ["auth", "login"], ["config", "list"], ["pr", "list", "--help"], ["--version"], ["api", "--hostname", "git.example.com", "repos/me/web"]])
+      ["auth", "token"], ["auth", "login"], ["config", "list"], ["pr", "list", "--help"], ["--version"], ["api", "--hostname", "git.example.com", "repos/me/web"],
+      ["api", "https://api.github.comrepos/me/web"], ["api", "https://api.github.com.example.com/repos/me/web"]])
       expect({ args, ...await gh(args) }).toMatchObject({ args, code: 0, token: args[1] === "token" ? undefined : "" });
     expect(standing.access).not.toHaveBeenCalled();
   });

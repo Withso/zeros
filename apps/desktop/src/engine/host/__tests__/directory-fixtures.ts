@@ -24,6 +24,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   let handovers: string | null = null;
   const handoversAsked: number[] = [];
   const waiting = new Set<() => void>();
+  const signedBy = (key: string, use: Parameters<typeof remoteGithubSigned>[0], text: string, signature: string) => nodeRemoteCrypto.verify(key, remoteGithubSigned(use, text), signature);
   const wake = () => { for (const resume of [...waiting]) resume(); };
   const server = http.createServer((request, response) => {
     void (async () => {
@@ -43,8 +44,8 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
         const signed = RemoteGithubIntentSchema.parse(JSON.parse(intent.payload));
         if (hostId !== audience.hostId || profileId !== audience.profileId || signed.hostId !== hostId || signed.profileId !== profileId ||
             !current.members.some(m => m.devices.includes(intent.deviceKey)) ||
-            !nodeRemoteCrypto.verify(audience.hostKey, remoteGithubSigned("request", payload), signature) ||
-            !nodeRemoteCrypto.verify(intent.deviceKey, remoteGithubSigned("intent", intent.payload), intent.signature))
+            !signedBy(audience.hostKey, "request", payload, signature) ||
+            !signedBy(intent.deviceKey, "intent", intent.payload, intent.signature))
           return void response.writeHead(403).end();
         github.push(signed);
         if (signed.use === "fetch") return void response.destroy();
@@ -53,8 +54,8 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
       if (request.url === "/v1/remote-hosts/github-use") {
         const { hostId, profileId, standing } = RemoteGithubUseSchema.parse(JSON.parse(payload)), signed = RemoteGithubStandingSchema.parse(JSON.parse(standing.payload));
         if (hostId !== audience.hostId || profileId !== audience.profileId || signed.hostId !== hostId || signed.profileId !== profileId ||
-            !nodeRemoteCrypto.verify(audience.hostKey, remoteGithubSigned("use", payload), signature) ||
-            !nodeRemoteCrypto.verify(standing.deviceKey, remoteGithubSigned("standing", standing.payload), standing.signature))
+            !signedBy(audience.hostKey, "use", payload, signature) ||
+            !signedBy(standing.deviceKey, "standing", standing.payload, standing.signature))
           return void response.writeHead(403).end();
         used.push(signed.project);
         return void response.writeHead(200).end(JSON.stringify(current.members.some(m => m.devices.includes(standing.deviceKey)) ? use(signed.project) : { state: "refused", reason: "ended" }));

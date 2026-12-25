@@ -57,14 +57,16 @@ const read = stream => new Promise((resolve, reject) => {
 });
 
 async function credential(project, action) {
-  const given = Object.fromEntries((await read(process.stdin)).split(/\r?\n/).filter(Boolean).map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+  // Git says `password`. Here it is an access to GitHub.
+  const lines = (await read(process.stdin)).split(/\r?\n/).filter(Boolean).map(line => line.replace(/^password=/, "access="));
+  const given = Object.fromEntries(lines.map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
   if (given.protocol !== "https" || given.host !== "github.com") return 0;
   if (project === "-") {
     if (action === "get") say(without(remotes()[0], await ask({ list: true }).then(({ away }) => away, () => [])));
     return 0;
   }
   if (action === "erase") {
-    if (given.password) await ask({ project, rejected: createHash("sha256").update(given.password).digest("hex") }).catch(() => {});
+    if (given.access) await ask({ project, rejected: createHash("sha256").update(given.access).digest("hex") }).catch(() => {});
     return 0;
   }
   if (action !== "get") return 0;
@@ -135,7 +137,7 @@ function about(args, env, checkout) {
   };
   if (option !== undefined) return project(option);
   if (command === "api") {
-    const route = (action ?? "").replace(/^https:\/\/api\.github\.com/i, ""), [, owner, name] = /^\/?repos\/([^/\s]+)\/([^/\s?#]+)/i.exec(route) ?? [];
+    const route = (action ?? "").replace(/^https:\/\/api\.github\.com(?=[/?#]|$)/i, ""), [, owner, name] = /^\/?repos\/([^/\s]+)\/([^/\s?#]+)/i.exec(route) ?? [];
     if (owner && !/[{:]/.test(owner + name)) return [`${owner}/${name}`];
     return owner || /^\/?graphql$/i.test(route) ? checkout() : "account";
   }
