@@ -4,18 +4,20 @@
 
 People install `zeros` for Alpha on another computer with `curl -fsSL https://raw.githubusercontent.com/Withso/zeros/main/install.sh | sh`, on a Mac with an Apple chip or on Linux (x64, arm64) with glibc 2.34 or newer, such as Ubuntu 22.04, Debian 12 or Amazon Linux 2023. `install.sh` loads the native files once before it installs anything. It needs no administrator, changes no file of theirs and starts nothing. The program lies in `~/.local-zeros-alpha/install`, its sign-in in `~/.zeros-cli-alpha`. The same command again brings the newest version at once. `zeros uninstall` ends its service, removes the program and keeps the rest.
 
+On Windows the command is `irm https://raw.githubusercontent.com/Withso/zeros/main/install.ps1 | iex` in PowerShell, for Windows 10 (version 1809), Windows 11 and Windows Server 2019 or newer. The package is for x64; Windows 11 on ARM runs it as it is. `install.ps1` stops before it loads anything where Smart App Control is on, since Windows then blocks the parts that Microsoft doesn't know. It checks the signature with Windows' own OpenSSH from 8.2 on, or with the one that Git for Windows brings. The start file is a command file, `zeros.cmd`: Windows 11 runs no PowerShell script by default. `zeros setup` makes `zeros` work by its name through a file in `%LOCALAPPDATA%\Microsoft\WindowsApps`, which every account has in its PATH.
+
 `.github/workflows/alpha-packages.yml` builds them after each Alpha app, from the same commit, while `scripts/packages/alpha.json` says `"enabled": true`. The Relay’s address they have built in is `origin` in `apps/relay/deploy/alpha.json`; the workflow “Alpha Relay” prints it, and stops if the file names another. An empty one ends the build.
 
-1. Three machines build with `scripts/packages/build.mjs`. They don't have the key. The build fails if a package of an agent's maker, or one without its licence text, is inside. On Linux it also fails if a native file needs a newer glibc than that (`scripts/packages/native.mjs`), and for arm64 it compiles SQLite itself, because the file its package brings needs glibc 2.38.
-2. One job signs with `scripts/packages/sign.mjs`. It installs nothing, can't publish, and takes only builds of the same run and commit. The key (`ZEROS_PACKAGES_SIGNING_KEY`) has to belong to the public half in `install.sh`; otherwise nothing is signed and what is out stays valid. Start the workflow by hand to print that public half.
-3. `scripts/packages/try.sh` installs the signed packages on all three systems.
+1. Four machines build with `scripts/packages/build.mjs`. They don't have the key. The build fails if a package of an agent's maker, or one without its licence text, is inside. On Linux it also fails if a native file needs a newer glibc than that (`scripts/packages/native.mjs`), and for arm64 it compiles SQLite itself, because the file its package brings needs glibc 2.38.
+2. One job signs with `scripts/packages/sign.mjs`. It installs nothing, can't publish, and takes only builds of the same run and commit. The key (`ZEROS_PACKAGES_SIGNING_KEY`) has to belong to the public half in `install.sh` and `install.ps1`; otherwise nothing is signed and what is out stays valid. Start the workflow by hand to print that public half.
+3. `scripts/packages/try.sh` and, on Windows, `try.ps1` install the signed packages on all four systems. `node scripts/packages/try-own.mjs <new folder>` builds a checkout's own package with a key that is gone afterwards, for the same try in a pull request.
 4. `scripts/packages/publish.mjs` uploads them to the release `zeros-alpha`. Each file is named by its SHA-256, and one signed list for each system names the newest version, so nobody gets a mix. Three versions stay. An older one is never published over a newer one.
 
 Each installed host updates itself from there at night. `update-policy.json` can only switch that off (`{"enabled":false}`) or put it off until a date (`deferUntil`). The program follows GitHub's one forwarding to its file server and no other.
 
 **What an installed host loads besides:** the agents that somebody installs, from their makers, and Claude's library from npm, by Anthropic (`claudeLibraries` in `agent-releases.ts`). It comes with “Install” for Claude, or at the first chat where Claude is there already. Our package doesn't hold it, because we may not pass it on. Its version and `CLAUDE` move together.
 
-A lost or stolen key can't be exchanged quietly: everybody has to install again from an `install.sh` with a new public half.
+A lost or stolen key can't be exchanged quietly: everybody has to install again with an `install.sh` or `install.ps1` that has a new public half.
 
 These packages are for internal verification. Production admission stays disabled. Choose the build matching the target OS and architecture. The machine needs Git. Keep the login, host profile and workspaces outside the installation directory.
 
@@ -55,15 +57,15 @@ The target needs no separately installed Node, Bun, source checkout or build too
 "$INSTALL/zeros" host init --profile "$PROFILE"
 ```
 
-On Windows use a new absolute path on a fixed NTFS volume and follow the machine's PowerShell execution policy.
+On Windows use a new absolute path on a fixed NTFS volume. Both start files are command files, so PowerShell's execution policy doesn't matter.
 
 ```powershell
-& "$Package\install.ps1" $Install
-& "$Install\zeros.ps1" host doctor --json
-& "$Install\zeros.ps1" host init --profile $Profile
+& "$Package\install.cmd" $Install
+& "$Install\zeros" host doctor --json
+& "$Install\zeros" host init --profile $Profile
 ```
 
-The verified bootstrap includes its private Node executable, platform launcher, manager and Node license, and on Windows the program that starts services without a window. Use the installed `zeros` or `zeros.ps1` in place of `node "$INSTALL/zeros.cjs"` for every command below, including updates and uninstall. Host updates keep the bootstrap and its executable path. Replacing Node itself requires a new trusted bootstrap and a stopped service.
+The verified bootstrap includes its private Node executable, platform launcher, manager and Node license, and on Windows the program that starts services without a window. Use the installed `zeros` (on Windows `zeros.cmd`) in place of `node "$INSTALL/zeros.cjs"` for every command below, including updates and uninstall. Host updates keep the bootstrap and its executable path. Replacing Node itself requires a new trusted bootstrap and a stopped service.
 
 A package signs in to a Dev preview, which `--preview` names. With `ZEROS_PACKAGE_CHANNEL=alpha` and the public sign-in settings of the Alpha app (`VITE_CONTROL_PLANE_URL` and the four `AUTH_` values) the build has Alpha’s server built in instead: the program takes no `--preview` and keeps its login in `.zeros-cli-alpha`. Nothing on the target can change that. No other channel can be built.
 

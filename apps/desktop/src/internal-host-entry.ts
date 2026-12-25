@@ -13,6 +13,7 @@ import { runInternalHost } from "./engine/host/internal-launch";
 import { runInstalledRelay } from "./engine/host/installed-relay";
 import { manageMirrorService } from "./engine/host/mirror-service";
 import { runSetup } from "./engine/host/setup";
+import { pathWithGit } from "./engine/host/system-git";
 import { inviteRelayDevice, removeRelayRoom, runRelayHost } from "./engine/host/relay-host";
 import { nameCommands } from "./cli-name";
 import { wordsHere } from "./cli-place";
@@ -57,6 +58,8 @@ async function main(args: string[]) {
 }
 
 nameCommands();
+const path = pathWithGit();
+if (path !== undefined && path !== process.env.PATH) process.env.PATH = path;
 void withLastPreview(process.argv.slice(2), main).then(code => { process.exitCode = code; }, error => {
   console.error(fileProblem(error) ?? "Internal host command failed.");
   process.exitCode = 1;

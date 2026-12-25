@@ -24,39 +24,52 @@ exec "$base/node" --no-global-search-paths "$base/${script}" ${installing ? 'ins
 `;
 }
 
-function windowsLauncher(nodeHash, managerHash, releaseHash) {
-  const installing = !!releaseHash;
-  const script = installing ? "manager.cjs" : "zeros.cjs";
-  return `$ErrorActionPreference = 'Stop'
-${installing ? "if ($args.Count -ne 1) { throw 'Expected one installation path.' }" : ""}
-$runtime = [IO.Path]::Combine($PSScriptRoot, 'node.exe')
-$manager = [IO.Path]::Combine($PSScriptRoot, '${script}')
-function Confirm-ZerosFile($path, $digest) {
-  if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -or
-      (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $digest) {
-    throw 'Cannot verify the Zeros launcher.'
-  }
-}
-Confirm-ZerosFile $runtime '${nodeHash}'
-Confirm-ZerosFile $manager '${managerHash}'
-${installing ? `Confirm-ZerosFile ([IO.Path]::Combine($PSScriptRoot, 'release.json')) '${releaseHash}'` : ""}
-$options, $modules, $cache, $extensions = $env:NODE_OPTIONS, $env:NODE_PATH, $env:NODE_COMPILE_CACHE, $env:PATHEXT
-try {
-  $env:NODE_OPTIONS = $env:NODE_PATH = $env:NODE_COMPILE_CACHE = $null
-  # Windows PowerShell can open an unregistered extension without waiting for its exit code.
-  if (($extensions -split ';') -notcontains '.EXE') { $env:PATHEXT = ('.EXE;' + $extensions).TrimEnd(';') }
-  & $runtime --no-global-search-paths $manager ${installing ? 'install ($args[0]) $PSScriptRoot' : '@args'}
-  $status = $LASTEXITCODE
-  if ($null -eq $status) { throw 'Missing Zeros launcher status.' }
-} finally {
-  $env:NODE_OPTIONS, $env:NODE_PATH, $env:NODE_COMPILE_CACHE, $env:PATHEXT = $options, $modules, $cache, $extensions
-}
-${installing ? "" : `if ($status -eq 0 -and $args.Count -eq 1 -and $args[0] -ceq 'uninstall') {
-  Confirm-ZerosFile $runtime '${nodeHash}'
-  [IO.File]::Delete($runtime)
-}`}
-exit $status
-`;
+/**
+ * A command file, since Windows 11 runs no PowerShell script by default. `goto` to a label that isn't there ends the command file
+ * while its line goes on: Ctrl+C asks no "Terminate batch job", and the file can remove itself. The variables come back with
+ * that, so whoever has one that changes Node takes the way below it.
+ */
+export function windowsLauncher(nodeHash, managerHash, releaseHash) {
+  const script = releaseHash ? "manager.cjs" : "zeros.cjs", at = name => `"%zeros_here%\\${name}"`;
+  const run = `${at("node.exe")} --no-global-search-paths ${at(script)} ${releaseHash ? 'install "%~1" "%zeros_here%"' : "%*"}`;
+  // Uninstall leaves the two files that still run, and the folders with them.
+  // Windows may hold a program's file for a moment after its end.
+  const last = `((for /l %%i in (1,1,30) do @if exist ${at("node.exe")} (del /q ${at("node.exe")} >nul & if exist ${at("node.exe")} "%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul)) & ` +
+    `del /q ${at("zeros.cmd")} & rmdir "%zeros_here%" & (if "%zeros_name:~0,12%"==".local-zeros" rmdir "%zeros_base%") & ver >nul)`;
+  const names = ["NODE_OPTIONS", "NODE_PATH", "NODE_COMPILE_CACHE"];
+  return [
+    "@echo off",
+    "setlocal EnableExtensions DisableDelayedExpansion",
+    ...(releaseHash ? ['if "%~1"=="" goto :usage', 'if not "%~2"=="" goto :usage'] : []),
+    'for %%d in ("%~dp0.") do set "zeros_here=%%~fd"',
+    ...(releaseHash ? [] : ['for %%d in ("%~dp0..") do (set "zeros_base=%%~fd" & set "zeros_name=%%~nxd")']),
+    ...[["node.exe", nodeHash], [script, managerHash], ...(releaseHash ? [["release.json", releaseHash]] : [])].map(([name, hash]) => `call :verify ${at(name)} ${hash} ${hash} || goto :damaged`),
+    ...names.map(name => `if defined ${name} goto :clean`),
+    `goto :ended 2>nul || ${run}${releaseHash ? "" : ` && ((if not exist ${at(script)} ${last}) 2>nul)`}`,
+    // This way ends on the line that started the command, too: the file may be another one by then. `call` puts in the number that
+    // counts after the command, which `||` and whoever started the file need to have written out.
+    ":clean",
+    ...names.map(name => `set "${name}="`),
+    `${run}${releaseHash ? "" : ` && (if not exist ${at(script)} goto :gone)`} & call exit /b %%errorlevel%%`,
+    ...(releaseHash ? [] : [":gone", `goto :ended 2>nul || ${last} 2>nul`]),
+    ":verify",
+    'set "zeros_kind=%~a1"',
+    'if not "%zeros_kind:l=%"=="%zeros_kind%" exit /b 1',
+    'set "zeros_sum="',
+    `for /f "skip=1 delims=" %%h in ('%SystemRoot%\\System32\\certutil.exe -hashfile "%~1" SHA256') do if not defined zeros_sum set "zeros_sum=%%h"`,
+    // Two fingerprints, else the same one twice: while its Node or its program is being exchanged, the old one and the new one
+    // both count. The file stays as long as it was, since Windows reads on at the same byte where another file took its place.
+    ":match",
+    'if "%~2"=="" exit /b 1',
+    'if /i "%zeros_sum%"=="%~2" exit /b 0',
+    "shift /2",
+    "goto :match",
+    ":damaged",
+    ">&2 echo Cannot verify the Zeros launcher.",
+    "exit /b 1",
+    ...(releaseHash ? [":usage", ">&2 echo Expected one installation path.", "exit /b 1"] : []),
+    "",
+  ].join("\r\n");
 }
 
 export function standaloneFiles(folder, releaseHash, managerHash, digest) {
@@ -72,11 +85,11 @@ export function standaloneFiles(folder, releaseHash, managerHash, digest) {
   const files = [
     [windows ? "node.exe" : "node", runtime],
     ["NODE-LICENSE", license],
-    [windows ? "zeros.ps1" : "zeros", Buffer.from(launcher())],
+    [windows ? "zeros.cmd" : "zeros", Buffer.from(launcher())],
     ...(windows ? [["zeros-start.exe", windowsProgram("windows-start.cs", "zeros-start.exe", "winexe")]] : []),
   ];
   for (const [name, data] of files) writeFileSync(join(folder, name), data, { flag: "wx", mode: name === "NODE-LICENSE" ? 0o600 : 0o700 });
   const install = releaseHash ? Buffer.from(launcher(releaseHash)) : null;
-  if (install) writeFileSync(join(folder, windows ? "install.ps1" : "install"), install, { flag: "wx", mode: 0o700 });
+  if (install) writeFileSync(join(folder, windows ? "install.cmd" : "install"), install, { flag: "wx", mode: 0o700 });
   return { install, files: files.map(([name, data]) => ({ name, bytes: data.length, digest: digest(data) })) };
 }

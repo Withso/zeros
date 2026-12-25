@@ -12,6 +12,7 @@ import { spawn as pty } from "node-pty";
 import { changed, copiesIn, databases, failingProgram } from "./failing-version.mjs";
 import reasons from "./native-reasons.json" with { type: "json" };
 import steps from "./native-steps.json" with { type: "json" };
+import { inPowerShell } from "./windows-program.mjs";
 
 const require = createRequire(import.meta.url);
 const [phase, runId] = process.argv.slice(2);
@@ -24,12 +25,13 @@ const directories = windows ? [] : [
   ".zeros-host/running", ".zeros-host",
   ...(mac ? ["Library/LaunchAgents"] : [".config/systemd/user/default.target.wants", ".config/systemd/user", ".config/systemd", ".config"]),
 ].map(name => join(home, name));
-const launcher = join(install, windows ? "zeros.ps1" : "zeros");
+const launcher = join(install, windows ? "zeros.cmd" : "zeros");
 const node = join(install, windows ? "node.exe" : "node");
 const script = join(install, "zeros.cjs"), repo = join(work, "repo");
 const ps = join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
 const shell = windows ? ps : "/bin/sh";
 const prefix = windows ? ["-NoProfile", "-File"] : [];
+const started = args => windows ? inPowerShell(launcher, args) : [launcher, args];
 const PRESSED = "0.5.0";
 export const summary = { ok: false, step: "arguments" };
 
@@ -74,7 +76,7 @@ async function wait(check, ms = 90000, pause = 500) {
 
 function prompt(args, answers) {
   return new Promise((done, fail) => {
-    const child = pty(windows ? ps : launcher, [...(windows ? [...prefix, launcher] : []), ...args, "--profile", profile],
+    const child = pty(...started([...args, "--profile", profile]),
       { cwd: home, env: process.env, cols: 180 });
     const timer = setTimeout(() => { child.kill(); fail(Error("prompt deadline")); }, 120000);
     let output = "";
@@ -394,8 +396,8 @@ export async function verify(record = json(state), reconnect) {
     controller = await localTerminal(before);
     summary.terminal = true;
   }
-  const program = windows ? ps : launcher, updating = folder => [...(windows ? [...prefix, launcher] : []), "update", join(work, folder)];
-  const update = (folder, expected) => run(program, updating(folder), expected);
+  const updating = folder => started(["update", join(work, folder)]);
+  const update = (folder, expected) => run(...updating(folder), expected);
   mark("service update");
   const atFirst = databases(profile);
   update("second", 0);
@@ -429,7 +431,7 @@ export async function verify(record = json(state), reconnect) {
   summary.rolledBack = true;
   mark("killed rollback");
   const said = join(work, "updater.txt"), output = openSync(said, "w", 0o600);
-  const updater = spawn(program, updating("fourth"), { cwd: work, stdio: ["ignore", output, output], detached: !windows, windowsHide: true });
+  const updater = spawn(...updating("fourth"), { cwd: work, stdio: ["ignore", output, output], detached: !windows, windowsHide: true });
   closeSync(output);
   let exit;
   const ended = new Promise(done => updater.once("close", (code, signal) => { exit = code ?? signal; done(); }));
@@ -464,7 +466,7 @@ export function cleanup() {
     if (existsSync(join(profile, "unlock-key"))) host("unlock-key", "remove");
     assert.ok(!existsSync(join(profile, "unlock-key")));
     assert.ok(!existsSync(join(profile, "service.lock")));
-    run(windows ? ps : launcher, [...(windows ? [...prefix, launcher] : []), "uninstall"]);
+    run(...started(["uninstall"]));
     checkOwner(record);
     rmSync(base, { recursive: true, maxRetries: 3 });
   }
