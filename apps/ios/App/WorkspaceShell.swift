@@ -46,7 +46,7 @@ struct WorkspaceShell: View {
         }
     }
 
-    var body: some View {
+    private var places: some View {
         TabView(selection: chosen) {
             Tab(value: HomePlace.home) {
                 stack(.home) {
@@ -60,32 +60,13 @@ struct WorkspaceShell: View {
         }
         // The bar's chosen icon is blue otherwise. White as Apple's other icons in it.
         .tint(.white)
+    }
+
+    var body: some View {
+        places
         .sheet(item: $sheet) { item in
             switch item {
-            case .status(let key):
-                if let row = scope.workspaces.document(key) {
-                    NavigationStack {
-                        List {
-                            LabeledContent("Workspace", value: row.title ?? row.name)
-                            LabeledContent("Repository", value: row.repository)
-                                .accessibilityIdentifier("status-repository")
-                            switch row.state {
-                            case .known(let state): LabeledContent("State", value: state.rawValue.capitalized)
-                            case .unknown(let raw): LabeledContent("State", value: raw)
-                            }
-                            if let github = row.github, let number = github.prNumber {
-                                LabeledContent("Pull request", value: "#\(number)")
-                                if let state = github.prState { LabeledContent("PR state", value: state) }
-                                if let raw = github.prUrl, let url = URL(string: raw),
-                                   url.scheme == "https", url.host != nil {
-                                    Link("View pull request", destination: url)
-                                }
-                            }
-                        }
-                        .navigationTitle("Workspace status")
-                        .toolbar { Button("Done") { sheet = nil } }
-                    }
-                }
+            case .status(let key): if let row = scope.workspaces.document(key) { WorkspaceStatus(row: row) { sheet = nil } }
             }
         }
         // As on the board: the composer rises over Home, and sending opens the new session underneath.
@@ -369,6 +350,36 @@ private struct VisibleRead: Equatable {
 func sessionTitle(_ chat: CloudChatSummary) -> String {
     if case .string(let title) = chat.fields["title"], !title.isEmpty { return title }
     return String(localized: "Untitled session")
+}
+
+/// A workspace's state and its pull request, from its page and its chats.
+private struct WorkspaceStatus: View {
+    let row: CloudWorkspaceDocument
+    let close: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                LabeledContent("Workspace", value: row.title ?? row.name)
+                LabeledContent("Repository", value: row.repository)
+                    .accessibilityIdentifier("status-repository")
+                switch row.state {
+                case .known(let state): LabeledContent("State", value: state.rawValue.capitalized)
+                case .unknown(let raw): LabeledContent("State", value: raw)
+                }
+                if let github = row.github, let number = github.prNumber {
+                    LabeledContent("Pull request", value: "#\(number)")
+                    if let state = github.prState { LabeledContent("PR state", value: state) }
+                    if let raw = github.prUrl, let url = URL(string: raw),
+                       url.scheme == "https", url.host != nil {
+                        Link("View pull request", destination: url)
+                    }
+                }
+            }
+            .navigationTitle("Workspace status")
+            .toolbar { Button("Done") { close() } }
+        }
+    }
 }
 
 private struct WorkspaceSessions: View {
