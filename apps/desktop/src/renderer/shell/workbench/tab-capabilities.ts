@@ -24,11 +24,11 @@ export function availableWorkspaceTabs(
   tabs: WorkbenchTab[],
   project: (Pick<Project, "isGitRepository" | "originUrl"> & { repoRoot?: string }) | null,
   remoteUrl = project?.originUrl,
-  cloudPreview = false,
+  cloudDesign = false,
 ): WorkbenchTab[] {
   const reviewAvailable = isWorkspaceReviewAvailable(project, remoteUrl);
   const designAvailable = !isRemoteDestinationValue(project?.repoRoot) &&
-    (!isCloudWorkspace(project?.repoRoot) || cloudPreview);
+    (!isCloudWorkspace(project?.repoRoot) || cloudDesign);
   return visibleWorkbenchTabs(tabs).filter(
     (tab) => (tab.type !== "review" || reviewAvailable) && (tab.type !== "design" || designAvailable),
   );

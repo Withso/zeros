@@ -73,7 +73,7 @@ import { RepositorySwitcher, repositoryOriginUrl } from "./repository-switcher";
 import { useBrowserFloatEntries } from "../../features/browser/browser-float-store";
 import { activeBrowserDeckKeys, browserViewKey } from "./browser-deck-keys";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
-import { cloudDesignTarget } from "../../platform/bridge/direct-design";
+import { cloudDesignTarget, cloudDesignVisible } from "../../platform/bridge/direct-design";
 import { subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { adjacentNavigationIndex, navigationShortcutBlocked, resolveNavigationShortcut } from "../../shared/lib/navigation-shortcuts";
@@ -298,13 +298,18 @@ export function WorkbenchPane({
     activeProject?.repoRoot, activeProject?.originUrl ?? null, surfaceActive && !collapsed,
   );
   const cloudFolder = isCloudWorkspace(activeWorkspace?.path) ? activeWorkspace?.path : undefined;
+  const subscribeCloud = cloudFolder && surfaceActive ? subscribeCloudWorkspaces : noSubscription;
   const previewKey = React.useSyncExternalStore(
-    cloudFolder && surfaceActive ? subscribeCloudWorkspaces : noSubscription,
+    subscribeCloud,
     () => cloudFolder ? cloudDesignTarget(cloudFolder)?.key : undefined,
   );
+  const cloudDesign = React.useSyncExternalStore(
+    subscribeCloud,
+    () => !!cloudFolder && cloudDesignVisible(cloudFolder),
+  );
   const tabs = useMemo(
-    () => availableWorkspaceTabs(allTabs, activeProject, reviewRemoteUrl, !!previewKey),
-    [allTabs, activeProject, reviewRemoteUrl, previewKey],
+    () => availableWorkspaceTabs(allTabs, activeProject, reviewRemoteUrl, cloudDesign),
+    [allTabs, activeProject, reviewRemoteUrl, cloudDesign],
   );
   const storedActiveId = activeWorkspace
     ? migrateDesignPresentation(workbenchSlice, activeWorkspace.kind === "design" ? "design" : "code").activeId
