@@ -24,7 +24,7 @@ describe("the handover contract", () => {
     // Only a computer cuts a result and names its repositories.
     const theirs: Module = Object.fromEntries(Object.entries(server).filter(([name]) => !["agentHandoverResult", "agentHandoverRepositories"].includes(name)));
     for (const name of ["AGENT_HANDOVER_CONTEXT", "AgentChatPlaceSchema", "AgentHandoverSchema", "agentHandoverMessage", "AGENT_HANDOVER_REFUSALS"]) theirs[name] = document[name];
-    for (const name of ["AGENT_HANDOVER_OVER_ACTION", "agentHandoverOver"]) theirs[name] = over[name];
+    for (const name of ["AGENT_HANDOVER_OVER_ACTION", "AGENT_HANDOVER_OVER_LABEL", "agentHandoverOver"]) theirs[name] = over[name];
     expect(Object.keys(mirror).sort()).toEqual(Object.keys(theirs).sort());
     for (const [name, value] of Object.entries(mirror)) {
       if (typeof value === "function") expect(typeof theirs[name]).toBe("function");
