@@ -49,6 +49,14 @@ export async function runDesignWarningsSmoke({ page, check }) {
   await row.last().click();
   await expect(outline("pricing-start-copy")).toBeVisible();
   check("a click goes to the layer, the next one to the next", true);
+  const source = () => page.frameLocator('[data-design-frame="pricing.html"] iframe[data-design-document-ready]').first().locator("body").innerHTML();
+  const before = await source();
+  for (const key of ["ArrowRight", "ArrowLeft", "ArrowUp"]) await page.keyboard.press(key);
+  await expect(row.nth(await row.count() - 2)).toBeFocused();
+  await page.waitForTimeout(300);
+  check("arrow keys in the list go along it and never move the layer", await source() === before);
+  await page.keyboard.press("ArrowDown");
+  await expect(row.last()).toBeFocused();
 
   await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setViewport(id, { zoom: 0.35, panX: 3000, panY: 120 }), ID);
   await row.first().click();
@@ -75,6 +83,19 @@ export async function runDesignWarningsSmoke({ page, check }) {
 
   await ask("Hide the warnings");
   await expect(card).toHaveCount(0);
+  // The list opens over an open card, which makes way at once.
+  const styleCard = page.locator('[data-design-card="style"]');
+  await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setViewport(id, { zoom: 0.7, panX: 60, panY: 120 }), ID);
+  await page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first().locator('[data-oid="home-copy"]').waitFor();
+  await page.keyboard.press("s");
+  await expect(styleCard).toHaveCSS("opacity", "1");
+  await page.waitForTimeout(400);
+  const alone = (await styleCard.boundingBox()).x;
+  await ask("Show the warnings");
+  await expect.poll(async () => { const small = await styleCard.boundingBox(); return small.x + small.width <= (await card.boundingBox()).x; }).toBe(true);
+  await ask("Hide the warnings");
+  await expect.poll(async () => (await styleCard.boundingBox()).x).toBe(alone);
+  check("an open style card makes way for the list and comes back", true, String(alone));
   check("asked again, they are away", true);
 
   await page.goto(`${origin}/${HARNESS}?panelClosed&warnings`, { waitUntil: "networkidle" });
