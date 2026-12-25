@@ -57,11 +57,14 @@ export class DeviceRegistrations {
 
   constructor(private readonly deps: DeviceRegistrationDeps) {}
 
-  /** Registers this pairing unless that is done or under way. The answer is the first try's; later ones go on without it. */
-  start(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice): Promise<Outcome> {
+  /**
+   * Registers this pairing unless that is done or under way. The answer is the first try's; later ones go on without it.
+   * `named` hears the name that Zeros lists the computer under.
+   */
+  start(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, named?: (name: string) => void): Promise<Outcome> {
     const key = keyOf(owner, host), known = this.settled.get(key);
     if (known) return Promise.resolve(known);
-    return (this.runs.get(key) ?? this.run(key, host, owner, prove)).first;
+    return (this.runs.get(key) ?? this.run(key, host, owner, prove, named)).first;
   }
 
   /**
@@ -73,14 +76,14 @@ export class DeviceRegistrations {
     const key = keyOf(owner, host);
     this.runs.get(key)?.stop.abort();
     this.settled.delete(key);
-    return this.run(key, host, owner, prove, AGAIN_MS, AGAIN_TRIES).last;
+    return this.run(key, host, owner, prove, undefined, AGAIN_MS, AGAIN_TRIES).last;
   }
 
-  private run(key: string, host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, waits = RETRY_MS, most = TRIES): Run {
+  private run(key: string, host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, named?: (name: string) => void, waits = RETRY_MS, most = TRIES): Run {
     const stop = new AbortController();
     let answered!: (outcome: Outcome) => void;
     const first = new Promise<Outcome>(resolve => { answered = resolve; });
-    const last = this.keepTrying(host, owner, prove, stop.signal, answered, waits, most).then(outcome => {
+    const last = this.keepTrying(host, owner, prove, stop.signal, answered, waits, most, named).then(outcome => {
       if (this.runs.get(key) === run) this.runs.delete(key);
       if (stop.signal.aborted) return "later" as const;
       if (outcome === "listed" || outcome === "refused") this.settled.set(key, outcome);
@@ -134,19 +137,20 @@ export class DeviceRegistrations {
     this.settled.clear();
   }
 
-  private async keepTrying(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, answered: (outcome: Outcome) => void, waits: readonly number[], most: number): Promise<Outcome> {
+  private async keepTrying(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, answered: (outcome: Outcome) => void, waits: readonly number[], most: number, named?: (name: string) => void): Promise<Outcome> {
     let outcome: Outcome = "later";
     for (let tries = 0; tries < most && outcome === "later" && !signal.aborted && this.holds(owner); tries++) {
       if (tries) await (this.deps.wait ?? pause)(waits[Math.min(tries, waits.length) - 1]!, signal);
-      if (!signal.aborted) outcome = await this.once(host, owner, prove, signal).catch(() => "later" as const);
+      if (!signal.aborted) outcome = await this.once(host, owner, prove, signal, named).catch(() => "later" as const);
       answered(outcome);
     }
     answered(outcome);
     return outcome;
   }
 
-  private async once(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal): Promise<Outcome> {
+  private async once(host: RegisteredHost, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal, named?: (name: string) => void): Promise<Outcome> {
     const machine = await this.machineOf(host, owner);
+    if (machine && !signal.aborted) named?.(machine.name);
     // Not enrolled as far as this person can see, or they are not one of its people yet.
     if (!machine?.devices) return "later";
     const answer = await this.register(host, machine.machineId, owner, prove, signal).catch(() => "later" as const);

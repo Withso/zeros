@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentHandoverSchema, type AgentHandover } from "@zeros/protocol/agent-handover";
 import { handoverFrom, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverSent, type HandoverStopped } from "../../../shared/agent-handover";
-import { AgentHandoverControl, type HandoverHosts } from "../agent-handover-control";
+import { AgentHandoverControl, type HandoverHosts, handoverAlways } from "../agent-handover-control";
 
 const ACCOUNT = randomUUID(), THIS = randomUUID(), HOST = randomUUID(), AWAY = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), ORGANIZATION = randomUUID();
 const draft = (change: Partial<AgentHandoverDraft> = {}): AgentHandoverDraft => ({
@@ -174,6 +174,22 @@ describe("the way from the engine to another computer", () => {
     // A yes for once keeps nothing.
     order.length = 0; await sent({}, { agreed: true });
     expect(order).toEqual(["agent.handover"]);
+  });
+
+  it("keeps \"Always\" for work from Cloud only where that computer takes it, and opens nothing else with it", async () => {
+    const { hosts } = setup(), WEB = { projectId: randomUUID(), revision: 2, name: "Acme web" }, APP = { projectId: randomUUID(), revision: 1 }, { to } = draft();
+    if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+    const offered = (change: object = {}) => {
+      vi.mocked(hosts.read).mockResolvedValue({ ok: true, result: { setting: null, kind: "projects", projects: [WEB, { ...APP, name: "app" }], administrator: null, fromServer: true, fromComputers: true, repository: WEB, ...change } });
+      return handoverAlways(hosts, { to: { ...to, mode: "ask" } }, "server");
+    };
+    const { projectId, revision } = WEB, others = { agents: "always", cloud: false, computers: false, projects: [APP] };
+    for (const refused of [{ fromServer: false }, { repository: null }, { administrator: "disabled" }, { setting: others }]) expect(await offered(refused)).toBeNull();
+    const allowed = await offered();
+    expect(allowed?.name).toBe("Acme web");
+    vi.mocked(hosts.operate).mockRejectedValueOnce(new Error("away"));
+    await allowed!.save();
+    expect(hosts.operate).toHaveBeenCalledExactlyOnceWith(HOST, "hostAutomation.set", { kind: "host", hostId: HOST }, { setting: { agents: "always", cloud: true, computers: false, projects: [{ projectId, revision }] } });
   });
 
   it("hands work that it only carries to a computer that can tell it apart, and to no older one", async () => {

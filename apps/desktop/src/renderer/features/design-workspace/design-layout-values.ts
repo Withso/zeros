@@ -126,9 +126,13 @@ export interface DesignLayoutFieldOptions {
   disabled?: boolean;
 }
 
+const WHOLE_UNITS = new Set(["", "px", "deg", "%"]);
+
+/** Layout shows and writes whole pixels, degrees and percents. Half a rem, a
+ * quarter turn or a second and a half are real values and stay. */
 export function roundDesignLayoutValue(value: string): string {
   const numeric = parseDesignStyleNumericParts(value);
-  return numeric ? `${Math.round(numeric.number) || 0}${numeric.unit}` : value;
+  return numeric && WHOLE_UNITS.has(numeric.unit) ? `${Math.round(numeric.number) || 0}${numeric.unit}` : value;
 }
 
 /** A layer in flow inside a flex or grid parent: the parent's auto layout

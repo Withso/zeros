@@ -1,4 +1,4 @@
-import { AGENT_HANDOVER_REFUSALS } from "@zeros/protocol/agent-handover";
+import { agentHandoverEnded } from "@zeros/protocol/agent-handover";
 import type { LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
 import { HANDED_OVER_OPERATIONS, WorkspaceToolError, type ElsewhereAction, type WorkspaceAction, type WorkspaceBackend } from "@zeros/protocol/workspace-tools";
@@ -25,7 +25,6 @@ const SESSION_STATES: Readonly<Record<HandoutStanding["state"], "idle" | "workin
 };
 /** The chat's row reads them too (handover-presentation.ts). */
 const STOPPED: Readonly<Record<HandoutStop, string>> = { ended: "stopped", "person-since": "goes-on-for-a-person", over: "already-ended" };
-const ENDED: Partial<Record<HandoutStanding["state"], string>> = { stopped: "This work was stopped before it was done.", dropped: "This work was dropped before it began.", failed: "This work was cut off there before it was done." };
 const failed = ({ code, message, retryable }: HandedOverFailure) => new WorkspaceToolError(code, message, retryable);
 const refuse = (failure: HandedOverFailure | null) => { if (failure) throw failed(failure); };
 const NO_APP: HandedOverFailure = { code: "UNAVAILABLE", message: "Zeros has to be open on one of the person's devices to hand work over.", retryable: true };
@@ -126,15 +125,19 @@ export class HostElsewhere {
     const { hostId, work } = this.place(turn, sessionId), from = after ? work.findIndex(row => row.handoverId === after) + 1 : 0;
     if (after && !from) throw new WorkspaceToolError("NOT_FOUND", "Message not found.");
     const items: object[] = [];
-    let last = after ?? null;
+    let last = after ?? null, seen = 0;
     for (const { handoverId, sentAt } of work.slice(from, from + limit)) {
       const { state, reason, result } = this.told(await this.deps.handouts.state(turn.accountId, hostId, handoverId, null, 0, signal), this.nameOf(turn, hostId)), row = { messageId: handoverId, createdAt: sentAt, senderSessionId: sessionId };
       // What still runs has no end yet, and neither has what waits behind it.
       if (SESSION_STATES[state] !== "idle" && SESSION_STATES[state] !== "error") break;
-      items.push(result?.text ? { ...row, role: "agent", text: result.text, truncated: result.cut } : { ...row, role: "notice", text: reason ? AGENT_HANDOVER_REFUSALS[reason] : ENDED[state] ?? "It ended without an answer.", truncated: false });
+      const why = agentHandoverEnded(state, reason);
+      if (result?.text) items.push({ ...row, role: "agent", text: result.text, truncated: result.cut });
+      // What it had written until it was cut off is no answer.
+      if (why || !result?.text) items.push({ ...row, role: "notice", text: why ?? "It ended without an answer.", truncated: false });
       last = handoverId;
+      seen++;
     }
-    return { items, after: last, hasMore: from + items.length < work.length && items.length === limit };
+    return { items, after: last, hasMore: seen === limit && from + seen < work.length };
   }
 
   private async hand(turn: ElsewhereTurn, computer: string, to: HandoutDraft["to"], text: string, requestId: string, signal?: AbortSignal): Promise<{ state: string; workspaceId: string; chatId: string }> {

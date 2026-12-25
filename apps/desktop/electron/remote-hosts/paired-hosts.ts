@@ -80,6 +80,9 @@ export function selectedSsh(entry: PairedHost | PendingPairing) {
   return { ...target, expectedPin: sshPin, hostKeyAlias: entry.pairingAlias };
 }
 
+/** What a pairing on this Mac is saved under until its computer's own name is known. */
+export const LOCAL_LABEL = "This Mac";
+
 export const PAIRED_HOSTS_LIMIT = 64;
 export const PENDING_PAIRINGS_LIMIT = 16;
 
@@ -249,6 +252,11 @@ export class PairedHostStore {
     const hosts = [...store.hosts];
     hosts[index] = { ...hosts[index]!, lastSeen: update.lastSeen, grant: update.grant };
     this.write({ ...store, hosts }, hosts[index]!.carrier);
+  }
+
+  rename(hostId: string, label: string): void {
+    const store = this.read(), host = store.hosts.find(row => row.hostId === hostId);
+    if (host) this.write({ ...store, hosts: store.hosts.map(row => row === host ? { ...host, label } : row) }, host.carrier);
   }
 
   forget(hostId: string): PairedHost | undefined {

@@ -277,6 +277,7 @@ import { useDesignHistoryGeometryPreview, useDesignHistorySelection } from "./st
 import { useDesignFramePreparation } from "./state/use-design-frame-preparation";
 import { designBackgroundWork } from "./state/design-background-work";
 import { designSourceTiles } from "./design-source-tiles";
+import { designSourceVectorCache } from "./design-source-vector";
 import { activeDesignPreviewDemand, designPreviewCovers, designPreviewDemandItems, type DesignPreviewLevel } from "./state/design-frame-previews";
 import {
   useDesignFramePictured,
@@ -342,6 +343,7 @@ import {
   bindDesignCanvasWheel, designCameraActions, designCameraShortcut,
   panDesignViewport, wheelDesignViewport, zoomVisibleCanvas, type DesignZoomRequest,
 } from "./design-canvas-navigation";
+import { createDesignGestureEnd } from "./design-gesture-end";
 import { createDesignGestureFrameClock } from "./design-gesture-frame-clock";
 import { useDesignSavedEditing } from "./design-saved-editing";
 import {
@@ -447,6 +449,8 @@ const MIN_FRAME_WIDTH = 1;
 const MIN_FRAME_HEIGHT = 1;
 /** How long a dragged frame rests over another before that one goes live. */
 const DESIGN_NEST_DWELL_MS = 300;
+/** A scroll or pinch has ended after this much time without input. */
+const WHEEL_PAUSE_MS = 80;
 /** Chromium stops re-rasterizing magnified iframe textures at device fidelity
  * around 600% on Retina displays; viewport tiles take over from there. */
 const HIGH_RESOLUTION_ZOOM_THRESHOLD = 6;
@@ -1196,8 +1200,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     | null
   >(null);
   const wheelViewportRef = useRef<DesignViewport | null>(null);
+  /** Where the pointer is during a scroll, until its hover is resolved. */
+  const wheelPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const wheelPaintFrameRef = useRef<number | null>(null);
-  const wheelSettleTimerRef = useRef<number | null>(null);
   const wheelBoundsRef = useRef<DOMRect | null>(null);
   const armWheelStartRef = useRef<(() => void) | null>(null);
   // Main frames follow the display interval while a camera gesture is live.
@@ -1205,6 +1210,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     () => createDesignGestureFrameClock(() => wheelViewportRef.current !== null),
     [],
   );
+  const wheelEnd = useMemo(() => createDesignGestureEnd(WHEEL_PAUSE_MS), []);
   /** The transient camera zoom. Continued native input paints at the display
    * callback; direct actions flush it first. A wheel or pinch keeps the store
    * 80ms behind, so a gesture that
@@ -1219,16 +1225,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       window.cancelAnimationFrame(wheelPaintFrameRef.current);
       wheelPaintFrameRef.current = null;
     }
-    if (wheelSettleTimerRef.current !== null) {
-      window.clearTimeout(wheelSettleTimerRef.current);
-      wheelSettleTimerRef.current = null;
-    }
+    wheelEnd.cancel();
     wheelViewportRef.current = null;
     wheelBoundsRef.current = null;
     gestureFrameClock.stop();
     worldRef.current?.removeAttribute("data-design-camera-gesture");
     armWheelStartRef.current?.();
-  }, [gestureFrameClock]);
+  }, [gestureFrameClock, wheelEnd]);
   // A retained canvas may change workspace owner before an 80ms trackpad
   // settle fires. Never let that old gesture publish into a hidden owner.
   useEffect(
@@ -1493,6 +1496,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [active, frameTheme, gpuCanvas, previewCovers, previewItems, previewOwner],
   );
   useDesignFramePreviewDemand(previewDemand);
+  const directoryId = snapshot?.directoryId;
+  useEffect(() => active && workspaceId && directoryId ? designSourceVectorCache.show({ workspaceId, directoryId }) : undefined,
+    [active, directoryId, workspaceId]);
   // A zoom-in's first source paint would otherwise create the shared GPU
   // context inside that frame; create it in a quiet moment after opening.
   const sourceSurfacesAvailable = active && !!snapshot?.protocolCapability && !gpuCanvas;
@@ -1916,17 +1922,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   /** The camera is painted at once and saved when input rests. */
   const settleWheelSoon = useCallback(() => {
-    if (wheelSettleTimerRef.current !== null) window.clearTimeout(wheelSettleTimerRef.current);
-    wheelSettleTimerRef.current = window.setTimeout(() => {
-      wheelSettleTimerRef.current = null;
+    wheelEnd.touch(() => {
       const settled = wheelViewportRef.current;
       cancelPendingWheelGesture();
       if (settled && workspaceId) {
         paintDesignCanvasCamera(worldRef.current, settled, false);
         setViewport(workspaceId, settled, canvasPageOwner);
       }
-    }, 80);
-  }, [cancelPendingWheelGesture, canvasPageOwner, setViewport, workspaceId]);
+    });
+  }, [cancelPendingWheelGesture, canvasPageOwner, setViewport, wheelEnd, workspaceId]);
   const paintRoomRef = useRef<(camera: DesignViewport, last: boolean) => void>(() => {});
   paintRoomRef.current = (camera, last) => {
     if (!workspaceId) return;
@@ -7231,6 +7235,25 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [],
   );
 
+  /** Outlines the layer of a frame at a point of the window. */
+  const hoverFrameAt = useCallback(
+    (frame: DesignCanvasFrameWire, element: HTMLElement, { clientX, clientY }: { clientX: number; clientY: number }, deepest: boolean) => {
+      if (!workspaceId || !folder) return;
+      const bounds = element.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0) return;
+      canvasHoverLastRef.current = { workspaceId, folder, frame, element, clientX, clientY };
+      queueCanvasHover({
+        workspaceId,
+        folder,
+        frame,
+        x: ((clientX - bounds.left) * frame.width) / bounds.width,
+        y: ((clientY - bounds.top) * frame.height) / bounds.height,
+        deepest,
+      });
+    },
+    [folder, queueCanvasHover, workspaceId],
+  );
+
   const scheduleCanvasHover = useCallback(
     (event: React.PointerEvent<HTMLElement>, frame: DesignCanvasFrameWire) => {
       if (
@@ -7255,52 +7278,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
         return;
       }
-      const bounds = event.currentTarget.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) return;
-      canvasHoverLastRef.current = {
-        workspaceId,
-        folder,
-        frame,
-        element: event.currentTarget,
-        clientX: event.clientX,
-        clientY: event.clientY,
-      };
-      queueCanvasHover({
-        workspaceId,
-        folder,
-        frame,
-        x: ((event.clientX - bounds.left) * frame.width) / bounds.width,
-        y: ((event.clientY - bounds.top) * frame.height) / bounds.height,
-        deepest: event.metaKey || event.ctrlKey,
-      });
+      hoverFrameAt(frame, event.currentTarget, event, event.metaKey || event.ctrlKey);
     },
-    [active, folder, queueCanvasHover, workspaceId],
+    [active, folder, hoverFrameAt, workspaceId],
   );
-
-  // The hover target depends on the selection and on ⌘/Ctrl, so a pointer
-  // at rest resolves it again when either changes: after a double-click
-  // enters a layer, the child under the pointer is outlined at once. The
-  // point is measured again because the camera may have moved the frame.
-  const hoverSelectionKey = `${view.selectedFrame ?? ""}\u0000${view.frameSelected}\u0000${view.selectedNodeIds.join("\u0000")}`;
-  useEffect(() => {
-    const last = canvasHoverLastRef.current;
-    if (!last?.element.isConnected || gestureCancelRef.current || spacePressedRef.current || handToolRef.current) return;
-    const bounds = last.element.getBoundingClientRect();
-    if (
-      bounds.width <= 0 || bounds.height <= 0 ||
-      last.clientX < bounds.left || last.clientX > bounds.right ||
-      last.clientY < bounds.top || last.clientY > bounds.bottom
-    )
-      return;
-    queueCanvasHover({
-      workspaceId: last.workspaceId,
-      folder: last.folder,
-      frame: last.frame,
-      x: ((last.clientX - bounds.left) * last.frame.width) / bounds.width,
-      y: ((last.clientY - bounds.top) * last.frame.height) / bounds.height,
-      deepest: structurePressed,
-    });
-  }, [hoverSelectionKey, queueCanvasHover, structurePressed]);
 
   const clearCanvasHover = useCallback(
     (frame: DesignCanvasFrameWire) => {
@@ -7322,6 +7303,40 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     },
     [folder, workspaceId],
   );
+
+  // The hover target depends on the selection, on ⌘/Ctrl and on the camera,
+  // so a pointer at rest resolves it again when one of them changes: after a
+  // double-click enters a layer, the child under the pointer is outlined at
+  // once, and after a scroll the layer that came under it. The point is
+  // measured again because the camera may have moved the frame.
+  const hoverSelectionKey = `${view.selectedFrame ?? ""}\u0000${view.frameSelected}\u0000${view.selectedNodeIds.join("\u0000")}`;
+  const hoverAtRest = useLatestCallback(() => {
+    const last = canvasHoverLastRef.current, at = wheelPointerRef.current ?? last;
+    wheelPointerRef.current = null;
+    if (!at || !active || gestureCancelRef.current || spacePressedRef.current || handToolRef.current) return;
+    // The camera may have brought another frame under the pointer. A handle or
+    // outline over the frame counts as the frame itself.
+    const bounds = last?.element.getBoundingClientRect();
+    const element = document.elementFromPoint(at.clientX, at.clientY)?.closest<HTMLElement>("article[data-design-frame]:not([data-design-frame-playing])") ??
+      (last && bounds && at.clientX >= bounds.left && at.clientX <= bounds.right && at.clientY >= bounds.top && at.clientY <= bounds.bottom ? last.element : null);
+    if (last && element !== last.element) clearCanvasHover(last.frame);
+    const frame = element && (element === last?.element ? last.frame : preparedFrames.find((item) => item.file === element.dataset.designFrame));
+    if (frame) hoverFrameAt(frame, element, at, structurePressed);
+  });
+  useEffect(hoverAtRest, [hoverAtRest, hoverSelectionKey, structurePressed, view.panX, view.panY, view.zoom]);
+  // The pointer may move on before the scroll has ended, also to a panel,
+  // into a frame's own document or out of the window.
+  useEffect(() => {
+    const follow = (event: PointerEvent) => {
+      if (wheelPointerRef.current) wheelPointerRef.current = event.type === "pointerout" && !event.relatedTarget ? null : event;
+    };
+    window.addEventListener("pointermove", follow, true);
+    window.addEventListener("pointerout", follow, true);
+    return () => {
+      window.removeEventListener("pointermove", follow, true);
+      window.removeEventListener("pointerout", follow, true);
+    };
+  }, []);
 
   // Hand outlines nothing: a hover from before it goes at once, with any
   // sample still queued.
@@ -8684,6 +8699,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const bounds = wheelBoundsRef.current ??= viewport.getBoundingClientRect();
       const firstWheel = wheelViewportRef.current === null;
       wheelViewportRef.current = wheelDesignViewport(wheelViewportRef.current ?? view, event, bounds, bounds);
+      wheelPointerRef.current = event;
       gestureFrameClock.start();
       // Paint the first native response immediately. Deferring its commit can
       // keep the main frame one refresh behind the compositor for the gesture.

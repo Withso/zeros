@@ -61,13 +61,19 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * `operation-catalog`: the session may read which operations the host supports (remote-operation-catalog.ts).
  * `publish-requests`: a permission request may carry the pull request it is about (`RemotePublishRequestSchema` in
  * remote-github.ts), and Allow then carries what the device signed for it.
+ * `questions`: a question may carry its choices, and several may be asked at once (remote-questions.ts).
+ *
+ * One announcement names at most eight. A session may send a second one before it resumes; a host from before
+ * `questions` refuses that one alone, so what such a host needs stands in the first.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
-export const RemoteSessionCapabilitiesParamsSchema = z.object({ announce: z.array(capabilityName).min(1).max(8) }).strict();
-export const RemoteSessionCapabilitiesResultSchema = z.object({ accepted: z.array(RemoteSessionCapabilitySchema).max(8) }).strict();
+export const REMOTE_SESSION_CAPABILITIES_AT_ONCE = 8;
+export const REMOTE_SESSION_CAPABILITY_ROUNDS = 2;
+export const RemoteSessionCapabilitiesParamsSchema = z.object({ announce: z.array(capabilityName).min(1).max(REMOTE_SESSION_CAPABILITIES_AT_ONCE) }).strict();
+export const RemoteSessionCapabilitiesResultSchema = z.object({ accepted: z.array(RemoteSessionCapabilitySchema).max(REMOTE_SESSION_CAPABILITIES_AT_ONCE) }).strict();
 export type RemoteSessionCapabilitiesResult = z.infer<typeof RemoteSessionCapabilitiesResultSchema>;
 /** How long a controller waits for the answer before it carries on with nothing accepted. */
 export const REMOTE_SESSION_CAPABILITIES_WAIT_MS = 2_000;

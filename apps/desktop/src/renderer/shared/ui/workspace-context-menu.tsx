@@ -1,6 +1,6 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog } from "lucide-react";
+import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog, Users } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
@@ -57,6 +57,9 @@ export interface WorkspaceContextMenuProps {
   onRename?: () => void;
   /** Sidebar rows: "Open in new tab". */
   openInTab?: { label: string; onSelect: () => void };
+  /** A workspace on another computer: who else may use it. Omit when this person may not say. */
+  onShare?: () => void;
+  shareDisabledReason?: string | null;
   /** Opens the owning repository's settings; omit for folders and rows without a repository. */
   onOpenRepositorySettings?: () => void;
   /** The right-click target — wrapped as the menu trigger via `asChild`. */
@@ -92,6 +95,8 @@ export function WorkspaceContextMenu({
   continueDisabled = false,
   onRename,
   openInTab,
+  onShare,
+  shareDisabledReason,
   onOpenRepositorySettings,
   children,
   placement = "pointer",
@@ -100,6 +105,7 @@ export function WorkspaceContextMenu({
   const canCopyLink = useCanCopyLocalLink(workspace);
   const canCopyCloudLink = useCanCopyCloudWorkspaceLink(workspace);
   const folderWorkspace = isLocalMainWorkspace(workspace);
+  const remote = workspace.placement === "remote";
   const archiveInert = archiveDisabled || archiving;
   // Team sharing: a reader cannot set status or restart; only managers archive; anyone follows (but its Creator) and pins.
   const shared = useCloudFolderSharedDocument(workspace.path);
@@ -158,6 +164,8 @@ export function WorkspaceContextMenu({
 
   // Root folders have no engine workspace row to archive or change status.
   if (folderWorkspace && !canCopyLink && !openInTab) return <>{children}</>;
+  // Another computer keeps no status and has no link; without an action of its own there is nothing to open.
+  if (remote && !onShare) return <>{children}</>;
 
   return (
     <ContextMenu
@@ -197,7 +205,7 @@ export function WorkspaceContextMenu({
             <span>Rename…</span>
           </ContextMenuItem>
         )}
-        {!folderWorkspace && !reader && <ContextMenuSub>
+        {!folderWorkspace && !remote && !reader && <ContextMenuSub>
           <ContextMenuSubTrigger>
             <StatusIcon status={workspace.status} className="size-3.5" />
             <span>Set status</span>
@@ -235,6 +243,13 @@ export function WorkspaceContextMenu({
           >
             <Link />
             <span>Copy link</span>
+          </ContextMenuItem>
+        )}
+
+        {onShare && (
+          <ContextMenuItem disabledReason={shareDisabledReason} onSelect={onShare}>
+            <Users />
+            <span>Share…</span>
           </ContextMenuItem>
         )}
 

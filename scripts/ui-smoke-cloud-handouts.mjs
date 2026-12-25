@@ -45,6 +45,16 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     await expect(box).toBeFocused();
     check(`One click allows it once, and the message box has the keyboard again in ${theme}`, (await told("calls")).join() === "first:true");
 
+    await drive("ask", [{ id: "project", always: "Acme web" }]);
+    const always = card.getByRole("button", { name: "Always allow in Acme web" });
+    await expect(always).toBeVisible();
+    await expect(no).toBeFocused();
+    await shoot(`always-${theme}`);
+    await always.click();
+    await expect(card).toHaveCount(0);
+    await drive("ask", []);
+    check(`They can allow the project for good, with No still first in ${theme}`, (await told("calls")).join() === "first:true,project:always");
+
     // Two at once: the press for the first is still on its way.
     await drive("ask", [{ id: "one" }, { id: "two", text: "Delete the old results." }]);
     await drive("answer", null);
@@ -58,11 +68,11 @@ export async function runCloudHandoutsSmoke({ page, harnessBase, check }) {
     await expect(card).toContainText("Delete the old results.");
     await page.keyboard.down("Enter"); await page.keyboard.down("Enter"); await page.keyboard.up("Enter");
     await expect(no).toBeFocused();
-    expect((await told("calls")).slice(1)).toEqual(["one:true"]);
+    expect((await told("calls")).slice(2)).toEqual(["one:true"]);
     await armed();
     await page.keyboard.press("Enter");
     await expect(card).toHaveCount(0);
-    check(`The second question waits for the first, and a held Enter doesn't answer it in ${theme}`, (await told("calls")).slice(1).join() === "one:true,two:false");
+    check(`The second question waits for the first, and a held Enter doesn't answer it in ${theme}`, (await told("calls")).slice(2).join() === "one:true,two:false");
 
     for (const [refused, words] of [
       ["document", "The question on tower was a different one. Read it again, then answer."],

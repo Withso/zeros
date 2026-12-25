@@ -386,6 +386,12 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     expect(await studio.reports({ ...asking, handoverId: id() })).toMatchObject({ status: 404 });
   });
 
+  it.each(["no-access", "unanswered"] as const)("keeps why work failed there when its computer says %s", async reason => {
+    const handoverId = await running();
+    expect(await studio.reports(studio.next(handoverId, { state: "failed", chat: CHAT, reason }))).toEqual(TAKEN);
+    expect(await read(handoverId)).toMatchObject({ state: "failed", refusal: { reason, message: protocol.AGENT_HANDOVER_REFUSALS[reason] }, chat: CHAT, result: null });
+  });
+
   it("asks a computer that was away where each piece of work stands, and never offers it as new", async () => {
     const handoverId = await running();
     const away = () => pool.query("UPDATE agent_handover_computers SET asked_at=clock_timestamp()-interval '3 minutes' WHERE machine_id=$1", [studio.machineId]);
@@ -551,12 +557,12 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
 
   // ── What ends it ──
 
-  it.each<[string, () => Promise<unknown>]>([
-    ["the person's role", () => pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [f.viewer.id])],
-    ["the person's place in the organization", () => pool.query("DELETE FROM organization_members WHERE user_id=$1", [f.viewer.id])],
-    ["the chat", () => pool.query("UPDATE cloud_v2_chats SET deleted_at=clock_timestamp() WHERE workspace_id=$1", [f.workspace.id])],
-    ["the person's place on that computer", () => pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1 AND user_id=$2", [studio.machineId, f.viewer.id])],
-  ])("goes no further without %s, wherever it is on its way", async (what, end) => {
+  it.each<[string, () => Promise<unknown>, string, string, string | null]>([
+    ["the person's role", () => pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [f.viewer.id]), "failed", "refused", "no-access"],
+    ["the person's place in the organization", () => pool.query("DELETE FROM organization_members WHERE user_id=$1", [f.viewer.id]), "failed", "refused", "no-access"],
+    ["the chat", () => pool.query("UPDATE cloud_v2_chats SET deleted_at=clock_timestamp() WHERE workspace_id=$1", [f.workspace.id]), "dropped", "dropped", null],
+    ["the person's place on that computer", () => pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1 AND user_id=$2", [studio.machineId, f.viewer.id]), "failed", "refused", "no-access"],
+  ])("goes no further without %s, wherever it is on its way", async (what, end, ran, waited, reason) => {
     await pool.query("INSERT INTO remote_machine_people(machine_id,user_id) VALUES($1,$2)", [studio.machineId, f.creator.id]);
     const begun = await running(), answered = await asked();
     await phone.says("yes");
@@ -568,13 +574,13 @@ const signature = (message: string | Uint8Array, key: KeyObject) => sign(null, B
     if (what !== "the person's role") expect(await phone.sees()).toEqual({ questions: [], elsewhere: [] });
     expect((await phone.says("yes", question)).status).toBe(what === "the person's role" ? 403 : 404);
     expect((await studio.asks()).items).toEqual([]);
-    expect((await pool.query("SELECT id,state,document,may_have_started FROM agent_handovers ORDER BY created_at")).rows).toEqual([
-      ...[begun, answered].map(each => ({ id: each, state: "dropped", document: null, may_have_started: true })),
-      ...[document, waits].map(each => ({ id: each, state: "dropped", document: null, may_have_started: false })),
+    expect((await pool.query("SELECT id,state,reason,document,may_have_started FROM agent_handovers ORDER BY created_at")).rows).toEqual([
+      { id: begun, state: ran, reason, document: null, may_have_started: true }, { id: answered, state: waited, reason, document: null, may_have_started: true },
+      ...[document, waits].map(each => ({ id: each, state: waited, reason, document: null, may_have_started: false })),
     ]);
     const word = studio.next(begun, { state: "done", chat: CHAT, result: { text: "Late", cut: false } });
     expect(await studio.reports(word)).toEqual(TAKEN);
-    expect(await row(begun)).toMatchObject({ state: "dropped", result: null });
+    expect(await row(begun)).toMatchObject({ state: ran, reason, result: null });
   });
 
   it("carries nothing while connections are paused, and goes on where it was afterwards", async () => {
