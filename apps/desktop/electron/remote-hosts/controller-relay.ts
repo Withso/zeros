@@ -9,6 +9,8 @@ import { remoteHostStateOf, type RemoteHostEvidence } from "./connection-state";
 import type { AdmittedChannel, ControllerRelay } from "./controller";
 import type { PairedHost } from "./paired-hosts";
 import { latestRelayCertificate, openDevRelay, RelayOpenError, relaySend, type RelayConnection } from "./relay-carrier";
+import { logHungUp } from "./connection-log";
+import { isPushed } from "./pushed-frames";
 import { DevRelayInvitations, relayRecord, type Options } from "./controller-invitations";
 
 type Admission = Parameters<ControllerRelay["admit"]>[0];
@@ -34,7 +36,18 @@ class SessionReader {
   constructor(private readonly host: PairedHost) {}
 
   readonly receive = (bytes: Uint8Array, lane: "control" | "bulk") => {
-    const frame = decodeRelayFrame(bytes) as Record<string, unknown>;
+    let frame: Record<string, unknown> | undefined;
+    try {
+      frame = decodeRelayFrame(bytes) as Record<string, unknown>;
+      this.take(frame, bytes, lane);
+    } catch (error) {
+      // The carrier ends the connection for whatever is thrown here.
+      logHungUp(this.host.hostId, this.terminal ? "access-ended" : frame ? "relay-frame" : "bad-frame", frame?.type);
+      throw error;
+    }
+  };
+
+  private take(frame: Record<string, unknown>, bytes: Uint8Array, lane: "control" | "bulk"): void {
     if (this.waiting) {
       check(lane === "control");
       const resolve = this.waiting;
@@ -58,9 +71,9 @@ class SessionReader {
     }
     if (frame.type === "result") {
       check(typeof frame.id === "string" && this.urgent.delete(frame.id) === (lane === "control"));
-    } else check((frame.type === "event" || frame.type === "grant" || frame.type === "access") && lane === "bulk");
+    } else check(isPushed(frame.type) && lane === "bulk");
     this.output(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
-  };
+  }
 
   async exchange(link: RelayConnection, frame: unknown, transcript?: string) {
     check(!link.closed && !this.waiting && !this.live);

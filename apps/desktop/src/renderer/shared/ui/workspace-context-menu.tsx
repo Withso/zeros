@@ -7,6 +7,7 @@ import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creato
 import { setCloudWorkspaceKept, useCloudKeepDocument } from "../../state/cloud-retention";
 import { setCloudWorkspaceSharingFlag } from "../../state/team-sharing-actions";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { NOT_CONNECTED, setRemoteWorkspaceStatus, useRemoteChange } from "../../state/use-remote-change";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
 import {
   copyCloudWorkspaceLink,
@@ -55,6 +56,8 @@ export interface WorkspaceContextMenuProps {
    *  cannot rename the workspace. Runs after the menu has closed, so the field
    *  keeps focus. */
   onRename?: () => void;
+  /** Shows the item without its action, and says why. */
+  renameDisabledReason?: string | null;
   /** Sidebar rows: "Open in new tab". */
   openInTab?: { label: string; onSelect: () => void };
   /** A workspace on another computer: who else may use it. Omit when this person may not say. */
@@ -94,6 +97,7 @@ export function WorkspaceContextMenu({
   onContinue,
   continueDisabled = false,
   onRename,
+  renameDisabledReason,
   openInTab,
   onShare,
   shareDisabledReason,
@@ -106,6 +110,7 @@ export function WorkspaceContextMenu({
   const canCopyCloudLink = useCanCopyCloudWorkspaceLink(workspace);
   const folderWorkspace = isLocalMainWorkspace(workspace);
   const remote = workspace.placement === "remote";
+  const remoteStatus = useRemoteChange(workspace.path, "workspace.setStatus");
   const archiveInert = archiveDisabled || archiving;
   // Team sharing: a reader cannot set status or restart; only managers archive; anyone follows (but its Creator) and pins.
   const shared = useCloudFolderSharedDocument(workspace.path);
@@ -119,8 +124,9 @@ export function WorkspaceContextMenu({
   };
   const setStatus = (status: WorkspaceStatus) => {
     if (status === workspace.status) return;
-    void workspaceSetStatus({ workspaceId: workspace.id, status })
-      .then(() => notifyWorkspacesChanged(workspace.repoSlug))
+    void (remote
+      ? setRemoteWorkspaceStatus(workspace.path, status)
+      : workspaceSetStatus({ workspaceId: workspace.id, status }).then(() => notifyWorkspacesChanged(workspace.repoSlug)))
       .catch((err: unknown) => {
         toast.error(
           err instanceof Error ? err.message : "Couldn't update status",
@@ -164,8 +170,6 @@ export function WorkspaceContextMenu({
 
   // Root folders have no engine workspace row to archive or change status.
   if (folderWorkspace && !canCopyLink && !openInTab) return <>{children}</>;
-  // Another computer keeps no status and has no link; without an action of its own there is nothing to open.
-  if (remote && !onShare) return <>{children}</>;
 
   return (
     <ContextMenu
@@ -199,13 +203,19 @@ export function WorkspaceContextMenu({
             {(!folderWorkspace || canCopyLink) && <ContextMenuSeparator />}
           </>
         )}
-        {!folderWorkspace && onRename && (
-          <ContextMenuItem onSelect={() => { renameRequested.current = true; }}>
+        {!folderWorkspace && (onRename || renameDisabledReason) && (
+          <ContextMenuItem disabledReason={renameDisabledReason} onSelect={() => { renameRequested.current = true; }}>
             <Pencil />
             <span>Rename…</span>
           </ContextMenuItem>
         )}
-        {!folderWorkspace && !remote && !reader && <ContextMenuSub>
+        {remoteStatus === "not-connected" && (
+          <ContextMenuItem disabledReason={NOT_CONNECTED}>
+            <StatusIcon status={workspace.status} className="size-3.5" />
+            <span>Set status</span>
+          </ContextMenuItem>
+        )}
+        {!folderWorkspace && (!remote || remoteStatus === "yes") && !reader && <ContextMenuSub>
           <ContextMenuSubTrigger>
             <StatusIcon status={workspace.status} className="size-3.5" />
             <span>Set status</span>

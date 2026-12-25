@@ -11,8 +11,8 @@ import { MAC_DIRECT_READ_OPS, type CloudReadDialReply, type CloudReadRelayReason
 const DIAL_BUDGET_MS = 10_000;
 /** A request is not sent this close to the socket's deadline: it would only be resent when the socket closes. */
 const EXPIRY_MARGIN_MS = 5_000;
-/** A request unanswered this long makes main ping the socket; no pong in PROBE_TIMEOUT_MS ends it, and its requests
- * go over the relay. A changed network otherwise leaves a dead socket open until its deadline. */
+/** A request unanswered this long makes main ping the socket; no pong and no byte in PROBE_TIMEOUT_MS ends it, and its
+ * requests go over the relay. A changed network otherwise leaves a dead socket open until its deadline. */
 const STALL_MS = 5_000;
 /** A GitHub PR read on the VM unanswered this long is dropped, and its parts read the way they did before. */
 export const DIRECT_GITHUB_TIMEOUT_MS = 8_000;
@@ -44,6 +44,8 @@ export interface ReadSocket {
   on(event: "message", listener: (data: unknown, binary: boolean) => void): unknown;
   on(event: "close", listener: (code?: number) => void): unknown;
   ping?(): void;
+  /** Bytes read from the connection so far, those of an unfinished message included. */
+  received?(): number;
 }
 export interface DirectReadDeps {
   /** A separate instance with its own grants, links and allowlist. */
@@ -496,18 +498,25 @@ export class DirectReads {
     link.stall.unref?.();
   }
   /** Ping once; no pong in PROBE_TIMEOUT_MS ends the socket. It runs to its end even when the reads that started it are
-   * answered or cancelled, so a socket that went silent is never handed back as open. */
+   * answered or cancelled, so a socket that went silent is never handed back as open. A pong waits behind the reply
+   * already on its way, so on a slow line arriving bytes give it another PROBE_TIMEOUT_MS. */
   private probe(link: Link): void {
     const socket = link.socket;
     if (!socket?.ping || link.probe) return;
-    link.probe = setTimeout(() => {
-      link.probe = undefined;
-      if (link.socket !== socket) return;
-      this.deps.log(`probe_timeout ws=${link.workspaceId.slice(0, 8)}`);
-      socket.terminate();
-      this.closed(link, PROBE_TIMEOUT_CLOSE);
-    }, PROBE_TIMEOUT_MS);
-    link.probe.unref?.();
+    let received = socket.received?.() ?? 0;
+    const wait = () => {
+      link.probe = setTimeout(() => {
+        link.probe = undefined;
+        if (link.socket !== socket) return;
+        const now = socket.received?.() ?? 0;
+        if (now > received) { received = now; wait(); return; }
+        this.deps.log(`probe_timeout ws=${link.workspaceId.slice(0, 8)}`);
+        socket.terminate();
+        this.closed(link, PROBE_TIMEOUT_CLOSE);
+      }, PROBE_TIMEOUT_MS);
+      link.probe.unref?.();
+    };
+    wait();
     try { socket.ping(); } catch { /* Closing already: its close event resends. */ }
   }
 

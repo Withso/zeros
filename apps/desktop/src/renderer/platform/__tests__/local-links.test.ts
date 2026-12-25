@@ -51,6 +51,21 @@ describe("Local link native boundary", () => {
     off();
   });
 
+  it("marks what a computer link names, and drops one of another channel", async () => {
+    let fromSystem!: (value: unknown) => void;
+    state.listen.mockImplementation(async (_name, handler) => { fromSystem = handler; return vi.fn(); });
+    state.invoke.mockImplementation(async (name) => name === "app_info" ? { channel: "dev" } : null);
+    const { onLocalNavigation } = await import("../local-links");
+    const handler = vi.fn();
+    const off = await onLocalNavigation(handler), path = "computer/11111111-1111-4111-8111-111111111111/w/22222222-2222-4222-8222-222222222222";
+    fromSystem(`zeros-alpha://${path}`);
+    fromSystem(`zeros-dev://${path}?prompt=hello`);
+    fromSystem(`zeros-dev://${path}`);
+    await vi.waitFor(() => expect(handler).toHaveBeenCalled());
+    expect(handler.mock.calls).toEqual([[{ kind: "remote", destination: "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", fromLink: true }]]);
+    off();
+  });
+
   it("delivers a channel's Create link and drops a foreign one", async () => {
     state.native = false;
     state.invoke.mockResolvedValue({ channel: "dev" });

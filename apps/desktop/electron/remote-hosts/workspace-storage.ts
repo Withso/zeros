@@ -16,7 +16,7 @@ import {
 const HISTORY_LIMIT = 32;
 const HISTORY_BYTES = 8 * 1024 * 1024;
 const HISTORY_AGE_MS = 30 * 24 * 60 * 60_000;
-const queueName = /^workspace-queue-([a-f0-9]{64})\.sealed$/;
+const queueName = /^workspace-(queue|removed)-([a-f0-9]{64})\.sealed$/;
 /** Present once the person turned saving off. Then nothing is saved or opened. */
 const HISTORY_OFF = "workspace-history-off";
 const HISTORY = "workspace-saved-history-";
@@ -56,6 +56,8 @@ const failed = z.array(draft).refine(items => new Set(items.map(item => item.ope
 const choice = z.string().min(1).max(128).nullable().optional();
 const prompt = draft.extend({ modeId: choice, modelId: choice });
 type Prompt = z.infer<typeof prompt>;
+/** Taken back here, and their computer doesn't know yet. */
+const removed = z.array(z.strictObject({ operationId: prompt.shape.operationId, target }));
 const ORDER = ["waiting", "uncertain", "unsent"] as const;
 const row = prompt.extend({ state: z.enum(ORDER), receiptHeld: z.literal(true).optional(), target })
   .refine(item => item.state === "unsent" ? !item.receiptHeld : item.state === "uncertain" || !!item.receiptHeld);
@@ -253,6 +255,10 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
   dismissUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
+  /** Takes back a message that may be on its computer, which is to hear of it. */
+  removeUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
+  removed(scope: RemoteScope): Promise<readonly string[]>;
+  settleRemoved(scope: RemoteScope, operationId: string): Promise<void>;
   retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
   failedDrafts(scope: RemoteScope): Promise<readonly Draft[]>;
   dismissFailedDraft(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
@@ -316,7 +322,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       return value;
     },
   });
-  function record(scope: WorkspaceScope, kind: "queue" | "history" | "failed") {
+  function record(scope: WorkspaceScope, kind: "queue" | "history" | "failed" | "removed") {
     const scopeKey = workspaceScopeKey(scope);
     if (kind !== "history" && scope.placement !== "remote") throw unavailable();
     const owner = kind === "history" || scope.placement !== "remote" ? scopeKey : promptQueueKey(scope);
@@ -334,7 +340,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
   }
 
   async function editList<T, R>(
-    scope: RemoteScope, kind: "queue" | "failed", schema: z.ZodType<T[]>, edit: (items: T[]) => R | Promise<R>,
+    scope: RemoteScope, kind: "queue" | "failed" | "removed", schema: z.ZodType<T[]>, edit: (items: T[]) => R | Promise<R>,
     writable?: () => boolean, room?: number,
   ) {
     const entry = record(scope, kind);
@@ -371,12 +377,12 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     chats: host => protect(async () => {
       const chats: { workspaceId: string; chatId: string }[] = [];
       for (const name of readdirSync(root)) {
-        const key = queueName.exec(name)?.[1];
+        const [, kind, key] = queueName.exec(name) ?? [];
         const value = key && readPrivateFile(path.join(root, name));
-        if (!key || !value) continue;
+        if (!kind || !key || !value) continue;
         try {
-          const { workspaceId, chatId } = rows.parse((await decode(key, value)).data)[0]!.target;
-          if (keyOf("queue", promptQueueKey({ ...host, workspaceId, chatId })) === key) chats.push({ workspaceId, chatId });
+          const { workspaceId, chatId } = (kind === "queue" ? rows : removed).parse((await decode(key, value)).data)[0]!.target;
+          if (keyOf(kind, promptQueueKey({ ...host, workspaceId, chatId })) === key && !chats.some(chat => chat.chatId === chatId && chat.workspaceId === workspaceId)) chats.push({ workspaceId, chatId });
         } catch (error) {
           if (error instanceof WorkspaceStorageError && error.code === "locked") throw error;
         }
@@ -454,6 +460,19 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       items.splice(items.indexOf(sent), 1);
       return true;
     }, writable)),
+    removeUncertain: (scope, id, writable) => protect(() => update(scope, async items => {
+      const sent = uncertain(items, id);
+      if (!sent) return false;
+      // First what its computer has to hear, then what stands here.
+      await editList(scope, "removed", removed, rows => { if (!rows.some(row => row.operationId === id)) rows.push({ operationId: id, target: sent.target }); }, writable);
+      items.splice(items.indexOf(sent), 1);
+      return true;
+    }, writable)),
+    removed: scope => protect(() => editList(scope, "removed", removed, rows => rows.map(row => row.operationId))),
+    settleRemoved: (scope, id) => protect(() => editList(scope, "removed", removed, rows => {
+      const index = rows.findIndex(row => row.operationId === id);
+      if (index >= 0) rows.splice(index, 1);
+    })),
     retainFailedDraft: (scope, id) => protect(() => update(scope, async items => {
       const sent = items.find(item => item.operationId === id);
       if (!sent?.receiptHeld) return;

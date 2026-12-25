@@ -3,8 +3,9 @@ import type { RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
 import type { RemoteSignedText } from "@zeros/protocol/remote-directory";
 import {
   remoteGithubIntent, RemoteGithubReplySchema, remoteGithubSigned, remotePullRequestText,
-  type RemoteGithubReply, type RemoteGithubRequest, type RemotePullRequest, type RemoteSignedIntent,
+  type RemoteGithubReply, type RemoteGithubRequest, type RemoteGithubUseReply, type RemotePullRequest, type RemoteSignedIntent,
 } from "@zeros/protocol/remote-github";
+import type { z } from "zod";
 import { canonicalRemoteJson } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
@@ -13,12 +14,12 @@ import { TransferStopped, type PublishBinding, type TransferStop } from "./publi
 
 type Transfer = Extract<CheckoutWrite, { operation: "git.push" | "git.fetch" }>;
 type Github = Extract<PublishBinding["target"], { kind: "github" }>;
-type Ask = (request: RemoteSignedText) => Promise<Buffer>;
+export type AskGithub = (request: RemoteSignedText) => Promise<Buffer>;
 type Refusal = RemoteAuthorityRefusal | "capability-not-granted" | TransferStop;
 const MAX_REPLY = 4096;
 
-export function askGithubAt(origin: string, fetcher = fetch): Ask {
-  const url = new URL(origin + "/v1/remote-hosts/github-access");
+export function askGithubAt(origin: string, fetcher = fetch, route: "github-access" | "github-use" = "github-access"): AskGithub {
+  const url = new URL(origin + "/v1/remote-hosts/" + route);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("GitHub access requires HTTPS");
   return async signed => {
@@ -44,7 +45,7 @@ export function askGithubAt(origin: string, fetcher = fetch): Ask {
 
 // The route emits compact JSON. Mask the token before decoding any metadata, so
 // the raw credential never becomes an immutable JavaScript string on the host.
-function decode(bytes: Buffer) {
+export function decodeGithubReply<Reply extends RemoteGithubReply | RemoteGithubUseReply>(bytes: Buffer, schema: z.ZodType<Reply>) {
   const field = '"token":"';
   const key = bytes.indexOf(field);
   const start = key + field.length;
@@ -56,9 +57,9 @@ function decode(bytes: Buffer) {
     bytes.fill(120, start, end);
   }
   try {
-    const parsed = RemoteGithubReplySchema.safeParse(JSON.parse(bytes.toString("utf8")));
+    const parsed = schema.safeParse(JSON.parse(bytes.toString("utf8")));
     if (!parsed.success) return;
-    if (parsed.data.state !== "token") return parsed.data;
+    if (parsed.data.state !== "token") return parsed.data as Exclude<Reply, { state: "token" }>;
     if (!token || !token.every(c => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 45 || c === 46 || c === 95)) return;
     const result = { state: "token" as const, token, expiresInMs: parsed.data.expiresInMs };
     token = undefined;
@@ -73,7 +74,7 @@ export class HostGithubAccess {
     signer: RemoteDeviceSigner;
     deviceKey(controllerId: string): string | undefined;
     project(repositoryId: string): string | null;
-    ask: Ask;
+    ask: AskGithub;
     /** One line for each push, fetch or pull request that stops: where, why, and after how long. Never the access, a URL, a name or Git's text. */
     log?: (line: string) => void;
   }) {}
@@ -120,7 +121,7 @@ export class HostGithubAccess {
       try {
         const bytes = await this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16),
           signature: signer.sign(remoteGithubSigned("request", payload)) });
-        try { reply = decode(bytes); } finally { bytes.fill(0); }
+        try { reply = decodeGithubReply(bytes, RemoteGithubReplySchema); } finally { bytes.fill(0); }
       } catch { return refused("github-unavailable"); }
       if (!reply) return refused("github-unavailable");
       if (reply.state === "pull-request" || (reply.state === "refused" && reply.reason.startsWith("pull-request"))) return refused("github-unavailable");
@@ -161,7 +162,7 @@ export class HostGithubAccess {
       const bytes = await this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16),
         signature: signer.sign(remoteGithubSigned("request", payload)) });
       try {
-        const reply = decode(bytes);
+        const reply = decodeGithubReply(bytes, RemoteGithubReplySchema);
         if (reply?.state === "token") reply.token.fill(0);
         return reply && reply.state !== "token" ? reply : null;
       } finally { bytes.fill(0); }

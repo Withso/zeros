@@ -19,7 +19,7 @@ import type { CloudV2PromptSignals } from "./prompt-signals.js";
 const HOLD_MS = 25_000, PROJECTS = 200;
 const StateSchema = z.enum(["idle", "working", "needs_answer", "error"]);
 type ChatState = { state: z.infer<typeof StateSchema>; revision: string };
-export type HandoverPlace = { id: string; name: string; personal: boolean; agents: CloudV2Agent[]; projects: { projectId: string; name: string }[] };
+export type HandoverPlace = { id: string; name: string; personal: boolean; agents: CloudV2Agent[]; projects: { projectId: string; name: string; always: boolean }[] };
 const notHere = () => new HttpError(404, "not_found", "That work isn't here.");
 
 /** Whoever asks is asked for again each time, in the transaction that reads. Reading stays open while connections are paused. */
@@ -27,12 +27,18 @@ async function allowed(tx: Tx, user: AuthedUser): Promise<void> {
   if (user.authentication && !await securityStreamAuthority(tx, user)) throw new HttpError(401, "session_revoked", "Authentication is no longer current");
   await requireMayConnect(tx, user.id, true);
 }
+/** Whose computer asks, by the person's app. `within`: one that belongs to this organization, where others may read along.
+ * `computer`: only work that came from this one. An app from before names none. */
+export interface Asker { within?: string | null; computer?: string | null }
+export const AskerSchema = z.strictObject({ organization: z.uuid().optional(), computer: z.uuid().optional() });
+export const askerOf = ({ organization, computer }: { organization?: string | undefined; computer?: string | undefined }): Asker => ({ within: organization ?? null, computer: computer ?? null });
 /** The chat's organization, where this person's agents handed work to it and the workspace is still theirs. */
-async function handedOver(tx: Tx, user: AuthedUser, workspaceId: string, chatId: string): Promise<string> {
+async function handedOver(tx: Tx, user: AuthedUser, workspaceId: string, chatId: string, { within = null, computer = null }: Asker): Promise<string> {
   await allowed(tx, user);
-  const { rows: [found] } = await tx.query<{ id: string }>(`SELECT w.org_id AS id FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.creator_user_id=$3 AND w.state NOT IN ('deleting','deleted')
-    AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id AND p.chat_id=$2 AND p.sender_credential_kind='agent_handover' AND p.creator_user_id=$3)`,
-  [workspaceId, chatId, user.id]);
+  const { rows: [found] } = await tx.query<{ id: string }>(`SELECT w.org_id AS id FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.creator_user_id=$3 AND w.state NOT IN ('deleting','deleted') AND ($4::uuid IS NULL OR w.org_id=$4)
+    AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id AND p.chat_id=$2 AND p.sender_credential_kind='agent_handover' AND p.creator_user_id=$3
+      AND ($5::uuid IS NULL OR p.sender_computer_id=$5))`,
+  [workspaceId, chatId, user.id, within, computer]);
   if (!found) throw notHere();
   return found.id;
 }
@@ -42,15 +48,15 @@ export class CloudAgentHandoverReads {
   constructor(private readonly deps: { pool: pg.Pool; api: Pick<CloudApiReads, "activity" | "messages">; observer: CloudV2PromptSignals; projects: boolean }) {}
 
   /** `known`: the state the agent has. Then the answer comes with another one, or after 25 seconds. */
-  async state(user: AuthedUser, workspaceId: string, chatId: string, known: ChatState["state"] | undefined, signal: AbortSignal): Promise<ChatState> {
+  async state(user: AuthedUser, workspaceId: string, chatId: string, known: ChatState["state"] | undefined, signal: AbortSignal, by: Asker = {}): Promise<ChatState> {
     const { api, observer } = this.deps, end = performance.now() + HOLD_MS;
-    const scope = await this.scope(user, workspaceId, chatId);
+    const scope = await this.scope(user, workspaceId, chatId, by);
     for (;;) {
       const left = known === undefined ? 0 : Math.max(0, end - performance.now());
       // Before the read, so that no change falls between. A notice says only that something changed.
       const waiting = left ? observer.wait(activityKey(workspaceId, chatId, known !== "working"), left, signal) : null;
       try {
-        const { status } = await api.activity(scope, workspaceId, chatId, { timeoutMs: 0, sequence: 0 }, async tx => { await handedOver(tx, user, workspaceId, chatId); });
+        const { status } = await api.activity(scope, workspaceId, chatId, { timeoutMs: 0, sequence: 0 }, async tx => { await handedOver(tx, user, workspaceId, chatId, by); });
         const state = StateSchema.catch("idle").parse(status.state);
         if (!waiting || state !== known || signal.aborted) return { state, revision: status.revision };
         await heldOpen(waiting.wait);
@@ -59,12 +65,12 @@ export class CloudAgentHandoverReads {
   }
 
   /** The words of both sides. What a tool did there stays there. */
-  async messages(user: AuthedUser, workspaceId: string, chatId: string, query: unknown) {
-    return this.deps.api.messages(await this.scope(user, workspaceId, chatId), workspaceId, chatId, apiInput(ApiMessageListSchema, query),
-      { kind: "text", authorize: async tx => { await handedOver(tx, user, workspaceId, chatId); } });
+  async messages(user: AuthedUser, workspaceId: string, chatId: string, query: unknown, by: Asker = {}) {
+    return this.deps.api.messages(await this.scope(user, workspaceId, chatId, by), workspaceId, chatId, apiInput(ApiMessageListSchema, query),
+      { kind: "text", authorize: async tx => { await handedOver(tx, user, workspaceId, chatId, by); } });
   }
-  private async scope(user: AuthedUser, workspaceId: string, chatId: string) {
-    return { userId: user.id, organizationId: await withSystemTx(this.deps.pool, tx => handedOver(tx, user, workspaceId, chatId), { consistentRead: true }) };
+  private async scope(user: AuthedUser, workspaceId: string, chatId: string, by: Asker) {
+    return { userId: user.id, organizationId: await withSystemTx(this.deps.pool, tx => handedOver(tx, user, workspaceId, chatId, by), { consistentRead: true }) };
   }
 
   /**
@@ -75,7 +81,7 @@ export class CloudAgentHandoverReads {
     return withSystemTx(this.deps.pool, async tx => {
       await allowed(tx, user);
       const { rows } = await tx.query<Omit<HandoverPlace, "agents">>(`SELECT o.id, o.name, o.is_personal AS personal,
-          coalesce((SELECT jsonb_agg(jsonb_build_object('projectId',o.id||'/'||p.id,'name',p.name) ORDER BY lower(p.name),p.id) FROM (
+          coalesce((SELECT jsonb_agg(jsonb_build_object('projectId',o.id||'/'||p.id,'name',p.name,'always',$2::uuid IS NULL AND EXISTS(SELECT 1 FROM cloud_agent_always a WHERE a.user_id=$1 AND a.project_id=p.id)) ORDER BY lower(p.name),p.id) FROM (
             SELECT id,name FROM cloud_projects WHERE org_id=o.id AND $3 AND (level='organization' OR owner_user_id=$1 AND o.cloud_personal_projects_allowed)
               AND EXISTS (SELECT 1 FROM cloud_project_repositories r WHERE r.project_id=cloud_projects.id) ORDER BY lower(name),id LIMIT ${PROJECTS}) p),'[]'::jsonb) AS projects
         FROM organization_members m JOIN organizations o ON o.id=m.org_id AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)
@@ -104,9 +110,13 @@ export function createCloudAgentHandoverReadRoutes(reads: CloudAgentHandoverRead
     return c.json({ organizations: await reads.places(c.get("user"), organization ?? null) });
   });
   app.get(chat, async c => {
-    const { known } = apiInput(z.strictObject({ known: StateSchema.optional() }), c.req.query());
-    return c.json(await reads.state(c.get("user"), ...which(c), known, c.req.raw.signal));
+    const { known, ...by } = apiInput(AskerSchema.extend({ known: StateSchema.optional() }), c.req.query());
+    return c.json(await reads.state(c.get("user"), ...which(c), known, c.req.raw.signal, askerOf(by)));
   });
-  app.get(`${chat}/messages`, async c => c.json(await reads.messages(c.get("user"), ...which(c), c.req.query())));
+  app.get(`${chat}/messages`, async c => {
+    const { organization, computer, ...query } = c.req.query();
+    const by = apiInput(AskerSchema, { ...(organization !== undefined && { organization }), ...(computer !== undefined && { computer }) });
+    return c.json(await reads.messages(c.get("user"), ...which(c), query, askerOf(by)));
+  });
   return app;
 }

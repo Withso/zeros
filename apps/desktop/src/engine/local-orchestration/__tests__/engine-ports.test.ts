@@ -388,6 +388,8 @@ describe("Local CLI engine ports", () => {
 
     it("keeps a named branch as the base and pins anything else to its commit", async () => {
       const ports = createLocalEnginePorts(engine.host());
+      // Git's short name of a branch is another one where a tag has the same.
+      execFileSync("git", ["-C", repo, "tag", "main"]);
       await ports.createWorkspace({ repoRoot: repo, base: { ref: "HEAD", commit: head(), cwd: repo } });
       await ports.createWorkspace({ repoRoot: repo, base: { ref: "feature/x", commit: head(), cwd: repo } });
       execFileSync("git", ["-C", repo, "checkout", "-q", "--detach"]);

@@ -259,7 +259,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                       <span
                         data-queued-sender=""
                         className={cn(
-                          "text-fg3 col-start-1 row-start-1 text-xs",
+                          "text-fg3 pointer-events-none col-start-1 row-start-1 text-xs",
                           (isSelected || notSent) && !drag.state ? "opacity-0" : !drag.state && "group-focus-within/qrow:opacity-0 group-hover/qrow:opacity-0",
                         )}
                       >

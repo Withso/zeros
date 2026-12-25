@@ -363,7 +363,7 @@ export function authorizeRemoteResume(
  * host filesystem browsing (fs.listDir), file.* operations, branch renaming of
  * an existing workspace (workspace.proposeBranchName), chat deletion (it also
  * drops turn history and snapshot refs), pull (fetch plus a checkout
- * mutation), workspace archive/delete, settings, MCP and project administration.
+ * mutation), workspace deletion, settings, MCP and project administration.
  */
 export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Object.freeze(Object.assign(
   Object.create(null) as Record<string, RemoteCapability>,
@@ -385,6 +385,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
 
     'git.stage': 'edit', 'git.unstage': 'edit', 'git.stageHunk': 'edit', 'git.unstageHunk': 'edit',
     'git.discard': 'edit', 'git.discardHunk': 'edit', 'git.restore': 'edit', 'git.clean': 'edit',
+    // Also needs the workspace to be this person's own, or an administrator, which only the host knows (remote-archive.ts).
+    'workspace.rename': 'edit', 'workspace.setStatus': 'edit', 'workspace.archive': 'edit', 'workspace.restore': 'edit',
 
     'workspace.create': 'create-workspace', 'workspace.createFromBranch': 'create-workspace',
     'workspace.prepareCreate': 'create-workspace',
@@ -405,7 +407,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     AGENT_NEW_SESSION: 'run-agent', AGENT_LOAD_SESSION: 'run-agent', AGENT_CLOSE_SESSION: 'run-agent',
     AGENT_SET_MODE: 'run-agent', AGENT_SET_MODEL: 'run-agent', AGENT_COMPACT: 'run-agent',
     AGENT_STOP_BACKGROUND_TASK: 'run-agent', AGENT_BACKGROUND_TASK_OUTPUT: 'run-agent',
-    'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent',
+    'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent', 'chats.rename': 'run-agent',
     // Host-level, like workspace.list: it names no repository, so it needs Run agent in at least one.
     'agents.list': 'run-agent',
     // A provider's own login in a host terminal, from a workspace: the host also requires Read, Edit and Terminal there.
@@ -432,6 +434,10 @@ const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = O
     'agent.handoverState': 'own-automation', 'agent.handoverStop': 'own-automation',
     // remote-host-automation.ts
     'hostAutomation.show': 'own-automation', 'hostAutomation.set': 'own-automation',
+    // remote-host-github.ts. Each names repositories where the host also requires `push-publish`.
+    'hostGithub.show': 'own-automation', 'hostGithub.allow': 'own-automation', 'hostGithub.end': 'own-automation',
+    // remote-host-approvals.ts
+    'hostApprovals.list': 'own-automation', 'hostApprovals.remove': 'own-automation',
     // remote-host-spaces.ts
     'hostSpaces.show': 'manage-agents',
     'hostUpdate.show': 'manage-agents', 'hostUpdate.start': 'manage-agents', 'hostUpdate.cancel': 'manage-agents',

@@ -8,11 +8,13 @@ interface Host {
   change(hostId: string, operation: HostUpdateChange): Promise<void>;
 }
 
-/** Whether the computer that gave this catalogue answers `operation`. */
-export function listsHostRead(listed: Awaited<ReturnType<Host["catalog"]>>, operation: string): boolean {
+/** What the computer that gave this catalogue announces. One from before there was a catalogue announces nothing. */
+export function hostOffers(listed: Awaited<ReturnType<Host["catalog"]>>): ReadonlySet<string> {
   if (!listed.ok && listed.reason !== "not-available") throw new RemoteRefusedError(listed.reason ?? "refused");
-  return listed.ok && OperationCatalogSchema.parse(listed.result).operations.some(row => row.operation === operation && row.state === "available");
+  return new Set(listed.ok ? OperationCatalogSchema.parse(listed.result).operations.flatMap(row => row.state === "available" ? [row.operation] : []) : []);
 }
+
+export const listsHostRead = (listed: Awaited<ReturnType<Host["catalog"]>>, operation: string): boolean => hostOffers(listed).has(operation);
 
 /** Zeros itself on another computer, for whoever may manage its agents. */
 export class RemoteHostUpdate {

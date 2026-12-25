@@ -308,6 +308,16 @@ test("opens a pull request with exactly the words the device signed, and keeps t
   expect(g.sent).toHaveLength(2);
 });
 
+test("opens and finds the pull request of a branch with a name of its own", async () => {
+  const f = setup(), g = github(f, { create: () => Response.json({ number: 12 }, { status: 201 }) }), named = { ...asked, head: "ada/fix-the-login#2" };
+  expect(await (await g.send(pull(named, named))).json()).toMatchObject({ state: "pull-request", number: 12 });
+  expect([new URL(g.sent[0]!.url).searchParams.get("head"), g.sent[1]!.body]).toEqual(["owner:ada/fix-the-login#2", named]);
+  await makeOffice();
+  const l = look([row(7)]);
+  expect(await (await l.send({ head: named.head })).json()).toEqual({ pullRequest: { number: 7, state: "open" } });
+  expect(new URL(l.asked[0]!.url).searchParams.get("head")).toBe("owner:ada/fix-the-login#2");
+});
+
 test("gives a host nothing when it changes a word after the press", async () => {
   const f = setup(), g = github(f, {});
   for (const change of [{ title: "Another title" }, { body: "" }, { base: "release" }, { head: "zeros/" + id() }, { draft: true }])
@@ -422,7 +432,7 @@ test("asks GitHub nothing for somebody who may not use that computer now", async
     expect((await f.send(change)).status).toBe(404);
     expect([f.asked, f.connections]).toEqual([[], []]);
   }
-  for (const change of [{ head: "main" }, { project: "owner" }, { title: "x" }]) expect((await look([]).send(change)).status).toBe(400);
+  for (const change of [{ head: "../main" }, { project: "owner" }, { title: "x" }]) expect((await look([]).send(change)).status).toBe(400);
 });
 
 test("keeps GitHub's refusal apart from an outage, and neither reads as this person's own sign-in", async () => {

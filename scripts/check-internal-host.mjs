@@ -131,6 +131,8 @@ try {
     assert.equal(await interact("start", phrase, 0), id);
   }
   const built = join(pkg, process.argv[3] === "--managed" ? "build-2" : ".");
+  // What `git` and `gh` run on a person's own computer lies inside the host's own script.
+  assert.ok(readFileSync(join(built, "host.cjs"), "utf8").includes("GitHub's gh isn't installed on this computer."), "The package has no program for git and gh");
   const cursor = existsSync(join(built, cursorFiles.sdkEntry));
   if (cursor) {
     const check = fileURLToPath(new URL("./check-internal-cursor.mjs", import.meta.url));

@@ -7,7 +7,7 @@ import { HANDOVER_RESULTS } from "../../../shared/agent-handover";
 import { CloudHandovers } from "../cloud-handovers";
 import type { MachineRequest } from "../device-registration";
 
-const ORG = randomUUID(), OTHER = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), WEB = `${ORG}/${randomUUID()}`, chat = { at: "computer" as const, computerId: randomUUID(), workspaceId: "ws", chatId: "lead" };
+const HERE = randomUUID(), ME = { computer: HERE }, ORG = randomUUID(), OTHER = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), WEB = `${ORG}/${randomUUID()}`, chat = { at: "computer" as const, computerId: randomUUID(), workspaceId: "ws", chatId: "lead" };
 const work: AgentHandover = { version: 1, handoverId: CHAT, sentBy: "agent", startedBy: { accountId: randomUUID(), name: null, chat }, from: { chat, title: null, depth: 0, mode: "ask" }, handOns: 1, personAt: 1,
   to: { kind: "new-chat", at: { at: "cloud" }, projectId: WEB, workspace: { kind: "new", name: null, baseBranch: null }, provider: "claude", model: null, effort: null, name: null, mode: "ask" }, text: "Go" };
 const begun = { state: "queued", organizationId: ORG, workspaceId: WORKSPACE, chatId: CHAT }, asks = { state: "ask", organization: { id: ORG, name: "Acme", personal: false } };
@@ -42,6 +42,19 @@ describe("Cloud as a place for an agent's work", () => {
     expect((await refused(says(404, "Organization not found"))).message).toBe("Organization not found");
   });
 
+  it("names the computer that asks and its organization in every question, and says when Cloud doesn't have it", async () => {
+    const { place, request } = cloud(ok(asks)), at = { workspaceId: WORKSPACE, chatId: CHAT };
+    request.mockImplementation(async (method: string, path: string) => path.includes("/places") ? ok({ organizations }) : path.includes("/stop") ? ok({ result: "ended" }) : path.includes("/messages") ? ok({ data: [], hasMore: false }) : method === "GET" ? ok({ state: "idle", revision: "1" }) : ok(asks));
+    await place.row({ organization: ORG }); await place.deliver(work, false, { organization: ORG }); await place.read(at, true, { organization: ORG, computer: HERE }, { known: "working", after: "a b" }); await place.stop(CHAT, { organization: ORG, computer: HERE });
+    const root = "/v1/cloud-v2/agent-handovers";
+    expect(request.mock.calls.map(([method, path]) => `${method} ${path.replace(root, "")}`)).toEqual([`GET /places?organization=${ORG}`, "POST ", `GET /places?organization=${ORG}`,
+      `GET /chats/${WORKSPACE}/${CHAT}?known=working&organization=${ORG}&computer=${HERE}`, `GET /chats/${WORKSPACE}/${CHAT}/messages?limit=100&after=a+b&organization=${ORG}&computer=${HERE}`, `POST /${CHAT}/stop?organization=${ORG}&computer=${HERE}`]);
+    expect((request.mock.calls[1] as unknown[])[2]).toEqual({ handover: work, agreed: false, organization: ORG });
+    for (const [answer, gone] of [[says(404, "That work isn't here."), true], [says(403, "No"), false], [says(404, "Not found"), false], [{ status: 404, data: null }, false]] as const) {
+      await expect(cloud(answer).place.read(at, false, ME)).rejects.toMatchObject({ gone }); await expect(cloud(answer).place.stop(CHAT, ME)).rejects.toMatchObject({ gone });
+    }
+  });
+
   it("never sends the yes twice, and finds out what became of it", async () => {
     vi.useFakeTimers();
     const sent = async (agreed: boolean, ...answers: Parameters<typeof cloud>) => { const { place, asked } = cloud(...answers), answer = place.deliver(work, agreed); await vi.advanceTimersByTimeAsync(300_000); return [await answer, asked().filter(Boolean).length] as const; };
@@ -54,6 +67,27 @@ describe("Cloud as a place for an agent's work", () => {
     expect(await sent(false, lost)).toEqual([{ state: "failed", message: "Cloud didn't answer. Nothing was started there." }, 0]);
     expect((await sent(false, lost, ok(asks)))[0]).toMatchObject({ state: "ask" });
     expect(await sent(true, ok({ odd: 1 }))).toEqual([{ state: "unknown" }, 1]);
+  });
+
+  it("lets work of this Mac's own chats begin without a question, and never says that nothing started when the answer was lost", async () => {
+    vi.useFakeTimers();
+    const sent = async (terms: object, agreed: boolean, ...answers: Parameters<typeof cloud>) => { const { place, request } = cloud(...answers), answer = place.deliver(work, agreed, terms); await vi.advanceTimersByTimeAsync(300_000);
+      return [await answer, request.mock.calls.filter(([method]) => method === "POST").map(([, path]) => path.split("agent-handovers")[1])]; };
+    expect(await sent({ own: true }, false, ok(begun))).toEqual([{ ...begun, computer: "Cloud" }, ["?begin=1"]]);
+    expect(await sent({ own: true }, false, ok({ ...asks, always: "web" }))).toMatchObject([{ state: "ask", repository: "web", always: "web" }, ["?begin=1"]]);
+    // Looked up by its number, without anything that could begin it.
+    expect(await sent({ own: true }, false, lost, ok(begun))).toEqual([{ ...begun, computer: "Cloud" }, ["?begin=1", ""]]);
+    expect(await sent({ own: true }, false, lost, ok(asks))).toMatchObject([{ state: "ask" }, ["?begin=1", ""]]);
+    expect((await sent({ own: true }, false, lost))[0]).toEqual({ state: "unknown" });
+    expect((await sent({ own: true }, false, ok({ odd: 1 })))[0]).toEqual({ state: "unknown" });
+    expect(await sent({ own: true, always: true }, true, ok(begun))).toEqual([{ ...begun, computer: "Cloud" }, ["?always=1"]]);
+    // What the app only carries asks each time, and its card offers no more.
+    expect(await sent({ organization: null }, false, ok({ ...asks, always: "web" }))).toEqual([{ state: "ask", computer: "Cloud", repository: "web", owner: "Acme" }, [""]]);
+  });
+
+  it("says that nothing would ask only where every project was chosen, and only to this Mac's own chats", async () => {
+    const row = async (always: boolean[], terms: object) => { const { place, request } = cloud(); request.mockResolvedValue(ok({ organizations: [{ id: ORG, name: "Acme", personal: false, agents: ["claude"], projects: always.map((chosen, n) => ({ projectId: `${ORG}/${n}`, name: `p${n}`, always: chosen })) }] }) as never); return (await place.row(terms))?.takesWork; };
+    expect([await row([true, true], { own: true }), await row([true, false], { own: true }), await row([true], {}), await row([true], { organization: ORG }), await row([], { own: true })]).toEqual(["yes", "asks", "asks", "asks", "no"]);
   });
 
   it("is a place only where the person may start work, and tells two owners' projects apart", async () => {
@@ -70,17 +104,17 @@ describe("Cloud as a place for an agent's work", () => {
   it("reads the state it doesn't know yet, and only the words of both sides after the last one it has", async () => {
     const text = (id: string, role: string) => ({ id, content: { role, text: id }, createdAt: "2026-12-24T19:00:00.000Z" }), at = { workspaceId: WORKSPACE, chatId: CHAT };
     const held = cloud(ok({ state: "idle", revision: "4/idle" })), stop = new AbortController();
-    expect(HANDOVER_RESULTS.read.parse(await held.place.read(at, false, { known: "working", signal: stop.signal }))).toEqual({ state: "idle", revision: "4/idle", messages: [] });
-    expect(held.request.mock.calls[0]).toEqual(["GET", `/v1/cloud-v2/agent-handovers/chats/${WORKSPACE}/${CHAT}?known=working`, undefined, { timeoutMs: 40_000, signal: stop.signal }]);
+    expect(HANDOVER_RESULTS.read.parse(await held.place.read(at, false, ME, { known: "working", signal: stop.signal }))).toEqual({ state: "idle", revision: "4/idle", messages: [] });
+    expect(held.request.mock.calls[0]).toEqual(["GET", `/v1/cloud-v2/agent-handovers/chats/${WORKSPACE}/${CHAT}?known=working&computer=${HERE}`, undefined, { timeoutMs: 40_000, signal: stop.signal }]);
     const read = cloud(ok({ state: "idle", revision: "4/idle" }), ok({ data: [text("b", "user"), { ...text("c", "agent"), content: { tool: 1 } }, text("d", "agent")], offset: 1, hasMore: true }));
-    expect(await read.place.read(at, true, { after: "a" })).toMatchObject({ more: true, messages: [{ id: "b", role: "user" }, { id: "d", role: "assistant" }] });
+    expect(await read.place.read(at, true, ME, { after: "a" })).toMatchObject({ more: true, messages: [{ id: "b", role: "user" }, { id: "d", role: "assistant" }] });
     expect((read.request.mock.calls[1] as unknown[])[1]).toContain("/messages?limit=100&after=a");
-    await expect(cloud(says(404, "That work isn't here.")).place.read(at, false)).rejects.toThrow("That work isn't here.");
+    await expect(cloud(says(404, "That work isn't here.")).place.read(at, false, ME)).rejects.toThrow("That work isn't here.");
   });
 
   it("stops work by its number, and asks again when no answer comes", async () => {
     vi.useFakeTimers();
-    const stop = async (...answers: Parameters<typeof cloud>) => { const { place, request } = cloud(...answers), done = place.stop(CHAT).catch((error: Error) => error.message); await vi.advanceTimersByTimeAsync(20_000); return [await done, request.mock.calls.length]; };
+    const stop = async (...answers: Parameters<typeof cloud>) => { const { place, request } = cloud(...answers), done = place.stop(CHAT, ME).catch((error: Error) => error.message); await vi.advanceTimersByTimeAsync(20_000); return [await done, request.mock.calls.length]; };
     for (const result of ["ended", "person-since", "over"]) expect(await stop(ok({ result }))).toEqual([{ result }, 1]);
     // The first may have ended it without a word of it.
     expect(await stop(lost, says(429, "Too many"), ok({ result: "over" }))).toEqual([{ result: "over" }, 3]);
@@ -91,13 +125,13 @@ describe("Cloud as a place for an agent's work", () => {
   it("asks again when too many ask at once, and never takes that for an end", async () => {
     vi.useFakeTimers();
     const full = { status: 429, data: { error: { code: "prompt_polls_full", message: "Too many delivery polls" } } }, at = { workspaceId: WORKSPACE, chatId: CHAT };
-    const soon = cloud(full, full, ok({ state: "idle", revision: "4/idle" })), first = soon.place.read(at, false, { known: "working" });
+    const soon = cloud(full, full, ok({ state: "idle", revision: "4/idle" })), first = soon.place.read(at, false, ME, { known: "working" });
     await vi.advanceTimersByTimeAsync(10_000);
     expect([await first, soon.request.mock.calls.length]).toEqual([{ state: "idle", revision: "4/idle", messages: [] }, 3]);
-    const long = cloud(full), waits = long.place.read(at, false, { known: "working" }), asks = long.place.read(at, false).catch((error: Error) => error.message);
+    const long = cloud(full), waits = long.place.read(at, false, ME, { known: "working" }), asks = long.place.read(at, false, ME).catch((error: Error) => error.message);
     await vi.advanceTimersByTimeAsync(60_000);
     expect([await waits, await asks]).toEqual([{ state: "working", revision: "", messages: [] }, "Cloud is busy right now. Ask again in a few seconds."]);
-    const stop = new AbortController(), over = cloud(full).place.read(at, false, { known: "working", signal: stop.signal }).catch(() => "ended");
+    const stop = new AbortController(), over = cloud(full).place.read(at, false, ME, { known: "working", signal: stop.signal }).catch(() => "ended");
     await vi.advanceTimersByTimeAsync(100); stop.abort();
     expect(await over).toBe("ended");
   });

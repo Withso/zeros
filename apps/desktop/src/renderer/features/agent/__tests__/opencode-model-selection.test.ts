@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelPill } from "../composer-pills";
 import { chatEnvDriftKey, envForChatSettings, modelsForAgent, permissionMenuItems, resolveModelOption } from "../model-catalog";
-import { newChatBornDefaults } from "../new-chat-defaults";
+import { newChatBornDefaults, setDefaultPlanMode } from "../new-chat-defaults";
 import { setPermissionPreference } from "../permission-preferences";
 import {
   getOpenCodeModelSelection,
@@ -56,12 +56,14 @@ describe("OpenCode model selection", () => {
     }
   });
 
-  it("keeps Build and Plan as native mode IDs across new chats", () => {
+  it("hands Build and Plan to OpenCode as native mode IDs, Plan only where Settings start new chats in it", () => {
     expect(permissionMenuItems("opencode")).toEqual([
       { modeId: "build", label: "Build" },
       { modeId: "plan", label: "Plan" },
     ]);
     setPermissionPreference("opencode", "plan");
+    expect(newChatBornDefaults("opencode")).toMatchObject({ lastModeId: "build" });
+    setDefaultPlanMode(true);
     const born = newChatBornDefaults("opencode");
     expect(born).toMatchObject({ permissionMode: "plan", lastModeId: "plan" });
     expect(envForChatSettings({ agentId: "opencode", initialize: null, ...born }).ZEROS_PERMISSION_MODE).toBe("plan");

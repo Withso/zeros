@@ -37,6 +37,12 @@ import type { HostPromptChoice } from "../agent-sessions";
 import { WorkspaceLimitReached } from "../host-directory";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
 import type { HostAccessDirectory, HostWorkspaceSharing } from "../workspace-access";
+import { hostTurnLimits } from "../turn-limits";
+
+vi.mock("../turn-limits", async load => {
+  const real = await load<typeof import("../turn-limits")>();
+  return { ...real, hostTurnLimits: vi.fn(real.hostTurnLimits) };
+});
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OTHER = uuid(4);
@@ -285,7 +291,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -293,9 +299,9 @@ describe("host adapter", () => {
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
       "git.unstageHunk", "handout.answer", "handout.open", "handout.press", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
-      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostAutomation.set", "hostAutomation.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
-      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
-      "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
+      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostApprovals.list", "hostApprovals.remove", "hostAutomation.set", "hostAutomation.show", "hostGithub.allow", "hostGithub.end", "hostGithub.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.archive", "workspace.create",
+      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rename", "workspace.rerunSetup", "workspace.restore",
+      "workspace.runInfo", "workspace.runLog", "workspace.setStatus", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -486,6 +492,11 @@ describe("host adapter", () => {
     const back = request("AGENT_SET_MODEL", destination, fallback);
     expect(await host.adapter.operate(me, back.input, fallback)).toEqual({ ok: true, result: { modelId: null, appliesTo: "next-turn" } });
     expect(setChatModel.mock.calls.map(call => call.slice(1, 3))).toEqual([[chatId, "claude-opus"], [chatId, null]]);
+    // Its effort and speed go with a model. An app that doesn't know them names neither, and gets the answer it knows.
+    const fast = { ...model, effort: "high", speed: "fast" }, usual = { ...model, effort: null, speed: "off" };
+    for (const params of [fast, usual]) expect(await host.adapter.operate(me, request("AGENT_SET_MODEL", destination, params).input, params)).toEqual({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
+    expect(setChatModel.mock.calls.map(call => { const { authorize: _, ...ask } = call[3] as object & { authorize: unknown }; return ask; }))
+      .toEqual([{}, {}, { effort: "high", speed: "fast" }, { effort: null, speed: "off" }]);
 
     for (const [answer, code] of [["invalid", "agent-choice-invalid"], ["not-available", "agent-choice-unavailable"]] as const) {
       setChatMode.mockResolvedValueOnce(answer);
@@ -493,11 +504,11 @@ describe("host adapter", () => {
       expect(await host.adapter.operate(me, input, mode), answer).toMatchObject({ ok: false, reason: "failed", error: { code } });
     }
     // Only a mode some provider offers on a host, and a provider's own model id.
-    for (const params of [{ chatId, modeId: "bypass" }, { chatId, modeId: "accept-edits" }, { chatId, modeId: "full-access" }, { chatId }]) {
+    for (const params of [{ chatId, modeId: "dontAsk" }, { chatId, modeId: "acceptEdits" }, { chatId, modeId: "fullAccess" }, { chatId }]) {
       const { input } = request("AGENT_SET_MODE", destination, params);
       expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
     }
-    for (const params of [{ chatId, modelId: "has space" }, { chatId, modelId: "" }, { chatId }]) {
+    for (const params of [{ chatId, modelId: "has space" }, { chatId, modelId: "" }, { chatId }, { chatId, effort: "high" }, { ...model, effort: "very high" }, { ...model, speed: "slow" }, { ...model, speed: null }]) {
       const { input } = request("AGENT_SET_MODEL", destination, params);
       expect(await host.adapter.operate(me, input, params), JSON.stringify(params)).toEqual({ ok: false, reason: "invalid-params" });
     }
@@ -654,7 +665,7 @@ describe("host adapter", () => {
     const listAgents = vi.fn(async (_params: { refresh?: boolean }) => list as never);
     Object.assign(host.port, { listAgents });
     expect(await read(me, { params: { refresh: true } })).toEqual({ ok: true, result: list });
-    expect(listAgents).toHaveBeenLastCalledWith({ refresh: true });
+    expect(listAgents).toHaveBeenLastCalledWith({ refresh: true }, { free: false, last: expect.any(Function) });
     expect(await read(other)).toEqual({ ok: false, reason: "capability-not-granted" });
     expect(await read(me, { destination: ws(uuid(9)) })).toEqual({ ok: false, reason: "invalid-request" });
     expect(await read(me, { params: { refresh: "yes" } })).toEqual({ ok: false, reason: "invalid-params" });
@@ -2944,6 +2955,33 @@ describe("shared host turns", () => {
       expect((await host.hand(host.handover())).state).toBe("ask");
     });
 
+    it("refuses a model that isn't there before the person is asked, and at their yes when it has gone since", async () => {
+      const host = await handing(), models = ["claude-opus"], { to } = host.handover();
+      Object.assign(host.port, { modelOffered: async (provider: string, modelId: string) => provider === "claude" && models.includes(modelId) });
+      if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      const work = (model: string | null) => host.handover({ to: { ...to, model } }), no = { state: "refused", reason: "not-possible" };
+      const short = work("opus"), going = work("claude-opus");
+      for (const agreed of [false, true]) expect(await host.hand(short, agreed)).toEqual(no);
+      expect([await host.hand(work(null)), await host.hand(going)]).toEqual([{ state: "ask" }, { state: "ask" }]);
+      models.pop();
+      expect(await host.hand(going, true)).toEqual(no);
+      // Also where nobody is asked.
+      await choose(host, always);
+      expect([await host.hand(work("claude-opus")), (await host.hand(work(null))).state]).toEqual([no, "started"]);
+      expect([await host.port.chatWorkspace(short.handoverId), await host.port.chatWorkspace(going.handoverId)]).toEqual([null, null]);
+    });
+
+    it("lets work begin only on the model of the chat that was made for it, and leaves a person's messages and chats as they are", async () => {
+      const host = await handing(), { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      const end = async () => { const { chatId, turnId } = host.start.mock.calls.at(-1)![0]; host.port.provider.cancel(chatId, turnId); await flush(); };
+      const { chatId } = await host.begin(host.handover({ to: { ...to, model: "claude-opus" } })); await flush(); await end();
+      await host.begin(host.handover({ to: host.toChat(chatId!), handOns: 2, text: "Second" })); await flush(); await end();
+      await host.run(request("AGENT_PROMPT", host.destination, { chatId, prompt: "My own" })); await flush(); await end();
+      await host.begin(host.handover({ to: host.toChat(host.chatId), text: "Into their chat" })); await flush();
+      expect(host.start.mock.calls.map(([input]) => [input.prompt.split("\n").at(-1), (input as { exactModel?: boolean }).exactModel]))
+        .toEqual([["Run the benchmarks", true], ["Second", true], ["My own", false], ["Into their chat", false]]);
+    });
+
     it("holds to a Stop that comes while a yes is on its way", async () => {
       const host = await handing(), { chatId } = await host.begin(host.handover());
       const next = host.handover({ to: host.toChat(chatId!), handOns: 2, text: "After the stop" });
@@ -2958,16 +2996,17 @@ describe("shared host turns", () => {
       expect(host.prompts().join()).not.toContain("After the stop");
     });
 
-    it("keeps the mode and the model that a new chat was made with for its next work", async () => {
+    it("keeps the mode, the model and its settings that a chat has for the next work it is handed", async () => {
       const host = await handing(), saved = new Map<string, HostPromptChoice>(), upsert = host.port.upsertChatIfOwnedOrAbsent.bind(host.port);
       Object.assign(host.port, { chatChoice: (id: string) => saved.get(id) ?? { modeId: null, modelId: null },
         upsertChatIfOwnedOrAbsent: (native: string, chat: { chatId: string; choice?: HostPromptChoice }) => { if (chat.choice) saved.set(chat.chatId, chat.choice); return upsert(native, chat); } });
       const { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
       const { chatId } = await host.begin(host.handover({ to: { ...to, model: "claude-opus", mode: "plan" } })); await flush();
       host.port.provider.cancel(chatId!, host.start.mock.calls.at(-1)![0].turnId); await flush();
+      saved.set(chatId!, { ...saved.get(chatId!)!, effort: "high", speed: "fast" });
       await host.begin(host.handover({ to: host.toChat(chatId!), handOns: 2, text: "Second" })); await flush();
       expect(host.start.mock.calls.map(([input]) => [input.prompt.split("\n").at(-1), (input as { choice?: HostPromptChoice }).choice]))
-        .toEqual([["Run the benchmarks", { modeId: "plan", modelId: "claude-opus" }], ["Second", { modeId: "plan", modelId: "claude-opus" }]]);
+        .toEqual([["Run the benchmarks", { modeId: "plan", modelId: "claude-opus" }], ["Second", { modeId: "plan", modelId: "claude-opus", effort: "high", speed: "fast" }]]);
     });
 
     it("leaves what waits for a person after a day away waiting, with its own work behind it", async () => {
@@ -3133,7 +3172,8 @@ describe("shared host turns", () => {
     expect(host.prompts()).toEqual(["first", "go", "next"]);
   });
 
-  it("queues the third chat at the device limit and retries when either other agent ends", async () => {
+  it("queues the third chat where two may be open, both waiting for an answer, and starts it when either ends", async () => {
+    vi.mocked(hostTurnLimits).mockReturnValueOnce({ running: 2, open: 2 });
     const host = await sharedChat();
     const next = await createChat(host, host.workspaceId), third = await createChat(host, host.workspaceId);
     const secondTurn = await startTurn(host, host.workspaceId, next);
@@ -3147,7 +3187,8 @@ describe("shared host turns", () => {
     expect(host.port.provider.running(third)).toBe(true);
   });
 
-  it("resumes a paused backlog when a device slot comes free", async () => {
+  it("resumes a paused backlog when a place comes free", async () => {
+    vi.mocked(hostTurnLimits).mockReturnValueOnce({ running: 2, open: 2 });
     const host = await sharedChat();
     for (const text of ["one","two","three"]) await host.run(host.send(me,text));
     await host.stop(me,host.turnId);
@@ -3276,6 +3317,33 @@ describe("shared host turns", () => {
     expect(host.start.mock.calls[1]![0]).toMatchObject({ choice: { modeId: "plan", modelId: "model-a" } });
   });
 
+  it("sends a message with the effort and speed it names, else with the chat's own for the chat's own model", async () => {
+    const host = await sharedChat(), saved: HostPromptChoice = { modeId: "plan", modelId: "model-a", effort: "high", speed: "ultrafast" };
+    Object.assign(host.port, { chatChoice: () => ({ ...saved }), chatProvider: () => "claude" });
+    const own = { modeId: "plan", modelId: "model-a" };
+    const cases: [object, HostPromptChoice][] = [
+      // As an app sends it that knows neither.
+      [{}, saved], [{ modelId: "model-a" }, saved], [{ modelId: "model-b" }, { ...own, modelId: "model-b" } as HostPromptChoice], [{ modelId: null }, { ...own, modelId: null } as HostPromptChoice],
+      [{ effort: "low" }, { ...saved, effort: "low" }], [{ effort: null }, { ...own, speed: "ultrafast" } as HostPromptChoice], [{ speed: "off" }, { ...own, effort: "high" } as HostPromptChoice],
+      [{ modelId: "model-b", effort: "low", speed: "fast" }, { modeId: "plan", modelId: "model-b", effort: "low", speed: "fast" }],
+    ];
+    for (const [at, [ask]] of cases.entries()) {
+      const params = { chatId: host.chatId, prompt: `message ${at}`, ...ask };
+      expect(await host.run(request("AGENT_PROMPT", host.destination, params, other)), JSON.stringify(ask)).toMatchObject({ ok: true, result: { state: "queued" } });
+    }
+    // What is chosen for the chat meanwhile is for messages sent after it.
+    Object.assign(saved, { effort: "medium", speed: "fast" });
+    const expected = cases.map(([, choice]) => choice === saved ? { ...own, effort: "high", speed: "ultrafast" } : choice);
+    for (const [at, choice] of expected.entries()) {
+      host.port.provider.cancel(host.chatId, host.start.mock.calls.at(-1)![0].turnId);
+      await flush();
+      const started = host.start.mock.calls.at(-1)![0] as { prompt: string; choice?: HostPromptChoice };
+      expect([started.prompt, started.choice]).toEqual([`message ${at}`, choice]);
+    }
+    for (const bad of [{ effort: "very high" }, { speed: "slow" }, { speed: null }])
+      expect(await host.run(request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "no", ...bad }, other))).toEqual({ ok: false, reason: "invalid-params", started: false });
+  });
+
   it("honors Stop between the saved acknowledgement and provider launch", async () => {
     const host = await sharedChat();
     host.finish();
@@ -3334,7 +3402,7 @@ describe("shared host turns", () => {
 
   it("tells a chat's mode and model only to an app that asks, and has every device read them again after a change", async () => {
     const host = await sharedChat();
-    const saved: { modeId: string | null; modelId: string | null } = { modeId: null, modelId: null };
+    const saved: HostPromptChoice = { modeId: null, modelId: null };
     const ask = async (params: object) => {
       const reply = await host.adapter.read(other, { principal: other, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId, ...params } });
       return reply.ok ? RemoteChatQueueSchema.parse(reply.result).choice : reply.reason;
@@ -3353,6 +3421,11 @@ describe("shared host turns", () => {
     expect(await host.run(request("AGENT_SET_MODE", host.destination, { chatId: host.chatId, modeId: "plan" }))).toMatchObject({ ok: true });
     expect(told()).toBe(before + 1);
     expect(await ask({ includeChoice: true })).toEqual({ modeId: "plan", modelId: null });
+    // An app that doesn't ask for them can't read them.
+    Object.assign(saved, { modelId: "claude-opus", effort: "high", speed: "fast" });
+    expect(await ask({ includeChoice: true })).toEqual({ modeId: "plan", modelId: "claude-opus" });
+    expect(await ask({ includeChoice: true, includeEffort: true })).toEqual({ modeId: "plan", modelId: "claude-opus", effort: "high", speed: "fast" });
+    expect(await ask({ includeEffort: true })).toBeUndefined();
     await host.run(host.send(other, "waiting"));
     await host.stop(me, host.turnId);
     await host.run(request("AGENT_SET_MODE", host.destination, { chatId: host.chatId, modeId: "default" }));
@@ -3495,8 +3568,8 @@ describe("shared host turns", () => {
   describe("an agent's pull request", () => {
     const project = "test/web", CAPABILITIES: RemoteGrant["repositories"][string] = [...COMMAND, "commit-local", "push-publish"];
     const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 4, base: "main", added: [] as string[], leftOut: [] as string[] };
-    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean } = {}) {
-      const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [];
+    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean; personal?: boolean; base?: string } = {}) {
+      const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [], branches: (string | undefined)[] = [];
       const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null, refuses: false,
         throws: null as Error | null };
       const ask = vi.fn(async ({ payload }: { payload: string }) => {
@@ -3510,17 +3583,19 @@ describe("shared host turns", () => {
       for (const id of [ME, OTHER]) host.grants[id] = grantFor(id, { web: capabilities }, { epoch: host.grants[id]!.epoch });
       host.directory.member = (id, repository) => { const member = original(id, repository); return member && { ...member, capabilities, git: { name: "Sender", githubUserId: "42", email: "sender@example.invalid" } }; };
       const commit = vi.fn(async (_native: string, _repository: string, _message: string, _seen: object, authorize: () => boolean) => authorize() ? state.commit : null);
-      Object.assign(host.directory, { seesNewFiles: change.sees ?? (() => true) });
+      Object.assign(host.directory, { seesNewFiles: change.sees ?? (() => true), ...(change.personal && { machine: { kind: "personal", id: senderId } }) });
       Object.assign(host.port, { publishFacts: async () => ({ ...facts, ...change.facts }), publishWaits: () => state.waits, commitEverything: commit,
+        publishedBranch: async (_native: string, _repository: string, id: string, publishes: string | null) => publishes ? "fix-login" : "zeros/" + id,
         endPublish: (_id: string, outcome: unknown) => { ended.push(outcome); return true; },
-        changeCheckout: async (_: string, __: string, { params }: { params: { expectedHead: string; expectedRemote: string | null } }, current: () => boolean) => {
+        changeCheckout: async (_: string, __: string, { params }: { params: { branch?: string; expectedHead: string; expectedRemote: string | null } }, current: () => boolean, scope: { publishes?: string | null }) => {
           if (!current()) return null;
           pushes.push(params.expectedRemote);
+          branches.push(params.branch, scope.publishes ?? undefined);
           if (state.throws) throw state.throws;
           const same = params.expectedRemote === state.remote && !state.refuses;
-          return { project, branch: "zeros/" + host.workspaceId, sha: same ? params.expectedHead : state.remote, state: same ? "published" : "conflict" };
+          return { project, branch: params.branch, sha: same ? params.expectedHead : state.remote, state: same ? "published" : "conflict" };
         } });
-      host.adapter.onAgentEvent({ kind: "publish", turnId: host.turnId, providerRequestId: "call-1", ask: { title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false } });
+      host.adapter.onAgentEvent({ kind: "publish", turnId: host.turnId, providerRequestId: "call-1", ask: { title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false, ...(change.base && { base: change.base }) } });
       await flush();
       const card = host.events.map(({ event }) => event).find(event => event.kind === "permission" && event.publish) as Extract<RemoteHostEvent, { kind: "permission" }> | undefined;
       const sign = (use: "push" | "pull-request", signed = card!.publish!.pullRequest, signer = device) => {
@@ -3532,7 +3607,7 @@ describe("shared host turns", () => {
         await flush();
         return result;
       };
-      return { ...host, state, ended, pushes, commit, ask, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
+      return { ...host, state, ended, pushes, branches, commit, ask, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
     }
 
     it("shows its person what would be on GitHub, then commits, pushes and opens it with their word", async () => {
@@ -3542,9 +3617,20 @@ describe("shared host turns", () => {
       expect(await f.allow()).toEqual({ ok: true, result: { answered: true } });
       await vi.waitFor(() => expect(f.ended).toEqual([{ state: "opened", number: 12, url: "https://github.com/test/web/pull/12", existing: false }]));
       expect(f.commit.mock.calls[0]!.slice(2, 4)).toEqual(["Fix the login", facts]);
-      expect(f.pushes).toEqual([null]);
+      expect([f.pushes, f.branches]).toEqual([[null], [pull.head, undefined]]);
       expect(JSON.parse(f.ask.mock.calls[1]![0].payload).pullRequest).toEqual(pull);
       expect(JSON.stringify([f.events, f.diagnostics])).not.toContain("signature");
+    });
+
+    it("opens it from the branch's own name on a person's own computer, and never into itself", async () => {
+      const f = await asked({ personal: true });
+      expect(f.card!.publish!.pullRequest.head).toBe("fix-login");
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toMatchObject([{ state: "opened" }]));
+      expect(f.branches).toEqual(["fix-login", project]);
+      expect(JSON.parse(f.ask.mock.calls[1]![0].payload).pullRequest.head).toBe("fix-login");
+      const same = await asked({ personal: true, base: "fix-login" });
+      expect([same.card, same.ended]).toEqual([undefined, [{ state: "stopped", reason: "on-target" }]]);
     });
 
     it("pushes again onto a branch that was published before", async () => {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { REMOTE_GIT_CHANGE_PARAMS, RemoteCheckoutPathSchema, RemoteGitInProgressParamsSchema, RemoteRefListParamsSchema, RemoteRefTargetsSchema } from "@zeros/protocol/remote-operation-catalog";
-import { RemoteGithubProjectSchema, RemoteSignedIntentSchema } from "@zeros/protocol/remote-github";
+import { RemoteGithubBranchSchema, RemoteGithubProjectSchema, RemoteSignedIntentSchema } from "@zeros/protocol/remote-github";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
 // Older controllers reject binary replies above 512 KiB. Larger reads require an explicit limit.
@@ -59,8 +59,9 @@ export const checkoutReads = {
   "git.show": z.union([revisionFile, stageFile]),
   "git.blame": revisionFile.extend({ start: positive.optional(), limit: z.int().min(1).max(MAX_ENTRIES).optional() }),
   "git.remoteBranches": empty,
-  /** The branch this workspace merges into, by its name on the remote. */
-  "git.target": empty,
+  /** The branch this workspace merges into, by its name on the remote. With `published`, also its own branch's name on GitHub,
+   * which a fetch, a push and a merge then take as `branch`. */
+  "git.target": z.strictObject({ published: z.literal(true).optional() }),
   "git.listAllBranches": empty,
   "checkout.list": page,
   // With an offset, a binary read returns one chunk of a file up to MAX_RESUMABLE_BYTES and the whole file's digest.
@@ -85,9 +86,8 @@ const conflicts = { conflicts: z.array(checkoutPath).max(MAX_ENTRIES), truncated
 
 const publishProject = RemoteGithubProjectSchema;
 /** A fetch as a window asks for it. The host's own rule below wants the intent main signs for it. */
-export const unsignedFetch = z.strictObject({ project: publishProject.optional() });
-const publishedBranch = z.string().regex(/^zeros\/[a-f0-9-]{36}$/);
-const remoteBranch = { branch: publishedBranch, project: publishProject };
+export const unsignedFetch = z.strictObject({ project: publishProject.optional(), branch: RemoteGithubBranchSchema.optional() });
+const remoteBranch = { branch: RemoteGithubBranchSchema, project: publishProject };
 
 export const checkoutFileChanges = {
   "git.discard": REMOTE_GIT_CHANGE_PARAMS["git.discard"],
@@ -116,18 +116,18 @@ export const checkoutWrites = {
   "git.revert": REMOTE_GIT_CHANGE_PARAMS["git.revert"],
   "git.rebase": REMOTE_GIT_CHANGE_PARAMS["git.rebase"],
   // `intent` is required on an enrolled host. Every other host refuses it, so it is sent only after an `access` frame that names a machine.
-  "git.fetch": z.strictObject({ project: publishProject, intent: RemoteSignedIntentSchema }).partial()
+  "git.fetch": z.strictObject({ project: publishProject, branch: RemoteGithubBranchSchema, intent: RemoteSignedIntentSchema }).partial()
     .refine(params => (params.project === undefined) === (params.intent === undefined)),
   // `merge` also joins diverged histories, and may stop with conflicts to resolve, then continue or abort.
   // `includeUntracked` asks for the `untracked` reply, which older controllers cannot parse; without it they are told `dirty`.
   // Older hosts refuse the field as invalid params, so a controller sends it only to a host whose protocol version accepts it.
   "git.merge": z.strictObject({
-    mode: z.enum(["ff-only", "merge"]), expectedHead: oid, expectedTarget: oid, includeUntracked: z.literal(true).optional(),
+    mode: z.enum(["ff-only", "merge"]), expectedHead: oid, expectedTarget: oid, branch: RemoteGithubBranchSchema.optional(), includeUntracked: z.literal(true).optional(),
   }),
   // Both name the in-progress operation and the index the controller reviewed, as `git.status` reported them.
   "git.continue": RemoteGitInProgressParamsSchema,
   "git.abort": RemoteGitInProgressParamsSchema,
-  "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject, intent: RemoteSignedIntentSchema.optional() }),
+  "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject, branch: RemoteGithubBranchSchema.optional(), intent: RemoteSignedIntentSchema.optional() }),
   "git.checkoutBranch": createRef.extend({ expectedTarget: oid }),
   "git.createBranch": createRef,
   // Only the workspace's own record: no branch, commit or pull request changes.
@@ -172,7 +172,7 @@ export const checkoutReadResults = {
     lines: z.array(z.strictObject({ sha: oid, line: positive })).max(MAX_ENTRIES), truncated: z.boolean(),
   }),
   "git.remoteBranches": names,
-  "git.target": z.strictObject({ base: ref }),
+  "git.target": z.strictObject({ base: ref, published: RemoteGithubBranchSchema.optional() }),
   "git.listAllBranches": z.strictObject({ local: names, remote: names }),
   "checkout.list": z.strictObject({ paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
   "checkout.read": z.union([

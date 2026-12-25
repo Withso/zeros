@@ -33,6 +33,11 @@ it("shows what waits there in its order, this device's own with its whole text, 
   expect(w.queues.view(CHAT)!.paused).toMatchObject({ reason: "stopped" });
 });
 
+it("knows this device's own message also where it no longer keeps it", async () => {
+  const w = setup({ waiting: [{ sender: { ...person(1, "Priya"), controllerId: DEVICE }, text: "mine", cut: false }, { sender: person(1, "Priya"), text: "from my other Mac", cut: false }] });
+  await vi.waitFor(() => expect(w.shown()).toEqual(["mine (me, waiting)", "from my other Mac (Priya, waiting)"]));
+});
+
 it("reads the host again on each event, and at most once more for a burst of them", async () => {
   const w = setup();
   await w.settled();
@@ -210,4 +215,24 @@ it("keeps a message that starts until its row can be in the chat, whoever wrote 
     starts(7);
     expect(w.shown()).toEqual([]);
   } finally { vi.useRealTimers(); }
+});
+
+it("shows the choice from before the app's start, keeps it when an answer is lost, and saves what the host says", async () => {
+  const at = { connected: false, waiting: vi.fn(async (): Promise<RemoteChatQueue | null> => { throw new Error("no answer"); }) }, plan = { modeId: "plan", modelId: null }, keepChoice = vi.fn();
+  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts: async () => ({ prompts: [], failed: [], deviceId: DEVICE }), waiting: at.waiting,
+    resume: async () => {}, turn: () => null, stop: async () => {}, choose: async () => {}, lastChoice: () => plan, keepChoice });
+  expect(queues.choice(CHAT)).toEqual(plan);
+  queues.subscribe(CHAT, () => {});
+  expect(queues.choice(CHAT)).toEqual(plan);
+  await vi.waitFor(() => expect(queues.view(CHAT)?.choice).toEqual(plan));
+  at.connected = true;
+  queues.changed(HOST);
+  await vi.waitFor(() => expect(at.waiting).toHaveBeenCalled());
+  await queues["chats"].get(CHAT)!.reading;
+  expect(queues.view(CHAT)!.choice).toEqual(plan);
+  expect(keepChoice).not.toHaveBeenCalled();
+  at.waiting.mockResolvedValueOnce({ chatId: id(300), waiting: [], paused: null, choice: DEFAULTS });
+  queues.changed(HOST);
+  await vi.waitFor(() => expect(queues.view(CHAT)!.choice).toEqual(DEFAULTS));
+  expect(keepChoice).toHaveBeenCalledExactlyOnceWith(CHAT, DEFAULTS);
 });

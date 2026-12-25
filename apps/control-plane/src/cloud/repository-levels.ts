@@ -177,6 +177,8 @@ export class CloudRepositoryLevels {
     return this.tx(async tx => {
       await this.admin(tx, organizationId, userId, true);
       await tx.query("UPDATE organizations SET cloud_personal_projects_allowed=$2 WHERE id=$1", [organizationId, allowed]);
+      // What a person let their agents do in a project of their own ends with it, and doesn't come back by itself.
+      if (!allowed) await tx.query("DELETE FROM cloud_agent_always a USING cloud_projects p WHERE p.id=a.project_id AND p.org_id=$1 AND p.level='personal'", [organizationId]);
       return allowed;
     });
   }

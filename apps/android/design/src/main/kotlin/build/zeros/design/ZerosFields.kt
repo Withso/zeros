@@ -36,11 +36,10 @@ public fun ZerosFieldBox(
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = 48.dp)
             .clip(FieldShape)
             .background(ZerosColors.bg2)
-            .border(1.dp, ZerosColors.composerBorder, FieldShape)
-            .padding(horizontal = 4.dp),
+            .border(1.dp, ZerosColors.composerBorder, FieldShape),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
@@ -91,18 +90,18 @@ public fun ZerosChip(
     // The chip is lower than what a finger needs, so the space around it takes the tap too.
     Row(
         modifier
-            .height(48.dp)
+            .heightIn(min = 44.dp)
             .selectable(isChosen, role = Role.RadioButton, onClick = onClick)
             .padding(top = 4.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.Center,
     ) {
         Box(
             Modifier
-                .height(36.dp)
+                .heightIn(min = 32.dp)
                 .clip(ChipShape)
                 .background(if (isChosen) ZerosColors.selectedBg else Color.Transparent)
                 .border(1.dp, if (isChosen) ZerosColors.selectedBg else ZerosColors.border2, ChipShape)
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -115,5 +114,5 @@ public fun ZerosChip(
     }
 }
 
-private val FieldShape = RoundedCornerShape(28.dp)
+private val FieldShape = RoundedCornerShape(24.dp)
 private val ChipShape = RoundedCornerShape(8.dp)

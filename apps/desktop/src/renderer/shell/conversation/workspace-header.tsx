@@ -1,7 +1,9 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { workspaceRename, type Workspace } from "../../platform/git";
 import { useNativeRuntime } from "../../platform/runtime";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { useRemoteMachines } from "../../features/remote-hosts/remote-workspaces-sync";
 import { getOrganizationStoreGeneration } from "../../features/team/team-store";
 import { cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
@@ -11,6 +13,7 @@ import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { commitWorkspaceTitle } from "../../state/use-projects";
 import { selectActiveFolder, useWorkspaceStore } from "../../state/workspace-store";
 import { PanelHeader } from "../../shared/ui/primitives";
+import { useWorkspaceRename } from "../use-workspace-rename";
 import { workspaceLabel } from "../workspace-tabs";
 import {
   cloudWorkspaceDocumentTitle,
@@ -64,7 +67,7 @@ export function WorkspaceHeader({ folder, owner = null, ...props }: {
   const managedLocalId = owner && !isLocalMainWorkspace(owner) ? owner.id : undefined;
   if (isRemoteDestinationValue(folder)) return <WorkspaceHeaderView {...props} sessionFolder={sessionFolder} identity={
     <div className="flex min-w-0 items-center gap-1">
-      <WorkspaceIdentityLabel name={props.name} title={props.title} placement="remote" />
+      {owner ? <RemoteDetails key={owner.path} {...props} owner={owner} /> : <WorkspaceIdentityLabel name={props.name} title={props.title} placement="remote" />}
       {sessionFolder && <SessionSwitcher folder={sessionFolder} placement="remote" showPlacement={false} readOnly={props.readOnly} owner={owner} fallback={null} />}
     </div>
   } />;
@@ -80,6 +83,13 @@ export function WorkspaceHeader({ folder, owner = null, ...props }: {
           <SessionSwitcher folder={sessionFolder} placement="local" showPlacement={false} readOnly={props.readOnly} owner={owner} fallback={null} />
         </div>
       : <WorkspaceIdentityLabel name={props.name} title={props.title} placement="local" />} />;
+}
+
+function RemoteDetails({ owner, name, title, branch, readOnly }: { owner: Workspace; name: string; title?: string; branch?: string; readOnly?: boolean }) {
+  const rename = useWorkspaceRename(owner), hostId = parseRemoteWorkspaceKey(owner.path)?.hostId;
+  const machine = useRemoteMachines().find(row => row.hostId === hostId)?.name;
+  return <LocalWorkspaceDetails folder={owner.path} name={name} title={title} branch={branch} machine={machine ?? "Another computer"} owner={owner} readOnly={readOnly}
+    onRename={readOnly ? undefined : rename} />;
 }
 
 /** Panes key chats by the exact folder, which may be a subdirectory of the

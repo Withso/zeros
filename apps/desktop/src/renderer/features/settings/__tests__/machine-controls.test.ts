@@ -39,7 +39,7 @@ it("shows only supplied chat counts and delegates Clear to the owner", () => {
 
 it.each([
   ["untracked", "Show untracked files?", "such as .env.", "Keep hidden", "Show"],
-  ["terminal", "Allow a full terminal?", "MacBook Air could run any command as you, use the network and read every file on this Mac.", "Keep limited", "Allow full terminal"],
+  ["terminal", "Allow a full terminal?", "MacBook Air could run any command as you, use the network and read every file on this Mac. Its agents could do the same without asking.", "Keep limited", "Allow full terminal"],
 ] as const)("keeps %s permission limited on dismissal or refusal", (kind, title, detail, reject, allow) => {
   const onAnswer = vi.fn();
   const request = kind === "terminal" ? { kind, device: "MacBook Air" } as const : { kind } as const;

@@ -31,6 +31,8 @@ vi.mock("../internal-features", async original => ({
   ...await original<typeof import("../internal-features")>(), useInternalFeatureActive: () => true,
 }));
 vi.mock("../machine-agents", () => ({ MachineAgents: ({ machine, computer, own }: { machine: { pairing: string }; computer: string; own: boolean }) => `Agents of ${computer}, own: ${own}, ${machine.pairing.slice(0, 1)}` }));
+const approvals = vi.hoisted(() => vi.fn((_shown: { machines: { name: string }[]; onPage?: boolean }) => null));
+vi.mock("../kept-approvals", () => ({ KeptApprovals: approvals }));
 vi.mock("../machine-people-page", () => ({ MachinePeoplePage: ({ machine }: { machine: { name: string } }) => `People of ${machine.name}` }));
 vi.mock("../quit-confirm", () => ({ useQuitConfirmPreference: () => ({}) }));
 
@@ -625,10 +627,14 @@ it("opens the page of the person's own computers and of those they administer, a
   state.listMachines.mockResolvedValue([listed("office", 0, { hostId: office.hostId, kind: "organization", organizationId: office.organizationId }), listed("colleague", 0, { hostId: colleague.hostId, kind: "organization", organizationId: office.organizationId, administer: false }), listed("elsewhere", 0)]);
   const { opened, draw } = mountWithPage();
   await settle();
+  // Whoever can't open a computer's page finds in the list what their agents there may do without asking.
+  const approvalsOf = () => { const [{ machines, onPage }] = approvals.mock.lastCall!; return [onPage ?? false, machines.map(row => row.name)]; };
+  expect(approvalsOf()).toEqual([false, ["colleague", "unknown"]]);
   for (const name of ["colleague", "unknown", "elsewhere"]) await openRow(name);
   expect(opened).toEqual([]);
   await openRow("studio-linux");
   expect(document.body.textContent).toMatch(/^Agents of studio-linux, own: true, aAccessForget/);
+  expect(approvalsOf()).toEqual([true, ["studio-linux"]]);
   draw(null);
   await openRow("office");
   expect(document.body.textContent).toMatch(/^Agents of office, own: false, bPeople of officeAccessForget/);
