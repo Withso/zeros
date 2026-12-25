@@ -166,7 +166,7 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
       .toMatchObject({ userId: f.viewer.id, credential: "workspace_token" });
     expect(await agent.call("session.wait", { sessionId, timeoutMs: 0 })).toMatchObject({ ok: true, data: { state: "working", timedOut: true } });
 
-    expect((await f.worker("history", { t: "history", bootId: f.boot, sequence: 1, chats: [{ id: sessionId, agentId: "claude" }],
+    expect((await f.worker("history", { t: "history", bootId: f.boot, sequence: 1, chats: [{ id: sessionId, agentId: "claude", title: created.data.name }],
       messages: { chatId: sessionId, rows: [{ msgId: "result", kind: "text", payload: JSON.stringify({ role: "agent", text: "Fixture check passed" }), createdAt: 1 }] } })).status).toBe(200);
     await end(turn, "completed");
     expect(await agent.call("session.wait", { sessionId, timeoutMs: 1000 })).toMatchObject({ ok: true, data: { state: "idle", timedOut: false } });
@@ -507,7 +507,7 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     expect({ caller: context.user_id, payer: context.selection.payer.userId,
       git: await f.cp.workers.execution!.githubActor({ token: f.token, bootId: f.boot }, turn.contextId) })
       .toEqual({ caller: f.viewer.id, payer: f.creator.id, git: f.viewer.id });
-    expect((await f.worker("history", { t: "history", bootId: f.boot, sequence: 1, chats: [{ id: sessionId, agentId: "claude" }],
+    expect((await f.worker("history", { t: "history", bootId: f.boot, sequence: 1, chats: [{ id: sessionId, agentId: "claude", title: created.data.name }],
       messages: { chatId: sessionId, rows: [{ msgId: "result", kind: "text", payload: JSON.stringify({ role: "agent", text: "Fixture check passed" }), createdAt: 1 }] } })).status).toBe(200);
     await end(turn, "completed");
     expect(await cli("session.wait", { sessionId, timeoutMs: 1000 })).toMatchObject({ ok: true, data: { state: "idle", timedOut: false } });
@@ -676,7 +676,7 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
         expect((await targetWorker("prompts/ack", { userMessageId, deliveryId: delivery!.deliveryId })).status).toBe(200);
         const dispatchId = randomUUID();
         expect((await targetWorker("prompts/begin", { userMessageId, deliveryId: delivery!.deliveryId, dispatchId })).status).toBe(200);
-        expect((await targetWorker("history", { t: "history", bootId: target.boot, sequence: 1, chats: [{ id: sessionId, agentId: "claude" }],
+        expect((await targetWorker("history", { t: "history", bootId: target.boot, sequence: 1, chats: [{ id: sessionId, agentId: "claude", title: created.data.name }],
           messages: { chatId: sessionId, rows: [{ msgId: "result", kind: "text", payload: JSON.stringify({ role: "agent", text: "Fixture check passed" }), createdAt: 1 }] } })).status).toBe(200);
         expect((await targetWorker("prompts/outcome", { userMessageId, dispatchId, state: "completed" })).status).toBe(200);
         return tool("session.wait", { sessionId, timeoutMs: 5000 });
