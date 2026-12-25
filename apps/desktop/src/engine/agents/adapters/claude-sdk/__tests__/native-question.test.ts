@@ -1,5 +1,5 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { claudeNativeApi, nativePlanSteps, nativeQuestionInput } from "../../../../../../../../packages/protocol/src/__tests__/fixtures/claude-native-api";
@@ -47,10 +47,33 @@ it.each(["bypass", "plan"])("uses Local's %s question/approval behavior in the p
       expect(fixture.results.get("toolu_fixture_3")?.is_error).toBeFalsy();
       expect(JSON.stringify(fixture.results.get("toolu_fixture_3")?.content)).toContain("Blue");
     } else {
-      expect(permissions).toEqual(["ExitPlanMode", "Write"]); expect(hooks).toEqual([]); expect(questions).toEqual([]);
+      expect(permissions).toEqual(["ExitPlanMode", "Write"]); expect(hooks).toEqual(["Write", "ExitPlanMode", "Write"]); expect(questions).toEqual([]);
       expect(plans).toEqual(["Create output.txt with offline contents."]);
       expect(events.filter(event => event.update.sessionUpdate === "current_mode_update").at(-1)?.update)
         .toMatchObject({ currentModeId: "default" });
     }
+  } finally { await adapter.dispose(); await fixture.close(); }
+}, 30_000);
+
+it("keeps the person's ask rules for the rest of a turn in which they chose Bypass, also for one part of a command", async () => {
+  const run = (command: string) => ({ name: "Bash", input: { command, description: "Offline fixture" } });
+  const fixture = await claudeNativeApi(() => [run("touch first.txt"), run("touch second.txt"), run("touch third.txt && touch asked.txt"), run("touch asked.txt")]);
+  const cards: string[] = [];
+  const adapter = new ClaudeSdkAdapter({ projectRoot: fixture.directory, mcpServers: [], sessionDirRoot: join(fixture.directory, "sessions"), emit: {
+    onSessionUpdate: () => {}, onAgentStderr: () => {}, onAgentExit: () => {}, onQuestionRequest: () => {},
+    onPermissionRequest: (_agent, permissionId, request) => {
+      cards.push((request.toolCall.rawInput as { command: string }).command);
+      if (cards.length === 1) void adapter.setMode({ sessionId: session.sessionId, modeId: "bypass" });
+      else queueMicrotask(() => adapter.respondToPermission({ permissionId, response: { outcome: { outcome: "selected", optionId: "reject_once" } } }));
+    },
+  } } as AgentAdapterContext, { queryFn: args => query({ ...args, options: {
+    ...args.options, env: fixture.env, spawnClaudeCodeProcess: fixture.spawnClaudeCodeProcess, persistSession: false, settingSources: [], strictMcpConfig: true,
+    settings: { ...(args.options?.settings as object), permissions: { ask: ["Bash(touch asked.txt)"] } },
+  } }) });
+  const { session } = await adapter.newSession({ cwd: fixture.directory, cliBinary: fixture.executable, env: { ...fixture.env, ANTHROPIC_MODEL: "claude-sonnet-4-6", ZEROS_PERMISSION_MODE: "default" } });
+  try {
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Run the offline fixture tools." }] });
+    expect(cards).toEqual(["touch first.txt", "touch third.txt && touch asked.txt", "touch asked.txt"]);
+    expect((await readdir(fixture.directory)).filter(name => name.endsWith(".txt")).sort()).toEqual(["first.txt", "second.txt"]);
   } finally { await adapter.dispose(); await fixture.close(); }
 }, 30_000);
