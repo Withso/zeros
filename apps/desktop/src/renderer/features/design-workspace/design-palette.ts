@@ -5,6 +5,8 @@
 import type { DesignPageSummary } from "@zeros/protocol/design-pages";
 import { useLayoutEffect, useRef, type RefObject } from "react";
 
+import { designCreateComponentBrief, type DesignAgentBrief } from "./design-agent-brief";
+import { designComponentCandidate } from "./design-component-candidate";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { designFrameDisplayName, designRuntimeLayerLabel, type DesignLayerLabel } from "./design-layer-label";
 import { designFrameLayerChildren } from "./design-layer-tree";
@@ -18,13 +20,13 @@ import { provideDesignPalette, type DesignPalette, type DesignPaletteEntry, type
 import { designWorkspaceSnapshotCache } from "./state/design-workspace-cache";
 import { designWorkspaceView } from "./state/design-workspace-ui";
 
-interface Press { key: string; meta?: boolean; shift?: boolean; alt?: boolean }
+export interface DesignKeys { key: string; meta?: boolean; shift?: boolean; alt?: boolean }
 
 interface DesignCommand {
   id: string;
   label: string;
   shortcut: string;
-  press: Press;
+  press: DesignKeys;
   /** What it needs: something, a layer, one text or one frame selected. */
   needs?: "selection" | "layer" | "text" | "frame";
   first?: true;
@@ -53,6 +55,7 @@ const COMMANDS: readonly DesignCommand[] = [
   { id: "zoom-out", label: "Zoom out", shortcut: "−", press: { key: "-" }, keywords: ["smaller", "further"] },
   { id: "layers", label: "Layers", shortcut: "L", press: { key: "l" }, keywords: ["tree", "list"] },
   { id: "panel", label: "Full style panel", shortcut: "⇧S", press: { key: "S", shift: true }, keywords: ["properties", "inspector", "design"] },
+  { id: "only-canvas", label: "Show only the canvas", shortcut: "⌘.", press: { key: ".", meta: true }, keywords: ["hide", "panels", "focus", "full screen"] },
   { id: "frame", label: "Draw a frame", shortcut: "F", press: { key: "f" }, keywords: ["tool", "screen", "artboard", "new"] },
   { id: "text", label: "Write a text", shortcut: "T", press: { key: "t" }, keywords: ["tool", "type", "new"] },
   { id: "rectangle", label: "Draw a rectangle", shortcut: "R", press: { key: "r" }, keywords: ["tool", "shape", "box", "new"] },
@@ -65,7 +68,12 @@ const COMMANDS: readonly DesignCommand[] = [
 
 const DIGIT_CODES: Record<string, string> = { "!": "Digit1", "@": "Digit2", ")": "Digit0" };
 
-function press(canvas: HTMLElement, { key, meta = false, shift = false, alt = false }: Press): void {
+/** A command as the right-click menu shows it. */
+export function designCommand(id: string): DesignCommand {
+  return COMMANDS.find((command) => command.id === id)!;
+}
+
+export function pressDesignKeys(canvas: HTMLElement, { key, meta = false, shift = false, alt = false }: DesignKeys): void {
   canvas.focus({ preventScroll: true });
   const chord = { key, code: DIGIT_CODES[key] ?? (key.length === 1 ? `Key${key.toUpperCase()}` : key),
     metaKey: meta, shiftKey: shift, altKey: alt, bubbles: true, cancelable: true };
@@ -115,6 +123,8 @@ interface DesignPaletteOwner {
   main: { label: string; open(): void } | null;
   /** Opens the file of what is selected at its line. */
   showCode: ((target: DesignCodeTarget) => void) | null;
+  askAgent: ((brief: DesignAgentBrief) => void) | null;
+  openDesignSystem: (() => void) | null;
 }
 
 /** The canvas in view answers ⌘K; a hidden one is never asked. */
@@ -125,7 +135,7 @@ export function useDesignPalette(on: boolean, input: Omit<DesignPaletteOwner, "w
   useLayoutEffect(() => ready ? provideDesignPalette(() => paletteOf(ref.current)) : undefined, [ready]);
 }
 
-function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode }: DesignPaletteOwner): DesignPalette {
+function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode, askAgent, openDesignSystem }: DesignPaletteOwner): DesignPalette {
   const view = designWorkspaceView(workspaceId), snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
   const frames = designFrameViews(snapshot), byFile = new Map(frames.map((frame) => [frame.file, frame]));
   const pages: readonly DesignPageSummary[] = snapshot?.pages ?? [];
@@ -149,13 +159,18 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode 
   const entries: DesignPaletteEntry[] = COMMANDS.filter(({ needs }) => !needs || has[needs]).map((command) => ({
     id: `design:${command.id}`, group: command.needs && selected ? selected : "This page", label: command.label, shortcut: command.shortcut,
     keywords: command.keywords, icon: "command", first: command.first === true,
-    run: () => { if (viewport.current) press(viewport.current, command.press); },
+    run: () => { if (viewport.current) pressDesignKeys(viewport.current, command.press); },
   }));
   if (main) entries.splice(entries.findIndex((entry) => entry.id === "design:delete"), 0,
     { id: "design:main", group: selected, label: main.label, icon: "component", first: true, keywords: ["component", "main"],
       run: main.open });
   if (showCode && targets.length === 1) entries.push({ id: "design:code", group: selected, label: "Show the code", icon: "command", first: false,
     keywords: ["file", "source", "html", "css", "line"], run: () => showCode({ frame: target!.frame, nodeId: target!.nodeId }) });
+  const candidate = askAgent && designComponentCandidate(workspaceId);
+  if (candidate) entries.push({ id: "design:component", group: selected, label: "Make component", icon: "command", first: false,
+    keywords: ["create", "reuse", "variant"], run: () => askAgent(designCreateComponentBrief(candidate)) });
+  if (openDesignSystem) entries.push({ id: "design:system", group: "This page", label: "Design system", icon: "command", first: false,
+    keywords: ["tokens", "fonts", "components", "colors"], run: openDesignSystem });
   // One group each: what is selected, then its page.
   entries.sort((a, b) => Number(a.group !== selected) - Number(b.group !== selected));
 

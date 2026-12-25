@@ -107,6 +107,7 @@ export const Diamond = designIcon(L.Diamond, W.ComponentInstance);
 export const Download = designIcon(L.Download, W.Download);
 export const Ellipsis = designIcon(L.Ellipsis, W.More);
 export const ExternalLink = designIcon(L.ExternalLink, W.ExternalLink);
+export const Duplicate = wonderIcon(W.Duplicate);
 export const Eye = designIcon(L.Eye, W.Eye);
 export const EyeClosed = designIcon(L.EyeClosed, W.Hidden);
 export const File = designIcon(L.File, W.File);

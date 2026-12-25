@@ -949,6 +949,11 @@
   transform: translateX(-50%);
 }
 
+/* Only the canvas (⌘.): what stands around the design is away, not closed. */
+[data-design-only-canvas] :is([data-design-directory-header], [data-design-agent-activity], .zd-design-tools-rail, .zd-design-ask-slot) {
+  display: none;
+}
+
 /* Ask agent's composer sits above the tools, centred on the same space. */
 .zd-design-ask-slot {
   z-index: calc(var(--z-chrome) + 1);

@@ -1,0 +1,123 @@
+// PURPOSE: The right-click menu of the new Design tab: the layers at that
+// place, then what is most often done with what is selected. Every other
+// command is one ⌘K away.
+
+import { useRef, type ComponentType, type RefObject } from "react";
+
+import type { MenuAnchor } from "../../shared/ui/menu-anchor";
+import {
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuShortcut,
+} from "../../shared/ui/primitives/context-menu";
+import { Braces, Check, Component, Copy, Duplicate, Frame, Image, Search, Spline, Type } from "./design-icons";
+import { designCommand, pressDesignKeys } from "./design-palette";
+import { DesignComponentSign } from "./design-component-sign";
+import type { DesignLayerLabel } from "./design-layer-label";
+
+export interface DesignCanvasMenuLayer { oid: string; name: string; kind: DesignLayerLabel; instance: boolean }
+
+const LAYER_ICONS: Record<DesignLayerLabel, ComponentType> = { Frame, Text: Type, Image, "Vector Path": Spline };
+
+/** What a right-click selects: a layer that is selected already stays, also
+ * when it lies around the one pointed at. */
+export function designMenuTarget(input: {
+  /** From the deepest layer at the pointer outward. */
+  layers: readonly { oid: string }[];
+  selected: readonly string[];
+  frameSelected: boolean;
+  /** With ⌘, always the deepest layer. */
+  deepest: boolean;
+  /** The layer a part of an instance belongs to; the layer itself otherwise. */
+  hostOf: (oid: string) => string;
+}): { keep: true } | { keep: false; layer: string | null } {
+  const { layers, selected, frameSelected, deepest, hostOf } = input;
+  if (!deepest && (frameSelected || layers.some(({ oid }) => selected.includes(oid)))) return { keep: true };
+  const layer = layers[0]?.oid ?? null;
+  return { keep: false, layer: layer && !deepest ? hostOf(layer) : layer };
+}
+
+interface Row { label: string; Icon: ComponentType; shortcut?: string; run(): void }
+
+export function DesignCanvasMenu({ open, anchor, frame, layers, selected, count, canvas, main, onClose, onSelectLayer, onSelectFrame, onMakeComponent, onShowCode, onDuplicateIndependent }: {
+  open: boolean;
+  anchor: MenuAnchor;
+  frame: { title: string };
+  layers: readonly DesignCanvasMenuLayer[];
+  /** The selected layer, or null for the frame. */
+  selected: string | null;
+  count: number;
+  canvas: RefObject<HTMLElement>;
+  /** The way from an instance to its main component. */
+  main: { label: string; open(): void } | null;
+  onClose(): void;
+  onSelectLayer(oid: string): void;
+  onSelectFrame(): void;
+  onMakeComponent: (() => void) | null;
+  onShowCode: (() => void) | null;
+  onDuplicateIndependent(): void;
+}) {
+  const chosen = useRef<(() => void) | null>(null);
+  const command = (id: string, Icon: Row["Icon"]): Row => {
+    const { label, shortcut, press } = designCommand(id);
+    return { label, shortcut, Icon, run: () => { if (canvas.current) pressDesignKeys(canvas.current, press); } };
+  };
+  const one = count === 1;
+  const groups: Row[][] = [
+    [
+      command("copy", Copy),
+      command("duplicate", Duplicate),
+      ...(selected === null && one ? [{ label: "Duplicate as independent frame", Icon: Duplicate, run: onDuplicateIndependent }] : []),
+    ],
+    [
+      ...(main ? [{ label: main.label, Icon: Component, run: main.open }] : []),
+      ...(onMakeComponent && one ? [{ label: "Make component", Icon: Component, run: onMakeComponent }] : []),
+      ...(selected !== null ? [command("frame-selection", Frame)] : []),
+      ...(onShowCode && one ? [{ label: "Show the code", Icon: Braces, run: onShowCode }] : []),
+    ],
+    [{ label: "All commands", shortcut: "⌘K", Icon: Search, run: () => { if (canvas.current) pressDesignKeys(canvas.current, { key: "k", meta: true }); } }],
+  ];
+  return (
+    <ContextMenu open={open} anchor={anchor} modal={false} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <ContextMenuContent data-design-controls data-design-canvas-menu="" aria-label="Design" className="w-64" loop
+        onPointerDown={(event) => event.stopPropagation()}
+        onCloseAutoFocus={(event) => {
+          // A command is a key on the canvas, so the canvas has the keys first.
+          const run = chosen.current;
+          if (!run) return;
+          event.preventDefault();
+          canvas.current?.focus({ preventScroll: true });
+          run();
+        }}>
+        <ContextMenuLabel>Layers here</ContextMenuLabel>
+        <div className="max-h-56 overflow-y-auto overscroll-contain">
+          {layers.map((layer) => {
+            const Icon = LAYER_ICONS[layer.kind];
+            return (
+              <ContextMenuItem key={layer.oid} data-design-menu-layer={layer.oid} aria-current={selected === layer.oid ? "true" : undefined}
+                onSelect={() => { chosen.current = () => onSelectLayer(layer.oid); onClose(); }}>
+                {layer.instance ? <DesignComponentSign kind="instance" aria-hidden="true" /> : <Icon />}
+                <span className="min-w-0 flex-1 truncate">{layer.name}</span>
+                {selected === layer.oid ? <Check className="ml-auto" /> : null}
+              </ContextMenuItem>
+            );
+          })}
+          <ContextMenuItem data-design-menu-layer="" aria-current={selected === null ? "true" : undefined}
+            onSelect={() => { chosen.current = onSelectFrame; onClose(); }}>
+            <Frame />
+            <span className="min-w-0 flex-1 truncate">{frame.title}</span>
+            {selected === null ? <Check className="ml-auto" /> : null}
+          </ContextMenuItem>
+        </div>
+        {groups.filter((rows) => rows.length > 0).map((rows) => [
+          <ContextMenuSeparator key={`${rows[0]!.label}-line`} />,
+          ...rows.map(({ label, Icon, shortcut, run }) => (
+            <ContextMenuItem key={label} onSelect={() => { chosen.current = run; onClose(); }}>
+              <Icon />
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+              {shortcut ? <ContextMenuShortcut aria-hidden="true">{shortcut}</ContextMenuShortcut> : null}
+            </ContextMenuItem>
+          )),
+        ])}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+}

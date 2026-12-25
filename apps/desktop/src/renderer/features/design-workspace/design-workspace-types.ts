@@ -61,6 +61,8 @@ export interface DesignCanvasProps {
   headerActions?: HTMLElement | null;
   /** Open a workspace file in Files; a link card's only destination. */
   onOpenFile?: DesignOpenFile;
+  onAskAgent?: (brief: DesignAgentBrief) => void;
+  onOpenDesignSystem?: () => void;
 }
 
 export interface DesignInspectorProps {

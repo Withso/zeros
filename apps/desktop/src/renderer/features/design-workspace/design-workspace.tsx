@@ -7,6 +7,7 @@
 
 // --- IMPORTS ---
 
+import { useDesignSurfaceChord } from "./design-canvas-controls";
 import { DesignCanvasSurface } from "./design-canvas-surface";
 import { cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { cloudDesignTarget } from "../../platform/bridge/direct-design";
@@ -67,7 +68,7 @@ import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./desig
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
 import { DesignStyleCardPlace } from "./design-style-card-place";
-import { useDesignCard } from "./state/design-cards";
+import { bringDesignPanelsBack, designOnlyCanvas, setDesignOnlyCanvas, toggleDesignFullPanel, useDesignCard, useDesignOnlyCanvas } from "./state/design-cards";
 import { useInternalFeatureActive } from "../settings/internal-features";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
 import { errorMessage } from "./design-workspace-error";
@@ -127,15 +128,16 @@ export function DesignWorkspaceColumn({
   // The Design system view covers the canvas for the workspace that opened it.
   const [designSystemFor, setDesignSystemFor] = useState<string | null>(null);
   const designSystemOpen = !!workspaceId && designSystemFor === workspaceId;
-  const panelShown = panelVisible && !designSystemOpen;
+  // The new Design tab shows Layers in a card at the selected frame.
+  const newDesignTab = useInternalFeatureActive("newDesignTab");
+  const onlyCanvas = useDesignOnlyCanvas(newDesignTab && !designSystemOpen ? workspaceId : null);
+  const panelShown = panelVisible && !designSystemOpen && !onlyCanvas;
   // The snapshot names its directory once it loads; the shared target read
   // (the header's) names it before that.
   const directoryTarget = useDesignDirectoryTarget(
     workspaceId ? designDirectoryTargetKeyForWorkspace(workspaceId) : null,
     { enabled: surfaceActive && designSystemOpen },
   );
-  // The new Design tab shows Layers in a card at the selected frame.
-  const newDesignTab = useInternalFeatureActive("newDesignTab");
   const styleCardShown = useDesignCard(newDesignTab && !designSystemOpen ? workspaceId : null, "style") !== null;
   const layersExpanded = useDesignWorkspaceUiStore((state) =>
     workspaceId && !newDesignTab
@@ -497,13 +499,21 @@ export function DesignWorkspaceColumn({
     // Properties belong to the canvas: asking for them leaves the Design system view.
     if (designSystemOpen) {
       setDesignSystemFor(null);
+      bringDesignPanelsBack(workspaceId);
       store.setPanels(workspaceId, { propertiesOpen: true });
       requestAnimationFrame(focusCanvas);
       return;
     }
-    const visible = store.byWorkspace[workspaceId]?.propertiesOpen ?? false;
-    store.setPanels(workspaceId, { propertiesOpen: !visible });
+    toggleDesignFullPanel(workspaceId);
   }, [workspaceId, designSystemOpen, focusCanvas]);
+
+  const toggleOnlyCanvas = useCallback(() => {
+    if (!workspaceId) return;
+    // What goes away can't keep the keys.
+    focusCanvas();
+    setDesignOnlyCanvas(workspaceId, !designOnlyCanvas(workspaceId));
+  }, [workspaceId, focusCanvas]);
+  useDesignSurfaceChord(".", surfaceActive && newDesignTab && !designSystemOpen, workspaceId, sectionRef, toggleOnlyCanvas);
 
   const toggleDesignSystem = useCallback(() => {
     if (!workspaceId) return;
@@ -540,6 +550,7 @@ export function DesignWorkspaceColumn({
       surfaceRef={sectionRef}
       active={surfaceActive}
       panelVisible={panelShown}
+      onlyCanvas={onlyCanvas}
       onTogglePanel={togglePanel}
       data-design-saved-editing={savedEditingState === 0 ? "viewing" : savedEditingState === 1 ? "preparing" : "ready"}
       onPointerMoveCapture={(event) => {
@@ -712,6 +723,8 @@ export function DesignWorkspaceColumn({
         zoomActionsRef={zoomActionsRef}
         headerActions={headerActions}
         onOpenFile={onOpenFile}
+        onAskAgent={askAgent}
+        onOpenDesignSystem={toggleDesignSystem}
       />
     </DesignCanvasSurface>
     </DesignSavedEditingContext.Provider>
