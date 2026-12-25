@@ -470,11 +470,15 @@ it("rejects an over-budget replay atomically and retries the execution after the
   ]);
 });
 
-it("marks a new session as fresh when the saved ACP resource no longer exists", async () => {
+// OpenCode stores a session with its first message. A chat that was opened, never used and closed has an ID that it doesn't know.
+it.each([
+  ["by its code", { FIXTURE_LOAD_ERROR: "-32002" }],
+  ["by OpenCode's words", { FIXTURE_LOAD_ERROR: "-32602", FIXTURE_LOAD_GONE: "1" }],
+])("marks a new session as fresh when the saved ACP resource no longer exists, %s", async (_how, env) => {
   const { adapter, opts, prompt } = setup();
   const binding = providerBindingForResume("fixture", "missing-native-session");
   const loaded = await adapter.loadSession({
-    ...opts, providerBinding: binding, env: { FIXTURE_HISTORY: "load", FIXTURE_LOAD_ERROR: "-32002" },
+    ...opts, providerBinding: binding, env: { FIXTURE_HISTORY: "load", ...env },
   });
   expect(loaded.resumedFresh).toBe(true);
   expect(loaded.providerBinding?.resumeId).toEqual(expect.any(String));

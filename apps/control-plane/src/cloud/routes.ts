@@ -142,7 +142,7 @@ export type CloudV2RouteDeps = {
     & Partial<Pick<CloudV2Computers, "saveInstallScript">>;
   /** Projects (ready copies on): the Cloud Computer is tools only, and creates,
    * repository lists and the old recipe are answered from projects. */
-  projects?: Pick<CloudProjects, "get" | "forRepository" | "oneRepositoryProjects" | "syncRecipe">;
+  projects?: Pick<CloudProjects, "get" | "forRepository" | "oneRepositoryProjects" | "syncRecipe" | "sources">;
   /** Projects on: a project create's GitHub checks as its creator (github-composition projectAccess). */
   projectAccess?(organizationId: string, userId: string, repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null }[]):
     Promise<{ repository: string; repositoryId: string; baseBranch: string; baseCommit: string | null }[]>;
@@ -270,7 +270,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     return pending;
   };
   const toWorkspaceDocument = (c: Context, workspace: CloudGithubWorkspaceDocument) =>
-    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.repositories === true, deps.workspaceSync?.design === true, !!deps.fileLinks && mayConnect(c.get("user").staffRole));
+    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.repositories === true, deps.workspaceSync?.design === true, !!deps.fileLinks && mayConnect(deps.fileLinks.pool, c.get("user").staffRole));
   if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,toWorkspaceDocument,
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator,
     { historyTailRange: deps.historyTailRange === true }));

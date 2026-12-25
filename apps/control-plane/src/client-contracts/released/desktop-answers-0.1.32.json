@@ -1,0 +1,2456 @@
+{
+ "version": 1,
+ "release": "0.1.32",
+ "setups": {
+  "running": [
+   {
+    "id": "me",
+    "status": 200,
+    "shape": {
+     "user": {
+      "id": "string",
+      "email": "string",
+      "displayName": "string",
+      "avatarUrl": "null",
+      "staffRole": "null"
+     },
+     "workspaceAccess": "string",
+     "capabilities": {
+      "createOrganization": "boolean",
+      "pro": "boolean"
+     },
+     "organizations": [
+      {
+       "id": "string",
+       "slug": "string",
+       "name": "string",
+       "logo": "null",
+       "role": "string",
+       "isPersonal": "boolean",
+       "isDefault": "boolean",
+       "invitations": {
+        "available": "boolean"
+       },
+       "defaultTeamId": "null",
+       "workspaceCapabilities": {
+        "local": "boolean",
+        "cloud": "boolean"
+       },
+       "teamCapabilities": {
+        "multiple": "boolean",
+        "canCreate": "boolean"
+       },
+       "seat": "string"
+      }
+     ],
+     "teams": [
+      {
+       "id": "string",
+       "slug": "string",
+       "name": "string",
+       "logo": "null",
+       "role": "string",
+       "isPersonal": "boolean",
+       "isDefault": "boolean",
+       "invitations": {
+        "available": "boolean"
+       },
+       "defaultTeamId": "null",
+       "workspaceCapabilities": {
+        "local": "boolean",
+        "cloud": "boolean"
+       },
+       "teamCapabilities": {
+        "multiple": "boolean",
+        "canCreate": "boolean"
+       },
+       "seat": "string"
+      }
+     ]
+    }
+   },
+   {
+    "id": "org.settings",
+    "status": 200,
+    "shape": {
+     "scope": "string",
+     "doc": {},
+     "updated_at": "null"
+    }
+   },
+   {
+    "id": "team.settings",
+    "status": 200,
+    "shape": {
+     "scope": "string",
+     "doc": {},
+     "updated_at": "null"
+    }
+   },
+   {
+    "id": "team.members",
+    "status": 200,
+    "shape": {
+     "members": [
+      {
+       "id": "string",
+       "email": "string",
+       "display_name": "string",
+       "avatar_url": "null",
+       "role": "string",
+       "created_at": "string",
+       "directory_managed": "boolean",
+       "seat": "string"
+      }
+     ],
+     "seats": {
+      "members": "number",
+      "pendingInvitations": "number",
+      "freeMembers": "number",
+      "heldMembers": "number",
+      "memberLimit": "number",
+      "freeMemberLimit": "number"
+     }
+    }
+   },
+   {
+    "id": "org.members",
+    "status": 200,
+    "shape": {
+     "members": [
+      {
+       "id": "string",
+       "email": "string",
+       "display_name": "string",
+       "avatar_url": "null",
+       "role": "string",
+       "created_at": "string",
+       "directory_managed": "boolean",
+       "seat": "string"
+      }
+     ],
+     "seats": {
+      "members": "number",
+      "pendingInvitations": "number",
+      "freeMembers": "number",
+      "heldMembers": "number",
+      "memberLimit": "number",
+      "freeMemberLimit": "number"
+     }
+    }
+   },
+   {
+    "id": "team.invitations",
+    "status": 200,
+    "shape": {
+     "invitations": []
+    }
+   },
+   {
+    "id": "team.invite",
+    "status": 201,
+    "shape": {
+     "invitation": {
+      "id": "string",
+      "expiresAt": "string",
+      "token": "string",
+      "acceptUrl": "string"
+     }
+    }
+   },
+   {
+    "id": "team.rename",
+    "status": 200,
+    "shape": {
+     "team": {
+      "id": "string",
+      "slug": "string",
+      "name": "string",
+      "logo": "null",
+      "role": "string",
+      "isPersonal": "boolean",
+      "isDefault": "boolean",
+      "invitations": {
+       "available": "boolean"
+      },
+      "defaultTeamId": "null",
+      "workspaceCapabilities": {
+       "local": "boolean",
+       "cloud": "boolean"
+      },
+      "teamCapabilities": {
+       "multiple": "boolean",
+       "canCreate": "boolean"
+      }
+     }
+    }
+   },
+   {
+    "id": "org.create",
+    "status": 201,
+    "shape": {
+     "organization": {
+      "id": "string",
+      "slug": "string",
+      "name": "string",
+      "logo": "null",
+      "role": "string",
+      "isPersonal": "boolean",
+      "isDefault": "boolean",
+      "invitations": {
+       "available": "boolean"
+      },
+      "defaultTeamId": "string",
+      "workspaceCapabilities": {
+       "local": "boolean",
+       "cloud": "boolean"
+      },
+      "teamCapabilities": {
+       "multiple": "boolean",
+       "canCreate": "boolean"
+      },
+      "seat": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.list",
+    "status": 200,
+    "shape": {
+     "workspaces": [
+      {
+       "id": "string",
+       "organizationId": "string",
+       "creatorUserId": "string",
+       "createdBySessionId": "null",
+       "name": "string",
+       "number": "number",
+       "title": "null",
+       "repository": "string",
+       "branch": "string",
+       "baseBranch": "string",
+       "state": "string",
+       "boatSandboxId": "null",
+       "computerBuildId": "null",
+       "errorCode": "null",
+       "activeAt": "null",
+       "archivedAt": "null",
+       "createdAt": "string",
+       "updatedAt": "string",
+       "checkoutPath": "string",
+       "teamSharing": "number",
+       "createdByUserId": "string",
+       "viewerRole": "string",
+       "teamOwnership": "number",
+       "creatorRevision": "string",
+       "noCreatorReason": "null",
+       "canReassign": "boolean",
+       "readOnly": "boolean",
+       "canManage": "boolean",
+       "following": "boolean",
+       "pinned": "boolean",
+       "followerIds": [],
+       "followerCount": "number",
+       "placement": "string",
+       "version": "number",
+       "chatEdits": "number",
+       "capabilities": {
+        "design": "boolean",
+        "browser": "boolean",
+        "simulators": "boolean",
+        "terminal": "boolean",
+        "files": "boolean",
+        "git": "boolean",
+        "agents": [
+         "string"
+        ],
+        "promptOutbox": "number"
+       }
+      }
+     ],
+     "teamSharing": "number",
+     "teamOwnership": "number",
+     "nextCursor": "null"
+    }
+   },
+   {
+    "id": "ws.list.plain",
+    "status": 200,
+    "shape": {
+     "workspaces": [
+      {
+       "id": "string",
+       "organizationId": "string",
+       "creatorUserId": "string",
+       "createdBySessionId": "null",
+       "name": "string",
+       "number": "number",
+       "title": "null",
+       "repository": "string",
+       "branch": "string",
+       "baseBranch": "string",
+       "state": "string",
+       "boatSandboxId": "string",
+       "computerBuildId": "null",
+       "errorCode": "null",
+       "activeAt": "string",
+       "archivedAt": "null",
+       "createdAt": "string",
+       "updatedAt": "string",
+       "checkoutPath": "string",
+       "placement": "string",
+       "version": "number",
+       "chatEdits": "number",
+       "capabilities": {
+        "design": "boolean",
+        "browser": "boolean",
+        "simulators": "boolean",
+        "terminal": "boolean",
+        "files": "boolean",
+        "git": "boolean",
+        "agents": [
+         "string"
+        ],
+        "promptOutbox": "number"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "ws.get",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "null",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "teamWriting": "number",
+      "canExecute": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.number",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "null",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "teamWriting": "number",
+      "canExecute": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.history.chats.list",
+    "status": 200,
+    "shape": {
+     "result": {
+      "chats": [
+       {
+        "id": "string",
+        "actingUser": "null",
+        "historyCache": {
+         "revision": "number",
+         "messageCount": "number"
+        }
+       }
+      ],
+      "chatDeletions": []
+     },
+     "workspace": {
+      "id": "string",
+      "organizationId": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.history.messages.window",
+    "status": 200,
+    "shape": {
+     "result": {
+      "messages": [
+       {
+        "msgId": "string",
+        "kind": "string",
+        "payload": "string",
+        "createdAt": "number"
+       }
+      ],
+      "senders": {
+       "message-1": "null",
+       "message-2": "null"
+      }
+     },
+     "workspace": {
+      "id": "string",
+      "organizationId": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.history.messages.search",
+    "status": 200,
+    "shape": {
+     "result": {
+      "hits": [
+       {
+        "chatId": "string",
+        "msgId": "string",
+        "payload": "string",
+        "createdAt": "number"
+       }
+      ]
+     },
+     "workspace": {
+      "id": "string",
+      "organizationId": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.macs",
+    "status": 200,
+    "shape": {
+     "macs": []
+    }
+   },
+   {
+    "id": "ws.followers",
+    "status": 200,
+    "shape": {
+     "userIds": [],
+     "nextCursor": "null"
+    }
+   },
+   {
+    "id": "org.computer",
+    "status": 200,
+    "shape": {
+     "activeBuildId": "string",
+     "snapshotName": "string",
+     "builds": [
+      {
+       "id": "string",
+       "organizationId": "string",
+       "version": "number",
+       "recipe": {
+        "repositories": [
+         {
+          "branch": "string",
+          "repository": "string"
+         }
+        ]
+       },
+       "state": "string",
+       "builderSandboxId": "null",
+       "snapshotId": "string",
+       "errorCode": "null",
+       "createdBy": "string",
+       "createdAt": "string",
+       "startedAt": "string",
+       "finishedAt": "string",
+       "reason": "string",
+       "baseSnapshot": "null",
+       "runtimeSha256": "null"
+      }
+     ],
+     "recipe": {
+      "repositories": [
+       {
+        "repository": "string"
+       }
+      ]
+     },
+     "recipeRevision": "number"
+    }
+   },
+   {
+    "id": "org.script",
+    "status": 404,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "org.repositories",
+    "status": 200,
+    "shape": {
+     "repositories": [
+      {
+       "repository": "string",
+       "defaultBranch": "string"
+      }
+     ]
+    }
+   },
+   {
+    "id": "org.bots",
+    "status": 404,
+    "shape": "string"
+   },
+   {
+    "id": "org.icons",
+    "status": 200,
+    "shape": {
+     "icons": [
+      {
+       "repository": "string",
+       "icon": {
+        "kind": "string",
+        "value": "string"
+       }
+      }
+     ],
+     "canEdit": "boolean"
+    }
+   },
+   {
+    "id": "org.behavior",
+    "status": 200,
+    "shape": {
+     "repositoryId": "string",
+     "settings": {}
+    }
+   },
+   {
+    "id": "github.connection",
+    "status": 200,
+    "shape": {
+     "generation": "string",
+     "selectedMethod": "string",
+     "methods": {
+      "github-app": {
+       "configured": "boolean",
+       "health": "string"
+      },
+      "pat": {
+       "configured": "boolean",
+       "login": "string",
+       "githubUserId": "string",
+       "expiresAt": "null",
+       "health": "string"
+      }
+     },
+     "appAvailable": "boolean",
+     "sharedDesktopApp": "boolean",
+     "workspaceSelection": "boolean",
+     "installUrl": "null"
+    }
+   },
+   {
+    "id": "ws.prompt",
+    "status": 201,
+    "shape": {
+     "receipt": {
+      "workspaceId": "string",
+      "chatId": "string",
+      "userMessageId": "string",
+      "sequence": "string",
+      "epoch": "string",
+      "acceptedAt": "string",
+      "workspaceState": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.prompts",
+    "status": 200,
+    "shape": {
+     "epoch": "string",
+     "items": [
+      {
+       "receipt": {
+        "epoch": "string",
+        "chatId": "string",
+        "sequence": "string",
+        "acceptedAt": "string",
+        "workspaceId": "string",
+        "userMessageId": "string",
+        "workspaceState": "string"
+       },
+       "state": "string",
+       "payload": {
+        "chatId": "string",
+        "prompt": [
+         {
+          "text": "string",
+          "type": "string"
+         }
+        ],
+        "agentId": "string",
+        "startedAt": "number",
+        "userMessageId": "string"
+       },
+       "cancelRequested": "boolean"
+      }
+     ],
+     "nextAfter": "null",
+     "queueRevision": "number"
+    }
+   },
+   {
+    "id": "ws.prompts.stop",
+    "status": 200,
+    "shape": {
+     "chatId": "string",
+     "epoch": "string"
+    }
+   },
+   {
+    "id": "ws.connect",
+    "status": 200,
+    "shape": {
+     "url": "string",
+     "protocols": [
+      "string"
+     ],
+     "expiresAt": "string",
+     "features": [
+      "string"
+     ]
+    }
+   },
+   {
+    "id": "ws.activity",
+    "status": 200,
+    "shape": {
+     "running": "boolean"
+    }
+   },
+   {
+    "id": "ws.rename",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "teamWriting": "number",
+      "canExecute": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.chat.edit",
+    "status": 409,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.start",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "teamWriting": "number",
+      "canExecute": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.stop",
+    "status": 202,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "teamWriting": "number",
+      "canExecute": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.restart",
+    "status": 202,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "teamWriting": "number",
+      "canExecute": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.archive",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "string",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "teamWriting": "number",
+      "canExecute": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.create.plain",
+    "status": 201,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "null",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "null",
+      "computerBuildId": "string",
+      "errorCode": "null",
+      "activeAt": "null",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     }
+    }
+   },
+   {
+    "id": "org.recipe",
+    "status": 200,
+    "shape": {
+     "recipe": {
+      "repositories": [
+       {
+        "repository": "string"
+       }
+      ]
+     },
+     "recipeRevision": "number"
+    }
+   },
+   {
+    "id": "org.warm",
+    "status": 200,
+    "shape": {
+     "ok": "boolean"
+    }
+   },
+   {
+    "id": "org.build",
+    "status": 202,
+    "shape": {
+     "build": {
+      "id": "string",
+      "organizationId": "string",
+      "version": "number",
+      "recipe": {
+       "repositories": [
+        {
+         "branch": "string",
+         "repository": "string"
+        }
+       ]
+      },
+      "state": "string",
+      "builderSandboxId": "null",
+      "snapshotId": "null",
+      "errorCode": "null",
+      "createdBy": "string",
+      "createdAt": "string",
+      "startedAt": "null",
+      "finishedAt": "null",
+      "reason": "string",
+      "baseSnapshot": "string",
+      "runtimeSha256": "null"
+     }
+    }
+   },
+   {
+    "id": "org.script.save",
+    "status": 404,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "device.register",
+    "status": 200,
+    "shape": {
+     "device": {
+      "deviceId": "string",
+      "registrationId": "string",
+      "instanceId": "string",
+      "name": "string",
+      "capabilities": [
+       "string"
+      ]
+     },
+     "presence": {
+      "presenceRequired": "boolean",
+      "reachableUntil": "null"
+     },
+     "heartbeatIntervalMs": "number"
+    }
+   },
+   {
+    "id": "device.heartbeat",
+    "status": 200,
+    "shape": {
+     "presenceRequired": "boolean",
+     "reachableUntil": "null"
+    }
+   },
+   {
+    "id": "device.connections",
+    "status": 200,
+    "shape": {
+     "connections": [],
+     "nextCursor": "null"
+    }
+   },
+   {
+    "id": "mac.connect",
+    "status": 200,
+    "shape": {
+     "mac": {
+      "deviceId": "string",
+      "name": "string",
+      "connected": "boolean",
+      "active": "boolean",
+      "reachable": "boolean",
+      "expiresAt": "string"
+     },
+     "presence": {
+      "presenceRequired": "boolean",
+      "reachableUntil": "string"
+     }
+    }
+   },
+   {
+    "id": "mac.sync",
+    "status": 200,
+    "shape": {
+     "mac": {
+      "deviceId": "string",
+      "name": "string",
+      "connected": "boolean",
+      "active": "boolean",
+      "reachable": "boolean",
+      "expiresAt": "string",
+      "syncing": "boolean",
+      "syncWanted": "boolean"
+     }
+    }
+   },
+   {
+    "id": "grant.sync",
+    "status": 409,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "mac.disconnect",
+    "status": 200,
+    "shape": {
+     "mac": {
+      "deviceId": "string",
+      "name": "string",
+      "connected": "boolean",
+      "active": "boolean",
+      "reachable": "boolean",
+      "expiresAt": "null"
+     }
+    }
+   },
+   {
+    "id": "device.leave",
+    "status": 204,
+    "shape": "string"
+   },
+   {
+    "id": "ws.delete",
+    "status": 202,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "string",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "teamWriting": "number",
+      "canExecute": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   }
+  ],
+  "readyCopies": [
+   {
+    "id": "me",
+    "status": 200,
+    "shape": {
+     "user": {
+      "id": "string",
+      "email": "string",
+      "displayName": "string",
+      "avatarUrl": "null",
+      "staffRole": "null"
+     },
+     "workspaceAccess": "string",
+     "capabilities": {
+      "createOrganization": "boolean",
+      "pro": "boolean"
+     },
+     "organizations": [
+      {
+       "id": "string",
+       "slug": "string",
+       "name": "string",
+       "logo": "null",
+       "role": "string",
+       "isPersonal": "boolean",
+       "isDefault": "boolean",
+       "invitations": {
+        "available": "boolean"
+       },
+       "defaultTeamId": "null",
+       "workspaceCapabilities": {
+        "local": "boolean",
+        "cloud": "boolean"
+       },
+       "teamCapabilities": {
+        "multiple": "boolean",
+        "canCreate": "boolean"
+       },
+       "seat": "string"
+      }
+     ],
+     "teams": [
+      {
+       "id": "string",
+       "slug": "string",
+       "name": "string",
+       "logo": "null",
+       "role": "string",
+       "isPersonal": "boolean",
+       "isDefault": "boolean",
+       "invitations": {
+        "available": "boolean"
+       },
+       "defaultTeamId": "null",
+       "workspaceCapabilities": {
+        "local": "boolean",
+        "cloud": "boolean"
+       },
+       "teamCapabilities": {
+        "multiple": "boolean",
+        "canCreate": "boolean"
+       },
+       "seat": "string"
+      }
+     ]
+    }
+   },
+   {
+    "id": "org.settings",
+    "status": 200,
+    "shape": {
+     "scope": "string",
+     "doc": {},
+     "updated_at": "null"
+    }
+   },
+   {
+    "id": "team.settings",
+    "status": 200,
+    "shape": {
+     "scope": "string",
+     "doc": {},
+     "updated_at": "null"
+    }
+   },
+   {
+    "id": "team.members",
+    "status": 200,
+    "shape": {
+     "members": [
+      {
+       "id": "string",
+       "email": "string",
+       "display_name": "string",
+       "avatar_url": "null",
+       "role": "string",
+       "created_at": "string",
+       "directory_managed": "boolean",
+       "seat": "string"
+      }
+     ],
+     "seats": {
+      "members": "number",
+      "pendingInvitations": "number",
+      "freeMembers": "number",
+      "heldMembers": "number",
+      "memberLimit": "number",
+      "freeMemberLimit": "number"
+     }
+    }
+   },
+   {
+    "id": "org.members",
+    "status": 200,
+    "shape": {
+     "members": [
+      {
+       "id": "string",
+       "email": "string",
+       "display_name": "string",
+       "avatar_url": "null",
+       "role": "string",
+       "created_at": "string",
+       "directory_managed": "boolean",
+       "seat": "string"
+      }
+     ],
+     "seats": {
+      "members": "number",
+      "pendingInvitations": "number",
+      "freeMembers": "number",
+      "heldMembers": "number",
+      "memberLimit": "number",
+      "freeMemberLimit": "number"
+     }
+    }
+   },
+   {
+    "id": "team.invitations",
+    "status": 200,
+    "shape": {
+     "invitations": []
+    }
+   },
+   {
+    "id": "team.invite",
+    "status": 201,
+    "shape": {
+     "invitation": {
+      "id": "string",
+      "expiresAt": "string",
+      "token": "string",
+      "acceptUrl": "string"
+     }
+    }
+   },
+   {
+    "id": "team.rename",
+    "status": 200,
+    "shape": {
+     "team": {
+      "id": "string",
+      "slug": "string",
+      "name": "string",
+      "logo": "null",
+      "role": "string",
+      "isPersonal": "boolean",
+      "isDefault": "boolean",
+      "invitations": {
+       "available": "boolean"
+      },
+      "defaultTeamId": "null",
+      "workspaceCapabilities": {
+       "local": "boolean",
+       "cloud": "boolean"
+      },
+      "teamCapabilities": {
+       "multiple": "boolean",
+       "canCreate": "boolean"
+      }
+     }
+    }
+   },
+   {
+    "id": "org.create",
+    "status": 201,
+    "shape": {
+     "organization": {
+      "id": "string",
+      "slug": "string",
+      "name": "string",
+      "logo": "null",
+      "role": "string",
+      "isPersonal": "boolean",
+      "isDefault": "boolean",
+      "invitations": {
+       "available": "boolean"
+      },
+      "defaultTeamId": "string",
+      "workspaceCapabilities": {
+       "local": "boolean",
+       "cloud": "boolean"
+      },
+      "teamCapabilities": {
+       "multiple": "boolean",
+       "canCreate": "boolean"
+      },
+      "seat": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.list",
+    "status": 200,
+    "shape": {
+     "workspaces": [
+      {
+       "id": "string",
+       "organizationId": "string",
+       "creatorUserId": "string",
+       "createdBySessionId": "null",
+       "name": "string",
+       "number": "number",
+       "title": "null",
+       "repository": "string",
+       "branch": "string",
+       "baseBranch": "string",
+       "state": "string",
+       "boatSandboxId": "null",
+       "computerBuildId": "null",
+       "errorCode": "null",
+       "activeAt": "null",
+       "archivedAt": "null",
+       "createdAt": "string",
+       "updatedAt": "string",
+       "checkoutPath": "string",
+       "teamSharing": "number",
+       "createdByUserId": "string",
+       "viewerRole": "string",
+       "teamOwnership": "number",
+       "creatorRevision": "string",
+       "noCreatorReason": "null",
+       "canReassign": "boolean",
+       "readOnly": "boolean",
+       "canManage": "boolean",
+       "following": "boolean",
+       "pinned": "boolean",
+       "followerIds": [],
+       "followerCount": "number",
+       "placement": "string",
+       "version": "number",
+       "chatEdits": "number",
+       "capabilities": {
+        "design": "boolean",
+        "browser": "boolean",
+        "simulators": "boolean",
+        "terminal": "boolean",
+        "files": "boolean",
+        "git": "boolean",
+        "agents": [
+         "string"
+        ],
+        "promptOutbox": "number"
+       }
+      }
+     ],
+     "teamSharing": "number",
+     "teamOwnership": "number",
+     "nextCursor": "null"
+    }
+   },
+   {
+    "id": "ws.list.plain",
+    "status": 200,
+    "shape": {
+     "workspaces": [
+      {
+       "id": "string",
+       "organizationId": "string",
+       "creatorUserId": "string",
+       "createdBySessionId": "null",
+       "name": "string",
+       "number": "number",
+       "title": "null",
+       "repository": "string",
+       "branch": "string",
+       "baseBranch": "string",
+       "state": "string",
+       "boatSandboxId": "string",
+       "computerBuildId": "null",
+       "errorCode": "null",
+       "activeAt": "null",
+       "archivedAt": "null",
+       "createdAt": "string",
+       "updatedAt": "string",
+       "checkoutPath": "string",
+       "placement": "string",
+       "version": "number",
+       "chatEdits": "number",
+       "capabilities": {
+        "design": "boolean",
+        "browser": "boolean",
+        "simulators": "boolean",
+        "terminal": "boolean",
+        "files": "boolean",
+        "git": "boolean",
+        "agents": [
+         "string"
+        ],
+        "promptOutbox": "number"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "ws.get",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "null",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "null",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.number",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "null",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "null",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.history.chats.list",
+    "status": 200,
+    "shape": {
+     "result": {
+      "chats": [
+       {
+        "id": "string",
+        "historyCache": {
+         "revision": "number",
+         "messageCount": "number"
+        }
+       }
+      ],
+      "chatDeletions": []
+     },
+     "workspace": {
+      "id": "string",
+      "organizationId": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.history.messages.window",
+    "status": 200,
+    "shape": {
+     "result": {
+      "messages": [
+       {
+        "msgId": "string",
+        "kind": "string",
+        "payload": "string",
+        "createdAt": "number"
+       }
+      ],
+      "senders": {
+       "message-1": "null",
+       "message-2": "null"
+      }
+     },
+     "workspace": {
+      "id": "string",
+      "organizationId": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.history.messages.search",
+    "status": 200,
+    "shape": {
+     "result": {
+      "hits": [
+       {
+        "chatId": "string",
+        "msgId": "string",
+        "payload": "string",
+        "createdAt": "number"
+       }
+      ]
+     },
+     "workspace": {
+      "id": "string",
+      "organizationId": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.macs",
+    "status": 200,
+    "shape": {
+     "macs": []
+    }
+   },
+   {
+    "id": "ws.followers",
+    "status": 200,
+    "shape": {
+     "userIds": [],
+     "nextCursor": "null"
+    }
+   },
+   {
+    "id": "org.computer",
+    "status": 200,
+    "shape": {
+     "activeBuildId": "string",
+     "snapshotName": "string",
+     "builds": [
+      {
+       "id": "string",
+       "organizationId": "string",
+       "version": "number",
+       "recipe": {
+        "repositories": []
+       },
+       "state": "string",
+       "builderSandboxId": "null",
+       "snapshotId": "string",
+       "errorCode": "null",
+       "createdBy": "string",
+       "createdAt": "string",
+       "startedAt": "string",
+       "finishedAt": "string",
+       "reason": "string",
+       "baseSnapshot": "null",
+       "runtimeSha256": "null"
+      }
+     ],
+     "recipe": {
+      "repositories": []
+     },
+     "recipeRevision": "number",
+     "installScript": "null",
+     "readyCopies": "boolean",
+     "base": {
+      "state": "string",
+      "buildId": "string"
+     },
+     "readyCopyFailures": []
+    }
+   },
+   {
+    "id": "org.script",
+    "status": 200,
+    "shape": {
+     "installScript": "null",
+     "recipeRevision": "number"
+    }
+   },
+   {
+    "id": "org.repositories",
+    "status": 200,
+    "shape": {
+     "repositories": []
+    }
+   },
+   {
+    "id": "org.bots",
+    "status": 200,
+    "shape": {
+     "bots": []
+    }
+   },
+   {
+    "id": "org.icons",
+    "status": 200,
+    "shape": {
+     "icons": [
+      {
+       "repository": "string",
+       "icon": {
+        "kind": "string",
+        "value": "string"
+       }
+      }
+     ],
+     "canEdit": "boolean"
+    }
+   },
+   {
+    "id": "org.behavior",
+    "status": 200,
+    "shape": {
+     "repositoryId": "string",
+     "settings": {}
+    }
+   },
+   {
+    "id": "github.connection",
+    "status": 200,
+    "shape": {
+     "generation": "string",
+     "selectedMethod": "string",
+     "methods": {
+      "github-app": {
+       "configured": "boolean",
+       "health": "string"
+      },
+      "pat": {
+       "configured": "boolean",
+       "login": "string",
+       "githubUserId": "string",
+       "expiresAt": "null",
+       "health": "string"
+      }
+     },
+     "appAvailable": "boolean",
+     "sharedDesktopApp": "boolean",
+     "workspaceSelection": "boolean",
+     "installUrl": "null"
+    }
+   },
+   {
+    "id": "ws.prompt",
+    "status": 201,
+    "shape": {
+     "receipt": {
+      "workspaceId": "string",
+      "chatId": "string",
+      "userMessageId": "string",
+      "sequence": "string",
+      "epoch": "string",
+      "acceptedAt": "string",
+      "workspaceState": "string"
+     }
+    }
+   },
+   {
+    "id": "ws.prompts",
+    "status": 200,
+    "shape": {
+     "epoch": "string",
+     "items": [
+      {
+       "receipt": {
+        "epoch": "string",
+        "chatId": "string",
+        "sequence": "string",
+        "acceptedAt": "string",
+        "workspaceId": "string",
+        "userMessageId": "string",
+        "workspaceState": "string"
+       },
+       "state": "string",
+       "payload": {
+        "chatId": "string",
+        "prompt": [
+         {
+          "text": "string",
+          "type": "string"
+         }
+        ],
+        "agentId": "string",
+        "startedAt": "number",
+        "userMessageId": "string"
+       },
+       "cancelRequested": "boolean"
+      }
+     ],
+     "nextAfter": "null",
+     "queueRevision": "number"
+    }
+   },
+   {
+    "id": "ws.prompts.stop",
+    "status": 200,
+    "shape": {
+     "chatId": "string",
+     "epoch": "string"
+    }
+   },
+   {
+    "id": "ws.connect",
+    "status": 200,
+    "shape": {
+     "url": "string",
+     "protocols": [
+      "string"
+     ],
+     "expiresAt": "string"
+    }
+   },
+   {
+    "id": "ws.activity",
+    "status": 200,
+    "shape": {
+     "running": "boolean"
+    }
+   },
+   {
+    "id": "ws.rename",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.chat.edit",
+    "status": 200,
+    "shape": {
+     "chat": {
+      "id": "string",
+      "title": "string",
+      "archived": "boolean"
+     }
+    }
+   },
+   {
+    "id": "ws.start",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     }
+    }
+   },
+   {
+    "id": "ws.stop",
+    "status": 202,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.restart",
+    "status": 202,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "null",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     }
+    }
+   },
+   {
+    "id": "ws.archive",
+    "status": 200,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "string",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   },
+   {
+    "id": "ws.create.plain",
+    "status": 409,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "org.recipe",
+    "status": 409,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "org.warm",
+    "status": 404,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "org.build",
+    "status": 409,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "org.script.save",
+    "status": 409,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "device.register",
+    "status": 200,
+    "shape": {
+     "device": {
+      "deviceId": "string",
+      "registrationId": "string",
+      "instanceId": "string",
+      "name": "string",
+      "capabilities": [
+       "string"
+      ]
+     },
+     "presence": {
+      "presenceRequired": "boolean",
+      "reachableUntil": "null"
+     },
+     "heartbeatIntervalMs": "number"
+    }
+   },
+   {
+    "id": "device.heartbeat",
+    "status": 200,
+    "shape": {
+     "presenceRequired": "boolean",
+     "reachableUntil": "null"
+    }
+   },
+   {
+    "id": "device.connections",
+    "status": 200,
+    "shape": {
+     "connections": [],
+     "nextCursor": "null"
+    }
+   },
+   {
+    "id": "mac.connect",
+    "status": 200,
+    "shape": {
+     "mac": {
+      "deviceId": "string",
+      "name": "string",
+      "connected": "boolean",
+      "active": "boolean",
+      "reachable": "boolean",
+      "expiresAt": "string"
+     },
+     "presence": {
+      "presenceRequired": "boolean",
+      "reachableUntil": "string"
+     }
+    }
+   },
+   {
+    "id": "mac.sync",
+    "status": 200,
+    "shape": {
+     "mac": {
+      "deviceId": "string",
+      "name": "string",
+      "connected": "boolean",
+      "active": "boolean",
+      "reachable": "boolean",
+      "expiresAt": "string",
+      "syncing": "boolean",
+      "syncWanted": "boolean"
+     }
+    }
+   },
+   {
+    "id": "grant.sync",
+    "status": 409,
+    "shape": {
+     "error": {
+      "code": "string",
+      "message": "string"
+     }
+    }
+   },
+   {
+    "id": "mac.disconnect",
+    "status": 200,
+    "shape": {
+     "mac": {
+      "deviceId": "string",
+      "name": "string",
+      "connected": "boolean",
+      "active": "boolean",
+      "reachable": "boolean",
+      "expiresAt": "null"
+     }
+    }
+   },
+   {
+    "id": "device.leave",
+    "status": 204,
+    "shape": "string"
+   },
+   {
+    "id": "ws.delete",
+    "status": 202,
+    "shape": {
+     "workspace": {
+      "id": "string",
+      "organizationId": "string",
+      "creatorUserId": "string",
+      "createdBySessionId": "null",
+      "name": "string",
+      "number": "number",
+      "title": "string",
+      "repository": "string",
+      "branch": "string",
+      "baseBranch": "string",
+      "state": "string",
+      "boatSandboxId": "string",
+      "computerBuildId": "null",
+      "errorCode": "null",
+      "activeAt": "string",
+      "archivedAt": "string",
+      "createdAt": "string",
+      "updatedAt": "string",
+      "checkoutPath": "string",
+      "teamSharing": "number",
+      "createdByUserId": "string",
+      "viewerRole": "string",
+      "teamOwnership": "number",
+      "creatorRevision": "string",
+      "noCreatorReason": "null",
+      "canReassign": "boolean",
+      "readOnly": "boolean",
+      "canManage": "boolean",
+      "following": "boolean",
+      "pinned": "boolean",
+      "followerIds": [],
+      "followerCount": "number",
+      "placement": "string",
+      "version": "number",
+      "chatEdits": "number",
+      "capabilities": {
+       "design": "boolean",
+       "browser": "boolean",
+       "simulators": "boolean",
+       "terminal": "boolean",
+       "files": "boolean",
+       "git": "boolean",
+       "agents": [
+        "string"
+       ],
+       "promptOutbox": "number"
+      }
+     },
+     "teamSharing": "number",
+     "teamOwnership": "number"
+    }
+   }
+  ]
+ }
+}

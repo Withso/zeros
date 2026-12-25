@@ -18,6 +18,7 @@ import { create } from "zustand";
 
 import { designFrameRuntime } from "../../../platform/bridge/design-frame-runtime";
 import { noteDesignHeldReplyRefused } from "./design-held-state";
+import { forgetDesignLayerVisibility } from "./design-kept-visibility";
 
 const MAX_WORKSPACES = 32;
 /** Bumped when a workspace's runtime state is forgotten (its Design directory
@@ -942,6 +943,7 @@ export function waitForDesignRuntimeFrame(
 }
 
 export function forgetDesignRuntimeWorkspace(workspaceId: string): void {
+  forgetDesignLayerVisibility(workspaceId);
   useDesignRuntimeStore.getState().forgetWorkspace(workspaceId);
 }
 

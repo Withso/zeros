@@ -30,6 +30,14 @@ function run(messages: unknown[], start: RemoteHostContent | null = null) {
 }
 
 describe("a host's stream in the window", () => {
+  it("holds nothing of what somebody took back", () => {
+    const entries = [1, 2, 3].map(seq => ({ seq, turnId: TURN, recordedAt: seq, kind: "text", text: `${seq}` }));
+    const rewound = (seq: number, undone: boolean) => ({ ...event(S1, seq, 7 + seq, {}), event: { workspaceId: W, chatId: CHAT, kind: "rewound", from: 2, to: 3, undone } });
+    const start = { ...resync(), requests: [], snapshot: { ...snapshot, transcripts: [{ ...snapshot.transcripts[0], entries, rewound: { ranges: [{ from: 4, to: 9 }] } }] } };
+    const { content, outcomes } = run([start, rewound(1, false), rewound(2, true)]);
+    expect([outcomes, content!.transcripts[CHAT].entries.map(entry => entry.seq)]).toEqual([["applied", "applied", "applied"], [1]]);
+  });
+
   it.each(["failed", "interrupted"])("keeps agent activity across replay and records the %s outcome", stopReason => {
     const update = { sessionUpdate: "tool_call", toolCallId: "a", title: "Inspect" };
     const chunk = { sessionUpdate: "agent_message_chunk", text: "Reply" };

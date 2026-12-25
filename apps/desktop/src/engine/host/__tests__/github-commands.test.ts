@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { accountShell } from "../account-shell";
+import type { InstallFailure } from "../agent-install";
 import { HostGithubCommands } from "../github-commands";
 import type { GithubHandOut } from "../github-standing";
 import { hostSandboxDenied } from "../sandbox-paths";
@@ -12,7 +13,7 @@ import { SessionMarks } from "../session-marks";
 
 /** Real Git, a real bash and Zeros' own program; only GitHub's `gh` is a script that says what it got. */
 const TOKEN = "ghu_from_zeros";
-let root: string, home: string, tools: string, repo: string, commands: HostGithubCommands;
+let root: string, home: string, tools: string, system: string, repo: string, commands: HostGithubCommands;
 let answers: Record<string, GithubHandOut>;
 let checkouts: { project: string; gitDir: string }[], away: string[];
 const standing = { projects: vi.fn<() => string[]>(), checkouts: () => checkouts, away: () => away, access: vi.fn<(project: string, rejected?: string) => Promise<GithubHandOut>>(), onChange: () => {} };
@@ -24,7 +25,7 @@ const start = (file: string, args: string[], { input = "", cwd = repo, env = {} 
   // Most commands end without reading it.
   child.stdin!.on("error", () => undefined).end(input);
 });
-const bare = () => ({ HOME: home, PATH: [tools, "/usr/bin", "/bin"].join(delimiter), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", LANG: "C" });
+const bare = () => ({ HOME: home, PATH: [tools, system].join(delimiter), GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", LANG: "C" });
 /** What an agent gets: the host puts the folder first on its PATH. */
 const session = (more: Record<string, string> = {}) => ({ ...commands.environment({ ...bare(), ...more }), PATH: [commands.bin, bare().PATH].join(delimiter) });
 const git = (...args: string[]) => start("git", args);
@@ -38,8 +39,10 @@ const gh = async (args: string[], more: Parameters<typeof start>[2] = {}) => {
 beforeEach(async () => {
   // A socket's path must be short on macOS.
   root = realpathSync(mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "ghc-")));
-  [home, tools, repo] = ["home", "tools", "re[p]o *"].map(name => join(root, name)) as [string, string, string];
-  for (const folder of [home, tools, repo]) mkdirSync(folder);
+  [home, tools, system, repo] = ["home", "tools", "system", "re[p]o *"].map(name => join(root, name)) as [string, string, string, string];
+  for (const folder of [home, tools, system, repo]) mkdirSync(folder);
+  // Not the system's own folders: some computers have a `gh` there.
+  for (const name of ["git", "bash", "cat"]) writeFileSync(join(system, name), `#!/bin/sh\nexec ${["/usr/bin", "/bin"].map(folder => join(folder, name)).find(existsSync)} "$@"\n`, { mode: 0o755 });
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   // This computer's own login, which knows every address.
@@ -286,6 +289,59 @@ describe.skipIf(process.platform === "win32")("gh", () => {
     rmSync(join(tools, "gh"));
     const bin = join(folder(), "bin"), env = { PATH: [bin, `${bin}/`].join(delimiter) };
     expect(await start("gh", ["pr", "list"], { env })).toMatchObject({ code: 127, err: "zeros: GitHub's gh isn't installed on this computer.\n" });
+  });
+
+  describe("in the version that Zeros brings", () => {
+    let place: string, bring: ReturnType<typeof vi.fn<() => Promise<InstallFailure | null>>>;
+    const put = () => { mkdirSync(place, { recursive: true }); writeFileSync(join(place, "gh"), `#!/bin/sh\necho "ours token=$GH_TOKEN path=$GH_PATH quiet=$GH_NO_UPDATE_NOTIFIER reports=$GH_TELEMETRY $*"\n`, { mode: 0o755 }); };
+    const ours = (more = "") => `ours token=${TOKEN} path=gh quiet=1 reports=false ${more}`;
+    beforeEach(async () => {
+      await commands.stop();
+      bring = vi.fn(async () => { put(); return null; });
+      commands = await HostGithubCommands.start(standing, undefined, folder => { place = folder; return { start: () => undefined, stop: async () => undefined, bring }; });
+    });
+
+    it("goes before the computer's own program, and not before a script that somebody put there", async () => {
+      put();
+      writeFileSync(join(tools, "gh"), '#!/bin/sh\necho "theirs token=$GH_TOKEN path=$GH_PATH quiet=$GH_NO_UPDATE_NOTIFIER reports=$GH_TELEMETRY"\n');
+      expect((await gh(["pr", "list"])).out).toBe(`theirs token=${TOKEN} path= quiet= reports=\n`);
+      rmSync(join(tools, "gh"));
+      // Any program that isn't a script.
+      symlinkSync(process.execPath, join(tools, "gh"));
+      expect((await gh(["pr", "list"])).out).toBe(`${ours("pr list")}\n`);
+      expect((await gh(["--version"])).out).toBe("ours token= path=gh quiet=1 reports=false --version\n");
+      rmSync(place, { recursive: true });
+      expect((await gh(["--version"])).out).toBe(`${process.version}\n`);
+      // An installed one where nobody is signed in has Zeros' login as well.
+      signOut();
+      expect((await gh(["-p", "process.env.GH_TOKEN"])).out).toBe(`${TOKEN}\n`);
+      expect(bring).not.toHaveBeenCalled();
+    });
+
+    it("is fetched for the first command where the computer has none, and that command goes on", async () => {
+      rmSync(join(tools, "gh"));
+      expect(await gh(["pr", "list"])).toMatchObject({ code: 0, out: `${ours("pr list")}\n`, err: "" });
+      expect((await gh(["auth", "status"], { env: { GH_TELEMETRY: "log", GH_PATH: "/their/own" } })).out).toBe("ours token= path=gh quiet=1 reports=log auth status\n");
+      expect(bring).toHaveBeenCalledOnce();
+      // The folder that an agent's sandbox lets its commands read.
+      expect(place).toBe(join(folder(), "own"));
+    });
+
+    it.each<[InstallFailure, string]>([
+      ["no-space", " There isn't enough free space for it."],
+      ["download-failed", " It couldn't be downloaded. Try again in a few minutes."],
+      ["not-started", ""],
+    ])("says why it isn't there: %s", async (failure, why) => {
+      rmSync(join(tools, "gh"));
+      bring.mockResolvedValue(failure);
+      expect(await gh(["pr", "list"])).toMatchObject({ code: 127, out: "", err: `zeros: GitHub's gh isn't installed on this computer.${why}\n` });
+    });
+
+    it("says that it is on its way when that takes a while", async () => {
+      rmSync(join(tools, "gh"));
+      bring.mockImplementation(async () => { await new Promise(next => setTimeout(next, 1_500)); put(); return null; });
+      expect(await gh(["pr", "list"])).toMatchObject({ code: 0, out: `${ours("pr list")}\n`, err: "zeros: Getting GitHub's gh for this computer…\n" });
+    });
   });
 
   it("never starts the one of another Zeros on this account", async () => {

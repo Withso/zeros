@@ -12,7 +12,7 @@ import { CloudV2AgentSchema } from "../agent-providers.js";
 import { createCloudWorkspaceOperations } from "../workspace-create.js";
 import type { RecordQuery } from "./session-records.js";
 import type { ApiChatRow } from "./reads.js";
-import { readApiRepositories } from "./repositories.js";
+import { readApiProjects, readApiRepositories } from "./repositories.js";
 import type { CloudApiCredential, CloudApiCredentials } from "./credentials.js";
 import { apiInput, apiPage, ApiPageSchema, ApiWorkspaceListSchema, ApiWorkspaceCreateSchema, ApiSessionCreateSchema,
   ApiSessionListSchema, ApiMessageListSchema, ApiMessageSendSchema, ApiRenameSchema, ApiSessionRenameSchema } from "./contract.js";
@@ -104,9 +104,10 @@ export class CloudApiService {
 
   async repositories(credential: CloudApiCredential, query: unknown = {}) {
     const page = apiInput(ApiPageSchema.strict(), query);
-    const allowed = await readApiRepositories(credential, this.deps.store, this.deps.routes.computers, this.deps.routes.githubConnections);
+    const { projects, computers, githubConnections } = this.deps.routes, end = page.offset + page.limit + 1;
+    const allowed = projects ? await readApiProjects(credential, projects, githubConnections, end) : await readApiRepositories(credential, this.deps.store, computers, githubConnections);
     await this.deps.credentials.assertCurrent(credential);
-    return apiPage(allowed.slice(page.offset, page.offset + page.limit + 1), page);
+    return apiPage(allowed.slice(page.offset, end), page);
   }
 
   async workspaces(credential: CloudApiCredential, query: unknown = {}) {
@@ -138,7 +139,7 @@ export class CloudApiService {
         row: { title: initialPrompt.sessionName ?? "", agentId: initialPrompt.agentId, model: initialPrompt.model,
           effort: initialPrompt.effort, createdAt: initialPrompt.startedAt, updatedAt: initialPrompt.startedAt }, updatedAt: workspace.createdAt }, workspace) } : {}) });
     const result = await this.operations.create(credential.userId, { organizationId: credential.organizationId,
-      repository: input.repository, ...(input.name === undefined ? {} : { name: input.name }),
+      ...(input.repository.includes("/") ? { repository: input.repository } : { projectId: input.repository }), ...(input.name === undefined ? {} : { name: input.name }),
       ...(input.branch === undefined ? {} : { branch: input.branch }), ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }) },
     { key, requestHash, initialPrompt, createdBySessionId, env: input.env, ...(credential.kind === "workspace_token" ? { workspaceTokenCreate: true as const } : {}),
       authorize: () => this.deps.credentials.assertCurrent(credential), receiptDocument: document, document });

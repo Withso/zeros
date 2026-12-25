@@ -30,6 +30,7 @@ import {
 import {
   dialogPickFolder,
   engineResetToDefault,
+  engineDataProblem,
   getEnginePort,
   getEngineToken,
   getEngineRoot,
@@ -184,6 +185,7 @@ export function registerAllCommands(): void {
 
   // Sidecar and project folder
   setCommand("get_engine_port", getEnginePort);
+  setCommand("engine_data_problem", engineDataProblem);
   setCommand("get_engine_token", getEngineToken);
   setCommand("get_engine_root", getEngineRoot);
   setCommand("open_project_folder", openProjectFolder);

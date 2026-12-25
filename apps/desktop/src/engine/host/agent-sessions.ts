@@ -43,6 +43,8 @@ import { choicesFor, covered, keepable, onlyReads, type Keepable, type TurnAppro
 import { questionResponse, questionTexts, shownQuestion } from "./remote-questions";
 import { agentCommands, agentContext } from "./chat-agent";
 import type { RemoteChatAgent } from "@zeros/protocol/remote-chat-agent";
+import { synthesizeReplayPrompt } from "@zeros/protocol/conversation-replay";
+import type { HostTranscript } from "./transcript";
 import { savedCursorLogin } from "./host-cli-login";
 import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
 import { CODEX_REVIEW_NOTICES } from "../agents/adapters/codex/safety-review";
@@ -452,6 +454,8 @@ export type HostSessionStart = {
   choice?: HostPromptChoice;
   /** It fails rather than run on another model than `choice` names. */
   exactModel?: boolean;
+  /** What was said in the chat before, for a new session of its agent. */
+  said?: () => ReturnType<HostTranscript["said"]>;
   controllerId?: string; authorize: () => boolean; dispatch?: () => boolean;
   /** Whether one more turn may start on this host, asked right before it does. */
   room?: () => boolean;
@@ -597,13 +601,13 @@ export class HostAgentSessions {
 
   /**
    * The models a chat may choose from now: those the provider lists, and the
-   * catalog's its program here knows (`PROVIDER_SESSIONS`). Nothing is started
-   * to read them.
+   * catalog's its program here knows (`PROVIDER_SESSIONS`), or the one of
+   * `version` that is still to come. Nothing is started to read them.
    */
-  async models(provider: HostSessionProvider): Promise<RemoteAgentModel[] | null> {
+  async models(provider: HostSessionProvider, version?: string): Promise<RemoteAgentModel[] | null> {
     const listed = await this.listed(provider), { catalog } = PROVIDER_SESSIONS[provider];
     if (!catalog || (listed && catalog === "until-listed")) return listed;
-    const runtime = this.runtime(provider), known = runtime ? catalogModels(provider, runtime.version) : [];
+    const runtime = this.runtime(provider), known = runtime ? catalogModels(provider, runtime.version) : version ? catalogModels(provider, version) : [];
     // In the catalog's order, with what the provider says about each, then what only the provider has.
     const models = [...known.map(model => listed?.find(({ id }) => id === model.id) ?? model), ...(listed ?? []).filter(({ id }) => !known.some(model => model.id === id))];
     return models.length ? models.slice(0, HOST_MODELS_MAX) : null;
@@ -797,6 +801,12 @@ export class HostAgentSessions {
     return [...this.turns.values()].some(turn => turn.provider === provider);
   }
 
+  /** Whether a turn of this agent is being prepared, or a command that a change of its program would end. */
+  opens(provider: string): boolean {
+    return [...this.turns.values()].some(turn => turn.provider === provider && !turn.sessionId) ||
+      [...this.sessions.values()].some(session => session.provider === provider && session.commands.compacting);
+  }
+
   get activeForUpdate(): boolean {
     return this.turns.size > 0 || [...this.sessions.values()].some(session => session.commands.compacting);
   }
@@ -914,7 +924,7 @@ export class HostAgentSessions {
       await this.tripwire?.settled?.();
       if (!allowed()) return;
       const gateway = (this.gateway ??= this.createGateway(this.events));
-      const { sessionId, resumeFailed, notices } = await this.openSession(gateway, turn, input, runtime);
+      const { sessionId, fresh, resumeFailed, notices } = await this.openSession(gateway, turn, input, runtime);
       if (resumeFailed) notices.unshift(HOST_RESUME_FAILED_TEXT);
       for (const text of notices) {
         if (!allowed()) break;
@@ -933,7 +943,8 @@ export class HostAgentSessions {
       if (turn.exit?.sessionId !== sessionId) turn.exit = undefined;
       this.bySession.set(sessionId, turn);
       this.sessions.get(turn.chatId)?.commands.begin({ controllerId: turn.controllerId, turnId: turn.turnId, authorize: () => input.authorize() && (!turn.wasFree || turn.mayActFreely()) });
-      const prompt = gateway.prompt(turn.provider, sessionId, [{ type: "text", text: input.prompt }], turn.turnId);
+      const before = fresh ? this.chatSoFar(input) : "";
+      const prompt = gateway.prompt(turn.provider, sessionId, [...(before ? [{ type: "text" as const, text: before }] : []), { type: "text", text: input.prompt }], turn.turnId);
       // A provider that outlives its grace period settles after the turn has ended.
       prompt.catch(() => undefined);
       const response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
@@ -1003,7 +1014,10 @@ export class HostAgentSessions {
     if (!chatId) return;
     const turn = running ?? this.turns.get(chatId), session = this.sessions.get(chatId);
     if (turn && !turn.finished) turn.exit = { sessionId, code };
-    else if (session?.sessionId === sessionId && this.gateway) void this.letGo(this.gateway, chatId, session);
+    else if (session?.sessionId === sessionId && this.gateway) {
+      session.commands.compactionOver("failed");
+      void this.letGo(this.gateway, chatId, session);
+    }
   }
 
   /**
@@ -1017,6 +1031,35 @@ export class HostAgentSessions {
     if (!session || session.sessionId !== turn.sessionId) return;
     this.sessions.delete(turn.chatId);
     if (this.gateway) void this.endSession(this.gateway, session);
+  }
+
+  /**
+   * What was said before, for a session that knows nothing of it. A credential that the host holds, which a person may have
+   * written there, isn't given to the agent again.
+   */
+  private chatSoFar({ said }: HostSessionStart): string {
+    try {
+      const { messages, older } = said?.() ?? { messages: [], older: false };
+      return synthesizeReplayPrompt(messages.filter(message => !this.matches([message.text])), older).text;
+    } catch (error) {
+      this.log(`Host chat not given to its new session: ${error instanceof Error ? error.name : "unknown"}`);
+      return "";
+    }
+  }
+
+  /**
+   * The chat goes on from an earlier point: no session of its agent that knows what came after is taken up again. False while
+   * one works. Throws when that can't be saved.
+   */
+  forget(chatId: string, provider: HostSessionProvider, cwd: string): boolean {
+    const session = this.sessions.get(chatId);
+    if (this.turns.has(chatId) || session?.commands.compacting) return false;
+    const binding = this.bindings?.get(chatId, provider, cwd);
+    if (binding) this.bindings!.clear(chatId, provider, binding);
+    const said = this.said.get(chatId);
+    if (said) said.context = null;
+    if (session && this.gateway) void this.letGo(this.gateway, chatId, session);
+    return true;
   }
 
   /** Forgets the chat's binding, so neither this host nor a restarted one resumes its session. */
@@ -1301,7 +1344,7 @@ export class HostAgentSessions {
    * to load leaves the turn to a new session, which says so (`resumeFailed`).
    */
   private async openSession(gateway: HostSessionGateway, turn: Turn, input: HostSessionStart, runtime: HostAgentRuntime):
-    Promise<{ sessionId: string; resumeFailed: boolean; notices: string[] }> {
+    Promise<{ sessionId: string; fresh: boolean; resumeFailed: boolean; notices: string[] }> {
     const choice = await this.chosen(turn);
     this.requireAccess(turn);
     const exact = !!turn.exactModel && !!PROVIDER_SESSIONS[turn.provider].swaps && choice.modelId !== null && !automaticModel(choice.modelId);
@@ -1317,7 +1360,7 @@ export class HostAgentSessions {
         this.sessions.set(turn.chatId, existing);
         await this.checkModel(gateway, turn, choice, existing);
         if (await this.applyChoice(gateway, turn, existing, choice) && this.allowed(turn))
-          return { sessionId: existing.sessionId, resumeFailed: false, notices: choice.notices };
+          return { sessionId: existing.sessionId, fresh: false, resumeFailed: false, notices: choice.notices };
         if (this.sessions.get(turn.chatId) === existing) this.sessions.delete(turn.chatId);
       }
     }
@@ -1424,7 +1467,7 @@ export class HostAgentSessions {
     if (model === "option" && fresh && bound) this.keepSessionDefault(turn.chatId, bound.resumeId, reported?.current ?? null);
     const current = modes?.currentModeId ?? native;
     const session: OpenSession = {
-      commands: new SessionCommands(), open: unbound,
+      commands: new SessionCommands(lastTurnId => this.emit({ kind: "compaction", turnId: lastTurnId, chatId: turn.chatId })), open: unbound,
       provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor, gitAuthor: input.gitAuthor,
       // What the provider reports it runs on and in; else what it was opened with.
       modelId: reported?.current ?? choice.modelId, settings: choice.settings, exact,
@@ -1451,7 +1494,7 @@ export class HostAgentSessions {
       await this.endSession(gateway, session);
       throw new Error("The session could not take the chat's mode.");
     }
-    return { sessionId, resumeFailed, notices: choice.notices };
+    return { sessionId, fresh, resumeFailed, notices: choice.notices };
   }
 
   /**
@@ -1746,7 +1789,11 @@ export class HostAgentSessions {
       return;
     }
     if (update.sessionUpdate === "available_commands_update" || update.sessionUpdate === "usage_update") return this.noteAgent(sessionId, update);
-    if (!turn) return;
+    if (!turn) {
+      const route = this.routes.get(sessionId), session = route && this.sessions.get(route.chatId);
+      if (session?.sessionId === sessionId) session.commands.reported(update);
+      return;
+    }
     if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
       this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
@@ -1802,6 +1849,8 @@ export class HostAgentSessions {
     } else said.context = agentContext(said.context, update);
     this.said.delete(route.chatId);
     this.said.set(route.chatId, said);
+    // After a compaction no turn begins or ends by which anybody would ask again.
+    if (update.sessionUpdate === "usage_update" && !this.turns.has(route.chatId)) this.sessions.get(route.chatId)?.commands.filled();
     if (this.said.size > HOST_KNOWN_CHATS) this.said.delete(this.said.keys().next().value!);
     if (this.commandsOf.size > HOST_KNOWN_CHATS) this.commandsOf.delete(this.commandsOf.keys().next().value!);
   }
@@ -1811,7 +1860,7 @@ export class HostAgentSessions {
     const said = this.said.get(chatId), open = this.sessions.get(chatId), session = open?.provider === provider ? open : undefined;
     const turnId = session && this.gateway?.compactContext && !this.turns.has(chatId) ? session.commands.compactable(controllerId) : null;
     return { commands: said?.commands ?? this.commandsOf.get(commandsKey(provider, nativeWorkspaceId)) ?? null, context: said?.context ?? null,
-      compact: turnId ? { turnId } : null, compacting: session?.commands.compacting === true };
+      compact: turnId ? { turnId } : null, compacting: session?.commands.compacting === true, compaction: !this.turns.has(chatId) && session?.commands.compaction || null };
   }
 
   private onText(turn: Turn, kind: TextKind, chunk: string, messageId: string | undefined, mode: "replace" | undefined, parentToolId: string | undefined): void {

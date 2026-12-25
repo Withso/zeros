@@ -40,7 +40,9 @@ and `placement`. Check `ok` before using `data`. On failure inspect `error.code`
 
 - **Discovery and lifecycle.** Use `repository.list`, `workspace.list`, `workspace.get`,
   `workspace.create`, `workspace.rename` and `workspace.archive`. Sleep, wake and
-  unarchive are Cloud-only. Follow the catalog's `available` flag and recheck
+  unarchive are Cloud-only. `workspace.create` takes a `repository` as
+  `repository.list` returns it: `owner/name`, or in Cloud the ID of a project,
+  which brings all of its repositories. Follow the catalog's `available` flag and recheck
   target visibility on each call. `permission.check` reports readability and
   the caller's write mode. It never authorizes a subsequent action.
 - **Sessions.** List, create, check status, wait or cancel. `message.send` resumes
@@ -48,7 +50,8 @@ and `placement`. Check `ok` before using `data`. On failure inspect `error.code`
   `steer_or_queue` and can wake a machine for a send. Both default to `auto`.
   Acceptance can precede execution. Check `session.status` or `session.wait`
   for the current state. A wait for a session in another place ends with its
-  work, or after ten minutes with a `note` on what to do. Cancel stops the
+  work, or after ten minutes with a `note` on what to do. In Cloud the answer of
+  a session in another workspace doesn't come by itself. Cancel stops the
   target and drops queued Cloud sends.
 - **Retries.** Reuse the original ID, caller, target and payload for the same
   operation. A different payload can conflict. After `OUTCOME_UNKNOWN`, check

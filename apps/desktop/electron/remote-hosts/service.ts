@@ -1,9 +1,12 @@
 import type { ConsentDecision, DeviceQuestion } from "../../src/engine/host/admin-channel";
+import { saysSomething, type AttachmentPiece, type AttachmentRead } from "../../shared/remote-attachment-contract";
+import { readPiece, sendPiece } from "./checkout-transfer";
 import type { GithubDialog } from "./github-dialog";
 import type { ComputersFollow, ComputersFollowDeps } from "./computers-follow";
 import type { GithubStandings, GithubStandingsDeps } from "./github-standings";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
+import type { OwnComputerAdding } from "./adding-client";
 import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
 import { openHostReader } from "./workspace-reader";
 import { SavedWorkspaceLists } from "./saved-workspaces";
@@ -111,6 +114,10 @@ export type RemotePairingProgress =
   | { step: "confirm-code"; code: RemotePairingCode }
   /** Confirmed: the host owner types the code on the host and chooses what to allow. */
   | { step: "waiting"; code: RemotePairingCode }
+  /** One's own computer, added through Zeros: its setup doesn't run yet, and main waits for it. */
+  | { step: "run-setup" }
+  /** It took the code. Whether it was that computer, only the owner can see there. */
+  | { step: "confirm-connected"; expiresAt: number }
   | { step: "approved"; host: RemoteHostView }
   /** `pending` names a pairing whose verdict was lost: it can be recovered or abandoned. */
   | { step: "failed"; reason: string; state?: RemoteHostConnectionState; pending?: string };
@@ -125,7 +132,9 @@ export interface RemotePairRequest {
 type PairRequest = RemotePairRequest | { carrier: "local"; profileId: string; controllerName: string } |
   { carrier: "local"; discover: true; controllerName: string } |
   ({ carrier: "relay" } & Pick<RelayPairInput, "invitation" | "source" | "label" | "pendingAlias">) |
-  { carrier: "relay"; resume: string };
+  { carrier: "relay"; resume: string } |
+  /** One of the person's own computers in Zeros' list. */
+  { carrier: "relay"; machineId: string };
 
 /** Where a host event or snapshot stands in the host's own line: its boot and sequence. Never the cursor's controller ids. */
 export interface RemoteHostOrder {
@@ -244,7 +253,7 @@ const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
 /** What the app speaks on every connection. The first eight go out alone, so a host from before `questions` still takes them. */
 export const APP_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([
   "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery", "publish-requests",
-  "questions", "agent-modes", "permission-options",
+  "questions", "agent-modes", "permission-options", "chat-rewinds",
 ]);
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
@@ -298,6 +307,8 @@ export interface RemoteHostsServiceDeps {
   now?: () => number;
   /** What this device calls itself to a computer it asks to be added to. */
   deviceName?: () => Promise<string>;
+  /** Asks one of the person's own computers for an invitation, as the account signed in now. */
+  ownComputers?: () => Pick<OwnComputerAdding, "invitation"> | null;
   /** The name `zeros setup` offers for this computer. A separate host on it is shown under that name until Zeros says which one its person chose. */
   setupName?: () => string | undefined;
   /**
@@ -332,6 +343,8 @@ export interface RemoteHostsServiceDeps {
   };
 }
 
+/** Relay's words where the host may have ended this device's access. */
+const ACCESS_GONE: ReadonlySet<string> = new Set(["relay-pass-revoked", "relay-room-expired", "relay-ended"]);
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
 const EXPIRY_CHECK_MS = 60_000;
 /** Between two questions to Zeros about computers whose names are about to go. */
@@ -351,7 +364,7 @@ interface PairingRun {
   generation: number;
   stop: AbortController;
   progress: RemotePairingProgress;
-  /** Set while the owner is asked to compare the code: the window's answer resolves it. */
+  /** Set while the owner is asked, for the code and whether that computer is connected: the window's answer resolves it. */
   answer: ((go: boolean) => void) | null;
   /** The latest step has not reached the window yet: a revalidation held it, and a matching yes delivers it. */
   unsent: boolean;
@@ -464,6 +477,7 @@ export class RemoteHostsService {
    */
   private readonly shown = new Map<string, string>();
   private readonly handouts = new Map<string, ComputerHandoutCard>();
+  private readonly goOns = new Map<string, HandoutGoOn & { hostId: string }>();
   /** The pairing of each computer whose connection dropped, while the window keeps what it shows of it. */
   private readonly kept = new Map<string, string>();
   private readonly history = new SavedHistory({
@@ -482,14 +496,19 @@ export class RemoteHostsService {
       const { placement: _, profileId: _profile, deviceId: _device, grantEpoch: _epoch, pairingId: _pairing, bindingGeneration: _binding, ...attachment } = scope;
       return this.openPromptQueue(caller, () => this.generation === generation ? attachment : undefined);
     },
-    unqueue: async ({ hostId, workspaceId, chatId }, operationId) => {
-      const caller = this.ownerCaller();
-      return caller ? this.operate(caller, hostId, "AGENT_UNQUEUE", { kind: "workspace", hostId, workspaceId }, { chatId, operationId }) : refuse("feature-off");
-    },
+    unqueue: ({ hostId, workspaceId, chatId }, operationId) => this.promptOperation(hostId, "AGENT_UNQUEUE", { kind: "workspace", hostId, workspaceId }, { chatId, operationId }),
+    change: ({ hostId, workspaceId, chatId }, replaces, text, files) => this.promptOperation(hostId, "AGENT_PROMPT", { kind: "workspace", hostId, workspaceId }, { chatId, prompt: text, ...(files && { attachments: files.map(file => file.attachmentId) }), replaces }),
+    // Its computer takes the waiting message's own words and files, whatever is said here.
+    steer: ({ hostId, workspaceId, chatId }, replaces, turnId) => this.promptOperation(hostId, "AGENT_STEER", { kind: "workspace", hostId, workspaceId }, { chatId, turnId, prompt: "Send now", replaces }),
     changed: (chat, view) => { this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view }); },
   });
 
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
+
+  private async promptOperation(hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<RemoteCallResult & { operationId?: string }> {
+    const caller = this.ownerCaller();
+    return caller ? this.operate(caller, hostId, operation, destination, params) : refuse("feature-off");
+  }
 
   private ownerCaller(): RemoteHostsCaller | null {
     return this.owner && { contents: this.owner.contents, document: this.owner.document, appWindow: true };
@@ -534,9 +553,9 @@ export class RemoteHostsService {
     if (!account || !host || !queue) return refuse("not-connected");
     const chat = { accountId: account, hostId, profileId: host.profileId, workspaceId, chatId };
     try {
-      if (action.do === "keep-draft") await queue.keepDraft(chat, action.text || null, live);
-      const text = action.do === "draft" ? await queue.draft(chat) : null;
-      return live() ? { ok: true, result: { text } } : refuse("host-changed");
+      if (action.do === "keep-draft") await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
+      const kept = action.do === "draft" ? await queue.draft(chat) : null;
+      return live() ? { ok: true, result: { text: null, ...kept } } : refuse("host-changed");
     } catch (error) {
       return refuse(!live() ? "host-changed" : error instanceof WorkspaceStorageError && error.code === "locked" ? "storage-locked" : "unavailable");
     }
@@ -1412,7 +1431,7 @@ export class RemoteHostsService {
       findsModels: async hostId => (await offers(hostId))?.(work, 3) ?? null,
       asks: async hostId => {
         const has = await offers(hostId);
-        return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3), ends: has(["handout.open"], 4) } : null : undefined;
+        return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3), ends: has(["handout.open"], 4), goOn: has(["handout.open"], 5) } : null : undefined;
       },
       dates: async hostId => (await offers(hostId))?.(["agent.handoverState"], 2) ?? false,
       owners: async () => {
@@ -1469,10 +1488,16 @@ export class RemoteHostsService {
       this.tellHandouts();
       this.deps.notices?.handout(card);
     },
+    goOn: (question: HandoutGoOn & { hostId: string }) => {
+      this.goOns.set(question.askId, question);
+      this.tellHandouts();
+      this.deps.notices?.goOn(question);
+    },
     over: (askId: string) => {
-      const card = this.handouts.get(askId);
+      const card = this.handouts.get(askId) ?? this.goOns.get(askId);
       if (!card) return;
       this.handouts.delete(askId);
+      this.goOns.delete(askId);
       this.tellHandouts();
       this.deps.notices?.answered(card.hostId, askId);
     },
@@ -1481,7 +1506,7 @@ export class RemoteHostsService {
   tellHandouts(): void {
     const { handouts, cloudQuestions } = this.deps;
     if (handouts || cloudQuestions)
-      this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values(), ...cloudQuestions?.cards() ?? []], elsewhere: cloudQuestions?.elsewhere() ?? [], goOn: cloudQuestions?.goesOn() ?? [] });
+      this.emitFrom(this.generation, { kind: "handouts", cards: [...this.handouts.values(), ...cloudQuestions?.cards() ?? []], elsewhere: cloudQuestions?.elsewhere() ?? [], goOn: [...this.goOns.values(), ...cloudQuestions?.goesOn() ?? []] });
   }
 
   /** Whom an answer to a question from Zeros is signed as. */
@@ -1581,7 +1606,7 @@ export class RemoteHostsService {
       const reply = await this.reach(caller, hostId), controller = this.current();
       // Relay's word is all a computer that was removed can leave behind. "Ended": the host turned this device away before Relay heard of it.
       if (!reply.ok && controller && this.generation === generation &&
-          ["relay-pass-revoked", "relay-room-expired", "relay-ended"].includes(controller.status(hostId).reading?.cause ?? "")) {
+          ACCESS_GONE.has(controller.status(hostId).reading?.cause ?? "")) {
         if (told) this.endAccess(controller, hostId);
         if (told || await this.removedAtZeros(hostId)) return refuse("access-revoked");
       }
@@ -1774,7 +1799,7 @@ export class RemoteHostsService {
           for (const row of sync.snapshot?.workspaces ?? []) if (row.access) this.shown.set(`${hostId}/${row.workspaceId}`, row.access.accessRevision);
           if (this.emitFrom(generation, {
             kind: "sync", hostId, stream, seq: 0, mode: sync.mode, snapshot: sync.snapshot ? snapshotView(sync.snapshot) : null, requests: sync.requests,
-          })) this.deps.notices?.sync(hostId, this.reader(hostId), sync.snapshot, sync.requests);
+          })) this.deps.notices?.sync(hostId, this.reader(hostId), this.nameOf(host), sync.snapshot, sync.requests);
         },
         onAccess: access => { if (this.generation === generation) void this.accessMoved(hostId, access); },
         onHandout: frame => { if (this.generation === generation && this.sessions.has(hostId)) this.deps.handouts?.frame(hostId, frame); },
@@ -2146,10 +2171,18 @@ export class RemoteHostsService {
     caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown, ask?: GithubDialog,
   ): Promise<RemoteCallResult & { operationId?: string }> {
     let agreed = false;
-    const reply = await this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params, ask && (async (...about) => agreed = await ask(...about))));
+    const reply = await this.on(caller, hostId, destination, "change", session => operation === "chats.attach" ? this.attachPiece(session, destination, params as AttachmentPiece)
+      : session.operate(operation, destination, params, ask && (async (...about) => agreed = await ask(...about))));
     // The same yes counts for programs there, from now on and not only from the next connection.
     if (agreed) void this.deps.github?.connected(hostId);
     if (reply.ok && destination.kind === "repository" && operation.startsWith("workspace.create")) this.githubUsed(hostId, destination.repositoryId);
+    return reply;
+  }
+
+  /** The window sends one piece after the other, and a piece may come again: one that got no answer is nobody's to look after. */
+  private async attachPiece(session: RemoteHostSession, destination: RemoteDestination, piece: AttachmentPiece): Promise<RemoteCallResult & { operationId?: string }> {
+    const reply = await sendPiece(session, "chats.attach", destination, piece);
+    if (reply.reason === "uncertain" && reply.operationId) try { this.current()?.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
     return reply;
   }
 
@@ -2158,7 +2191,7 @@ export class RemoteHostsService {
   ): Promise<RemoteCallResult> {
     const result = await this.on(caller, hostId, destination, operation === "workspace.list" ? "list" : "read", session => operation === "messages.window"
       ? session.read(operation, destination, params, "confirm-transcript")
-      : session.read(operation, destination, params));
+      : operation === "chats.attachment" ? readPiece(session, operation, destination!, params as AttachmentRead) : session.read(operation, destination, params));
     if (result.ok && operation === "workspace.list") {
       const { workspaces } = result.result as RemoteWorkspaceList;
       for (const { workspaceId, access } of workspaces) if (access) this.noteShown(hostId, workspaceId, access.accessRevision);
@@ -2379,29 +2412,44 @@ export class RemoteHostsService {
       stop: new AbortController(), progress: { step: "connecting" }, answer: null, unsent: false, ended: false,
     };
     this.pairings.set(pairingId, run);
+    const asks = (progress: RemotePairingProgress) => new Promise<boolean>(resolve => {
+      if (run.stop.signal.aborted) return resolve(false);
+      run.answer = go => {
+        run.answer = null;
+        resolve(go);
+      };
+      this.progress(pairingId, run, progress);
+    });
     const confirmation: Omit<RelayConfirmation, "controllerName"> = {
       signal: run.stop.signal,
       mayAct: this.mayActFor(caller, run.generation),
-      confirmCode: view => new Promise<boolean>(resolve => {
-        if (run.stop.signal.aborted) return resolve(false);
-        run.answer = go => {
-          run.answer = null;
-          resolve(go);
-        };
-        this.progress(pairingId, run, { step: "confirm-code", code: codeOf(view) });
-      }),
+      confirmCode: view => asks({ step: "confirm-code", code: codeOf(view) }),
+      confirmConnected: expiresAt => asks({ step: "confirm-connected", expiresAt }),
       onWaiting: view => this.progress(pairingId, run, { step: "waiting", code: codeOf(view) }),
     };
     const named = async () => ({ ...confirmation, controllerName: pairingName(await (this.deps.deviceName ?? computerName)()) });
+    const pairs = (input: RelayConfirmation, given: Pick<RelayPairInput, "invitation" | "source" | "label" | "pendingAlias">) => controller.pairRelay({ ...given, ...input, replace: async hostId => {
+      // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
+      const { state, cause } = controller.status(hostId).reading ?? {};
+      return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
+    } });
+    const own = async (machineId: string): Promise<PairOutcome> => {
+      const input = await named();
+      const asked = await this.deps.ownComputers?.()?.invitation(machineId, input.controllerName, run.stop.signal, () => this.progress(pairingId, run, { step: "run-setup" }));
+      if (!asked?.ok) return asked ?? { ok: false, reason: "not-available" };
+      this.progress(pairingId, run, { step: "connecting" });
+      const paired = await pairs(input, { invitation: asked.invitation, source: "copied-text", label: asked.name });
+      if (!paired.ok || run.generation !== this.generation) return paired;
+      // Setup there waits for the Yes, but not for ever. Then it has taken this device off again.
+      const { hostId } = paired.host, reply = await this.connect(caller, hostId), { state, cause = "" } = controller.status(hostId).reading ?? {};
+      return !reply.ok && (state === "access-revoked" || ACCESS_GONE.has(cause)) && this.forget(caller, hostId).ok ? { ok: false, reason: "not-seen" } : paired;
+    };
     const outcome = "ssh" in request
       ? controller.pair({ ...confirmation, controllerName: request.controllerName, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
       : request.carrier === "local" ? controller.pair({ ...confirmation, controllerName: request.controllerName, carrier: "local", profileId: request.profileId })
       : "resume" in request ? named().then(input => controller.resumeRelay(request.resume, input))
-      : named().then(input => controller.pairRelay({ ...request, ...input, replace: async hostId => {
-        // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
-        const { state, cause } = controller.status(hostId).reading ?? {};
-        return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || this.hasNoAccess(hostId) || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
-      } }));
+      : "machineId" in request ? own(request.machineId)
+      : named().then(input => pairs(input, request));
     void outcome.catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
     return { ok: true, pairingId };
   }

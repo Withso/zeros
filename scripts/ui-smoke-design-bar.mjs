@@ -35,7 +35,7 @@ export async function runDesignBarSmoke({ page, check }) {
   await more.click();
   const menu = page.getByRole("menu");
   await expect(menu).toBeVisible();
-  check("the rest: hand, note, live page", /Hand.*Note.*Live page/s.test(await menu.innerText()), await menu.innerText());
+  check("the rest: the agent, hand, note, live page", /Ask agent.*Hand.*Note.*Live page/s.test(await menu.innerText()), await menu.innerText());
   await shot("2-more");
   await menu.getByRole("menuitem", { name: "Hand" }).click();
   await expect(canvas).toHaveAttribute("data-design-active-tool", "hand");
@@ -98,6 +98,22 @@ export async function runDesignBarSmoke({ page, check }) {
   await page.keyboard.press("ControlOrMeta+l");
   await expect(box).toHaveCount(0);
   check("⌘L closes it too", true);
+  await more.click();
+  await menu.getByRole("menuitem", { name: "Ask agent" }).click();
+  await expect(box).toHaveCount(1);
+  await expect(words).toBeFocused();
+  check("the plus opens the chat box as well", true);
+  await canvas.focus();
+  await page.keyboard.press("f");
+  await expect(box).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Phone/ })).toBeVisible();
+  check("a drawing tool brings the bar back, with the sizes of a frame", await canvas.getAttribute("data-design-active-tool") === "frame");
+  await page.keyboard.press("ControlOrMeta+l");
+  await expect(box).toHaveCount(1);
+  await expect(words).toContainText("the title shorter");
+  await page.keyboard.press("ControlOrMeta+l");
+  await expect(box).toHaveCount(0);
+  await page.keyboard.press("v");
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.keyboard.press("ControlOrMeta+l");

@@ -5,11 +5,13 @@ import { normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
 // engine RPCs and the iframe connection are doubles. Undo/Redo predictions must
 // never paint under an edit still saving, and must advance in submission order.
 const mocks = vi.hoisted(() => ({
-  styles: vi.fn(), history: vi.fn(), runtime: vi.fn(),
+  styles: vi.fn(), history: vi.fn(), runtime: vi.fn(), transaction: vi.fn(),
 }));
 vi.mock("../../../platform/git", async (original) => ({
   ...(await original<typeof import("../../../platform/git")>()),
   designUpdateStyles: mocks.styles,
+  designApplyTransaction: mocks.transaction,
+  designFoundationOpen: vi.fn(async () => ({ summary: { revision: "revision" } })),
   designHistory: mocks.history,
   designSetSelection: vi.fn().mockResolvedValue(undefined),
   designSetRuntimeAudit: vi.fn().mockResolvedValue(undefined),
@@ -24,6 +26,7 @@ vi.mock("../../../platform/bridge/active-bridge", () => ({
 
 import {
   applyDesignHistoryCached,
+  applyDesignTransactionCached,
   designHistoryTransientStatsForTests,
   designWorkspaceSnapshotCache,
   observeDesignDirectory,
@@ -795,6 +798,24 @@ describe("pending history with isolated runtime presentation", () => {
     heldEdit.release(); await edit; await heldFirst.entered; expect(f.painted).toBe(2);
     heldFirst.release(); await first; await heldSecond.entered; expect(f.painted).toBe(2); expect(f.cached).toBe(3);
     heldSecond.release(); await second; expect(f.cached).toBe(2); expect(f.painted).toBe(2);
+  });
+
+  it.each([1, 2])("paints the inverse of a pending edit that moves %i layers once their places are known", async (count) => {
+    const f = fixture(); await f.seed(3); const preview = enablePendingHistoryPresentation(f);
+    const heldEdit = gate();
+    mocks.transaction.mockImplementationOnce(async () => {
+      await heldEdit.wait();
+      return { result: null, snapshot: (await f.engineEdit({ sourceVersion: version(3), styles: { width: "104px" } })).snapshot };
+    });
+    const edit = track(applyDesignTransactionCached(PERSONAL, "home.html", {
+      schemaVersion: 1, transactionId: "order", documentId: "home", actor: { kind: "human", id: "desktop" }, intent: "Change the order", createdAt: 1, baseRevision: "revision",
+      operations: ["a", "b"].slice(0, count).map((nodeId) => ({ operationId: nodeId, type: "node.move", nodeId, parentId: "hero", beforeId: null })),
+    }));
+    await heldEdit.entered;
+    const undo = f.history("undo");
+    expect(preview).toHaveBeenCalledTimes(count === 1 ? 1 : 0);
+    heldEdit.release(); await edit; await undo;
+    expect(f.cached).toBe(3); expect(f.painted).toBe(3);
   });
 
   it("preserves a mixed pending edit, Undo, edit, Undo chain", async () => {

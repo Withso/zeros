@@ -49,6 +49,7 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { openBoundedDirectorySync } from "./files/bounded-read-sync";
 
+import { DESIGN_DIRECTORIES_CAPABILITY } from "@zeros/design-runtime/directories";
 import { DESIGN_FRAMES_CONFIRM_CAPABILITY } from "@zeros/design-runtime/frame-confirm";
 import { DESIGN_CATALOG_READ_CAPABILITY, DESIGN_CATALOG_READ_OPERATION, DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY, DESIGN_FRAMES_CHANGES_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY } from "@zeros/protocol/design-catalog";
 import { DESIGN_PREVIEW_JOBS_CAPABILITY, DESIGN_RECORDINGS_CAPABILITY, DESIGN_RECORDINGS_COLOR_SCHEME_CAPABILITY, DESIGN_RECORDINGS_READ_FAILURES_CAPABILITY, DESIGN_THUMBNAILS_CAPABILITY, DESIGN_THUMBNAILS_PREPARE_CAPABILITY, DESIGN_THUMBNAILS_STORE_CAPABILITY } from "@zeros/protocol/design-capture";
@@ -119,6 +120,7 @@ import {
   isDesignMetadataRepoPath,
 } from "./design/metadata";
 import { DesignCodeToolAdmissions } from "./design/code-tool-admission";
+import { hasDepartedDesignDirectory } from "./design/directory-listing";
 import { readAgentControlAvailability } from "@zeros/protocol/agent-control-rollout";
 import {
   AgentControlToolAdmissions,
@@ -344,6 +346,7 @@ import {
   clearChatMessages,
   flushStreamingChatMessages,
   queueStreamingChatMessages,
+  takenBackSince,
   upsertChatMessagesBulk,
   windowChatMessages,
   WINDOW_MAX_ROWS,
@@ -1529,6 +1532,9 @@ export class ZerosEngine {
     this.workspace.setSetupStopper((workspaceId) =>
       this.setup.stop(workspaceId),
     );
+    const agentsAtWork = (workspaceId: string) =>
+      [...this.activeAgentExecutions()].some(id => this.workspaceIdForAgentSession(id) === workspaceId);
+    this.workspace.setAgentsAtWork(agentsAtWork);
     const archiveInUse = (workspaceId: string, root: string) => {
       if (this.workspaceProcessStarts.get(workspaceId)?.size || this.workspaceAgentAdmissions.get(workspaceId)?.size ||
           this.runs.archiveInUse(workspaceId) || this.setup.archiveInUse(workspaceId)) return true;
@@ -1539,7 +1545,7 @@ export class ZerosEngine {
         return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
       };
       return this.pty.list().some(session => this.terminals.get(session.sessionId)?.workspaceId === workspaceId || owns(session.cwd)) ||
-        designBuildsInUse(owns) || [...this.activeAgentExecutions()].some(id => this.workspaceIdForAgentSession(id) === workspaceId);
+        designBuildsInUse(owns) || agentsAtWork(workspaceId);
     };
     this.workspace.setWorkspaceArchiveInUse(archiveInUse);
     // Manual archive/delete kills every engine-owned process still working
@@ -8568,6 +8574,7 @@ export class ZerosEngine {
 
     const finishLoopObservation = this.slowWorkspaceOperations?.beginEventLoopObservation?.();
     try {
+      const takenBack = takenBackSince(op, params);
       // Files-only keeps its existing cancellation behavior. Transcript reset
       // and Undo use the exact-chat lifecycle callback after service validation.
       if (op === "turns.reset" && params.mode === "filesOnly" && typeof params.chatId === "string") {
@@ -8858,11 +8865,15 @@ export class ZerosEngine {
                         // A failed discard/clean/editor write can still have
                         // replaced settings or an index marker. Resolve the
                         // exact post-operation tree before admission reopens.
-                        await resolveCodeAgentTerritory({
-                          cwd: recognitionMutationTarget.path,
-                          workspaceRoot: recognitionMutationTarget.path,
-                          repoRoot: recognitionMutationTarget.repoRoot,
-                        });
+                        // A renamed or deleted folder has no such tree until it
+                        // is committed, and staging it is no failure: the next
+                        // admission resolves the territory again.
+                        if (!(await hasDepartedDesignDirectory(recognitionMutationTarget.path)))
+                          await resolveCodeAgentTerritory({
+                            cwd: recognitionMutationTarget.path,
+                            workspaceRoot: recognitionMutationTarget.path,
+                            repoRoot: recognitionMutationTarget.repoRoot,
+                          });
                         await fenceWorkspaceDesignDirectoryIfPresent(
                           recognitionMutationTarget,
                         );
@@ -9028,6 +9039,7 @@ export class ZerosEngine {
           transcriptChat = r.chatId;
         }
       }
+      if (takenBack !== null) this.localOrchestration?.service.onTakenBack(params.chatId as string, takenBack);
       if (transcriptChat) {
         const contextReset = (op === "turns.reset" && params.mode !== "filesOnly") || op === "turns.undoReset";
         const notification = createMessage({
@@ -9239,28 +9251,29 @@ export class ZerosEngine {
     if (state !== "running") this.designAgentActivity?.endExecution(prompt.sessionId);
     // Agents also change what no watcher reports (installed packages, ignored folders).
     if (state !== "running") void this.designFrameChanges?.verifyAll();
-    this.routeSessionScoped(
-      prompt.sessionId,
-      createMessage({
-        type: "AGENT_SESSION_UPDATE",
-        source: "engine",
-        agentId: prompt.agentId,
-        executionId: prompt.sessionId,
-        ...(prompt.chatId ? { chatId: prompt.chatId } : {}),
-        notification: {
-          executionId: prompt.sessionId,
-          sessionId: prompt.sessionId,
-          update: {
-            sessionUpdate: "turn_state",
-            turnId: prompt.turnId,
-            state,
-            startedAt: prompt.startedAt,
-            ...(stopReason ? { stopReason } : {}),
-          },
-        },
-      }),
-    );
+    this.routeSessionScoped(prompt.sessionId, this.turnStateMessage(prompt, state, stopReason));
     this.localTurnState(prompt, state);
+  }
+
+  private turnStateMessage(prompt: ActivePromptContext, state: "running" | "completed" | "failed" | "cancelled", stopReason: StopReason | null = null) {
+    return createMessage({
+      type: "AGENT_SESSION_UPDATE",
+      source: "engine",
+      agentId: prompt.agentId,
+      executionId: prompt.sessionId,
+      ...(prompt.chatId ? { chatId: prompt.chatId } : {}),
+      notification: {
+        executionId: prompt.sessionId,
+        sessionId: prompt.sessionId,
+        update: {
+          sessionUpdate: "turn_state",
+          turnId: prompt.turnId,
+          state,
+          startedAt: prompt.startedAt,
+          ...(stopReason ? { stopReason } : {}),
+        },
+      },
+    });
   }
 
   // ── Zeros Local CLI (local-orchestration/) ────────────────
@@ -10353,7 +10366,7 @@ export class ZerosEngine {
         protocolVersion: PROTOCOL_VERSION,
         minProtocolVersion: MIN_SUPPORTED_PROTOCOL,
         capabilities: [DESIGN_CATALOG_READ_CAPABILITY, CONVERSATION_REPLAY_CAPABILITY, ...(client.kind === "local" ? [DESIGN_PREVIEW_JOBS_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_SOURCE_SURFACES_CAPABILITY, DESIGN_COMPONENT_OPTIONS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY, DESIGN_FRAMES_PREPARE_LINT_CAPABILITY, DESIGN_FRAMES_LINT_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, DESIGN_CUT_PASTE_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, DESIGN_THUMBNAILS_STORE_CAPABILITY, DESIGN_FRAMES_CHANGES_CAPABILITY,
-          DESIGN_CANVAS_ITEMS_CAPABILITY, DESIGN_FRAMES_CONFIRM_CAPABILITY,
+          DESIGN_CANVAS_ITEMS_CAPABILITY, DESIGN_FRAMES_CONFIRM_CAPABILITY, DESIGN_DIRECTORIES_CAPABILITY,
           // Wide catalog batches are Local: a remote transport keeps 256 KB replies.
           DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY,
           // Batch thumbnails need a capture host to draw them.
@@ -10367,6 +10380,9 @@ export class ZerosEngine {
         ],
       }),
     );
+    // A window that opens while chats work here has to hear of each. It attaches to them and gets what they wait for.
+    if (client.kind === "local") for (const prompt of this.activePromptContexts.values())
+      if (prompt.chatId && !prompt.cancelledByUser && this.activePromptIsLive(prompt)) client.send(this.turnStateMessage(prompt, "running"));
   }
 
   // ── File Change Handling ───────────────────────────────

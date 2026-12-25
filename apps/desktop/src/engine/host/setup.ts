@@ -10,7 +10,7 @@ import { RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { nameForSetup } from "./computer-name";
 import { runCliAccount } from "../../cli-account";
 import { addStartFile, commandHere, installedLauncher } from "../../cli-name";
-import { builtPlace, isPlace, wordsHere, type BuiltPlace } from "../../cli-place";
+import { appChannel, builtPlace, INSTALL_FOLDER, isPlace, wordsHere, type BuiltPlace } from "../../cli-place";
 import { accountVault, openAccountVault, storedVaultKey } from "../../cli-vault";
 import { appDataDir } from "../db/paths";
 import { inspectProfileOwner } from "../profile-owner";
@@ -60,7 +60,7 @@ const CONNECTING_MS = 60_000;
 
 /** Whether the Zeros app of this channel runs here now. */
 export function appRuns(place: BuiltPlace["place"]): boolean {
-  try { return inspectProfileOwner(appDataDir(place)) !== null; } catch { return false; }
+  try { return inspectProfileOwner(appDataDir(appChannel(place))) !== null; } catch { return false; }
 }
 
 const steps = { app: () => !!builtPlace && appRuns(builtPlace.place), account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
@@ -97,7 +97,7 @@ function parse(args: readonly string[], home: string) {
     if (!["--relay", "--preview", "--profile"].includes(flag) || !value || given.has(flag)) return null;
     given.set(flag, value);
   }
-  const relay = given.get("--relay"), lease = given.get("--preview"), root = given.get("--profile") ?? (builtPlace && join(home, `.local-zeros-${builtPlace.place}`, "profile"));
+  const relay = given.get("--relay"), lease = given.get("--preview"), root = given.get("--profile") ?? (builtPlace && join(home, INSTALL_FOLDER, "profile"));
   return relay && lease && isPlace(lease) && root && isAbsolute(root) ? { relay, lease, root } : null;
 }
 
@@ -220,7 +220,7 @@ class Setup {
   }
   private async create() {
     const { say, store, home, platform } = this.at;
-    if (platform === "darwin" && builtPlace && there(join(home, `.zeros-${builtPlace.place}`))) say("The Zeros app on this Mac goes on as before. This computer then also stands there, under Settings › Machines.");
+    if (platform === "darwin" && builtPlace && there(join(home, builtPlace.place === "production" ? ".zeros" : `.zeros-${builtPlace.place}`))) say("The Zeros app on this Mac goes on as before. This computer then also stands there, under Settings › Machines.");
     if (!there(dirname(this.root))) mkdirSync(dirname(this.root), { recursive: true, mode: 0o700 });
     this.root = canonicalHostPath(this.root);
     await this.must(io => this.does.init(["init", ...this.profile()], { io, secret: async () => this.phrase, prompt: async () => "y", unlockStore: store }));
@@ -382,8 +382,9 @@ class Setup {
   private async connect() {
     const { say, ask } = this.at;
     let unused = false;
-    say("On your Mac, open Zeros › Settings › Machines › Add machine, and paste this line there:");
-    const code = await this.does.invite(this.profile(), { out: line => { say(line); say(ONCE); }, err: line => { if (line === PAIRING_ENDED) unused = true; else say(line); }, prompt: ask, everything: true, name: await this.called() });
+    const name = await this.called();
+    say(`On your Mac, open Zeros › Settings › Machines and press Add beside ${name ?? "this computer"}. Or press Add machine and paste this line:`);
+    const code = await this.does.invite(this.profile(), { out: line => { say(line); say(ONCE); }, err: line => { if (line === PAIRING_ENDED) unused = true; else say(line); }, prompt: ask, everything: true, name });
     if (code === 0) return;
     if (unused && await this.devices()) return say("Nobody used the line, but a device is connected already. For another one, run zeros setup again.");
     if (unused) say(PAIRING_ENDED);

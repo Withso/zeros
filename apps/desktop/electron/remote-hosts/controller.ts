@@ -22,6 +22,7 @@ import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import { promptQueueKey, type StoredHistoryCache, type StoredWorkspaceNames, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
+import { answersAttachment, ATTACHMENT_CHANGES, ATTACHMENT_READS } from "../../shared/remote-attachment-contract";
 import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES, unsignedFetch } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
@@ -85,6 +86,7 @@ import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/pr
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
 import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
+import { RemoteRewindResultSchema, RemoteRewoundEventSchema, RemoteRewoundSchema, RemoteUndoRewindResultSchema } from "@zeros/protocol/remote-rewinds";
 import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
@@ -219,6 +221,11 @@ export interface PairInput {
   confirmCode(view: PairCodeView): Promise<boolean>;
   /** "Waiting for approval on <host>": the owner types the code on the host and chooses what to allow. */
   onWaiting?(view: PairCodeView): void;
+  /**
+   * After the host's approval, for a host that Zeros named and not the owner: whether that host says "Connected.". Another one
+   * could have taken the code. Until `until`. False, or left out: nothing of it is kept.
+   */
+  confirmConnected?(until: number): Promise<boolean>;
   /** Cancels the pairing at any step; the host is told whenever it can be. */
   signal?: AbortSignal;
   /**
@@ -424,7 +431,8 @@ const AgentSessionEntrySchema = z.discriminatedUnion("kind", [
 const windowOf = (entries: z.ZodType<z.infer<typeof AgentSessionEntrySchema>>) =>
   ({ chatId: uuid, entries: z.array(entries), hasOlder: z.boolean(), unrecorded: count.optional() });
 const transcriptWindow = windowOf(TranscriptEntrySchema);
-const agentSessionWindow = windowOf(AgentSessionEntrySchema);
+/** `rewound`: only to a session that announced `chat-rewinds`. */
+const agentSessionWindow = { ...windowOf(AgentSessionEntrySchema), rewound: RemoteRewoundSchema.optional() };
 const BoundWindowSchema = z.strictObject({
   ...agentSessionWindow,
   binding: z.strictObject({ workspaceId: uuid, repositoryId: workspaceRow.repository.shape.repositoryId, generation: z.int().positive() }),
@@ -454,7 +462,7 @@ export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
 ]);
 /** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
-  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   refusedEvent,
@@ -478,7 +486,7 @@ const ResumeResultSchema = z.object({
   cursor: RemoteEventCursorSchema,
   replayed: count,
 }).strict();
-const snapshotOf = (window: typeof agentSessionWindow) => z.object({
+const snapshotOf = (window: typeof transcriptWindow | typeof agentSessionWindow) => z.object({
   bootId: uuid,
   cursor: RemoteEventCursorSchema,
   workspaces: z.array(SnapshotWorkspaceSchema),
@@ -503,12 +511,16 @@ const OPERATION_RESULTS = {
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
   "workspace.createFromBranch": z.strictObject({ workspaceId: uuid }),
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, rootChatId: uuid }),
+  "chats.attach": ATTACHMENT_CHANGES["chats.attach"].result,
+  "chats.detach": ATTACHMENT_CHANGES["chats.detach"].result,
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   "workspace.rename": z.strictObject({ workspaceId: uuid, title: z.string() }),
   "workspace.setStatus": z.strictObject({ workspaceId: uuid, status: z.string() }),
   "workspace.archive": RemoteWorkspaceArchiveResultSchema,
   "workspace.restore": RemoteWorkspaceRestoreResultSchema,
   "chats.rename": z.strictObject({ chatId: uuid, title: z.string() }),
+  "chats.rewind": RemoteRewindResultSchema,
+  "chats.undoRewind": RemoteUndoRewindResultSchema,
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
   AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),
@@ -566,6 +578,8 @@ const READ_RESULTS = {
   "workspace.access": RemoteWorkspaceAccessSchema,
   "chats.queue": RemoteChatQueueSchema,
   "chats.agent": RemoteChatAgentSchema,
+  "chats.attachments": ATTACHMENT_READS["chats.attachments"].result,
+  "chats.attachment": ATTACHMENT_READS["chats.attachment"].result,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
   "git.diff": z.object({
     // Null for a binary file, whose line counts Git does not know.
@@ -581,6 +595,7 @@ const READ_RESULTS = {
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
   "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].result,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
+  "hostGithub.projects": HOST_GITHUB_READS["hostGithub.projects"].result,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].result,
   "handout.open": HANDOUT_READS["handout.open"].result,
   "handout.press": HANDOUT_READS["handout.press"].result,
@@ -2111,6 +2126,14 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "chats.historyChanges":
     case "chats.queue":
       return asked.chatId === (result as { chatId: string }).chatId;
+    case "chats.attach":
+      return answersAttachment.piece(params, result);
+    case "chats.detach":
+      return (params as { attachmentId: string }).attachmentId === (result as { attachmentId: string }).attachmentId;
+    case "chats.attachments":
+      return answersAttachment.files(params, result);
+    case "chats.attachment":
+      return answersAttachment.read(params, result);
     case "hostAgents.install":
       return (result as { provider: string }).provider === (params as { provider: string }).provider;
     case "hostAgents.allow": {
@@ -2857,10 +2880,10 @@ export class RemoteHostSession {
     return { operation, destination, check };
   }
 
-  private promptRequest(scope: RemoteScope, { operationId, text, modeId, modelId, effort, speed }: DevicePrompt) {
+  private promptRequest(scope: RemoteScope, { operationId, text, files, modeId, modelId, effort, speed, replaces }: DevicePrompt) {
     const destination = { kind: "workspace" as const, hostId: scope.hostId, workspaceId: scope.workspaceId };
     const params = { chatId: scope.chatId, prompt: text, ...(modeId !== undefined && { modeId }), ...(modelId !== undefined && { modelId }),
-      ...(effort !== undefined && { effort }), ...(speed !== undefined && { speed }) };
+      ...(effort !== undefined && { effort }), ...(speed !== undefined && { speed }), ...(files && { attachments: files.map(file => file.attachmentId) }), ...(replaces !== undefined && { replaces }) };
     const unsigned = { operationId, principal: { ...this.principal }, destination, operation: "AGENT_PROMPT" };
     return { request: { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) }, params };
   }
@@ -2976,7 +2999,7 @@ export class RemoteHostSession {
     if (!isOperationName(operation)) return refuse("not-available");
     let frozen = frozenJson(params);
     const transfer = operation === "git.fetch" || operation === "git.push";
-    if (transfer && frozen && typeof frozen === "object" && "intent" in frozen) return refuse("invalid-params");
+    if (frozen && typeof frozen === "object" && ((transfer && "intent" in frozen) || (operation === "workspace.create" && "github" in frozen))) return refuse("invalid-params");
     if (transfer && this.access?.machine && operation === "git.fetch") {
       const asked = unsignedFetch.safeParse(frozen).data;
       if (!asked) return refuse("invalid-params");
@@ -3015,6 +3038,16 @@ export class RemoteHostSession {
     const signer = this.options.signer!, { hostId, profileId } = this.principal;
     const payload = canonicalRemoteJson({ format: 1, hostId, profileId, at: this.controller.clock(), ...asked } satisfies RemoteGithubIntent);
     return { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) };
+  }
+
+  /** This person's word for one fetch, so that a new workspace on an organization's computer begins from what GitHub has now. Only where
+   * they said yes to GitHub there before: nothing asks for it. Their own computer has a word of theirs already. */
+  private async wordToFetch({ operationId, destination }: Readonly<RemoteOperationRequest>) {
+    if (destination.kind !== "repository" || this.access?.machine?.kind !== "organization" || !this.access.account || !this.options.signer) return null;
+    const { hostId, profileId } = this.principal, { repositoryId } = destination, reply = await this.read("hostGithub.projects", { kind: "host", hostId });
+    const project = reply.ok && HOST_GITHUB_READS["hostGithub.projects"].result.parse(reply.result).repositories.find(row => row.repositoryId === repositoryId)?.project;
+    return project && this.controller.github.agreed({ hostId, profileId, pairingAlias: this.host.pairingAlias, repositoryId, project })
+      ? { project, intent: this.signIntent({ operationId, project, use: "fetch" }) } : null;
   }
 
   /** Null once this person agreed to this repository's GitHub project on that host, and nothing changed since. */
@@ -3119,9 +3152,17 @@ export class RemoteHostSession {
       }
       delivery = { ...params as object, intent: this.signIntent({ operationId, project: project.data, use: operation === "git.push" ? "push" : "fetch" }) };
     }
+    if (operation === "workspace.create") {
+      const github = await this.wordToFetch(request), again = this.refusal() ?? this.authorizeLocally(operation, request.destination);
+      if (again) {
+        this.controller.settleSend(operationId);
+        return { ...again, operationId };
+      }
+      if (github) delivery = { ...params as object, github };
+    }
     if (operation === "workspace.archive") this.controller.noteArchived(request.destination);
-    // A computer first asks GitHub what a new workspace begins from, for up to 30 s.
-    const timeout = LONG_OPERATIONS.has(operation) ? GIT_TRANSFER_TIMEOUT_MS
+    // A computer first asks GitHub what a new workspace begins from, for up to 30 s, and for up to 80 s when somebody picked it.
+    const timeout = LONG_OPERATIONS.has(operation) || (operation === "workspace.create" && "continues" in (params as object)) ? GIT_TRANSFER_TIMEOUT_MS
       : request.destination.kind === "repository" ? this.options.timeoutMs * 3 : undefined;
     const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;

@@ -37,6 +37,8 @@ import {
   MAX_DESIGN_HISTORY_WORKSPACES,
   pruneWorkspaceDesignHistory,
   pruneWorkspaceDesignFrameHistory,
+  renameWorkspaceDesignHistory,
+  type DesignDirectoryRename,
   type WorkspaceDesignHistoryEntry,
   type WorkspaceDesignHistoryState,
 } from "../design/workspace-history";
@@ -685,6 +687,7 @@ const WRITE_OPS = new Set<string>([
  * WRITE_OPS is a remote-security allowlist, and widening it would accidentally
  * expose local-only Git controls to relay clients. */
 const LIFECYCLE_GATED_WORKSPACE_OPS = new Set<string>([
+  "design.directory.change",
   "design.page.create",
   "design.page.rename",
   "design.page.delete",
@@ -782,6 +785,7 @@ const LIFECYCLE_GATED_WORKSPACE_OPS = new Set<string>([
  * skip the repository lane, so they never wait for a push, fetch or commit in
  * another workspace of the same repository. */
 const WORKTREE_ONLY_GIT_MUTATION_OPS = new Set<string>([
+  "design.directory.change",
   "design.stage",
   "design.unstage",
   "git.stage",
@@ -801,6 +805,8 @@ const WORKTREE_ONLY_GIT_MUTATION_OPS = new Set<string>([
  * on Git's own lock files, so callers must still surface a lock conflict rather
  * than retrying through another execution backend. */
 const SERIALIZED_GIT_MUTATION_OPS = new Set<string>([
+  // Moves a folder other Git transitions of this checkout read.
+  "design.directory.change",
   "design.initialize",
   "design.stage",
   "design.unstage",
@@ -1496,6 +1502,9 @@ export class WorkspaceService {
       this.readDesignSnapshot(workspace, remote, options),
     readDesignSnapshotRequest: (workspaceId, remote, hostLocalResources, includeComponentIdentity) =>
       this.readDesignSnapshotRequest(workspaceId, remote, hostLocalResources, includeComponentIdentity),
+    withDesignDirectoryChange: (workspaceId, run) => this.withDesignDirectoryChange(workspaceId, run),
+    designAgentsAtWork: (workspaceId) => this.agentsAtWork?.(workspaceId) ?? false,
+    renameDesignHistory: (workspacePath, rename) => this.renameDesignHistory(workspacePath, rename),
   };
 
   /** Engine-owned authority transition around a mutation that changes the
@@ -1699,6 +1708,46 @@ export class WorkspaceService {
         pruneWorkspaceDesignFrameHistory(state, files, folder);
       }
     }
+  }
+  private renameDesignHistory(workspacePath: string, rename: DesignDirectoryRename): void {
+    const root = nodePath.resolve(workspacePath);
+    const generation = designPagesMigrationGeneration(root, rename.to);
+    for (const [key, state] of this.designHistoryByWorkspace) {
+      if (key !== root && !key.startsWith(`${root}\u0000`)) continue;
+      renameWorkspaceDesignHistory(state, rename);
+      const layout = this.designHistoryLayouts.get(state);
+      if (layout?.directory === rename.from && layout.generation === rename.generation)
+        this.designHistoryLayouts.set(state, { directory: rename.to, generation });
+    }
+  }
+  /** Wired by the engine, which owns the running agents. */
+  private agentsAtWork: ((workspaceId: string) => boolean) | null = null;
+  setAgentsAtWork(read: (workspaceId: string) => boolean): void {
+    this.agentsAtWork = read;
+  }
+  private async withDesignDirectoryChange<T>(
+    workspaceId: string,
+    run: (workspace: Workspace) => Promise<T>,
+  ): Promise<T> {
+    const workspace = this.resolveDesignWorkspaceRecord(workspaceId, false);
+    // The repository's own folder keeps its choice in the settings every
+    // workspace of the repository inherits, and Design does not open there.
+    if (nodePath.resolve(workspace.path) === nodePath.resolve(workspace.repoRoot))
+      throw new GitError({
+        code: "VALIDATION_FAILED",
+        message: "Design folders are changed in a workspace, not in the repository's own folder.",
+        remediation: "Open Design in a workspace of this repository.",
+      });
+    await assertDesignCheckoutReadable(workspace.path);
+    return withDesignWorkspaceMutation(workspace.path, () =>
+      this.withDesignTerritoryTransition(
+        [{ workspaceId: workspace.id, designDirectory: nodePath.join(workspace.path, ...designDirectoryNameFor(workspace.path).split("/")) }],
+        async () => {
+          await unfenceDesignDirectory(workspace.path);
+          return run(workspace);
+        },
+      ),
+    );
   }
   setDesignProtocolCapabilityProvider(
     fn: (workspaceId: string) => string,

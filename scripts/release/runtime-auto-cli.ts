@@ -7,7 +7,7 @@ import { command, jsonClient, type Command } from "./io";
 import { runtimeBuildConfig, runtimeOrigin } from "./runtime-contracts";
 import { runtimeCaller } from "./runtime-caller";
 import { runtimeGithub } from "./runtime-github";
-import { resolveRuntimeRelease, waitForRuntimeCI } from "./runtime-auto";
+import { resolveRuntimeRelease, RuntimeLeftBehindError, waitForRuntimeCI } from "./runtime-auto";
 import { runtimePublicationAttempt } from "./runtime-proof";
 
 const CONTRACTS = "apps/control-plane/src/client-contracts";
@@ -27,7 +27,7 @@ export async function keptWorkerContract(sourceSha: string, execute: Command, ro
 }
 
 export async function runtimeAutoMain(args = process.argv.slice(2), env = process.env, options: { command?: Command; fetch?: typeof fetch } = {}) {
-  requireCheck(args.length === 1 && ["--resolve", "--wait-ci"].includes(args[0]), "Usage: runtime-auto-cli.ts --resolve | --wait-ci in a release workflow");
+  requireCheck(args.length === 1 && ["--check", "--resolve", "--wait-ci"].includes(args[0]), "Usage: runtime-auto-cli.ts --check | --resolve | --wait-ci in a release workflow");
   if (args[0] === "--wait-ci") {
     const config = runtimeBuildConfig(env), github = runtimeGithub(config, env, options);
     await waitForRuntimeCI(config, github.read);
@@ -46,7 +46,8 @@ export async function runtimeAutoMain(args = process.argv.slice(2), env = proces
     "Cloud release requires runtime and hosted promotion to be enabled");
   requireCheck((await execute("git", ["rev-parse", "HEAD"])).trim() === source.sourceSha, "Runtime resolver checkout differs from the release source");
   requireCheck(env.GITHUB_OUTPUT && env.GITHUB_STEP_SUMMARY, "Runtime resolution requires workflow output files");
-  const plan = await resolveRuntimeRelease({ ...source, cloudEnabled }, {
+  const ahead = args[0] === "--check";
+  const resolving = resolveRuntimeRelease({ ...source, cloudEnabled, ahead, keepFor: env.ZEROS_RUNTIME_KEEP_FOR }, {
     identity: channel => json(`${runtimeOrigin(channel)}/v1/release-identity`, { cache: "no-store" }),
     ancestor: async (before, after) => (await execute("git", ["merge-base", before, after])).trim() === before,
     changes: async (before, after) => (await execute("git", ["diff", "--name-only", "--no-renames", "-z", before, after, "--"])).split("\0").filter(Boolean),
@@ -55,6 +56,17 @@ export async function runtimeAutoMain(args = process.argv.slice(2), env = proces
     })),
     keptContract: sourceSha => keptWorkerContract(sourceSha, execute),
   });
+  if (ahead) {
+    try { return await resolving; } catch (error) {
+      if (error instanceof RuntimeLeftBehindError) throw error;
+      // A release may be what repairs that service, and --resolve decides after the promotion.
+      const message = "Cloud runtime: not decided before the promotion, because a service could not say.";
+      console.log(`::warning::${message}`);
+      await appendFile(env.GITHUB_STEP_SUMMARY, `${message}\n`);
+      return;
+    }
+  }
+  const plan = await resolving;
   await appendFile(env.GITHUB_OUTPUT, Object.entries(plan).map(([key, value]) => `${key}=${value}\n`).join(""));
   await appendFile(env.GITHUB_STEP_SUMMARY, `Cloud runtime: ${plan.action} (${plan.reason}).\n`);
   if (plan.reason === "kept") {

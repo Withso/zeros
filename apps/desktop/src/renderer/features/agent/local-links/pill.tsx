@@ -7,6 +7,7 @@ import { Tooltip } from "../../../shared/ui/primitives/tooltip";
 import { cn } from "../../../shared/ui/cn";
 import { WorkspaceGlyph } from "../../../shell/workspace-glyph";
 import { AgentIcon } from "../agent-icon";
+import { useChatWaits } from "../chat-awaits";
 import {
   COMPOSER_PILL_SPACING,
   PILL_METRICS,
@@ -48,6 +49,8 @@ export const LocalLinkPill = memo(function LocalLinkPill({
   selected = false,
   appearance = "pill",
   hint,
+  chatId,
+  waits = appearance === "pill",
   className,
 }: {
   href: string;
@@ -60,6 +63,10 @@ export const LocalLinkPill = memo(function LocalLinkPill({
   appearance?: "pill" | "sender";
   /** Instead of the link's own address, for a chat that no such link leads to. */
   hint?: string;
+  /** Such a chat's id, as this app names it. */
+  chatId?: string;
+  /** Says what the chat waits for from the person. Not above a message, and not in the box, where a person writes. */
+  waits?: boolean;
   className?: string;
 }) {
   const context = useLocalLinks();
@@ -70,11 +77,12 @@ export const LocalLinkPill = memo(function LocalLinkPill({
   const cloud = link !== null && isCloudChipLink(link);
   const cloudTarget = useCloudLinkLabel(cloud ? link : null);
   const kind = there?.kind ?? link?.kind;
-  if (!kind) return <>{href}</>;
   const target = there ?? cloudTarget ?? (
     kind === "chat" ? context.index?.chats : context.index?.workspaces
-  )?.get(link!.id);
+  )?.get(link?.id ?? "");
   const available = target?.available === true;
+  const waiting = useChatWaits(!waits || kind !== "chat" || !available ? null : chatId ?? (chip && isComputerChipLink(chip) ? chip.destination : cloudTarget ? cloudTarget.chatId ?? null : link!.id));
+  if (!kind) return <>{href}</>;
   const label =
     (available || there || cloudTarget ? target?.label : fallback?.title) ||
     (kind === "chat" ? "Chat" : "Workspace");
@@ -147,7 +155,7 @@ export const LocalLinkPill = memo(function LocalLinkPill({
         data-local-link-appearance={sender ? "sender" : undefined}
         data-local-link-agent={agentId ?? undefined}
         data-local-link-available={available}
-        aria-label={`Open ${kind}: ${label}${locked ? ", private" : ""}`}
+        aria-label={`Open ${kind}: ${label}${locked ? ", private" : ""}${waiting ? `, ${waiting.toLowerCase()}` : ""}`}
         onMouseDown={(event) => event.preventDefault()}
         onClick={navigate}
         onAuxClick={navigate}
@@ -179,6 +187,7 @@ export const LocalLinkPill = memo(function LocalLinkPill({
             {glyph}
             {name}
             {lock}
+            {waiting && <span data-local-link-waits="" className="text-orange-text shrink-0">{waiting}</span>}
           </>
         )}
       </Button>

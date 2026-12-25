@@ -1435,6 +1435,116 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE INDEX host_results_told_at ON host_results_told (told_at);
     `,
   },
+  {
+    version: 38,
+    name: "chats that went on from an earlier point",
+    sql: `
+      -- What a person took back stays in the transcript, which only grows, and is left out of what is read from it.
+      CREATE TABLE host_chat_rewinds (
+        rewind_id          TEXT PRIMARY KEY CHECK (rewind_id = lower(rewind_id)),
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        from_seq           INTEGER NOT NULL CHECK (from_seq > 0),
+        to_seq             INTEGER NOT NULL CHECK (to_seq >= from_seq),
+        account_id         TEXT,
+        controller_id      TEXT NOT NULL,
+        of_others          INTEGER NOT NULL CHECK (of_others IN (0, 1)),
+        rewound_at         INTEGER NOT NULL,
+        undone_at          INTEGER
+      );
+      CREATE INDEX host_chat_rewinds_of ON host_chat_rewinds (workspace_id, chat_id, binding_generation);
+      CREATE TRIGGER host_chat_rewinds_fixed BEFORE UPDATE ON host_chat_rewinds
+        WHEN OLD.undone_at IS NOT NULL OR NEW.undone_at IS NULL OR NEW.rewind_id <> OLD.rewind_id OR NEW.workspace_id <> OLD.workspace_id OR
+          NEW.binding_generation <> OLD.binding_generation OR NEW.chat_id <> OLD.chat_id OR NEW.from_seq <> OLD.from_seq OR NEW.to_seq <> OLD.to_seq OR
+          NEW.account_id IS NOT OLD.account_id OR NEW.controller_id <> OLD.controller_id OR NEW.of_others <> OLD.of_others OR NEW.rewound_at <> OLD.rewound_at
+        BEGIN SELECT RAISE(ABORT, 'Going back can only be undone, once'); END;
+      CREATE TRIGGER host_chat_rewinds_kept BEFORE DELETE ON host_chat_rewinds
+        BEGIN SELECT RAISE(ABORT, 'Going back stays in the record'); END;
+    `,
+  },
+  {
+    version: 39,
+    name: "files that came with a message",
+    sql: `
+      -- The files themselves lie in their workspace, below .context/attachments/.
+      CREATE TABLE host_attachments (
+        attachment_id      TEXT PRIMARY KEY CHECK (attachment_id = lower(attachment_id)),
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        sender_account     TEXT CHECK (sender_account = lower(sender_account)),
+        sender_controller  TEXT NOT NULL,
+        -- As people see it, and as the disk has it.
+        name               TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+        file               TEXT NOT NULL CHECK (length(file) BETWEEN 1 AND 81),
+        mime_type          TEXT NOT NULL CHECK (length(mime_type) BETWEEN 3 AND 128),
+        size               INTEGER NOT NULL CHECK (size BETWEEN 0 AND 100000000),
+        digest             TEXT NOT NULL CHECK (length(digest) = 64),
+        -- 1 once the whole file is there.
+        placed             INTEGER NOT NULL DEFAULT 0 CHECK (placed IN (0, 1)),
+        -- Since when no message names it. NULL: one does.
+        unsent_since       INTEGER
+      ) WITHOUT ROWID;
+      CREATE INDEX host_attachments_workspace ON host_attachments (workspace_id);
+      -- One file can belong to more than one message: to the one that was taken back, and to the one that replaced it.
+      CREATE TABLE host_prompt_attachments (
+        operation_id  TEXT NOT NULL CHECK (operation_id = lower(operation_id)),
+        position      INTEGER NOT NULL CHECK (position >= 0),
+        attachment_id TEXT NOT NULL REFERENCES host_attachments(attachment_id),
+        PRIMARY KEY (operation_id, position),
+        UNIQUE (operation_id, attachment_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX host_prompt_attachments_file ON host_prompt_attachments (attachment_id);
+      -- Such a message can have no words. Otherwise as versions 21 and 35 made it: SQLite can't change a column's check.
+      CREATE TABLE host_prompt_queue_39 (
+        operation_id        TEXT PRIMARY KEY REFERENCES host_prompt_states(operation_id),
+        workspace_id        TEXT NOT NULL,
+        binding_generation  INTEGER NOT NULL CHECK (binding_generation > 0),
+        repository_id       TEXT NOT NULL,
+        native_workspace_id TEXT NOT NULL,
+        chat_id             TEXT NOT NULL,
+        position            INTEGER NOT NULL,
+        grant_epoch         INTEGER NOT NULL CHECK (grant_epoch > 0),
+        mode_id             TEXT,
+        model_id            TEXT,
+        prompt              TEXT NOT NULL CHECK (length(CAST(prompt AS BLOB)) <= 100000),
+        turn_id             TEXT UNIQUE,
+        effort              TEXT,
+        speed               TEXT CHECK (speed IN ('fast', 'ultrafast'))
+      ) WITHOUT ROWID;
+      INSERT INTO host_prompt_queue_39 SELECT * FROM host_prompt_queue;
+      DROP TABLE host_prompt_queue;
+      ALTER TABLE host_prompt_queue_39 RENAME TO host_prompt_queue;
+      CREATE UNIQUE INDEX host_prompt_queue_order ON host_prompt_queue
+        (workspace_id, binding_generation, chat_id, position) WHERE turn_id IS NULL;
+      CREATE UNIQUE INDEX host_prompt_queue_running ON host_prompt_queue
+        (workspace_id, binding_generation, chat_id) WHERE turn_id IS NOT NULL;
+      CREATE TRIGGER host_prompt_queue_fixed BEFORE UPDATE ON host_prompt_queue
+        WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.workspace_id IS NOT OLD.workspace_id
+          OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.repository_id IS NOT OLD.repository_id
+          OR NEW.native_workspace_id IS NOT OLD.native_workspace_id OR NEW.chat_id IS NOT OLD.chat_id
+          OR NEW.grant_epoch IS NOT OLD.grant_epoch OR NEW.mode_id IS NOT OLD.mode_id OR NEW.model_id IS NOT OLD.model_id
+          OR NEW.effort IS NOT OLD.effort OR NEW.speed IS NOT OLD.speed
+          OR NEW.prompt IS NOT OLD.prompt OR (OLD.turn_id IS NOT NULL AND NEW.turn_id IS NOT OLD.turn_id)
+        BEGIN SELECT RAISE(ABORT, 'A waiting message keeps what was sent'); END;
+    `,
+  },
+  {
+    version: 40,
+    name: "relay certificate generations in Production",
+    sql: `
+      CREATE TABLE host_relay_generations_next (
+        environment TEXT NOT NULL CHECK (environment IN ('dev', 'staging', 'alpha', 'production')),
+        room_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 4294967295),
+        issued_at INTEGER NOT NULL CHECK (issued_at >= 0),
+        PRIMARY KEY (environment, room_id)
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO host_relay_generations_next SELECT environment, room_id, generation, issued_at FROM host_relay_generations;
+      DROP TABLE host_relay_generations;
+      ALTER TABLE host_relay_generations_next RENAME TO host_relay_generations;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

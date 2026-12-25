@@ -9,6 +9,7 @@ import { accountShell } from "./account-shell";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostSpaces } from "./spaces";
 import { HostCheckoutArchive } from "./checkout-archive";
+import { HostCheckoutAttachments } from "./checkout-attachments";
 import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { firstMode, hostModes } from "./session-modes";
@@ -18,8 +19,9 @@ import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSyn
 import path from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, TransferStopped, type PublishBinding, type PublishScope } from "./publish-branch";
-import { publishedBranch, publishedTracking, workspaceBranch } from "./published-branch";
-import { type BaseAccess, baseStart, fetchBase } from "./base-branch";
+import { continuedBranch, publishedBranch, publishedTracking, workspaceBranch } from "./published-branch";
+import { type BaseAccess, baseStart, fetchBase, fetchContinued } from "./base-branch";
+import type { RemoteContinuedBranch } from "@zeros/protocol/remote-host-github";
 import { createHostWorkspaceFromBranch } from "../git/cross-tool";
 import { createHostChild } from "./child-chat";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
@@ -28,7 +30,7 @@ import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
 import { branchOrigins, sharedGitDir } from "./branch-origins";
 import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
-import type { SeenWorkspaces } from "./adapter";
+import type { ContinuedHere, SeenWorkspaces } from "./adapter";
 import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
 import type { PublishOffer, PublishOutcome } from "./publish-tool";
 import { directoryIdentity, gitFileIdentity, managedGitIdentity, smallFile } from "./checkout-identity";
@@ -60,8 +62,9 @@ import type {
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
+import { agentReleases, isInstallableAgent } from "./agent-releases";
 import type { HostSessionsOptions } from "./agent-gateway";
-import { type HostPromptChoice, HostAgentSessions, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
+import { type HostPromptChoice, HostAgentSessions, type HostChatChoices, type HostSessionBindings, type HostSessionProvider } from "./agent-sessions";
 import { askedSettings, type HostModelAsk, type HostModelSettings } from "./model-settings";
 import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
@@ -195,6 +198,7 @@ export class RealHostEnginePort implements HostEnginePort {
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
   readonly chatAgent?: HostEnginePort["chatAgent"];
+  readonly forgetSession?: HostEnginePort["forgetSession"];
   readonly setChatMode?: HostEnginePort["setChatMode"];
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, ask?: HostModelAsk & { authorize?: () => boolean }) => Promise<"saved" | "invalid" | "not-available">;
   private github: HostGithubCommands | null = null;
@@ -223,6 +227,7 @@ export class RealHostEnginePort implements HostEnginePort {
   private readonly signIns: HostSignIns | null;
   private readonly installs: HostInstalls | null;
   readonly checkouts: HostCheckoutArchive;
+  readonly attachments: HostCheckoutAttachments;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -242,7 +247,7 @@ export class RealHostEnginePort implements HostEnginePort {
   ) {
     if (agents) this.listAgents = (params, person) => this.agentRows(agents, params, person);
     this.signIns = signIns ?? null;
-    this.installs = agents ? new HostInstalls(agents) : null;
+    this.installs = agents ? new HostInstalls(agents, { opens: provider => !!this.sessions?.opens(provider) }) : null;
     if (agents && signIns) this.hostAgents = new HostAgents(agents, signIns, this.installs!);
     this.scriptDetector = sessions?.tripwire;
     const profile = repositories.profileRoot, { profileId } = repositories;
@@ -265,6 +270,10 @@ export class RealHostEnginePort implements HostEnginePort {
       this.chatAgent = (chatId, controllerId, native) => {
         const provider = getChat(chatId)?.agentId;
         return isHostSessionProvider(provider) ? chooser.agentState(chatId, provider, controllerId, native) : null;
+      };
+      this.forgetSession = chatId => {
+        const chat = getChat(chatId);
+        return !chat?.folder || !isHostSessionProvider(chat.agentId) || chooser.forget(chatId, chat.agentId, chat.folder);
       };
       this.setChatMode = async (native, chatId, modeId, rights) => {
         const provider = await this.sessionChatProvider(native, chatId);
@@ -292,6 +301,13 @@ export class RealHostEnginePort implements HostEnginePort {
       ]),
     });
     this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
+    this.attachments = new HostCheckoutAttachments({
+      uploads: this.uploads,
+      proven: async ({ nativeWorkspaceId, repositoryId: repository }) => {
+        const proof = await this.ownedCheckout(nativeWorkspaceId, repository, true);
+        return proof && { root: proof.path, owned: () => this.stillOwned(proof), current: () => this.stillInPlace(proof) };
+      },
+    });
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
       else if (event.kind === "done") emit({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });
@@ -322,11 +338,16 @@ export class RealHostEnginePort implements HostEnginePort {
     if (root) await fetchBase(root, baseBranch, access, () => authorized() && this.repositories.recordedRoot(repositoryId) === root, until);
   }
 
+  async fetchContinued(repositoryId: string, continues: RemoteContinuedBranch, project: string, access: BaseAccess, authorized: () => boolean, until: number): Promise<string | null> {
+    const root = this.repositories.recordedRoot(repositoryId);
+    return root ? fetchContinued(root, continues, project, access, () => authorized() && this.repositories.recordedRoot(repositoryId) === root, until) : null;
+  }
+
   /** Creates exactly the reserved native id, so the engine's create journal for
    * that id is the record of how far this operation got. */
   async createWorkspace(input: {
     operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
-    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces; uniqueBranch?: true;
+    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces; uniqueBranch?: true; continues?: ContinuedHere;
   }) {
     if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT && !(this.sessions && isHostSessionProvider(input.agentId)))
       throw new HostEnginePortError("This host runs the fixture agent only.");
@@ -336,6 +357,7 @@ export class RealHostEnginePort implements HostEnginePort {
     const start = shown && input.baseBranch ? await branchStart(repoRoot, shown, input.baseBranch) : input.baseBranch;
     if (start === null) throw new HostEnginePortError("That branch isn't here.");
     const baseBranch = start && await baseStart(repoRoot, start);
+    const { continues } = input;
     const created = await createWorkspace({
       repoRoot,
       repoSlug: hostRepositorySlug(input.repositoryId),
@@ -348,6 +370,8 @@ export class RealHostEnginePort implements HostEnginePort {
       preparedId: input.nativeWorkspaceId,
       hostOperation: { operationId: input.operationId, workspaceId: input.workspaceId },
       ...(baseBranch ? { baseBranch } : {}),
+      ...(continues && { continues: { remote: continues.remote, branch: continues.branch, target: continues.target,
+        ...(continues.pullRequest && { pullRequest: { number: continues.pullRequest, url: `https://github.com/${continues.project}/pull/${continues.pullRequest}` } }) } }),
       ...(input.prompt ? { prompt: input.prompt } : {}),
       ...(input.uniqueBranch && { uniqueBranch: true }),
     });
@@ -827,7 +851,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
   }
 
-  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean; speeds?: true },
+  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean; speeds?: true; coming?: true },
     { free, last }: NonNullable<Parameters<NonNullable<HostEnginePort["listAgents"]>>[1]> = { free: false, last: () => null }): Promise<RemoteAgentsList> {
     const list = await agents.list(params);
     const sessions = this.sessions;
@@ -836,9 +860,10 @@ export class RealHostEnginePort implements HostEnginePort {
         return row.allowed ? { ...row, allowed: false, unavailable: [...row.unavailable, "not-allowed" as const] } : row;
       }
       const modes = hostModes(row.provider, free), startModeId = firstMode(row.provider, free, last(row.provider));
-      const listed = params.models ? await sessions.models(row.provider) : null;
+      const coming = params.coming && await this.installs?.coming(row);
+      const listed = params.models ? await this.modelsOf(row.provider, !!coming) : null;
       const models = params.speeds ? listed : listed?.map(({ speeds: _, ...model }) => model);
-      return { ...row, ...(modes.length ? { permissionModes: modes.map(({ id, name }) => ({ id, name })) } : {}), ...(startModeId !== null && { startModeId }), ...(models ? { models } : {}) };
+      return { ...row, ...(modes.length ? { permissionModes: modes.map(({ id, name }) => ({ id, name })) } : {}), ...(startModeId !== null && { startModeId }), ...(models ? { models } : {}), ...(coming && { coming }) };
     }));
     return { ...list, agents: rows };
   }
@@ -856,16 +881,42 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.textTurns?.allows(scope) ?? true;
   }
 
-  async agentAvailable(chatId: string, named?: string): Promise<boolean> {
+  async agentAvailable(chatId: string, named?: string, now = false): Promise<boolean> {
     const provider = named ?? this.chatProvider(chatId);
     if (!this.sessions) return this.textTurns !== null && provider === (this.textTurns?.agentId ?? FIXTURE_AGENT);
     if (!this.agents || !isHostSessionProvider(provider)) return false;
     await this.agents.list({ forLaunch: true });
-    return !!this.agents.runtime(provider);
+    if (this.agents.runtime(provider)) return true;
+    // A look that failed counts for minutes. What was in its way, as a full disk, may be over.
+    await this.agents.list({ refresh: true });
+    if (this.agents.runtime(provider)) return true;
+    if (now || !await this.comes(provider)) return false;
+    this.installs?.wanted(provider);
+    return true;
+  }
+
+  /** Whether Zeros brings its program once a message waits for it. */
+  private async comes(provider: HostSessionProvider): Promise<boolean> {
+    const row = (await this.agents?.list())?.agents.find(agent => agent.provider === provider), coming = row && await this.installs?.coming(row);
+    return !!coming && coming.failed !== "not-started";
+  }
+
+  watchAgents(changed: () => void): void { if (this.agents) this.agents.changed = changed; }
+
+  agentLacking(chatId: string): boolean {
+    const provider = this.chatProvider(chatId);
+    if (!this.sessions || !this.agents || !isHostSessionProvider(provider) || this.agents.runtime(provider)) return false;
+    const row = this.agents.lacking(provider);
+    if (row) void this.installs?.bring(row).catch(() => undefined);
+    return !!row;
+  }
+
+  private modelsOf(provider: HostSessionProvider, coming: boolean) {
+    return this.sessions!.models(provider, coming && isInstallableAgent(provider) ? agentReleases(provider)[0]?.version : undefined);
   }
 
   async modelThere(provider: string, modelId: string, effort?: string): Promise<string | null> {
-    const models = this.sessions && isHostSessionProvider(provider) ? await this.sessions.models(provider) : null;
+    const models = this.sessions && isHostSessionProvider(provider) ? await this.modelsOf(provider, await this.comes(provider)) : null;
     if (!models) return effort ? null : modelId;
     const own = agentModelThere(modelId, models.map(({ id }) => id));
     return !effort || models.find(({ id }) => id === own)?.efforts?.includes(effort) ? own : null;
@@ -938,7 +989,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
       prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, exactModel: input.exactModel, controllerId: input.scope?.controllerId,
-      authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals,
+      authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals, said: input.said,
     });
   }
 
@@ -1150,6 +1201,11 @@ export class RealHostEnginePort implements HostEnginePort {
     return proof ? publishedTracking(proof.path, await publishedBranch(proof.path, workspaceId, project)) : null;
   }
 
+  async continuedBranch(nativeWorkspaceId: string, repositoryId: string): Promise<string | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
+    return proof && !proof.detached ? continuedBranch(proof.path) : null;
+  }
+
   async publishFacts(nativeWorkspaceId: string, repositoryId: string): Promise<PublishFacts | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId), base = getWorkspaceById(nativeWorkspaceId)?.baseBranch;
     return proof && !proof.detached && base ? publishFacts(proof.path, base) : null;
@@ -1168,7 +1224,7 @@ export class RealHostEnginePort implements HostEnginePort {
     }));
   }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; continues?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
@@ -1261,6 +1317,8 @@ export class RealHostEnginePort implements HostEnginePort {
           const publishing = scope?.publishing ?? this.publishing;
           const branch = scope && await published(scope.workspaceId, request.params.branch);
           if (!root || !scope || !publishing || !branch || !authorize()) return null;
+          // Zeros was asked about the branch that this one went on with then.
+          if (request.operation === "git.push" && scope.publishes && await continuedBranch(proof.path) !== (scope.continues ?? null)) return null;
           return await exchangeBranch(publishing, { ...scope, repositoryId }, root, proof.path, request,
             () => this.stillInPlace(proof) && authorize(), beforeSpawn, branch);
         }

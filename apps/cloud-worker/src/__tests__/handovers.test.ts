@@ -46,6 +46,20 @@ it("offers the person's computers only where the turn's person has one", async (
   expect(none.asked).toEqual([]);
 });
 
+it("says in the agent's own instructions how to hand work on, as far as this turn can", () => {
+  const brief = (access: object, options: object = {}) => new WorkspaceAgentTools({ assertCurrent: () => {}, terminalOutput: async () => undefined, diff: async () => ({ text: "", truncated: false }),
+    coordination: () => ({ env: {}, writable: true, check: () => {}, ...access }), handovers: { call: vi.fn(), workspaceId: FROM, chatId: "chat" }, ...options }).brief;
+  expect(brief({})).toMatch(/another Cloud workspace .*"zeros_workspace".* repository\.list, workspace\.create and session\.create/);
+  expect([brief({})!.includes("computer.list"), brief({ elsewhere: {} })!.includes("computer.list")]).toEqual([false, true]);
+  for (const without of [{ coordination: undefined }, { promptDelivery: () => false }]) expect(brief({ elsewhere: {} }, without)).toBeUndefined();
+});
+
+it("sends an agent that names Cloud as a computer to the tools for a Cloud workspace, and asks nobody", async () => {
+  const f = agent({});
+  expect(await f.start({ computer: "cloud" })).toMatchObject({ ok: false, error: { code: "USAGE", message: expect.stringMatching(/workspace\.create, then session\.create/) } });
+  expect(f.asked).toEqual([]);
+});
+
 it("points from the list for single commands to the one for agents, only where the turn's person has a computer", async () => {
   const targets = async (access: object) => {
     const tools = new WorkspaceAgentTools({ assertCurrent: () => {}, terminalOutput: async () => undefined, diff: async () => ({ text: "", truncated: false }),

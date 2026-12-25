@@ -43,6 +43,20 @@ export async function runDesignCornersSmoke({ page, check }) {
   await expect.poll(ground).toBe("");
   check("the words get a ground only over a frame", true);
 
+  // While a hand moves it, too, before its new place is saved.
+  const frameName = page.locator('[data-design-frame="home.html"] [data-design-frame-label]');
+  const grab = await frameName.boundingBox();
+  const [x, y] = [grab.x + 10, grab.y + 8];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 150, y - 60, { steps: 4 });
+  await page.mouse.move(x - 190, y - 100, { steps: 4 });
+  await expect.poll(ground).toBe("left");
+  await page.mouse.move(x, y, { steps: 6 });
+  await expect.poll(ground).toBe("");
+  await page.mouse.up();
+  check("also while a frame is moved below them", true);
+
   await corner("right").getByRole("button", { name: "Commands" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");

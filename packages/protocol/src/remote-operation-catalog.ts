@@ -53,19 +53,22 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** Rebase as well as merge, cherry-pick and revert. */
   'git.abort': 2,
   /** `modeId` and `modelId`, so a waiting message keeps the ones it was sent with. 3: `effort` and `speed` too.
-   * 4: `replaces`, one's own waiting message, whose place it takes. */
-  AGENT_PROMPT: 4,
-  /** `replaces`: the message was waiting, and leaves the queue once the turn has it. */
-  AGENT_STEER: 2,
+   * 4: `replaces`, one's own waiting message, whose place it takes. 5: `rewinds`, where the chat goes on from.
+   * 6: `attachments`, where `chats.attach` is offered. */
+  AGENT_PROMPT: 6,
+  /** `replaces`: the message was waiting, and leaves the queue once the turn has it. 3: `attachments`, as above. */
+  AGENT_STEER: 3,
+  /** `hold`: nothing starts from that message on while its sender changes it. */
+  AGENT_UNQUEUE: 2,
   /** `effort` and `speed`. */
   AGENT_SET_MODEL: 2,
-  /** `speeds`: how fast each model can answer, which an earlier app can't parse. */
-  'agents.list': 2,
+  /** `speeds`: how fast each model can answer, which an earlier app can't parse. 3: `coming`. */
+  'agents.list': 3,
   /** `carried`: the app only carries it for another computer. 3: it finds a named model with or without the mark for a long context. */
   'agent.handover': 3,
   'agent.handoverApart': 3,
-  /** 2: the app can say how that work stands, and stop it. 3: Cloud is a place for it too. 4: and which of it is over. */
-  'handout.open': 4,
+  /** 2: the app can say how that work stands, and stop it. 3: Cloud is a place for it too. 4: and which of it is over. 5: and whether agents may go on without the person. */
+  'handout.open': 5,
   /** `ends`: when that work was over. */
   'agent.handoverState': 2,
   'hostUpdate.start': 2,
@@ -76,6 +79,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.tagList': 2,
   /** `installs`: whether Zeros can install an agent there, how far it is and how the last one ended. */
   'hostAgents.list': 2,
+  /** `continues`: a branch of GitHub's that the workspace goes on with. `github`: this person's word for one fetch. */
+  'workspace.create': 2,
   /** `intent`, on an enrolled host. */
   'git.fetch': 2,
   'git.push': 2,
@@ -88,6 +93,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.status': 3,
   /** `staged` removes a reviewed addition from the index and the worktree together. */
   'git.clean': 2,
+  /** `includeCompaction`: how long "Compact now" really takes there, and how it ended. */
+  'chats.agent': 2,
   /** `includeChoice`: the chat's mode and model, which an earlier app can't parse. 3: `includeEffort`, its effort and speed with them. 4: `includeReason`. 5: `whole`. */
   'chats.queue': 5,
   /** `candidates`: who the workspace's owner could share it with. */

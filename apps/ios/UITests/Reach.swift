@@ -7,6 +7,12 @@ extension XCUIElement {
 }
 
 extension XCUIApplication {
+    /// Whether the keyboard covers the bottom of the screen. Below the screen it is still listed.
+    @MainActor var showsKeyboard: Bool {
+        let keyboard = keyboards.firstMatch
+        return keyboard.exists && keyboard.frame.minY < frame.maxY
+    }
+
     /// The button with this identifier that a person finds on the screen, where a hidden one has it too.
     @MainActor func shownButton(_ identifier: String) -> XCUIElement {
         let matches = buttons.matching(identifier: identifier)

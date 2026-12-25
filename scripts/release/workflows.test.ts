@@ -39,7 +39,7 @@ describe("release dependency and authority contracts", () => {
     expect(ci).toContain("RELEASE_SHA: ${{ github.sha }}");
     expect(ci).toContain("pnpm exec tsx scripts/release/ci-cli.ts --wait");
     // Production's build waits only for its single human approval.
-    expect(job(text, name === "release-alpha" ? "publication" : "hosted")).toContain(name === "release" ? "needs: [approve, ci]" : name === "release-alpha" ? "needs: [ci, metadata]" : "needs: ci");
+    expect(job(text, name === "release-alpha" ? "publication" : "hosted")).toContain(name === "release" ? "needs: [approve, ci, runtime-ahead]" : name === "release-alpha" ? "needs: [ci, metadata]" : "needs: ci");
     expect((load(text) as any).jobs.build.needs).toBe(name === "release" ? "approve" : name === "release-alpha" ? "metadata" : undefined);
     expect(job(text, "test")).toBe("");
     expect(text).not.toMatch(/pnpm (?:typecheck|lint|test:git)\b/);
@@ -166,7 +166,7 @@ describe("release dependency and authority contracts", () => {
     const text = workflow(name), mutations = publicationWorkflow(name), parsed = load(text) as any;
     expect(channel === "alpha" ? parsed.jobs.publication.concurrency : parsed.concurrency).toEqual({ group: `release-${channel}`, "cancel-in-progress": false });
     const hosted = job(mutations, "hosted");
-    expect(hosted).toContain(channel === "production" ? "needs: [approve, ci]" : channel === "alpha" ? "needs: entry" : "needs: ci"); expect(hosted).toContain("uses: ./.github/workflows/hosted-promotion.yml");
+    expect(hosted).toContain(channel === "production" ? "needs: [approve, ci, runtime-ahead]" : channel === "alpha" ? "needs: entry" : "needs: ci"); expect(hosted).toContain("uses: ./.github/workflows/hosted-promotion.yml");
     expect(hosted).toContain("source_sha: ${{ github.sha }}");
     expect(hosted).not.toContain("needs: build");
     const build = job(text, "build"), publish = job(mutations, "publish");
@@ -223,14 +223,14 @@ describe("release dependency and authority contracts", () => {
     expect(notarize).toContain("uses: actions/upload-artifact@");
     expect(notarize).toContain("scripts/release/ci-cli.ts --verify");
   });
-  it("asks for one Production approval before any job can read Production secrets", () => {
+  it("asks for a Production approval before any job can read Production secrets", () => {
     const release = workflow("release"), approve = job(release, "approve");
     expect(approve).toContain("environment: production-approval");
     expect(approve).toContain("permissions: {}");
     expect(approve).not.toMatch(/secrets\.|uses: /);
     // Every job in the protected environment, and the hosted lane it calls, waits for that approval.
     const gated = [...release.matchAll(/^  ([a-z][a-z_-]*):\n(?:(?!^  [a-z][a-z_-]*:\n)[\s\S])*?^    environment: production$/gm)].map(match => match[1]);
-    expect(gated.sort()).toEqual(["build", "notarize", "publish", "runtime-resolve", "submit"]);
+    expect(gated.sort()).toEqual(["build", "notarize", "publish", "runtime-ahead", "runtime-resolve", "submit"]);
     for (const name of [...gated, "hosted"]) expect(job(release, name)).toMatch(/^    needs: (?:approve$|\[approve, )/m);
     // A direct Production cutover needs the same approval; Alpha skips it.
     const cutover = workflow("controlled-cutover");

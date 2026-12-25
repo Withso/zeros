@@ -16,7 +16,7 @@ import { forgetRemoteWorkspaceRow, publishRemoteWorkspaceRow } from "../../state
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
 import { forgetRemoteUnread } from "../agent/chat-unread";
 import { useSessionsStore } from "../agent/sessions-store";
-import { isInternalFeatureActive } from "../settings/internal-features";
+import { computersActive } from "./computers-gate";
 
 export const remoteChatThread = (folder: string, chat: RemoteChatView): ChatThread => ({
   id: chat.key, folder, agentId: chat.agentId, agentName: null, model: null, effort: "medium", permissionMode: "auto",
@@ -34,7 +34,7 @@ export async function openRemoteWorkspace(destination: string): Promise<boolean>
     toast.info(message);
     return false;
   };
-  const bridge = isInternalFeatureActive("remoteWorkspaces") ? activeRemoteHostBridge() : null;
+  const bridge = computersActive() ? activeRemoteHostBridge() : null;
   if (!bridge) return refuse(REMOTE_UNAVAILABLE_MESSAGE);
   let key: string, chatId: string | null;
   try {

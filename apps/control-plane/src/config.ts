@@ -321,12 +321,13 @@ export type Config = {
   development?: DevelopmentIdentity;
   /** A Zeros Dev preview's secret router proof; never published. */
   previewRouterProof?: string;
-  /** REMOTE_MACHINES_ENABLED: enrolled hosts and their signed directories (remote-hosts/machines.ts). Never
-   * Production: people's devices and machine access are recorded, which isn't approved there yet.
+  /** REMOTE_MACHINES_ENABLED: enrolled hosts and their signed directories (remote-hosts/machines.ts). Off unless set.
    * The secrets sign directories, newest last; an earlier one stays to vouch for the next (REMOTE_DIRECTORY_SECRETS).
-   * `relaySecret` (REMOTE_RELAY_SECRET): Alpha's Relay issuer; a preview derives its own.
-   * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts). */
-  remoteMachines?: { secrets: DirectorySecret[]; relaySecret?: Buffer; paused?: true };
+   * `relaySecrets` (REMOTE_RELAY_SECRET): Alpha's or Production's Relay issuer; a preview derives its own. The last one signs.
+   * The first one names each account to the Relay for good, so that a new one moves nobody's rooms.
+   * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts).
+   * `everyone` (REMOTE_MACHINES_FOR): not only staff may use them (remote-hosts/staff.ts). */
+  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
   isProduction: boolean;
@@ -673,8 +674,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (sharedBaseSetting && sharedBaseSetting !== "off" && sharedBaseSetting !== "auto" && !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(sharedBaseSetting))
     throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must be a Boat snapshot name, off or auto");
   const sharedBaseSnapshot = sharedBaseSetting === "off" || sharedBaseSetting === "auto" ? undefined : sharedBaseSetting;
-  if (preview && (readyCopies === "true" || (sharedBaseSetting && sharedBaseSetting !== "off")))
-    throw new Error("Invalid environment: preview Boat requires ready copies and shared base off");
+  // Zeros Internal makes a preview no copy: a project's workspaces then check out directly. Its Bots need the setting off (below).
+  if (preview && ((readyCopies === "true" && bots === "true") || (sharedBaseSetting && sharedBaseSetting !== "off")))
+    throw new Error("Invalid environment: preview Boat takes Bots or ready copies, not both, and the shared base off");
   const sharedBaseOverride: CloudV2SharedBaseOverride | null = preview || sharedBaseSetting === "off" ? { kind: "off" }
     : sharedBaseSetting === "auto" ? { kind: "auto" } : sharedBaseSetting ? { kind: "name", name: sharedBaseSetting } : null;
   const executionAuthCache = env.CLOUD_V2_EXECUTION_AUTH_CACHE?.trim().toLowerCase() || "off";
@@ -792,7 +794,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     silentWorkerStop: silentWorkerStop === "true",
     workerWatchdog: workerWatchdog === "true",
     readyCopies: readyCopies === "true",
-    // Leased Dev previews support projectless parents only. They must keep ready copies and shared bases off.
+    // Leased Dev previews support projectless parents only, with ready copies and shared bases off.
     botsEnabled: bots === "true" && (readyCopies === "true" || !!preview),
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
@@ -1434,20 +1436,35 @@ function traceExportUrl(raw: string | undefined): string | undefined {
   return url.toString();
 }
 
+/** Null for one that isn't `<number>:<64 hex characters>`, separated by commas. The caller's refusal never repeats it. */
+function numberedSecrets(value: string): DirectorySecret[] | null {
+  const secrets = value.split(",").map(part => /^([1-9][0-9]{0,5}):([0-9a-f]{64})$/.exec(part.trim()));
+  return secrets.every(match => match !== null) ? secrets.map(match => ({ sequence: Number(match[1]), secret: Buffer.from(match[2]!, "hex") })) : null;
+}
+
+function loadRelaySecrets(value: string): DirectorySecret[] {
+  const secrets = numberedSecrets(/^[0-9a-f]{64}$/.test(value) ? `1:${value}` : value);
+  if (!secrets) throw new Error("Invalid environment: REMOTE_RELAY_SECRET must be 64 hex characters, or <number>:<64 hex characters> separated by commas");
+  if (secrets.some(({ sequence }, index) => index ? sequence <= secrets[index - 1]!.sequence : sequence !== 1))
+    throw new Error("Invalid environment: REMOTE_RELAY_SECRET must begin with number 1, which stays, and end with the newest");
+  return secrets;
+}
+
 function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], previewProof: string | undefined): Config["remoteMachines"] {
   const enabled = env.REMOTE_MACHINES_ENABLED?.trim().toLowerCase() || "off";
   if (!["off", "on", "paused"].includes(enabled)) throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED must be off, on or paused");
   if (enabled === "off") return undefined;
-  if (channel === "production") throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED is for Dev and Alpha only");
-  const relay = env.REMOTE_RELAY_SECRET?.trim(), paused = enabled === "paused" ? { paused: true as const } : {};
-  if (channel === "alpha" ? !/^[0-9a-f]{64}$/.test(relay ?? "") : relay !== undefined)
-    throw new Error("Invalid environment: REMOTE_RELAY_SECRET must be 64 hex characters in Alpha, and is for Alpha only");
+  const whom = env.REMOTE_MACHINES_FOR?.trim().toLowerCase() || "staff";
+  if (whom !== "staff" && whom !== "everyone") throw new Error("Invalid environment: REMOTE_MACHINES_FOR must be staff or everyone");
+  const relay = env.REMOTE_RELAY_SECRET?.trim(), said = { ...(enabled === "paused" && { paused: true as const }), ...(whom === "everyone" && { everyone: true as const }) };
+  if (channel === "development" && relay !== undefined) throw new Error("Invalid environment: REMOTE_RELAY_SECRET is for Alpha and Production only");
+  const relaySecrets = channel === "development" ? undefined : loadRelaySecrets(relay ?? "");
   const configured = env.REMOTE_DIRECTORY_SECRETS?.trim();
   // A preview has one secret; the signer derives this key from it under its own label.
-  if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }], ...paused };
-  const secrets = (configured ?? "").split(",").map(part => /^([1-9][0-9]{0,5}):([0-9a-f]{64})$/.exec(part.trim()));
-  if (secrets.some(match => !match)) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
-  return { secrets: secrets.map(match => ({ sequence: Number(match![1]), secret: Buffer.from(match![2]!, "hex") })), ...(relay && { relaySecret: Buffer.from(relay, "hex") }), ...paused };
+  if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }], ...said };
+  const secrets = numberedSecrets(configured ?? "");
+  if (!secrets) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
+  return { secrets, ...(relaySecrets && { relaySecrets }), ...said };
 }
 
 function loadPreviewGithub(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], development: DevelopmentIdentity | undefined,

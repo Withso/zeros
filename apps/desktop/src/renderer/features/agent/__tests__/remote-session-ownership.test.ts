@@ -9,6 +9,7 @@ type Payload<T> = Omit<T, "id" | "source" | "timestamp">;
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import type { ChatThread } from "../../../state/store";
 import { remoteGuardGlobals } from "./remote-guard-harness";
+import { modeRefusal, PermissionModeChanges } from "../permission-mode-change";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 
 // Run the production agent-action callbacks of sessions-provider with only
@@ -59,6 +60,7 @@ function harness(cwd: string) {
     externalUrlsForQuestionResponse: () => ["https://example.com/authorize"], deliverOptionalAnswer: vi.fn(async () => {}),
     questionFallbackPrompt: () => "answer", bumpCancelGeneration: vi.fn(), cancelGenerationsRef: { current: new Map() },
     parseCloudScopedId: () => null, flushLocalNotificationsRef: { current: vi.fn() }, sendQueueRef: { current: new Map() }, sendPromptRef: { current: null }, steerQueuedRef: { current: null },
+    toast: { error: vi.fn() }, modeRefusal, permissionModeChangesRef: { current: new PermissionModeChanges() },
   };
   Object.assign(context, remoteGuardGlobals(context, vi.fn()));
   vm.runInNewContext(code, context);
@@ -269,5 +271,23 @@ describe("a remote execution behind a Local-looking slot", () => {
     h.action("refreshModelCatalog")("chat");
     expect(h.context.refreshAgentModelCatalog).toHaveBeenCalledOnce();
     expect(h.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe("a refused change of the mode", () => {
+  const cloud = "cloud://organization/workspace", again = "Couldn’t change the mode. Try again.", forbidden = "Full access is turned off in Claude’s settings.";
+  it.each([
+    ["a cloud workspace's own words", cloud, async () => ({ type: "AGENT_ERROR", code: "invalid-params", message: forbidden }), forbidden],
+    ["a program's text", cloud, async () => ({ type: "AGENT_ERROR", code: "AGENT_ERROR", message: "TypeError: x" }), again],
+    ["an engine on this Mac", "/repo", async () => ({ type: "AGENT_ERROR", code: "protocol-error", message: "Session s1 not found" }), again],
+    ["no answer", cloud, async () => { throw new Error("Request timed out"); }, again],
+  ])("is said while the agent works, and the picker goes back: %s", async (_label, cwd, answer, words) => {
+    const h = harness(cwd);
+    h.store.patchSession.mockImplementation((_chat: string, change: object) => { Object.assign(h.slot, change); });
+    h.bridge.request.mockImplementation(answer as never);
+    await h.action<Promise<void>>("setMode")("chat", "bypass");
+    expect((h.context.toast as { error: unknown }).error).toHaveBeenCalledExactlyOnceWith(words);
+    // An error kept in the chat would only show once it failed, and count as a failure after a reload.
+    expect([h.slot.currentModeId, "error" in h.slot]).toEqual(["default", false]);
   });
 });

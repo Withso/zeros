@@ -95,6 +95,20 @@ const sourcePullRequests = z.array(z.object({
   base: z.object({ ref: z.string().min(1).max(255) }),
 })).max(50);
 const SOURCE_BACKOFF_MAX_MS = 15 * 60_000, SOURCE_BACKOFF_ENTRIES = 1_000;
+/** What a new workspace can begin from there: the first 100 branches by name, or the 50 newest open pull requests. */
+export async function readGithubSources(http: CloudGithubHttp, { repositoryId, defaultBranch }: Pick<CloudGithubRepositoryIdentity, "repositoryId" | "defaultBranch">,
+  kind: "branches" | "pulls"): Promise<CloudGithubSourceBranches | CloudGithubSourcePullRequests> {
+  if (kind === "branches") {
+    const rows = await http.json(`/repositories/${repositoryId}/branches?per_page=100`, sourceBranches);
+    return { branches: rows.map(row => ({ name: row.name, isDefault: row.name === defaultBranch })) };
+  }
+  const rows = await http.json(`/repositories/${repositoryId}/pulls?state=open&sort=created&direction=desc&per_page=50`, sourcePullRequests);
+  return { pullRequests: rows.flatMap(row => /^https:\/\/\S{1,292}$/.test(row.html_url) ? [{
+    number: row.number, title: row.title.length > 1_000 ? row.title.slice(0, 1_000).replace(/[\uD800-\uDBFF]$/, "") : row.title,
+    url: row.html_url, isDraft: row.draft === true, headBranch: row.head.ref, baseBranch: row.base.ref,
+    headRepository: row.head.repo && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(row.head.repo.full_name) ? row.head.repo.full_name : null,
+  }] : []) };
+}
 type AppCredential = Extract<CloudGithubCredential, { method: "github-app" }>;
 export type CloudGithubConnectionHealth =
   | "connected"
@@ -737,17 +751,7 @@ export class CloudGithubConnections {
         fetch: this.fetchImpl, cacheScope: JSON.stringify(["cloud-source", scope.organizationId, scope.userId, snapshot.generation]) });
       try {
         const identity = await resolveCloudGithubRepository(http, await this.repositoryTarget(scope, repository));
-        if (kind === "branches") {
-          const rows = await http.json(`/repositories/${identity.repositoryId}/branches?per_page=100`, sourceBranches);
-          return { branches: rows.map(row => ({ name: row.name, isDefault: row.name === identity.defaultBranch })) };
-        }
-        const rows = await http.json(`/repositories/${identity.repositoryId}/pulls?state=open&sort=created&direction=desc&per_page=50`,
-          sourcePullRequests);
-        return { pullRequests: rows.flatMap(row => /^https:\/\/\S{1,292}$/.test(row.html_url) ? [{
-          number: row.number, title: row.title.length > 1_000 ? row.title.slice(0, 1_000).replace(/[\uD800-\uDBFF]$/, "") : row.title,
-          url: row.html_url, isDraft: row.draft === true, headBranch: row.head.ref, baseBranch: row.base.ref,
-          headRepository: row.head.repo && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(row.head.repo.full_name) ? row.head.repo.full_name : null,
-        }] : []) };
+        return await readGithubSources(http, identity, kind);
       } catch (error) {
         if (failedTokenSha256 || !(error instanceof HttpError) || error.code !== "github_authorization_expired") throw error;
         await snapshot.assertCurrent();

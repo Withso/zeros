@@ -156,7 +156,7 @@ async function keepsSignIn(provider: InstallableProgram, home: string): Promise<
 }
 
 /** What `zeros agents install` and the app do alike. An explicit choice is the owner's and is never replaced. */
-export async function installHostAgent(provider: InstallableAgent, options: Pick<InstallOptions, "home" | "signal" | "progress">) {
+export async function installHostAgent(provider: InstallableAgent, options: Pick<InstallOptions, "home" | "signal" | "progress" | "settled">) {
   if (provider === "claude") await fetchClaudeLibrary(options);
   return installAgent(provider, { ...options,
     // Cursor's sign-in is read by Zeros itself, whichever version is installed.

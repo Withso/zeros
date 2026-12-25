@@ -1,10 +1,14 @@
 import { z } from "zod";
+import { MessageFilesSchema, saysSomething, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { RemoteRefusedError } from "./remote-unavailable";
 
-/** An empty text removes it. */
-export type RemoteDraftAction = { do: "draft" } | { do: "keep-draft"; text: string };
+/** Without a text and a file it is removed. */
+export type RemoteDraftAction = { do: "draft" } | ({ do: "keep-draft" } & RemoteDraft);
+export interface RemoteDraft { text: string; files?: readonly MessageFile[] }
 
-const DraftSchema = z.object({ text: z.string().nullable() });
+const DraftSchema = z.object({ text: z.string().nullable(), files: MessageFilesSchema.optional() });
+const NONE: RemoteDraft = { text: "" };
+const draftOf = (text: string, files?: readonly MessageFile[]): RemoteDraft => ({ text, ...(files?.length && { files }) });
 const SAVE_DELAY_MS = 500, FIRST_RETRY_MS = 500, LAST_RETRY_MS = 60_000;
 
 /**
@@ -12,9 +16,9 @@ const SAVE_DELAY_MS = 500, FIRST_RETRY_MS = 500, LAST_RETRY_MS = 60_000;
  * next start of the app: it never stands in the window's own settings.
  */
 export class RemoteChatDrafts {
-  private readonly texts = new Map<string, string>();
+  private readonly drafts = new Map<string, RemoteDraft>();
   private readonly loads = new Map<string, Promise<void>>();
-  /** What an earlier start left of these is in `texts`, so writing over it loses nothing. */
+  /** What an earlier start left of these is in `drafts`, so writing over it loses nothing. */
   private readonly loaded = new Set<string>();
   private readonly unsaved = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -22,12 +26,14 @@ export class RemoteChatDrafts {
 
   constructor(private readonly ask: (chatKey: string, action: RemoteDraftAction) => Promise<unknown>) {}
 
-  get(chatKey: string): string | undefined { return this.texts.get(chatKey); }
+  get(chatKey: string): RemoteDraft | undefined { return this.drafts.get(chatKey); }
 
-  set(chatKey: string, text: string): void {
-    if (text === (this.texts.get(chatKey) ?? "")) return;
-    if (text) this.texts.set(chatKey, text);
-    else this.texts.delete(chatKey);
+  /** `files`: those that lie on the other computer already. */
+  set(chatKey: string, text: string, files?: readonly MessageFile[]): void {
+    const draft = draftOf(text, files);
+    if (JSON.stringify(draft) === JSON.stringify(this.get(chatKey) ?? NONE)) return;
+    if (saysSomething(text, files)) this.drafts.set(chatKey, draft);
+    else this.drafts.delete(chatKey);
     this.unsaved.add(chatKey);
     void this.load(chatKey).catch(() => {});
     this.timer ??= setTimeout(() => void this.save(), SAVE_DELAY_MS);
@@ -35,7 +41,7 @@ export class RemoteChatDrafts {
 
   /** The chat is gone, and with it what an earlier start left. */
   forget(chatKey: string): void {
-    this.texts.delete(chatKey);
+    this.drafts.delete(chatKey);
     this.loads.set(chatKey, Promise.resolve());
     this.loaded.add(chatKey);
     this.unsaved.add(chatKey);
@@ -46,7 +52,7 @@ export class RemoteChatDrafts {
   clear(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    for (const held of [this.texts, this.loads, this.loaded, this.unsaved]) held.clear();
+    for (const held of [this.drafts, this.loads, this.loaded, this.unsaved]) held.clear();
   }
 
   /** Resolves once `get` also has what an earlier start left. That stands in front of what was written since. */
@@ -56,8 +62,8 @@ export class RemoteChatDrafts {
       load = this.earlier(chatKey).then(earlier => {
         if (this.loaded.has(chatKey)) return;
         this.loaded.add(chatKey);
-        const written = this.texts.get(chatKey);
-        if (earlier) this.texts.set(chatKey, written ? `${earlier}\n\n${written}` : earlier);
+        const written = this.drafts.get(chatKey);
+        if (earlier) this.drafts.set(chatKey, written ? draftOf([earlier.text, written.text].filter(Boolean).join("\n\n"), [...earlier.files ?? [], ...written.files ?? []]) : earlier);
         if (this.unsaved.has(chatKey)) this.timer ??= setTimeout(() => void this.save(), SAVE_DELAY_MS);
       });
       // Asked again when the chat is shown again.
@@ -73,7 +79,7 @@ export class RemoteChatDrafts {
     this.timer = undefined;
     const saves = [...this.unsaved].filter(chatKey => this.loaded.has(chatKey)).map(async chatKey => {
       this.unsaved.delete(chatKey);
-      try { await this.ask(chatKey, { do: "keep-draft", text: this.texts.get(chatKey) ?? "" }); }
+      try { await this.ask(chatKey, { do: "keep-draft", ...this.drafts.get(chatKey) ?? NONE }); }
       // It is still in this window, and saved with the next letter.
       catch { this.unsaved.add(chatKey); }
     });
@@ -81,11 +87,13 @@ export class RemoteChatDrafts {
   }
 
   /** While the app starts, main can't say yet whose it is. */
-  private async earlier(chatKey: string): Promise<string> {
+  private async earlier(chatKey: string): Promise<RemoteDraft | null> {
     for (let wait = FIRST_RETRY_MS; ; wait *= 2) {
       try {
         const answer = DraftSchema.safeParse(await this.ask(chatKey, { do: "draft" }));
-        return answer.success ? answer.data.text ?? "" : "";
+        if (!answer.success) return null;
+        const { text, files } = answer.data;
+        return saysSomething(text ?? "", files) ? draftOf(text ?? "", files) : null;
       } catch (error) {
         if (wait > LAST_RETRY_MS || error instanceof RemoteRefusedError && error.reason === "storage-locked") throw error;
       }

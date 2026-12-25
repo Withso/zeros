@@ -38,11 +38,15 @@ export function useDesignTokenDetach(): ((properties: readonly string[]) => void
   return useContext(DesignTokenDetachContext);
 }
 
+const ALONE: readonly string[] = [];
+
 /** The tokens one frame resolves, from the workspace's confirmed snapshot,
- * for the theme frames show. Keeps its identity while its contents match. */
+ * for the theme frames show; with others `beside` it, those they all resolve.
+ * Keeps its identity while its contents match. */
 export function useDesignFrameTokenCatalog(
   workspaceId: string | null | undefined,
   frameFile: string | null | undefined,
+  beside = ALONE,
 ): DesignTokenCatalog {
   const subscribe = useCallback(
     (listener: () => void) =>
@@ -77,7 +81,10 @@ export function useDesignFrameTokenCatalog(
     workspaceId ? (state.byWorkspace[workspaceId]?.activeTheme ?? null) : null,
   );
   const previous = useRef<DesignTokenCatalog>(EMPTY_DESIGN_TOKEN_CATALOG);
-  const sourceIds = frameFile ? choices?.[frameFile] : undefined;
+  const sourceIds = useMemo(() => beside.reduce<readonly string[] | undefined>((shared, file) => {
+    const own = choices?.[file];
+    return shared && own ? shared.filter((id) => own.includes(id)) : shared ?? own;
+  }, frameFile ? choices?.[frameFile] : undefined), [beside, choices, frameFile]);
   return useMemo(() => {
     if (!manual && !sources) return EMPTY_DESIGN_TOKEN_CATALOG;
     const catalog = designTokenCatalog({

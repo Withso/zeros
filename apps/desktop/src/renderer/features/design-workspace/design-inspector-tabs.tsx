@@ -1,10 +1,11 @@
-import { Play, Stop } from "./design-icons";
+import { Play, Stop, X } from "./design-icons";
 import { useContext, type ReactNode } from "react";
 import { cn } from "../../shared/ui/cn";
 import { IconButton, Tooltip, PanelHeader, TabsList, TabsTrigger } from "../../shared/ui/primitives";
 import { PanelHeaderActions } from "../../shared/ui/primitives/panel-header";
 import { designLayersTabIds } from "./design-floating-panel";
 import { DesignCardContext } from "./design-inspector-kit";
+import { useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
 export function DesignInspectorTabs({ workspaceId, styleTab, options, layers, layersShown, children }: {
   workspaceId: string | null | undefined;
@@ -41,6 +42,16 @@ export function DesignSelectionHeader({ type, component, children }: {
       className={cn("flex h-10 min-w-0 items-center gap-2 pr-1.5", useContext(DesignCardContext) ? "pl-4" : "pl-3")}>
       {children}
     </div>
+  );
+}
+
+export function DesignPanelClose({ workspaceId }: { workspaceId: string | null }) {
+  return (
+    <Tooltip label="Close" shortcut="⇧S">
+      <IconButton size="compact" label="Close the full panel" onClick={() => workspaceId && useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: false })}>
+        <X />
+      </IconButton>
+    </Tooltip>
   );
 }
 

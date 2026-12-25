@@ -43,6 +43,14 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   }).toBe(true);
   const saved = async (id, before) => expect.poll(() => outline(id).getAttribute("data-design-overlay-source-version")).not.toBe(before);
   const version = (id) => outline(id).getAttribute("data-design-overlay-source-version");
+  /** Nothing is being saved, so the next key doesn't have to wait. */
+  const quiet = async () => {
+    await expect.poll(() => page.evaluate(async (workspaceId) => {
+      const { hasPendingDesignEdits } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+      return hasPendingDesignEdits(workspaceId);
+    }, ID)).toBe(false);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
 
   await open();
   expect(await order()).toBe("heading,copy,action");
@@ -65,12 +73,25 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await fits("home-copy");
   check("one press is one undo", true);
 
+  await quiet();
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Control+z");
   await saved("home-copy", first);
   await expect.poll(() => version("home-copy")).toBe(first);
   await page.waitForTimeout(300);
   check("undo right after a key takes it back", await order() === "heading,copy,action" && await version("home-copy") === first, await order());
+  await fits("home-copy");
+
+  await quiet();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Control+z");
+  await quiet();
+  const taken = await order();
+  await page.keyboard.press("Control+z");
+  await expect.poll(order).toBe("heading,copy,action");
+  await quiet();
+  check("undo takes back a key that still waits, and only that one", taken === "copy,heading,action" && await order() === "heading,copy,action", taken);
   await fits("home-copy");
 
   // The next press waits for the save of the one before.
@@ -104,6 +125,26 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await fits("home-heading");
   await fits("home-action");
   check("several layers go together", true);
+  const together = await version("home-heading");
+  await page.keyboard.press("Control+z");
+  await expect.poll(order).toBe("heading,action,copy");
+  await saved("home-heading", together);
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(order).toBe("copy,heading,action");
+  await expect.poll(() => version("home-heading")).toBe(together);
+  check("and undo and redo put all of them in their place", true);
+  await page.keyboard.press("Control+z");
+  await saved("home-heading", together);
+  await quiet();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Control+z");
+  await quiet();
+  await page.waitForTimeout(100);
+  check("and an undo that overtakes the save", await order() === "heading,action,copy", await order());
+  const undone = await version("home-heading");
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(order).toBe("copy,heading,action");
+  await saved("home-heading", undone);
   await shot("2-two");
 
   await select("home-copy");
@@ -113,16 +154,43 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await expect.poll(order).toMatch(/^heading,copy,copy-copy-[^,]+,action$/);
   check("a copy made right after a key waits for the move", await page.locator("[data-sonner-toast]").count() === 0, await order());
 
+  const edit = (operations) => page.evaluate(async ([workspaceId, operations]) => {
+    const { applyDesignEditCached, designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data.frames.find(({ file }) => file === "home.html");
+    await applyDesignEditCached(workspaceId, frame, { schemaVersion: 1, transactionId: crypto.randomUUID(), actor: { kind: "human", id: "desktop" }, intent: "Prepare", createdAt: Date.now(),
+      operations: operations.map((operation) => ({ operationId: crypto.randomUUID(), ...operation })) });
+  }, [ID, operations]);
+
+  // Several layers, several steps, of which the second moves only one of them.
+  await open();
+  await edit([["home-heading", "home-b"], ["home-copy", "home-d"], ["home-action", "home-f"]].map(([nodeId, duplicateNodeId]) => ({ type: "node.duplicate", nodeId, duplicateNodeId })));
+  await expect.poll(order).toBe("heading,b,copy,d,action,f");
+  await select("home-heading", "home-d", "home-action");
+  const steps = ["b,heading,copy,f,d,action", "b,copy,heading,f,d,action"], versions = [];
+  for (const step of steps) {
+    const resting = await version("home-heading");
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(order).toBe(step);
+    await saved("home-heading", resting);
+    versions.push(await version("home-heading"));
+  }
+  await layer("home-hero").evaluate((hero) => {
+    hero.shown = [];
+    new MutationObserver(() => hero.shown.push([...hero.children].map((child) => child.getAttribute("data-oid").slice(5)).join())).observe(hero, { childList: true });
+  });
+  await page.keyboard.press("Control+z");
+  await expect.poll(() => version("home-heading")).toBe(versions[0]);
+  await page.waitForTimeout(200);
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(() => version("home-heading")).toBe(versions[1]);
+  const shown = await layer("home-hero").evaluate((hero) => hero.shown);
+  check("undo and redo of one step show no other order on the way", await order() === steps[1] && shown.length > 0 && shown.every((one) => steps.includes(one)), JSON.stringify(shown));
+
   // A grid whose first layer stands in a cell of its own, the next in a column.
   await open();
   await select("home-heading");
-  await page.evaluate(async (workspaceId) => {
-    const { applyDesignEditCached, designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
-    const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data.frames.find(({ file }) => file === "home.html");
-    const styles = { "home-hero": { display: "grid", "grid-template-columns": "repeat(3, 1fr)" }, "home-heading": { "grid-column": "3", "grid-row": "1" }, "home-copy": { "grid-column": "2" } };
-    await applyDesignEditCached(workspaceId, frame, { schemaVersion: 1, transactionId: crypto.randomUUID(), actor: { kind: "human", id: "desktop" }, intent: "Grid", createdAt: Date.now(),
-      operations: Object.entries(styles).map(([nodeId, values]) => ({ operationId: crypto.randomUUID(), type: "node.set-styles", nodeId, styles: values, scope: "auto", responsiveContext: "base", stateContext: "default" })) });
-  }, ID);
+  await edit(Object.entries({ "home-hero": { display: "grid", "grid-template-columns": "repeat(3, 1fr)" }, "home-heading": { "grid-column": "3", "grid-row": "1" }, "home-copy": { "grid-column": "2" } })
+    .map(([nodeId, styles]) => ({ type: "node.set-styles", nodeId, styles, scope: "auto", responsiveContext: "base", stateContext: "default" })));
   await expect(layer("home-hero")).toHaveCSS("display", "grid");
   await fits("home-heading");
   await canvas.focus();

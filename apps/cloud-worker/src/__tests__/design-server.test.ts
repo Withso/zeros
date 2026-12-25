@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesignEngine } from "../design-server/engine";
 import { configureDesignHost } from "../design-server/host-state";
 import { DESIGN_TOOL_INPUTS } from "@zeros/design-runtime/agent-tools";
+import type { DesignDirectoryChange, DesignDirectoryChangeReply } from "@zeros/design-runtime/directories";
 import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
 import type { DesignPictureHost } from "../design-server/pictures";
 import { resolveGitdir } from "../design-server/git-dir";
@@ -122,6 +123,34 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(await engine.handle("design.directory.activate", { workspaceId: KEY, directory: first }, admission)).toEqual({ directory: first });
     expect(await active()).toBe(first);
     expect(git("status", "--porcelain")).toBe(status);
+  });
+
+  it("creates, renames, hides and brings back Design folders, and undoes an edit made before the rename", async () => {
+    let busy = false;
+    configureDesignHost({ dataDir: data, agentsAtWork: () => busy, checkouts: () => [{ id: KEY, path: root, organizationId: "11111111-1111-4111-8111-111111111111",
+      repository: "acme/site", branch: "main", baseBranch: "main" }] });
+    type Snapshot = { snapshot: { directory: string; directoryId: string; frames: { title: string }[] } };
+    const call = <T = Snapshot>(op: string, params: Record<string, unknown> = {}) => engine.handle(op, { workspaceId: KEY, ...params }, admission) as Promise<T>;
+    const change = (value: DesignDirectoryChange) => call<DesignDirectoryChangeReply>("design.directory.change", { change: value });
+    const { directory: first, directoryId } = (await call("design.initialize")).snapshot;
+    await call("design.frame.create", { title: "Hero" });
+
+    const renamed = await change({ kind: "rename", directory: first, name: "Renamed" });
+    expect(renamed).toMatchObject({ directory: "Renamed", listing: { directories: ["Renamed"], active: "Renamed", directoryIds: { Renamed: directoryId } } });
+    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "Renamed", directoryId, frames: [{ title: "Hero" }] });
+    expect((await call("design.history.undo")).snapshot.frames).toEqual([]);
+    expect((await call("design.history.redo")).snapshot.frames).toMatchObject([{ title: "Hero" }]);
+
+    expect(await change({ kind: "hide", directory: "Renamed" })).toMatchObject({ refused: "last" });
+    expect(await change({ kind: "create", directory: "Brand" })).toMatchObject({ directory: "Brand", listing: { active: "Brand" } });
+    busy = true;
+    expect(await change({ kind: "hide", directory: "Brand" })).toMatchObject({ refused: "busy", listing: { active: "Brand", hidden: [] } });
+    busy = false;
+    expect(await change({ kind: "hide", directory: "Brand" })).toMatchObject({ listing: { directories: ["Renamed"], hidden: ["Brand"], active: "Renamed" } });
+    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "Renamed", directoryId });
+    const restored = await change({ kind: "restore", directory: "Brand" });
+    expect(restored).toMatchObject({ listing: { directories: ["Brand", "Renamed"], hidden: [], active: "Renamed" } });
+    expect(await call("design.listDirectories")).toEqual(restored.listing);
   });
 
   describe("pictures of saved frames", () => {
