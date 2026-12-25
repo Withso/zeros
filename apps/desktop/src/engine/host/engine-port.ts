@@ -7,6 +7,7 @@ import type { TerminalIsolation } from "./launch-decision";
 import { accountShell } from "./account-shell";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostSpaces } from "./spaces";
+import { HostCheckoutArchive } from "./checkout-archive";
 import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { firstMode, hostModes } from "./session-modes";
@@ -16,6 +17,8 @@ import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSyn
 import path from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, TransferStopped, type PublishBinding, type PublishScope } from "./publish-branch";
+import { publishedBranch, publishedTracking, workspaceBranch } from "./published-branch";
+import { type BaseAccess, baseStart, fetchBase } from "./base-branch";
 import { createHostWorkspaceFromBranch } from "../git/cross-tool";
 import { createHostChild } from "./child-chat";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
@@ -26,7 +29,7 @@ import { branchOrigins, sharedGitDir } from "./branch-origins";
 import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { SeenWorkspaces } from "./adapter";
 import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
-import type { PublishOutcome } from "./publish-tool";
+import type { PublishOffer, PublishOutcome } from "./publish-tool";
 import { directoryIdentity, gitFileIdentity, managedGitIdentity, smallFile } from "./checkout-identity";
 import { concludeMerge, mergeIncoming, PSEUDO_REFS } from "./checkout-merge";
 import { finishSequence, startSequence } from "./checkout-sequence";
@@ -58,6 +61,8 @@ import type { HostTextTurns, WorkspaceCommand } from "./text-turns";
 import type { HostAgentInventory } from "./agent-inventory";
 import type { HostSessionsOptions } from "./agent-gateway";
 import { type HostPromptChoice, HostAgentSessions, type HostChatChoices, type HostSessionBindings } from "./agent-sessions";
+import { askedSettings, type HostModelAsk, type HostModelSettings } from "./model-settings";
+import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
@@ -110,10 +115,13 @@ export const hostChatBindings: HostSessionBindings = {
  * the provider's exact mode id (`lastModeId`) and the model. Only the host
  * writes them; nothing a controller sends with a chat does.
  */
+const chatModel = ({ modelId, effort, speed }: { modelId: string | null } & HostModelSettings) =>
+  ({ model: modelId, effort: effort ?? "", fast: !!speed, speed });
+
 export const hostChatChoices: HostChatChoices = {
   get(chatId) {
     const chat = getChat(chatId);
-    return { modeId: chat?.lastModeId ?? null, modelId: chat?.model ?? null };
+    return { modeId: chat?.lastModeId ?? null, modelId: chat?.model ?? null, ...(chat && askedSettings({}, { effort: chat.effort, speed: chatSpeed(chat.speed, chat.fast) })) };
   },
   set(chatId, choice) {
     const folder = getChat(chatId)?.folder;
@@ -123,8 +131,7 @@ export const hostChatChoices: HostChatChoices = {
       if (!existing) throw new HostEnginePortError("The chat is gone.");
       return {
         ...existing,
-        ...(choice.modeId !== undefined ? { lastModeId: choice.modeId } : {}),
-        ...(choice.modelId !== undefined ? { model: choice.modelId } : {}),
+        ...("modeId" in choice ? { lastModeId: choice.modeId } : chatModel(choice)),
         updatedAt: Date.now(),
       };
     });
@@ -186,8 +193,9 @@ export class RealHostEnginePort implements HostEnginePort {
   private readonly sessions: HostAgentSessions | null;
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
+  readonly chatAgent?: HostEnginePort["chatAgent"];
   readonly setChatMode?: HostEnginePort["setChatMode"];
-  readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
+  readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, ask?: HostModelAsk & { authorize?: () => boolean }) => Promise<"saved" | "invalid" | "not-available">;
   private github: HostGithubCommands | null = null;
   useGithub(commands: HostGithubCommands | null): void {
     this.github = commands;
@@ -213,6 +221,7 @@ export class RealHostEnginePort implements HostEnginePort {
    */
   private readonly signIns: HostSignIns | null;
   private readonly installs: HostInstalls | null;
+  readonly checkouts: HostCheckoutArchive;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -252,18 +261,35 @@ export class RealHostEnginePort implements HostEnginePort {
           return !!chat && !chat.archived && chat.agentId === provider && chat.folder === getWorkspaceById(native)?.path && authorize();
         });
       };
+      this.chatAgent = (chatId, controllerId, native) => {
+        const provider = getChat(chatId)?.agentId;
+        return isHostSessionProvider(provider) ? chooser.agentState(chatId, provider, controllerId, native) : null;
+      };
       this.setChatMode = async (native, chatId, modeId, rights) => {
         const provider = await this.sessionChatProvider(native, chatId);
         return provider ? chooser.chooseMode(chatId, provider, modeId, rights) : "not-available";
       };
-      this.setChatModel = async (native, chatId, modelId, authorize) => {
+      this.setChatModel = async (native, chatId, modelId, ask) => {
         const provider = await this.sessionChatProvider(native, chatId);
-        return provider ? chooser.chooseModel(chatId, provider, modelId, authorize) : "not-available";
+        return provider ? chooser.chooseModel(chatId, provider, modelId, ask) : "not-available";
       };
     }
     // The profile is private to the host account: a login file the tripwire copies to read stays inside it,
     // and its admin channel token is covered too.
     if (this.sessions && profile) sessions?.tripwire.useRuntime?.(hostProfileLayout(profile).runtimeDir);
+    this.checkouts = new HostCheckoutArchive({
+      root: id => repositories.root(id), refs: repositories.refs, now, reclaim: () => this.reclaimStagedCheckouts(),
+      proven: async ({ nativeWorkspaceId: native, repositoryId }, repair) => {
+        const proof = await this.ownedCheckout(native, repositoryId, repair);
+        return proof && !getWorkspaceMeta(native, BRANCH_INTENT) ? proof.path : null;
+      },
+      pin: ({ nativeWorkspaceId, repositoryId }) => this.pinWorktree(nativeWorkspaceId, repositoryId),
+      unpin: native => setWorkspaceMeta(native, WORKTREE_LINK, ""),
+      keepBranches: async binding => this.branchesOf(await sharedGitDir(repositories.root(binding.repositoryId)!), binding.repositoryId, [binding]),
+      whichBranch: async (repositoryId, name) => JSON.stringify([
+        branchOrigins(await sharedGitDir(repositories.root(repositoryId)!)).created(name), repositories.refs.owner({ repositoryId }, "branch", name) ?? null,
+      ]),
+    });
     this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
@@ -290,19 +316,25 @@ export class RealHostEnginePort implements HostEnginePort {
     throw new HostEnginePortError("Couldn't find a free workspace id.");
   }
 
+  async fetchBase(repositoryId: string, baseBranch: string | undefined, access: BaseAccess, authorized: () => boolean, until: number): Promise<void> {
+    const root = this.repositories.recordedRoot(repositoryId);
+    if (root) await fetchBase(root, baseBranch, access, () => authorized() && this.repositories.recordedRoot(repositoryId) === root, until);
+  }
+
   /** Creates exactly the reserved native id, so the engine's create journal for
    * that id is the record of how far this operation got. */
   async createWorkspace(input: {
     operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
-    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces;
+    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces; uniqueBranch?: true;
   }) {
     if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT && !(this.sessions && isHostSessionProvider(input.agentId)))
       throw new HostEnginePortError("This host runs the fixture agent only.");
     const repoRoot = this.repositories.root(input.repositoryId);
     if (!repoRoot) throw new HostEnginePortError("That repository isn't approved on this host.");
     const shown = this.shown(repoRoot, input.repositoryId, input.seen);
-    const baseBranch = shown && input.baseBranch ? await branchStart(repoRoot, shown, input.baseBranch) : input.baseBranch;
-    if (baseBranch === null) throw new HostEnginePortError("That branch isn't here.");
+    const start = shown && input.baseBranch ? await branchStart(repoRoot, shown, input.baseBranch) : input.baseBranch;
+    if (start === null) throw new HostEnginePortError("That branch isn't here.");
+    const baseBranch = start && await baseStart(repoRoot, start);
     const created = await createWorkspace({
       repoRoot,
       repoSlug: hostRepositorySlug(input.repositoryId),
@@ -316,6 +348,7 @@ export class RealHostEnginePort implements HostEnginePort {
       hostOperation: { operationId: input.operationId, workspaceId: input.workspaceId },
       ...(baseBranch ? { baseBranch } : {}),
       ...(input.prompt ? { prompt: input.prompt } : {}),
+      ...(input.uniqueBranch && { uniqueBranch: true }),
     });
     this.pinWorktree(created.workspaceId, input.repositoryId);
     const branch = getWorkspaceById(created.workspaceId)?.branch;
@@ -565,6 +598,9 @@ export class RealHostEnginePort implements HostEnginePort {
         assertHostWorkspacePath(ws.path);
         const parent = path.dirname(ws.path);
         if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory() || realpathSync(parent) !== parent) return unproven;
+        // An archived one: what nobody committed is only in its snapshot, which goes with it.
+        if (!options.discardChanges && ws.archiveSnapshot && (await runGitRead(root, ["rev-parse", ws.archiveSnapshot + "^{tree}", (ws.archivedHead ?? "") + "^{tree}"])
+          .then(({ stdout }) => new Set(stdout.trim().split("\n")).size, () => 2)) !== 1) return { state: "dirty" };
       } else {
         proof = this.shapeUnder(nativeWorkspaceId, repositoryId, root);
         if (!proof || !(await workspaceOwnsManagedCheckout(nativeWorkspaceId))) return unproven;
@@ -605,7 +641,7 @@ export class RealHostEnginePort implements HostEnginePort {
     try {
       const protectedWorktreePaths = [...listWorkspaceLifecycles()
         .flatMap(journal => [journal.sourcePath, journal.targetPath]).filter((entry): entry is string => !!entry),
-      ...listWorkspaces().map(row => row.path)];
+      ...listWorkspaces().filter(row => row.archivedAt == null).map(row => row.path)];
       await pruneStaleHeavyDirTrash({ root, managedRoots: [root], protectedWorktreePaths, exclusive: true });
       return await settleBackgroundRemovals();
     } catch {
@@ -619,6 +655,12 @@ export class RealHostEnginePort implements HostEnginePort {
   /** Ends what agents of this workspace's chats keep open between turns. */
   async endAgentsIn(nativeWorkspaceId: string): Promise<void> {
     await this.sessions?.endIn(nativeWorkspaceId);
+  }
+
+  /** The devices whose shells run in this workspace's checkout. */
+  terminalControllers(nativeWorkspaceId: string): string[] {
+    const ws = getWorkspaceById(nativeWorkspaceId);
+    return ws ? this.terminals.controllersIn(ws.path) : [];
   }
 
   /** A shell the host started in this workspace's checkout has not exited yet. */
@@ -763,12 +805,10 @@ export class RealHostEnginePort implements HostEnginePort {
         agentId,
         agentName: agentName ?? existing?.agentName ?? agentId,
         // The mode and model the host saved for the chat stay: a rename doesn't change them.
-        model: existing ? existing.model : chat.choice?.modelId ?? null,
-        effort: existing?.effort ?? "",
+        ...(existing ? { model: existing.model, effort: existing.effort, fast: existing.fast, speed: existing.speed } : chatModel(chat.choice ?? { modelId: null })),
         permissionMode: existing?.permissionMode ?? "default",
         lastModeId: existing ? existing.lastModeId : chat.choice?.modeId ?? null,
         prePlanModeId: existing?.prePlanModeId ?? null,
-        fast: existing?.fast ?? false,
         additionalDirectories: [],
         title: chat.title ?? existing?.title ?? "",
         createdAt: existing?.createdAt ?? now,
@@ -786,7 +826,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
   }
 
-  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean },
+  private async agentRows(agents: HostAgentInventory, params: { refresh?: boolean; models?: boolean; speeds?: true },
     { free, last }: NonNullable<Parameters<NonNullable<HostEnginePort["listAgents"]>>[1]> = { free: false, last: () => null }): Promise<RemoteAgentsList> {
     const list = await agents.list(params);
     const sessions = this.sessions;
@@ -795,7 +835,8 @@ export class RealHostEnginePort implements HostEnginePort {
         return row.allowed ? { ...row, allowed: false, unavailable: [...row.unavailable, "not-allowed" as const] } : row;
       }
       const modes = hostModes(row.provider, free), startModeId = firstMode(row.provider, free, last(row.provider));
-      const models = params.models ? await sessions.models(row.provider) : null;
+      const listed = params.models ? await sessions.models(row.provider) : null;
+      const models = params.speeds ? listed : listed?.map(({ speeds: _, ...model }) => model);
       return { ...row, ...(modes.length ? { permissionModes: modes.map(({ id, name }) => ({ id, name })) } : {}), ...(startModeId !== null && { startModeId }), ...(models ? { models } : {}) };
     }));
     return { ...list, agents: rows };
@@ -820,6 +861,11 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!this.agents || !isHostSessionProvider(provider)) return false;
     await this.agents.list({ forLaunch: true });
     return !!this.agents.runtime(provider);
+  }
+
+  async modelOffered(provider: string, modelId: string, effort?: string): Promise<boolean> {
+    const models = this.sessions && isHostSessionProvider(provider) ? await this.sessions.models(provider) : null, model = models?.find(({ id }) => id === modelId);
+    return effort ? !!model?.efforts?.includes(effort) : !models || !!model;
   }
 
   chatProvider(chatId: string) {
@@ -888,7 +934,7 @@ export class RealHostEnginePort implements HostEnginePort {
     try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
-      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, controllerId: input.scope?.controllerId,
+      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, exactModel: input.exactModel, controllerId: input.scope?.controllerId,
       authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals,
     });
   }
@@ -1083,11 +1129,22 @@ export class RealHostEnginePort implements HostEnginePort {
   get signInEnabled() { return !!this.signIns?.available; }
 
   /** Whether this host can open pull requests for its people. Its sessions offer the tool only then. */
-  offerPublishing(offered: () => boolean) { if (this.sessions) this.sessions.publishing = offered; }
+  offerPublishing(offered: (native: string) => PublishOffer) { if (this.sessions) this.sessions.publishing = offered; }
   /** Whether this host's agents can hand work to their person's other computers, and what their calls do. */
   offerHanding(handing: NonNullable<HostAgentSessions["handing"]>) { if (this.sessions) this.sessions.handing = handing; }
   publishWaits(id: string) { return this.sessions?.publishWaits(id) ?? false; }
   endPublish(id: string, outcome: PublishOutcome) { return this.sessions?.endPublish(id, outcome) ?? false; }
+
+  /** `project`: where a person's own computer publishes it. Null elsewhere. */
+  async publishedBranch(nativeWorkspaceId: string, repositoryId: string, workspaceId: string, project: string | null): Promise<string | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
+    return proof ? (await publishedBranch(proof.path, workspaceId, project)).name : null;
+  }
+
+  async publishedTracking(nativeWorkspaceId: string, repositoryId: string, workspaceId: string, project: string | null): Promise<{ ahead: number; behind: number } | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
+    return proof ? publishedTracking(proof.path, await publishedBranch(proof.path, workspaceId, project)) : null;
+  }
 
   async publishFacts(nativeWorkspaceId: string, repositoryId: string): Promise<PublishFacts | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId), base = getWorkspaceById(nativeWorkspaceId)?.baseBranch;
@@ -1107,7 +1164,7 @@ export class RealHostEnginePort implements HostEnginePort {
     }));
   }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
@@ -1190,13 +1247,18 @@ export class RealHostEnginePort implements HostEnginePort {
         }
         dispatched = true;
       };
+      const published = async (workspaceId: string, name: string | undefined) => {
+        const branch = name ? await publishedBranch(proof.path, workspaceId, scope?.publishes ?? null) : workspaceBranch(workspaceId);
+        return !name || branch.name === name ? branch : null;
+      };
       try {
         if (request.operation === "git.fetch" || request.operation === "git.push") {
           const root = this.repositories.recordedRoot(repositoryId);
           const publishing = scope?.publishing ?? this.publishing;
-          if (!root || !scope || !publishing || !authorize()) return null;
+          const branch = scope && await published(scope.workspaceId, request.params.branch);
+          if (!root || !scope || !publishing || !branch || !authorize()) return null;
           return await exchangeBranch(publishing, { ...scope, repositoryId }, root, proof.path, request,
-            () => this.stillInPlace(proof) && authorize(), beforeSpawn);
+            () => this.stillInPlace(proof) && authorize(), beforeSpawn, branch);
         }
         if (isRefChange(request)) {
           const workspaceId = hostWorkspaceId(nativeWorkspaceId);
@@ -1236,9 +1298,10 @@ export class RealHostEnginePort implements HostEnginePort {
           let result;
           if (request.operation === "git.merge") {
             if (!scope || (!scope.enrolled && (!this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })))) return null;
-            const branch = "zeros/" + scope.workspaceId;
-            result = await mergeIncoming(proof.path, "refs/remotes/" + branch, request.params,
-              `Merge remote-tracking branch '${branch}'`, beforeSpawn);
+            const branch = await published(scope.workspaceId, request.params.branch);
+            if (!branch) return null;
+            result = await mergeIncoming(proof.path, branch.tracking, request.params,
+              `Merge remote-tracking branch '${branch.tracking.slice("refs/remotes/".length)}'`, beforeSpawn);
           } else if (request.operation === "git.continue" && request.params.kind === "merge") {
             result = await concludeMerge(proof.path, request.params, beforeSpawn);
           } else if (request.operation === "git.continue" || request.operation === "git.abort") {

@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type {
-  RemoteAuthorityRefusal, RemoteShareCandidates, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
+  RemoteAuthorityRefusal, RemotePerson, RemoteShareCandidates, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
 } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal, RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { decideLaunch, sharedWith, type HostLaunch, type LaunchDecision, type LaunchFacts, type WorkspaceSharing } from "./launch-decision";
@@ -44,6 +44,10 @@ export interface HostAccessDirectory {
   accessRevision?(controllerId: string, binding: RemoteWorkspaceBinding): string;
   summary?(controllerId: string, binding: RemoteWorkspaceBinding): z.infer<typeof RemoteWorkspaceAccessSummarySchema>;
   administers?(controllerId: string): boolean;
+  /** What this host knows of a person whose work runs here. */
+  named?(accountId: string): RemotePerson;
+  /** Its owner has as many workspaces in this project here as they may. */
+  full?(binding: RemoteWorkspaceBinding): boolean;
   sharing(binding: RemoteWorkspaceBinding): HostWorkspaceSharing | undefined;
   /** What the launch decision needs beyond the grant, now. Null workspace: one that does not exist yet. */
   launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities">;

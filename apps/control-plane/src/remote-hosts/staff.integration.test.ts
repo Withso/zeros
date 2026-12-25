@@ -42,6 +42,8 @@ const ENDING = [
   "POST /v1/remote-hosts/machines/:machine/release",
   "POST /v1/remote-hosts/relay/remove",
 ];
+/** GitHub as this person, without any computer: a pause of their connections is no matter here. */
+const APART = ["POST /v1/remote-hosts/pull-request", "POST /v1/remote-hosts/pull-request/act"];
 /** The switch for everybody, for a platform owner alone. */
 const SWITCH = ["GET /v1/remote-hosts/pause", "PUT /v1/remote-hosts/pause"];
 
@@ -103,7 +105,7 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
 
   it("ask for the staff role on every route, except where something is only taken away", async () => {
     const app = service(), routes = routesOf(app);
-    expect(routes).toEqual(expect.arrayContaining([...BY_KEY, ...ENDING, ...SWITCH, "GET /v1/remote-hosts/machines", "GET /v1/remote-hosts/relay/issuer", "POST /v1/remote-hosts/pull-request",
+    expect(routes).toEqual(expect.arrayContaining([...BY_KEY, ...ENDING, ...SWITCH, "GET /v1/remote-hosts/machines", "GET /v1/remote-hosts/relay/issuer", ...APART,
       "POST /v1/remote-hosts/handovers/answer", "POST /v1/remote-hosts/handovers/questions",
       "GET /v1/cloud-v2/machines", "GET /v1/cloud-v2/device-approvals", "GET /v1/cloud-v2/file-links", "POST /v1/cloud-v2/device-pairings/redeem"]));
     const refused = (role: string | null) => answering(app, role, "remote_machines_not_available");
@@ -133,7 +135,7 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
     expect((await owner.call("PUT", path, { paused: true, reason: "Again" })).body).toEqual(paused.body);
     // A paired computer's own reading waits too, as its stream does.
     const own = "GET /v1/cloud-v2/machines/:machineId/approver-revocations";
-    const still = { found: routes.filter(route => (route === own || !route.startsWith("GET ")) && ![...BY_KEY, ...ENDING, ...SWITCH].includes(route)), statuses: [503] };
+    const still = { found: routes.filter(route => (route === own || !route.startsWith("GET ")) && ![...BY_KEY, ...ENDING, ...SWITCH, ...APART].includes(route)), statuses: [503] };
     expect(still.found).toEqual(expect.arrayContaining(["POST /v1/remote-hosts/relay/ticket", "POST /v1/cloud-v2/device-pairings/redeem", "POST /v1/cloud-v2/file-links/:id/resume"]));
     expect(await answering(app, "developer", "remote-access-paused")).toEqual(still);
     expect(await answering(app, "platform_owner", "remote-access-paused")).toEqual(still);
@@ -163,7 +165,7 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
       return [(await call("POST", path)).status, nobody.status];
     };
     const without = service(pool, false), paths = routesOf(service()).filter(route => !routesOf(without).includes(route)).map(route => route.split(" ")[1]!);
-    expect(paths).toEqual(["/v1/remote-hosts/handovers", "/v1/remote-hosts/handovers/answer", "/v1/remote-hosts/handovers/questions", "/v1/remote-hosts/handovers/report"]);
+    expect(paths).toEqual(["/v1/remote-hosts/handovers", "/v1/remote-hosts/handovers/answer", "/v1/remote-hosts/handovers/go-on", "/v1/remote-hosts/handovers/questions", "/v1/remote-hosts/handovers/report"]);
     for (const path of paths) expect([path, await asks(without, path)]).toEqual([path, [404, 401]]);
     for (const path of ["/v1/remote-hosts/handovers", "/v1/remote-hosts/handovers/report"]) expect([path, await asks(service(), path)]).toEqual([path, [400, 400]]);
   });

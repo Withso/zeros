@@ -345,6 +345,18 @@ export async function runDesignFloatingChromeEdgesSmoke({
       await waitFor(async () => (await weight.textContent()) === "Regular") && (await activeTool()) === "select",
       JSON.stringify([await weight.textContent(), await activeTool(), await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160))]),
     );
+    const chosen = await weight.textContent();
+    await weight.click();
+    await page.getByRole("option").first().waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("option").first().waitFor({ state: "detached" });
+    await page.keyboard.press("t");
+    check(
+      "after a list opened with the pointer a letter is the canvas's again",
+      await waitFor(async () => (await activeTool()) === "text") && (await weight.textContent()) === chosen,
+      JSON.stringify([await weight.textContent(), await activeTool()]),
+    );
+    await page.keyboard.press("Escape");
     const canvasTool = (name) => page.getByRole("toolbar", { name: "Canvas tools" }).getByRole("button", { name, exact: true });
     await canvasTool("Text tool").focus();
     await page.keyboard.press("Space");

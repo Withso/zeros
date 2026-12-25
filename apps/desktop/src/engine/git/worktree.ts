@@ -19,7 +19,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { lstatSync } from "node:fs";
-import { archiveContext } from "../files/archived-contexts";
+import { archiveContext, bringContextBack } from "../files/archived-contexts";
 import { changedSubmodules } from "./git-programs";
 import { allChangesFloor } from "./diff";
 import { submodulesWithOwnCommits } from "./submodule-commits";
@@ -533,6 +533,13 @@ async function resolveWorktreeBase(
   return resolveDefaultWorktreeBase(input, unborn, remote);
 }
 
+/** The branch a host-mode workspace begins from when nobody named one. */
+export async function offlineDefaultBranch(repoRoot: string, remote: string): Promise<string | null> {
+  const { baseBranch, baseBranchExplicit } = resolveRepoGit(repoRoot);
+  return (baseBranchExplicit ? baseBranch : null) ??
+    (await repoHasRemote(repoRoot, remote) ? await detectRemoteDefaultBranch(repoRoot, remote, { offline: true }) : null) ?? baseBranch;
+}
+
 /** Host mode: the base comes from refs already in the repository. Nothing is
  * fetched or probed over the network, and the chosen commit must exist. */
 async function resolveOfflineWorktreeBase(
@@ -545,11 +552,7 @@ async function resolveOfflineWorktreeBase(
     const selected = await selectedSourceBranch(input.repoRoot, input.baseBranch);
     base = { baseRef: input.baseBranch, baseBranch: selected?.branch ?? input.baseBranch };
   } else {
-    const { baseBranch: settingBase, baseBranchExplicit } = resolveRepoGit(input.repoRoot);
-    const hasRemote = await repoHasRemote(input.repoRoot, remote);
-    const def = (baseBranchExplicit ? settingBase : null) ??
-      (hasRemote ? await detectRemoteDefaultBranch(input.repoRoot, remote, { offline: true }) : null) ??
-      settingBase;
+    const hasRemote = await repoHasRemote(input.repoRoot, remote), def = await offlineDefaultBranch(input.repoRoot, remote);
     if (hasRemote && def && (await refExists(input.repoRoot, `refs/remotes/${remote}/${def}`))) {
       base = { baseRef: `${remote}/${def}`, baseBranch: def };
     } else if (def && (await refExists(input.repoRoot, `refs/heads/${def}`))) {
@@ -1339,6 +1342,7 @@ export async function allocateWorkspaceBranch(
    *  colour name, for a row that predates numbering. */
   number: number | null,
   githubLogin: string | null = cachedGithubLogin(),
+  ending?: string,
 ): Promise<string> {
   const { used, branches } = await collectUsedWorkspaceNames(
     repoRoot,
@@ -1347,7 +1351,7 @@ export async function allocateWorkspaceBranch(
   const name =
     number === null
       ? pickFreeColourName(used)
-      : pickFreeWorkspaceNumberName(number, used);
+      : pickFreeWorkspaceNumberName(number, used, ending);
   if (!name) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
@@ -1812,7 +1816,8 @@ async function createWorkspaceInner(
   const number = reserveWorkspaceNumber(workspaceId, organizationId);
   const branch =
     input.preparedBranch ??
-    (await allocateWorkspaceBranch(input.repoRoot, repoSlug, number));
+    (await allocateWorkspaceBranch(input.repoRoot, repoSlug, number, undefined,
+      input.uniqueBranch && workspaceId.slice("ws_".length, "ws_".length + 6)));
   const workspacePath = managedWorkspacePath(input.repoRoot, repoSlug, branch);
 
   // Sanity: branch should be unique. The 4-char hex suffix means a
@@ -2302,6 +2307,8 @@ export async function recoverWorkspaceLifecycleEntry(
         {
           workspaceId: row.id,
           stashUncommitted: true,
+          // Whoever archived it is gone, and nobody else's rights may run a script there.
+          ...(hostWorkspacesRoot() ? { runScript: null } : {}),
         },
         undefined,
         undefined,
@@ -3200,6 +3207,12 @@ async function removeManagedWorktreeForLifecycle(
   return staged;
 }
 
+const requiredArchiveScriptLeftOut = (ws: Workspace) => new GitError({
+  code: "VALIDATION_FAILED",
+  message: "The required archive script can't run here, so this workspace was not archived.",
+  context: { workspaceId: ws.id, requiredArchiveScript: true },
+});
+
 async function archiveWorkspaceInner(
   opts: ArchiveOptions,
   timing?: { lifecycleStartedAt: number; reaperMs: number },
@@ -3481,9 +3494,12 @@ async function archiveWorkspaceInner(
   // Pin its command and deadline so settings edits cannot skip pending cleanup.
   let archiveHookStarted = false;
   let archiveScriptError: string | undefined;
+  let archiveScriptSkipped = false;
   if (journal.phase === "prepared") {
     const hook = resolveArchiveScript(ws.path);
-    if (!hook.command) {
+    archiveScriptSkipped = !!hook.command && opts.runScript === null;
+    if (archiveScriptSkipped && hook.required) throw requiredArchiveScriptLeftOut(ws);
+    if (!hook.command || archiveScriptSkipped) {
       sealWorkspaceArchiveCheckpoint(ws.id, {
         archiveSnapshot: journal.archiveSnapshot,
         archivedHead: journal.archivedHead,
@@ -3504,10 +3520,12 @@ async function archiveWorkspaceInner(
         !Number.isInteger(hook.timeoutMs) || hook.timeoutMs < 1000 || hook.timeoutMs > 3600_000) {
       throw new Error("The pending archive script receipt is invalid; the workspace was preserved");
     }
+    if (hook.required && opts.runScript === null) throw requiredArchiveScriptLeftOut(ws);
     if (archiveHookStarted || hook.required) {
       const hookStartedAt = Date.now();
       try {
-        await runInlineScript({
+        if (opts.runScript) await opts.runScript({ command: hook.command, timeoutMs: hook.timeoutMs });
+        else await runInlineScript({
           kind: "archive", command: hook.command, timeoutMs: hook.timeoutMs,
           workspaceId: ws.id, workspace: ws, worktreePath: ws.path, repoRoot: ws.repoRoot,
           baseBranch: ws.baseBranch ?? "", boundaryFactory: repoTaskBoundaryFactory,
@@ -3618,11 +3636,9 @@ async function archiveWorkspaceInner(
     if (existsSync(ws.path)) {
       try {
         await archiveContext({
-          sourceRoot: ws.path,
-          channelRoot: path.dirname(worktreesRoot()),
+          ...contextOwner(ws),
           repository: ws.repoSlug,
           workspace: path.basename(ws.path),
-          identity: JSON.stringify(["local", ws.organizationId ?? null, ws.canonicalId ?? ws.id, ws.repoRoot]),
         });
       } catch {
         // The sealed snapshot is the restore source; the visible copy cannot block Local archive.
@@ -3702,6 +3718,7 @@ async function archiveWorkspaceInner(
     archiveSnapshot: journal.archiveSnapshot,
     workspace: archived,
     ...(archiveScriptError !== undefined ? { archiveScriptError } : {}),
+    ...(archiveScriptSkipped ? { archiveScriptSkipped: true as const } : {}),
   };
 }
 
@@ -4048,6 +4065,17 @@ async function recoverFromLatestTurnSnapshot(
     /* best effort — committed work is already restored via the branch */
   }
   return false;
+}
+
+const contextOwner = (ws: Workspace) => ({
+  sourceRoot: ws.path,
+  channelRoot: path.dirname(worktreesRoot()),
+  identity: JSON.stringify(["local", ws.organizationId ?? null, ws.canonicalId ?? ws.id, ws.repoRoot]),
+});
+
+/** For a host: nobody there can open the visible copy from an app. */
+export async function restoreWorkspaceContext(workspaceId: string): Promise<void> {
+  await bringContextBack(contextOwner(getWorkspace(workspaceId)));
 }
 
 /** Restore an archived workspace, adapting to the world as it is now. Recreates

@@ -71,8 +71,10 @@
 - **Alpha tag/ledger disagreement:** the publisher uploads the ledger before
   moving the tag. Read both identities and the prior job outcome before
   proposing a repair; never rewrite publication history to pass a gate.
-- **Main red:** the CI incident bot opens a `fix(ci): restore …` PR. A green
-  rerun at the same head resolves it; still land the deterministic fix.
+- **Main red:** the issue "main is red at …" names the failed jobs and tests.
+  Jobs in which only tests failed run once more by themselves while the commit
+  is still the newest and its Alpha gate is red. A test that fails again within
+  a week gets an issue of its own: repair it, don't rerun it.
 - **Audit-only main red:** compare the advisory's published and updated times
   with the last green main run before blaming a PR. Repair the root and
   control-plane graphs, never override a pinned provider runtime across a major

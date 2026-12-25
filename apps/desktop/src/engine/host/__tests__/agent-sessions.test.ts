@@ -3,21 +3,21 @@ import { BODY } from "@zeros/protocol/relay/records";
 import { REMOTE_AGENT_UPDATE_MAX_BYTES } from "@zeros/protocol/remote-agents";
 import { RELAY_SHARED_RATE_SHARE, RELAY_SOCKET_RATES } from "../../transport/relay-wire";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
+import type { AgentSessionConfigOption, PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { HostAgentRuntime } from "../agent-inventory";
 import type { HostAgentEvent } from "../adapter";
 import type { KeptRule } from "../kept-approvals";
 import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
-  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_TURN_BUDGET_MS,
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_SILENT_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
-  HOST_MODE_ASKS_TEXT, HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, type HostChatChoices, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
+  HOST_MODE_ASKS_TEXT, HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, HOST_SETTINGS_RESET_TEXT, type HostChatChoices, type HostPromptChoice, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
 } from "../agent-sessions";
 import { AgentFailureError, type AgentFailure } from "../../agents/types";
 import { JsonRpcClosedError, JsonRpcRequestError } from "../../agents/adapters/shared/jsonrpc";
-import { STDERR_TAIL } from "../../agents/adapters/shared/constants";
+import { FULL_ACCESS_STAYS_MS, STDERR_TAIL } from "../../agents/adapters/shared/constants";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
 import { CODEX_HOST_PROFILES, codexHostProfile } from "../../agents/adapters/codex/host-sandbox";
 import { AgentInstallError } from "../agent-install";
@@ -53,6 +53,8 @@ class FakeGateway implements HostSessionGateway {
   modes?: (opts: HostSessionOpen) => { currentModeId: string; availableModes: Array<{ id: string; name: string }> };
   /** The models the provider's adapter lists, as `_meta.models`; null when it lists none yet. */
   advertised: unknown[] | null = null;
+  /** The options a new session reports, its model among them. */
+  options?: AgentSessionConfigOption[];
   failMode = false;
 
   async newSession(agentId: string, opts: HostSessionOpen) {
@@ -60,7 +62,7 @@ class FakeGateway implements HostSessionGateway {
     const sessionId = randomUUID();
     opts.onExecutionCreated?.(sessionId);
     this.sessions.push({ agentId, sessionId, opts });
-    return { sessionId, ...(this.newBinding ? { providerBinding: this.newBinding(sessionId) } : {}), ...(this.modes ? { modes: this.modes(opts) } : {}) };
+    return { sessionId, ...(this.newBinding ? { providerBinding: this.newBinding(sessionId) } : {}), ...(this.modes ? { modes: this.modes(opts) } : {}), ...(this.options ? { configOptions: this.options } : {}) };
   }
   async loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen) {
     this.calls.push(`load:${binding.resumeId}`);
@@ -78,6 +80,7 @@ class FakeGateway implements HostSessionGateway {
     this.events.onSessionUpdate(agentId, { sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
   }
   async setModel(_agentId: string, sessionId: string, model: string) { this.calls.push(`model:${sessionId}:${model}`); }
+  async updateConfig(_agentId: string, sessionId: string, env: Record<string, string>) { this.calls.push(`config:${sessionId}:${JSON.stringify(env)}`); }
   async currentAgentInitialize() {
     return this.advertised ? { protocolVersion: 1, _meta: { models: this.advertised } } as never : null;
   }
@@ -153,13 +156,14 @@ function bindingStore() {
 }
 
 /** Chats' chosen modes and models, as the host profile keeps them. */
-function choiceStore(initial: Record<string, { modeId?: string | null; modelId?: string | null }> = {}) {
-  const rows = new Map(Object.entries(initial).map(([chatId, choice]) => [chatId, { modeId: choice.modeId ?? null, modelId: choice.modelId ?? null }]));
+function choiceStore(initial: Record<string, Partial<HostPromptChoice>> = {}) {
+  const rows = new Map(Object.entries(initial).map(([chatId, choice]): [string, HostPromptChoice] => [chatId, { modeId: null, modelId: null, ...choice }]));
   const planned = new Map<string, string | null>();
   const store: HostChatChoices & { rows: typeof rows } = {
     rows,
     get: chatId => rows.get(chatId) ?? { modeId: null, modelId: null },
-    set: (chatId, choice) => { rows.set(chatId, { ...(rows.get(chatId) ?? { modeId: null, modelId: null }), ...choice }); },
+    // A model replaces its effort and speed too.
+    set: (chatId, choice) => { const had = rows.get(chatId); rows.set(chatId, "modeId" in choice ? { ...(had ?? { modelId: null }), ...choice } : { modeId: had?.modeId ?? null, ...choice }); },
     beforePlan: { get: chatId => planned.get(chatId) ?? null, set: (chatId, modeId) => { planned.set(chatId, modeId); } },
   };
   return store;
@@ -374,6 +378,25 @@ describe("host agent sessions", () => {
     expect([await said("antigravity"), await said("claude")]).toEqual([["failed", ["It stopped here."]], ["end_turn", []]]);
   });
 
+  it("says in the chat what became of Codex's own check, and doesn't take a turn that Codex ended for a Stop", async () => {
+    const h = harness(), { turnId } = h.start({ provider: "codex" }), sessionId = await h.session();
+    const notice = (code: string, message: string) => h.gateway.update(sessionId, { sessionUpdate: "error_notice", noticeId: code, severity: "warning", code, message } as SessionUpdate);
+    h.gateway.text(sessionId, "I'll try.");
+    notice("review_unavailable", "It asks you instead.");
+    notice("rate_limit", "Something else.");
+    h.gateway.text(sessionId, "Again.");
+    notice("command_folder_hidden", "An earlier reason.");
+    notice("review_refusals", "It stopped itself.");
+    h.gateway.finish(sessionId, "refusal");
+    expect([(await h.done(turnId)).stopReason, h.texts(turnId)]).toEqual(["failed", ["I'll try.", "It asks you instead.", "Again.", "It stopped itself."]]);
+
+    const next = h.start({ provider: "codex" });
+    await vi.waitFor(() => expect(h.gateway.calls.filter(call => call.startsWith("prompt:"))).toHaveLength(2));
+    notice("review_refusals", "Not this time.");
+    h.gateway.finish(sessionId);
+    expect([(await h.done(next.turnId)).stopReason, h.texts(next.turnId)]).toEqual(["end_turn", []]);
+  });
+
   it("has decided every gateway method's Codex sandbox: each runs under a host profile, and only Ask has network", () => {
     // A new gateway method fails this until its sandbox and network are decided, with a real Codex test where it can change them.
     type Decided = "newSession" | "prompt" | "steer" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose"
@@ -383,6 +406,8 @@ describe("host agent sessions", () => {
       | "setMode"
       // A model and the provider's model list: neither reaches the sandbox, the profile or network.
       | "setModel" | "currentAgentInitialize"
+      // A model's effort and speed for the next turn, with the mode the session is in already: its host profile stays.
+      | "updateConfig"
       // Compact uses the open thread. Stop terminates an existing process. Output reads its cached tail.
       | "compactContext" | "stopBackgroundTask" | "readBackgroundTaskOutput";
     const decided: [Exclude<keyof HostSessionGateway, Decided>] extends [never] ? true : false = true;
@@ -763,12 +788,87 @@ describe("host agent sessions", () => {
     expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
   });
 
-  it("cancels a turn that runs past its budget", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    const h = harness();
-    const { turnId } = h.start();
-    await vi.advanceTimersByTimeAsync(HOST_TURN_BUDGET_MS);
-    expect(h.events.at(-1)).toEqual({ kind: "done", turnId, stopReason: "cancelled" });
+  describe("an agent that says nothing", () => {
+    const MINUTE = 60_000, pass = (minutes: number) => vi.advanceTimersByTimeAsync(minutes * MINUTE);
+    const begin = async (provider: HostSessionProvider = "claude") => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+      const h = harness(), { turnId } = h.start({ provider });
+      await vi.advanceTimersByTimeAsync(1);
+      const { sessionId } = h.gateway.sessions[0]!;
+      return { h, turnId, sessionId, over: () => h.events.some(event => event.kind === "done"),
+        step: (toolCallId: string, status?: string) => h.gateway.update(sessionId, { sessionUpdate: status === "completed" ? "tool_call_update" : "tool_call", toolCallId, title: "Bash", kind: "execute", status } as SessionUpdate) };
+    };
+
+    it("ends after an hour, and the chat says so", async () => {
+      const { h, turnId, over } = await begin();
+      await pass(59);
+      expect(over()).toBe(false);
+      await pass(1);
+      expect(h.events.slice(-2)).toEqual([{ kind: "text", turnId, text: HOST_SILENT_TEXT }, { kind: "done", turnId, stopReason: "failed" }]);
+    });
+
+    it("works as long as it likes with a word now and then", async () => {
+      const { h, turnId, sessionId, over } = await begin();
+      for (let at = 0; at < 4; at++) {
+        await pass(50);
+        h.gateway.text(sessionId, "Still at it. ");
+      }
+      expect(over()).toBe(false);
+      h.gateway.finish(sessionId);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+    });
+
+    it.each(["pending", "in_progress", undefined])("is waited for while one of its steps runs (%s), and the hour begins when the last one ends", async status => {
+      const { step, over } = await begin();
+      step("a", status); step("b", status);
+      await pass(120);
+      step("a", "completed");
+      await pass(120);
+      expect(over()).toBe(false);
+      step("b", "completed");
+      await pass(59);
+      expect(over()).toBe(false);
+      await pass(1);
+      expect(over()).toBe(true);
+    });
+
+    it("isn't waited for because another chat asks something", async () => {
+      const { h, turnId } = await begin();
+      h.start({ chatId: "chat-2" });
+      await vi.advanceTimersByTimeAsync(1);
+      h.gateway.permission(h.gateway.sessions[1]!.sessionId);
+      await pass(60);
+      expect(h.events.filter(event => event.kind === "done")).toEqual([{ kind: "done", turnId, stopReason: "failed" }]);
+    });
+
+    it.each(["permission", "question"] as const)("is waited for while a %s has no answer", async kind => {
+      const { h, sessionId, over } = await begin();
+      await pass(50);
+      const id = kind === "permission" ? h.gateway.permission(sessionId) : h.gateway.question(sessionId);
+      await pass(120);
+      expect(over()).toBe(false);
+      expect(h.sessions.answer(id, kind, kind === "permission" ? { decision: "deny" } : { text: "Blue" })).toBe(true);
+      await pass(59);
+      expect(over()).toBe(false);
+      await pass(1);
+      expect(over()).toBe(true);
+    });
+  });
+
+  it.each([["max_tokens", /length limit/], ["blocking_limit", /usage limit/], ["prompt_too_long", /no longer fits/], ["refusal", HOST_FAILED_TURN_TEXT]] as const)(
+    "says why an agent ended a turn early, which nobody stopped (%s)", async (reason, said) => {
+      const h = harness(), { turnId } = h.start(), sessionId = await h.session();
+      h.gateway.text(sessionId, "Half an ans");
+      h.gateway.finish(sessionId, reason);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+      expect(h.texts(turnId)).toEqual(["Half an ans", expect.stringMatching(said)]);
+    });
+
+  it("adds nothing to a turn that its agent cancelled", async () => {
+    const h = harness(), { turnId } = h.start();
+    h.gateway.finish(await h.session(), "cancelled");
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
+    expect(h.texts(turnId)).toEqual([]);
   });
 
   it("stops the provider when its events can't be delivered", async () => {
@@ -1597,7 +1697,7 @@ describe("host session modes and models", () => {
     await turn(h, { chatId: "other" });
     h.gateway.advertised = [{ value: "new" }];
     let allowed = true;
-    const save = h.sessions.chooseModel("chat-1", "claude", "new", () => allowed);
+    const save = h.sessions.chooseModel("chat-1", "claude", "new", { authorize: () => allowed });
     allowed = false;
     expect(await save).toBe("not-available");
     const list = h.gateway.currentAgentInitialize.bind(h.gateway);
@@ -1679,6 +1779,21 @@ describe("host session modes and models", () => {
     expect(again.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
   });
 
+  it("replaces it also where each message brings the chat's own choice, and leaves the chat's alone where a message brought another", async () => {
+    const own = { modeId: "dontAsk", modelId: "claude-retired", effort: "high" }, choices = choiceStore({ "chat-1": { ...own } }), gateway = new FakeGateway();
+    gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
+    const h = harness({ choices, gateway });
+    const other = await turn(h, { choice: { modeId: "dontAsk", modelId: "claude-older" } });
+    expect(h.texts(other.turnId)).toEqual([HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT]);
+    expect(choices.rows.get("chat-1")).toMatchObject({ modeId: null, modelId: "claude-retired", effort: "high" });
+    const one = await turn(h, { choice: { ...own, modeId: null } });
+    expect(h.texts(one.turnId)).toEqual([HOST_MODEL_RESET_TEXT]);
+    expect(choices.rows.get("chat-1")).toMatchObject({ modeId: null, modelId: null });
+    expect(h.events.filter(event => event.kind === "choice")).toEqual([{ kind: "choice", turnId: other.turnId }, { kind: "choice", turnId: one.turnId }]);
+    // The window has read it again, and its next message brings that.
+    expect(h.texts((await turn(h, { choice: { modeId: null, modelId: null } })).turnId)).toEqual([]);
+  });
+
   it("replaces a saved mode or model the host can't use, says so once, and never passes it on", async () => {
     const choices = choiceStore({ "chat-1": { modeId: "dontAsk", modelId: "claude-retired" } });
     const gateway = new FakeGateway();
@@ -1688,6 +1803,7 @@ describe("host session modes and models", () => {
     expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default" });
     expect(h.texts(one.turnId)).toEqual([HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT]);
     expect(choices.rows.get("chat-1")).toEqual({ modeId: null, modelId: null });
+    expect(h.events.filter(event => event.kind === "choice")).toEqual([{ kind: "choice", turnId: one.turnId }, { kind: "choice", turnId: one.turnId }]);
     const two = await turn(h);
     expect(h.texts(two.turnId)).toEqual([]);
 
@@ -1716,6 +1832,49 @@ describe("host session modes and models", () => {
     const three = await turn(h);
     expect(h.texts(three.turnId)).toEqual([HOST_MODEL_RESET_TEXT]);
     expect(choices.rows.get("chat-1")?.modelId).toBeNull();
+  });
+
+  it("fails a turn that named its model before the agent hears anything of it, instead of taking the default", async () => {
+    const missing = (model: string) => `The model "${model}" isn't available on the host now, so this work didn't start.`;
+    const choices = choiceStore(), h = harness({ choices, bindings: bindingStore() }), choice = { modeId: null, modelId: "claude-retired" };
+    h.gateway.newBinding = () => binding("native-1");
+    await turn(h);
+    h.gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
+    const { turnId } = h.start({ choice, exactModel: true });
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    expect([h.texts(turnId), h.gateway.calls.filter(call => call.endsWith(`:${turnId}`))]).toEqual([[missing("claude-retired")], []]);
+    // The chat goes on, and a person's own message there still runs, on the default.
+    const own = await turn(h, { choice });
+    expect([h.texts(own.turnId), h.gateway.sessions.length]).toEqual([[HOST_MODEL_RESET_TEXT], 1]);
+    // One that names none, or one that is there, is a turn like any other.
+    await turn(h, { choice: { modeId: null, modelId: null }, exactModel: true });
+    await turn(h, { choice: { modeId: null, modelId: "claude-opus" }, exactModel: true });
+    expect(h.gateway.calls).toContain(`model:${own.sessionId}:claude-opus`);
+
+    // OpenCode names its models only once a session is open: nothing is sent to that one, and it is ended.
+    h.gateway.options = [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "big-pickle", options: [{ value: "big-pickle", name: "Big Pickle" }] }];
+    const late = h.start({ chatId: "chat-2", provider: "opencode", choice: { modeId: null, modelId: "nope/none" }, exactModel: true });
+    expect(await h.done(late.turnId)).toMatchObject({ stopReason: "failed" });
+    const opened = h.gateway.sessions.at(-1)!.sessionId;
+    expect([h.texts(late.turnId), h.gateway.calls.filter(call => call.includes(opened))]).toEqual([[missing("nope/none")], [`end:${opened}`]]);
+    await h.sessions.stop();
+  });
+
+  it("opens Cursor so that it takes no other model by itself, only for work that named one", async () => {
+    const h = harness({ choices: choiceStore(), bindings: bindingStore() }), named = { modeId: null, modelId: "grok-4.6" };
+    h.gateway.newBinding = () => binding("native-1", "cursor");
+    const exact = () => h.gateway.sessions.map(({ opts }) => opts.env.ZEROS_REQUIRE_EXACT_MODEL);
+    await turn(h, { provider: "cursor", choice: named, exactModel: true });
+    await turn(h, { provider: "cursor", choice: named, exactModel: true });
+    expect(exact()).toEqual(["1"]);
+    // Its session is resumed for a person's own message, as Cursor keeps this for as long as one is open.
+    await turn(h, { provider: "cursor", choice: named });
+    expect(exact()).toEqual(["1", undefined]);
+    for (const [index, modelId] of [null, "auto", "default"].entries())
+      await turn(h, { chatId: `chat-${index + 2}`, provider: "cursor", choice: { modeId: null, modelId }, exactModel: true });
+    await turn(h, { chatId: "claude", choice: { modeId: null, modelId: "claude-opus" }, exactModel: true });
+    expect(exact()).toEqual(["1", undefined, undefined, undefined, undefined, undefined]);
+    await h.sessions.stop();
   });
 
   it("saves a choice for the chat's next turn: the running turn keeps its mode, and the next one is changed before its prompt", async () => {
@@ -1758,6 +1917,124 @@ describe("host session modes and models", () => {
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-unknown")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "opencode", "any")).toBe("not-available");
     expect(choices.rows.get("chat-1")).toEqual({ modeId: "plan", modelId: null });
+  });
+
+  describe("the effort and speed of a chat's model", () => {
+    const listed = [
+      { value: "gpt-a", label: "A", effortLevels: ["low", "high"], supportsFast: true, supportsUltrafast: true },
+      { value: "gpt-b", label: "B", effortLevels: ["low"], supportsFast: true, supportsUltrafast: false },
+      { value: "gpt-c", label: "C", effortLevels: [], supportsFast: false },
+    ];
+    const world = (saved: Record<string, Partial<HostPromptChoice>> = {}) => {
+      const choices = choiceStore(saved), gateway = new FakeGateway();
+      gateway.advertised = listed;
+      gateway.newBinding = sessionId => binding(`native-${sessionId}`, "codex");
+      const h = harness({ choices, bindings: bindingStore(), gateway });
+      const choose = (modelId: string | null, ask: Parameters<HostAgentSessions["chooseModel"]>[3] = {}) => h.sessions.chooseModel("chat-1", "codex", modelId, ask);
+      const run = (patch: Parameters<typeof turn>[1] = {}) => turn(h, { provider: "codex", ...patch });
+      const changes = () => gateway.calls.filter(call => /^(?:config|model|load|end):/.test(call));
+      return { h, choices, choose, run, changes, own: () => choices.rows.get("chat-1"), opened: () => gateway.sessions.at(-1)!.opts.env };
+    };
+
+    it("takes only what the model has, and what isn't named stays as far as the model has it", async () => {
+      const w = world();
+      await w.run({ chatId: "other" });
+      const chat = { modeId: null, modelId: "gpt-a" };
+      expect([await w.choose("gpt-a", { effort: "high", speed: "ultrafast" }), w.own()]).toEqual(["saved", { ...chat, effort: "high", speed: "ultrafast" }]);
+      for (const ask of [{ effort: "max" }, { speed: "fast" as const, effort: "ultracode" }]) expect(await w.choose("gpt-a", ask)).toBe("invalid");
+      expect(await w.choose("gpt-b", { speed: "ultrafast" })).toBe("invalid");
+      expect(await w.choose("gpt-c", { speed: "fast" })).toBe("invalid");
+      // The provider's default isn't told, so nobody can say what it has.
+      expect([await w.choose(null, { effort: "high" }), await w.choose(null, { speed: "fast" })]).toEqual(["invalid", "invalid"]);
+      expect(w.own()).toEqual({ ...chat, effort: "high", speed: "ultrafast" });
+
+      expect([await w.choose("gpt-a", { speed: "off" }), w.own()]).toEqual(["saved", { ...chat, effort: "high" }]);
+      expect([await w.choose("gpt-a", { speed: "fast" }), w.own()]).toEqual(["saved", { ...chat, effort: "high", speed: "fast" }]);
+      expect([await w.choose("gpt-a", { effort: null }), w.own()]).toEqual(["saved", { ...chat, speed: "fast" }]);
+      await w.choose("gpt-a", { effort: "high" });
+      // As an app that knows neither changes the model: B has no high, but is fast; C has neither.
+      expect([await w.choose("gpt-b"), w.own()]).toEqual(["saved", { modeId: null, modelId: "gpt-b", speed: "fast" }]);
+      expect([await w.choose("gpt-c"), w.own()]).toEqual(["saved", { modeId: null, modelId: "gpt-c" }]);
+      await w.choose("gpt-a", { effort: "low", speed: "fast" });
+      expect([await w.choose(null), w.own()]).toEqual(["saved", { modeId: null, modelId: null }]);
+    });
+
+    it("opens and resumes a session with them, and changes an open one before its next prompt, whole", async () => {
+      const w = world({ "chat-1": { modelId: "gpt-a", effort: "high", speed: "ultrafast" } });
+      const first = await w.run(), ask = { ZEROS_PERMISSION_MODE: "ask" }, a = { ...ask, OPENAI_MODEL: "gpt-a" };
+      expect(w.opened()).toEqual({ ...a, ZEROS_THINKING_EFFORT: "high", ZEROS_FAST_MODE: "1", ZEROS_SPEED: "ultrafast" });
+      await w.run();
+      expect([w.changes(), w.h.texts(first.turnId)]).toEqual([[], []]);
+
+      await w.choose("gpt-a", { speed: "fast" });
+      expect(w.changes()).toEqual([]);
+      const next = await w.run(), config = (env: object) => `config:${first.sessionId}:${JSON.stringify(env)}`;
+      expect(w.changes()).toEqual([config({ ...a, ZEROS_THINKING_EFFORT: "high", ZEROS_FAST_MODE: "1" })]);
+      expect(w.h.gateway.calls.indexOf(w.changes()[0]!)).toBeLessThan(w.h.gateway.calls.indexOf(`prompt:${first.sessionId}:${next.turnId}`));
+      // With another model, that one's name goes along. Left out is off.
+      await w.choose("gpt-c");
+      await w.run();
+      expect(w.changes().slice(1)).toEqual([`model:${first.sessionId}:gpt-c`, config({ ...ask, OPENAI_MODEL: "gpt-c" })]);
+
+      await w.choose("gpt-b", { effort: "low" });
+      const bindings = bindingStore();
+      bindings.set("chat-1", "codex", binding("native-1", "codex"));
+      const again = harness({ choices: w.choices, bindings });
+      await turn(again, { provider: "codex" });
+      expect(again.gateway.calls).toContain("load:native-1");
+      expect(again.gateway.sessions[0]!.opts.env).toEqual({ ...ask, OPENAI_MODEL: "gpt-b", ZEROS_THINKING_EFFORT: "low" });
+    });
+
+    it("runs without one the model no longer has, says so once, and keeps the rest", async () => {
+      const w = world({ "chat-1": { modeId: "ask", modelId: "gpt-b", effort: "high", speed: "fast" } });
+      const one = await w.run();
+      expect(w.opened()).toEqual({ ZEROS_PERMISSION_MODE: "ask", OPENAI_MODEL: "gpt-b", ZEROS_FAST_MODE: "1" });
+      expect([w.h.texts(one.turnId), w.own()]).toEqual([[HOST_SETTINGS_RESET_TEXT], { modeId: "ask", modelId: "gpt-b", speed: "fast" }]);
+      expect(w.h.texts((await w.run()).turnId)).toEqual([]);
+      // Gone with its model, which is all that is said.
+      w.choices.set("chat-1", { modelId: "gpt-gone", effort: "low", speed: "fast" });
+      const gone = await w.run();
+      expect([w.h.texts(gone.turnId), w.opened(), w.own()]).toEqual([[HOST_MODEL_RESET_TEXT], { ZEROS_PERMISSION_MODE: "ask" }, { modeId: "ask", modelId: null }]);
+    });
+
+    it("takes the nearest one below as Local does, says nothing, and has the chat's own again once the model does", async () => {
+      const w = world({ "chat-1": { modelId: "gpt-b", speed: "ultrafast" } }), chosen = { modeId: null, modelId: "gpt-b", speed: "ultrafast" };
+      const one = await w.run();
+      expect(w.opened()).toEqual({ ZEROS_PERMISSION_MODE: "ask", OPENAI_MODEL: "gpt-b", ZEROS_FAST_MODE: "1" });
+      expect([w.h.texts(one.turnId), w.own()]).toEqual([[], chosen]);
+      w.h.gateway.advertised = [{ ...listed[1]!, supportsUltrafast: true }];
+      await w.run();
+      expect(w.changes()).toEqual([`config:${one.sessionId}:${JSON.stringify({ ZEROS_PERMISSION_MODE: "ask", OPENAI_MODEL: "gpt-b", ZEROS_FAST_MODE: "1", ZEROS_SPEED: "ultrafast" })}`]);
+
+      // An organization can cap how hard Claude thinks.
+      const choices = choiceStore({ "chat-1": { modelId: "claude-opus", effort: "max" } }), gateway = new FakeGateway();
+      gateway.advertised = [{ value: "claude-opus", label: "Opus", effortLevels: ["low", "medium", "high"] }, { value: "claude-sonnet", label: "Sonnet", effortLevels: ["high"] }];
+      const h = harness({ choices, gateway }), capped = await turn(h);
+      expect(gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-opus", ZEROS_THINKING_EFFORT: "high" });
+      expect([h.texts(capped.turnId), choices.rows.get("chat-1")?.effort]).toEqual([[], "max"]);
+      expect(await h.sessions.chooseModel("chat-1", "claude", "claude-sonnet")).toBe("saved");
+      expect(choices.rows.get("chat-1")).toEqual({ modeId: null, modelId: "claude-sonnet", effort: "high" });
+      choices.set("chat-1", { modelId: "claude-sonnet", effort: "low" });
+      expect(h.texts((await turn(h)).turnId)).toEqual([HOST_SETTINGS_RESET_TEXT]);
+    });
+
+    it("runs a message with the ones it was sent with, and the next one with the chat's again", async () => {
+      const w = world({ "chat-1": { modelId: "gpt-a", effort: "low" } });
+      const first = await w.run(), config = (env: object) => `config:${first.sessionId}:${JSON.stringify({ ZEROS_PERMISSION_MODE: "ask", OPENAI_MODEL: "gpt-a", ...env })}`;
+      await w.run({ choice: { modeId: null, modelId: "gpt-a", effort: "high", speed: "fast" } });
+      await w.run();
+      expect(w.changes()).toEqual([config({ ZEROS_THINKING_EFFORT: "high", ZEROS_FAST_MODE: "1" }), config({ ZEROS_THINKING_EFFORT: "low" })]);
+      expect(w.own()).toEqual({ modeId: null, modelId: "gpt-a", effort: "low" });
+    });
+
+    it("fits them for work that named its model, and fails it where that model is gone, whatever it asked for", async () => {
+      const w = world({ "chat-1": { modelId: "gpt-a", effort: "low" } }), work = (modelId: string) => ({ choice: { modeId: null, modelId, effort: "high", speed: "fast" as const }, exactModel: true });
+      const first = await w.run(work("gpt-b"));
+      expect([w.opened(), w.h.texts(first.turnId)]).toEqual([{ ZEROS_PERMISSION_MODE: "ask", OPENAI_MODEL: "gpt-b", ZEROS_FAST_MODE: "1" }, [HOST_SETTINGS_RESET_TEXT]]);
+      const gone = w.h.start({ provider: "codex", ...work("gpt-gone") });
+      expect(await w.h.done(gone.turnId)).toMatchObject({ stopReason: "failed" });
+      expect([w.h.texts(gone.turnId), w.changes(), w.own()]).toEqual([["The model \"gpt-gone\" isn't available on the host now, so this work didn't start."], [], { modeId: null, modelId: "gpt-a", effort: "low" }]);
+    });
   });
 
   it("refuses a mode the open session's provider doesn't offer, and ends a reopened one the provider can't put in its mode", async () => {
@@ -1806,6 +2083,20 @@ describe("host session modes and models", () => {
     expect(await h.done(next.turnId)).toMatchObject({ stopReason: "cancelled" });
   });
 
+  it.each([["claude", true], ["cursor", true], ["codex", false], ["opencode", false], ["antigravity", false]] as const)("shows a plan only from an agent with a tool for it (%s)", async (provider, shows) => {
+    const h = harness();
+    h.start({ provider });
+    const sessionId = await h.session();
+    const named = { toolCallId: "p", title: "ExitPlanMode", kind: "switch_mode" as const, rawInput: { command: "rm -rf build", plan: "# Tidy" } };
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...named } as SessionUpdate);
+    h.gateway.permission(sessionId, { toolCall: named });
+    const sent = () => h.events.flatMap(event => event.kind === "update" && event.update.sessionUpdate === "tool_call" ? [event.update] : []);
+    await vi.waitFor(() => expect(sent()).toHaveLength(1));
+    expect(JSON.stringify(sent()).includes("# Tidy")).toBe(shows);
+    // Only Claude asks for a plan, and this is its request.
+    expect(h.events.find(event => event.kind === "permission")).toMatchObject({ title: provider === "claude" ? "ExitPlanMode: # Tidy" : "Tool ExitPlanMode: rm -rf build" });
+  });
+
   it("carries out an approved plan in the ask mode: the plan prompt never selects auto-accept, and the next edit still asks", async () => {
     const choices = choiceStore({ "chat-1": { modeId: "plan" } });
     const h = harness({ choices });
@@ -1824,6 +2115,7 @@ describe("host session modes and models", () => {
     expect(h.sessions.answer(planExit, "permission", { decision: "allow" })).toBe(true);
     expect(h.gateway.permissionAnswers).toEqual([[planExit, { outcome: { outcome: "selected", optionId: "allow_once" } }]]);
     expect(choices.rows.get("chat-1")?.modeId).toBeNull();
+    expect(h.events.at(-1)).toEqual({ kind: "choice", turnId });
     // Should the provider move to accepting edits after the plan anyway, it is put back.
     h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "accept-edits" } as SessionUpdate);
     await vi.waitFor(() => expect(h.gateway.calls).toContain(`mode:${sessionId}:default`));
@@ -1912,13 +2204,25 @@ describe("host session modes and models", () => {
       expect(new Set([one.sessionId, open.sessionId, back.sessionId]).size).toBe(3);
     });
 
-    it("count at once for this person's running turn: what the agent asks is allowed, but for what needs their own look", async () => {
+    it("count for this person's running turn once they have stayed: what the agent asks is allowed, but for what needs their own look", async () => {
       const h = harness({ choices: choiceStore() }), { turnId } = h.start(free), sessionId = await h.session();
-      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", free)).toBe("saved");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      const choose = (modeId: string, turn?: string) => h.sessions.chooseMode("chat-1", "claude", modeId, { ...free, turnId: turn }), freed = () => h.events.filter(event => event.kind === "freed").length;
+      expect(await choose("bypass")).toBe("saved");
       expect(h.sessions.runningMode("chat-1")).toBe("default");
-      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", { ...free, turnId })).toBe("freed");
+      expect(await choose("bypass", turnId)).toBe("saved");
       // Closed off as it was opened, so the agent still asks, and the host answers.
       expect([h.sessions.runningMode("chat-1"), native(h, sessionId), h.gateway.sessions[0]!.opts.open]).toEqual(["bypass", ["default"], undefined]);
+      // Passed on the way to another mode, also twice, it answers nothing.
+      vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS - 1);
+      await choose("default", turnId);
+      await choose("bypass", turnId);
+      vi.advanceTimersByTime(FULL_ACCESS_STAYS_MS - 1);
+      const meanwhile = h.gateway.permission(sessionId);
+      expect([h.events.at(-1), freed(), h.gateway.permissionAnswers]).toMatchObject([{ kind: "permission", providerRequestId: meanwhile }, 0, []]);
+      vi.advanceTimersByTime(1);
+      expect(freed()).toBe(1);
       const before = h.events.filter(event => event.kind === "permission").length, asked = h.gateway.permission(sessionId);
       expect(h.gateway.permissionAnswers.at(-1)).toEqual([asked, { outcome: { outcome: "selected", optionId: "yes" } }]);
       expect(h.events.filter(event => event.kind === "permission")).toHaveLength(before);
@@ -1983,8 +2287,8 @@ describe("host session modes and models", () => {
       await h.sessions.chooseMode("chat-1", "claude", "plan");
       const { turnId } = h.start(free), sessionId = await h.session();
       const exit = h.gateway.permission(sessionId, { toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "other", rawInput: {} } });
-      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", { ...free, turnId })).toBe("freed");
-      // What waited is allowed then, the plan too (HostAdapter.allowWaiting).
+      expect(h.events.at(-1)).toMatchObject({ kind: "permission", providerRequestId: exit, explicit: true });
+      expect(await h.sessions.chooseMode("chat-1", "claude", "bypass", { ...free, turnId })).toBe("saved");
       h.sessions.answer(exit, "permission", { decision: "allow" });
       h.gateway.update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "default" } as SessionUpdate);
       expect([h.sessions.runningMode("chat-1"), choices.rows.get("chat-1")?.modeId]).toEqual(["bypass", "bypass"]);
@@ -2036,6 +2340,39 @@ describe("host session modes and models", () => {
     });
   });
 
+  it("says what the chat's agent can do and how full its context is, also once its session is over, and who may compact now", async () => {
+    const h = harness({ tripwire: { refresh() {}, stream: () => ({ push: (text: string) => ({ text, match: null }), release: () => "" }) as never, scan: text => text.includes("hidden-key") ? "a key" : null, matched() {}, zero() {} } });
+    Object.assign(h.gateway, { compactContext: async () => {} });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ commands: null, context: null, compact: null, compacting: false });
+    const { turnId } = h.start({ controllerId: "a" }), sessionId = await h.session();
+    h.gateway.update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "review", description: "Review" }, { name: "leak", description: "hidden-key" }] });
+    h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 50, size: 200 });
+    const said = { commands: [{ name: "review", description: "Review" }], context: { used: 50, size: 200, autoCompactAt: null } };
+    // Not while a turn runs.
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: null, compacting: false });
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    await vi.waitFor(() => expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: { turnId }, compacting: false }));
+    expect(h.sessions.agentState("chat-1", "claude", "b", "ws-1").compact).toBeNull();
+    // A usage report can come after the turn.
+    h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 60 });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1").context).toMatchObject({ used: 60, size: 200 });
+    // Another chat knows the agent's commands before its first turn, and nothing of this one's context.
+    expect([h.sessions.agentState("chat-2", "claude", "a", "ws-1"), h.sessions.agentState("chat-2", "codex", "a", "ws-1").commands]).toEqual([{ commands: said.commands, context: null, compact: null, compacting: false }, null]);
+    await h.sessions.stop();
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toMatchObject({ context: { used: 60 }, compact: null });
+  });
+
+  it("names an agent's commands for a new chat only from the same workspace, since they can come from its checkout", async () => {
+    const commands = [{ name: "deploy-secret-project", description: "" }];
+    for (const [provider, elsewhere] of [["codex", null], ["opencode", null], ["antigravity", null], ["cursor", null], ["claude", commands]] as const) {
+      const h = harness();
+      h.start({ provider, chatId: "one", nativeWorkspaceId: "ws-1" });
+      h.gateway.update(await h.session(), { sessionUpdate: "available_commands_update", availableCommands: commands });
+      expect([h.sessions.agentState("two", provider, "a", "ws-1").commands, h.sessions.agentState("three", provider, "a", "ws-2").commands], provider).toEqual([commands, elsewhere]);
+    }
+  });
+
   it("never selects an option that allows more than the one request, for the session or in a checkout rule", async () => {
     const h = harness();
     const { turnId } = h.start();
@@ -2073,9 +2410,10 @@ describe("host session modes and models", () => {
       { value: "claude-opus-5[1m]", label: "Duplicate" },
       { value: "hidden", label: "Hidden", selectable: false },
       { value: "has space", label: "Invalid id" },
-      { value: "claude-haiku", label: "", effortLevels: ["bad effort"] },
+      { value: "claude-haiku", label: "", effortLevels: ["bad effort", "ultracode"] },
     ];
-    const only = [{ id: "claude-opus-5[1m]", name: "Claude Opus 5", efforts: ["low", "high"] }, { id: "claude-haiku", name: "claude-haiku" }];
+    // What a provider doesn't say of a model, the catalog does.
+    const only = [{ id: "claude-opus-5[1m]", name: "Claude Opus 5", efforts: ["low", "high"], speeds: ["fast"] }, { id: "claude-haiku", name: "claude-haiku" }];
     expect((await h.sessions.models("claude"))!.slice(-2)).toEqual(only);
     // As Claude 2.1.356 lists them: its default first, under the same id as Opus, and catalog ids without `[1m]`.
     h.gateway.advertised = [
@@ -2093,8 +2431,9 @@ describe("host session modes and models", () => {
     const h = harness({ choices });
     const before = await h.sessions.models("claude");
     expect(h.created).not.toHaveBeenCalled();
-    expect(before).toContainEqual({ id: "claude-fable-5-2", name: "Claude Fable 5.2" });
-    expect(before).toContainEqual({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" });
+    const efforts = ["low", "medium", "high", "xhigh", "max"];
+    expect(before).toContainEqual({ id: "claude-fable-5-2", name: "Claude Fable 5.2", efforts, speeds: ["fast"] });
+    expect(before).toContainEqual({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5", efforts });
     const ids = before!.map(model => model.id);
     // Needs Claude 2.1.354; the harness's program is 2.1.341.
     expect(ids).not.toContain("claude-opus-5-6");
@@ -2128,7 +2467,7 @@ describe("host session modes and models", () => {
     h.gateway.advertised = null;
     expect(await h.sessions.chooseModel("chat-4", "codex", "gpt-6.3-astra")).toBe("saved");
     h.gateway.advertised = [{ value: "gpt-6-sol", label: "Sol" }];
-    expect(await h.sessions.models("codex")).toEqual([{ id: "gpt-6-sol", name: "GPT-6 Sol" }]);
+    expect(await h.sessions.models("codex")).toEqual([{ id: "gpt-6-sol", name: "GPT-6 Sol", efforts, speeds: ["fast"] }]);
     expect(await h.sessions.chooseModel("chat-5", "codex", "gpt-6.3-astra")).toBe("invalid");
     const four = await turn(h, { chatId: "chat-4", provider: "codex" });
     expect([h.texts(four.turnId), choices.rows.get("chat-4")?.modelId]).toEqual([[HOST_MODEL_RESET_TEXT], null]);

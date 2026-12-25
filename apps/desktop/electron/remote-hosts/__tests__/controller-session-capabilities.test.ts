@@ -272,7 +272,7 @@ describe("a controller's session capabilities", () => {
       .toMatchObject({ ok: true, result: { modelId: "claude-opus", appliesTo: "next-turn" } });
     expect(calls).toEqual([
       ["mode", chatId, "plan", { authorize: expect.any(Function), mayActFreely: expect.any(Function), turnId: undefined }],
-      ["model", chatId, "claude-opus", expect.any(Function)],
+      ["model", chatId, "claude-opus", { authorize: expect.any(Function) }],
     ]);
     // A mode that acts without asking, refused before it is sent.
     expect(await session.operate("AGENT_SET_MODE", destination, { chatId, modeId: "dontAsk" })).toEqual({ ok: false, reason: "invalid-params" });

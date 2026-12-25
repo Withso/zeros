@@ -14,6 +14,7 @@
 
 import { useMemo } from "react";
 
+import { useRemoteActivity } from "../../features/remote-hosts/remote-activity";
 import { useAnyChatWorking } from "../../features/agent/sessions-store";
 import { useActiveChatId, useChats } from "../../state/store";
 import type { Workspace } from "../../platform/git";
@@ -41,5 +42,7 @@ export function useWorkspaceAgentWorking(
     if (includeActiveChat && activeChatId && !ids.includes(activeChatId)) ids.push(activeChatId);
     return ids;
   }, [chats, workspace, activeChatId, includeActiveChat]);
-  return useAnyChatWorking(chatIds);
+  // A turn on another computer runs without a session here.
+  const elsewhere = useRemoteActivity(workspace?.path ?? "");
+  return useAnyChatWorking(chatIds) || !!elsewhere;
 }

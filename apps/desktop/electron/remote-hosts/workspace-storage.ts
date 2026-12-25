@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, unlinkSyn
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { RemoteAgentSpeedSchema } from "@zeros/protocol/remote-agents";
 import {
   WorkspaceReplySchema, WorkspaceRequestSchema, WorkspaceScopeSchema, workspaceScopeKey,
   type DeviceHistoryCache, type DevicePrompt, type DevicePromptQueue, type HistoryOwner, type PromptHold, type WorkspaceScope,
@@ -16,7 +17,7 @@ import {
 const HISTORY_LIMIT = 32;
 const HISTORY_BYTES = 8 * 1024 * 1024;
 const HISTORY_AGE_MS = 30 * 24 * 60 * 60_000;
-const queueName = /^workspace-queue-([a-f0-9]{64})\.sealed$/;
+const queueName = /^workspace-(queue|removed)-([a-f0-9]{64})\.sealed$/;
 /** Present once the person turned saving off. Then nothing is saved or opened. */
 const HISTORY_OFF = "workspace-history-off";
 const HISTORY = "workspace-saved-history-";
@@ -24,6 +25,9 @@ const NAMES = "workspace-names-";
 const namesName = /^workspace-names-(?:[a-f0-9]{12}-){2}[a-f0-9]{32}\.sealed$/;
 /** The most workspaces kept of one computer. */
 export const SAVED_WORKSPACE_LIMIT = 200;
+const draftName = /^workspace-draft-[a-f0-9]{64}\.sealed$/;
+/** The chats a half-written message is kept for, the newest ones. */
+const DRAFT_LIMIT = 200;
 const historyName = /^workspace-saved-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
 /** Room kept in a full queue, so its first prompt can still be marked sent. */
 const STATE_ROOM = 256;
@@ -54,8 +58,10 @@ const targetOf = ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId 
   ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId });
 const failed = z.array(draft).refine(items => new Set(items.map(item => item.operationId)).size === items.length);
 const choice = z.string().min(1).max(128).nullable().optional();
-const prompt = draft.extend({ modeId: choice, modelId: choice });
+const prompt = draft.extend({ modeId: choice, modelId: choice, effort: choice, speed: RemoteAgentSpeedSchema.optional() });
 type Prompt = z.infer<typeof prompt>;
+/** Taken back here, and their computer doesn't know yet. */
+const removed = z.array(z.strictObject({ operationId: prompt.shape.operationId, target }));
 const ORDER = ["waiting", "uncertain", "unsent"] as const;
 const row = prompt.extend({ state: z.enum(ORDER), receiptHeld: z.literal(true).optional(), target })
   .refine(item => item.state === "unsent" ? !item.receiptHeld : item.state === "uncertain" || !!item.receiptHeld);
@@ -74,13 +80,13 @@ function heldFor(item: Row, scope: RemoteScope): PromptHold | undefined {
   return item.target.bindingGeneration !== scope.bindingGeneration ? "workspace-changed" : undefined;
 }
 
+type ChatOwner = Pick<RemoteScope, "accountId" | "hostId" | "profileId" | "workspaceId" | "chatId">;
+
 /**
  * Names one chat's prompts. Access changes are left out, so they never hide a
  * prompt; delivery checks access itself, and `PromptHold` a changed target.
  */
-export function promptQueueKey(
-  { accountId, hostId, profileId, workspaceId, chatId }: Pick<RemoteScope, "accountId" | "hostId" | "profileId" | "workspaceId" | "chatId">,
-): string {
+export function promptQueueKey({ accountId, hostId, profileId, workspaceId, chatId }: ChatOwner): string {
   return JSON.stringify([accountId, hostId, profileId, workspaceId, chatId]);
 }
 
@@ -121,6 +127,8 @@ export const SavedWorkspaceSchema = z.strictObject({
   status: label.optional(),
   /** The last work there. 0 for none. */
   updatedAt: z.number().nonnegative(),
+  /** It is among the archived ones. */
+  archivedAt: z.number().nonnegative().optional(),
 });
 export type SavedWorkspace = z.infer<typeof SavedWorkspaceSchema>;
 const savedWorkspaces = z.strictObject({
@@ -245,6 +253,10 @@ type StoredPrompt = DevicePrompt & { receiptHeld?: true };
 export interface StoredPromptQueue extends DevicePromptQueue {
   /** The chats an account has prompts for on one computer. One that can't be read is left out. */
   chats(host: Pick<RemoteScope, "accountId" | "hostId" | "profileId">): Promise<readonly { workspaceId: string; chatId: string }[]>;
+  /** What is written in a chat's message box and not sent. One that can't be read counts as none. */
+  draft(chat: ChatOwner): Promise<string | null>;
+  /** Null removes it. */
+  keepDraft(chat: ChatOwner, text: string | null, writable?: () => boolean): Promise<void>;
   list(scope: RemoteScope): Promise<readonly StoredPrompt[]>;
   putUnsent(scope: RemoteScope, draft: Prompt, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
@@ -253,6 +265,10 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
   dismissUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
+  /** Takes back a message that may be on its computer, which is to hear of it. */
+  removeUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
+  removed(scope: RemoteScope): Promise<readonly string[]>;
+  settleRemoved(scope: RemoteScope, operationId: string): Promise<void>;
   retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
   failedDrafts(scope: RemoteScope): Promise<readonly Draft[]>;
   dismissFailedDraft(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
@@ -267,7 +283,7 @@ const UNSEALED: DeviceKeySealing = {
 
 /**
  * What an account saved in its folder `dir` of other computers' chats and workspace names, without the keychain. Its unsent
- * messages stay: they have no other copy. A folder that isn't there stays so.
+ * and half-written messages stay: they have no other copy. A folder that isn't there stays so.
  */
 export function forgetSaved(dir: string, accountId: string): void {
   if (!existsSync(dir)) return;
@@ -316,7 +332,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       return value;
     },
   });
-  function record(scope: WorkspaceScope, kind: "queue" | "history" | "failed") {
+  function record(scope: WorkspaceScope, kind: "queue" | "history" | "failed" | "removed") {
     const scopeKey = workspaceScopeKey(scope);
     if (kind !== "history" && scope.placement !== "remote") throw unavailable();
     const owner = kind === "history" || scope.placement !== "remote" ? scopeKey : promptQueueKey(scope);
@@ -334,7 +350,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
   }
 
   async function editList<T, R>(
-    scope: RemoteScope, kind: "queue" | "failed", schema: z.ZodType<T[]>, edit: (items: T[]) => R | Promise<R>,
+    scope: RemoteScope, kind: "queue" | "failed" | "removed", schema: z.ZodType<T[]>, edit: (items: T[]) => R | Promise<R>,
     writable?: () => boolean, room?: number,
   ) {
     const entry = record(scope, kind);
@@ -365,23 +381,53 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     return editList(scope, "queue", rows, edit, writable, room);
   }
 
+  const draftFile = (chat: ChatOwner) => {
+    const key = keyOf("draft", promptQueueKey(chat));
+    return { file: path.join(root, `workspace-draft-${key}.sealed`), ...sealed(key) };
+  };
+
   // Prompts leave in order. A durable uncertain one blocks later deliveries
   // until the caller reconciles that exact operation ID.
   const queue: StoredPromptQueue = {
     chats: host => protect(async () => {
       const chats: { workspaceId: string; chatId: string }[] = [];
       for (const name of readdirSync(root)) {
-        const key = queueName.exec(name)?.[1];
+        const [, kind, key] = queueName.exec(name) ?? [];
         const value = key && readPrivateFile(path.join(root, name));
-        if (!key || !value) continue;
+        if (!kind || !key || !value) continue;
         try {
-          const { workspaceId, chatId } = rows.parse((await decode(key, value)).data)[0]!.target;
-          if (keyOf("queue", promptQueueKey({ ...host, workspaceId, chatId })) === key) chats.push({ workspaceId, chatId });
+          const { workspaceId, chatId } = (kind === "queue" ? rows : removed).parse((await decode(key, value)).data)[0]!.target;
+          if (keyOf(kind, promptQueueKey({ ...host, workspaceId, chatId })) === key && !chats.some(chat => chat.chatId === chatId && chat.workspaceId === workspaceId)) chats.push({ workspaceId, chatId });
         } catch (error) {
           if (error instanceof WorkspaceStorageError && error.code === "locked") throw error;
         }
       }
       return chats;
+    }),
+    draft: chat => protect(async () => {
+      verifyRoot();
+      const { file, decode } = draftFile(chat), value = readPrivateFile(file);
+      return value === null ? null : await readable(decode(value).then(({ data }) => z.string().parse(data)));
+    }),
+    keepDraft: (chat, text, writable) => protect(() => {
+      const { file, encode } = draftFile(chat);
+      return serialize(file, async () => {
+        verifyRoot();
+        const isNew = readPrivateFile(file) === null;
+        if (isNew && !text) return;
+        const value = text ? await encode(text) : null;
+        verifyRoot();
+        changeDirectory(root, () => {
+          if (writable && !writable()) throw unavailable();
+          if (value) return replace(file, value);
+          remove(file + ".tmp");
+          remove(file);
+        });
+        if (!value || !isNew) return;
+        const others = readdirSync(root).filter(name => draftName.test(name)).map(name => path.join(root, name)).filter(other => other !== file);
+        const age = new Map(others.map(other => [other, lstatSync(other).mtimeMs]));
+        for (const old of others.sort((a, b) => age.get(b)! - age.get(a)!).slice(DRAFT_LIMIT - 1)) remove(old);
+      });
     }),
     list: scope => protect(async () => {
       const entry = record(scope, "queue");
@@ -454,6 +500,19 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       items.splice(items.indexOf(sent), 1);
       return true;
     }, writable)),
+    removeUncertain: (scope, id, writable) => protect(() => update(scope, async items => {
+      const sent = uncertain(items, id);
+      if (!sent) return false;
+      // First what its computer has to hear, then what stands here.
+      await editList(scope, "removed", removed, rows => { if (!rows.some(row => row.operationId === id)) rows.push({ operationId: id, target: sent.target }); }, writable);
+      items.splice(items.indexOf(sent), 1);
+      return true;
+    }, writable)),
+    removed: scope => protect(() => editList(scope, "removed", removed, rows => rows.map(row => row.operationId))),
+    settleRemoved: (scope, id) => protect(() => editList(scope, "removed", removed, rows => {
+      const index = rows.findIndex(row => row.operationId === id);
+      if (index >= 0) rows.splice(index, 1);
+    })),
     retainFailedDraft: (scope, id) => protect(() => update(scope, async items => {
       const sent = items.find(item => item.operationId === id);
       if (!sent?.receiptHeld) return;

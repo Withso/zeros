@@ -588,4 +588,111 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
     "a failed transfer restores the original layer and releases its temporary pixels",
     true,
   );
+
+  await page.goto(
+    `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures=1&measureManipulation=1&engineDelayMs=0`,
+    { waitUntil: "networkidle" },
+  );
+  await openLayersDrawer(page);
+  await select("home-heading");
+  const children = () =>
+    hero.evaluate((el) => [...el.children].map((child) => child.getAttribute("data-oid")).join());
+  const placeOf = () =>
+    page.evaluate(() => {
+      const node = new DOMParser()
+        .parseFromString(window.__zerosHarnessHomeSource(), "text/html")
+        .querySelector('[data-oid="home-heading"]');
+      return [[...node.parentElement.children].indexOf(node), node.style.left].join();
+    });
+  await page.locator("[data-design-canvas-viewport]").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(placeOf).toBe("0,1px");
+  await page.evaluate(() =>
+    window.__zerosHarnessDesignSurface.measurement.hold("design.history.undo"),
+  );
+  await page.keyboard.press("ControlOrMeta+Z");
+  await page.waitForFunction(() =>
+    window.__zerosHarnessDesignSurface.measurement.requests.some(
+      (request) => request.op === "design.history.undo" && request.released === null,
+    ),
+  );
+  const behind = await designFrameElementBox(runtime.owner(), runtime.locator('[data-oid="home-action"]'));
+  await dragTo({ x: behind.x + behind.width * 0.8, y: behind.y + behind.height / 2 });
+  await page.keyboard.press("ArrowRight");
+  await page.evaluate(() =>
+    window.__zerosHarnessDesignSurface.measurement.release("design.history.undo"),
+  );
+  await expect.poll(placeOf).toBe("2,1px");
+  await expect.poll(children).toBe("home-copy,home-action,home-heading");
+  await expect
+    .poll(() => heading.evaluate((el) => [el.style.order, el.style.translate, el.style.zIndex].join()))
+    .toBe(",,");
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+  check(
+    "an arrow key right after a drag waits for it, also while an undo is still being saved",
+    true,
+  );
+
+  const styled = () => heading.evaluate((el) => el.getAttribute("style"));
+  const held = await page
+    .locator('[data-design-element-overlay="home-heading"]')
+    .boundingBox();
+  await page.mouse.move(held.x + held.width / 2, held.y + held.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(held.x - 40, held.y + held.height / 2, { steps: 8 });
+  await page.evaluate(async () => {
+    const folder = "/apps/desktop/src/renderer/features/design-workspace/state";
+    const { applyDesignEditCached, designWorkspaceSnapshotCache } = await import(`${folder}/design-workspace-cache.ts`);
+    const frame = designWorkspaceSnapshotCache.peekSnapshot("ws_design_harness")
+      .data.frames.find(({ file }) => file === "home.html");
+    await applyDesignEditCached("ws_design_harness", frame, {
+      schemaVersion: 1, transactionId: `other:${crypto.randomUUID()}`, actor: { kind: "human", id: "other" },
+      intent: "Fade", createdAt: Date.now(),
+      operations: [{ operationId: crypto.randomUUID(), type: "node.set-styles", nodeId: "home-copy",
+        styles: { opacity: "0.5" }, scope: "auto", responsiveContext: "base", stateContext: "default" }],
+    });
+  });
+  await page.mouse.move(held.x - 60, held.y + held.height / 2, { steps: 4 });
+  await page.mouse.up();
+  const written = () =>
+    page.evaluate(() => {
+      const root = new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html");
+      const node = root.querySelector('[data-oid="home-heading"]');
+      return [node.getAttribute("style"), [...node.parentElement.children].map((child) => child.getAttribute("data-oid")).join()];
+    });
+  const plain = (text) => text.replace(/[\s;]/g, "");
+  await expect
+    .poll(async () => {
+      const [style, order] = await written();
+      return plain(await styled()) === plain(style) && (await children()) === order;
+    })
+    .toBe(true);
+  await expect
+    .poll(async () => {
+      const [outline, box] = [
+        await page.locator('[data-design-element-overlay="home-heading"]').boundingBox(),
+        await designFrameElementBox(runtime.owner(), heading),
+      ];
+      return Math.max(Math.abs(outline.x - box.x), Math.abs(outline.y - box.y)) < 2;
+    })
+    .toBe(true);
+  check(
+    "a drag that another edit overtakes leaves nothing of itself on the canvas",
+    true,
+  );
+
+  // Dropped in its own place, then clicked while that drop still saves.
+  await page.waitForTimeout(500);
+  const rest = await page.locator('[data-design-element-overlay="home-heading"]').boundingBox();
+  const point = [rest.x + rest.width / 2, rest.y + rest.height / 2];
+  await page.mouse.move(...point);
+  await page.mouse.down();
+  await page.mouse.move(point[0] + 26, point[1] + 5, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.down("Control");
+  await page.mouse.click(...point);
+  await page.keyboard.up("Control");
+  await page.waitForTimeout(500);
+  await expect.poll(async () => plain(await styled()) === plain((await written())[0])).toBe(true);
+  check("a click right after a drop leaves none of the drag's styles on the canvas", true);
 }

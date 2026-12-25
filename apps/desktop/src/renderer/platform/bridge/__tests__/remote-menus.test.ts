@@ -30,6 +30,17 @@ it("has at the next start what a computer answered last, and only for that pairi
   expect(new RemoteMenus(storage).choice("pairing-a", "chat-1")).toBeUndefined();
 });
 
+it("takes no effort from a list that an earlier app saved: its computer named them, and may take none", () => {
+  const rows = list().agents, efforts = { ...list(), agents: rows.map(row => ({ ...row, models: [{ id: "opus", name: "Opus", efforts: ["low", "high"] }] })) };
+  const before = new RemoteMenus(disk(JSON.stringify({ a: { agents: efforts, choices: [["chat", plan]] } })));
+  expect([before.agents("a"), before.choice("a", "chat")]).toEqual([list(), plan]);
+  const storage = disk(), now = new RemoteMenus(storage), opus = { ...plan, modelId: "opus", effort: "high", speed: "fast" } as const;
+  now.keepAgents("a", efforts);
+  now.keepChoice("a", "chat", opus);
+  const next = new RemoteMenus(storage);
+  expect([next.agents("a"), next.choice("a", "chat")]).toEqual([efforts, opus]);
+});
+
 it("keeps nothing of a pairing that ended", () => {
   const storage = disk(), menus = new RemoteMenus(storage);
   for (const pairing of ["a", "b"]) { menus.keepAgents(pairing, list(pairing)); menus.keepChoice(pairing, "chat", plan); }

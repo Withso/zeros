@@ -1290,6 +1290,8 @@ export class RemoteHostTransport {
     if (!session.authority) return;
     if (!directory) return void this.send(session, { type: "access", machine: null, account: null, expiresInMs: null, changed: [], removed: [] } satisfies RemoteAccessFrame);
     const refusal = directory.refusal(controllerId), changed: RemoteAccessFrame["changed"] = [], removed: string[] = [];
+    // A pause is everyone's, and its own answer says so. An app would take a computer that names nobody for a removal.
+    if (refusal === "remote-access-paused") return;
     if (refusal === null || refusal === "not-a-member") for (const [workspaceId, was] of session.shown ?? []) {
       const accessRevision = adapter.workspaceRevision?.(session.principal, workspaceId) ?? null;
       if (accessRevision === was) continue;

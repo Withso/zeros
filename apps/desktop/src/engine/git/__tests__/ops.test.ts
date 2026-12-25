@@ -35,6 +35,7 @@ import {
   unstagePaths,
 } from "..";
 import { gitIndexFingerprint } from "../index-fingerprint";
+import { setWorkspacePushTarget } from "../push-target";
 import * as gitCommands from "../git-exec";
 import { setGitCredentialSourceForTesting } from "../credential-broker";
 import { setGithubHttpsStorePathForTesting } from "../github-https-fallback";
@@ -958,6 +959,37 @@ describe("write ops", () => {
       await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: ws.path })
     ).stdout.trim();
     expect(remoteBranch).toBe(localHead);
+  });
+
+  it("pushes and pulls a continued branch at its source where a tag has the same name", async () => {
+    const ws = getWorkspace(workspaceId), git = async (...args: string[]) => (await execFileAsync("git", ["-C", ws.path, ...args])).stdout.trim();
+    const there = async () => (await execFileAsync("git", ["-C", bareRemote, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"])).stdout.trim().split("\n");
+    await git("push", "-q", "origin", "HEAD:refs/heads/source");
+    await setWorkspacePushTarget(ws.path, ws.branch, { remote: "origin", branch: "source" });
+    await git("tag", ws.branch);
+    const before = await there();
+    await git("commit", "-q", "--allow-empty", "-m", "more");
+
+    expect(await push({ workspaceId })).toEqual({ remoteRef: "origin/source", ahead: 0, behind: 0 });
+    expect(await there()).toEqual(before);
+    expect(await git("ls-remote", "origin", "refs/heads/source")).toContain(await git("rev-parse", "HEAD"));
+    expect(await pull({ workspaceId })).toEqual({ applied: 0, conflicts: [] });
+  });
+
+  it("pushes a branch of its own where a tag has the same name", async () => {
+    const ws = getWorkspace(workspaceId), git = async (...args: string[]) => (await execFileAsync("git", ["-C", ws.path, ...args])).stdout.trim();
+    await git("tag", ws.branch);
+    await git("commit", "-q", "--allow-empty", "-m", "more");
+
+    expect(await push({ workspaceId })).toEqual({ remoteRef: `origin/${ws.branch}`, ahead: 0, behind: 0 });
+    expect(await git("ls-remote", "origin", `refs/heads/${ws.branch}`)).toContain(await git("rev-parse", "HEAD"));
+
+    // The remote has that tag as well, on the older commit.
+    const pushed = await git("rev-parse", "HEAD");
+    await git("push", "-q", "origin", `refs/tags/${ws.branch}`);
+    await git("reset", "-q", "--hard", "HEAD~1");
+    expect(await pull({ workspaceId })).toEqual({ applied: 1, conflicts: [] });
+    expect(await git("rev-parse", "HEAD")).toBe(pushed);
   });
 
   it("pull --rebase when behind main with no conflicts → fast-forwards", async () => {

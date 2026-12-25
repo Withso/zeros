@@ -418,7 +418,7 @@ describe("what becomes of work handed over here", () => {
     const unwatch = adapter.watchHandovers(handoverId => told.push(handoverId)), chat = { workspaceId: w.workspaceId, chatId: work.handoverId };
     w.server.hand(asked);
     await w.asking(asked);
-    expect(adapter.handoverStanding(asked.handoverId)).toEqual({ state: "asking", chat: null, reason: null, result: null, personSince: false, senderStopped: false });
+    expect(adapter.handoverStanding(asked.handoverId)).toEqual({ state: "asking", chat: null, reason: null, result: null, personSince: false, senderStopped: false, endedAt: null });
     // The person turns it off: the question ends, and nothing of it is left here.
     await w.choose(w.principals.person, { agents: "disabled" });
     await new Promise(resolve => setImmediate(resolve));
@@ -428,11 +428,11 @@ describe("what becomes of work handed over here", () => {
     w.server.hand(work);
     await w.reaches(work, "running");
     expect([new Set(told), adapter.handoverStanding(work.handoverId)]).toEqual([new Set([work.handoverId]),
-      { state: "running", chat, reason: null, result: null, personSince: false, senderStopped: false }]);
+      { state: "running", chat, reason: null, result: null, personSince: false, senderStopped: false, endedAt: null }]);
     told.length = 0;
     w.go("finish");
     await w.reaches(work, "done");
-    const done = { state: "done", reason: null, chat, result: { text: "All 12 pass.", cut: false }, personSince: false, senderStopped: false };
+    const done = { state: "done", reason: null, chat, result: { text: "All 12 pass.", cut: false }, personSince: false, senderStopped: false, endedAt: expect.any(Number) as number };
     expect([new Set(told), adapter.handoverStanding(work.handoverId), await adapter.stopHandover(work.handoverId)])
       .toEqual([new Set([work.handoverId]), done, { stop: null, standing: done }]);
     unwatch();
@@ -477,6 +477,24 @@ describe("what becomes of work handed over here", () => {
     expect([[removed, archived, off, ruled].map(work => last(w, work)!.chat?.chatId), w.started])
       .toEqual([[removed, archived, off, ruled].map(work => work.handoverId), [PROMPT, PROMPT]]);
   }, 90_000);
+
+  itDirectHost("says at once what became of work in a workspace that an app archives, and starts none of it when it comes back", async () => {
+    const w = await world(), other = await w.workspace("person"), there = () => {
+      const work = w.handover();
+      return { ...work, to: { ...work.to, workspace: { kind: "existing", workspaceId: other } } } as AgentHandover;
+    };
+    await w.choose(w.principals.person, w.always);
+    const runs = there(), elsewhere = w.handover(), waits = there();
+    for (const work of [runs, elsewhere]) { w.server.hand(work); await w.reaches(work, "running"); }
+    w.server.hand(waits);
+    await w.reaches(waits, "queued");
+    // Only this person's own work runs there, so nothing is asked.
+    expect(await w.operate("person", "workspace.archive", other, {})).toMatchObject({ ok: true, result: { workspaceId: other, archivedAt: expect.any(Number) } });
+    await w.reaches(waits, "dropped");
+    await w.reaches(runs, "failed");
+    expect(await w.operate("person", "workspace.restore", other, {})).toMatchObject({ ok: true });
+    expect([last(w, elsewhere)!.state, w.started]).toEqual(["running", [PROMPT, PROMPT]]);
+  }, 60_000);
 
   itDirectHost("names where a person's agents may send work here and which agents can start, and nothing while they turned it off", async () => {
     const w = await world(), { person, other } = w.people, said = (requestId: string) => w.server.others.find(report => report.kind === "repositories" && report.requestId === requestId);
@@ -581,7 +599,7 @@ describe("handed over work across lost messages and restarts", () => {
     w.server.offer([{ kind: "stop", handoverId: served.handoverId }]);
     await w.reaches(served, "stopped");
     w.server.offer([]);
-    expect(await w.services().adapter.stopHandover(carried.handoverId)).toEqual({ stop: "ended", standing: { state: "stopped", chat: null, reason: null, result: null, personSince: false, senderStopped: true } });
+    expect(await w.services().adapter.stopHandover(carried.handoverId)).toEqual({ stop: "ended", standing: { state: "stopped", chat: null, reason: null, result: null, personSince: false, senderStopped: true, endedAt: expect.any(Number) } });
     const second = await w.pair("person");
     await w.restart();
     w.server.offer([{ kind: "answer", handover: served, answer: w.answer(second.key, served, challenge) }]);

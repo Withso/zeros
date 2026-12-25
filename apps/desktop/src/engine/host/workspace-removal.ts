@@ -32,7 +32,7 @@ export class HostWorkspaceAdmin {
 
   retire(workspaceId: string, generation: number): boolean {
     const { bindings, identity } = this.deps;
-    const binding = bindings.get(workspaceId);
+    const binding = bindings.known(workspaceId);
     return !!binding && binding.hostId === identity.hostId && binding.profileId === identity.profileId &&
       binding.generation === generation && bindings.retire(binding);
   }

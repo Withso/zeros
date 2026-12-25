@@ -4,11 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 import { AGENT_HANDOVER_REFUSALS } from "@zeros/protocol/agent-handover";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { workspaceOperations } from "@zeros/protocol/workspace-tools";
-import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
+import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL, agentHandoverOver } from "@zeros/protocol/agent-handover-result";
+import type { AgentMessage, AgentTextMessage, AgentToolMessage } from "../use-agent-session";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { metaForEvent } from "../renderers/event-meta";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
-import { handoverRow } from "../renderers/handover-presentation";
+import { handoverRow, workOver } from "../renderers/handover-presentation";
+import { WorkOverRows } from "../renderers/handover-row";
+import { LocalNoteRow } from "../local-links/note-row";
 import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 
 const HOST = "11111111-1111-4111-8111-111111111111", CHAT = "33333333-3333-4333-8333-333333333333";
@@ -28,6 +31,14 @@ const call = (args: object, status: AgentToolMessage["status"] = "completed", te
 const says = (tool: AgentToolMessage) => metaForEvent(tool as unknown as AgentMessage).label;
 const html = (tool: AgentToolMessage) => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(EventRowRenderer as never, { message: tool,
   ctx: { editBaselines: new Map(), writeBaselines: new Map(), pendingPermission: null, pendingQuestionToolCallIds: new Set(), subagentChildren: new Map(), chatId: "here", isStreaming: false } as never }) }));
+
+it("shows work elsewhere that is over in Local's own row, and a chat of this Mac as before", () => {
+  const render = (note: object) => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(LocalNoteRow, { note: { chatId: "here", title: "Parent", agentId: "claude", link: "zeros-dev://chat/here", event: "done", ...note } as never }) } as never));
+  const over = render({ elsewhere: [{ sessionId: there, title: "Benchmarks", ended: "completed" }] });
+  expect(over).toMatch(/Chat finished.*data-local-link-label[^>]*>Benchmarks<.*on Server · completed/s);
+  expect(over).not.toContain("Parent");
+  expect(render({ status: "completed" })).not.toContain("on Server");
+});
 
 describe("an agent's work for another computer in the chat that sent it", () => {
   it("says what it did, by each provider's own shape, with the chat there", () => {
@@ -186,5 +197,26 @@ describe("the same in a chat on a connected computer, whose rows never hold the 
     expect([says(noted as never), handoverRow(noted as never)?.chatId]).toEqual(["Waited for Server", there]);
     for (const title of ["mcp__other__CallWorkspaceTool", "CallWorkspaceTool", "zeros_other"]) expect(handoverRow(row(long, "completed", title))).toBeNull();
     expect(handoverRow(call({}, "completed", long, TITLES[0], { operation: "session.create" }))).toBeNull();
+  });
+});
+
+describe("work elsewhere that is over", () => {
+  const cloud = cloudScopedId({ organizationId: HOST, workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+  const strange = remoteScopedId({ hostId: CHAT, workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+  const rows = (work: Parameters<typeof WorkOverRows>[0]["work"]) => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(WorkOverRows, { work }) }));
+  const plain = (html: string) => html.replaceAll(/<[^>]*>/g, "|").replaceAll(/\|+/g, "|");
+
+  it("is read from Zeros' own message, never from one that somebody sent", () => {
+    const work = [{ sessionId: there, ended: "completed" as const }], retryText = agentHandoverOver(work);
+    const message = (change: Partial<AgentTextMessage>) => ({ kind: "text", id: "m", role: "user", text: AGENT_HANDOVER_OVER_LABEL, retryText, autoAction: AGENT_HANDOVER_OVER_ACTION, createdAt: 1, ...change }) as AgentTextMessage;
+    expect(workOver(message({}))).toEqual(work);
+    expect(workOver(message({ text: retryText, retryText: undefined }))).toEqual(work);
+    for (const other of [message({ autoAction: undefined }), message({ autoAction: "create-pr" }), message({ role: "agent" }), message({ retryText: "Something else" }), null]) expect(workOver(other)).toBeNull();
+  });
+
+  it("has a line for each chat, with a pill only where it leads somewhere", () => {
+    const html = rows([{ sessionId: there, ended: "completed", title: "Benchmarks" }, { sessionId: cloud, ended: "failed" }, { sessionId: strange, ended: "completed", title: "Compare builds" }, { sessionId: "gone", ended: "completed" }]);
+    expect(plain(html)).toBe("|Chat finished|Benchmarks|on Server · completed|Chat finished|Chat|in Cloud · failed|Chat finished|Compare builds|on another computer · completed|Chat finished|on another computer · completed|");
+    expect(html.match(/data-local-link-pill/g)).toHaveLength(2);
   });
 });

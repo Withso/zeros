@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
 import {
+  concatBytes,
   generateIdentityKeyPair,
   generateEphemeralKeyPair,
+  randomBytes,
+  sha256Hash,
   sign,
   toBase64,
 } from "../../crypto/primitives";
@@ -10,7 +13,9 @@ import {
   issueCertificate,
   verifyCertificate,
   relayContext,
-  emptyGrantInvitationId,
+  committedCode,
+  domain,
+  pairingInvitationId,
   randomToken,
 } from "../credentials";
 import { RelayChallenge, introduce, answerChallenge } from "../admission";
@@ -120,11 +125,19 @@ it("discloses no challenge on a downgrade, changed proof, unregistered key or ex
   }
 });
 
+/** As hosts made them before the committed code. */
+function earlierInvitationId() {
+  const nonce = randomBytes(8);
+  const tag = sha256Hash(concatBytes(domain("empty-grant-invitation"), nonce));
+  return toBase64(concatBytes(nonce, tag.subarray(0, 8)));
+}
+
 it("says a device takes a grant with no repository only to a host whose invitation accepts that", () => {
   const secret = randomToken(32);
-  for (const [invitationId, emptyGrant] of [
-    [emptyGrantInvitationId(), true],
-    [randomToken(16), false],
+  for (const [invitationId, emptyGrant, commits] of [
+    [pairingInvitationId(), true, true],
+    [earlierInvitationId(), true, false],
+    [randomToken(16), false, false],
   ] as const) {
     const access = { ...lookup, invitation: () => secret };
     const pair = {
@@ -132,10 +145,13 @@ it("says a device takes a grant with no repository only to a host whose invitati
       invitationId,
       secret,
       controllerName: "Mac",
+      number: randomToken(32),
     };
     const { client, server } = tunnel();
     const intro = introduce(client, controller, pair);
     expect(intro.versions).toEqual(emptyGrant ? [4, 5] : [4]);
+    expect("commitment" in intro).toBe(commits);
+    expect(committedCode(invitationId)).toBe(commits ? "offered" : undefined);
     const challenge = server.receive(intro, access, now)!;
     expect(challenge).toMatchObject({ version: 4, hostVersions: [4] });
     const { frame } = answerChallenge(
@@ -150,7 +166,7 @@ it("says a device takes a grant with no repository only to a host whose invitati
     );
     expect(server.verify(frame, now)).toMatchObject({ mode: "pair", emptyGrant });
   }
-  expect(emptyGrantInvitationId()).not.toBe(emptyGrantInvitationId());
+  expect(pairingInvitationId()).not.toBe(pairingInvitationId());
 });
 
 it("cannot be told that by anyone but the device: the offered versions are signed", () => {

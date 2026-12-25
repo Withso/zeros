@@ -6,7 +6,7 @@ type Candidate = { repository: string; sourceSha: string; branch: string };
 type Read = (route: string) => Promise<any>;
 type Run = {
   id: number; run_attempt: number; name: string; path: string; head_sha: string; head_branch: string;
-  event: string; status: string; conclusion: string | null;
+  event: string; status: string; conclusion: string | null; updated_at?: string;
   repository: { full_name: string }; head_repository: { full_name: string };
 };
 
@@ -87,6 +87,10 @@ function securityVeto(jobs: any[]) {
  * its findings are advisory, so the disposable Alpha ring does not wait for
  * the scan to finish. */
 export const ALPHA_REQUIRED_CI = [{ file: "preflight.yml", name: "Preflight" }] as const;
+/** main-red.mjs repeats jobs in which only tests failed, once, when the first attempt has ended. */
+const REPEAT_WAIT_MS = 10 * 60_000;
+const mayRepeat = (run: Run) => run.run_attempt === 1 && (run.status !== "completed" ||
+  run.conclusion === "failure" && Date.now() - Date.parse(run.updated_at ?? "") < REPEAT_WAIT_MS);
 export const ALPHA_CI_FAILURE = "Exact-source Alpha gate must succeed before any provider or feed mutation";
 
 export async function alphaRequiredChecks(candidate: Candidate, read: Read): Promise<RequiredCIEvidence> {
@@ -99,12 +103,13 @@ export async function alphaRequiredChecks(candidate: Candidate, read: Read): Pro
     // so their gates never reported. A failed gate or a completed attempt without a
     // green gate also cannot succeed without a rerun. Once main has moved on,
     // supersede such a candidate instead of waiting out the barrier; only the
-    // unmutated initial barrier turns that into a green skip.
+    // unmutated initial barrier turns that into a green skip. For main's own
+    // head a first attempt isn't final until its one repeat had time to begin.
     const unshippable = async () => {
       const head = await read(`/commits/${encodeURIComponent(candidate.branch)}`);
       requireCheck(typeof head?.sha === "string" && SHA.test(head.sha), "Current main identity is unavailable for automatic Alpha");
       if (head.sha !== candidate.sourceSha) throw new CandidateSupersededError();
-      return { ...evidence, failed: "without success" };
+      return mayRepeat(run) ? evidence : { ...evidence, failed: "without success" };
     };
     if (run.conclusion === "cancelled") return unshippable();
     const jobs = await jobPages(read, `/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`);

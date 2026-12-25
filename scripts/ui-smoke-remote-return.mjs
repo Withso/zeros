@@ -38,16 +38,29 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
     const reads = {
       "workspace.list": () => ({ workspaces: [row] }), "workspace.get": () => row, "chats.list": () => ({ chats }),
       "messages.window": ({ chatId }) => ({ chatId, entries: [], hasOlder: false }),
+      "session.operations": () => ({ operations: [...Object.keys(reads), "chats.upsert"].map(operation => ({ operation, revision: 1, state: "available" })) }),
+      "agents.list": () => ({ checkedAt: 1, agents: [{ provider: "claude", installed: { version: "2.1.0", supported: true }, runtime: { source: "installed", version: "2.1.0", supported: true }, signIn: "signed-in", allowed: true, unavailable: [],
+        models: [{ id: "opus", name: "Claude Opus 5.6" }], permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }] }] }),
+    };
+    // What main keeps sealed.
+    const sealed = JSON.parse(globalThis.sessionStorage.getItem("test:sealed") ?? "{}");
+    const prompts = ({ chatId, action }) => {
+      if (action.do === "draft") return { text: sealed[chatId] ?? null };
+      if (action.do !== "keep-draft") return { prompts: [], failed: [], deviceId: WORKSPACE };
+      if (action.text) sealed[chatId] = action.text;
+      else delete sealed[chatId];
+      globalThis.sessionStorage.setItem("test:sealed", JSON.stringify(sealed));
+      return { text: null };
     };
     const scope = { placement: "remote", accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE, hostId: HOST, profileId: WORKSPACE, deviceId: WORKSPACE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" };
     const kept = { list: { chats: [CHATS[1]].map(([chatId, title]) => ({ hostId: HOST, workspaceId: WORKSPACE, chatId, savedAt: 1, workspace: { title: "Login page", branch: "zeros/login", repository }, chat: { title, agentId: "codex", updatedAt: 2 }, github: null, organizationId: null })) },
       workspaces: { hosts: [{ hostId: HOST, organizationId: null, savedAt: 1, workspaces: [{ workspaceId: WORKSPACE, name: "Login page", repository, github: null, updatedAt: 2 }] }] } };
     const commands = {
-      remote_hosts_feature: ({ enabled }) => ({ enabled }), remote_hosts_list: () => { if (!begun) begin(); return { enabled: true, hosts: hosts() }; }, remote_hosts_mac_access: () => null,
+      remote_hosts_feature: ({ enabled }) => { if (enabled) globalThis.setTimeout(say); return { enabled }; }, remote_hosts_list: () => { if (!begun) begin(); return { enabled: true, hosts: hosts() }; }, remote_hosts_mac_access: () => null,
       remote_hosts_connect: () => ({ ok: connected }), remote_hosts_open_workspace: () => connected ? ok({ scope }) : { ok: false, reason: "not-connected" },
       remote_hosts_read: ({ operation, params }) => !connected ? { ok: false, reason: "not-connected" } : reads[operation] ? ok(reads[operation](params)) : { ok: false, reason: "not-available" },
       remote_hosts_history: ({ do: kind }) => kept[kind] && plan.kept ? ok(kept[kind]) : { ok: false, reason: "not-available" },
-      remote_hosts_prompts: () => ok({ prompts: [], failed: [], deviceId: WORKSPACE }), remote_hosts_pairings: () => ok({ pairings: [], pending: [] }), remote_hosts_resync: () => ok(), remote_hosts_pending: () => ok({ requests: [] }), remote_hosts_uncertain: () => ok({ sends: [], unreadable: 0, pairing: "a" }),
+      remote_hosts_prompts: asked => ok(prompts(asked)), remote_hosts_pairings: () => ok({ pairings: [], pending: [] }), remote_hosts_resync: () => ok(), remote_hosts_pending: () => ok({ requests: [] }), remote_hosts_uncertain: () => ok({ sends: [], unreadable: 0, pairing: "a" }),
       keychain_get: () => null, app_info: () => ({ runtimeMode: "dev", channel: "dev", version: "0.1.0", platform: "darwin", arch: "arm64" }),
       auth_get_access_token: () => ({ access_token: "synthetic" }), auth_get_session_user: () => ({ sub: "fixture", accountId: ME, sessionId: "s", email: "a@example.test", name: "Ada", provider: "workos" }),
     };
@@ -102,6 +115,40 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
   await shot("offline");
   check("Without either it says Offline", true);
 
+  // What is written and not sent, for a chat that has begun and for one that its computer doesn't have yet.
+  await plan({ after: 0, kept: false });
+  await page.reload();
+  await expect(header("Read the logs")).toBeVisible({ timeout: 20_000 });
+  const box = page.getByRole("textbox", { name: "Message" }), text = "What fails there", first = "Look at the tests first";
+  const kept = () => page.evaluate(() => Object.values(JSON.parse(globalThis.sessionStorage.getItem("test:sealed") ?? "{}")).sort());
+  await box.click();
+  await page.keyboard.type(text);
+  await header("Read the logs").click();
+  await page.locator("[data-session-new-parent]").click();
+  await expect(box).toHaveText("");
+  await box.click();
+  await page.keyboard.type(first);
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("button", { name: /Plan/ })).toBeVisible();
+  await expect.poll(kept).toEqual([first, text]);
+  await shot("draft-before");
+  await page.reload();
+  await expect(box).toHaveText(first, { timeout: 20_000 });
+  await expect(page.getByRole("button", { name: /Plan/ })).toBeVisible();
+  await shot("draft-after");
+  const plain = await page.evaluate(() => JSON.stringify({ ...globalThis.localStorage }));
+  check("A new chat comes back with its text and its mode, and neither text is in the plain settings", !plain.includes(text) && !plain.includes(first));
+  await header("Untitled").click();
+  await page.getByRole("menuitem", { name: "Read the logs" }).click();
+  await expect(box).toHaveText(text);
+  check("So does the text in the chat that had begun", true);
+  await box.press("ControlOrMeta+a");
+  await box.press("Backspace");
+  await expect.poll(kept).toEqual([first]);
+  await page.reload();
+  await expect(header("Read the logs")).toBeVisible({ timeout: 20_000 });
+  await expect(box).toHaveText("");
+  check("What was taken out of the box doesn't come back", true);
   role = null;
   await page.reload();
   await expect(tab).not.toHaveText(/Connecting|Offline|Login/, { timeout: 20_000 });

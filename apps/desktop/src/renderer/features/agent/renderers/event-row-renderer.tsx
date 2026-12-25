@@ -310,6 +310,8 @@ function SafetyReviewDetail({
     setBusy(true);
     try {
       await ctx.retrySafetyReview(review.retryId);
+      // Codex only notes it. A turn that still runs goes on with it by itself.
+      if (!ctx.isStreaming) toast.info("Approved once", { description: "Codex can try it again when you send a message." });
     } catch (error) {
       toast.error("Couldn't retry the denied action", {
         description: error instanceof Error ? error.message : String(error),

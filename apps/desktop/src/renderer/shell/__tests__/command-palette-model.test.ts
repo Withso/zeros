@@ -6,6 +6,7 @@ import { PERSONAL_ORGANIZATION } from "../../features/team/personal-organization
 import {
   actionPaletteEntries,
   chatPaletteEntries,
+  designActionEntries,
   filePaletteEntries,
   paletteCapabilities,
   paletteWorkspacesForOwner,
@@ -13,7 +14,9 @@ import {
   settingsPaletteEntries,
   unopenedMachineWorkspaces,
   workspacePaletteEntries,
+  type PaletteEntry,
 } from "../command-palette-model";
+import type { DesignPaletteEntry } from "../../features/design-workspace/state/design-palette-source";
 import type { GitShortcut } from "../pr/git-shortcuts";
 
 vi.mock("../../config/release-channel", async (importOriginal) => ({
@@ -244,6 +247,9 @@ describe("supported command availability", () => {
     const ids = actionPaletteEntries(paletteCapabilities(input)).map((row) => row.id);
     for (const id of ["new-chat", "files", "changes", "new-terminal", "copy-chat", "git-show-uncommitted"]) expect(ids).toContain(`action:${id}`);
     for (const id of ["browser", "reveal-folder", "archive-workspace", "review-changes", "git-create-pr", "copy-workspace-path", "open-default-app"]) expect(ids).not.toContain(`action:${id}`);
+    // Once that computer can archive it now, and this person may.
+    const archives = (change: object) => actionPaletteEntries(paletteCapabilities({ ...input, archiveThere: true, ...change })).some((row) => row.id === "action:archive-workspace");
+    expect([archives({}), archives({ loading: true }), archives({ workspace: null })]).toEqual([true, false, false]);
   });
 
   it("finds what the sidebar lists on another computer before it was ever opened, once", () => {
@@ -603,5 +609,65 @@ describe("palette match ranking", () => {
     ];
     const entries = workspacePaletteEntries(rows, [], "active");
     expect(labels(selectPaletteEntries(entries, "workspaces", "main"))).toEqual(["domain-x", "Planner"]);
+  });
+});
+
+describe("Design in ⌘K", () => {
+  const ran: string[] = [];
+  const found = (id: string, group: string, label: string, first = false, extra: Partial<DesignPaletteEntry> = {}): DesignPaletteEntry =>
+    ({ id, group, label, icon: "command", first, run: () => ran.push(id), ...extra });
+  const design = designActionEntries([
+    found("bold", "Heading", "Bold", false, { keywords: ["weight"] }),
+    found("copy", "Heading", "Copy", true),
+    found("fit", "This page", "Show everything", true),
+    found("pricing", "Frames", "Pricing", false, { icon: "frame", detail: "Page 1" }),
+    found("price", "Layers", "$24", false, { icon: "text", detail: "Pricing" }),
+  ]);
+  const app = actionPaletteEntries(paletteCapabilities(capabilityInput));
+  const all = [...design, ...app];
+  const labels = (entries: PaletteEntry[]) => entries.map((entry) => entry.label);
+
+  it("lists the few usual commands until something is typed", () => {
+    expect(labels(selectPaletteEntries(all, "design", ""))).toEqual(["Copy", "Show everything"]);
+    expect(selectPaletteEntries(all, "all", "").some((entry) => entry.category === "design")).toBe(false);
+  });
+
+  it("finds every command, frame and layer by name, and a layer not by its frame", () => {
+    expect(labels(selectPaletteEntries(design, "design", "weight"))).toEqual(["Bold"]);
+    expect(labels(selectPaletteEntries(design, "design", "pric"))).toEqual(["Pricing"]);
+    expect(labels(selectPaletteEntries(design, "all", "24"))).toEqual(["$24"]);
+    const sentence = (wordsOnly: boolean) => designActionEntries([found("s", "Layers", "A home for every team", false, { wordsOnly })]);
+    expect(selectPaletteEntries(sentence(true), "design", "hey")).toEqual([]);
+    const quote = designActionEntries([found("q", "Layers", "Let’s talk", false, { wordsOnly: true })]);
+    for (const words of ["lets talk", "let's", "let’s talk"]) expect(selectPaletteEntries(quote, "design", words)).toHaveLength(1);
+    expect(selectPaletteEntries(sentence(false), "design", "hey")).toHaveLength(1);
+  });
+
+  it("goes on to the rest of the app below what the tab has", () => {
+    const [first, ...rest] = selectPaletteEntries([...app, ...design, ...designActionEntries([found("theme", "Layers", "Our dark themes")])], "design", "theme");
+    expect(first?.label).toBe("Our dark themes");
+    expect(rest.every((entry) => entry.category !== "design")).toBe(true);
+    expect(selectPaletteEntries(app, "design", "")).toEqual([]);
+  });
+
+  it("keeps on All what Enter does without the tab, with its names below", () => {
+    const names = designActionEntries([found("settings", "Frames", "Settings"), found("chat", "Layers", "New chat"), found("plans", "Frames", "Plans")]);
+    for (const words of ["settings", "new chat", "chat"]) {
+      const alone = selectPaletteEntries(app, "all", words);
+      const both = selectPaletteEntries([...names, ...app], "all", words);
+      expect(both[0]).toBe(alone[0]);
+      expect(both.slice(1, alone.length + 1).some((entry) => entry.category === "design")).toBe(true);
+    }
+    expect(selectPaletteEntries([...names, ...app], "all", "plans")[0]?.label).toBe("Plans");
+  });
+
+  it("gives each group its own room, and runs what the tab gave it", () => {
+    const layers = designActionEntries(Array.from({ length: 200 }, (_, index) => found(`l${index}`, "Layers", `Card ${index}`)));
+    const rows = selectPaletteEntries([...layers, ...designActionEntries([found("f", "Frames", "All the cards")])], "design", "card");
+    expect(rows).toHaveLength(21);
+    expect(rows.at(-1)?.label).toBe("All the cards");
+    const { target } = design[1]!;
+    if (target.type === "design") target.run();
+    expect(ran).toEqual(["copy"]);
   });
 });

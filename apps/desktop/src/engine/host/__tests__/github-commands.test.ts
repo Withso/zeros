@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { accountShell } from "../account-shell";
 import { HostGithubCommands } from "../github-commands";
 import type { GithubHandOut } from "../github-standing";
@@ -136,6 +136,25 @@ describe.skipIf(process.platform === "win32")("Git", () => {
       expect(await where(`${own}.github.io`)).toBe(docs.replace("-docs.git", ".github.io"));
       expect(await where(`${from}you/api`)).toBe(`${to}you/api`);
     }
+  });
+
+  it("knows the person's own rules also when they keep their home folder in Git", async () => {
+    await commands.stop();
+    await start("git", ["init", "-q", home]);
+    writeFileSync(join(home, ".gitconfig"), `[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n`);
+    commands = await HostGithubCommands.start(standing);
+    expect(await at("https://github.com/me/web")).toBe("https://github.com/me/web");
+    expect(await at("https://github.com/you/api")).toBe("git@github.com:you/api");
+  });
+
+  it("says when it can't read them, and starts without them", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => { said.mockRestore(); });
+    const again = async (settings: string) => { await commands.stop(); writeFileSync(join(home, ".gitconfig"), settings); commands = await HostGithubCommands.start(standing); };
+    await again("");
+    expect(said).not.toHaveBeenCalled();
+    await again("[url \"git@github.com:\n");
+    expect(said.mock.calls).toEqual([["This account's Git address rules not read: GIT_COMMAND_FAILED"]]);
   });
 
   it("sees each change in a session that is already open", async () => {
@@ -284,6 +303,17 @@ describe.skipIf(process.platform === "win32")("gh", () => {
     const env = session({ BASH_ENV: join(home, "mine") });
     const ran = await start("bash", ["-lc", "command -v gh; echo $MINE; echo $BASH_ENV; gh pr list"], { env });
     expect(ran.out).toBe(`${join(folder(), "bin", "gh")}\nyes\n${join(home, "mine")}\ntoken=${TOKEN}\narg=pr\narg=list\n`);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a script of the repository", () => {
+  it("finds Zeros' gh and Git's settings, whichever start files its shell reads", async () => {
+    // Bash reads the first in a login shell, and the second when it takes itself for a remote login's.
+    for (const file of [".bash_profile", ".bashrc"]) writeFileSync(join(home, file), `export PATH=$PATH:${tools}/more\n`);
+    for (const [shell, how] of [["/bin/bash", "-lc"], ["/bin/bash", "-c"], ["/bin/sh", "-c"]] as const) {
+      const ran = await start(shell, [how, "command -v gh; git config --get include.path"], { env: { BASH_ENV: "", GIT_CONFIG_COUNT: "0", ...commands.script(bare()) } });
+      expect(ran.out, `${shell} ${how}`).toBe(`${join(folder(), "bin", "gh")}\n${join(folder(), "github.gitconfig")}\n`);
+    }
   });
 });
 

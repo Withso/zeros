@@ -320,6 +320,67 @@ describe("exact-source CI CLI mutation authority", () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it("waits out a provider that refuses requests, instead of ending a candidate over one of them", async () => {
+    const output = await automaticBarrier();
+    const { ProviderUnavailableError } = await import("./io");
+    mocked.automaticAlpha.mockRejectedValueOnce(new ProviderUnavailableError()).mockResolvedValue(true);
+    mocked.requiredWorkflows.mockRejectedValueOnce(new ProviderUnavailableError()).mockResolvedValue([{ file: "preflight.yml", name: "Preflight" }]);
+    mocked.requiredChecks.mockRejectedValueOnce(new ProviderUnavailableError())
+      .mockResolvedValue([{ workflow: "Preflight", runId: 100, attempt: 1, succeeded: true }]);
+    mocked.waitForRequiredCI.mockImplementation(async (read: () => Promise<unknown[]>) => {
+      for (;;) { const evidence = await read(); if (evidence.length) return evidence; }
+    });
+    const pauses: number[] = [];
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((done: () => void, ms: number) => { pauses.push(ms); done(); }) as never);
+    await import("./ci-cli");
+    await vi.waitFor(() => expect(console.log).toHaveBeenCalledWith(expect.stringContaining("Alpha gate succeeded")));
+    expect(await readFile(output, "utf8")).toBe("ready=true\n");
+    expect(process.exitCode).toBeUndefined();
+    expect(pauses).toEqual([60_000, 60_000]);
+  });
+
+  it("turns a provider that refuses for 75 minutes red, and one refusal outside the first wait at once", async () => {
+    const output = await automaticBarrier();
+    const { ProviderUnavailableError } = await import("./io");
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    mocked.requiredChecks.mockRejectedValue(new ProviderUnavailableError());
+    mocked.waitForRequiredCI.mockImplementation(async (read: () => Promise<unknown[]>) => {
+      for (let minute = 0; minute < 80; minute++) { await read(); now += 60_000; }
+      throw new Error("never red");
+    });
+    await import("./ci-cli");
+    await vi.waitFor(() => expect(console.error).toHaveBeenCalledWith(expect.stringContaining("75 minutes")));
+    expect(process.exitCode).toBe(1);
+    await expect(readFile(output)).rejects.toMatchObject({ code: "ENOENT" });
+
+    vi.resetModules();
+    process.exitCode = undefined;
+    vi.stubEnv("GITHUB_JOB", "worker");
+    const again = await import("./io");
+    mocked.requiredChecks.mockRejectedValue(new again.ProviderUnavailableError());
+    mocked.waitForRequiredCI.mockImplementation(async (read: () => Promise<unknown>) => read());
+    await import("./ci-cli");
+    await vi.waitFor(() => expect(process.exitCode).toBe(1));
+  });
+
+  it("asks once a minute while the gate isn't green, and for everything else every third minute", async () => {
+    await automaticBarrier();
+    let now = 1_000_000, minutes = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    mocked.requiredChecks.mockImplementation(async () => [{ workflow: "Preflight", runId: 100, attempt: 1, succeeded: minutes === 30 }]);
+    mocked.waitForRequiredCI.mockImplementation(async (read: () => Promise<{ succeeded: boolean }[]>, options: { sleep: (ms: number) => Promise<void> }) => {
+      const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((done: () => void, ms: number) => { now += ms; done(); }) as never);
+      try { for (;; minutes++) { if ((await read())[0]?.succeeded) return; await options.sleep(10_000); } } finally { timer.mockRestore(); }
+    });
+    await import("./ci-cli");
+    await vi.waitFor(() => expect(console.log).toHaveBeenCalledWith(expect.stringContaining("Alpha gate succeeded")));
+    expect(now - 1_000_000).toBe(30 * 60_000);
+    expect(mocked.requiredChecks).toHaveBeenCalledTimes(31);
+    // The eleven in between, and once more on the green gate.
+    expect(mocked.assertCurrent).toHaveBeenCalledTimes(12);
+  });
+
   it("turns a destination unavailable for 45 minutes red instead of a green skip", async () => {
     const output = await automaticBarrier();
     vi.stubEnv("ZEROS_ALPHA_FORWARD_ONLY", "enabled");

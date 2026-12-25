@@ -1,4 +1,4 @@
-import { RemoteGitActions } from "./pr/remote-git-actions";
+import { useRemoteCheckout } from "./pr/remote-checkout";
 import { isRemoteWorkspaceRow } from "../state/remote-destination";
 import { useEffect, useMemo } from "react";
 import { Cloud, FolderOpen, GitCommitVertical, GitPullRequest, Laptop, Server } from "lucide-react";
@@ -43,7 +43,7 @@ import { pullRequestTarget, workspaceRepositories } from "../state/workspace-rep
 /** Mounted only while the hover surface is visible. The row supplies its
  * confirmed All Changes totals; history joins the existing exact-chat hydrate. */
 export function SidebarWorkspaceHoverCard({
-  workspace,
+  workspace: row,
   project,
   repositoryName,
   chatIds,
@@ -67,7 +67,8 @@ export function SidebarWorkspaceHoverCard({
   onArchive: () => void;
   onMenuOpenChange: (open: boolean) => void;
 }) {
-  const paired = isRemoteWorkspaceRow(workspace);
+  const paired = isRemoteWorkspaceRow(row), computer = useRemoteCheckout(paired ? row : null, true);
+  const workspace = computer?.workspace ?? row;
   const cloud = isCloudWorkspace(workspace.path);
   // The row's running turn, including another Mac's. Without one, a cloud
   // card shows what its row shows: settled work on the row's clock.
@@ -99,14 +100,14 @@ export function SidebarWorkspaceHoverCard({
   const unified = localWorkShowsEverywhere();
   const folder = isLocalMainWorkspace(workspace);
   const { remoteUrl } = useRepositoryRemote(workspace.repoRoot, project?.originUrl ?? null, !paired && !cloud && !folder);
-  const github = isGithubDotComRemote(remoteUrl);
+  const github = isGithubDotComRemote(computer ? computer.originUrl : remoteUrl);
   const finished = workspace.prState === "merged" || workspace.prState === "closed";
   const hasChanges = useWorkspaceHasChanges(
-    paired || cloud || folder || finished || workspace.present === false ? null : workspace,
-    true,
+    cloud || folder || finished || workspace.present === false ? null : workspace,
+    !computer || computer.connected,
     { probeWithPr: true },
   );
-  const working = useAnyChatWorking(chatIds);
+  const working = useAnyChatWorking(chatIds) || !!remoteTurn;
   const sendToChat = useSendToChat(workspace.path);
   const action = folder ? null : resolveCardActionKind(workspace, hasChanges, github);
   const away = machineAway(machine);
@@ -125,15 +126,18 @@ export function SidebarWorkspaceHoverCard({
   // A continued branch needs its publish destination in the prompt; read it
   // while the card is open so the click doesn't start the read.
   const statusRead = useMemo(
-    () => (action === "commit-push" ? gitStatus(workspace.id).catch(() => null) : null),
-    [action, workspace.id],
+    () => (action === "commit-push" && !paired ? gitStatus(workspace.id).catch(() => null) : null),
+    [action, paired, workspace.id],
   );
+  const target = (paired ? remote.chat?.key : chat?.id) ?? null;
+  const commitRefusal = working ? AGENT_WORKING_REASON : computer?.refusals.commit;
   const commitAndPush = async () => {
     const bubble = promptActionBubble("commit-and-push")!;
     const status = await (statusRead ?? Promise.resolve(null));
-    const sent = sendToChat(chat?.id ?? null, {
+    const sent = sendToChat(target, {
       text: buildActionPrompt("commit-and-push", {
         baseBranch: workspace.baseBranch,
+        commitOnly: computer?.agentsPush === false,
         publish: status?.pushBranch && status.pushRemote ? { remote: status.pushRemote, branch: status.pushBranch } : null,
         fork: status?.forkSource ?? null,
       })!,
@@ -180,26 +184,27 @@ export function SidebarWorkspaceHoverCard({
         </div>
       )}
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
-        {paired ? <RemoteGitActions key={workspace.id} workspace={workspace} active hover /> : action === "archive" ? (
+        {computer?.connected && !computer.settled ? null : action === "archive" && (!paired || computer?.archives) ? (
           <Button onClick={onArchive} className="bg-violet-bg text-violet-on-bg hover:bg-violet-bg border-transparent">
             <ArchiveIcon />Archive
           </Button>
-        ) : cloud || folder || !github || action === "recover" ? (
+        ) : cloud || folder || !github || action === "archive" || action === "recover" ? (
           <Button onClick={onSelect}><FolderOpen />{action === "recover" ? "Recover workspace" : "Open workspace"}</Button>
         ) : workspace.prNumber == null ? (
           <CreatePrButton
             workspace={workspace}
-            originUrl={remoteUrl}
-            chatId={chat?.id ?? null}
+            originUrl={computer ? computer.originUrl : remoteUrl}
+            computerHead={computer?.head}
+            chatId={target}
             onMenuOpenChange={onMenuOpenChange}
-            disabled={working || hasChanges !== true}
-            disabledReason={working ? AGENT_WORKING_REASON : "Nothing to PR yet — this branch has no confirmed changes"}
+            disabled={working || hasChanges !== true || !!computer?.refusals.create}
+            disabledReason={working ? AGENT_WORKING_REASON : computer?.refusals.create ?? "Nothing to PR yet — this branch has no confirmed changes"}
           />
         ) : action === "commit-push" ? (
-          <Tooltip label={working ? AGENT_WORKING_REASON : undefined}>
+          <Tooltip label={commitRefusal}>
             <span className="inline-flex">
-              <Button variant="primary" disabled={working} onClick={() => void commitAndPush()}>
-                <GitCommitVertical />Commit and push
+              <Button variant="primary" disabled={!!commitRefusal} onClick={() => void commitAndPush()}>
+                <GitCommitVertical />{computer?.agentsPush === false ? "Commit" : "Commit and push"}
               </Button>
             </span>
           </Tooltip>

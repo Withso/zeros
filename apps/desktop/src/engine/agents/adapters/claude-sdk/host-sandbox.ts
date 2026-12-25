@@ -164,9 +164,11 @@ const HARMLESS_TOOLS = /^(Agent|AskUserQuestion|EnterPlanMode|ExitPlanMode|Task(
  * Whether a tool asks first on a host where Claude has no sandbox: every one
  * does, also one the host doesn't know, except those that act on nothing and
  * a read or search of the checkout.
+ * `plans`: where Claude keeps its plans, while it plans. Whether a session writes one there is left to Claude's own rule,
+ * which lets it write its own and asks for each other one.
  */
-export function claudeHostAsksUnsandboxed(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
-  if (HARMLESS_TOOLS.test(toolName)) return false;
+export function claudeHostAsksUnsandboxed(toolName: string, input: Record<string, unknown>, cwd: string, plans: string | null = null): boolean {
+  if (HARMLESS_TOOLS.test(toolName) || (plans && writesPlan(toolName, input, plans))) return false;
   const field = READ_TOOLS[toolName];
   if (!field) return true;
   const named = input[field] ?? cwd;
@@ -176,6 +178,14 @@ export function claudeHostAsksUnsandboxed(toolName: string, input: Record<string
   const target = plain(named) ? landing(path.resolve(cwd, named)) : null;
   const checkout = landing(path.resolve(cwd));
   return target === null || checkout === null || !within(target, checkout);
+}
+
+/** A change to one file directly in the folder of Claude's plans, and nowhere else through a link or `..`. */
+function writesPlan(toolName: string, input: Record<string, unknown>, plans: string): boolean {
+  const named = WRITE_TOOLS[toolName] === "file_path" ? input.file_path : null;
+  if (typeof named !== "string" || !path.isAbsolute(named) || path.extname(named) !== ".md") return false;
+  const target = landing(named), folder = landing(plans);
+  return target !== null && folder !== null && path.dirname(target) === folder && path.basename(target) === path.basename(named);
 }
 
 /** Where a path lands once its existing part is followed; null when a link on the way can't be followed. */

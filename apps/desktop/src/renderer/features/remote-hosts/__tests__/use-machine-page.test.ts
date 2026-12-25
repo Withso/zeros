@@ -14,7 +14,7 @@ vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHost
   agentLists: { subscribe: () => () => {}, view: () => ({ agents: there.agents }), refresh: async () => {} },
 }) }));
 vi.mock("../remote-workspaces-sync", () => ({ useRemoteMachines: () => there.machines }));
-vi.mock("../remote-chat-controls", () => ({ useRemoteAgents: (hostId: string | null) => hostId ? { agents: there.agents } : undefined }));
+vi.mock("../offered-agents", () => ({ useRemoteAgents: (hostId: string | null) => hostId ? { agents: there.agents } : undefined }));
 vi.mock("../../settings/machine-people-store", () => ({ useAdministeredMachines: () => there.administered }));
 vi.mock("../../settings/settings-navigation", () => ({ requestMachineSettings: there.ask }));
 vi.mock("../../../state/workspace-store", () => ({ useWorkspaceDispatch: () => there.dispatch }));

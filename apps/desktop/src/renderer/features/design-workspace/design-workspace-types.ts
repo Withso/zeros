@@ -18,6 +18,8 @@ import {
   type Workspace,
 } from "../../platform/git";
 import type { DesignAgentBrief } from "./design-agent-brief";
+import type { DesignCanvasRect } from "./design-canvas-math";
+import type { DesignOpenFile } from "./design-show-code";
 import type { DesignCardKind } from "./state/design-cards";
 
 
@@ -30,8 +32,8 @@ export interface DesignWorkspaceColumnProps {
   folder: string | null;
   /** Hidden retained shells must not read, poll, focus, or attach shortcuts. */
   surfaceActive: boolean;
-  /** Open a Design-directory file in Files. */
-  onOpenFile?: (path: string) => void;
+  /** Open a Design-directory file in Files, at a line when one is known. */
+  onOpenFile?: DesignOpenFile;
 }
 
 export interface DesignCanvasProps {
@@ -58,7 +60,9 @@ export interface DesignCanvasProps {
   /** The Design toolbar slot for tools whose state the canvas owns. */
   headerActions?: HTMLElement | null;
   /** Open a workspace file in Files; a link card's only destination. */
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: DesignOpenFile;
+  onAskAgent?: (brief: DesignAgentBrief) => void;
+  onOpenDesignSystem?: () => void;
 }
 
 export interface DesignInspectorProps {
@@ -109,8 +113,9 @@ export interface DesignCanvasZoomActions {
   zoomToFit(): void;
   /** Fit the selection, or the selected frame (Shift+2). */
   zoomToSelection(): void;
-  /** Bring frames into view, switching to their page first. */
-  revealFrames?(target: { files: readonly string[]; pageId?: string }): void;
+  /** Bring frames, or places on the canvas, into view, switching to their page
+   * first. */
+  revealFrames?(target: { files: readonly string[]; rects?: readonly DesignCanvasRect[]; pageId?: string }): void;
   /** Moves the canvas sideways for a card that opens beside a frame, and back
    * when it closes. */
   makeRoom?(card: DesignCardKind, distance: number, instant: boolean): void;
