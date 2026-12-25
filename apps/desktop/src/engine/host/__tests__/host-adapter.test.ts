@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentHandover, RemoteAutomation } from "@zeros/protocol/agent-handover";
+import { agentModelThere, type AgentHandover, type RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { automationAllowing, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
@@ -2716,7 +2716,7 @@ describe("shared host turns", () => {
       await choose(host, { ...always, computers: true });
       expect([await hand({ own: true }), await hand({ own: false })]).toEqual(["started", "ask"]);
       expect(host.adapter.operationCatalog().operations.filter(row => row.operation.startsWith("agent.handover")).map(row => [row.operation, row.revision, row.state])).toEqual([
-        ["agent.handover", 2, "available"], ["agent.handoverApart", 2, "available"], ["agent.handoverState", 2, "available"], ["agent.handoverStop", 1, "available"]]);
+        ["agent.handover", 3, "available"], ["agent.handoverApart", 3, "available"], ["agent.handoverState", 2, "available"], ["agent.handoverStop", 1, "available"]]);
     });
 
     it("lets another computer send more only to a chat in which its own work began", async () => {
@@ -3050,7 +3050,7 @@ describe("shared host turns", () => {
 
     it("refuses a model that isn't there before the person is asked, and at their yes when it has gone since", async () => {
       const host = await handing(), models = ["claude-opus"], { to } = host.handover();
-      Object.assign(host.port, { modelOffered: async (provider: string, modelId: string) => provider === "claude" && models.includes(modelId) });
+      Object.assign(host.port, { modelThere: async (provider: string, modelId: string) => provider === "claude" ? agentModelThere(modelId, models) : null });
       if (to.kind !== "new-chat") throw new Error("Expected a new chat");
       const work = (model: string | null) => host.handover({ to: { ...to, model } }), no = { state: "refused", reason: "not-possible" };
       const short = work("opus"), going = work("claude-opus");
@@ -3066,7 +3066,7 @@ describe("shared host turns", () => {
 
     it("begins with the effort that was named for its model, keeps it for the chat, and refuses one that the model doesn't have", async () => {
       const host = await handing(), efforts = ["low", "high"], { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
-      Object.assign(host.port, { modelOffered: async (_provider: string, modelId: string, effort?: string) => modelId === "claude-opus" && (!effort || efforts.includes(effort)) });
+      Object.assign(host.port, { modelThere: async (_provider: string, modelId: string, effort?: string) => modelId === "claude-opus" && (!effort || efforts.includes(effort)) ? modelId : null });
       const work = (model: string | null, effort: string) => host.handover({ to: { ...to, model, effort } }), no = { state: "refused", reason: "not-possible" };
       for (const other of [work("claude-opus", "max"), work(null, "high")]) for (const agreed of [false, true]) expect(await host.hand(other, agreed)).toEqual(no);
       const made = vi.spyOn(host.port, "upsertChatIfOwnedOrAbsent"), choice = { modeId: expect.any(String), modelId: "claude-opus", effort: "high" };
@@ -3086,6 +3086,15 @@ describe("shared host turns", () => {
       await host.begin(host.handover({ to: host.toChat(host.chatId), text: "Into their chat" })); await flush();
       expect(host.start.mock.calls.map(([input]) => [input.prompt.split("\n").at(-1), (input as { exactModel?: boolean }).exactModel]))
         .toEqual([["Run the benchmarks", true], ["Second", true], ["My own", false], ["Into their chat", false]]);
+    });
+
+    it("runs its own ID of a model that was named with the mark for a long context", async () => {
+      const host = await handing(), { to } = host.handover(); if (to.kind !== "new-chat") throw new Error("Expected a new chat");
+      Object.assign(host.port, { modelThere: async (_provider: string, modelId: string) => agentModelThere(modelId, ["claude-opus"]) });
+      const work = host.handover({ to: { ...to, model: "claude-opus[1m]", effort: "high" } });
+      expect(await host.hand(work)).toEqual({ state: "ask" });
+      expect((await host.hand(work, true)).state).toBe("started"); await flush();
+      expect(host.start.mock.calls.at(-1)![0]).toMatchObject({ choice: { modelId: "claude-opus", effort: "high" }, exactModel: true });
     });
 
     it("holds to a Stop that comes while a yes is on its way", async () => {

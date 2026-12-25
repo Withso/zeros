@@ -1404,6 +1404,7 @@ export class RemoteHostsService {
       },
       takes: async hostId => (await offers(hostId))?.(work, 1) ?? null,
       carries: async hostId => (await offers(hostId))?.(work, 2) ?? null,
+      findsModels: async hostId => (await offers(hostId))?.(work, 3) ?? null,
       asks: async hostId => {
         const has = await offers(hostId);
         return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3), ends: has(["handout.open"], 4) } : null : undefined;

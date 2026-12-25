@@ -54,7 +54,7 @@ it("hands work from a Local chat to another computer, which starts it once and t
   const hosts: HandoverHosts = {
     list: () => [{ hostId: HOST, name: "Server", online: true, repositories: { web: permissions }, labels: { web: "website" } }],
     takes: async () => { const reply = await read("session.operations") as { result: { operations: { operation: string; state: string }[] } }; return reply.result.operations.some(row => row.operation === "agent.handoverApart" && row.state === "available"); },
-    carries: async () => false,
+    carries: async () => false, findsModels: async () => false,
     operate: async (_host, name, destination, params) => {
       const request = operation(principal, name, destination, params), { operationId } = (request as { request: { operationId: string } }).request;
       sent.set(operationId, request);
