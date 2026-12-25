@@ -6,10 +6,11 @@ import { withSystemTx, type Tx } from "../db.js";
 import { heldOpen } from "../request-timing.js";
 import {
   AGENT_HANDOVER_ENDS, AGENT_HANDOVER_SERVER_LIMITS, AgentHandoverSchema, agentHandoverAnswerInTime, agentHandoverAnswerSigned,
-  type AgentHandover, type AgentHandoverAnswerRequest, type AgentHandoverItem, type AgentHandoverQuestionsReply, type AgentHandoverQuestionsRequest,
+  type AgentGoOnAnswer, type AgentHandover, type AgentHandoverAnswerRequest, type AgentHandoverItem, type AgentHandoverQuestionsReply, type AgentHandoverQuestionsRequest,
   type AgentHandoverReply, type AgentHandoverReport, type AgentHandoverReportRequest, type AgentHandoverRequest, type AgentHandoverState,
 } from "./handover-contract.js";
 import { openHandover, sealHandover } from "./handover-envelope.js";
+import { answerGoOn, chatsThatAsk, noQuestion } from "./handover-results.js";
 import { HERE, label, NOTHING_LEFT, settle, SNAPSHOT, type HandoverRow } from "./handovers.js";
 import type { RemoteMachineSignals } from "./machine-signals.js";
 import { released, type MachineRow } from "./machines.js";
@@ -25,6 +26,9 @@ const STEP: Partial<Record<AgentHandoverState, number>> = { waiting: 0, asking: 
 const gone = () => new HttpError(404, "not_found", "There is no such work any more");
 const conflict = () => new HttpError(409, "handover_conflict", "This work already has another report");
 const answered = () => new HttpError(409, "handover_answered", "This question already has an answer");
+
+/** What an app reads beside the questions. `results`: that a chat goes on by itself. `go-on`: also the chats that ask whether they may. */
+export type AppReads = "results" | "go-on";
 
 /** The other two sides of the work in handovers.ts: the computer that it is for, which `RemoteMachines.said` has recognized, and
  * the person whose yes it needs. Taking an answer grants nothing: the computer checks it again by what it knows itself. */
@@ -148,16 +152,24 @@ export class AgentHandoverDelivery {
 
   /** What waits for this person. An app reads what a computer asks when it names a key by which that computer knows it, and of
    * the others only which chat waits for which computer. Naming is enough: every one of the person's own apps may know this.
-   * `results`: it knows that a chat can go on by itself. */
-  async questions(userId: string, { deviceKeys }: AgentHandoverQuestionsRequest, results = false): Promise<AgentHandoverQuestionsReply> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<HandoverRow & { here: boolean }>(`SELECT s.*, EXISTS (SELECT 1 FROM remote_machine_devices d
+   * `reads`: what the app knows beyond that. */
+  async questions(userId: string, { deviceKeys }: AgentHandoverQuestionsRequest, reads?: AppReads): Promise<AgentHandoverQuestionsReply> {
+    const more = !!reads && !!this.options.comeBack;
+    const { rows, goOn } = await withSystemTx(this.pool, async tx => ({ goOn: more && reads === "go-on" ? await chatsThatAsk(tx, userId) : [], ...await tx.query<HandoverRow & { here: boolean }>(`SELECT s.*, EXISTS (SELECT 1 FROM remote_machine_devices d
         WHERE d.machine_id=s.machine_id AND d.user_id=s.user_id AND d.device_key=ANY($2)) AS here FROM (${SNAPSHOT} WHERE ${ASKS}) s
-      WHERE s.ends_as IS NULL AND s.left_ms>0 AND s.document IS NOT NULL ORDER BY s.created_at,s.id LIMIT ${L.items}`, [userId, deviceKeys]), { consistentRead: true });
+      WHERE s.ends_as IS NULL AND s.left_ms>0 AND s.document IS NOT NULL ORDER BY s.created_at,s.id LIMIT ${L.items}`, [userId, deviceKeys]) }), { consistentRead: true });
     return {
       questions: rows.filter(({ here }) => here).map(row => ({ handover: this.document(row), challenge: row.challenge!, leftMs: row.left_ms,
-        refused: row.refused_answers.filter(({ deviceKey }) => deviceKeys.includes(deviceKey)).at(-1)?.reason ?? null, ...(results && this.options.comeBack && row.comes_back && { comesBack: true as const }) })),
+        refused: row.refused_answers.filter(({ deviceKey }) => deviceKeys.includes(deviceKey)).at(-1)?.reason ?? null, ...(more && row.comes_back && { comesBack: true as const }) })),
+      ...(goOn.length > 0 && { goOn }),
       elsewhere: rows.filter(({ here }) => !here).map(row => ({ workspaceId: row.workspace_id, chatId: row.chat_id, computer: label(row.computer) ?? "Computer" })),
     };
+  }
+
+  /** "Continue?" for a chat whose agents have gone on too often without this person. */
+  async goOn(userId: string, input: AgentGoOnAnswer): Promise<void> {
+    if (!this.options.comeBack) throw noQuestion();
+    await withSystemTx(this.pool, tx => answerGoOn(tx, userId, input));
   }
 
   /** Checked here so that one the computer would refuse anyway doesn't take the place of a good one. */
@@ -180,8 +192,8 @@ export class AgentHandoverDelivery {
   /** Changes whenever a question of this person opens, closes or gets an answer: their apps' streams tell by it. Empty while
    * they could read none, so that it changes when they can again. */
   async waiting(tx: Tx, userId: string): Promise<string> {
-    return (await tx.query<{ waiting: string | null }>(`SELECT md5(string_agg(h.id::text||h.challenge||h.refused_answers::text,',' ORDER BY h.id)) AS waiting
-      FROM agent_handovers h WHERE ${ASKS} AND NOT ${PAUSED} AND ${PERSON_MAY_CONNECT("$1")}`, [userId])).rows[0]?.waiting ?? "";
+    return ((await tx.query<{ waiting: string | null }>(`SELECT md5(string_agg(h.id::text||h.challenge||h.refused_answers::text,',' ORDER BY h.id)) AS waiting
+      FROM agent_handovers h WHERE ${ASKS} AND NOT ${PAUSED} AND ${PERSON_MAY_CONNECT("$1")}`, [userId])).rows[0]?.waiting ?? "") + (this.options.comeBack ? (await chatsThatAsk(tx, userId)).map(({ workspaceId, chatId, since }) => `${workspaceId}/${chatId}/${since}`).join() : "");
   }
 
   private async locked(tx: Tx, handoverId: string, whose: "machine_id" | "user_id", owner: string): Promise<HandoverRow | undefined> {
