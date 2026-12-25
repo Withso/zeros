@@ -5,7 +5,7 @@ import { AppWindow, Sparkles, StickyNote } from "./design-icons";
 import { DesignToolbarButton } from "./design-inspector-kit";
 import { closeCanvasComposer, openCanvasComposer, useCanvasComposerHostAvailable, useCanvasComposerOpen } from "../agent/canvas-composer-slot";
 
-export function useDesignCanvasAsk(workspaceId: string | null | undefined, active: boolean, focusCanvas: () => void, activeChatId: string | null) {
+export function useDesignCanvasAsk(workspaceId: string | null | undefined, active: boolean, focusCanvas: () => void, activeChatId: string | null, escapeCloses = false) {
   // Ask agent: the active chat's composer over the canvas (same chat, same
   // draft). Hidden, the canvas gives it back to the chat column.
   // The chat Ask agent opened for; switching chats closes it rather than
@@ -13,6 +13,9 @@ export function useDesignCanvasAsk(workspaceId: string | null | undefined, activ
   const [askChatId, setAskChatId] = useState<string | null>(null);
   const askRequested = askChatId !== null;
   const [askSlot, setAskSlot] = useState<HTMLDivElement | null>(null);
+  // Closing from the toolbar, ⌘L or Escape hands the keyboard back to the
+  // canvas, before the composer leaves it.
+  const askRefocusRef = useRef(false);
   const askOpen = useCanvasComposerOpen(workspaceId);
   // A subagent tab or a read-only chat has no composer to lend.
   const askHostAvailable = useCanvasComposerHostAvailable(activeChatId);
@@ -21,9 +24,10 @@ export function useDesignCanvasAsk(workspaceId: string | null | undefined, activ
   }, [activeChatId, askChatId, askHostAvailable]);
   useEffect(() => {
     if (!askChatId || askChatId !== activeChatId || !askHostAvailable || !active || !askSlot || !workspaceId) return;
-    openCanvasComposer({ owner: workspaceId, chatId: askChatId, element: askSlot });
+    openCanvasComposer({ owner: workspaceId, chatId: askChatId, element: askSlot,
+      ...(escapeCloses ? { escape: () => { askRefocusRef.current = true; setAskChatId(null); } } : {}) });
     return () => closeCanvasComposer(workspaceId);
-  }, [active, activeChatId, askHostAvailable, askChatId, askSlot, workspaceId]);
+  }, [active, activeChatId, askHostAvailable, askChatId, askSlot, escapeCloses, workspaceId]);
   // Bring back in the chat, or hiding the canvas, closes it here too.
   const askWasOpenRef = useRef(false);
   useEffect(() => {
@@ -33,9 +37,6 @@ export function useDesignCanvasAsk(workspaceId: string | null | undefined, activ
       setAskChatId(null);
     }
   }, [askOpen]);
-  // Closing from the toolbar or ⌘L hands the keyboard back to the canvas,
-  // before the composer leaves it.
-  const askRefocusRef = useRef(false);
   useEffect(() => {
     if (askRequested || !askRefocusRef.current) return;
     askRefocusRef.current = false;

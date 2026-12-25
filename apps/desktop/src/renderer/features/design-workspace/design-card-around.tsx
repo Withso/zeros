@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { designComponentSlotOf, type DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
 import type { DesignCanvasFrameWire } from "../../platform/git";
@@ -13,6 +13,7 @@ import { ChevronDown, FlowColumn, FlowRow, Grid2X2 } from "./design-icons";
 import { DesignCardRow, InspectorSelect } from "./design-inspector-kit";
 import { designRuntimeLayerDisplayName } from "./design-layer-label";
 import type { DesignLayoutFieldOptions } from "./design-layout-values";
+import { DesignShowCodeContext } from "./design-show-code";
 import { DesignFieldOverlays } from "./design-style-card";
 import type { DesignStyleOriginsContext } from "./design-style-origins";
 import { designDetachedStyles } from "./design-style-provenance";
@@ -121,6 +122,7 @@ export function DesignCardAround({
   const file = frame.file;
   const rootRef = useRef<HTMLElement | null>(null);
   const open = useDesignCardAroundOpen();
+  const showCode = useContext(DesignShowCodeContext);
   const [read, setRead] = useState(() => readAhead(workspaceId, frame, parentId));
   // A saved value shows until the layer has read back at its new source.
   const [written, setWritten] = useState<{ sourceVersion: string; styles: Styles } | null>(null);
@@ -229,6 +231,10 @@ export function DesignCardAround({
               if (reset) write(reset.styles);
               else toast("Nothing to reset");
             }}
+            onShowCode={showCode ? (property) => {
+              const written = origins.written(property);
+              if (written) showCode({ frame: file, nodeId: written.nodeId, style: written });
+            } : undefined}
             onAskAgent={(properties) => onAskAgent(properties, origins)}>
             <DesignCardRow label="Layout">
               <InspectorSelect label={`Layout of ${name}`} value={flow} options={FLOWS} disabled={disabled}

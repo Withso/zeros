@@ -6,7 +6,7 @@
 // USED IN: DesignStyleEditor
 // ============================================
 
-import React, { useState } from "react";
+import React, { useContext, useState } from "react";
 import { Ellipsis, Minus, Plus } from "./design-icons";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
@@ -19,8 +19,11 @@ import {
 import { useDesignAddedRow, useDesignSectionHidden } from "./design-addable-sections";
 import { DesignColorField, requestDesignPaintPicker } from "./design-color-picker";
 import { useDesignStyleToken } from "./design-style-provenance";
+import { DesignPanelAddRow, DesignPanelMark } from "./design-style-panel";
 import {
+  DesignCardContext,
   DesignCardRow,
+  DesignPropertyPopover,
   InspectorIconButton,
   InspectorSection,
   InspectorSegmented,
@@ -184,8 +187,8 @@ export function DesignStrokeSection({
   const remove = (kind: StrokeKind) =>
     onCommit(clear(kind), "stroke");
 
-  const add = () => {
-    const kind: StrokeKind = strokes.includes("border") ? "outline" : "border";
+  const panel = useContext(DesignCardContext) === "panel";
+  const add = (kind: StrokeKind = strokes.includes("border") ? "outline" : "border") => {
     if (!card) requestDesignPaintPicker(`${kind}-color`);
     showAdded(kind, Promise.resolve(addStroke(kind)));
   };
@@ -211,7 +214,7 @@ export function DesignStrokeSection({
     );
   };
 
-  useDesignSectionHidden(card ? { id: "stroke", written: true, field: "border-width", onAdd: add } : undefined, strokes.length === 0, "Stroke");
+  useDesignSectionHidden(card ? { id: "stroke", written: true, field: "border-width", onAdd: () => add() } : undefined, strokes.length === 0, "Stroke");
 
   /** Moving a stroke between Inside and Outside rewrites it onto the other
    * CSS property in one transaction, keeping its weight, style and color. */
@@ -244,10 +247,10 @@ export function DesignStrokeSection({
   };
 
   if (card) {
-    return strokes.map((kind) => (
-      <StrokeCardRow key={kind} kind={kind} details={shown} selection={selection} selectionCount={selectionCount} disabled={disabled}
-        renderField={renderField} onPreview={onPreview} onCancelPreview={onCancelPreview} onCommit={onCommit} onRemove={() => remove(kind)} />
-    ));
+    return (["border", "outline"] as const).map((kind) => strokes.includes(kind) ? (
+      <StrokeCardRow key={kind} kind={kind} details={shown} selection={selection} selectionCount={selectionCount} disabled={disabled} canMove={strokes.length < 2}
+        renderField={renderField} onPreview={onPreview} onCancelPreview={onCancelPreview} onCommit={onCommit} onMove={() => move(kind)} onRemove={() => remove(kind)} />
+    ) : panel ? <DesignPanelAddRow key={kind} label={strokeName(kind)} disabled={disabled} onAdd={() => add(kind)} /> : null);
   }
   return (
     <InspectorSection
@@ -258,7 +261,7 @@ export function DesignStrokeSection({
         <InspectorIconButton
           label="Add stroke"
           disabled={disabled || strokes.length >= 2}
-          onClick={add}
+          onClick={() => add()}
         >
           <Plus />
         </InspectorIconButton>
@@ -285,15 +288,23 @@ export function DesignStrokeSection({
   );
 }
 
-function StrokeCardRow({
-  kind, details, selection, selectionCount, disabled, renderField, onPreview, onCancelPreview, onCommit, onRemove,
-}: Omit<DesignStrokeSectionProps, "card" | "selection" | "selectionCount"> & {
+const strokeName = (kind: StrokeKind) => kind === "border" ? "Stroke" : "Outline";
+
+interface StrokeRowProps extends Omit<DesignStrokeSectionProps, "card" | "selection" | "selectionCount"> {
   kind: StrokeKind;
+  /** One stroke can go from the inside to the outside; a second one is there. */
+  canMove: boolean;
+  onMove: () => void;
   onRemove: () => void;
   selection: readonly DesignRuntimeNodeDetails[];
   selectionCount: number;
-}) {
-  const name = kind === "border" ? "Stroke" : "Outline", color = `${kind}-color`;
+}
+
+function StrokeCardRow({
+  kind, details, selection, selectionCount, disabled, canMove, renderField, onPreview, onCancelPreview, onCommit, onMove, onRemove,
+}: StrokeRowProps) {
+  const name = strokeName(kind), color = `${kind}-color`;
+  const panel = useContext(DesignCardContext) === "panel";
   return (
     <DesignCardRow label={name}>
       <DesignColorField
@@ -311,7 +322,83 @@ function StrokeCardRow({
         }}
       />
       {renderField(`${name} weight`, `${kind}-width`, firstToken(style(details, `${kind}-width`)) || "0px", { compact: true, shortLabel: "" })}
+      {panel ? (
+        <>
+          <Popover>
+            <PopoverTrigger asChild>
+              <InspectorIconButton label={`${name} settings`} disabled={disabled}><Ellipsis /></InspectorIconButton>
+            </PopoverTrigger>
+            <DesignPropertyPopover title={`${name} settings`} cardTitle={name} rows onEscapeKeyDown={keepDesignPopoverWhileEditing}>
+              <DesignCardRow label="Place"><StrokePlaceSelect {...{ kind, name, selection, selectionCount, disabled, canMove, onMove }} /></DesignCardRow>
+              <DesignCardRow label="Style"><StrokeStyleSelect {...{ kind, name, details, selection, selectionCount, disabled, onPreview, onCommit }} /></DesignCardRow>
+              {kind === "border" ? (
+                <>
+                  <DesignCardRow label="Sides"><StrokeSidesSelect {...{ kind, name, details, selection, selectionCount, disabled, onPreview, onCommit }} /></DesignCardRow>
+                  {BORDER_SIDES.map(([label, property]) => (
+                    <React.Fragment key={property}>{renderField(label, property, style(details, property) || "0px", { whole: true, compact: true, row: true })}</React.Fragment>
+                  ))}
+                </>
+              ) : renderField("Offset", "outline-offset", style(details, "outline-offset") || "0px", { compact: true, row: true })}
+            </DesignPropertyPopover>
+          </Popover>
+          <DesignPanelMark kind="remove" label={name} disabled={disabled} onClick={onRemove} />
+        </>
+      ) : null}
     </DesignCardRow>
+  );
+}
+
+type StrokeChoiceProps = Pick<StrokeRowProps, "kind" | "details" | "selection" | "selectionCount" | "disabled" | "onPreview" | "onCommit"> & { name: string };
+
+/** Which sides a border draws, at the weight it has. */
+function StrokeSidesSelect({ name, details, selection, selectionCount, disabled, onPreview, onCommit }: StrokeChoiceProps) {
+  const sides = designStrokeSides(details);
+  return (
+    <InspectorSelect
+      label={`${name} sides`}
+      filterCompanion
+      {...designMixedSelect(designValuesMixed(selection.map(designStrokeSides), selectionCount), sides,
+        [...SIDE_OPTIONS, ...(sides === "custom" ? [{ value: "custom" as const, label: "Custom", disabled: true }] : [])])}
+      disabled={disabled}
+      onChange={(next) => {
+        if (next === "custom" || next === DESIGN_MIXED_VALUE) return;
+        const weight = BORDER_SIDES.map(([, property]) => Number.parseFloat(style(details, property)) || 0)
+          .reduce((largest, width) => Math.max(largest, width), 0);
+        const styles = designStrokeSideStyles(next as Exclude<DesignStrokeSides, "custom">, `${weight || 1}px`);
+        onPreview?.(styles);
+        onCommit(styles, `${name} sides`);
+      }}
+    />
+  );
+}
+
+/** Inside is the border, outside the outline. */
+function StrokePlaceSelect({ kind, name, selection, selectionCount, disabled, canMove, onMove }:
+  Pick<StrokeRowProps, "kind" | "selection" | "selectionCount" | "disabled" | "canMove" | "onMove"> & { name: string }) {
+  return (
+    <InspectorSelect
+      label={`${name} position`}
+      {...designMixedSelect(designValuesMixed(selection.map((node) => (borderPresent(node) ? "border" : "outline")), selectionCount),
+        kind === "border" ? "inside" : "outside", [{ value: "inside", label: "Inside" }, { value: "outside", label: "Outside" }])}
+      disabled={disabled || !canMove}
+      onChange={(value) => {
+        if (value === DESIGN_MIXED_VALUE) return;
+        if ((value === "outside") === (kind === "border")) onMove();
+      }}
+    />
+  );
+}
+
+function StrokeStyleSelect({ kind, name, details, selection, selectionCount, disabled, onPreview, onCommit }: StrokeChoiceProps) {
+  const property = `${kind}-style`;
+  return (
+    <InspectorSelect label={`${name} style`} disabled={disabled}
+      {...designMixedSelect<string>(designStyleMixed(selection, selectionCount, property), firstToken(style(details, property)) || "solid", STROKE_STYLES)}
+      onChange={(value) => {
+        if (value === DESIGN_MIXED_VALUE) return;
+        onPreview?.({ [property]: value });
+        onCommit({ [property]: value }, `${name} style`);
+      }} />
   );
 }
 
@@ -328,44 +415,15 @@ function StrokeRows({
   onCommit,
   onMove,
   onRemove,
-}: {
-  kind: StrokeKind;
-  details: DesignRuntimeNodeDetails;
-  selection: readonly DesignRuntimeNodeDetails[];
-  selectionCount: number;
-  disabled?: boolean;
-  canMove: boolean;
-  renderField: DesignStrokeSectionProps["renderField"];
-  onPreview?: DesignStrokeSectionProps["onPreview"];
-  onCancelPreview?: () => void;
-  onCommit: DesignStrokeSectionProps["onCommit"];
-  onMove: () => void;
-  onRemove: () => void;
-}) {
+}: StrokeRowProps) {
   const popoverSide = useDesignPopoverSide();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const name = kind === "border" ? "Stroke" : "Outline";
+  const name = strokeName(kind);
   const colorProperty = `${kind}-color`;
   const colorToken = useDesignStyleToken(details, colorProperty);
   const lineStyle = firstToken(style(details, `${kind}-style`)) || "solid";
-  const sides = kind === "border" ? designStrokeSides(details) : "all";
   const mixed = (property: string) =>
     designStyleMixed(selection, selectionCount, property);
-  const sidesSelect = designMixedSelect(
-    kind === "border" &&
-      designValuesMixed(selection.map(designStrokeSides), selectionCount),
-    sides,
-    [
-      ...SIDE_OPTIONS,
-      ...(sides === "custom"
-        ? [{ value: "custom" as const, label: "Custom", disabled: true }]
-        : []),
-    ],
-  );
-  const positionMixed = designValuesMixed(
-    selection.map((node) => (borderPresent(node) ? "border" : "outline")),
-    selectionCount,
-  );
   return (
     <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
       <div
@@ -386,24 +444,7 @@ function StrokeRows({
             { icon: "stroke-weight" },
           )}
           {kind === "border" ? (
-            <InspectorSelect
-              label={`${name} sides`}
-              filterCompanion
-              value={sidesSelect.value}
-              disabled={disabled}
-              options={sidesSelect.options}
-              onChange={(next) => {
-                if (next === "custom" || next === DESIGN_MIXED_VALUE) return;
-                const weight = BORDER_SIDES.map(([, property]) => Number.parseFloat(style(details, property)) || 0)
-                  .reduce((largest, width) => Math.max(largest, width), 0);
-                const styles = designStrokeSideStyles(
-                  next as Exclude<DesignStrokeSides, "custom">,
-                  `${weight || 1}px`,
-                );
-                onPreview?.(styles);
-                onCommit(styles, `${name} sides`);
-              }}
-            />
+            <StrokeSidesSelect {...{ kind, name, details, selection, selectionCount, disabled, onPreview, onCommit }} />
           ) : null}
           <PopoverTrigger asChild>
             <InspectorIconButton label={`${name} settings`} disabled={disabled}>
@@ -447,22 +488,7 @@ function StrokeRows({
           <div className="zd-popover-header">
             <span className="zd-popover-title">{name} settings</span>
           </div>
-          <InspectorSelect
-            label={`${name} position`}
-            {...designMixedSelect(
-              positionMixed,
-              kind === "border" ? "inside" : "outside",
-              [
-                { value: "inside", label: "Inside" },
-                { value: "outside", label: "Outside" },
-              ],
-            )}
-            disabled={disabled || !canMove}
-            onChange={(value) => {
-              if (value === DESIGN_MIXED_VALUE) return;
-              if ((value === "outside") === (kind === "border")) onMove();
-            }}
-          />
+          <StrokePlaceSelect {...{ kind, name, selection, selectionCount, disabled, canMove, onMove }} />
           <InspectorSegmented
             label={`${name} style`}
             value={designMixedSegment(mixed(`${kind}-style`), lineStyle)}

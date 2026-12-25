@@ -5,7 +5,7 @@
 // USED IN: DesignStyleEditor
 // ============================================
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Blur, Box, DropShadow, InnerShadow, Minus, Plus, RotateCcw, TextShadow } from "./design-icons";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
@@ -14,20 +14,20 @@ import {
   Button,
   Popover,
   PopoverAnchor,
-  PopoverContent,
   PopoverTrigger,
 } from "../../shared/ui/primitives";
 import { OptionRangeRow, OptionRowLookProvider } from "../../shared/ui/primitives/option-row";
 import { useDesignSectionHidden } from "./design-addable-sections";
 import { DesignColorField } from "./design-color-picker";
+import { DesignPanelAddRow, DesignPanelMark } from "./design-style-panel";
 import {
+  DesignCardContext,
   DesignCardRow,
   DesignPropertyPopover,
   InspectorIconButton,
   InspectorSection,
   InspectorSelect,
   keepDesignPopoverWhileEditing,
-  focusDesignPopoverSurface,
   InspectorPopoverAnchor,
   useDesignPopoverSide,
 } from "./design-inspector-kit";
@@ -371,13 +371,14 @@ export function DesignEffectsSection({
       ]),
     );
 
-  const add = () => {
-    const styles = addStyles();
+  const addNew = (styles: Record<string, string> | null) => {
     if (!styles) return;
     onPreview?.(styles);
     onCommit(styles, title.toLocaleLowerCase());
   };
+  const add = () => addNew(addStyles());
 
+  const panel = useContext(DesignCardContext) === "panel";
   useDesignSectionHidden(card && !addBlocked ? { id: group, written: true, onAdd: add } : undefined, empty, title);
 
   if (card) {
@@ -389,8 +390,20 @@ export function DesignEffectsSection({
         ))}
         {(group === "shadow" ? [["Shadow", "box-shadow", raw.boxShadow, state.boxShadow], ["Text shadow", "text-shadow", raw.textShadow, state.textShadow]] as const
           : [["Filter", "filter", raw.filter, state.filter], ["Backdrop", "backdrop-filter", raw.backdropFilter, state.backdropFilter]] as const)
-          .map(([label, property, shown, value]) => shown
-            ? <React.Fragment key={property}>{renderField(label, property, value, { row: true })}</React.Fragment> : null)}
+          .map(([label, property, shown, value]) => !shown ? null : panel ? (
+            <DesignCardRow key={property} label={label}>
+              {renderField(label, property, value, { shortLabel: "", compact: true })}
+              <DesignPanelMark kind="remove" label={label} disabled={disabled} onClick={() => onCommit(settle({ [property]: "none" }), label.toLocaleLowerCase())} />
+            </DesignCardRow>
+          ) : <React.Fragment key={property}>{renderField(label, property, value, { row: true })}</React.Fragment>)}
+        {!panel ? null : group === "shadow" ? addBlocked ? null : (
+          <DesignPanelAddRow key={empty ? "first" : "next"} label={empty ? "Drop shadow" : "Another shadow"} disabled={disabled} onAdd={add} />
+        ) : (
+          <>
+            {state.filter === "none" ? <DesignPanelAddRow label="Layer blur" disabled={disabled} onAdd={() => addNew(designBlurAdd({ ...state, backdropFilter: "none" }))} /> : null}
+            {state.backdropFilter === "none" ? <DesignPanelAddRow label="Background blur" disabled={disabled} onAdd={() => addNew(designBlurAdd({ ...state, filter: state.filter === "none" ? "blur(0px)" : state.filter }))} /> : null}
+          </>
+        )}
       </>
     );
   }
@@ -521,6 +534,7 @@ function EffectRow({
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string>, label: string) => void;
 }) {
+  const panel = useContext(DesignCardContext) === "panel";
   const [open, setOpen] = useState(false);
   const label = designEffectLabel(entry, textLayer);
   const EffectIcon = entry.kind === "inner-shadow" ? InnerShadow : entry.kind !== "drop-shadow" ? Blur
@@ -626,7 +640,12 @@ function EffectRow({
       </DesignPropertyPopover>
     </Popover>
   );
-  if (card) return <DesignCardRow label={label}>{editor}</DesignCardRow>;
+  if (card) return (
+    <DesignCardRow label={label} data-design-effect={entry.kind}>
+      {editor}
+      {panel ? <DesignPanelMark kind="remove" label={label} disabled={disabled} onClick={remove} /> : null}
+    </DesignCardRow>
+  );
 
   return (
     <div
@@ -787,12 +806,27 @@ export function DesignTransformSection({
   const empty = transform === "none";
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const calm = useContext(DesignCardContext);
+  const remove = () => onCommit({ transform: isAuthored("transform") ? null : "none" }, "transform");
   // One popover, anchored to the whole section, serves both the header `+`
   // and the summary row. Adding the first transform turns the section from
   // empty to populated without remounting (and closing) the open editor.
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverAnchor asChild>
+        {calm ? (
+          <div ref={anchorRef} data-design-transform-section="">
+            {empty && !open ? <DesignPanelAddRow label="Transform" disabled={disabled} onAdd={() => setOpen(true)} /> : (
+              <DesignCardRow label="Transform">
+                <Button variant="ghost" size="compact" className="zd-field zd-card-word min-w-0 shrink" disabled={disabled} aria-label="Edit transform"
+                  aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+                  <span className="truncate">{empty ? "None" : transform}</span>
+                </Button>
+                {empty ? null : <DesignPanelMark kind="remove" label="Transform" disabled={disabled} onClick={remove} />}
+              </DesignCardRow>
+            )}
+          </div>
+        ) : (
         <div ref={anchorRef}>
           <InspectorSection
             title="Transform"
@@ -832,12 +866,7 @@ export function DesignTransformSection({
                 <InspectorIconButton
                   label="Remove transform"
                   disabled={disabled}
-                  onClick={() =>
-                    onCommit(
-                      { transform: isAuthored("transform") ? null : "none" },
-                      "transform",
-                    )
-                  }
+                  onClick={remove}
                 >
                   <Minus />
                 </InspectorIconButton>
@@ -845,6 +874,7 @@ export function DesignTransformSection({
             </div>
           </InspectorSection>
         </div>
+        )}
       </PopoverAnchor>
       <DesignTransformEditor
         open={open}
@@ -883,6 +913,7 @@ function DesignTransformEditor({
   onCommit: (value: string) => void;
 }) {
   const popoverSide = useDesignPopoverSide();
+  const calm = useContext(DesignCardContext);
   const [transform, setTransform] = useState(() => parseDesignTransform(value));
   const [rawTransform, setRawTransform] = useState(value || "none");
   const skipRawCommitRef = useRef(false);
@@ -951,15 +982,74 @@ function DesignTransformEditor({
       ? readDesignComputedStyle(details.styles, property) || fallback
       : fallback;
 
+  const number = (field: (typeof fields)[number], label = field.label) => (
+    <EffectNumberField
+      key={field.key}
+      label={label}
+      name={field.name}
+      value={transform[field.key]}
+      step={field.step}
+      disabled={disabled || transform.raw !== undefined}
+      onPreview={(nextValue) => update({ [field.key]: nextValue })}
+      onCancelPreview={() => {
+        setTransform(parseDesignTransform(committedRef.current));
+        setRawTransform(committedRef.current);
+        onCancelPreview?.();
+      }}
+      onCommit={(nextValue) =>
+        commit(update({ [field.key]: nextValue }))
+      }
+    />
+  );
+  const rawInput = (
+  <input
+    value={rawTransform}
+    spellCheck={false}
+    className="pr-2"
+    aria-label="Transform CSS value"
+    onChange={(event) => {
+      // Raw CSS is a draft until Enter or blur: a half-typed
+      // `rotate(1` is not a transform, and applying every keystroke
+      // reflowed the element through every intermediate state.
+      const next = event.currentTarget.value;
+      historyStep.drop();
+      setRawTransform(next);
+      setTransform(parseDesignTransform(next));
+    }}
+    onBlur={commitRawTransform}
+    onKeyDown={(event) => {
+      if (event.key === "Enter") event.currentTarget.blur();
+      else if (event.key === "Escape") {
+        event.preventDefault();
+        skipRawCommitRef.current = true;
+        setRawTransform(committedRef.current);
+        setTransform(parseDesignTransform(committedRef.current));
+        event.currentTarget.blur();
+      }
+    }}
+  />
+  );
+
   return (
-    <PopoverContent
-      data-design-popover=""
-      onOpenAutoFocus={focusDesignPopoverSurface}
+    <DesignPropertyPopover
+      title="Transform"
       side={popoverSide}
-      align="start"
-      sideOffset={8}
-      padding="none"
       size="sm"
+      rows
+      actions={
+        <InspectorIconButton
+          label="Reset transform"
+          tooltip="Reset transform"
+          onClick={() => {
+            const next = parseDesignTransform("none");
+            setTransform(next);
+            setRawTransform("none");
+            commit(next);
+          }}
+        >
+          <RotateCcw />
+        </InspectorIconButton>
+      }
       onInteractOutside={(event) => {
         // The section's own triggers reopen rather than toggle the editor.
         if (
@@ -973,95 +1063,39 @@ function DesignTransformEditor({
         skipRawCommitRef.current = true;
         onCancelPreview?.();
       }}
+      onCloseAutoFocus={(event) => {
+        // It has no trigger of its own to give the keyboard back to.
+        event.preventDefault();
+        if (document.activeElement === document.body) anchorRef.current?.querySelector<HTMLElement>("button:enabled")?.focus({ preventScroll: true });
+      }}
     >
-      <div className="zd-popover">
-        <div className="zd-popover-header">
-          <span className="zd-popover-title">Transform</span>
-          <InspectorIconButton
-            label="Reset transform"
-            tooltip="Reset transform"
-            onClick={() => {
-              const next = parseDesignTransform("none");
-              setTransform(next);
-              setRawTransform("none");
-              commit(next);
-            }}
-          >
-            <RotateCcw />
-          </InspectorIconButton>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          {fields.map((field) => (
-            <EffectNumberField
-              key={field.key}
-              label={field.label}
-              name={field.name}
-              value={transform[field.key]}
-              step={field.step}
-              disabled={disabled || transform.raw !== undefined}
-              onPreview={(nextValue) => update({ [field.key]: nextValue })}
-              onCancelPreview={() => {
-                setTransform(parseDesignTransform(committedRef.current));
-                setRawTransform(committedRef.current);
-                onCancelPreview?.();
-              }}
-              onCommit={(nextValue) =>
-                commit(update({ [field.key]: nextValue }))
-              }
-            />
-          ))}
-        </div>
-        <div className="zd-field">
-          <span className="zd-field-label pr-1.5 pl-2">CSS</span>
-          <input
-            value={rawTransform}
-            spellCheck={false}
-            className="pr-2"
-            aria-label="Transform CSS value"
-            onChange={(event) => {
-              // Raw CSS is a draft until Enter or blur: a half-typed
-              // `rotate(1` is not a transform, and applying every keystroke
-              // reflowed the element through every intermediate state.
-              const next = event.currentTarget.value;
-              historyStep.drop();
-              setRawTransform(next);
-              setTransform(parseDesignTransform(next));
-            }}
-            onBlur={commitRawTransform}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur();
-              else if (event.key === "Escape") {
-                event.preventDefault();
-                skipRawCommitRef.current = true;
-                setRawTransform(committedRef.current);
-                setTransform(parseDesignTransform(committedRef.current));
-                event.currentTarget.blur();
-              }
-            }}
-          />
-        </div>
-        {renderField ? (
-          <div className="grid grid-cols-2 gap-2">
-            {renderField(
-              "Origin",
-              "transform-origin",
-              read("transform-origin", "50% 50%"),
-            )}
-            {renderField(
-              "Perspective",
-              "perspective",
-              read("perspective", "none"),
-            )}
+      {calm ? (
+        <>
+          <DesignCardRow label="Move">{number(fields[0]!)}{number(fields[1]!)}</DesignCardRow>
+          <DesignCardRow label="Scale">{number(fields[2]!, "X")}{number(fields[3]!, "Y")}</DesignCardRow>
+          <DesignCardRow label="Skew">{number(fields[4]!, "X")}{number(fields[5]!, "Y")}</DesignCardRow>
+          <DesignCardRow label="Turn">{number(fields[6]!, "")}</DesignCardRow>
+          {renderField?.("Turns around", "transform-origin", read("transform-origin", "50% 50%"), { compact: true, row: true })}
+          {renderField?.("Depth", "perspective", read("perspective", "none"), { compact: true, row: true })}
+          {renderField?.("Seen from", "perspective-origin", read("perspective-origin", "50% 50%"), { compact: true, row: true })}
+          <DesignCardRow label="As written"><div className="zd-field">{rawInput}</div></DesignCardRow>
+        </>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-2">{fields.map((field) => number(field))}</div>
+          <div className="zd-field">
+            <span className="zd-field-label pr-1.5 pl-2">CSS</span>
+            {rawInput}
           </div>
-        ) : null}
-        {renderField
-          ? renderField(
-              "Perspective origin",
-              "perspective-origin",
-              read("perspective-origin", "50% 50%"),
-            )
-          : null}
-      </div>
-    </PopoverContent>
+          {renderField ? (
+            <div className="grid grid-cols-2 gap-2">
+              {renderField("Origin", "transform-origin", read("transform-origin", "50% 50%"))}
+              {renderField("Perspective", "perspective", read("perspective", "none"))}
+            </div>
+          ) : null}
+          {renderField?.("Perspective origin", "perspective-origin", read("perspective-origin", "50% 50%"))}
+        </>
+      )}
+    </DesignPropertyPopover>
   );
 }

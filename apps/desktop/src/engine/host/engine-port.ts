@@ -1,3 +1,4 @@
+import { agentModelThere } from "@zeros/protocol/agent-handover";
 import { withHostGitActor } from "../git/host-git-environment";
 import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import type { HostGitActor } from "./git-actor";
@@ -18,7 +19,7 @@ import path from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, TransferStopped, type PublishBinding, type PublishScope } from "./publish-branch";
 import { publishedBranch, publishedTracking, workspaceBranch } from "./published-branch";
-import { baseStart, fetchBase } from "./base-branch";
+import { type BaseAccess, baseStart, fetchBase } from "./base-branch";
 import { createHostWorkspaceFromBranch } from "../git/cross-tool";
 import { createHostChild } from "./child-chat";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
@@ -317,9 +318,9 @@ export class RealHostEnginePort implements HostEnginePort {
     throw new HostEnginePortError("Couldn't find a free workspace id.");
   }
 
-  async fetchBase(repositoryId: string, baseBranch: string | undefined, target: Parameters<typeof fetchBase>[2], authorized: () => boolean, until: number): Promise<void> {
+  async fetchBase(repositoryId: string, baseBranch: string | undefined, access: BaseAccess, authorized: () => boolean, until: number): Promise<void> {
     const root = this.repositories.recordedRoot(repositoryId);
-    if (root) await fetchBase(root, baseBranch, target, () => authorized() && this.repositories.recordedRoot(repositoryId) === root, until);
+    if (root) await fetchBase(root, baseBranch, access, () => authorized() && this.repositories.recordedRoot(repositoryId) === root, until);
   }
 
   /** Creates exactly the reserved native id, so the engine's create journal for
@@ -888,9 +889,11 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.sessions!.models(provider, coming && isInstallableAgent(provider) ? agentReleases(provider)[0]?.version : undefined);
   }
 
-  async modelOffered(provider: string, modelId: string, effort?: string): Promise<boolean> {
-    const models = this.sessions && isHostSessionProvider(provider) ? await this.modelsOf(provider, await this.comes(provider)) : null, model = models?.find(({ id }) => id === modelId);
-    return effort ? !!model?.efforts?.includes(effort) : !models || !!model;
+  async modelThere(provider: string, modelId: string, effort?: string): Promise<string | null> {
+    const models = this.sessions && isHostSessionProvider(provider) ? await this.modelsOf(provider, await this.comes(provider)) : null;
+    if (!models) return effort ? null : modelId;
+    const own = agentModelThere(modelId, models.map(({ id }) => id));
+    return !effort || models.find(({ id }) => id === own)?.efforts?.includes(effort) ? own : null;
   }
 
   chatProvider(chatId: string) {
@@ -977,6 +980,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async leftRunning(): Promise<boolean> { return await this.sessions?.leftRunning() ?? false; }
+  async leftSomething(): Promise<boolean> { return await this.sessions?.leftSomething() ?? false; }
 
   async keepCheckouts(): Promise<void> {
     const made = listWorkspaces().filter(row => row.archivedAt == null);

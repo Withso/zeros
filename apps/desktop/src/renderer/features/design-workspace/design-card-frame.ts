@@ -5,7 +5,7 @@ import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import type { DesignCanvasRect } from "./design-canvas-math";
 import { designBoundsOf, type DesignPlacementArea } from "./design-selection-placement";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
-import { setDesignCardOutOfView, type DesignCardState } from "./state/design-cards";
+import { designWarningsShown, setDesignCardOutOfView, type DesignCardState } from "./state/design-cards";
 import { designWorkspaceView } from "./state/design-workspace-ui";
 
 export const DESIGN_CARD_WIDTH = 240;
@@ -48,7 +48,7 @@ export function designCardCanvas(workspaceId: string, canvas: HTMLElement, frame
     area(): DesignPlacementArea {
       const { left, top, right, bottom } = measureDesignCanvasInsets(canvas);
       return { left: left + EDGE, top: top + EDGE,
-        right: canvas.clientWidth - (designWorkspaceView(workspaceId).propertiesOpen ? right : 0) - EDGE,
+        right: canvas.clientWidth - (designWorkspaceView(workspaceId).propertiesOpen || designWarningsShown(workspaceId) ? right : 0) - EDGE,
         bottom: canvas.clientHeight - bottom - EDGE };
     },
     frame(file: string): DesignCanvasRect | undefined {

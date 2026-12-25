@@ -10,8 +10,8 @@ function visibleChromeRect(element: Element | null | undefined): DOMRect | null 
 
 /** The canvas edges floating chrome covers, read only when the camera moves
  * on purpose (fit, reveal, zoom about the centre): the directory pill along
- * the top, the properties panel on the right, the tools along the bottom, and
- * the page's Layers on the left. */
+ * the top, the properties panel or the warnings on the right, the tools along
+ * the bottom, and the page's Layers on the left. */
 export function measureDesignCanvasInsets(
   viewport: HTMLElement | null,
 ): DesignViewportInsets {
@@ -27,7 +27,7 @@ export function measureDesignCanvasInsets(
   );
   const panel = visibleChromeRect(
     surface?.querySelector("[data-design-floating-panel]:not([data-design-card])"),
-  );
+  ) ?? visibleChromeRect(surface?.querySelector('[data-design-card="warnings"]'));
   const layers = visibleChromeRect(
     surface?.querySelector('[data-design-card="layers"][data-design-card-page]'),
   );

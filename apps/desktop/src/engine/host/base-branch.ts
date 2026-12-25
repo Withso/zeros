@@ -3,6 +3,7 @@ import { refExists } from "../git/default-branch";
 import { runGitRead } from "../git/git-exec";
 import { offlineDefaultBranch } from "../git/worktree";
 import { resolveRepoGit } from "../settings/repo-git";
+import { ownSignIn } from "./own-git";
 import { fetchBranch, type PublishBinding } from "./publish-branch";
 import { githubRemotes } from "./published-branch";
 
@@ -16,10 +17,18 @@ async function branchNamed(root: string, remote: string, base: string): Promise<
   return base.startsWith("refs/") ? null : base;
 }
 
+/** With what a new workspace's branch is fetched: an access that Zeros was given for GitHub, or the computer's own Git sign-in, for any server. */
+export type BaseAccess = Extract<PublishBinding["target"], { kind: "github" }> | "own";
+
 /** Fetches the branch that a new workspace would begin from. Only the ref that keeps what GitHub has of it moves. */
-export async function fetchBase(root: string, base: string | undefined, target: Extract<PublishBinding["target"], { kind: "github" }>, authorized: () => boolean, until: number): Promise<void> {
+export async function fetchBase(root: string, base: string | undefined, access: BaseAccess, authorized: () => boolean, until: number): Promise<void> {
   const { remote } = resolveRepoGit(root);
-  if (!(await githubRemotes(root, `${target.owner}/${target.name}`)).includes(remote)) return;
+  let target;
+  if (access === "own") {
+    const [url] = await runGitRead(root, ["config", "--get-all", `remote.${remote}.url`]).then(({ stdout }) => stdout.split("\n"), () => []);
+    if (url) target = await ownSignIn(root, url);
+  } else if ((await githubRemotes(root, `${access.owner}/${access.name}`)).includes(remote)) target = access;
+  if (!target) return;
   const name = base === undefined ? await offlineDefaultBranch(root, remote) : await branchNamed(root, remote, base);
   if (name && RemoteGithubBranchSchema.safeParse(name).success) await fetchBranch(target, root, { name, tracking: `${REMOTES}${remote}/${name}` }, authorized, until);
 }

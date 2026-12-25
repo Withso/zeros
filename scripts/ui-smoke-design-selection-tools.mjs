@@ -72,11 +72,12 @@ async function crowded({ page, check, tools, panel, back, shot }) {
   await back();
 
   await page.keyboard.press("Shift+S");
-  await page.locator('[data-design-inspector] [role="tab"]:visible', { hasText: /^Code$/ }).first().click();
+  await expect(page.locator('[data-design-inspector][data-design-inspector-view="card"]')).toHaveCount(0);
+  const tabs = await page.locator('[data-design-inspector] [role="tab"]:visible').count();
   await page.locator("[data-design-canvas-viewport]").focus();
   await page.keyboard.press("s");
-  await expect(page.locator('[data-design-inspector] [role="tab"][aria-selected="true"]:visible', { hasText: /^Code$/ })).toHaveCount(0);
-  check("S turns the panel from the code to the style", await panel.isVisible());
+  await expect(page.locator('[data-design-inspector][data-design-inspector-view="card"]')).toBeVisible();
+  check("the full panel has no code to switch to, and S turns it into the card", tabs === 0 && await panel.isVisible());
   await page.keyboard.press("s");
   await expect(panel).toBeHidden();
 

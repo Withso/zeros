@@ -14,9 +14,8 @@ import { designSelectionTargetKey, type DesignSelectionTarget } from "./design-s
 import { DESIGN_FRAME_NAME_LINE, designBoundsOf, keepDesignSelectionTools, placeDesignSelectionTools } from "./design-selection-placement";
 import { publishDesignSelectionRest, type DesignSelectionRest } from "./design-selection-rest";
 import { observeDesignValueChange } from "./design-value-change";
-import { toggleDesignLayersCard, toggleDesignStyleCard, useDesignCard } from "./state/design-cards";
+import { toggleDesignFullPanel, toggleDesignLayersCard, toggleDesignStyleCard, useDesignCard } from "./state/design-cards";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
-import { designWorkspaceView, useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
 /** How long everything rests before the tools come back. */
 const REST_AFTER_CAMERA_MS = 200;
@@ -85,7 +84,7 @@ export function designSelectionPanelShortcut(event: KeyboardEvent): DesignSelect
 export function toggleDesignSelectionPanel(workspaceId: string, panel: DesignSelectionPanel): void {
   if (panel === "layers") toggleDesignLayersCard(workspaceId);
   else if (panel === "style") toggleDesignStyleCard(workspaceId);
-  else useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: !designWorkspaceView(workspaceId).propertiesOpen });
+  else toggleDesignFullPanel(workspaceId);
 }
 
 /** The part of an inline style that says where an outline or a frame is. */

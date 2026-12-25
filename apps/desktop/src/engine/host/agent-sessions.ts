@@ -819,8 +819,8 @@ export class HostAgentSessions {
     return Math.abs(Date.now() - (this.heldBack ??= Date.now())) < HOST_HELD_BACK_MS;
   }
 
-  /** An open session's can't be told from the agent's own programs. */
-  private async leftSomething(): Promise<boolean> {
+  /** Whether an agent left commands running, now. An open session's can't be told from the agent's own programs. */
+  async leftSomething(): Promise<boolean> {
     const recent = [...this.marked].filter(marked => Math.abs(Date.now() - marked.askedAt) < HOST_LEFT_RUNNING_MS);
     // A look that fails holds no update back.
     return recent.some(marked => !marked.over) || !!recent.length && !!await this.marks?.runs(...recent.map(({ mark }) => mark)).catch(() => false);
