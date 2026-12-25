@@ -121,22 +121,6 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "home-49-search-nothing-found")
     }
 
-    @MainActor func testBars() {
-        for arguments in [[], ["-split-bar"]] {
-            let app = launch(["-fixture-lists"] + arguments), name = arguments.isEmpty ? "bar-two" : "bar-split"
-            XCTAssertTrue(workspace(app, "70000000-0000-4000-8000-000000000003").waitForExistence(timeout: 10))
-            shoot(app, name + "-home")
-            app.tabBars.buttons["Search"].firstMatch.tap()
-            shoot(app, name + "-search")
-            let field = app.searchFields.firstMatch
-            if field.waitForExistence(timeout: 5) {
-                type("co", into: field)
-                shoot(app, name + "-words")
-            }
-            app.terminate()
-        }
-    }
-
     /// The View menu's submenus with something on, and what each choice leaves of the list.
     @MainActor func testHomeMenusAndFilters() throws {
         let app = launch(["-fixture-lists"])

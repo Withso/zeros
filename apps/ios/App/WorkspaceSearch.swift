@@ -46,8 +46,7 @@ struct WorkspaceSearch: View {
             }
         }
         // Always there: folded away by scrolling, it stayed away after a workspace was opened from here.
-        .searchable(text: $query, placement: WorkspaceShell.split ? .automatic : .navigationBarDrawer(displayMode: .always),
-                    prompt: "Agents and workspaces…")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces…")
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
     }

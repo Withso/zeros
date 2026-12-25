@@ -54,11 +54,10 @@ struct WorkspaceShell: View {
                                   newWorkspace: newWorkspace, dictate: dictateWorkspace)
                 }
             } label: { icon(.home) }
-            Tab(value: HomePlace.search, role: Self.split ? .search : nil) {
+            Tab(value: HomePlace.search) {
                 stack(.search) { WorkspaceSearch(scope: scope) }
             } label: { icon(.search) }
         }
-        .tabViewSearchActivation(Self.split ? .searchTabSelection : .automatic)
         // The bar's chosen icon is blue otherwise. White as Apple's other icons in it.
         .tint(.white)
         .sheet(item: $sheet) { item in
@@ -186,8 +185,6 @@ struct WorkspaceShell: View {
 }
 
 extension WorkspaceShell {
-    static let split = ProcessInfo.processInfo.arguments.contains("-split-bar")
-
     /// As on the board: icons without words, the one you are in filled. VoiceOver says the words.
     private func icon(_ item: HomePlace) -> some View {
         Image(item == place ? item.image + "-filled" : item.image).accessibilityLabel(item.title)

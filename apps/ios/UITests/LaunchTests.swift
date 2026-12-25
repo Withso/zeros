@@ -171,8 +171,13 @@ final class LaunchTests: XCTestCase {
         let height = second.frame.midY - first.frame.midY
         // Apple's grip stands at the row's end.
         let grip = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.maxX - 30, dy: first.frame.midY))
-        grip.press(forDuration: 0.5, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: height + 8)))
-        XCTAssertTrue(eventually { second.frame.midY < first.frame.midY })
+        for _ in 0..<3 where first.frame.midY < second.frame.midY {
+            // A busy simulator now and then takes the drag for a touch.
+            grip.press(forDuration: 0.5, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: height + 8)),
+                       withVelocity: .slow, thenHoldForDuration: 0.3)
+            _ = eventually(timeout: 2) { second.frame.midY < first.frame.midY }
+        }
+        XCTAssertLessThan(second.frame.midY, first.frame.midY)
         first.tap()
         XCTAssertTrue(eventually { first.value as? String == "Hidden" })
         app.buttons["Done"].tap()
@@ -249,8 +254,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(field.isShown)
         type("zz", into: field)
         XCTAssertTrue(app.staticTexts["No results for “parityzz”"].waitForExistence(timeout: 5))
-        // Cleared, only the workspace just opened is recent.
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8))
+        // Apple's X clears the field and closes the keyboard, and only the workspace just opened is recent.
+        app.buttons["Close"].tap()
         XCTAssertTrue(app.staticTexts["Recent"].waitForExistence(timeout: 5))
         XCTAssertTrue(eventually { row(1).isShown && !row(3).isShown })
 
