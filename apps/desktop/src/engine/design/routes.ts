@@ -797,13 +797,13 @@ export async function handleDesignWorkspaceRoute(
               currentHistory = [];
               for (const change of entry.changes) {
                 const point = direction === "undo" ? change.after : change.before;
-              if (!point) continue;
-              const checkpoint = await api.captureLocalHistory(
-                      designDocumentIdForFrame(point.file),
-                  );
-              // Without a step of its own it would only use up the shared limit.
-              if (checkpoint.session.undoStack.length || checkpoint.session.redoStack.length)
-                currentHistory.push(checkpoint);
+                if (!point) continue;
+                const checkpoint = await api.captureLocalHistory(
+                  designDocumentIdForFrame(point.file),
+                );
+                // Without a step of its own it would only use up the shared limit.
+                if (checkpoint.session.undoStack.length || checkpoint.session.redoStack.length)
+                  currentHistory.push(checkpoint);
               }
               await restoreDesignFrameChanges(
                 workspace.path,
@@ -1596,7 +1596,7 @@ export async function handleDesignWorkspaceRoute(
             kind: "transfer",
             changes: [{ before, after }],
             frame: file,
-          beforeHistory: history?.session.undoStack.length ? [history] : [],
+            beforeHistory: history?.session.undoStack.length ? [history] : [],
             afterHistory: [],
             bytes: 0,
           };
