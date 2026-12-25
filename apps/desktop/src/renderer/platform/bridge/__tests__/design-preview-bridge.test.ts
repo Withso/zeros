@@ -158,3 +158,21 @@ it("renders a batch of thumbnails as one cancellable engine job and validates it
   expect(seen[1]).toMatchObject({ op: "design.preview.cancel", params: { jobId: seen[0]!.params.jobId, directoryId: "design_directory" } });
   void pending.catch(() => {});
 });
+
+it.each([
+  ["a machine that draws no pictures", () => false],
+  ["a machine that stops while it draws", () => true],
+])("keeps this device's captures after %s", async (_name, supportsEngineCapability) => {
+  vi.resetModules();
+  const { bridgeDesignPreview: preview, bridgeDesignThumbnailsRender: batch } = await import("../design-bridge");
+  const { designCaptureScheduler: scheduler } = await import("../design-capture-scheduler");
+  const bridge = { supportsEngineCapability, onStatusChange: () => vi.fn(),
+    request: async () => { throw new Error("Direct Design connection unavailable."); } } as unknown as RuntimeClient;
+  const cloud = "cloud://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002";
+  await expect(preview(bridge, cloud, request)).rejects.toThrow("Direct Design connection unavailable.");
+  await expect(preview(bridge, cloud, request, { admitted: true })).rejects.toThrow("Direct Design connection unavailable.");
+  await expect(batch(bridge, cloud, { directoryId: "design_directory", theme: null, colorScheme: "light", maxDimension: 128,
+    frames: [{ file: "a.html", sourceVersion: "a".repeat(24) }] })).rejects.toThrow("Direct Design connection unavailable.");
+  await expect(scheduler.schedule("a Local capture", "explicit", async () => "captured")).resolves.toBe("captured");
+  expect(scheduler.usage()).toEqual({ running: 0, queued: 0, cancelling: 0, reservedBytes: 0 });
+});

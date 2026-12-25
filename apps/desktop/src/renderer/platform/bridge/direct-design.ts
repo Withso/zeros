@@ -63,6 +63,13 @@ export function cloudDesignRepository(key: string): { folder: string; repository
   return repository ? { folder: cloudWorkspaceKey(target), repository } : undefined;
 }
 
+/** A Design folder as the workspace's agents name it. They run in the project folder, where each of several repositories has a folder of its own. */
+export function cloudDesignAgentDirectory(workspace: string, repository: string | undefined, directory: string): string {
+  const target = parseCloudWorkspaceKey(workspace);
+  const folder = target && cloudRepositoryLayout(target)?.repositories.find(entry => entry.repository === repository)?.folder;
+  return folder ? `${folder}/${directory}` : directory;
+}
+
 /** Catalog-only visibility. No connection, worker wake or grant on hover. */
 export function cloudDesignTarget(folder: string) {
   const target = parseCloudWorkspaceKey(folder);
