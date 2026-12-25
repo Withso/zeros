@@ -137,6 +137,12 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   const menu = await box(page.getByRole("listbox"));
   check("a menu is as high as it needs, past the card", menu.bottom > (await box(card)).bottom || menu.height > 250, JSON.stringify([menu, await box(card)]));
   await page.keyboard.press("Escape");
+  await card.getByRole("combobox", { name: "Weight" }).click();
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await page.mouse.click(at.x + 8, stands.y - 40);
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute("data-design-canvas-viewport"))).toBe(true);
+  check("a list closed by the pointer gives the keyboard back to the canvas", true);
   const was = await box(card);
   await card.getByRole("button", { name: "Edit color" }).click();
   const colors = card.locator("[data-design-card-page]");

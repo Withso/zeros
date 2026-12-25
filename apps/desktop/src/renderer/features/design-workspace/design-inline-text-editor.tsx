@@ -209,7 +209,7 @@ export const DesignInlineTextEditor = React.memo(
             if (event.inputType === "historyRedo") field.redo();
             else field.undo();
           } else if (event.inputType === "insertText" && event.data && field.insertStyled(event.data)) event.preventDefault();
-          else field.aboutToChange();
+          else field.aboutToChange(event.isComposing || event.inputType === "insertCompositionText");
         };
         editor.addEventListener("beforeinput", beforeInput);
         return () => {
@@ -462,6 +462,7 @@ export const DesignInlineTextEditor = React.memo(
             computed.textTransform as React.CSSProperties["textTransform"],
           textDecoration: computed.textDecoration,
           whiteSpace: marked ? markedWhiteSpace : authoredWhiteSpace,
+          textWrap: computed.textWrap as React.CSSProperties["textWrap"],
           wordBreak: computed.wordBreak as React.CSSProperties["wordBreak"],
           overflowWrap: (computed.overflowWrap ||
             (edit.kind === "new"

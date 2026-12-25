@@ -16,6 +16,9 @@ const SAVED_MS = 1_500;
 const BEHIND = "[data-design-selection-settling], [data-design-inspector-behind]";
 const LONGEST_WAIT_MS = 250;
 
+/** A list that a press closes is gone after its motion. */
+const LIST_CLOSED_MS = 200;
+
 /** Openings the canvas already made room for. */
 const settledIn = new WeakSet<DesignCardState>();
 
@@ -127,7 +130,16 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
       // A choice in one of the card's menus, outside its tree, is a press too.
       heldUntil = event.button === 0 && (element.contains(target) || hasOpenPart(element) && !canvas.contains(target)) ? Infinity : 0;
     };
-    const release = () => { if (heldUntil) heldUntil = performance.now() + SAVED_MS; };
+    let keys = 0;
+    const release = () => {
+      if (!heldUntil) return;
+      heldUntil = performance.now() + SAVED_MS;
+      // Lists and names leave the keyboard nowhere, where no key would be heard.
+      window.clearTimeout(keys);
+      keys = window.setTimeout(() => {
+        if (document.activeElement === document.body && !hasOpenPart(element)) canvas.focus({ preventScroll: true });
+      }, LIST_CLOSED_MS);
+    };
     const leave = () => { if (!held() && !inUse(element)) place(); };
     window.addEventListener("pointerdown", press, true);
     element.addEventListener("pointerleave", leave);
@@ -144,6 +156,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     return () => {
       stopRest();
       stopWaiting();
+      window.clearTimeout(keys);
       caughtUp.disconnect();
       sizes.disconnect();
       window.removeEventListener("pointerdown", press, true);

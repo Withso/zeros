@@ -7,6 +7,7 @@ import { getLastInputModality } from "../../shared/ui/overlay-focus";
 import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
 import { PanelHeader, PanelHeaderTitle, PopoverPages } from "../../shared/ui/primitives";
 import { observeDesignCanvasPaint } from "./design-canvas-camera";
+import { designFullPanelOf } from "./design-canvas-insets";
 import type { DesignViewport } from "./design-canvas-math";
 import {
   DESIGN_CARD_WIDTH, designCanvasOf, designCardCanvas, designCardMovesAtOnce, designSurfaceAround, hideDesignCard, showDesignCard, type DesignCardSurface,
@@ -25,11 +26,15 @@ import { DesignTokenCatalogContext, useDesignFrameTokenCatalog } from "./design-
 import { DESIGN_FONT_WEIGHTS, FontFamilyField } from "./design-typography-editor";
 import { designTokenOf, type DesignWordChange, type DesignWordProperty } from "./design-word-styles";
 import { useDesignWordsStore, type DesignWordsCardKeys, type DesignWordsEdit } from "./state/design-words";
+import { useDesignWorkspaceUiStore } from "./state/design-workspace-ui";
 
 /** The camera is at rest when it was still for this long, as for the tools. */
 const REST_MS = 300;
 const SIZE_TOKENS = designTokenFieldTypes("font-size");
 const never = () => () => {};
+/** Where Tab stops in the card, in order. */
+const stopsOf = (card: Element | null) => [...card?.querySelectorAll<HTMLElement>("button, input, [tabindex]") ?? []]
+  .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.checkVisibility());
 
 /** What a person marks in a text gets the card its layer has otherwise, with
  * only what single words can have. It goes when typing goes on. */
@@ -49,10 +54,11 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
   const elementRef = useRef<HTMLDivElement>(null), rowsRef = useRef<HTMLDivElement>(null);
   const [pages, setPages] = useState<HTMLElement | null>(null);
   const catalog = useDesignFrameTokenCatalog(workspaceId, frame);
+  const inPanel = useDesignWorkspaceUiStore((state) => state.byWorkspace[workspaceId]?.propertiesOpen === true);
 
   /** Where the keyboard and the last press are; lists opened from the card
    * hang elsewhere in the page, so only React knows that they are its own. */
-  const at = useRef({ within: false, pressed: false, holding: false, chose: false });
+  const at = useRef({ within: false, pressed: false, holding: false, chose: false, goesOn: false, closes: false });
   const hasOpenPart = () => !!elementRef.current?.querySelector('[aria-expanded="true"]');
 
   /** Typing goes on where it was, unless a value is still being written. */
@@ -64,18 +70,27 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
   const settleFocus = useLatestCallback(() => {
     const element = document.activeElement;
     if (at.current.within || element === field.element || !document.hasFocus()) return;
-    if (element && element !== document.body || !at.current.pressed && getLastInputModality() !== "keyboard") edit.leave();
-    else field.focus();
+    // A press that closes a list only closes the list.
+    const stays = at.current.pressed || at.current.closes || getLastInputModality() === "keyboard";
+    if (stays && (!element || element === document.body)) return field.focus();
+    const canvas = designCanvasOf(designSurfaceAround(elementRef.current));
+    edit.leave();
+    if (!element || element === document.body) canvas?.focus({ preventScroll: true });
   });
   useLayoutEffect(() => {
     const state = at.current, stop = new AbortController(), { signal } = stop;
     const card: DesignWordsCardKeys = {
       focused: () => state.within,
       takes: (to) => state.pressed || state.within || to instanceof Node && elementRef.current?.contains(to) === true,
-      enter: () => elementRef.current?.querySelector<HTMLElement>('button:not([tabindex="-1"]), input')?.focus(),
+      enter: () => stopsOf(elementRef.current)[0]?.focus(),
     };
     edit.card = card;
-    window.addEventListener("pointerdown", () => { state.pressed = false; }, { capture: true, signal });
+    window.addEventListener("pointerdown", ({ target }) => {
+      const own = target instanceof Element && (elementRef.current?.contains(target) || !!target.closest("[data-radix-popper-content-wrapper]"));
+      Object.assign(state, { pressed: false, goesOn: !own, closes: !own && hasOpenPart() });
+      // What is typed in a value is for the words marked now, not for the place that is pressed.
+      if (!own && state.within && document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+    }, { capture: true, signal });
     for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, () => {
       if (!state.holding) return;
       state.holding = false;
@@ -99,7 +114,24 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
     const element = elementRef.current, surface = designSurfaceAround(element), canvas = designCanvasOf(surface);
     const world = canvas?.querySelector<HTMLDivElement>("[data-design-canvas-world]");
     if (!active || !element || !canvas || !world) return;
-    const measure = designCardCanvas(workspaceId, canvas, frameBounds);
+    const measure = designCardCanvas(workspaceId, canvas, frameBounds), panel = inPanel ? designFullPanelOf(surface) : null;
+    if (panel) {
+      // A card or the panel, never both: here the words have the panel's own place.
+      const cover = () => {
+        const { x, y, width, height } = measure.inCanvas(panel);
+        Object.assign(element.style, { transform: `translate(${x}px, ${y}px)`, width: `${width}px`, height: `${height}px` });
+        element.style.setProperty("--design-card-room", `${height}px`);
+      };
+      cover();
+      element.removeAttribute("data-entering");
+      showDesignCard(element);
+      const sizes = new ResizeObserver(cover);
+      for (const target of [panel, canvas]) sizes.observe(target);
+      return () => {
+        sizes.disconnect();
+        Object.assign(element.style, { width: "", height: "" });
+      };
+    }
     const place = () => {
       const text = measure.inCanvas(field.element), rect = measure.frame(frame) ?? text, room = measure.area();
       element.style.setProperty("--design-card-room", `${Math.max(0, room.bottom - room.top)}px`);
@@ -132,7 +164,7 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
       stopCamera();
       sizes.disconnect();
     };
-  }, [active, field, frame, frameBounds, workspaceId, zoomActionsRef]);
+  }, [active, field, frame, frameBounds, inPanel, workspaceId, zoomActionsRef]);
 
   const change = (property: DesignWordProperty, value: string): DesignWordChange => {
     const token = designTokenOf(value);
@@ -142,6 +174,8 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
   const write = (property: DesignWordProperty) => (value: string) => {
     if (value === DESIGN_MIXED_VALUE) return;
     field.style(change(property, value));
+    // The keyboard is on its way to somewhere else already.
+    if (at.current.goesOn) return;
     at.current.chose = true;
     requestAnimationFrame(backToText);
   };
@@ -179,9 +213,17 @@ function ShownWordsCard({ workspaceId, active, zoomActionsRef, frameBounds, edit
         at.current.within = false;
         window.setTimeout(settleFocus);
       }}
+      onKeyDownCapture={(event: KeyboardEvent) => { at.current.goesOn = event.key === "Tab"; }}
       onKeyDown={(event: KeyboardEvent) => {
         event.stopPropagation();
         if (event.defaultPrevented) return;
+        if (event.key === "Tab") {
+          const stops = stopsOf(event.currentTarget);
+          if (event.target !== (event.shiftKey ? stops[0] : stops.at(-1))) return;
+          event.preventDefault();
+          field.focus();
+          return;
+        }
         if (event.key !== "Escape" || event.target instanceof HTMLInputElement || hasOpenPart()) return;
         event.preventDefault();
         field.focus();

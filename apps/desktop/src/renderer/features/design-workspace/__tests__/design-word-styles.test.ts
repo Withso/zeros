@@ -78,6 +78,33 @@ describe("styling single words", () => {
       `<span style="color: blue">one </span><span data-oid="s" style="color: red"><em data-oid="e" style="color: blue">two</em></span> three`);
   });
 
+  it("gives a value to the element around the words, whatever lies in it", () => {
+    const text = open(`One <span data-oid="s" id="day" style="font-size: 40px">two <strong data-oid="b">three</strong></span> four`,
+      { s: { fontSize: "40px" }, b: { fontWeight: "700" } });
+    expect(html(style(text, "two three", "color", "navy"))).toBe(
+      `One <span data-oid="s" id="day" style="font-size: 40px; color: navy">two <strong data-oid="b">three</strong></span> four`);
+    // The bold word has a size of its own, so the element around it can't say one for both.
+    const large = { ...text, styles: { ...text.styles, b: { fontWeight: "700", fontSize: "48px" } } };
+    expect(html(style(large, "two three", "font-size", "32px"))).toBe(
+      `One <span data-oid="s" id="day" style="font-size: 32px">two <strong data-oid="b"><span style="font-size: 32px">three</span></strong></span> four`);
+  });
+
+  it("takes the line off some words of a text that has it as a whole", () => {
+    const all = press(open(`One <b data-oid="b">two</b> three`, { b: { fontWeight: "700" } }), "One two three", "text-decoration");
+    expect(all.layer).toEqual({ "text-decoration": { value: "underline", painted: "underline" } });
+    const some = press(all, "two", "text-decoration");
+    expect(some.layer).toEqual({});
+    expect(html(some)).toBe(`<u>One </u><b data-oid="b">two</b><u> three</u>`);
+    expect([look(some, "two"), look(some, "One")].map((words) => words["text-decoration"].value)).toEqual(["none", "underline"]);
+    expect(html(press(some, "two", "text-decoration"))).toBe(`<u>One </u><b data-oid="b"><u>two</u></b><u> three</u>`);
+    const dotted: DesignWordBase = { ...base, look: { ...base.look, "text-decoration": "underline dotted red" }, written: { "text-decoration": "underline dotted red" } };
+    const own = press(open("One two"), "two", "text-decoration", dotted);
+    expect(html(own)).toBe(`<span style="text-decoration: underline dotted red">One </span>two`);
+    expect(own.layer).toEqual({ "text-decoration": { value: "none", painted: "none" } });
+    // A style that is not free to change keeps its line.
+    expect(html(press(open("One two"), "two", "text-decoration", { ...dotted, fixed: true }))).toBe("One two");
+  });
+
   it("leaves a style that single values can't be taken out of", () => {
     const text = open(`One <span data-oid="s" style="color: red !important">two</span> three`, { s: { color: "red" } });
     expect(html(style(text, "two", "font-size", "32px"))).toBe(`One <span data-oid="s" style="color: red !important"><span style="font-size: 32px">two</span></span> three`);
