@@ -99,6 +99,14 @@ export async function runDesignDoubleClickSelectionSmoke({ page, check }) {
   await expect(editor).toHaveCount(0);
   await expect(heading).toHaveCSS("text-align", "end");
   check("a value changed right after typing saves both, and the text is shown by its frame again", (await heading.innerText()).endsWith(" Now"), await heading.innerText());
+  await doubleClick();
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" and");
+  for (const side of ["left", "center", "right"]) await page.getByLabel(`Align text ${side}`).click();
+  await expect(editor).toHaveCount(0);
+  await expect(heading).toHaveCSS("text-align", "end");
+  check("so do several values one after the other", (await heading.innerText()).endsWith(" Now and"), await heading.innerText());
 
   await open("?layoutGestures");
   await page

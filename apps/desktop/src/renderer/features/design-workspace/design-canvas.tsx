@@ -334,6 +334,7 @@ import {
   createDesignFrameAndRefresh,
   designFoundationCache,
   designFoundationKey,
+  designFrameVersionHolds,
   designFrameVersionSince,
   designWorkspaceSnapshotCache,
   duplicateDesignFrameCached,
@@ -2648,10 +2649,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         'iframe[data-design-document-buffer="displayed"]',
       );
       // A style on all of the text is taken over by the document in place.
-      const kept = edit.kind === "existing" && edit.runtime !== null && designFrameRuntime(workspaceId, edit.frame) === edit.runtime;
-      if (
-        displayed?.dataset.designDocumentSourceVersion !== sourceVersion
-      ) {
+      const kept = edit.kind === "existing" && edit.runtime !== null && designFrameRuntime(workspaceId, edit.frame!) === edit.runtime;
+      const holds = (version?: string) => designFrameVersionHolds(workspaceId, edit.frame!, edit.sourceVersion!, version);
+      if (!holds(displayed?.dataset.designDocumentSourceVersion) && !(kept && holds(edit.runtime?.sourceVersion))) {
         return false;
       }
       settled = true;
