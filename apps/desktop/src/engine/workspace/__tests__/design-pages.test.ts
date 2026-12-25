@@ -267,6 +267,35 @@ describe("page operations through WorkspaceService", () => {
     }
   });
 
+  it("keeps the edits of all frames undoable when a large frame gets several new titles", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const files: string[] = [];
+    for (const title of ["Large", "Small"]) files.push((await call("design.frame.create", { title }) as { frame: { file: string } }).frame.file);
+    const [large, small] = files as [string, string];
+    const read = async () => Promise.all(files.map(file => readFile(path.join(root, initial.directory, file), "utf8")));
+    for (const file of files) await writeFile(path.join(root, initial.directory, file),
+      `<!doctype html><html><head><title>Frame</title></head><body><main data-oid="root"><p data-oid="text">Hello</p>${file === large ? `<!--${"x".repeat(1_000_000)}-->` : ""}</main></body></html>`);
+    const style = async (frame: string, color: string) => {
+      const { summary } = await call("design.foundation.open", { frame }) as { summary: { documentId: string; revision: string } };
+      await call("design.transaction.apply", { frame, transaction: { schemaVersion: 1, transactionId: `style-${color}`, documentId: summary.documentId, baseRevision: summary.revision,
+        actor: { kind: "human", id: "person" }, intent: "Style", createdAt: Date.now(), operations: [{ operationId: `color-${color}`, type: "node.set-styles", nodeId: "text", styles: { color }, scope: "auto", responsiveContext: "base", stateContext: "default" }] } });
+    };
+    const steps = [await read()];
+    for (const edit of [() => style(small, "red"), () => style(large, "blue"),
+      ...["One", "Two", "Three"].map(title => () => call("design.frame.rename", { frame: large, title })), () => style(large, "green")]) {
+      await edit();
+      steps.push(await read());
+    }
+    for (const before of steps.slice(0, -1).reverse()) {
+      await call("design.history.undo");
+      expect(await read()).toEqual(before);
+    }
+    for (const after of steps.slice(1)) {
+      await call("design.history.redo");
+      expect(await read()).toEqual(after);
+    }
+  });
+
   it("keeps history selection on an empty affected page when another page still has frames", async () => {
     const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
     await call("design.frame.create", { title: "First", pageId: initial.pages[0]!.id });

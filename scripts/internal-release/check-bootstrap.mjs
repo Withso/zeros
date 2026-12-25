@@ -16,7 +16,7 @@ const dir = mkdtempSync(join(realpathSync.native(windows ? tmpdir() : "/tmp"), "
 const home = join(dir, "O'Brien 測試");
 const source = join(dir, "signed build");
 const key = join(dir, "issuer.pub");
-const base = join(home, ".local-zeros"), install = join(base, "install");
+const base = join(home, ".local-zeros-dev"), install = join(base, "install");
 const signer = generateKeyPairSync("ed25519").privateKey;
 const input = signer.export({ type: "pkcs8", format: "pem" });
 const shell = windows ? join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe") : "/bin/sh";
@@ -85,7 +85,7 @@ try {
   const both = await Promise.all([launch(origin), launch(origin)]);
   assert.equal(both.filter(r => r.output.startsWith("Installed ")).length, 1, JSON.stringify(both));
   assert.ok(both.every(r => /Installed |Reused |in progress/.test(r.output)));
-  assert.deepEqual(readdirSync(home), [".local-zeros"]);
+  assert.deepEqual(readdirSync(home), [".local-zeros-dev"]);
   assert.deepEqual(readdirSync(base), ["install"]);
   const command = join(install, windows ? "zeros.ps1" : "zeros");
   const cli = args => spawnSync(windows ? shell : command, [...(windows ? ["-NoProfile", "-File", command] : []), ...args], options);

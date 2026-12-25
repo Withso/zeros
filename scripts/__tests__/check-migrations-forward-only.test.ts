@@ -1,9 +1,14 @@
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 import {
   releaseBranchOf,
   validateForwardOnly,
   validateInternal,
   validateReleasePrefix,
+  writeWithImports,
 } from "../check-migrations-forward-only.mts";
 
 const m = (version: number, up = `CREATE TABLE t${version} (id INTEGER);`) => ({ version, name: `m${version}`, up });
@@ -55,5 +60,25 @@ describe("release branch detection", () => {
     expect(releaseBranchOf({ GITHUB_REF_NAME: "main" }, "release/0.1.31")).toBeNull();
     expect(releaseBranchOf({}, "release/0.1.31")).toBe("release/0.1.31");
     expect(releaseBranchOf({}, "feature/release/0.1.31")).toBeNull();
+  });
+});
+
+describe("main's ladder beside the checkout", () => {
+  it("comes with the files it imports, so that it can be loaded there", () => {
+    const main: Record<string, string> = {
+      "db/migrations.ts": `import type Database from "better-sqlite3";\nimport type { Row } from "./rows";\nimport { neededStep } from "./backup";\nimport {\n  up,\n} from "../sql";\n`,
+      "db/backup.ts": `import path from "node:path";\nimport { up } from "./migrations";\n`,
+      "sql/index.ts": "export const up = 1;\n",
+      "db/rows.ts": "export type Row = 1;\n",
+    };
+    const dir = mkdtempSync(join(tmpdir(), "zeros-mig-test-"));
+    try {
+      expect(writeWithImports("db/migrations.ts", dir, (path) => main[path] ?? null)).toBe(true);
+      expect((readdirSync(dir, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).sort())
+        .toEqual(["db/backup.ts", "db/migrations.ts", "sql/index.ts"]);
+      expect(writeWithImports("gone.ts", dir, () => null)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
