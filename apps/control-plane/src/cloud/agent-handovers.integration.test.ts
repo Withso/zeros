@@ -105,6 +105,21 @@ describe.skipIf(!url)("work that an agent on the person's own computer hands to 
     expect((await outbox(known.handoverId))[0].payload).toMatchObject({ agentId: "claude", model: "claude-opus-5-5[1m]" });
   });
 
+  it("takes an effort only for the model that is named with it, by a name that the model has, and says which there are", async () => {
+    await ready();
+    const before = await everything(), goals = (to: object) => [toNew(to), { ...toNew(to), workspace: { kind: "existing", workspaceId: f.workspace.id } }];
+    for (const [to, said] of [
+      [{ model: "claude-opus-5-5[1m]", effort: "highest" }, '"claude-opus-5-5[1m]" in Cloud has no effort "highest". It has: low, medium, high, xhigh, max, ultracode. Without an effort it takes its default.'],
+      [{ model: "claude-haiku-4-5", effort: "high" }, '"claude-haiku-4-5" in Cloud has no effort to choose. Leave it out, and it takes its default.'],
+      [{ model: null, effort: "high" }, "Claude in Cloud takes an effort only for a model that is named with it. Name the model too, or leave the effort out."],
+    ] as const) for (const goal of goals(to)) for (const agreed of [false, true]) expect(await send(work({ to: goal }), agreed)).toMatchObject([409, { error: { code: "effort_unavailable", message: said } }]);
+    expect(await everything()).toEqual(before);
+    const known = work({ to: goals({ model: "claude-opus-5-5[1m]", effort: "ultracode" })[1] });
+    expect((await send(known))[1]).toMatchObject({ state: "ask" });
+    expect((await send(known, true))[1]).toMatchObject({ state: "queued" });
+    expect((await outbox(known.handoverId))[0].payload).toMatchObject({ model: "claude-opus-5-5[1m]", effort: "ultracode" });
+  });
+
   it("makes a new workspace once, whole or not at all", async () => {
     const head = await ready(), handover = work({ to: toNew({ workspace: { kind: "new", name: "Launch benchmarks", baseBranch: null } }) });
     head.mockRejectedValueOnce(new Error("GitHub is away"));
