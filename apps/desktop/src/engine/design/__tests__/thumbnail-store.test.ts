@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { designPrivateStorageDirectory } from "../metadata-storage";
 import {
   currentDesignThumbnailPipeline,
+  designThumbnailSiblings,
   noteDesignThumbnailPipeline,
+  readDesignThumbnailVersion,
   readStoredDesignThumbnail,
   resetDesignThumbnailStoreForTests,
   settleDesignThumbnailStoreForTests,
@@ -69,6 +71,42 @@ describe("Design thumbnail store", () => {
     expect(await readdir(outside)).toEqual([]);
     await writeFile(path.join(outside, `128-light-_~${v("1")}~${"0".repeat(16)}.png`), picture(1, 1));
     expect(await readStoredDesignThumbnail(workspace, "design_a", "frame_2", light)).toBeNull();
+  });
+
+  it("takes the picture of exactly this version from another workspace, and keeps it here", async () => {
+    const [first, second] = [path.join(data, "first"), path.join(data, "second")];
+    await storeDesignThumbnail(first, "design_a", "frame_1", light, { sourceVersion: v("1"), pipeline: "p:1", bytes: picture(128, 81) });
+    await storeDesignThumbnail(second, "design_a", "frame_1", light, { sourceVersion: v("2"), pipeline: "p:1", bytes: picture(128, 82) });
+    await storeDesignThumbnail(second, "design_b", "frame_9", light, { sourceVersion: v("1"), pipeline: "p:1", bytes: picture(128, 83) });
+    const siblings = await designThumbnailSiblings(workspace, "design_a");
+    expect(siblings).toHaveLength(2);
+    expect(await designThumbnailSiblings(first, "design_a")).toHaveLength(1);
+    expect(await designThumbnailSiblings(workspace, "../design_a")).toEqual([]);
+    const read = (sourceVersion: string, pipeline = "p:1", variant = light) =>
+      readDesignThumbnailVersion(workspace, "design_a", "frame_1", variant, { sourceVersion, pipeline }, siblings);
+    expect(await read(v("3"))).toBeNull();
+    expect(await read(v("1"), "p:2")).toBeNull();
+    expect(await read(v("1"), "p:1", { ...light, maxDimension: 64 })).toBeNull();
+    expect(await readStoredDesignThumbnail(workspace, "design_a", "frame_1", light)).toBeNull();
+    expect(await read(v("1"))).toMatchObject({ sourceVersion: v("1"), pipeline: "p:1", height: 81 });
+    // The workspace that had one is asked first for the next frame.
+    expect(siblings[0]).toBe(path.join(designPrivateStorageDirectory(first), "thumbnails", "design_a"));
+    await rm(designPrivateStorageDirectory(first), { recursive: true });
+    expect(await read(v("1"))).toMatchObject({ height: 81 });
+  });
+
+  it("follows no link out of private storage to another workspace's picture", async () => {
+    const outside = path.join(data, "outside"), sibling = path.join(designPrivateStorageDirectory(path.join(data, "first")), "thumbnails", "design_a");
+    await storeDesignThumbnail(path.join(data, "first"), "design_a", "frame_1", light, { sourceVersion: v("1"), pipeline: "p", bytes: picture(1, 1) });
+    const [name] = await readdir(path.join(sibling, "frame_1"));
+    await mkdir(outside);
+    await writeFile(path.join(outside, name!), picture(1, 1));
+    await symlink(outside, path.join(sibling, "frame_2"));
+    await mkdir(path.join(sibling, "frame_3"));
+    await symlink(path.join(outside, name!), path.join(sibling, "frame_3", name!));
+    const siblings = await designThumbnailSiblings(workspace, "design_a");
+    for (const [frame, found] of [["frame_1", true], ["frame_2", false], ["frame_3", false], ["../design_a/frame_1", false]] as const)
+      expect(await readDesignThumbnailVersion(workspace, "design_a", frame, light, { sourceVersion: v("1"), pipeline: "p" }, siblings) !== null, frame).toBe(found);
   });
 
   it("names the last pipeline a capture reported as current, across a restart", async () => {

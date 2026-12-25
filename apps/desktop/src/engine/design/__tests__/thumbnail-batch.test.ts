@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -434,6 +434,31 @@ describe("batch Design thumbnails", () => {
       const hits = host("fixture");
       expect((await renderDesignThumbnails(root, input(frames.slice(0, 3)), { capture: hits })).pictures).toEqual(repeat.pictures);
       expect(hits).not.toHaveBeenCalled();
+    });
+
+    it("gives a new worktree the pictures of its repository, and draws only what changed there", async () => {
+      named("fixture");
+      const frames = await many(4), files = frames.map((frame) => frame.file);
+      const first = await renderDesignThumbnails(root, input(frames), { capture: host("fixture") });
+      const worktree = path.join(root, "worktree");
+      for (const name of [DESIGN_DIRECTORY_NAME, "styles"]) await cp(path.join(root, name), path.join(worktree, name), { recursive: true });
+      await writeFile(path.join(worktree, DESIGN_DIRECTORY_NAME, files[3]!), frame("changed", "hero m-2"));
+      const { catalogRevision } = await readDesignNavigationSnapshot(worktree);
+      const capture = host("fixture");
+      // A first opening knows no versions yet; later requests do.
+      const reply = await renderDesignThumbnails(worktree, { ...input(files.slice(1).map((file) => ({ file })) as never), catalogRevision }, { capture });
+      expect(reply.prepared?.map((entry) => entry.file)).toEqual(files.slice(1));
+      expect(capture.mock.calls.map(([request]) => request.items.length)).toEqual([1]);
+      expect(reply.pictures.slice(0, 2)).toEqual(first.pictures.slice(1, 3));
+      expect(reply.pictures.map((picture) => picture.file)).toEqual(files.slice(1));
+      const again = host("fixture");
+      expect((await renderDesignThumbnails(worktree, input(frames.slice(0, 3)), { capture: again })).pictures).toEqual(first.pictures.slice(0, 3));
+      expect(again).not.toHaveBeenCalled();
+      // A renderer whose pictures may look different draws its own.
+      named("other");
+      const other = host("other");
+      await renderDesignThumbnails(worktree, input(frames.slice(0, 1)), { capture: other });
+      expect(other).toHaveBeenCalledTimes(1);
     });
 
     it("prepares a frame sent without its version once, returning the record design.frames.prepare would", async () => {
