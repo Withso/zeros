@@ -58,6 +58,11 @@ export const RemoteArchivedWorkspaceSchema = z.strictObject({
   archivedAt: z.int().nonnegative(), mayRestore: z.boolean(),
 });
 export type RemoteArchivedWorkspace = z.infer<typeof RemoteArchivedWorkspaceSchema>;
+/** What the list has on top when it was asked for. */
+export const remoteArchivedList = {
+  archived: z.array(RemoteArchivedWorkspaceSchema).max(REMOTE_ARCHIVED_LIMIT).optional(),
+  archivedTruncated: z.literal(true).optional(),
+};
 
 export const REMOTE_ARCHIVE_FAILURES = {
   'archive-not-yours': 'Only the owner of this workspace or an administrator of this computer can archive or restore it.',

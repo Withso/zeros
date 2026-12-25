@@ -322,6 +322,8 @@ export function DesignStyleEditor({
     if (fillEmpty) showAddedFill("fill", save);
   };
 
+  const removeFill = () => commit(designPaintRemovalStyles("fill", details.authoredStyleProperties), "fill");
+
   // What the card leaves out is offered by the plus in its head.
   const rows = card && !only;
   const radiusMixed = designStyleMixed(selection, selectionCount, CORNERS.map(([, property]) => property));
@@ -375,14 +377,14 @@ export function DesignStyleEditor({
           <>
             {textLayer ? (
               <DesignCardRow label="Color">
-                <DesignColorField value={fillColor} label="Fill" property="color" disabled={disabled} {...fillToken} mixed={fillMixed}
+                <DesignColorField value={fillColor} label="Color" property="color" disabled={disabled} {...fillToken} mixed={fillMixed}
                   onPreview={(color) => preview({ color })} onCancelPreview={cancelPreview} onCommit={(color) => commit({ color }, "text fill")} />
               </DesignCardRow>
             ) : fillEmpty ? null : (
               <DesignCardRow label="Fill">
                 <DesignFillEditor color={fillColor} image={fillImage} editableImage={editableFillImage} {...fillToken}
                   position={styleValue(details, "background-position", "0% 0%")} size={styleValue(details, "background-size", "auto")}
-                  repeat={styleValue(details, "background-repeat", "repeat")} disabled={disabled} mixed={fillMixed}
+                  repeat={styleValue(details, "background-repeat", "repeat")} disabled={disabled} mixed={fillMixed} onRemove={() => void removeFill()}
                   onPreview={preview} onCancelPreview={cancelPreview} onCommit={(styles) => commit(styles, "fill")} />
               </DesignCardRow>
             )}
@@ -659,15 +661,7 @@ export function DesignStyleEditor({
               <InspectorIconButton
                 label="Remove fill"
                 disabled={disabled}
-                onClick={() =>
-                  commit(
-                    designPaintRemovalStyles(
-                      "fill",
-                      details.authoredStyleProperties,
-                    ),
-                    "fill",
-                  )
-                }
+                onClick={removeFill}
               >
                 <Minus />
               </InspectorIconButton>

@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
-import { RemoteChatQueues, type RemoteChatChoice, type RemotePromptAction } from "../remote-chat-queues";
+import { changedChoice, RemoteChatQueues, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction } from "../remote-chat-queues";
 
 const HOST = "host-1", CHAT = "chat-1", DEVICE = "device-1";
 const id = (n: number) => `55555555-5555-4555-8555-${String(n).padStart(12, "0")}`;
@@ -14,7 +14,7 @@ function setup(change: Partial<There> = {}, hasQueue = true) {
   const waiting = vi.fn(async (): Promise<RemoteChatQueue | null> => !hasQueue ? Promise.reject(new Error("not-available")) : ({ chatId: id(300), waiting: [...at.waiting], paused: at.paused, ...(at.choice && { choice: at.choice }), ...(at.waitsForOthers && { waitsForOthers: true }) }));
   const resume = vi.fn(async (): Promise<unknown> => { at.paused = null; return { resumed: true }; });
   const stop = vi.fn(async (_chat: string, _turn: string) => { at.paused = { reason: "stopped", by: { accountId: null, controllerId: DEVICE, name: null } }; });
-  const choose = vi.fn(async (_chat: string, change: Partial<RemoteChatChoice>) => { at.choice = { ...at.choice!, ...change }; });
+  const choose = vi.fn(async (_chat: string, change: RemoteChoiceChange) => { at.choice = changedChoice(at.choice!, change); });
   const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts, waiting, resume, turn: () => at.turn, stop, choose });
   const listener = vi.fn();
   const leave = queues.subscribe(CHAT, listener);
@@ -169,13 +169,34 @@ it("shows a chosen mode at once, sends only the last of several, and keeps what 
   await vi.waitFor(() => expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: null }));
 });
 
+it("keeps a model with its effort and speed, whatever else is chosen meanwhile", async () => {
+  const w = setup({ choice: { modeId: null, modelId: "opus", effort: "max", speed: "fast" } });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.choice).toBeDefined());
+  let answer!: () => void;
+  w.choose.mockImplementationOnce(() => new Promise<void>(resolve => { answer = resolve; }));
+  const first = w.queues.choose(CHAT, { modeId: "plan" });
+  void w.queues.choose(CHAT, { modelId: "opus", effort: "low", speed: "fast" });
+  void w.queues.choose(CHAT, { modelId: "opus", effort: null, speed: "off" });
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: "opus" });
+  answer();
+  await first;
+  // What was turned off is said too: its computer fills in the chat's own for what isn't.
+  expect(w.choose.mock.calls).toEqual([[CHAT, { modeId: "plan" }], [CHAT, { modelId: "opus", effort: null, speed: "off" }]]);
+  await w.queues.choose(CHAT, { modelId: "opus", effort: "high", speed: "ultrafast" });
+  await w.queues.choose(CHAT, { modeId: null });
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: null, modelId: "opus", effort: "high", speed: "ultrafast" });
+  // Another model starts without them.
+  await w.queues.choose(CHAT, { modelId: null });
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: null, modelId: null });
+});
+
 it("goes back to what the host has when it refuses a choice, or its answer is lost", async () => {
   const w = setup({ choice: DEFAULTS });
   await vi.waitFor(() => expect(w.queues.view(CHAT)?.choice).toEqual(DEFAULTS));
   w.choose.mockRejectedValueOnce(new Error("refused"));
   await expect(w.queues.choose(CHAT, { modelId: "gone" })).rejects.toThrow("refused");
   expect(w.queues.view(CHAT)!.choice).toEqual(DEFAULTS);
-  w.choose.mockImplementationOnce(async (_chat, change) => { w.at.choice = { ...DEFAULTS, ...change }; throw new Error("no answer"); });
+  w.choose.mockImplementationOnce(async (_chat, change) => { w.at.choice = changedChoice(DEFAULTS, change); throw new Error("no answer"); });
   await expect(w.queues.choose(CHAT, { modeId: "plan" })).rejects.toThrow("no answer");
   await vi.waitFor(() => expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: null }));
 });

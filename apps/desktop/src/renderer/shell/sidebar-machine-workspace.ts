@@ -13,6 +13,7 @@ type MachineRow = {
   github: string | null;
   /** Its own name on that computer, for a row no project here stands for. */
   repository: { key: string; name: string };
+  archivedAt?: number;
 };
 /** `workspace`: the same row as the shared sidebar row reads it. */
 export type MachineWorkspace = MachineRow & { machine: RemoteMachine; projectId: string | null; workspace: Workspace };
@@ -21,6 +22,8 @@ export interface MachineWorkspaceList {
   accountId: string;
   organizationId: string | null;
   rows: readonly MachineRow[];
+  /** Those that this person may restore. */
+  archived?: readonly MachineRow[];
   activeKey?: string;
   onOpen(key: string): void;
 }
@@ -55,7 +58,7 @@ export function machineRows(source: MachineWorkspaceList | undefined, machines: 
     const machine = byHost.get(target.hostId);
     if (!machine || machine.pairing !== row.pairing) continue;
     known.set(row.key, known.has(row.key) ? null : { ...row, machine, projectId: projectOf.get(repositoryOriginKey(row.github) ?? "") ?? null,
-      workspace: { ...remoteWorkspaceRow(target, { title: row.label, branch: row.branch, status: row.status }), lastActiveAt: row.updatedAt } });
+      workspace: { ...remoteWorkspaceRow(target, { title: row.label, branch: row.branch, status: row.status }), lastActiveAt: row.updatedAt, archivedAt: row.archivedAt ?? null } });
   }
   return [...known.values()].filter(row => row !== null);
 }

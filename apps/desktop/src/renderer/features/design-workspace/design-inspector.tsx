@@ -58,6 +58,7 @@ import {
   PanelHeader,
   PanelHeaderActions,
   PanelHeaderTitle,
+  PopoverPages,
   ScrollArea,
   Select,
   SelectContent,
@@ -145,6 +146,7 @@ import {
 } from "./design-style-provenance";
 import {
   DesignCardContext,
+  DesignCardPagesContext,
   DesignCardRow,
   InspectorGlyph,
   InspectorSection,
@@ -1461,23 +1463,39 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
     () => (details && !options?.geometry && !options?.percentage ? designLengthBasis(details, property, displayedValue) : undefined),
     [details, displayedValue, options?.geometry, options?.percentage, property],
   );
-  // As in a design tool, pointing at a padding or gap field shows that space
-  // on the canvas; the field's own state is untouched.
+  // As in a design tool, pointing at a padding, gap or radius field shows that
+  // space or corner on the canvas; the field's own state is untouched.
   const linkedKey = options?.linkedProperties?.join(" ") ?? "";
   const spaces = useMemo(
     () => [property, ...(linkedKey ? linkedKey.split(" ") : [])].filter((name) =>
-      name.startsWith("padding-") || name === "row-gap" || name === "column-gap"),
+      name.startsWith("padding-") || name.endsWith("-radius") || name === "row-gap" || name === "column-gap"),
     [linkedKey, property],
   );
   const emphasisKey = designLayoutToolsKey(workspaceId, frame, nodeId);
   const [emphasisOwner] = useState(() => ({}));
-  const pointedRef = useRef({ hovered: false, focused: false });
-  const point = (change: Partial<{ hovered: boolean; focused: boolean }>) => {
+  const pointedRef = useRef({ hovered: false, focused: false, pressed: false });
+  const point = (change: Partial<{ hovered: boolean; focused: boolean; pressed: boolean }>) => {
     Object.assign(pointedRef.current, change);
-    const { hovered, focused } = pointedRef.current;
-    emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, active && (hovered || focused) ? spaces : null);
+    const { hovered, focused, pressed } = pointedRef.current;
+    emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, active && (hovered || focused || pressed) ? spaces : null);
   };
-  useEffect(() => () => emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, null), [emphasisKey, emphasisOwner]);
+  const letGoRef = useRef<(() => void) | null>(null);
+  /** Pulling a value takes the pointer off its field. */
+  const hold = () => {
+    letGoRef.current?.();
+    const release = () => { letGoRef.current?.(); point({ pressed: false }); };
+    const ends = ["pointerup", "pointercancel", "blur"] as const;
+    for (const end of ends) window.addEventListener(end, release);
+    letGoRef.current = () => {
+      letGoRef.current = null;
+      for (const end of ends) window.removeEventListener(end, release);
+    };
+    point({ pressed: true });
+  };
+  useEffect(() => () => {
+    letGoRef.current?.();
+    emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, null);
+  }, [emphasisKey, emphasisOwner]);
   useEffect(() => {
     if (!active) emphasizeDesignLayoutTools(emphasisKey, emphasisOwner, null);
   }, [active, emphasisKey, emphasisOwner]);
@@ -1564,6 +1582,7 @@ export const InspectorStyleField = React.memo(function InspectorStyleField({
       className="contents"
       onPointerEnter={() => point({ hovered: true })}
       onPointerLeave={() => point({ hovered: false })}
+      onPointerDown={hold}
       onFocus={() => point({ focused: true })}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) point({ focused: false });
@@ -1983,6 +2002,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     rememberDesignInspectorSelectionTab(tabPreferencesRef.current, key, tabSimilarityKeyRef.current, value);
     setTabPreference({ key, value });
   }, []);
+  const [cardPages, setCardPages] = useState<HTMLElement | null>(null);
   const inspectorRef = useRef<HTMLElement | null>(null);
   const inspectorId = workspaceId
     ? `design-style-panel-${workspaceId}`
@@ -4251,6 +4271,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
     <DesignCardContext.Provider value={card}>
+    <DesignCardPagesContext.Provider value={card ? cardPages : null}>
     <DesignAddableSections selectionKey={styleOwnerKey} active={card}>
     <aside
       ref={inspectorRef}
@@ -4262,6 +4283,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       data-design-inspector-behind={card && handed ? "" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
+      {card ? <PopoverPages ref={setCardPages} /> : null}
       <Tabs
         value={shownTab ?? "layers"}
         onValueChange={(value) => {
@@ -4514,6 +4536,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       </Tabs>
     </aside>
     </DesignAddableSections>
+    </DesignCardPagesContext.Provider>
     </DesignCardContext.Provider>
   );
 });

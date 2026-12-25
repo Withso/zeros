@@ -43,7 +43,7 @@ export const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).stric
 const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape;
 export const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, action: z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("list") }),
-  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId }),
+  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId, effort: PromptParams.effort, speed: PromptParams.speed }),
   z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
 ]) });
 export const HistoryArgs = z.discriminatedUnion("do", [

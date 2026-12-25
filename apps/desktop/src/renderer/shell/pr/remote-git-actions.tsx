@@ -14,9 +14,8 @@ import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
 import { newRemoteChoice, useIsNewRemoteChat } from "../../state/remote-new-chats";
 import { useOptionalAgentSessions } from "../../features/agent/sessions-hooks";
 import { agentForNewChat, readyAgents, startChoice, startRemoteChat } from "../../features/remote-hosts/new-remote-chat";
-import { useRemoteAgents } from "../../features/remote-hosts/remote-chat-controls";
+import { noAgentReady, sentChoice, useRemoteAgents } from "../../features/remote-hosts/offered-agents";
 import { refusalText } from "../../features/remote-hosts/remote-chat-words";
-import { noAgentReady } from "../../features/remote-hosts/remote-model-picker";
 import { useManagesAgents } from "../../features/remote-hosts/use-machine-page";
 import { selectActiveChatForFolder, selectMostRecentChatForFolder } from "../../state/workspace-store";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
@@ -150,12 +149,14 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
       if (text) {
         const parsed = chat && parseRemoteScopedId(chat);
         if (!chat || !parsed || remoteWorkspaceKey(parsed) !== id) return;
+        const provider = useWorkspaceStore.getState().chats.find(row => row.id === chat)?.agentId;
+        const its = starter ?? bridge.agentLists.view(parsed.hostId)?.agents.find(row => row.provider === provider) ?? null;
         const choice = isNew ? starter ? startChoice(starter, newRemoteChoice(chat)) : newRemoteChoice(chat) : bridge.queues.view(chat)?.choice;
         if (isNew && thread && starter) {
           await startRemoteChat(thread, starter, text, dispatch);
           void sessions?.hydrateChat(chat).catch(() => {});
         }
-        await bridge.queues.act(chat, { do: "save", operationId: crypto.randomUUID(), text, ...choice });
+        await bridge.queues.act(chat, { do: "save", operationId: crypto.randomUUID(), text, ...(choice && sentChoice(its, choice)) });
       } else if (action === "push") await gitPush({ workspaceId: id });
       else await gitPull({ workspaceId: id });
     } catch (error) {

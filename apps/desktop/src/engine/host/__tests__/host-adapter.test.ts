@@ -25,6 +25,7 @@ import {
   HostAdapter, HOST_IMPLEMENTED_OPERATIONS, hostDiagnosticCategory,
   type HostAnswerResponse, type HostDiagnostic, type HostDiffView, type HostEnginePort, type HostChatView, type RemoteHostEvent,
 } from "../adapter";
+import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../../agents/adapters/shared/constants";
 import { CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain } from "../../../../shared/remote-checkout-contract";
 import { TransferStopped } from "../publish-branch";
 import { HostWorkspaceBindings } from "../bindings";
@@ -4005,6 +4006,25 @@ describe("shared host turns", () => {
     await host.adapter.expirePending();
     await flush();
     expect(host.prompts()).toEqual(["first", "eligible"]);
+  });
+
+  it.each([
+    ["a person's Stop", "cancelled", async (host: Awaited<ReturnType<typeof sharedChat>>) => { await host.stop(teammate, host.turnId); }],
+    ["a person's Stop, who lost access right after", "cancelled", async (host: Awaited<ReturnType<typeof sharedChat>>) => {
+      const cancel = host.port.cancelTurn.bind(host.port);
+      vi.spyOn(host.port, "cancelTurn").mockImplementation(async input => { host.accounts.delete(ME); return cancel(input); });
+      await host.stop(me, host.turnId);
+    }],
+    ["an agent that ends by itself, as OpenCode after a No", "cancelled", async (host: Awaited<ReturnType<typeof sharedChat>>) => { host.finish(); }],
+    ["the agent's own look at a lost right", "interrupted", async (host: Awaited<ReturnType<typeof sharedChat>>) => { host.accounts.delete(ME); host.finish(); }],
+    ["a question without an answer", "interrupted", async (host: Awaited<ReturnType<typeof sharedChat>>) => { clock.now += PERMISSION_RESPONSE_TIMEOUT_MS; await host.adapter.expirePending(); }],
+    ["access that its person lost", "interrupted", async (host: Awaited<ReturnType<typeof sharedChat>>) => { host.accounts.delete(ME); await host.adapter.endTurnsWithoutAccess(); }],
+  ] as const)("says what ended a turn: %s", async (_what, stopReason, end) => {
+    const host = await sharedChat();
+    await end(host);
+    await flush();
+    expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries.filter(entry => entry.kind === "done"))
+      .toEqual([expect.objectContaining({ turnId: host.turnId, stopReason })]);
   });
 
   it("preserves an away pause even if the directory returns before anyone resumes", async () => {

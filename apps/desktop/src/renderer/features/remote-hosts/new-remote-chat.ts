@@ -25,7 +25,7 @@ export const startChoice = ({ startModeId }: Pick<RemoteAgentRow, "startModeId">
   choice.modeId === null && startModeId ? { ...choice, modeId: startModeId } : choice;
 
 /** Makes the chat on its computer, named by `title`. With one id it can be asked for again when no answer came. */
-export async function createRemoteChat(id: string, agentId: string, title: string | null, { modeId, modelId }: RemoteChatChoice, startModeId?: string): Promise<void> {
+export async function createRemoteChat(id: string, agentId: string, title: string | null, { modeId, ...model }: RemoteChatChoice, startModeId?: string): Promise<void> {
   const bridge = activeRemoteHostBridge(), chat = parseRemoteScopedId(id);
   if (!bridge || !chat) throw new RemoteRefusedError("feature-off");
   const target = { kind: "workspace" as const, hostId: chat.hostId, workspaceId: chat.workspaceId };
@@ -38,7 +38,7 @@ export async function createRemoteChat(id: string, agentId: string, title: strin
   if (modeId !== null) await change("AGENT_SET_MODE", { chatId: chat.id, modeId });
   // Nobody chose this one for the chat. Where it isn't allowed, as beside somebody untrusted, the chat asks.
   else if (startModeId) await change("AGENT_SET_MODE", { chatId: chat.id, modeId: startModeId }).catch(() => undefined);
-  if (modelId !== null) await change("AGENT_SET_MODEL", { chatId: chat.id, modelId });
+  if (model.modelId !== null) await change("AGENT_SET_MODEL", { chatId: chat.id, ...model });
   confirmNewRemoteChat(id);
 }
 

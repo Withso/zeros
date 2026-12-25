@@ -72,6 +72,97 @@
   pointer-events: none;
 }
 
+/* The new Design tab's corner points: each stands 16px inside its own corner
+ * on the screen, for every radius, and shows while the pointer is on what is
+ * selected. */
+.zd-design-corner-points {
+  opacity: 0;
+}
+
+:is([data-design-element-overlay], [data-design-frame]):hover > [data-design-corner-points],
+[data-design-frame]:hover [data-design-corner-points="frame"],
+.zd-design-corner-points:is([data-held], [data-pointed]),
+.zd-design-corner-points:has(:focus-visible) {
+  opacity: 1;
+}
+
+.zd-design-corner-point {
+  position: absolute;
+  margin: calc(6px * var(--design-canvas-inverse-zoom));
+  width: 20px;
+  height: 20px;
+  transform: scale(var(--design-canvas-inverse-zoom));
+  cursor: var(--design-radius-cursor, nwse-resize);
+  outline: 0;
+  /* Above the layer's own marks, as the older point. */
+  z-index: var(--z-dropdown);
+}
+
+.zd-design-corner-points[data-tight] > .zd-design-corner-point {
+  margin: calc(8px * var(--design-canvas-inverse-zoom));
+  width: 16px;
+  height: 16px;
+}
+.zd-design-corner-points[data-tight] > .zd-design-corner-point::before {
+  inset: 4px;
+}
+
+.zd-design-corner-point:is([data-design-radius-handle="top-right"], [data-design-radius-handle="bottom-left"]) {
+  cursor: var(--design-radius-nesw-cursor, nesw-resize);
+}
+
+:is([data-design-element-overlay], [data-design-frame]):hover > .zd-design-corner-points:not([data-reach]) > .zd-design-corner-point,
+[data-design-frame]:hover [data-design-corner-points="frame"]:not([data-reach]) > .zd-design-corner-point,
+.zd-design-corner-points:is([data-held], [data-pointed]):not([data-reach]) > .zd-design-corner-point {
+  pointer-events: auto;
+}
+
+.zd-design-corner-point::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: var(--design-selection-handle-fill);
+  box-shadow: 0 0 0 1px var(--design-selection-stroke);
+}
+
+.zd-design-corner-point:is([data-lit], :focus-visible)::before {
+  box-shadow: 0 0 0 2px var(--design-selection-stroke);
+}
+
+.zd-design-corner-point[data-pulled]::before {
+  background: var(--design-selection-stroke);
+  box-shadow: 0 0 0 1.5px var(--design-selection-handle-fill);
+}
+
+.zd-design-corner-value {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  background: var(--design-selection-label-bg);
+  color: var(--design-selection-label-fg);
+  pointer-events: none;
+}
+
+.zd-design-corner-points[data-tight] .zd-design-corner-value {
+  bottom: 18px;
+}
+
+.zd-design-corner-value:is(input) {
+  pointer-events: auto;
+}
+
+[data-design-camera-gesture] .zd-design-corner-points,
+.zd-design-corner-points[data-reach] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Option and Shift choose corners here, so distances step aside. */
+[data-design-frame]:has(.zd-design-corner-points[data-held]) [data-design-measure-overlay] {
+  display: none;
+}
+
 [data-design-workspace-surface],
 [data-design-theme-editor],
 [data-design-popover] {
@@ -1557,7 +1648,8 @@
     [data-design-spacing-hover-zone]:hover,
     .zd-design-padding-band:hover,
     .zd-design-inline-spacing-handle:hover,
-    .zd-design-inline-gap-handle:hover
+    .zd-design-inline-gap-handle:hover,
+    .zd-design-corner-points:not([data-busy]) > .zd-design-corner-point:hover
   )
   .zd-design-inline-spacing-line,
 [data-design-spacing-hover] .zd-design-inline-spacing-line,
@@ -1593,6 +1685,16 @@
   box-shadow:
     inset 0 0 0 1px var(--design-spacing-line-border),
     0 0 0 1px var(--design-gap-stroke);
+}
+
+/* Of many marks close together only one shows; its space still lights up. */
+[data-quiet] .zd-design-inline-spacing-line {
+  visibility: hidden;
+}
+
+/* The spaces of what holds the selection, while the card's rows point at them. */
+[data-design-pointed-spaces] * {
+  pointer-events: none;
 }
 
 /* The readout of a gap drag whose spaces reflow has removed for the moment. */
@@ -2290,6 +2392,27 @@
   max-height: calc(var(--design-card-room, 100vh) - 40px);
 }
 
+/* What one of its rows opens is a page in the place of all of them. */
+[data-design-card-page] {
+  --zd-field-rest: var(--bg2);
+}
+
+.zd-card-page {
+  max-height: calc(var(--design-card-room, 100vh) - 40px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.zd-popover.zd-card-page {
+  padding-top: 4px;
+}
+
+/* A list in a page leaves the page itself no reason to scroll. */
+.zd-card-list {
+  max-height: clamp(84px, calc(var(--design-card-room, 100vh) - 132px), 288px);
+  overscroll-behavior: contain;
+}
+
 .zd-card-rows {
   display: flex;
   flex-direction: column;
@@ -2404,6 +2527,13 @@
  * the number; one without has a small ruler in its box. */
 .zd-card-field > :is(.zd-card-name, .zd-card-value) {
   position: relative;
+}
+
+/* The whole row up to its value can be pulled, the space between them too. */
+.zd-card-field > .zd-card-name::after {
+  position: absolute;
+  inset: 0 -8px;
+  content: "";
 }
 
 .zd-card-field[data-design-pull="slider"] .zd-card-name,

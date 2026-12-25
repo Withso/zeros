@@ -9,7 +9,7 @@ import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
-import type { RemoteChatChoice, RemotePromptAction } from "../platform/bridge/remote-chat-queues";
+import { changedChoice, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction, type SentChoice } from "../platform/bridge/remote-chat-queues";
 import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
 import { setInternalFeatureEnabled } from "../features/settings/internal-features";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
@@ -44,7 +44,7 @@ const hosts = (): RemoteHostView[] => [{
 }];
 
 function act(action: RemotePromptAction) {
-  there.calls.push(`${action.do}${"text" in action ? `: ${action.text}${action.modeId === undefined ? "" : ` (${action.modeId}, ${action.modelId})`}` : ""}`);
+  there.calls.push(`${action.do}${"text" in action ? `: ${action.text}${action.modeId === undefined ? "" : ` (${[action.modeId, action.modelId, action.effort, action.speed].filter(value => value !== undefined).map(String).join(", ")})`}` : ""}`);
   if (action.do === "save") {
     const saved = there.mine.find(item => item.operationId === action.operationId);
     if (saved) saved.text = action.text;
@@ -57,17 +57,19 @@ function act(action: RemotePromptAction) {
   return view();
 }
 
-const query = new URLSearchParams(location.search), isNew = query.has("new");
+/** `before`: a computer that takes no effort and no speed yet. */
+const query = new URLSearchParams(location.search), isNew = query.has("new"), before = query.has("before");
+const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 4, "agents.list": 2, AGENT_SET_MODEL: 2 };
 const codex: RemoteAgentsList["agents"][number] = {
   provider: "codex", installed: { version: "1.4.0", supported: true }, runtime: { source: "installed", version: "1.4.0", supported: true },
-  signIn: "signed-in", allowed: true, unavailable: [], models: [{ id: "gpt", name: "GPT 6.1" }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "full", name: "Full access" }],
+  signIn: "signed-in", allowed: true, unavailable: [], models: [{ id: "gpt", name: "GPT 6.1", ...(!before && { efforts: ["low", "high"], speeds: ["fast", "ultrafast"] }) }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "full", name: "Full access" }],
 };
 const agents: RemoteAgentsList = {
   checkedAt: 1,
   agents: query.has("signed-out") ? [{ ...codex, signIn: "signed-out" }] : [...(isNew ? [codex, { ...codex, provider: "opencode" as const, signIn: "signed-out" as const }, { ...codex, provider: "antigravity" as const, allowed: false }] : []), {
     provider: "claude", installed: { version: "2.1.0", supported: true }, runtime: { source: "installed", version: "2.1.0", supported: true },
     signIn: "signed-in", allowed: true, unavailable: [],
-    models: [{ id: "opus", name: "Opus 5.6" }, { id: "sonnet", name: "Sonnet 5.6" }],
+    models: [{ id: "opus", name: "Claude Opus 5.6", ...(!before && { efforts: ["low", "medium", "high"], speeds: ["fast"] }) }, { id: "sonnet", name: "Claude Sonnet 5.6", ...(!before && { efforts: ["low", "high"] }) }],
     permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
   }],
 };
@@ -81,7 +83,7 @@ const commands = {
   } }),
   operations: async () => ok({
     operations: ["chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL"].map(operation => ({
-      operation, revision: operation === "chats.queue" ? 4 : 1, state: "available",
+      operation, revision: revisions[operation] ?? 1, state: "available",
     })),
   }),
   history: async () => ({ ok: false, reason: "not-available" }),
@@ -94,19 +96,19 @@ const commands = {
     ],
   }),
   answer: async (_host: string, _answer: unknown, response: unknown) => { there.calls.push(`answer: ${JSON.stringify(response)}`); return ok(); },
-  operate: async (_host: string, operation: string, _to: unknown, params: { modeId?: string; modelId?: string | null; chat?: { chatId: string; agentId: string } }) => {
-    const { modeId, modelId } = params;
+  operate: async (_host: string, operation: string, _to: unknown, params: Partial<SentChoice> & { chatId?: string; chat?: { chatId: string; agentId: string } }) => {
+    const { chatId: _, ...change } = params;
     if (params.chat) {
       there.calls.push(`${operation}: ${params.chat.agentId} ${params.chat.chatId}`);
       if (there.loseAnswer) return { ok: false, reason: "uncertain", operationId: id(31) };
       Object.assign(there, { hers: [], mine: [], paused: null, choice: { modeId: null, modelId: null } });
       return ok({ chat: params.chat });
     }
-    const chosen = operation === "AGENT_SET_MODE" ? { modeId } : operation === "AGENT_SET_MODEL" ? { modelId } : null;
+    const chosen = operation === "AGENT_SET_MODE" || operation === "AGENT_SET_MODEL" ? change as RemoteChoiceChange : null;
     there.calls.push(chosen ? `${operation}: ${JSON.stringify(chosen)}` : operation);
     if (chosen && there.refuseChoice) return { ok: false, reason: "failed", error: { code: "agent-choice-invalid", message: "" }, operationId: id(30) };
     if (chosen) {
-      Object.assign(there.choice, chosen);
+      there.choice = changedChoice(there.choice, chosen);
       return ok({ ...chosen, appliesTo: "next-turn" });
     }
     if (operation === "AGENT_CANCEL") there.paused = { reason: "stopped", by: by(DEVICE, "Arun") };

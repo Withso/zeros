@@ -188,7 +188,7 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     const permission = guest.events.find(e => e.kind === "permission" && e.turnId === turnId);
     if (permission?.kind !== "permission") throw new Error("Missing the running turn's permission");
     plane.publish({ members: plane.facts.members.filter(m => m.accountId !== guest.accountId) });
-    await expect.poll(() => owner.events.some(e => e.kind === "done" && e.turnId === turnId && e.stopReason === "cancelled"),
+    await expect.poll(() => owner.events.some(e => e.kind === "done" && e.turnId === turnId && e.stopReason === "interrupted"),
       { timeout: 10_000 }).toBe(true);
     expect((await second.answer({ destination: { hostId, workspaceId }, kind: "permission", turnId,
       requestId: permission.requestId, resolverEpoch: permission.resolverEpoch }, { decision: "allow" })).ok).toBe(false);

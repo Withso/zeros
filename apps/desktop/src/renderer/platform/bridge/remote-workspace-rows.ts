@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import type { RemoteChatView, RemoteHostView, RemoteWorkspaceView } from "./remote-host-bridge";
+import type { RemoteChatView, RemoteHostView, RemoteWorkspaceListing, RemoteWorkspaceView } from "./remote-host-bridge";
 
 const SavedChatsSchema = z.object({ chats: z.array(z.object({
   hostId: z.string(), workspaceId: z.string(), chatId: z.string(), savedAt: z.number(),
@@ -11,7 +11,7 @@ const SavedChatsSchema = z.object({ chats: z.array(z.object({
 /** As main keeps them: `name` is what the sidebar showed. */
 const NamedWorkspaceSchema = z.object({
   workspaceId: z.string(), name: z.string(), repository: z.object({ repositoryId: z.string(), name: z.string() }).strict(), github: z.string().nullable(),
-  projectId: z.string().nullable().optional(), status: z.string().optional(), updatedAt: z.number(),
+  projectId: z.string().nullable().optional(), status: z.string().optional(), updatedAt: z.number(), archivedAt: z.number().optional(),
 }).strict();
 export type NamedWorkspace = z.infer<typeof NamedWorkspaceSchema>;
 const NamedHostsSchema = z.object({ hosts: z.array(z.object({
@@ -41,14 +41,24 @@ export interface RemoteWorkspaceListRow extends Pick<RemoteWorkspaceView, "key" 
 
 /** What a computer says of a repository through any workspace of it. */
 export type RemoteRepositorySource = Pick<NamedWorkspace, "github" | "projectId">;
-type Listed = Omit<RemoteWorkspaceListRow, "saved" | "organizationId" | "pairing"> & RemoteRepositorySource;
+type Listed = Omit<RemoteWorkspaceListRow, "saved" | "organizationId" | "pairing"> & RemoteRepositorySource & { mayArchive?: boolean };
+type Archived = Listed & { archivedAt: number };
+/** One that this person may restore. */
+export type RemoteArchivedRow = Pick<RemoteWorkspaceListRow, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository" | "access" | "pairing" | "github" | "organizationId" | "updatedAt"> & { archivedAt: number };
 /** `asked`: what it offers, on this connection. A name that moves reads the rows again, not that. */
-interface Host { pairing: string; offers?: ReadonlySet<string>; asked?: boolean; rows?: Listed[]; reading?: Promise<void>; again?: boolean }
+interface Host {
+  pairing: string; offers?: ReadonlySet<string>; asked?: boolean; rows?: Listed[]; archived?: Archived[]; reading?: Promise<void>; again?: boolean;
+  /** Something was taken since this read began: it may still say what was before. */
+  outdated?: boolean;
+}
 
 const none: readonly RemoteWorkspaceListRow[] = [];
+const noneArchived: readonly RemoteArchivedRow[] = [];
 
-const nameOf = ({ workspaceId, title, branch, repository, github, projectId, status, updatedAt }: Listed): NamedWorkspace =>
-  ({ workspaceId, name: (title || branch).slice(0, NAME_LENGTH), repository, github, ...(projectId !== undefined && { projectId }), ...(status && { status: status.slice(0, NAME_LENGTH) }), updatedAt });
+const nameOf = ({ workspaceId, title, branch, repository, github, projectId, status, updatedAt, archivedAt }: Listed & { archivedAt?: number }): NamedWorkspace =>
+  ({ workspaceId, name: (title || branch).slice(0, NAME_LENGTH), repository, github, ...(projectId !== undefined && { projectId }), ...(status && { status: status.slice(0, NAME_LENGTH) }), updatedAt, ...(archivedAt !== undefined && { archivedAt }) });
+
+const liveNames = (named: NamedHost | undefined) => named?.workspaces.filter(row => row.archivedAt === undefined) ?? [];
 
 /**
  * The workspaces of every paired computer for the sidebar: as each computer
@@ -59,15 +69,19 @@ const nameOf = ({ workspaceId, title, branch, repository, github, projectId, sta
 export class RemoteWorkspaceRows {
   private readonly listeners = new Set<() => void>();
   private readonly hosts = new Map<string, Host>();
+  /** Archived from the click on, by key. What the computer says meanwhile may still be, or no longer be, what was before. */
+  private readonly leavingNow = new Map<string, Archived>();
   private saved: SavedChat[] = [];
   private named = new Map<string, NamedHost>();
   private savedReads = 0;
   private rows: readonly RemoteWorkspaceListRow[] | undefined;
+  private archivedRows: readonly RemoteArchivedRow[] | undefined;
 
   constructor(private readonly deps: {
     hosts(): Iterable<RemoteHostView>;
     connected(hostId: string): boolean;
-    list(hostId: string): Promise<RemoteWorkspaceView[]>;
+    /** `archived`: those too. Only asked of a computer that can archive. */
+    list(hostId: string, archived: boolean): Promise<RemoteWorkspaceListing>;
     /** The operations it announces. */
     offers(hostId: string): Promise<ReadonlySet<string>>;
     source(row: RemoteWorkspaceView): Promise<RemoteRepositorySource>;
@@ -92,10 +106,18 @@ export class RemoteWorkspaceRows {
     return this.rows ??= this.build();
   }
 
+  /** The archived ones that this person may restore, the last one first. The same array until something in it changes. */
+  archived(): readonly RemoteArchivedRow[] {
+    return this.archivedRows ??= this.buildArchived();
+  }
+
   /** A host's connection, pairing or grant changed. */
   hostsChanged(changed: readonly string[]): void {
     const paired = new Map([...this.deps.hosts()].map(host => [host.hostId, host]));
-    for (const [hostId, { pairing }] of this.hosts) if (paired.get(hostId)?.pairing !== pairing) this.hosts.delete(hostId);
+    for (const [hostId, { pairing }] of this.hosts) if (paired.get(hostId)?.pairing !== pairing) {
+      this.hosts.delete(hostId);
+      for (const [key, row] of this.leavingNow) if (row.hostId === hostId) this.leavingNow.delete(key);
+    }
     this.show();
     if (!this.listeners.size) return;
     for (const hostId of changed) {
@@ -110,6 +132,7 @@ export class RemoteWorkspaceRows {
   access(hostId: string, removed: readonly string[]): void {
     const host = this.hosts.get(hostId);
     if (host?.rows) host.rows = host.rows.filter(row => !removed.includes(row.workspaceId));
+    if (host?.archived) host.archived = host.archived.filter(row => !removed.includes(row.workspaceId));
     const named = this.named.get(hostId);
     if (named) named.workspaces = named.workspaces.filter(row => !removed.includes(row.workspaceId));
     this.show();
@@ -121,7 +144,10 @@ export class RemoteWorkspaceRows {
   /** The repository of a workspace whose computer offers this, as it said when it was last connected here. */
   offered(hostId: string, workspaceId: string, operation: string): string | null {
     const host = this.hosts.get(hostId);
-    return host?.offers?.has(operation) && host.rows?.find(row => row.workspaceId === workspaceId)?.repository.repositoryId || null;
+    if (!host?.offers?.has(operation)) return null;
+    const row = operation === "workspace.restore" ? host.archived?.find(row => row.workspaceId === workspaceId)
+      : host.rows?.find(row => row.workspaceId === workspaceId && (operation !== "workspace.archive" || row.mayArchive));
+    return row?.repository.repositoryId ?? null;
   }
 
   /** The computer took this name. */
@@ -134,8 +160,38 @@ export class RemoteWorkspaceRows {
     const host = this.hosts.get(hostId);
     if (!host?.rows) return;
     host.rows = host.rows.map(row => row.workspaceId === workspaceId ? { ...row, ...said } : row);
-    // A list on its way may still say the old one.
-    if (host.reading) host.again = true;
+    this.changed(hostId, host);
+  }
+
+  /** From the click on it shows as archived. What it returns says when it was, or null: it stays where it is. */
+  leaving(hostId: string, workspaceId: string): (archivedAt: number | null) => void {
+    const row = this.hosts.get(hostId)?.rows?.find(row => row.workspaceId === workspaceId);
+    if (!row) return () => {};
+    this.leavingNow.set(row.key, { ...row, archivedAt: this.deps.now() });
+    this.show();
+    return archivedAt => {
+      const now = this.leavingNow.get(row.key), host = this.hosts.get(hostId);
+      if (!now) return;
+      this.leavingNow.delete(row.key);
+      if (archivedAt === null || !host) return this.show();
+      host.rows = host.rows?.filter(row => row.workspaceId !== workspaceId);
+      host.archived = [{ ...now, archivedAt }, ...host.archived?.filter(row => row.workspaceId !== workspaceId) ?? []];
+      this.changed(hostId, host);
+    };
+  }
+
+  /** The computer brought it back. */
+  restored(hostId: string, workspaceId: string, branch: string): void {
+    const host = this.hosts.get(hostId), row = host?.archived?.find(row => row.workspaceId === workspaceId);
+    if (!host || !row) return;
+    const { archivedAt: _archivedAt, ...before } = row;
+    host.archived = host.archived!.filter(row => row.workspaceId !== workspaceId);
+    host.rows = [...host.rows?.filter(row => row.workspaceId !== workspaceId) ?? [], { ...before, branch, mayArchive: true, updatedAt: this.deps.now() }];
+    this.changed(hostId, host);
+  }
+
+  private changed(hostId: string, host: Host): void {
+    if (host.reading) host.again = host.outdated = true;
     this.keep(hostId);
     this.show();
   }
@@ -159,7 +215,7 @@ export class RemoteWorkspaceRows {
       host.again = true;
       return host.reading;
     }
-    host.again = false;
+    host.again = host.outdated = false;
     return host.reading = this.read(hostId, host).catch(() => {}).finally(() => {
       host.reading = undefined;
       if (host.again && this.hosts.get(hostId) === host) return this.refresh(hostId);
@@ -178,30 +234,41 @@ export class RemoteWorkspaceRows {
 
   private async read(hostId: string, host: Host): Promise<void> {
     // Kept by itself: its list may fail where this came, and it is asked only once.
+    const archives = () => !!host.offers?.has("workspace.archive"), archived = !!host.asked && archives();
     const offering = host.asked ? undefined : this.deps.offers(hostId).then(offers => { host.offers = offers; }, () => { host.asked = false; });
     host.asked = true;
-    const [listed] = await Promise.all([this.deps.list(hostId), offering]);
-    const before = new Map<string, { updatedAt: number }>((host.rows ?? this.namedOf(hostId)?.workspaces)?.map(row => [row.workspaceId, row]));
-    const known = new Map((host.rows ?? this.namedOf(hostId)?.workspaces)?.map(({ repository, github, projectId }) => [repository.repositoryId, { github, projectId }]));
+    const [{ workspaces: listed, archived: away }] = await Promise.all([this.deps.list(hostId, archived), offering]);
+    // Its rows show at once. That it also has archived ones is known only now.
+    if (!archived && archives()) host.again = true;
+    const last = host.rows ? [...host.archived ?? [], ...host.rows] : this.namedOf(hostId)?.workspaces ?? [];
+    const before = new Map<string, { updatedAt: number; mayArchive?: boolean }>(last.map(row => [row.workspaceId, row]));
+    const known = new Map(last.map(({ repository, github, projectId }) => [repository.repositoryId, { github, projectId }]));
     const asked = new Map<string, Promise<RemoteRepositorySource>>();
     for (const row of listed) {
       const { repositoryId } = row.repository;
       if (!asked.has(repositoryId)) asked.set(repositoryId, this.deps.source(row).catch(() => known.get(repositoryId) ?? { github: null }));
     }
     const seenAt = this.deps.now();
-    const rows = await Promise.all(listed.map(async ({ key, workspaceId, title, branch, status, repository, access }) => ({
-      key, hostId, workspaceId, title, branch, status, repository, ...(access && { access }), seenAt, ...await asked.get(repository.repositoryId)!,
+    const rows = await Promise.all(listed.map(async ({ key, workspaceId, title, branch, status, repository, access, mayArchive = before.get(workspaceId)?.mayArchive }) => ({
+      key, hostId, workspaceId, title, branch, status, repository, ...(access && { access }), ...(mayArchive && { mayArchive }), seenAt, ...await asked.get(repository.repositoryId)!,
       updatedAt: Math.max(this.deps.updatedAt(hostId, workspaceId), before.get(workspaceId)?.updatedAt ?? 0),
     })));
-    if (this.hosts.get(hostId) !== host || !this.deps.connected(hostId)) return;
+    // Nothing can be read of an archived one, so its repository is known by the others in it.
+    const gone = away && await Promise.all(away.filter(row => row.mayRestore).map(async ({ workspaceId, title, branch, repository, access, archivedAt }) => ({
+      key: remoteWorkspaceKey({ hostId, workspaceId }), hostId, workspaceId, title, branch, repository, ...(access && { access }), seenAt, archivedAt,
+      ...await asked.get(repository.repositoryId) ?? known.get(repository.repositoryId) ?? { github: null }, updatedAt: before.get(workspaceId)?.updatedAt ?? 0,
+    })));
+    if (host.outdated || this.hosts.get(hostId) !== host || !this.deps.connected(hostId)) return;
     host.rows = rows;
+    if (gone) host.archived = gone;
+    else if (!archives()) host.archived = undefined;
     this.keep(hostId);
     this.show();
   }
 
   private keep(hostId: string): void {
-    const rows = this.hosts.get(hostId)?.rows;
-    if (rows) this.deps.keep(hostId, [...rows].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, NAMED_LIMIT).map(nameOf));
+    const host = this.hosts.get(hostId);
+    if (host?.rows) this.deps.keep(hostId, [...[...host.rows].sort((a, b) => b.updatedAt - a.updatedAt), ...host.archived ?? []].slice(0, NAMED_LIMIT).map(nameOf));
   }
 
   private namedOf(hostId: string): NamedHost | undefined {
@@ -220,7 +287,7 @@ export class RemoteWorkspaceRows {
   }
 
   private show(): void {
-    this.rows = undefined;
+    this.rows = this.archivedRows = undefined;
     for (const listener of [...this.listeners]) listener();
   }
 
@@ -234,17 +301,17 @@ export class RemoteWorkspaceRows {
         organizationId: organizationId === undefined ? named?.organizationId : organizationId,
       });
       if (expired) {
-        rows.push(...listed?.map(row => nameOnly(nameOf(row), row.seenAt)) ?? named?.workspaces.map(row => nameOnly(row, named.savedAt)) ?? []);
+        rows.push(...listed?.map(row => nameOnly(nameOf(row), row.seenAt)) ?? liveNames(named).map(row => nameOnly(row, named!.savedAt)));
         continue;
       }
       const saved = this.saved.filter(chat => chat.hostId === hostId);
       const chatsOf = (workspaceId: string) => saved.filter(chat => chat.workspaceId === workspaceId)
         .map(({ chatId, chat }) => ({ key: remoteScopedId({ hostId, workspaceId }, chatId), chatId, ...chat })).sort((a, b) => b.updatedAt - a.updatedAt);
       if (listed) {
-        for (const row of listed) rows.push({ ...row, pairing, organizationId, saved: chatsOf(row.workspaceId) });
+        for (const row of listed) if (!this.leavingNow.has(row.key)) rows.push({ ...row, pairing, organizationId, saved: chatsOf(row.workspaceId) });
         continue;
       }
-      for (const row of named?.workspaces ?? []) {
+      for (const row of liveNames(named)) {
         const chats = chatsOf(row.workspaceId), branch = saved.find(chat => chat.workspaceId === row.workspaceId)?.workspace.branch ?? "";
         rows.push({ ...nameOnly(row, named!.savedAt), branch, ...(row.status && { status: row.status }), saved: chats, updatedAt: Math.max(row.updatedAt, chats[0]?.updatedAt ?? 0) });
       }
@@ -260,5 +327,19 @@ export class RemoteWorkspaceRows {
       }
     }
     return rows.length ? rows.sort((a, b) => b.updatedAt - a.updatedAt) : none;
+  }
+
+  private buildArchived(): readonly RemoteArchivedRow[] {
+    const rows: RemoteArchivedRow[] = [];
+    for (const { hostId, pairing, organizationId, unconfirmed } of this.deps.hosts()) {
+      if (unconfirmed) continue;
+      const host = this.hosts.get(hostId), named = this.namedOf(hostId);
+      const leaving = [...this.leavingNow.values()].filter(row => row.hostId === hostId);
+      if (host?.rows) for (const row of [...leaving, ...host.archived?.filter(row => !this.leavingNow.has(row.key)) ?? []]) rows.push({ ...row, pairing, organizationId });
+      else for (const { workspaceId, name, repository, github, updatedAt, archivedAt } of named?.workspaces ?? []) if (archivedAt !== undefined)
+        rows.push({ key: remoteWorkspaceKey({ hostId, workspaceId }), hostId, workspaceId, pairing, title: name, branch: "", repository, github, updatedAt, archivedAt,
+          organizationId: organizationId === undefined ? named!.organizationId : organizationId });
+    }
+    return rows.length ? rows.sort((a, b) => b.archivedAt - a.archivedAt) : noneArchived;
   }
 }

@@ -65,14 +65,15 @@ export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable
       return entry.frame;
     };
     const send = (frame: unknown) => relaySend(link, frame);
-    const authenticate = async (identity: Parameters<typeof introduce>[2]) => {
+    const authenticate = async (given: Parameters<typeof introduce>[2]) => {
+      const number = randomToken(32), identity = { ...given, number };
       const intro = introduce(link.channel, device, identity);
       send(intro);
       const request = answerChallenge(link.channel, room, cert.generation, pin, device, identity, intro, await take());
       send(request.frame);
       return {
         verify: (reply: unknown) => verifyReply(pin, request.transcript, reply, Date.now()),
-        confirm: (offer: unknown) => respondToOffer(pin, device, request.transcript, offer, "confirm", Date.now()),
+        confirm: (offer: unknown) => respondToOffer(pin, device, request.transcript, offer, "confirm", Date.now(), number),
       };
     };
     return { take, send, link, messages, authenticate };

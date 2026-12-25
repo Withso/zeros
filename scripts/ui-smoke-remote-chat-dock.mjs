@@ -63,7 +63,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
     else await expect(unsent).toHaveCount(0);
   }
   check("So does each button of a message without a sender", did.every(Boolean) &&
-    (await calls()).slice(1).join() === "dismiss,dismiss,save: Refused by the computer (null, opus),dismiss", (await calls()).slice(1).join());
+    (await calls()).slice(1).join() === "dismiss,dismiss,save: Refused by the computer (null, opus, null, off),dismiss", (await calls()).slice(1).join());
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html`);
   await expect(card).toContainText("2 queued messages · Paused by Priya");
 
@@ -93,7 +93,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
     await work();
     await page.waitForTimeout(150);
     const counts = await page.evaluate(() => globalThis.streamRenderCounts);
-    return ["ChatBox", "QueuedMessagesCard", "RemoteApprovals", "RemoteChatControls"].map(name => counts[name] ?? 0).join();
+    return ["ChatBox", "QueuedMessagesCard", "RemoteApprovals", "ModelPill"].map(name => counts[name] ?? 0).join();
   };
   await box.click();
   const typed = [await drawn(() => page.keyboard.press("a")), await drawn(() => page.keyboard.type("bcdefghijk")), await drawn(() => drive("connect", true))];
@@ -134,7 +134,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await shot("returned");
   await back.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(back).toHaveCount(0);
-  check("A message that came back can be sent again as a new one", (await calls()).slice(-2).join() === "save: Refused by the computer (null, opus),dismiss");
+  check("A message that came back can be sent again as a new one", (await calls()).slice(-2).join() === "save: Refused by the computer (null, opus, null, off),dismiss");
 
   const mode = name => button(`Permission mode: ${name}`), model = name => button(`Model: ${name}`);
   await expect(model("Opus 5.6")).toBeVisible();
@@ -146,12 +146,32 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(box).toBeFocused();
   check("Shift+Tab changes the permission mode as a click does", (await calls()).slice(-2).join() === 'AGENT_SET_MODE: {"modeId":"plan"},AGENT_SET_MODE: {"modeId":"default"}');
 
+  const menu = page.locator("[data-model-picker]"), entries = () => menu.locator("[data-model-key]").evaluateAll(items => items.map(item => item.dataset.modelKey)), entry = key => menu.locator(`[data-model-key="${key}"]`);
+  // Chosen before anybody could say how hard it thinks: its computer runs it as the agent starts it.
   await model("Opus 5.6").click();
-  await expect(page.getByRole("menuitemradio")).toHaveText(["Default model", "Opus 5.6", "Sonnet 5.6"]);
+  await expect(menu.locator("[data-model-options]")).toContainText("Default");
+  check("A chat's menu has the computer's models for its agent", (await entries()).join() === "claude:,claude:opus,claude:sonnet", (await entries()).join());
   await shot("models");
-  await page.getByRole("menuitemradio", { name: "Sonnet 5.6" }).click();
-  await expect(model("Sonnet 5.6")).toBeVisible();
+  await entry("claude:sonnet").click();
+  await expect(model("Sonnet 5.6 High")).toBeVisible();
   await expect(box).toBeFocused();
+  await page.keyboard.press("Meta+Shift+Slash");
+  await expect(model("Sonnet 5.6 Low")).toBeVisible();
+  await model("Sonnet 5.6 Low").click();
+  await entry("claude:opus").click();
+  await expect(model("Opus 5.6 High")).toBeVisible();
+  // For a moment after the menu closed no key belongs to the box.
+  await expect(box).toBeFocused();
+  await page.keyboard.press("Meta+Shift+KeyE");
+  await expect(model("Opus 5.6 High Fast")).toBeVisible();
+  await expect(box).toBeFocused();
+  check("A model takes its effort and Fast along, and the keys of a chat here change them", (await calls()).slice(-4).join() === [
+    '{"modelId":"sonnet","effort":"high","speed":"off"}', '{"modelId":"sonnet","effort":"low","speed":"off"}', '{"modelId":"opus","effort":"high","speed":"off"}', '{"modelId":"opus","effort":"high","speed":"fast"}',
+  ].map(change => `AGENT_SET_MODEL: ${change}`).join(), (await calls()).slice(-4).join());
+  await model("Opus 5.6 High Fast").click();
+  await shot("models-set");
+  await entry("claude:sonnet").click();
+  await expect(model("Sonnet 5.6 Low")).toBeVisible();
   await drive("refuse", true);
   await mode("Default").click();
   await expect(page.getByText("That computer doesn’t offer this now. Choose another.")).toBeVisible();
@@ -161,7 +181,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   check("A toast has the app's font", font === await page.evaluate(() => getComputedStyle(document.body).fontFamily) && font.includes("Geist"), font);
   await drive("refuse", false);
   await drive("elsewhere");
-  await expect(model("Default model")).toBeVisible();
+  await expect(model("Claude, Default model")).toBeVisible();
   await expect(mode("Plan")).toBeVisible();
   await shot("plan");
   check("A choice made on another device shows here", true);
@@ -245,17 +265,17 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
 
   for (const theme of ["", "&light"]) {
     await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new${theme}`);
-    const agent = name => button(`Agent: ${name}`);
-    await expect(agent("Claude").or(agent("Codex"))).toBeVisible();
-    await agent("Claude").or(agent("Codex")).click();
-    await expect(page.getByRole("menuitemradio")).toHaveText(["Codex", "Claude"]);
+    const start = model("Claude, Default model").or(model("Codex, Default model"));
+    await start.click();
+    const every = await entries();
     await shot(`new${theme && "-light"}`);
-    await page.getByRole("menuitemradio", { name: "Codex" }).click();
-    await expect(agent("Codex")).toBeVisible();
+    await entry("codex:gpt").click();
+    await expect(model("GPT 6.1 High")).toBeVisible();
     await mode("Auto").click();
     await expect(mode("Full access")).toBeVisible();
     await box.fill("Fix the build");
-    check("A new chat offers only the agents that can work there, and writes nothing there", (await calls()).length === 0, (await calls()).join());
+    check("A new chat offers only the agents that can work there, and writes nothing there",
+      every.join() === "codex:,codex:gpt,claude:,claude:opus,claude:sonnet" && (await calls()).length === 0, [...every, ...await calls()].join());
     await drive("lose", true);
     await box.press("Enter");
     await expect(page.getByText("No answer came back. The message may have been sent.")).toBeVisible();
@@ -263,10 +283,10 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
     await drive("lose", false);
     await box.press("Enter");
     await expect(box).toHaveText("");
-    await expect(agent("Codex")).toHaveCount(0);
+    await expect(model("GPT 6.1 High")).toBeVisible();
     const [lost, made, ...rest] = await calls();
-    check("Its first message makes the chat once, with its agent and mode", made === lost && made.startsWith("chats.upsert: codex ") &&
-      rest.join() === 'AGENT_SET_MODE: {"modeId":"full"},save: Fix the build (full, null)', [lost, made, ...rest].join());
+    check("Its first message makes the chat once, with its agent, mode, model and effort", made === lost && made.startsWith("chats.upsert: codex ") &&
+      rest.join() === 'AGENT_SET_MODE: {"modeId":"full"},AGENT_SET_MODEL: {"modelId":"gpt","effort":"high"},save: Fix the build (full, gpt, high, off)', [lost, made, ...rest].join());
     await expect(box.locator("[data-placeholder]")).toHaveAttribute("data-placeholder", "Send follow up");
   }
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new&signed-out`);
@@ -276,6 +296,29 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(page.getByRole("tooltip")).toContainText("Sign in an agent on studio-linux first.");
   await shot("new-no-agent");
   check("Without an agent that can work there, it says so", true);
+
+  // Favorites are the person's own: here as in every other chat.
+  await page.evaluate(() => localStorage.setItem("zeros-model-dock", JSON.stringify({ v: 2, entries: [{ agentId: "codex", model: "gpt" }, { agentId: "claude", model: "opus" }], seeded: ["claude", "codex"] })));
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html`);
+  await model("Opus 5.6").click();
+  await expect(menu.locator("[data-model-favorite]")).toHaveCount(1);
+  const mine = await entries();
+  await shot("favorites");
+  await page.keyboard.press("ArrowRight");
+  await expect(menu.locator("[data-model-key]")).toHaveCount(3);
+  check("Favorites come first where the computer offers any, and the rest is a key away", mine.join() === "claude:,claude:opus" && await menu.locator("[data-model-favorite]").count() === 0, mine.join());
+  await page.evaluate(() => localStorage.clear());
+
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html?before`);
+  await model("Opus 5.6").click();
+  await expect(entry("claude:sonnet")).toBeVisible();
+  const nothingToSet = await menu.locator("[data-model-options]").count() === 0;
+  await entry("claude:sonnet").click();
+  await expect(model("Sonnet 5.6")).toBeVisible();
+  await box.fill("As before");
+  await box.press("Enter");
+  await expect(box).toHaveText("");
+  check("A computer from before is told of no effort and no speed", nothingToSet && (await calls()).join() === 'AGENT_SET_MODEL: {"modelId":"sonnet"},save: As before (null, sonnet)', (await calls()).join());
 
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?light`);
   await expect(card).toContainText("Paused by Priya");

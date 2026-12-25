@@ -11,7 +11,7 @@ import { resetWorkspaceChangeLinesForTests } from "../use-workspace-change-lines
 
 const git = vi.hoisted(() => ({ gitChangeLineCounts: vi.fn(async () => ({ additions: 3, deletions: 1 })) }));
 const openInNewTab = vi.hoisted(() => vi.fn());
-const names = vi.hoisted(() => ({ may: null as string | null, rename: vi.fn(async (_key: string, _title: string) => {}), status: vi.fn(async (_key: string, _status: string) => {}), toast: vi.fn() }));
+const names = vi.hoisted(() => ({ may: null as string | null, rename: vi.fn(async (_key: string, _title: string) => {}), status: vi.fn(async (_key: string, _status: string) => {}), toast: vi.fn(), archive: vi.fn() }));
 vi.mock("../../state/use-remote-change", async original => ({
   ...await original<typeof import("../../state/use-remote-change")>(), useRemoteChange: (destination: string) => destination.startsWith("remote:") ? names.may : null,
 }));
@@ -56,7 +56,7 @@ afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; vi.us
 const show = (props: Partial<SidebarWorkspaceRowProps> = {}) => {
   const onSelect = vi.fn();
   act(() => root.render(createElement(TooltipProvider, { children: createElement(SidebarWorkspaceRow, {
-    workspace: there, machine, repositoryLead: true, grouped: true, active: false, project: null, chatIds: NONE, onSelect, onPrefetch() {}, ...props,
+    workspace: there, machine, repositoryLead: true, grouped: true, active: false, project: null, chatIds: NONE, onSelect, onPrefetch() {}, onArchive: names.archive, ...props,
   }) })));
   return onSelect;
 };
@@ -80,7 +80,7 @@ it("shows a computer's workspace in the shared row, with its name, its computer 
   await wait(1_000);
   expect(git.gitChangeLineCounts).not.toHaveBeenCalled();
   await hover();
-  // No Archive. Its computer is asked for the changed lines once its details are open.
+  // No Archive, which a computer with an older Zeros doesn't have, and which isn't everybody's. Its computer is asked for the changed lines once its details are open.
   expect(row().querySelectorAll("button")).toHaveLength(1);
   expect(button().getAttribute("aria-expanded")).toBe("true");
   expect(document.querySelector("[data-card]")?.getAttribute("data-card")).toBe("studio,web,web,3,1");
@@ -140,7 +140,7 @@ it("takes a new name for a computer's workspace in the row, from whoever may, an
   show({ machine: { ...machine, connected: false } });
   const [greyed, ...more] = await menu();
   expect([greyed?.textContent, greyed?.getAttribute("aria-disabled")]).toEqual(["Rename…", "true"]);
-  expect(more.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["Set status", "true"], ["Copy link", null]]);
+  expect(more.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["Set status", "true"], ["Copy link", null], ["Archive", "true"]]);
   act(() => greyed!.click());
   await wait(10);
   expect(row().querySelector("input")).toBeNull();
@@ -163,6 +163,28 @@ it("takes a new name for a computer's workspace in the row, from whoever may, an
   names.rename.mockRejectedValueOnce(new RemoteRefusedError("capability-not-granted"));
   await type("Sign-in");
   expect(names.toast).toHaveBeenCalledExactlyOnceWith("Couldn't rename workspace", { description: "You may not change names there now." });
+});
+
+it("archives a computer's workspace from its row and its menu, where that computer can and this person may", async () => {
+  const own = () => row().querySelector<HTMLElement>('[aria-label="Archive workspace boston"]'), item = async () => (await menu()).find(entry => entry.textContent === "Archive");
+  names.may = "not-connected";
+  show({ machine: { ...machine, connected: false } });
+  await hover();
+  expect(own()).toBeNull();
+  const greyed = await item();
+  expect(greyed?.getAttribute("aria-disabled")).toBe("true");
+  act(() => greyed!.click());
+  await wait(10);
+  expect(names.archive).not.toHaveBeenCalled();
+
+  names.may = "yes";
+  const onSelect = show();
+  await wait(0);
+  act(() => own()!.click());
+  expect([names.archive.mock.calls, onSelect.mock.calls]).toEqual([[[there]], []]);
+  act(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find(entry => entry.textContent === "Archive")!.click());
+  await wait(10);
+  expect(names.archive).toHaveBeenCalledTimes(2);
 });
 
 it("says nothing of when, for a computer that doesn't say", () => {

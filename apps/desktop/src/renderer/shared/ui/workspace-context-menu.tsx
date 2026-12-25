@@ -110,7 +110,7 @@ export function WorkspaceContextMenu({
   const canCopyCloudLink = useCanCopyCloudWorkspaceLink(workspace);
   const folderWorkspace = isLocalMainWorkspace(workspace);
   const remote = workspace.placement === "remote";
-  const remoteStatus = useRemoteChange(workspace.path, "workspace.setStatus");
+  const remoteStatus = useRemoteChange(workspace.path, "workspace.setStatus"), remoteArchive = useRemoteChange(workspace.path, "workspace.archive");
   const archiveInert = archiveDisabled || archiving;
   // Team sharing: a reader cannot set status or restart; only managers archive; anyone follows (but its Creator) and pins.
   const shared = useCloudFolderSharedDocument(workspace.path);
@@ -118,7 +118,7 @@ export function WorkspaceContextMenu({
   const keepDocument = useCloudKeepDocument(workspace.path);
   const sharedTarget = shared ? parseCloudWorkspaceKey(workspace.path) : null;
   const reader = shared?.sharing?.readOnly === true;
-  const canArchive = !shared || shared.capabilities.canManage;
+  const canArchive = remote ? remoteArchive !== null : !shared || shared.capabilities.canManage;
   const toggleShared = (field: "following" | "pinned", value: boolean, failure: string) => {
     if (sharedTarget) void setCloudWorkspaceSharingFlag(sharedTarget, field, value).catch(() => toast.error(failure, { description: "Try again." }));
   };
@@ -328,7 +328,7 @@ export function WorkspaceContextMenu({
         {!folderWorkspace && canArchive && onArchive && (
           <>
             <ContextMenuSeparator />
-            <ContextMenuItem onSelect={onArchive} disabled={archiveInert}>
+            <ContextMenuItem onSelect={onArchive} disabled={archiveInert} disabledReason={remoteArchive === "not-connected" ? NOT_CONNECTED : null}>
               <ArchiveIcon />
               <span>Archive</span>
             </ContextMenuItem>

@@ -1,3 +1,5 @@
+import { DesignCornerPoints } from "./design-corner-points";
+import { DesignPointedSpaces } from "./design-pointed-spaces";
 import { DesignRadiusDot } from "./design-radius-dot";
 import { measureDesignCanvasInsets, measureDesignFitInsets } from "./design-canvas-insets";
 import { DesignCanvasRoom } from "./design-canvas-room";
@@ -4781,9 +4783,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [active, workspaceId],
   );
 
-  const radiusControl = (frame: DesignCanvasFrameWire, details: DesignRuntimeNodeDetails) => {
+  const radiusControl = (frame: DesignCanvasFrameWire, details: DesignRuntimeNodeDetails, wholeFrame = false) => {
     const box = designSelectionBox(details);
     const overlay = designSelectionOverlayFrame(box);
+    if (newDesignTab) {
+      if (!workspaceId || activeTool !== "select" || designRuntimeLayerLabel(details) === "Text" || designCanvasStyleToolsBlocked(frame, [details.oid])) return null;
+      return <DesignCornerPoints workspaceId={workspaceId} frame={frame.file} sourceVersion={frame.sourceVersion} nodeId={details.oid} wholeFrame={wholeFrame}
+        box={box} overlay={overlay} styles={details.styles} zoom={view.zoom} active={active} liveZoom={liveDesignZoom} gestureCancelRef={gestureCancelRef}
+        canPull={() => !spacePressedRef.current && !handToolRef.current} onCommit={styles => commitInlineSpacing(frame, details, styles)} />;
+    }
     if (!workspaceId || activeTool !== "select" || !designRadiusHandleFits(overlay.width, overlay.height, view.zoom) ||
       designRuntimeLayerLabel(details) === "Text" || designCanvasStyleToolsBlocked(frame, [details.oid])) return null;
     const computed: Record<DesignRadiusCorner, string | undefined> = {
@@ -9350,6 +9358,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   />
                 ) : null}
 
+                {newDesignTab && workspaceId && active && selectedElement && selectedParentId ? (
+                  <DesignPointedSpaces workspaceId={workspaceId} frame={frame} nodeId={selectedParentId} zoom={view.zoom} />
+                ) : null}
+
                 {constraintGuidesShown && parentGuideRect && selectedElement ? (
                   <DesignConstraintGuides
                     nodeId={selectedElement.oid}
@@ -9732,7 +9744,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   </span>
                 ) : null}
 
-                {frameSelectedOnly && frameLayoutOwnerDetails ? radiusControl(frame, frameLayoutOwnerDetails) : null}
+                {frameSelectedOnly && frameLayoutOwnerDetails ? radiusControl(frame, frameLayoutOwnerDetails, true) : null}
                 {frameSelectedOnly ? (
                   <DesignResizeHandles
                     label={frame.title}
