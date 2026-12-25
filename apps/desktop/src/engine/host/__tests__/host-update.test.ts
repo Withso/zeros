@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { acquireExclusiveLock } from "../../../../../../scripts/exclusive-file-lock.mjs";
 import { HostUpdate, type HostUpdateDeps } from "../host-update";
-import { UPDATE_FEED, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "../update-files";
+import { readUpdateFile, UPDATE_ENDED, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "../update-files";
 import { madeProfileRoot } from "./profile-fixtures";
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
@@ -119,4 +119,117 @@ it("says how the last one ended by the name of what was really installed", () =>
   expect(c.open().show().lastUpdate).toEqual({ outcome: "updated", at: 7, version: "0.4.3" });
   writeFileSync(join(c.root, UPDATE_RESULT), "{", { mode: 0o600 });
   expect(c.open().show().lastUpdate).toBeUndefined();
+});
+
+/** The same on a person's own computer, whose app asks without a press. */
+function following(change: Partial<HostUpdateDeps> = {}) {
+  const mine = { own: true, quiet: true }, c = computer({ own: () => mine.own, quiet: async () => mine.quiet, ...change }), update = c.open();
+  writeUpdateFile(c.root, UPDATE_ENDED, { at: c.state.now });
+  const files = () => readdirSync(c.root).filter(name => name.startsWith("update-")).sort();
+  const pass = async (minutes: number) => { for (let minute = 0; minute < minutes; minute++) { c.state.now += 60_000; await vi.advanceTimersByTimeAsync(60_000); } return c.start.mock.calls.length; };
+  return { ...c, update, mine, files, pass };
+}
+
+it("follows its person's app with the run of the night as soon as it is quiet, and leaves no file that says so", async () => {
+  const c = following();
+  c.mine.quiet = false;
+  expect([c.update.follow(), c.update.follow(), c.update.show().state]).toEqual([{ version: "0.4.2" }, { version: "0.4.2" }, "waiting"]);
+  expect([await c.pass(30), c.files()]).toEqual([0, ["update-ended", "update-feed"]]);
+  c.mine.quiet = true;
+  // The run by itself is due only once it doesn't know of one today.
+  expect([await c.pass(1), c.files()]).toEqual([1, ["update-feed"]]);
+});
+
+it("tries a version three times, a while apart, then leaves it for a day, and takes the next one", async () => {
+  const c = following();
+  c.update.follow();
+  expect([await c.pass(1), await c.pass(13), await c.pass(16), await c.pass(120)]).toEqual([1, 1, 2, 3]);
+  c.update.follow();
+  expect([c.update.show().state, await c.pass(60)]).toEqual(["idle", 3]);
+  writeUpdateFile(c.root, UPDATE_FEED, { version: 43, at: c.state.now, name: "0.4.3" });
+  expect([c.update.follow(), await c.pass(1)]).toEqual([{ version: "0.4.3" }, 4]);
+  c.update.cancel();
+  await c.pass(24 * 60);
+  writeUpdateFile(c.root, UPDATE_FEED, { version: 43, at: c.state.now, name: "0.4.3" });
+  c.update.follow();
+  expect(await c.pass(1)).toBe(5);
+});
+
+it("asks its feed every few minutes while its person's app is newer and there is nothing for it yet, and shows nothing of that", async () => {
+  const c = following(), nothing = () => writeUpdateFile(c.root, UPDATE_FEED, { version: null, at: c.state.now });
+  c.ask.mockImplementation(async () => nothing());
+  nothing();
+  c.update.follow();
+  expect([c.update.show(), await c.pass(12), c.ask.mock.calls.length]).toEqual([{ version: "Build 41", state: "idle" }, 0, 2]);
+  c.ask.mockImplementation(async () => writeUpdateFile(c.root, UPDATE_FEED, { version: 42, at: c.state.now, name: "0.4.2" }));
+  expect([await c.pass(6), c.ask.mock.calls.length]).toEqual([1, 3]);
+  // Known, it asks as seldom as before.
+  c.mine.quiet = false;
+  await c.pass(50);
+  expect(c.ask).toHaveBeenCalledTimes(3);
+});
+
+it("stops asking after a while, until it hears again that its person's app is newer", async () => {
+  const c = following();
+  c.ask.mockImplementation(async () => writeUpdateFile(c.root, UPDATE_FEED, { version: null, at: c.state.now }));
+  await c.ask();
+  c.ask.mockClear();
+  c.update.follow();
+  await c.pass(3 * 60);
+  const asked = c.ask.mock.calls.length;
+  expect(asked).toBeLessThanOrEqual(6);
+  c.update.follow();
+  await c.pass(1);
+  expect(c.ask).toHaveBeenCalledTimes(asked + 1);
+});
+
+it("is cancelled for that version on every device, and a press afterwards still counts", async () => {
+  const c = following();
+  c.mine.quiet = false;
+  c.update.follow();
+  expect([c.update.cancel(), c.update.cancel()]).toEqual([{ cancelled: true }, { cancelled: false }]);
+  c.update.follow();
+  c.mine.quiet = true;
+  expect([c.update.show().state, await c.pass(60)]).toEqual(["idle", 0]);
+  c.update.start();
+  expect([c.pressed(), c.start.mock.calls.length]).toEqual([{ at: c.state.now }, 1]);
+});
+
+it("becomes the person's own update when they press meanwhile, which waits for less", async () => {
+  const c = following();
+  c.mine.quiet = false;
+  c.update.follow();
+  expect(await c.pass(5)).toBe(0);
+  expect([c.update.start(), c.pressed(), c.start.mock.calls.length]).toEqual([{ version: "0.4.2" }, { at: c.state.now }, 1]);
+  c.update.follow();
+  expect(c.pressed()).toEqual({ at: c.state.now });
+});
+
+it("follows nobody's app where it isn't a person's own, installs nothing itself or has nothing new, nor once it stops", async () => {
+  const c = following(), nothing = async () => { c.update.follow(); return [c.update.show().state === "waiting", await c.pass(5)]; };
+  c.mine.own = false;
+  expect(await nothing()).toEqual([false, 0]);
+  Object.assign(c.mine, { own: true });
+  c.state.managed = false;
+  expect(await nothing()).toEqual([false, 0]);
+  c.state.managed = true;
+  writeUpdateFile(c.root, UPDATE_FEED, { version: 41, at: c.state.now });
+  expect(await nothing()).toEqual([false, 0]);
+  writeUpdateFile(c.root, UPDATE_FEED, { version: 42, at: c.state.now });
+  c.mine.quiet = false;
+  c.update.follow();
+  c.update.stop();
+  c.mine.quiet = true;
+  expect(await c.pass(5)).toBe(0);
+});
+
+it("leaves only what the program of the first version installed here knows, since that one stays the updater", () => {
+  expect([...UPDATE_FILES].sort()).toEqual(["update-ended", "update-feed", "update-request", "update-result"]);
+  const c = computer(), written = { [UPDATE_REQUEST]: { at: 1 }, [UPDATE_ENDED]: { at: 1 }, [UPDATE_FEED]: { version: 42, at: 1, name: "0.4.2" }, [UPDATE_RESULT]: { outcome: "updated", at: 1, version: 42, name: "0.4.2" } } as const;
+  for (const [name, value] of Object.entries(written) as [keyof typeof written, never][]) {
+    writeUpdateFile(c.root, name, value);
+    expect(readUpdateFile(c.root, name)).toEqual(value);
+    writeFileSync(join(c.root, name), JSON.stringify({ ...(value as object), more: true }), { mode: 0o600 });
+    expect(readUpdateFile(c.root, name), name).toBeNull();
+  }
 });

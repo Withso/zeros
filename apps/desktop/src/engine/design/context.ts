@@ -5,7 +5,7 @@ import type {
 import { designDirectoryEntry } from "./metadata";
 import { designDirectoryNameFor } from "./directory-registry";
 import {
-  listDesignFrames,
+  hasDesignFrame,
   readDesignFrame,
   readDesignFrameSelectionIdentity,
 } from "./document";
@@ -30,7 +30,7 @@ export async function createDesignContextReference(
   if (expectedDirectoryId && entry.id !== expectedDirectoryId)
     throw new GitError({ code: "VALIDATION_FAILED", message: "The selected Design directory changed. Select the frame again." });
   const canvas = await readCanvas(root);
-  if (!(await listDesignFrames(root, { writeBack: false })).some((item) => item.file === frame))
+  if (!(await hasDesignFrame(root, frame)))
     throw new GitError({ code: "VALIDATION_FAILED", message: "The selected Design frame no longer exists." });
   const identity = await readDesignFrameSelectionIdentity(root, frame);
   if (nodeId && !identity.nodeIds.includes(nodeId))
@@ -64,11 +64,7 @@ export async function inspectDesignContext(
   const canvas = await readCanvas(root);
   if (reference.frameId && reference.frameId !== (canvas.frame_info[reference.frame]?.id ?? legacyFrameId(reference.frame)))
     return { status: "missing", reference };
-  if (
-    !(await listDesignFrames(root, { writeBack: false })).some(
-      (frame) => frame.file === reference.frame,
-    )
-  )
+  if (!(await hasDesignFrame(root, reference.frame)))
     return { status: "missing", reference };
   const identity = await readDesignFrameSelectionIdentity(
     root,

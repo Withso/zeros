@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Installation } from "./installation";
-import { readUpdateFile, removeUpdateFile, UPDATE_FEED, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "./update-files";
+import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_FEED, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "./update-files";
 import { updaterRuns } from "./update-gate";
 import { PENDING_UPDATE } from "./update-record";
 
@@ -17,11 +17,19 @@ const ASK_MS = 60 * 60_000, ASK_AGAIN_MS = 5 * 60_000;
 const LOOK_MS = 5_000;
 /** Before the updater is started again for the same press: each time longer, since every run reads the whole release. */
 const AGAIN_MS = 60_000, AGAIN_MAX_MS = 15 * 60_000;
+/** How often it looks for a moment to follow its person's app. A run says only in its own output why it installed nothing, so there are few. */
+const FOLLOW_LOOK_MS = 60_000, FOLLOW_AGAIN_MS = 15 * 60_000, FOLLOW_STARTS = 3, FOLLOWED_MS = 24 * 60 * 60_000;
+/** What is new for a computer is published some minutes after the app. So long it asks for it every few minutes. */
+const FOLLOW_ASK_MS = 30 * 60_000;
 
 export interface HostUpdateDeps {
   installation: Installation;
   /** Nothing of anybody's runs here now. */
   idle(): boolean;
+  /** Whether it is a person's own computer, which may follow their app. */
+  own?(): boolean;
+  /** Nothing runs here, nothing ran a moment ago, and no agent left anything running. */
+  quiet?(): Promise<boolean>;
   /** Whether this host runs as a service whose installation has an updater. */
   managed(): boolean;
   /** Has the system run the updater now. False: it couldn't. */
@@ -45,21 +53,21 @@ export class HostUpdate {
   private timer?: NodeJS.Timeout;
   private starts = 0;
   private started = -Infinity;
+  /** Its person's app is newer than it, as said at `heard`. Not a file: after a restart the app says it again. */
+  private following: { heard: number; starts: number; at: number; timer?: NodeJS.Timeout } | null = null;
+  /** The last one that was cancelled, or started as often as it may be. */
+  private followed: { version: number; at: number } | null = null;
 
   constructor(private readonly deps: HostUpdateDeps) {
     if (this.waiting) this.look();
   }
 
   show(): HostUpdateView {
-    const { installation: { root, version } } = this.deps, managed = this.deps.managed(), feed = readUpdateFile(root, UPDATE_FEED), last = readUpdateFile(root, UPDATE_RESULT);
-    if (!this.asking && (!feed || this.since(feed.at) >= ASK_MS) && this.since(this.asked) >= ASK_AGAIN_MS) {
-      this.asked = this.now();
-      this.asking = (this.deps.ask ?? askFeed)(root).finally(() => { this.asking = undefined; });
-    }
+    const { installation: { root, version } } = this.deps, managed = this.deps.managed(), next = this.newer(), last = readUpdateFile(root, UPDATE_RESULT);
     return {
       version: (this.deps.name ?? ownName) || nameOf(version),
-      ...(feed?.version && feed.version > version && { available: feed.name ?? nameOf(feed.version) }),
-      state: !managed ? "by-hand" : existsSync(join(root, PENDING_UPDATE)) || updaterRuns(root) ? "updating" : this.waiting ? "waiting" : "idle",
+      ...(next && { available: next.name }),
+      state: !managed ? "by-hand" : existsSync(join(root, PENDING_UPDATE)) || updaterRuns(root) ? "updating" : this.waiting || (this.following && next) ? "waiting" : "idle",
       ...(last && { lastUpdate: { outcome: last.outcome, at: last.at, version: last.name ?? nameOf(last.version) } }),
     };
   }
@@ -67,7 +75,8 @@ export class HostUpdate {
   start(): { version: string } | null {
     const { available, version, state } = this.show();
     if (state === "by-hand" || (state === "idle" && !available)) return null;
-    if (state === "idle") {
+    if (state === "idle" || (state === "waiting" && !this.waiting)) {
+      this.unfollow();
       writeUpdateFile(this.deps.installation.root, UPDATE_REQUEST, { at: this.now() });
       this.starts = 0;
       this.look();
@@ -77,10 +86,37 @@ export class HostUpdate {
 
   cancel(): { cancelled: boolean } {
     if (this.show().state !== "waiting") return { cancelled: false };
+    if (this.unfollow()) return { cancelled: true };
     return { cancelled: removeUpdateFile(this.deps.installation.root, UPDATE_REQUEST) };
   }
 
-  stop(): void { clearTimeout(this.timer); }
+  /** Its person's app is newer than it. Once there is a newer version for it too, it follows without a press, as careful as at night. It
+   * answers its version either way. */
+  follow(): { version: string } {
+    const { available, version, state } = this.show();
+    if (this.following) this.following.heard = this.now();
+    else if (state === "idle" && this.deps.own?.()) {
+      this.following = { heard: this.now(), starts: 0, at: -Infinity };
+      void this.lookToFollow();
+    }
+    return { version: available ?? version };
+  }
+
+  stop(): void {
+    clearTimeout(this.timer);
+    clearTimeout(this.following?.timer);
+    this.following = null;
+  }
+
+  /** What its feed had last, when that is newer. Once that answer is old it asks again, for the next time. */
+  private newer(): { version: number; name: string } | null {
+    const { root, version } = this.deps.installation, feed = readUpdateFile(root, UPDATE_FEED), next = feed?.version && feed.version > version ? feed.version : null;
+    if (!this.asking && (!feed || this.since(feed.at) >= (this.following && !next ? ASK_AGAIN_MS : ASK_MS)) && this.since(this.asked) >= ASK_AGAIN_MS) {
+      this.asked = this.now();
+      this.asking = (this.deps.ask ?? askFeed)(root).finally(() => { this.asking = undefined; });
+    }
+    return next ? { version: next, name: feed!.name ?? nameOf(next) } : null;
+  }
 
   private get waiting() { return readUpdateFile(this.deps.installation.root, UPDATE_REQUEST) !== null; }
   private now() { return (this.deps.now ?? Date.now)(); }
@@ -100,6 +136,35 @@ export class HostUpdate {
     }
     this.timer = setTimeout(() => this.look(), LOOK_MS);
     this.timer.unref();
+  }
+
+  /** A version that is there and isn't followed any more rests for a day. */
+  private unfollow(): boolean {
+    if (!this.following) return false;
+    const next = this.newer();
+    clearTimeout(this.following.timer);
+    this.following = null;
+    if (next) this.followed = { version: next.version, at: this.now() };
+    return true;
+  }
+
+  /** Starts the run of the night once it is quiet: the same that nobody pressed for, which waits by its own rules and leaves no word. */
+  private async lookToFollow(): Promise<void> {
+    const mine = this.following, { root } = this.deps.installation;
+    if (!mine) return;
+    const next = this.newer(), rests = next ? this.followed?.version === next.version && this.since(this.followed.at) < FOLLOWED_MS : this.since(mine.heard) >= FOLLOW_ASK_MS;
+    if (rests) return void (this.following = null);
+    if (next && this.since(mine.at) >= FOLLOW_AGAIN_MS && await this.deps.quiet?.().catch(() => false) && this.following === mine && this.deps.managed() && !updaterRuns(root)) {
+      if (mine.starts === FOLLOW_STARTS) return void this.unfollow();
+      mine.starts++;
+      mine.at = this.now();
+      // It looks at most once a day by itself.
+      removeUpdateFile(root, UPDATE_ENDED);
+      this.deps.start();
+    }
+    if (this.following !== mine) return;
+    mine.timer = setTimeout(() => void this.lookToFollow(), FOLLOW_LOOK_MS);
+    mine.timer.unref();
   }
 }
 

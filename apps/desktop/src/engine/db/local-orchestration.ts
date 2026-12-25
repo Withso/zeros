@@ -294,6 +294,25 @@ export function deleteLocalTurnFollow(followerChatId: string, targetChatId: stri
     .run(followerChatId, targetChatId, turnId);
 }
 
+/** `turnId` of a follow whose turn has ended while a result from elsewhere could still start another one in that chat. It counts for
+ * any later end, once, also after a restart. */
+export const LOCAL_FOLLOW_HELD = ">";
+/** A follow of one turn becomes such a row. One without a turn stays beside it. */
+export function holdLocalFollow({ followerChatId, targetChatId, turnId }: Pick<LocalFollowRow, "followerChatId" | "targetChatId" | "turnId">): void {
+  openZerosDb().transaction(() => {
+    if (turnId) deleteLocalTurnFollow(followerChatId, targetChatId, turnId);
+    upsertLocalFollow({ followerChatId, targetChatId, events: ["done"], turnId: LOCAL_FOLLOW_HELD });
+  })();
+}
+/** Every chat with such a follow. */
+export function localHeldTargets(): string[] {
+  return (openZerosDb().prepare("SELECT DISTINCT target_chat_id AS id FROM local_orchestration_follows WHERE turn_id = ?").all(LOCAL_FOLLOW_HELD) as { id: string }[]).map(row => row.id);
+}
+/** Whether this chat has ever handed work to another place. */
+export function localHandedElsewhere(chatId: string): boolean {
+  return !!openZerosDb().prepare("SELECT 1 FROM local_orchestration_elsewhere WHERE chat_id = ? LIMIT 1").get(chatId);
+}
+
 export function localFollowersOf(targetChatId: string): LocalFollowRow[] {
   return (
     openZerosDb()

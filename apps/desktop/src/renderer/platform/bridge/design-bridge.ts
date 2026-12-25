@@ -1076,13 +1076,13 @@ function designPageMutationReply(value: unknown, operation: string): DesignPageM
 
 export async function bridgeDesignCreatePage(bridge: RuntimeClient, workspaceId: string, title?: string): Promise<DesignPageMutationReplyWire> {
   return designPageMutationReply(await workspaceOp(bridge, "design.page.create", {
-    workspaceId, ...(title !== undefined ? { title } : {}), ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, ...(title !== undefined ? { title } : {}), ...catalogMutationSnapshot(bridge, workspaceId),
   }), "design.page.create");
 }
 
 export async function bridgeDesignRenamePage(bridge: RuntimeClient, workspaceId: string, pageId: string, title: string): Promise<DesignPageMutationReplyWire> {
   return designPageMutationReply(await workspaceOp(bridge, "design.page.rename", {
-    workspaceId, pageId, title, ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, pageId, title, ...catalogMutationSnapshot(bridge, workspaceId),
   }), "design.page.rename");
 }
 
@@ -1107,7 +1107,7 @@ function designCanvasItemReply(value: unknown, operation: string, pageId: string
 export async function bridgeDesignPutCanvasItem(bridge: RuntimeClient, workspaceId: string, pageId: string,
   item: DesignCanvasItemInput): Promise<DesignCanvasItemReplyWire> {
   return designCanvasItemReply(await workspaceOp(bridge, "design.canvas.item.put", {
-    workspaceId, pageId, item, ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, pageId, item, ...catalogMutationSnapshot(bridge, workspaceId),
   }),
     "design.canvas.item.put", pageId);
 }
@@ -1115,7 +1115,7 @@ export async function bridgeDesignPutCanvasItem(bridge: RuntimeClient, workspace
 export async function bridgeDesignDeleteCanvasItem(bridge: RuntimeClient, workspaceId: string, pageId: string,
   itemId: string): Promise<DesignCanvasItemReplyWire> {
   return designCanvasItemReply(await workspaceOp(bridge, "design.canvas.item.delete", {
-    workspaceId, pageId, itemId, ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, pageId, itemId, ...catalogMutationSnapshot(bridge, workspaceId),
   }),
     "design.canvas.item.delete", pageId);
 }
@@ -1163,7 +1163,7 @@ export async function bridgeDesignDeletePage(bridge: RuntimeClient, workspaceId:
   snapshot: DesignWorkspaceSnapshotWire;
 }> {
   const result = await workspaceOp(bridge, "design.page.delete", {
-    workspaceId, pageId, expectedFrameIds, ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    workspaceId, pageId, expectedFrameIds, ...catalogMutationSnapshot(bridge, workspaceId),
   }) as {
     deleted?: { pageId: string }; snapshot?: DesignWorkspaceSnapshotWire;
   } | null;
@@ -1235,7 +1235,7 @@ export async function bridgeDesignRenameFrame(
     workspaceId,
     frame,
     title,
-    ...componentIdentityMutationSnapshot(bridge, workspaceId),
+    ...scopedMutationSnapshot(bridge, workspaceId),
   })) as {
     frame?: DesignFrameSummaryWire;
     snapshot?: DesignWorkspaceSnapshotWire;
@@ -1467,12 +1467,17 @@ function componentIdentityMutationSnapshot(bridge: RuntimeClient, workspaceId: s
   return { [DESIGN_COMPONENT_IDENTITY_PARAM]: true };
 }
 
+/** For a write to pages or to what stands beside their frames: the reply lists every page. */
+function catalogMutationSnapshot(bridge: RuntimeClient, workspaceId: string) {
+  return { ...(bridge.supportsEngineCapability?.(DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, workspaceId) ? { snapshotMode: "scoped" } : {}),
+    ...componentIdentityMutationSnapshot(bridge, workspaceId) };
+}
+
 function scopedMutationSnapshot(bridge: RuntimeClient, workspaceId: string) {
-  const componentIdentity = componentIdentityMutationSnapshot(bridge, workspaceId);
-  if (!bridge.supportsEngineCapability?.(DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, workspaceId)) return componentIdentity;
-  const knownPages = bridge.supportsEngineCapability(DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, workspaceId)
+  const catalog = catalogMutationSnapshot(bridge, workspaceId);
+  const knownPages = catalog.snapshotMode && bridge.supportsEngineCapability(DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, workspaceId)
     ? knownPagesReader?.(workspaceId) : undefined;
-  return { snapshotMode: "scoped", ...(knownPages ? { knownPages } : {}), ...componentIdentity };
+  return { ...catalog, ...(knownPages ? { knownPages } : {}) };
 }
 
 export async function bridgeDesignUpdateStyles(

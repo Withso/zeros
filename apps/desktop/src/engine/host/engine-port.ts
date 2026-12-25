@@ -1,3 +1,4 @@
+import { agentModelThere } from "@zeros/protocol/agent-handover";
 import { withHostGitActor } from "../git/host-git-environment";
 import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import type { HostGitActor } from "./git-actor";
@@ -863,9 +864,11 @@ export class RealHostEnginePort implements HostEnginePort {
     return !!this.agents.runtime(provider);
   }
 
-  async modelOffered(provider: string, modelId: string, effort?: string): Promise<boolean> {
-    const models = this.sessions && isHostSessionProvider(provider) ? await this.sessions.models(provider) : null, model = models?.find(({ id }) => id === modelId);
-    return effort ? !!model?.efforts?.includes(effort) : !models || !!model;
+  async modelThere(provider: string, modelId: string, effort?: string): Promise<string | null> {
+    const models = this.sessions && isHostSessionProvider(provider) ? await this.sessions.models(provider) : null;
+    if (!models) return effort ? null : modelId;
+    const own = agentModelThere(modelId, models.map(({ id }) => id));
+    return !effort || models.find(({ id }) => id === own)?.efforts?.includes(effort) ? own : null;
   }
 
   chatProvider(chatId: string) {
@@ -952,6 +955,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async leftRunning(): Promise<boolean> { return await this.sessions?.leftRunning() ?? false; }
+  async leftSomething(): Promise<boolean> { return await this.sessions?.leftSomething() ?? false; }
 
   async keepCheckouts(): Promise<void> {
     const made = listWorkspaces().filter(row => row.archivedAt == null);
