@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { RemoteAgentSpeedSchema } from "@zeros/protocol/remote-agents";
 import { RemoteResumeQueueResultSchema, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
+import { askForNotifications } from "../notify-ask";
 import { RemoteChatDrafts, type RemoteDraftAction } from "./remote-chat-drafts";
 import type { RemoteChatEvent } from "./remote-transcripts";
 import { RemoteRefusedError } from "./remote-unavailable";
@@ -181,6 +182,7 @@ export class RemoteChatQueues {
   async act(chatKey: string, action: RemotePromptAction): Promise<void> {
     const removed = action.do === "cancel" || action.do === "dismiss" || action.do === "change" || action.do === "steer" ? this.chats.get(chatKey)?.removed : undefined;
     if (removed) removed.add((action as { operationId: string }).operationId);
+    if (action.do === "save") askForNotifications();
     const saving = action.do === "save" ? this.chats.get(chatKey)?.saving.add(action.operationId) : undefined;
     try {
       this.device(chatKey, await this.deps.prompts(chatKey, action));

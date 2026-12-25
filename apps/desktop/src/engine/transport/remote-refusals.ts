@@ -118,7 +118,7 @@ const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set([
 /** The refusal a session gets for an operation or read it doesn't speak, before the host sees it; null to go ahead. */
 export function operationForSession(request: unknown, agentSessions: boolean, repositoryPreparation = false, authority = false): HostResult | null {
   const operation = operationOf(request);
-  if (!authority && ["AGENT_UNQUEUE", "AGENT_RESUME_QUEUE", "AGENT_STEER", "chats.queue", "workspace.share", "workspace.access"].includes(String(operation)))
+  if (!authority && ["AGENT_UNQUEUE", "AGENT_RESUME_QUEUE", "AGENT_STEER", "chats.queue", "chats.attach", "chats.detach", "chats.attachments", "chats.attachment", "workspace.share", "workspace.access"].includes(String(operation)))
     return { ok: false, reason: "not-available" };
   const permission = typeof operation === "string" ? remoteHostOperationPermission(operation) : undefined;
   const spoken = (agentSessions || (!AGENT_SESSION_OPERATIONS.has(operation) && permission !== "manage-agents")) &&

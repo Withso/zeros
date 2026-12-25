@@ -2663,6 +2663,9 @@ describe("commands on an observed provider session", () => {
     expect([h.sessions.opens("claude"), h.sessions.opens("codex")]).toEqual([true, false]);
     release();
     await expect(first).resolves.toEqual({ ...params, started: true });
+    // The agent has only taken it. It is over once the agent says so.
+    expect(h.sessions.opens("claude")).toBe(true);
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "c1", kind: "compaction", title: "Context compacted", status: "completed" } as never);
     expect(h.sessions.opens("claude")).toBe(false);
     await expect(compact()).resolves.toBeNull();
     expect(compactContext).toHaveBeenCalledExactlyOnceWith("claude", sessionId);

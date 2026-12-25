@@ -177,6 +177,11 @@ function decodeCssEscapes(value: string): string {
  * are the ones in the source. */
 function inlineDeclarations(source: string): InlineDeclaration[] {
   const { value, offset } = htmlAttributeSource(source);
+  return designInlineDeclarations(value, offset);
+}
+
+/** The declarations of a style whose entities are already read. */
+export function designInlineDeclarations(value: string, offset = (index: number) => index): InlineDeclaration[] {
   const declarations: InlineDeclaration[] = [];
   let segmentStart = 0;
   let quote = "";

@@ -55,7 +55,7 @@ export interface DesignNavigation {
   cameraZoom?: number;
   onActionsSlot?: (slot: HTMLElement | null) => void;
   /** The new Design tab: words in the corners of the canvas, over these frames. */
-  corners?: { frames: readonly DesignCanvasRect[]; ownBackground: boolean };
+  corners?: { frames: readonly (DesignCanvasRect & { file: string })[]; ownBackground: boolean };
   onCommands?: () => void;
 }
 
@@ -75,10 +75,16 @@ function DesignCorners({ frames, ownBackground, left, right, ...header }: NonNul
     // moves nothing here may ask for a new layout.
     let places: { x: number; y: number; right: number; bottom: number }[] = [];
     let camera: DesignViewport | null = null;
+    // A frame in a hand is ahead of its saved place, until that is known here.
+    const moved = new Map<string, HTMLElement>();
     const update = () => {
       if (!camera) return;
       const { zoom, panX, panY } = camera;
-      places.forEach(({ x, y, right, bottom }, index) => corners[index]!.toggleAttribute("data-ground", ownBackground || frames.some((frame) => {
+      const rects = frames.map((frame) => {
+        const style = moved.get(frame.file)?.style;
+        return style ? { x: parseFloat(style.left), y: parseFloat(style.top), width: parseFloat(style.width), height: parseFloat(style.height) } : frame;
+      });
+      places.forEach(({ x, y, right, bottom }, index) => corners[index]!.toggleAttribute("data-ground", ownBackground || rects.some((frame) => {
         const left = frame.x * zoom + panX, top = frame.y * zoom + panY;
         return left < right && left + frame.width * zoom > x && top - DESIGN_FRAME_NAME_LINE < bottom && top + frame.height * zoom > y;
       })));
@@ -91,12 +97,23 @@ function DesignCorners({ frames, ownBackground, left, right, ...header }: NonNul
       update();
     });
     for (const part of [header, ...corners]) sizes.observe(part);
+    const moves = new MutationObserver((records) => {
+      for (const { target, attributeName } of records) if (attributeName !== "style") follow(target as HTMLElement);
+      update();
+    });
+    const follow = (frame: HTMLElement) => {
+      moved.set(frame.dataset.designFrame ?? "", frame);
+      moves.observe(frame, { attributeFilter: ["style"] });
+    };
+    moves.observe(world, { subtree: true, attributeFilter: ["data-design-frame-gesture"] });
+    world.querySelectorAll<HTMLElement>("[data-design-frame-gesture]").forEach(follow);
     const stop = observeDesignCanvasPaint(world, (next) => {
       camera = next;
       update();
     });
     return () => {
       stop();
+      moves.disconnect();
       sizes.disconnect();
     };
   }, [frames, ownBackground]);

@@ -16,6 +16,9 @@ const SAVED_MS = 1_500;
 const BEHIND = "[data-design-selection-settling], [data-design-inspector-behind]";
 const LONGEST_WAIT_MS = 250;
 
+/** A list that a press closes is gone after its motion. */
+const LIST_CLOSED_MS = 200;
+
 /** Openings the canvas already made room for. */
 const settledIn = new WeakSet<DesignCardState>();
 
@@ -49,7 +52,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
 
     const measure = designCardCanvas(workspaceId, canvas, (file) => frameBoundsRef.current(file));
     const beside = layers?.frame ? surface.querySelector<HTMLElement>('[data-design-card="layers"]') : null;
-    const selected = () => designWorkspaceView(workspaceId).selectedNodeIds.join();
+    const selected = () => designWorkspaceView(workspaceId).selectedTargets.map(({ frame, nodeId }) => `${frame} ${nodeId ?? ""}`).join();
     /** A press in the card holds one of its values, and for a moment after the
      * hand is up, while the canvas shows what was saved. */
     let heldUntil = 0, stands = { x: 0, y: 0, for: "" };
@@ -59,7 +62,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
       element.style.transform = `translate(${x}px, ${y}px)`;
     };
     const place = () => {
-      const room = measure.area(), rect = measure.frame(frame);
+      const room = measure.area(), rect = measure.frames(frame);
       if (!rect) return;
       element.style.setProperty("--design-card-room", `${Math.max(0, room.bottom - room.top)}px`);
       const size = { width: element.offsetWidth, height: element.offsetHeight };
@@ -74,14 +77,14 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     };
     const makeRoom = () => {
       if (crowded()) closeDesignCard(workspaceId, "layers");
-      const rect = measure.frame(frame);
+      const rect = measure.frames(frame);
       if (!rect) return;
       const missing = designRoomForCards(rect, measure.selection(frame) ?? rect,
         { left: beside && !crowded() ? DESIGN_CARD_WIDTH : 0, right: DESIGN_CARD_WIDTH }, measure.area());
       if (missing) zoomActionsRef.current?.makeRoom?.("style", missing, designCardMovesAtOnce());
     };
 
-    const leftWithFrame = followDesignCardFrame(card, settledIn.has(card), canvas, () => measure.frame(frame));
+    const leftWithFrame = followDesignCardFrame(card, settledIn.has(card), canvas, () => measure.frames(frame));
     const settle = () => {
       const stays = held() || inUse(element);
       if (leftWithFrame()) {
@@ -127,7 +130,16 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
       // A choice in one of the card's menus, outside its tree, is a press too.
       heldUntil = event.button === 0 && (element.contains(target) || hasOpenPart(element) && !canvas.contains(target)) ? Infinity : 0;
     };
-    const release = () => { if (heldUntil) heldUntil = performance.now() + SAVED_MS; };
+    let keys = 0;
+    const release = () => {
+      if (!heldUntil) return;
+      heldUntil = performance.now() + SAVED_MS;
+      // Lists and names leave the keyboard nowhere, where no key would be heard.
+      window.clearTimeout(keys);
+      keys = window.setTimeout(() => {
+        if (document.activeElement === document.body && !hasOpenPart(element)) canvas.focus({ preventScroll: true });
+      }, LIST_CLOSED_MS);
+    };
     const leave = () => { if (!held() && !inUse(element)) place(); };
     window.addEventListener("pointerdown", press, true);
     element.addEventListener("pointerleave", leave);
@@ -144,6 +156,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     return () => {
       stopRest();
       stopWaiting();
+      window.clearTimeout(keys);
       caughtUp.disconnect();
       sizes.disconnect();
       window.removeEventListener("pointerdown", press, true);

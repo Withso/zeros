@@ -42,6 +42,12 @@ export class HostRewinds {
     return ofOthers && !owner ? "denied" : { to: this.end(chat), ofOthers, messages: prompts.flatMap(({ operation_id: id }) => id ?? []) };
   }
 
+  /** The operation of the person's message with this number. */
+  messageAt(chat: RewoundChat, seq: number): string | null {
+    return this.db.prepare<unknown[], string>(`SELECT s.operation_id FROM host_transcript JOIN host_transcript_senders s USING (turn_id, seq)
+      WHERE ${OF_CHAT} AND seq = ?`).pluck().get(chat.workspaceId, chat.chatId, chat.bindingGeneration, seq) ?? null;
+  }
+
   /** What `reach` gave in the same step, saved with whatever else that step saves, and with `along`. */
   take(rewindId: string, chat: RewoundChat, { from, to, ofOthers }: RemoteRewoundRange & Omit<Reached, "messages">, by: Actor, along?: () => void): void {
     this.db.transaction(() => {

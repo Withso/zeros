@@ -10,10 +10,11 @@ export function AgentNotificationsSetting() {
   const id = useId();
   const { enabled, permission, saving, error } = useAgentNotificationSettings(ready);
   if (!ready) return null;
+  const off = permission === "denied" || permission === "not-determined";
   return (
     <SettingsRow
       label="Agent notifications"
-      hint={error?.message ?? (permission === "denied"
+      hint={error?.message ?? (off
         ? "Off for Zeros in macOS System Settings."
         : "When an agent finishes or needs approval.")}
       htmlFor={id}
@@ -21,7 +22,7 @@ export function AgentNotificationsSetting() {
       {error ? (
         <Button variant="ghost" size="compact" aria-label="Retry agent notifications setting"
           onClick={() => { void error.retry(); }}>Retry</Button>
-      ) : permission === "denied" && (
+      ) : off && (
         <Button variant="ghost" size="compact" onClick={() => { void openMacNotificationSettings(); }}>
           Open System Settings
         </Button>

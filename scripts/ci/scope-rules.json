@@ -224,6 +224,7 @@
     {
       "id": "desktop-remote-host-contracts",
       "include": [
+        "apps/desktop/shared/remote-attachment-contract.ts",
         "apps/desktop/shared/remote-checkout-contract.ts",
         "apps/desktop/shared/remote-terminal-contract.ts"
       ],

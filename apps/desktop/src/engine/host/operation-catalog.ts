@@ -6,6 +6,7 @@ import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-hos
 import { HOST_GITHUB_CHANGES } from "@zeros/protocol/remote-host-github";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
+import { ATTACHMENT_CHANGES, ATTACHMENT_READS } from "../../../shared/remote-attachment-contract";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "./operation-params";
 
@@ -22,8 +23,7 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   "git.branches": 2, "git.tagList": 2, "hostAgents.list": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "workspace.access": 2, "agent.handover": 3, "agent.handoverApart": 3, AGENT_SET_MODEL: 2, AGENT_CANCEL: 2,
   "chats.queue": 5,
   "chats.agent": 2,
-  AGENT_PROMPT: 5,
-  AGENT_STEER: 2,
+  AGENT_PROMPT: 6, AGENT_STEER: 3,
   AGENT_UNQUEUE: 2,
   "handout.open": 5,
   "agent.handoverState": 2,
@@ -63,6 +63,7 @@ export const HOST_FEATURE_OPERATIONS = {
   hostSpaces: { missing: absent, operations: Object.keys(HOST_SPACES_READS) },
   storedHistory: { missing: { reason: "not-on-this-placement" }, operations: ["chats.history", "chats.historyChanges"] },
   history: { missing: absent, operations: ["messages.window", "messages.search", "chats.titleSeeds", "chats.summariesForFolder"] },
+  attachments: { missing: absent, operations: [...Object.keys(ATTACHMENT_CHANGES), ...Object.keys(ATTACHMENT_READS)] },
   checkoutReads: { missing: absent, operations: Object.keys(checkoutReads) },
   checkoutWrites: { missing: absent, operations: Object.keys(checkoutWrites) },
 } as const satisfies Record<string, { missing: Missing; operations: readonly string[] }>;

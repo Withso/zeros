@@ -296,7 +296,7 @@ describe("host adapter", () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
       "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
-      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.agent", "chats.createChild", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename", "chats.rewind",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agent.handover", "agent.handoverApart", "agent.handoverState", "agent.handoverStop", "agents.list", "agents.signIn", "chats.agent", "chats.attach", "chats.attachment", "chats.attachments", "chats.createChild", "chats.detach", "chats.history", "chats.historyChanges", "chats.list", "chats.queue", "chats.rename", "chats.rewind",
       "chats.summariesForFolder", "chats.titleSeeds", "chats.undoRewind", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
       "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
       "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
@@ -4212,7 +4212,7 @@ describe("shared host turns", () => {
     host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: null }, visibility: "private", sharedWith: [] });
     host.grants[ME] = grantFor(ME, { web: capabilities });
     for (const operation of ["PTY_CREATE", "checkout.write", "git.push", "git.commit", "workspace.share", "AGENT_SIGN_IN",
-      "AGENT_SET_MODE", "workspace.create", "repository.prepare"]) {
+      "AGENT_SET_MODE", "workspace.create", "repository.prepare", "chats.attach"]) {
       const change = request(operation, host.destination, {});
       expect(await host.run(change), operation).toMatchObject({ ok: false, reason: "not-available" });
       expect(host.ledger.get(change.input.operationId)).toBeUndefined();
@@ -4223,6 +4223,9 @@ describe("shared host turns", () => {
       .toMatchObject({ ok: false, reason: "not-available" });
     host.grants[ME] = grantFor(ME, { web: ["read", "run-agent"] });
     expect((await host.run(host.send(other, "other"))).ok).toBe(false);
+    // It takes no files yet, so it never drops one without a word.
+    expect(await host.run(request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "personal", attachments: [randomUUID()] })))
+      .toMatchObject({ ok: false, reason: "not-available" });
     const prompt = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "personal", modeId: "default" });
     expect((await host.run(prompt)).ok).toBe(true);
     await flush();

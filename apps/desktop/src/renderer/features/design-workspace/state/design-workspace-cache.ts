@@ -62,7 +62,7 @@ import type { DesignRuntimeGenerationPatch, DesignRuntimeNodeInsert } from "@zer
 import { KeyedAsyncCache } from "../../../shared/lib/keyed-async-cache";
 import { DesignFramePreparation, readDesignNavigation, projectDesignMutationSnapshot, RUNTIME_AUDIT_RULE_IDS,
   withConfirmedRuntimeAudits, withSourceLintRows } from "./design-workspace-preparation";
-import { preparedDesignSnapshot } from "./design-frame-view";
+import { designFrameViews, preparedDesignSnapshot } from "./design-frame-view";
 import { onActiveBridgeConnected } from "../../../platform/bridge/active-bridge";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
@@ -81,10 +81,12 @@ import {
   setDesignHistoryPresentationOwnerReader,
 } from "./design-history-presentation";
 import { clearCommittedDesignLivePreviewStyles, noteDesignHistoryInput } from "./design-live-preview";
+import { designEditGroupsKnown, designEditGroupStep, designGroupedPlace } from "./design-edit-groups";
 import { designSourceVectorCache } from "../design-source-vector";
 import {
   designRuntimeFrameState,
   useDesignRuntimeStore,
+  waitForDesignRuntimeFrame,
 } from "./design-runtime-store";
 import {
   captureDesignRuntimeScreenshot,
@@ -112,6 +114,8 @@ const pendingLocalMutationByWorkspace = new Map<
   { depth: number; deferredRefresh: boolean }
 >();
 const localMutationTailByWorkspace = new Map<string, Promise<void>>();
+const changesGettingReady = new Map<string, Promise<void>>();
+const historyRunning = new Map<string, Promise<void>>();
 const editLifetimeListeners = new Map<string, Set<() => void>>();
 export function hasPendingDesignEdits(workspaceId: string): boolean {
   return pendingLocalMutationByWorkspace.has(workspaceId) || localMutationTailByWorkspace.has(workspaceId);
@@ -325,6 +329,11 @@ export async function prepareDesignMovementFrame(
     });
     const timer = setTimeout(() => finish(null), 2_000);
   }) : available;
+  // Typed text is drawn by a new document, which takes over a moment after the
+  // save. The one it replaces can't be measured for a move any more.
+  const drawn = designFrameRuntime(workspaceId, frame.file);
+  if (current && drawn && drawn.sourceVersion !== current.sourceVersion)
+    await waitForDesignRuntimeFrame(workspaceId, frame.file, current.sourceVersion, 2_000);
   if (
     !current ||
     current.sourceVersion !==
@@ -378,7 +387,8 @@ const pendingEditCountByWorkspace = new Map<string, number>();
 const deferredPredictionCountByWorkspace = new Map<string, number>();
 interface LocalEditPresentation { frame?: string; geometry?: boolean; catalog?: boolean; ready?: boolean }
 let nextHistoryIntent = 0;
-const historyVisualIntentByWorkspace = new Map<string, { sequence: number; target: DesignHistoryPrediction | null }>();
+interface DesignHistoryVisualIntent { sequence: number; target: DesignHistoryPrediction | null }
+const historyVisualIntentByWorkspace = new Map<string, DesignHistoryVisualIntent>();
 type HistoryVisualRuntime = NonNullable<ReturnType<typeof designFrameRuntime>>;
 const historyVisualRuntimeByWorkspace = new Map<string, Map<string, WeakRef<HistoryVisualRuntime>>>();
 const pendingEditPresentationByWorkspace = new Map<string, Array<{
@@ -401,7 +411,7 @@ export function designHistoryTransientStatsForTests() {
     intentBytes: [...historyVisualIntentByWorkspace.entries()].reduce((sum, [workspace, intent]) => sum + workspace.length * 2 + 128 + historyPredictionBytes(intent.target), 0) };
 }
 
-function retainHistoryVisualIntent(workspaceId: string, intent: { sequence: number; target: DesignHistoryPrediction | null }): boolean {
+function retainHistoryVisualIntent(workspaceId: string, intent: DesignHistoryVisualIntent): boolean {
   historyVisualIntentByWorkspace.delete(workspaceId);
   historyVisualIntentByWorkspace.set(workspaceId, intent);
   while (historyVisualIntentByWorkspace.size > 16 || designHistoryTransientStatsForTests().intentBytes > 1024 * 1024) {
@@ -2501,6 +2511,13 @@ type DesignEditRecovery = (
 interface DesignMeasuredMovement {
   movementGuard: DesignMovementGuard;
   isCurrent: () => boolean;
+  /** A frame's own place doesn't depend on what the frame holds, so words
+   * typed in it may still be saved before it moves. */
+  placeOnly?: boolean;
+}
+
+function movementSourceVersion(workspaceId: string, frame: string, { movementGuard: { sourceVersion }, placeOnly }: DesignMeasuredMovement): string {
+  return placeOnly ? designFrameVersionSince(workspaceId, frame, sourceVersion) : sourceVersion;
 }
 
 /** Capture an edit's owner/operations immediately, then join its exact document
@@ -2545,7 +2562,7 @@ export function applyDesignEditCached(
     if (!resolved) return null;
     refuseDesignComponentWrite(workspaceId, file, resolved.operations);
     const editSourceVersion = measured
-      ? sourceVersion
+      ? measured.placeOnly ? movementSourceVersion(workspaceId, file, measured) : sourceVersion
       : preparedSourceVersion ?? resolveLocalFrameSourceVersion(workspaceId, file, sourceVersion);
     rememberDesignEditSelection(workspaceId, file, editSourceVersion);
     const key = designFoundationKey(workspaceId, file, editSourceVersion);
@@ -2603,7 +2620,7 @@ async function applyPreparedDesignTransactionCached(
     if (!recover) return;
     const assertCurrent = () => {
       assertOwner();
-      if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== measured.movementGuard.sourceVersion))
+      if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== movementSourceVersion(workspaceId, frame, measured)))
         throw new RetiredDesignMeasurement();
     };
     try {
@@ -2617,7 +2634,7 @@ async function applyPreparedDesignTransactionCached(
   return runLocalDesignMutation(workspaceId, async (assertOwner) => {
     const assertCurrent = () => {
       assertOwner();
-      if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== measured.movementGuard.sourceVersion))
+      if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== movementSourceVersion(workspaceId, frame, measured)))
         throw new RetiredDesignMeasurement();
     };
     const assertPreparedCurrent = () => {
@@ -2633,7 +2650,9 @@ async function applyPreparedDesignTransactionCached(
       assertCurrent();
       refuseDesignComponentWrite(workspaceId, frame, transaction.operations);
       const visual = transactionRuntimeAdoption(transaction, runtimeInserts, structurePreviewId);
-      presentation.ready = !!visual && !visual.patch?.tokens && !visual.patch?.keyframes;
+      // Several layers change places one after the other. An Undo painted before
+      // the save hides the place each one had then, so it waits for the save.
+      presentation.ready = !!visual && !visual.patch?.tokens && !visual.patch?.keyframes && (visual.patch?.moves?.length ?? 0) < 2;
       assertCurrent();
       return transaction;
     };
@@ -2655,7 +2674,7 @@ async function applyPreparedDesignTransactionCached(
       const beforeState = historyStateKey(beforeSnapshot);
       assertPreparedCurrent();
       const result = measured
-        ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, measured.movementGuard)
+        ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, { ...measured.movementGuard, sourceVersion: movementSourceVersion(workspaceId, frame, measured) })
         : await designApplyTransaction(workspaceId, frame, rebasedTransaction);
       assertOwner();
       recordLocalGeneration(
@@ -3013,23 +3032,63 @@ export async function trackDesignRootSizing<T>(workspaceId: string, work: Promis
   }
 }
 
-export async function applyDesignHistoryCached(
+/** For a change that reads something before it can be saved: undo and redo
+ * pressed meanwhile come after it. */
+export function holdDesignHistory(workspaceId: string, ready: Promise<unknown>): void {
+  const held = Promise.allSettled([ready, changesGettingReady.get(workspaceId)]).then(() => {
+    if (changesGettingReady.get(workspaceId) === held) changesGettingReady.delete(workspaceId);
+  });
+  changesGettingReady.set(workspaceId, held);
+}
+
+/** Each undo and redo pressed until now, with every step it takes. */
+export const designHistoryRunning = (workspaceId: string): Promise<void> | undefined => historyRunning.get(workspaceId);
+
+export function applyDesignHistoryCached(
   workspaceId: string,
   frame: string | null,
   direction: "undo" | "redo",
 ): Promise<DesignApiMutationReplyWire> {
-  return trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction));
+  const ready = changesGettingReady.get(workspaceId);
+  const take = () => trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction));
+  const taking = ready ? ready.then(take) : take();
+  const running = Promise.allSettled([taking, historyRunning.get(workspaceId)]).then(() => {
+    if (historyRunning.get(workspaceId) === running) historyRunning.delete(workspaceId);
+  });
+  historyRunning.set(workspaceId, running);
+  return taking;
 }
 
+/** The change to several frames that a step of undo or redo belongs to. */
+export function designHistoryGroupStep(workspaceId: string, direction: "undo" | "redo", { historyFrame, result }: Pick<DesignApiMutationReplyWire, "historyFrame" | "result">) {
+  return historyFrame ? designEditGroupStep(workspaceId, direction, { frame: historyFrame, intent: result?.receipt.intent }, (file) => {
+    // A frame that is still being prepared has its place already.
+    const saved = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).find((candidate) => candidate.file === file);
+    return saved && { version: saved.sourceVersion, place: designGroupedPlace({ x: saved.x, y: saved.y, w: saved.width, h: saved.height, z: saved.z }) };
+  }) : null;
+}
+
+/** One press of undo or redo, for every step it takes. */
+interface DesignHistoryPress {
+  /** What was saved before it. A later change waits behind it. */
+  readonly groupsKnown: Promise<void> | undefined;
+  readonly livePreviewSequence: number;
+  readonly selectionOwner: { ownerRevision?: number; selectionEvent?: number };
+  readonly visualIntent: DesignHistoryVisualIntent;
+}
+
+/** With `press`, takes one more step of it inside the turn it already has. */
 async function applyDesignHistoryInLane(
   workspaceId: string,
   frame: string | null,
   direction: "undo" | "redo",
+  press?: DesignHistoryPress,
 ): Promise<DesignApiMutationReplyWire> {
   const owner = designMutationOwner(workspaceId);
-  const livePreviewSequence = noteDesignHistoryInput(workspaceId);
+  const groupsKnown = press ? press.groupsKnown : designEditGroupsKnown(workspaceId);
+  const livePreviewSequence = press?.livePreviewSequence ?? noteDesignHistoryInput(workspaceId);
   const view = useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId];
-  const selectionOwner = { ownerRevision: view?.ownerRevision, selectionEvent: view?.selectionEvent };
+  const selectionOwner = press?.selectionOwner ?? { ownerRevision: view?.ownerRevision, selectionEvent: view?.selectionEvent };
   const currentOwner = () => designMutationOwner(workspaceId) === owner;
   const activeRuntime = (file: string) => {
     if (!currentOwner()) return null;
@@ -3037,8 +3096,8 @@ async function applyDesignHistoryInLane(
     return runtime?.isActive?.() === false ? null : runtime;
   };
   const previousVisual = historyVisualIntentByWorkspace.get(workspaceId);
-  const visualIntent = { sequence: ++nextHistoryIntent, target: null as DesignHistoryPrediction | null };
-  retainHistoryVisualIntent(workspaceId, visualIntent);
+  const visualIntent = press?.visualIntent ?? { sequence: ++nextHistoryIntent, target: null };
+  if (!press) retainHistoryVisualIntent(workspaceId, visualIntent);
   const releaseVisual = () => {
     clearHistoryVisualRuntimes(workspaceId);
     clearDesignHistoryPresentation(workspaceId);
@@ -3082,9 +3141,9 @@ async function applyDesignHistoryInLane(
   // painted; a predicted inverse painted first would be recorded as that
   // edit's baseline and undone to the wrong state. Predict once earlier edits
   // have landed, inside the lane, still ahead of this history round trip.
-  const afterPendingEdits =
+  const afterPendingEdits = !press && (
     pendingEditCountByWorkspace.has(workspaceId) ||
-    deferredPredictionCountByWorkspace.has(workspaceId);
+    deferredPredictionCountByWorkspace.has(workspaceId));
   let awaitingPrediction = afterPendingEdits;
   if (awaitingPrediction) adjustCount(deferredPredictionCountByWorkspace, workspaceId, 1);
   const settlePrediction = () => {
@@ -3116,7 +3175,7 @@ async function applyDesignHistoryInLane(
     if (runtime?.supports("restoreGeneration") && !runtime.supports("previewHistory"))
       void runtime.restoreGeneration(runtime.sourceVersion, false).catch(() => {});
   };
-  return runLocalDesignMutation(workspaceId, async () => {
+  const step = async (): Promise<DesignApiMutationReplyWire> => {
     if (awaitingPrediction) {
       predictionRef = weakPrediction(predict());
       settlePrediction();
@@ -3251,8 +3310,17 @@ async function applyDesignHistoryInLane(
       if (historyVisualIntentByWorkspace.get(workspaceId) === visualIntent) historyVisualIntentByWorkspace.delete(workspaceId);
       invalidateWorkspaceDesignFoundations(workspaceId);
     }
-    return result;
-  }, "history", recover);
+    if (historyFrame) await groupsKnown;
+    const goesOn = historyFrame && currentOwner() && designHistoryGroupStep(workspaceId, direction, { ...result, historyFrame })?.goesOn;
+    return goesOn ? applyDesignHistoryInLane(workspaceId, frame, direction, { groupsKnown, livePreviewSequence, selectionOwner, visualIntent }) : result;
+  };
+  if (!press) return runLocalDesignMutation(workspaceId, step, "history", recover);
+  try {
+    return await step();
+  } catch (error) {
+    recover();
+    throw error;
+  }
 }
 
 /** Test-only reset for exact-key/reference-stability coverage. */
@@ -3269,6 +3337,8 @@ export function resetDesignWorkspaceCacheForTests(): void {
   historyVisualRuntimeByWorkspace.clear();
   pendingEditPresentationByWorkspace.clear();
   localMutationTailByWorkspace.clear();
+  changesGettingReady.clear();
+  historyRunning.clear();
   localFrameGenerationByOwner.clear();
   localTokenGenerationByWorkspace.clear();
   localFoundationRevisionByFrame.clear();
