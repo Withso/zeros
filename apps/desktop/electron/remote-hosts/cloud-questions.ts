@@ -27,7 +27,7 @@ export interface CloudQuestionsDeps {
 }
 
 const RETRY_MS: readonly number[] = [1_000, 3_000, 9_000, 30_000];
-/** A pause that was short changed nothing that the stream could tell of. After half an hour nothing from before it waits any more. */
+/** A pause that was short changed nothing that the stream could tell of. A computer that is back ends the wait sooner. After half an hour nothing from before it waits any more. */
 const PAUSED_MS: readonly number[] = Array.from({ length: 6 }, () => 5 * 60_000);
 const SEND_AGAIN_MS: readonly number[] = [1_000, 3_000];
 /** A question waits this long at most for what its card can offer, and a yes for that to be kept. The computer may be away. */
@@ -67,6 +67,8 @@ export class CloudQuestions {
   private who = "";
   private keys = "";
   private told = false;
+  /** Zeros had paused connections when it was last asked. */
+  private inPause = false;
 
   constructor(private readonly deps: CloudQuestionsDeps) {}
 
@@ -101,6 +103,9 @@ export class CloudQuestions {
 
   /** Zeros has just listed this device for a computer: what waited there for another device can be answered here now. */
   listed(): void { if (this.told) void this.refresh(); }
+
+  /** A computer is connected again. After a pause for everyone that comes long before the next read would. */
+  computerBack(): void { if (this.inPause) void this.refresh(); }
 
   /** What the person pressed on the card. `always`: and for this project from now on. */
   async press(askId: string, yes: boolean, always = false): Promise<HandoutPressed> {
@@ -183,8 +188,9 @@ export class CloudQuestions {
       const number = ++this.reads, asked = this.deps.request("POST", `${AGENT_HANDOVER_SERVER_PATHS.questions}?${AGENT_HANDOVER_GO_ON_QUERY}`, { deviceKeys: this.keys ? this.keys.split(",") : [] });
       const reply = await asked.catch(() => null), listed = reply?.status === 200 ? AgentHandoverQuestionsReplySchema.safeParse(reply.data).data : undefined;
       if (signal.aborted) return;
-      if (listed) { this.accept(listed, number); tried = 0; continue; }
+      if (listed) { this.inPause = false; this.accept(listed, number); tried = 0; continue; }
       const now = paused(reply) ? PAUSED_MS : RETRY_MS;
+      if (now === PAUSED_MS) this.inPause = true;
       if (now !== waits) tried = 0;
       waits = now;
       // An older server, or the role is gone.
@@ -250,6 +256,7 @@ export class CloudQuestions {
     this.stop = new AbortController();
     this.reading = undefined;
     this.again = false;
+    this.inPause = false;
     this.answered.clear();
     this.accept(NOTHING);
   }
