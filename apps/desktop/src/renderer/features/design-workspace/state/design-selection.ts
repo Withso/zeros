@@ -712,6 +712,51 @@ export function settleDesignHistorySelection(workspaceId: string, frame: string 
     targets: restored, explicit: false }).catch(() => {});
 }
 
+/** Until the frame shows what the last undo or redo brought back, and that is
+ * selected again. */
+export async function designHistorySelectionShown(workspaceId: string): Promise<void> {
+  const pending = historySelectionByWorkspace.get(workspaceId), view = designWorkspaceView(workspaceId);
+  if (!pending || view.selectionEvent !== pending.selectionEvent) return;
+  const saved = readSelectionSnapshot(workspaceId)?.frames.find(({ file }) => file === pending.frame)?.sourceVersion;
+  const wanted = saved && selectionByGeneration.get(`${workspaceId}\u0000${pending.frame}`)?.get(saved);
+  const keys = (targets: readonly DesignSelectionTarget[]) => targets.filter(({ frame }) => frame === pending.frame).map(designSelectionTargetKey).join();
+  if (!wanted || keys(wanted) === keys(view.selectedTargets)) return;
+  await new Promise<void>((resolve) => {
+    const done = () => { clearTimeout(timer); leave(); resolve(); };
+    const leave = useDesignWorkspaceUiStore.subscribe(() => { if (designWorkspaceView(workspaceId).selectedTargets !== view.selectedTargets) done(); });
+    const timer = setTimeout(done, 2_000);
+  });
+}
+
+export interface DesignCommandLayers {
+  readonly view: ReturnType<typeof designWorkspaceView>;
+  /** The person has selected something else since the key: that stays selected. */
+  readonly left: boolean;
+}
+
+/** The layers of a command whose key came while an undo or another command
+ * still ran. That can take away the very layers that are selected and selects
+ * others, so the command comes after it and is about those. What the person
+ * selects after the key is for the next command. */
+export async function designLayersAfter(workspaceId: string, earlier: Promise<void>,
+  made: (frame: string, sourceVersion: string) => readonly string[] | undefined = () => undefined): Promise<DesignCommandLayers | null> {
+  const owner = captureDesignPageOwner(workspaceId), pressed = designWorkspaceView(workspaceId), frame = pressed.selectedFrame;
+  // Read now: a later selection is remembered for one of these generations too.
+  const remembered = new Map(selectionByGeneration.get(`${workspaceId}\u0000${frame}`));
+  await earlier;
+  await designHistorySelectionShown(workspaceId);
+  if (!isCurrentDesignPageOwner(owner)) return null;
+  const view = designWorkspaceView(workspaceId);
+  if (view.selectionEvent === pressed.selectionEvent) return { view, left: false };
+  const saved = readSelectionSnapshot(workspaceId)?.frames.find(({ file }) => file === frame)?.sourceVersion;
+  const shown = frame ? designRuntimeFrameState(workspaceId, frame)?.snapshot : undefined;
+  const gone = (nodeId: string) => shown?.sourceVersion === saved && shown !== undefined && holdsEveryLayer(shown) && !treeContainsOid(shown.tree, nodeId);
+  const targets = (saved && frame && made(frame, saved)?.map((nodeId): DesignSelectionTarget => ({ frame, nodeId })) || saved && remembered.get(saved) || pressed.selectedTargets)
+    .filter((target) => target.frame === frame && (!target.nodeId || !gone(target.nodeId)));
+  const nodeIds = targets.flatMap(({ nodeId }) => nodeId ? [nodeId] : []);
+  return { left: true, view: { ...view, selectedFrame: frame, selectedTargets: targets, selectedNodeIds: nodeIds, selectedNodeId: nodeIds[0] ?? null, frameSelected: false } };
+}
+
 function historySelectionFor(workspaceId: string, frame: string, snapshot: Pick<DesignRuntimeSnapshot, "sourceVersion"> & Partial<Pick<DesignRuntimeSnapshot, "tree">>,
   current: readonly DesignSelectionTarget[]): readonly DesignSelectionTarget[] | null {
   const pending = historySelectionByWorkspace.get(workspaceId);
@@ -1175,6 +1220,7 @@ export async function selectDesignNodes(input: {
   forceRuntimeRead?: boolean;
   /** Open and scroll to the primary Layers row (default); see selectDesignNode. */
   reveal?: boolean;
+  explicit?: boolean;
   owner?: DesignPageOwner;
   targets?: readonly DesignSelectionTarget[];
 }): Promise<DesignRuntimeNodeDetails[] | null> {
@@ -1202,9 +1248,9 @@ export async function selectDesignNodes(input: {
     input.workspaceId,
   );
   const version = nextSelectionVersion();
-  const store = useDesignWorkspaceUiStore.getState();
-  if (input.targets) store.setSelectedTargets(input.workspaceId, input.targets, { owner, explicit: input.reveal !== false });
-  else store.setSelection(input.workspaceId, frame.file, primary, nodeIds, { owner, explicit: input.reveal !== false });
+  const store = useDesignWorkspaceUiStore.getState(), explicit = input.explicit ?? input.reveal !== false;
+  if (input.targets) store.setSelectedTargets(input.workspaceId, input.targets, { owner, explicit });
+  else store.setSelection(input.workspaceId, frame.file, primary, nodeIds, { owner, explicit });
   if (input.reveal !== false) {
     revealDesignSelectionPath(input.workspaceId, frame, nodeIds);
   }

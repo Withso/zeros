@@ -41,6 +41,8 @@ import {
   clearDesignNodeTextPreviewTransient,
   resetDesignSelectionWorkflowsForTests,
   beginDesignHistorySelection,
+  designHistorySelectionShown,
+  designLayersAfter,
   settleDesignHistorySelection,
   rememberDesignEditSelection,
   selectDesignFrame,
@@ -345,6 +347,40 @@ describe("design selection workflows", () => {
       settleDesignHistorySelection("workspace-a", FRAME.file, asked);
       setDesignSelectionSnapshotReader(() => undefined);
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
+    });
+
+    it("tells a command that waited for the undo what that brought back, though another layer is selected by then", async () => {
+      show(BEFORE, ["button", "other"]);
+      select("button");
+      show(AFTER, ["button", "button-copy", "other"]);
+      select("button-copy");
+      const asked = beginDesignHistorySelection("workspace-a");
+      let undone = () => {};
+      const waiting = designLayersAfter("workspace-a", new Promise((resolve) => { undone = resolve; }));
+      select("other");
+      setDesignSelectionSnapshotReader(() => ({ frames: [{ ...FRAME, sourceVersion: BEFORE }] }) as never);
+      settleDesignHistorySelection("workspace-a", FRAME.file, asked);
+      undone();
+      expect(await waiting).toMatchObject({ left: true, view: { selectedFrame: FRAME.file, selectedNodeIds: ["button"] } });
+      setDesignSelectionSnapshotReader(() => undefined);
+      expect(designWorkspaceView("workspace-a").selectedNodeIds).toEqual(["other"]);
+    });
+
+    it("lets a command wait until the frame shows what the undo brought back, and no longer", async () => {
+      duplicate();
+      mocks.designFrameRuntime.mockReturnValue({ sourceVersion: AFTER, isActive: () => true });
+      setDesignSelectionSnapshotReader(() => ({ frames: [{ ...FRAME, sourceVersion: BEFORE }] }) as never);
+      settleDesignHistorySelection("workspace-a", FRAME.file, beginDesignHistorySelection("workspace-a"));
+      let shown = false;
+      const waiting = designHistorySelectionShown("workspace-a").then(() => { shown = true; });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(shown).toBe(false);
+      show(BEFORE, ["button"]);
+      await waiting;
+      expect(designWorkspaceView("workspace-a").selectedNodeIds).toEqual(["button"]);
+      // Nothing is on its way any more.
+      await designHistorySelectionShown("workspace-a");
+      setDesignSelectionSnapshotReader(() => undefined);
     });
 
     it("restores only in the frame the history step changed", () => {

@@ -61,16 +61,18 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
     }, { intervals: [120] }).toBe(true);
   };
   /** Command keeps the drag from snapping, so its way is exact. */
-  const drag = async (x, y, { release = true } = {}) => {
+  let pointer;
+  const drag = async (x, y, { release = true, again = false, exact = true } = {}) => {
     const box = await layer("home-heading").boundingBox();
-    const from = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    await page.keyboard.down("Meta");
+    const from = again ? pointer : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    pointer = { x: from.x + x, y: from.y + y };
+    if (exact) await page.keyboard.down("Meta");
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(from.x + x / 2, from.y + y / 2, { steps: 3 });
     await page.mouse.move(from.x + x, from.y + y, { steps: 3 });
     if (release) await page.mouse.up();
-    await page.keyboard.up("Meta");
+    if (exact) await page.keyboard.up("Meta");
   };
 
   for (const [name, tab] of [["today's tab", ""], ["the new tab", "&newDesignTab&panelClosed"]]) {
@@ -158,5 +160,96 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
     if (key === "Meta+d") await expect.poll(async () => (await copies()).filter((id) => !first.includes(id)).length).toBe(2);
     await expect.poll(layers).toBe(key === "Meta+d" ? before + 2 : before - 2);
     check(`${what} while Undo still runs is about the layers that Undo selects`, await toasts() === 0);
+  }
+
+  // What an edit makes is selected once it is saved. That is no newer choice.
+  await open("&newDesignTab&panelClosed");
+  const start = await layers();
+  for (const [key, what] of [["Meta+d", "Duplicate"], ["Shift+A", "Shift+A"], ["Backspace", "Delete"]]) {
+    await page.keyboard.press(key);
+    await page.keyboard.press("Meta+z");
+    await page.waitForTimeout(700);
+    await expect.poll(async () => `${await layers()} ${(await selected()).sort()}`).toBe(`${start} ${[...PAIR].sort()}`);
+    check(`${what} and Undo at once select the layers again`, await toasts() === 0);
+  }
+  await page.keyboard.press("Meta+d");
+  for (const key of ["Meta+z", "Backspace", "Meta+z"]) await page.keyboard.press(key);
+  await page.waitForTimeout(700);
+  await expect.poll(async () => `${await layers()} ${(await selected()).sort()}`).toBe(`${start} ${[...PAIR].sort()}`);
+  check("Duplicate, Undo, Delete and Undo without a pause end where they began", await toasts() === 0);
+
+  // The key decides what it is about, not a click that comes before its save.
+  const other = await layer("home-copy").boundingBox();
+  const clickOther = () => page.mouse.click(other.x + other.width / 2, other.y + other.height / 2);
+  await page.keyboard.press("Meta+d");
+  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("Backspace");
+  await clickOther();
+  await expect.poll(async () => `${await layers()} ${await selected()}`).toBe(`${start - 2} home-copy`);
+  check("Undo, Delete and a quick click delete the layers of the Undo, not the clicked one", await toasts() === 0);
+  await open("&newDesignTab&panelClosed", 300);
+  await page.keyboard.press("Shift+A");
+  await clickOther();
+  const wrapped = () => layer("home-heading").evaluate((node) => node.parentElement.dataset.oid);
+  await expect.poll(wrapped).toMatch(/^flow-/);
+  await expect.poll(async () => (await selected()).join()).toBe("home-copy");
+  check("Shift+A goes on when another layer is clicked before it is saved", await toasts() === 0);
+
+  await open("&newDesignTab&panelClosed", 300);
+  await page.keyboard.press("Shift+A");
+  await page.keyboard.press("Backspace");
+  await expect.poll(layers).toBe(start - 2);
+  check("Delete right after Shift+A deletes the new row and its layers", !(await page.evaluate(() => window.__zerosHarnessHomeSource())).includes("flow-") && await toasts() === 0);
+  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("Meta+z");
+  await page.keyboard.press("Shift+A");
+  // The first Undo brings back a row as well, so both have to be through.
+  await page.evaluate(async (id) => {
+    const { designHistoryRunning } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    await designHistoryRunning(id);
+  }, ID);
+  await expect.poll(wrapped).toMatch(/^flow-/);
+  await expect.poll(async () => (await selected()).join()).toMatch(/^flow-[^,]*$/);
+  check("Shift+A while Undo still brings the layers back waits for them", await layers() === start + 1 && await toasts() === 0);
+
+  // A drag that was let go while a save runs is decided, whatever comes next.
+  const waiting = async (next) => {
+    await open("&newDesignTab&panelClosed", 300);
+    await height().fill("90");
+    await drag(48, 24);
+    await next();
+  };
+  await waiting(() => page.mouse.click(1240, 740));
+  await expect.poll(selected).toEqual([]);
+  check("a click beside the frame right after a drag leaves the drag alone", await both("90px", "80px", "40px") && await toasts() === 0);
+  await waiting(() => page.keyboard.press("Meta+d"));
+  await expect.poll(async () => (await copies()).length).toBe(2);
+  const places = () => page.evaluate(() => [...new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html").querySelectorAll('[data-oid*="-copy-"]')]
+    .map(({ style }) => `${style.left}/${style.top}`));
+  const places0 = await places();
+  check("copies made right after a drag stand where the drag put the layers", places0.length === 2 && places0.every((place) => !place.startsWith("/") && parseFloat(place) >= 80), places0.join(" "));
+  await waiting(() => drag(24, 24, { again: true }));
+  check("a second drag that comes while the first one waits goes on from there", await both("90px", "120px", "80px") && await toasts() === 0);
+  await waiting(() => page.keyboard.press("Backspace"));
+  await expect.poll(layers).toBe(start - 2);
+  await page.keyboard.press("Meta+z");
+  await expect.poll(layers).toBe(start);
+  check("Undo of a deletion right after a drag brings the layers back where the drag put them", await both("90px", "80px", "40px") && await toasts() === 0);
+
+  // One layer has a drag of its own. Its save waits and measures as well.
+  const order = () => page.evaluate(() => [...new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html").querySelectorAll('[data-oid^="home-"]')]
+    .map(({ dataset }) => dataset.oid).join());
+  for (const again of [false, true]) {
+    await open("&newDesignTab&panelClosed&measureManipulation", 300);
+    const before = await order();
+    await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setSelection(id, "home.html", "home-heading"), ID);
+    await expect(outline("home-heading")).toBeVisible();
+    await height().fill("90");
+    await drag(260, 0, { exact: false });
+    await page.keyboard.press("Meta+z");
+    if (again) await page.keyboard.press("Meta+Shift+z");
+    await page.waitForTimeout(2_000);
+    check(`Undo ${again ? "and Redo " : ""}right after one layer was dragged is about the drag, not the value before it`,
+      (await saved())[0].startsWith("90px/") && (await order() === before) !== again && await toasts() === 0, `${await saved()} ${await order()}`);
   }
 }
