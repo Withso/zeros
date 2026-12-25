@@ -1,7 +1,7 @@
 /** Runs while a text field is on its way. Letters typed by then belong in that
  * field; on the canvas they would be commands, and Backspace or Delete would
  * delete the layer. Without a field in the end they are dropped. */
-export async function holdDesignTextKeys(canvas: HTMLElement | null, opening: () => Promise<void>): Promise<void> {
+export async function holdDesignTextKeys(canvas: HTMLElement | null, opening: () => Promise<boolean>): Promise<void> {
   let letters = "";
   const hold = (event: KeyboardEvent) => {
     if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey || (event.key.length > 1 && event.key !== "Backspace" && event.key !== "Delete")) return;
@@ -15,10 +15,11 @@ export async function holdDesignTextKeys(canvas: HTMLElement | null, opening: ()
   };
   window.addEventListener("keydown", hold, true);
   try {
-    await opening();
-    // The field stands and has the focus with the next picture.
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    if (letters && document.activeElement?.matches("[data-design-inline-text-editor]")) document.execCommand("insertText", false, letters);
+    if (!await opening()) return;
+    // The field stands and has the focus with one of the next pictures.
+    const ready = () => document.activeElement?.matches("[data-design-inline-text-editor]");
+    for (let pictures = 0; pictures < 30 && !ready(); pictures++) await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (letters && ready()) document.execCommand("insertText", false, letters);
   } finally {
     window.removeEventListener("keydown", hold, true);
   }

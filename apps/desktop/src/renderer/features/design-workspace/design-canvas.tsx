@@ -2549,7 +2549,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // The words typed before may still be on their way into the frame.
       if (inlineTextEditRef.current) frame = await prepareDesignMovementFrame(workspaceId, frame);
       const runtime = designFrameRuntime(workspaceId, frame.file);
-      if (!runtime) return;
+      if (!runtime) return false;
       const details = await runtime.getNodeDetails(around);
       const lock = designComponentTextLock(frame, around);
       const marked = lock ? null : await readDesignMarkedTextEdit({
@@ -2557,7 +2557,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       });
       const selection = designWorkspaceView(workspaceId);
       if (activeToolRef.current !== tool || inlineTextEditRef.current?.status === "editing" || designFrameRuntime(workspaceId, frame.file) !== runtime ||
-        (!whole && (selection.selectedFrame !== frame.file || selection.selectedNodeId !== nodeId))) return;
+        (!whole && (selection.selectedFrame !== frame.file || selection.selectedNodeId !== nodeId))) return false;
       if (lock) toast.info(lock.message);
       else if (!marked) otherwise();
       else {
@@ -2565,6 +2565,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           void selectDesignNode({ workspaceId, folder, frame, nodeId: around, details }).catch(() => {});
         finishInlineTextTool(frame, details, marked);
       }
+      return !lock && !!marked;
     }).catch((textError) => {
       toast.error("Couldn’t start text editing", { description: errorMessage(textError) });
     });
