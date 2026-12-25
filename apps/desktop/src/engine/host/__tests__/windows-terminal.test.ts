@@ -3,10 +3,12 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { Terminal } from "@xterm/headless";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { windowsAccountShell, windowsWorkspaceShell } from "../windows-workspace-shell";
 import { HostTerminals } from "../terminals";
 import { createPrivateWindowsProfile } from "../windows-profile";
+import { LIMITED_TERMINAL } from "../workspace-shell";
 import { terminalProgram } from "./terminal-program";
 
 it.skipIf(process.platform === "win32")("does not open a Windows terminal through an ambient shell", () => {
@@ -149,6 +151,58 @@ describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
     for (const [path, sddl] of Object.entries(snapshot(made))) expect(packages(sddl), path).toEqual([]);
     expect(containers()).toEqual(before);
   }, 60_000);
+
+  /** What the person sees, on a real terminal's screen. */
+  async function screen(output = "", cols = 200, rows = 40) {
+    const terminal = new Terminal({ cols, rows, allowProposedApi: true });
+    await new Promise<void>(done => terminal.write(output, done));
+    const lines = Array.from({ length: terminal.buffer.active.length }, (_, at) => terminal.buffer.active.getLine(at)!.translateToString(true));
+    terminal.dispose();
+    return lines.join("\n").trimEnd();
+  }
+
+  it("lists and deletes files like any other window, says that it is limited, and shows nothing of how it started", async () => {
+    const profile = join(ordinaryFolder(), "Zeros Host & Co");
+    createPrivateWindowsProfile(profile);
+    const root = checkout(profile), src = join(root, "src");
+    for (const name of ["old.txt", "older.txt"]) writeFileSync(join(src, name), name);
+    const { pool, owner } = terminals();
+    const { terminalId } = await pool.open(owner, root, { cols: 200, rows: 40 }, () => true);
+    const write = (data: string) => pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data: data + "\r" } });
+    const seen = (cols = 200, rows = 40) => screen(pool.list(owner, { terminalId }).output, cols, rows);
+    await expect.poll(seen, { timeout: 5000 }).toBe(`${LIMITED_TERMINAL}\n\n${root}>`);
+    write("dir");
+    await expect.poll(seen, { timeout: 5000 }).toMatch(/Directory of \w:\\\n[^]*README\.md\n[^]*<DIR> +src\n/);
+    write("cd src");
+    write("del old.txt");
+    write("dir /b > ..\\list.txt");
+    await expect.poll(() => { try { return readFileSync(join(root, "list.txt"), "utf8").trim().split(/\r?\n/); } catch { return []; } }, { timeout: 5000 }).toEqual(["deep", "older.txt"]);
+    // Another program finds the same files, and stays in the same folder.
+    write("findstr older older.txt");
+    await expect.poll(seen, { timeout: 5000 }).toMatch(new RegExp(`\\nolder\\.txt\\n+${src.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}>$`));
+    write("cd ..");
+    write('echo kept>"%TEMP%\\note" & type "%TEMP%\\note"');
+    await expect.poll(seen, { timeout: 5000 }).toMatch(/\nkept *\n/);
+    write("del .git");
+    write("dir ..\\..");
+    write("erase list.txt");
+    await expect.poll(() => existsSync(join(root, "list.txt")), { timeout: 5000 }).toBe(false);
+    expect(readFileSync(join(root, ".git"), "utf8")).toBe("private-metadata");
+    expect(existsSync(join(root, "README.md"))).toBe(true);
+    pool.control(owner, { operation: "PTY_RESIZE", params: { terminalId, cols: 150, rows: 30 } });
+    write("echo resized");
+    await expect.poll(() => seen(150, 30), { timeout: 5000 }).toMatch(/\nresized\n/);
+    expect(await seen(150, 30)).not.toContain("ZEROS");
+  }, 60_000);
+
+  it("shows a full terminal nothing of how it started either", async () => {
+    const home = ordinaryFolder(), profile = join(home, "private");
+    createPrivateWindowsProfile(profile);
+    const root = checkout(profile), SystemRoot = process.env.SystemRoot!;
+    const { pool, owner } = terminals();
+    const { terminalId } = await pool.open(owner, root, { cols: 200, rows: 30 }, () => true, { spawn: windowsAccountShell(helper!, { USERPROFILE: home, SystemRoot, PATH: join(SystemRoot, "System32") }) });
+    await expect.poll(() => screen(pool.list(owner, { terminalId }).output, 200, 30), { timeout: 5000 }).toBe(`\n${root}>`);
+  }, 30_000);
 
   it("ends a busy shell when the terminal is closed, then leaves every descriptor as it was", async () => {
     const before = containers();

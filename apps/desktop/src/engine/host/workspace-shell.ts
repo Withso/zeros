@@ -27,6 +27,9 @@ export function checkout(root: string) {
   return folder.dev + ":" + folder.ino;
 }
 
+/** What a limited terminal says first. windows-terminal.cs has the same words. */
+export const LIMITED_TERMINAL = "This terminal is limited to this workspace, without Git and the network.";
+
 export function readyShell(pty: IPty): IsolatedPty {
   const marker = "ZEROS_READY";
   let acknowledge!: () => void;

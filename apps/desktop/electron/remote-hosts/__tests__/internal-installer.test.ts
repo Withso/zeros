@@ -821,7 +821,8 @@ installed.each(["update-request", "update-result", "update-feed", "update-ended"
   const f = await automatic();
   f.configure();
   fs.writeFileSync(join(f.root, `.${name}.${randomUUID()}.tmp`), "{");
-  expect(f.run("", ["build-version"]).status).toBe(0);
+  const version = f.run("", ["build-version"]);
+  expect([version.status, f.run("", ["--version"])]).toEqual([0, version]);
   expect(f.run("", ["host", "service", "start", "--profile", join(f.home, "a")]).status).toBe(0);
   press(f.root);
   expect((await f.tick()).status).toBe(0);
