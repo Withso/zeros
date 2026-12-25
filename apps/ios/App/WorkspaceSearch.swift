@@ -51,15 +51,18 @@ struct WorkspaceSearch: View {
             }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            // The keyboard would push it up.
-            if !typing {
-                PlaceBar(place: place) { if $0 == .search { typing = true } else { place = $0 } }
-                    .padding(.bottom, BottomGap.of(safeBottom))
-                    .transition(.opacity)
-            }
+            // Unseen while you type, not taken away: made anew, its glass slides over from Home each time.
+            PlaceBar(place: place, here: .search) { if $0 == .search { typing = true } else { place = $0 } }
+                .padding(.bottom, BottomGap.of(safeBottom))
+                .opacity(typing ? 0 : 1)
+                .accessibilityHidden(typing)
         }
+        .scrollEdgeEffectHidden(true, for: .bottom)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: typing)
         .readsBottomInset(into: $safeBottom)
+        // The keyboard comes over the last rows, and scrolling closes it. Left with words typed, the page otherwise keeps
+        // the keyboard's room when the iPhone is turned meanwhile, and its bar stands at the top.
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         // Always there: folded away by scrolling, it stayed away after a workspace was opened from here.
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces…")
         .searchFocused($typing)

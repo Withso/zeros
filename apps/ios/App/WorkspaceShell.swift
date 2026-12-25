@@ -179,6 +179,7 @@ extension WorkspaceShell {
                     destination(route)
                 }
         }
+        .background { NoTabBar().accessibilityHidden(true) }
         .toolbarVisibility(.hidden, for: .tabBar)
     }
 
@@ -440,6 +441,20 @@ private struct WorkspaceSessions: View {
                 }
                 .accessibilityIdentifier("new-session")
             }
+        }
+    }
+}
+
+/// Takes Apple's tab bar away before the first frame. `toolbarVisibility` does so only after it: at every start the bar
+/// showed for a moment under the app's own, and the composer jumped down.
+private struct NoTabBar: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            tabBarController?.setTabBarHidden(true, animated: false)
         }
     }
 }

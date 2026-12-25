@@ -14,6 +14,10 @@ enum HomePlace: CaseIterable {
 /// with its word.
 struct PlaceBar: View {
     let place: HomePlace
+    /// The place this bar belongs to.
+    let here: HomePlace
+    /// How much of what stands over the bar the canvas covers too, so that no row shows through its glass.
+    var covers: CGFloat = 0
     /// Also for the place you are in.
     let pick: (HomePlace) -> Void
     /// Where the glass stands. Each place has its own bar, on which it slides over from the place you left.
@@ -49,19 +53,21 @@ struct PlaceBar: View {
             VStack(spacing: 0) {
                 LinearGradient(colors: [ZerosColor.canvas.opacity(0), ZerosColor.canvas], startPoint: .top, endPoint: .bottom)
                     .frame(height: Self.fade)
+                ZerosColor.canvas.frame(height: covers)
                 ZerosColor.canvas
             }
-            .padding(.top, -Self.fade)
-            .ignoresSafeArea(edges: .bottom)
+            // Past the screen's edges: with the iPhone on its side the safe area leaves the sides open.
+            .padding(EdgeInsets(top: -Self.fade - covers, leading: -80, bottom: -80, trailing: -80))
             .allowsHitTesting(false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
         .onChange(of: place, initial: true) {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { chosen = place }
+            // Only the bar you see slides. Moved while its place goes away, the glass doesn't slide the next time.
+            withAnimation(reduceMotion || place != here ? nil : .snappy(duration: 0.25)) { chosen = place }
         }
     }
 
-    /// How far above the bar the rows start to fade.
+    /// Over how much of the way down the rows fade.
     private static let fade: CGFloat = 46
 }

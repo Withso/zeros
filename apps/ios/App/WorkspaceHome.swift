@@ -199,11 +199,13 @@ struct WorkspaceHome: View {
         }
         // iOS 27 draws a lighter band with a line under the bar otherwise.
         .scrollEdgeEffectStyle(.soft, for: .top)
+        // The bar brings its own fade; Apple's draws a lighter band with a hard upper edge behind the composer.
+        .scrollEdgeEffectHidden(true, for: .bottom)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 // Over the fade behind the bar.
                 if composes { HomeComposer(action: newWorkspace, dictate: dictate).zIndex(1) }
-                PlaceBar(place: place) { next in
+                PlaceBar(place: place, here: .home, covers: composes ? 40 : 0) { next in
                     if next == .home { state.toTop += 1 }
                     place = next
                 }

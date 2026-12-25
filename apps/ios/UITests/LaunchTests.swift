@@ -289,6 +289,30 @@ final class LaunchTests: XCTestCase {
         try auditNamingIssues(app)
     }
 
+    /// The iPhone turned while Search is away with words typed: its bar still stands at the bottom, under what was found.
+    @MainActor
+    func testSearchKeepsItsPlaceWhenTurned() throws {
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-lists")
+        app.launch()
+        waitForHome(app)
+        let home = tab(app, "Home"), search = tab(app, "Search")
+        search.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        type("parity\n", into: field)
+        XCTAssertTrue(eventually { home.isShown })
+        home.tap()
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(eventually { app.frame.width > app.frame.height && search.isShown })
+        search.tap()
+        XCTAssertTrue(eventually { app.shownButton("workspace-70000000-0000-4000-8000-000000000001").isShown })
+        waitUntilStill(search)
+        XCTAssertGreaterThan(search.frame.midY, app.frame.height * 0.75)
+    }
+
     /// Offline, Home keeps what it read and says so; the fixture's reads still answer, as a saved copy would.
     @MainActor
     func testOfflineHomeSaysSo() throws {
