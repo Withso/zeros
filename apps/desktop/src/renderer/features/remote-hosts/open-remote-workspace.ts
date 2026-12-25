@@ -10,6 +10,7 @@ import { rewriteSavedShellTabs } from "../../shell/shell-tabs-storage";
 import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
 import { clearChatPaneFolders } from "../../state/chat-panes-store";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
+import { isNewRemoteChat } from "../../state/remote-new-chats";
 import { forgetRemoteProject, openRemoteWorkspaceKeys, publishRemoteProject, rememberRemotePlaces, remoteProjectForFolder, restoredRemoteChats, setRemoteChatsKnown } from "../../state/remote-workspace-catalog";
 import { forgetRemoteWorkspaceRow, publishRemoteWorkspaceRow } from "../../state/use-projects";
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
@@ -124,7 +125,7 @@ export async function openRemoteLink(destination: string, current: () => boolean
 /** Shown as this device last knew them, until their computer answers. Whatever a start brings back is. */
 const unconfirmed = new Set<string>(openRemoteWorkspaceKeys());
 /** Chats that a start brought back by their id alone. */
-const unnamed = new Set<string>(restoredRemoteChats().map(chat => chat.id));
+const unnamed = new Set<string>(restoredRemoteChats().map(chat => chat.id).filter(id => !isNewRemoteChat(id)));
 
 /** The person went somewhere else meanwhile, or the feature went off. */
 const moved = (bridge: RemoteHostBridge, version: number | undefined) =>

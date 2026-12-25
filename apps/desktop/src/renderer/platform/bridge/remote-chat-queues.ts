@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { RemoteAgentSpeedSchema } from "@zeros/protocol/remote-agents";
 import { RemoteResumeQueueResultSchema, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
+import { RemoteChatDrafts, type RemoteDraftAction } from "./remote-chat-drafts";
 import type { RemoteChatEvent } from "./remote-transcripts";
 import { RemoteRefusedError } from "./remote-unavailable";
 
@@ -107,13 +108,12 @@ interface Chat {
  */
 export class RemoteChatQueues {
   private readonly chats = new Map<string, Chat>();
-  /** What is typed for each chat and not sent. */
-  readonly drafts = new Map<string, string>();
+  readonly drafts = new RemoteChatDrafts((chatKey, action) => this.deps.prompts(chatKey, action));
 
   constructor(private readonly deps: {
     hostOf(chatKey: string): string;
     connected(hostId: string): boolean;
-    prompts(chatKey: string, action: RemotePromptAction): Promise<unknown>;
+    prompts(chatKey: string, action: RemotePromptAction | RemoteDraftAction): Promise<unknown>;
     /** Null from a host that keeps no queue. */
     waiting(chatKey: string): Promise<RemoteChatQueue | null>;
     resume(chatKey: string): Promise<unknown>;

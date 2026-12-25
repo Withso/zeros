@@ -755,6 +755,8 @@ async function main() {
   const { DesignIconSet } = await import("../features/design-workspace/design-icon-set");
   const { DesignWorkspaceColumn } =
     await import("../features/design-workspace/design-workspace");
+  const DesignPalette = new URLSearchParams(window.location.search).has("palette")
+    ? (await import("./harness-design-palette")).HarnessDesignPalette : null;
   const RetainedDesignDeck = retainedContinuityHarness ? (await import("../shell/workbench/design-deck")).RetainedDesignDeck : null;
   const {
     applyDesignWorkspaceRefreshVersion,
@@ -3271,6 +3273,7 @@ async function main() {
           }}>{designColumn}</React.Profiler> : designColumn}
           </>}
         </main>
+        {DesignPalette && <DesignPalette />}
         <Toaster />
       </TooltipProvider>
       </ActionsCtx.Provider>

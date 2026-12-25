@@ -105,6 +105,7 @@ import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspa
 import { toggleSidebarCollapsed, useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
 import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
+import { useRemoteCheckout } from "./shell/pr/remote-checkout";
 import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
 import { sidebarPeekShown, useSidebarPeekPhase } from "./shell/sidebar-peek";
@@ -741,16 +742,17 @@ function ShellRouter() {
 
   // Git keys (⇧⌘P, ⇧⌘K, ⌥⌘L, ⇧⌘M, ⇧⌘X, ⇧⌘G, ⇧⌘C) act on the repository the
   // side panel's PR row shows.
-  const gitShortcutWorkspace = active.repositoryWorkspace;
+  const activePage = useActivePage(), computer = useRemoteCheckout(active.repositoryWorkspace, workspaceToolsAvailable && activePage === "workspace");
+  const gitShortcutWorkspace = computer?.workspace ?? active.repositoryWorkspace;
   const gitShortcutTarget = React.useMemo(
     () =>
       workspaceToolsAvailable && gitShortcutWorkspace && gitShortcutWorkspace.kind !== "design"
         ? {
             workspace: gitShortcutWorkspace,
-            originUrl: repositoryOriginUrl(active.workspace, gitShortcutWorkspace, active.project?.originUrl ?? null),
+            originUrl: computer ? computer.originUrl : repositoryOriginUrl(active.workspace, gitShortcutWorkspace, active.project?.originUrl ?? null),
           }
         : null,
-    [workspaceToolsAvailable, gitShortcutWorkspace, active.workspace, active.project?.originUrl],
+    [workspaceToolsAvailable, gitShortcutWorkspace, computer, active.workspace, active.project?.originUrl],
   );
   useGitShortcutKeys(gitShortcutTarget);
 

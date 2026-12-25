@@ -19,8 +19,8 @@ import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
-  AgentSessionConfigOption, ContentBlock, InitializeResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
-  RequestPermissionResponse, SessionModeState, SessionNotification, StopReason,
+  AgentSessionConfigOption, AvailableCommandsUpdate, ContentBlock, InitializeResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
+  RequestPermissionResponse, SessionModeState, SessionNotification, StopReason, UsageUpdateNotification,
 } from "@zeros/protocol/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import {
@@ -41,6 +41,8 @@ import { type SessionCommand, type HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS 
 import { HOST_ASK_MODES, hostMode, nativeMode, type HostMode } from "./session-modes";
 import { choicesFor, covered, keepable, onlyReads, type Keepable, type TurnApprovals } from "./kept-approvals";
 import { questionResponse, questionTexts, shownQuestion } from "./remote-questions";
+import { agentCommands, agentContext } from "./chat-agent";
+import type { RemoteChatAgent } from "@zeros/protocol/remote-chat-agent";
 import { savedCursorLogin } from "./host-cli-login";
 import { CURSOR_HOST_QUESTIONS_ENV } from "../agents/adapters/cursor-sdk/host-calls";
 import { CODEX_REVIEW_NOTICES } from "../agents/adapters/codex/safety-review";
@@ -281,6 +283,11 @@ const ENDED_EARLY_TEXT: Partial<Record<StopReason, string>> = {
 const FAILURE_TEXT = 2_000;
 export const HOST_OVERFLOW_TEXT = "The agent sent activity faster than the host could deliver it, so the turn was stopped.";
 
+/** Claude loads nothing of a checkout on a host, so what it says is the same in every workspace. */
+const commandsKey = (provider: HostSessionProvider, nativeWorkspaceId: string) => provider === "claude" ? provider : `${provider} ${nativeWorkspaceId}`;
+/** The most chats whose agent's last word on itself is kept. */
+const HOST_KNOWN_CHATS = 256;
+
 /** What the sessions need of the credential tripwire (safeguard 3). */
 export interface HostSessionTripwire {
   /** Reads the provider logins again: `force` at a turn start, otherwise only when one may have changed. */
@@ -472,10 +479,16 @@ export class HostAgentSessions {
   private readonly sessions = new Map<string, OpenSession>();
   private readonly retiring = new Map<string, { provider: HostSessionProvider; sessionId: string; done?: Promise<void> }>();
   /** Each open session's chat, from before the provider can report anything, for the bindings it reports. */
-  private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider }>();
+  private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider; nativeWorkspaceId: string }>();
   private readonly pending = new Map<string, Pending>();
   /** Every session since this host started whose commands may still run. A new start ends them all, so memory is enough. */
   private readonly marked = new Set<Marked>();
+  /**
+   * What each chat's agent last said of its commands and its context, the latest chat last. For a new chat, what the agent
+   * said in this workspace: an agent can take commands from the checkout, which others may not see.
+   */
+  private readonly said = new Map<string, Pick<RemoteChatAgent, "commands" | "context">>();
+  private readonly commandsOf = new Map<string, RemoteChatAgent["commands"]>();
   /**
    * The list the last session of each provider whose sessions list their
    * own models reported, this host run: what a chat without an open session
@@ -1357,7 +1370,7 @@ export class HostAgentSessions {
         // The gateway checks admission again here, after its own async preparation.
         if (!this.allowed(turn)) return;
         created.push(executionId);
-        this.routes.set(executionId, { chatId: turn.chatId, provider: turn.provider });
+        this.routes.set(executionId, { chatId: turn.chatId, provider: turn.provider, nativeWorkspaceId: input.nativeWorkspaceId });
       },
     };
     this.requireAccess(turn);
@@ -1403,7 +1416,7 @@ export class HostAgentSessions {
     } finally { turn.abort.signal.removeEventListener("abort", stopOpening); }
     for (const id of created) if (id !== sessionId) this.routes.delete(id);
     // Named before the provider could report activity, which is now this chat's.
-    this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider });
+    this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider, nativeWorkspaceId: input.nativeWorkspaceId });
     const offered = modes?.availableModes.map(mode => mode.id);
     const reported = model === "option" ? sessionModelOption(options) : null;
     if (reported) this.sessionModels.set(turn.provider, reported.listed);
@@ -1726,6 +1739,7 @@ export class HostAgentSessions {
       if (session?.sessionId === sessionId && agentId === session.provider) session.commands.observe(update.tasks, turn?.turnId, turnId);
       return;
     }
+    if (update.sessionUpdate === "available_commands_update" || update.sessionUpdate === "usage_update") return this.noteAgent(sessionId, update);
     if (!turn) return;
     if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
@@ -1767,6 +1781,31 @@ export class HostAgentSessions {
     // Text the provider sent before this update goes out first.
     this.releaseHeld(turn);
     this.queueActivity(turn, projected as ActivityUpdate);
+  }
+
+  /** Kept for the chat's message box, for as long as this host runs. What matches a credential is left out. */
+  private noteAgent(sessionId: string, update: AvailableCommandsUpdate | UsageUpdateNotification): void {
+    const route = this.routes.get(sessionId);
+    if (!route) return;
+    const said = this.said.get(route.chatId) ?? { commands: null, context: null };
+    if (update.sessionUpdate === "available_commands_update") {
+      said.commands = agentCommands(update.availableCommands).filter(command => !this.matches([command]));
+      const key = commandsKey(route.provider, route.nativeWorkspaceId);
+      this.commandsOf.delete(key);
+      this.commandsOf.set(key, said.commands);
+    } else said.context = agentContext(said.context, update);
+    this.said.delete(route.chatId);
+    this.said.set(route.chatId, said);
+    if (this.said.size > HOST_KNOWN_CHATS) this.said.delete(this.said.keys().next().value!);
+    if (this.commandsOf.size > HOST_KNOWN_CHATS) this.commandsOf.delete(this.commandsOf.keys().next().value!);
+  }
+
+  /** What the chat's agent last said of itself, and what this device may do with it now. */
+  agentState(chatId: string, provider: HostSessionProvider, controllerId: string, nativeWorkspaceId: string): RemoteChatAgent {
+    const said = this.said.get(chatId), open = this.sessions.get(chatId), session = open?.provider === provider ? open : undefined;
+    const turnId = session && this.gateway?.compactContext && !this.turns.has(chatId) ? session.commands.compactable(controllerId) : null;
+    return { commands: said?.commands ?? this.commandsOf.get(commandsKey(provider, nativeWorkspaceId)) ?? null, context: said?.context ?? null,
+      compact: turnId ? { turnId } : null, compacting: session?.commands.compacting === true };
   }
 
   private onText(turn: Turn, kind: TextKind, chunk: string, messageId: string | undefined, mode: "replace" | undefined, parentToolId: string | undefined): void {

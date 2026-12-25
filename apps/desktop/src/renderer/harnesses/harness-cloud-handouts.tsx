@@ -77,6 +77,11 @@ Object.assign(window, { cloudHandouts: {
   calls, alerts,
   ask: (cards: Parameters<typeof card>[0][], elsewhere = false) => bridge.apply({ kind: "handouts", cards: cards.map(card) as never,
     elsewhere: elsewhere ? [{ workspaceId: target.workspaceId, chatId: "chat", computer: "tower" }] : [] }),
+  /** Whether agents may go on without the person. The chat's own turn is over then. */
+  goOn: (askId: string | null) => {
+    useSessionsStore.getState().patchSession(chatId, { status: "ready", foregroundTurnId: null });
+    bridge.apply({ kind: "handouts", cards: [], elsewhere: [], goOn: askId ? [{ askId, workspaceId: target.workspaceId, chatId: "chat", times: 50 }] : [] });
+  },
   /** What main says to the next press. Null keeps it waiting for `settle`. */
   answer: (result: HandoutPressed | null) => { next = result; },
   settle: (result: HandoutPressed) => held?.(result),

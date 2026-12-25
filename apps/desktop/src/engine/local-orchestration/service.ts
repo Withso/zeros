@@ -15,6 +15,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { createWorkspaceDelegation, WORKSPACE_CHAIN_LIMITS, WORKSPACE_TASK_TEXT_MAX, WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { goOnQuestion } from "../../../shared/agent-handover";
 import { localPromptState, localTaskDestination, localTaskScope } from "./delegation";
 import { localTools, localPage, workspaceInfo, sessionInfo, sessionMessages, waitForSessionEvent } from "./workspace-tools";
 import { sessionRecord } from "../db/session-records";
@@ -2111,7 +2112,7 @@ export class LocalOrchestrationService {
     const ask = { held: new Set([heldChatId]), stop: new AbortController() };
     this.goOns.set(chainId, ask);
     void (async () => {
-      const answer = await this.ports.askToGoOn!(chainId, `Agents passed work on ${passed} without you. Continue?`, ask.stop.signal).catch(() => null);
+      const answer = await this.ports.askToGoOn!(chainId, goOnQuestion(passed), ask.stop.signal).catch(() => null);
       if (this.goOns.get(chainId) !== ask) return;
       // As after a Stop, and as in Cloud: what waits now starts nothing any more, also once they write again.
       if (answer === "no") return ask.held.forEach(chatId => this.results.stopped(chatId));

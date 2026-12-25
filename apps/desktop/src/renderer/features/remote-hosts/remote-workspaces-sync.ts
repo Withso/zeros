@@ -7,7 +7,7 @@
 import { createElement, useEffect, useSyncExternalStore } from "react";
 import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
 import { toast } from "../../shared/ui/primitives/elements";
-import { isElectron, nativeInvoke, nativeListen } from "../../platform/runtime";
+import { isElectron, nativeInvoke, nativeListen, onNativeBeforeQuit } from "../../platform/runtime";
 import { onRemoteRouterChange, setRemoteRouter } from "../../platform/bridge/remote-router";
 import {
   activeRemoteHostBridge,
@@ -19,6 +19,7 @@ import {
 import { RemoteMenus } from "../../platform/bridge/remote-menus";
 import { myUserId } from "../../platform/team-sharing-state";
 import { openRemoteWorkspaceKeys } from "../../state/remote-workspace-catalog";
+import { useWorkspaceStore } from "../../state/workspace-store";
 import { forgetTyped, retainCreates } from "./remote-create-here";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
@@ -151,6 +152,13 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   });
   let unlist = () => {};
   if (openRemoteWorkspaceKeys().length) unlist = bridge.rows.subscribe(() => { if (!nameSavedRemoteWorkspaces(bridge)) unlist(); });
+  const unquit = onNativeBeforeQuit(() => bridge.queues.drafts.save());
+  // A chat that was closed before its first message, or that its computer has no more. Of a place that isn't open here the drafts stay.
+  const unwatch = useWorkspaceStore.subscribe(({ chats }, before) => {
+    if (chats === before.chats) return;
+    const left = new Set(chats.map(chat => chat.id)), open = new Set(openRemoteWorkspaceKeys());
+    for (const { id, folder } of before.chats) if (open.has(folder) && !left.has(id)) bridge.queues.drafts.forget(id);
+  });
   let unlisten: (() => void) | null = null;
   const told = new Set<string>();
   const untell = (hostId: string) => { told.delete(hostId); toast.dismiss(endedToast(hostId)); };
@@ -212,6 +220,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   return () => {
     if (timer !== null) clearTimeout(timer);
     live = false;
+    unquit();
+    unwatch();
     unname();
     unlist();
     bridge.close();

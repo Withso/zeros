@@ -17,7 +17,7 @@ import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSyn
 import path from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, TransferStopped, type PublishBinding, type PublishScope } from "./publish-branch";
-import { publishedBranch, workspaceBranch } from "./published-branch";
+import { publishedBranch, publishedTracking, workspaceBranch } from "./published-branch";
 import { createHostWorkspaceFromBranch } from "../git/cross-tool";
 import { createHostChild } from "./child-chat";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
@@ -192,6 +192,7 @@ export class RealHostEnginePort implements HostEnginePort {
   private readonly sessions: HostAgentSessions | null;
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
+  readonly chatAgent?: HostEnginePort["chatAgent"];
   readonly setChatMode?: HostEnginePort["setChatMode"];
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, ask?: HostModelAsk & { authorize?: () => boolean }) => Promise<"saved" | "invalid" | "not-available">;
   private github: HostGithubCommands | null = null;
@@ -258,6 +259,10 @@ export class RealHostEnginePort implements HostEnginePort {
           const chat = getChat(chatId);
           return !!chat && !chat.archived && chat.agentId === provider && chat.folder === getWorkspaceById(native)?.path && authorize();
         });
+      };
+      this.chatAgent = (chatId, controllerId, native) => {
+        const provider = getChat(chatId)?.agentId;
+        return isHostSessionProvider(provider) ? chooser.agentState(chatId, provider, controllerId, native) : null;
       };
       this.setChatMode = async (native, chatId, modeId, rights) => {
         const provider = await this.sessionChatProvider(native, chatId);
@@ -1127,6 +1132,11 @@ export class RealHostEnginePort implements HostEnginePort {
   async publishedBranch(nativeWorkspaceId: string, repositoryId: string, workspaceId: string, project: string | null): Promise<string | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
     return proof ? (await publishedBranch(proof.path, workspaceId, project)).name : null;
+  }
+
+  async publishedTracking(nativeWorkspaceId: string, repositoryId: string, workspaceId: string, project: string | null): Promise<{ ahead: number; behind: number } | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
+    return proof ? publishedTracking(proof.path, await publishedBranch(proof.path, workspaceId, project)) : null;
   }
 
   async publishFacts(nativeWorkspaceId: string, repositoryId: string): Promise<PublishFacts | null> {

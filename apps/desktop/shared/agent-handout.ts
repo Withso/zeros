@@ -115,6 +115,8 @@ export interface HandoutCard {
   refused?: AgentHandoverAnswerRefusal; always?: string; goesOn?: "cloud";
 }
 export type ComputerHandoutCard = HandoutCard & { hostId: string };
+/** A chat in Cloud whose agents have gone on `times` without the person. It goes on when they say so, by `askId` as on a card. */
+export interface HandoutGoOn { askId: string; workspaceId: string; chatId: string; times: number }
 /** A chat in Cloud whose question only an app that is paired with `computer` can answer. */
 export interface HandoutElsewhere { workspaceId: string; chatId: string; computer: string }
 /** What a press came to. `over`: it no longer waited. `again`: no answer came, and it still waits. `paused`: Zeros has paused connections. */

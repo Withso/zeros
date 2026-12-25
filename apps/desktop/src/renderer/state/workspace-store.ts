@@ -22,6 +22,7 @@ import {
 import { cloudFolderForChatId, resolveBootActiveChatId } from "./boot-active-chat";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
 import { isRemoteDestinationValue, remoteFolderForChatId } from "./remote-destination";
+import { onNewRemoteChatsChange } from "./remote-new-chats";
 import { rememberRemotePlaces, restoredRemoteChats } from "./remote-workspace-catalog";
 import type { Workspace as GitWorkspace, WorkspaceRepository } from "../platform/git";
 import { selectedRepository } from "./workspace-repositories";
@@ -2617,6 +2618,7 @@ function rememberLegacySideChats(state: Pick<WorkspaceState, "chats" | "workbenc
 }
 rememberLegacySideChats(useWorkspaceStore.getState());
 
+onNewRemoteChatsChange(() => rememberRemotePlaces(useWorkspaceStore.getState().chats));
 useWorkspaceStore.subscribe((s, prev) => {
   if (s.chats !== prev.chats || s.workbenchByScope !== prev.workbenchByScope) rememberLegacySideChats(s);
   if (s.chats !== prev.chats) pruneLiveEditDrafts(new Set(s.chats.map(chat => chat.id)));

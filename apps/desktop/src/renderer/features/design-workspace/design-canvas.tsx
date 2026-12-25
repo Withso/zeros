@@ -232,6 +232,7 @@ import {
   preserveDesignLayoutPins,
 } from "./design-layout-values";
 import { canEditDesignNodeText } from "./design-node-capabilities";
+import { useDesignPalette } from "./design-palette";
 import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
 import { designCanvasStyleToolsBlocked, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
@@ -1644,6 +1645,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     void openDesignMainComponent({ workspaceId, folder, main, pageId: designWorkspaceView(workspaceId).activePageId ?? undefined,
       reveal: (target) => zoomActionsRef.current?.revealFrames?.(target) });
   }, [focusCanvas, folder, workspaceId, zoomActionsRef]);
+  const mainAction = selectedMain ? selectedMain.onCanvas ? "Go to main component" : "Move main to canvas" : null;
+  useDesignPalette(active && newDesignTab, { workspaceId, folder, viewport: viewportRef, zoomActions: zoomActionsRef,
+    main: mainAction ? { label: mainAction, open: openSelectedMain } : null });
 
   const { askHostAvailable, askRequested, toggleAsk, setAskSlot, liveAskAgent } =
     useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId);
@@ -1992,7 +1996,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       zoomToSelection: fitSelection,
       makeRoom: (card, distance, instant) => canvasRoom.make(card, distance, instant),
       giveRoomBack: (card, instant) => canvasRoom.giveBack(card, instant),
-      revealFrames: ({ files, pageId }) => revealAgentTarget({ files: [...files], rects: [], pageId: pageId ?? null }),
+      revealFrames: ({ files, rects = [], pageId }) => revealAgentTarget({ files: [...files], rects: [...rects], pageId: pageId ?? null }),
     });
     zoomActionsRef.current = actions;
     return () => {
@@ -2070,6 +2074,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   /** Enter and blur both finish a rename; Escape cancels it. One gesture is
    * one write however many of those events reach the field. */
   const renameSettledRef = useRef(false);
+  const startFrameRenameRef = useRef<(frame: DesignCanvasFrameWire) => void>(() => {});
   const commitRename = useCallback(
     async (frame: DesignCanvasFrameWire) => {
       if (renameSettledRef.current) return;
@@ -7059,6 +7064,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         activateTool("note");
         return;
       }
+      if (newDesignTab && !event.metaKey && !event.ctrlKey && !event.altKey && (event.key === "+" || event.key === "=" || event.key === "-")) {
+        event.preventDefault();
+        if (event.key === "-") zoomActionsRef.current?.zoomOut();
+        else zoomActionsRef.current?.zoomIn();
+        return;
+      }
+      if (newDesignTab && event.key === "F2" && !event.repeat && view.frameSelected && view.selectedTargets.length === 1) {
+        const frame = frameViews.find((candidate) => candidate.file === view.selectedFrame);
+        if (!frame || !isPreparedDesignFrame(frame)) return;
+        event.preventDefault();
+        startFrameRenameRef.current(frame);
+        return;
+      }
       if (cameraShortcut === "fit") {
         event.preventDefault();
         fitFrames(frameViews);
@@ -7154,7 +7172,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     view.frameSelected,
     view.selectedFrame,
     view.selectedNodeId,
+    view.selectedTargets.length,
     workspaceId,
+    zoomActionsRef,
     zoomAt,
   ]);
 
@@ -9018,6 +9038,25 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const moveFrame = useLatestCallback((event: React.PointerEvent<HTMLElement>, frame: DesignCanvasFrameWire) => startFrameGesture(event, frame, "move"));
   const commitFrameRename = useLatestCallback(commitRename);
   const reload = useLatestCallback(refresh);
+  const startFrameRename = useLatestCallback((frame: DesignCanvasFrameWire) => {
+    renameSettledRef.current = false;
+    if (newDesignTab) {
+      // The field stands where the name is, which may be out of view.
+      const zoom = liveDesignZoom();
+      zoomActionsRef.current?.revealFrames?.({ files: [], rects: [
+        { x: frame.x, y: frame.y - 24 / zoom, width: Math.min(frame.width, 240 / zoom), height: 24 / zoom }] });
+    }
+    setRenameDraft(frame.title);
+    setRenamingFrame(frame.file);
+  });
+  startFrameRenameRef.current = startFrameRename;
+  // Enter and Escape take the name's field away, and the keys with it.
+  const renamedRef = useRef(false);
+  useEffect(() => {
+    const ended = renamedRef.current && !renamingFrame;
+    renamedRef.current = !!renamingFrame;
+    if (ended && newDesignTab && document.activeElement === document.body) focusCanvas();
+  }, [focusCanvas, newDesignTab, renamingFrame]);
   const frameActions = useMemo<DesignCanvasFrameActions>(() => ({
     press: pressFrame,
     selectUnprepared: selectUnpreparedFrame,
@@ -9027,11 +9066,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     openMenu: openFrameMenu,
     drop: dropOnFrame,
     move: moveFrame,
-    startRename: (frame) => {
-      renameSettledRef.current = false;
-      setRenameDraft(frame.title);
-      setRenamingFrame(frame.file);
-    },
+    startRename: startFrameRename,
     changeRename: setRenameDraft,
     commitRename: (frame) => void commitFrameRename(frame),
     cancelRename: () => {
@@ -9041,7 +9076,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     reload,
     playbackStopped: stopFramePlayback,
   }), [pressFrame, selectUnpreparedFrame, enterFrame, hoverFrame, leaveFrame, openFrameMenu, dropOnFrame, moveFrame,
-    commitFrameRename, reload, stopFramePlayback]);
+    commitFrameRename, reload, startFrameRename, stopFramePlayback]);
   // The structure overlay belongs to the hovered frame, so holding ⌘ draws
   // that one and not every frame on the page.
   const structureFrame = useDesignRuntimeStore((state) =>
@@ -10016,7 +10051,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             targets={selectionToolsQuiet ? NO_SELECTED_TARGETS : paintedSelectedTargets} quiet={selectionToolsQuiet}
             moving={selectionOverlaySuppressed} measuring={measurePressed} agentWorking={Object.keys(workspaceDrafts).length > 0}
             askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk}
-            mainAction={selectedMain ? selectedMain.onCanvas ? "Go to main component" : "Move main to canvas" : null} mainName={selectedMainName} onOpenMain={openSelectedMain} />
+            mainAction={mainAction} mainName={selectedMainName} onOpenMain={openSelectedMain} />
         ) : null}
         {askRequested ? (
           // The chat's composer renders in here; the canvas treats it as chrome.
