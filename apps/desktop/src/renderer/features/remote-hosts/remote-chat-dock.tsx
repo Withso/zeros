@@ -33,7 +33,7 @@ import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyb
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
-import { RemoteApprovals, useRemoteAsk } from "./remote-approvals";
+import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents } from "./remote-chat-controls";
 import { CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
@@ -249,9 +249,9 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const stop = useLatestCallback(() => void attempt(() => queues?.stop(chatId)));
 
   const activeChatId = useActiveChatId(), collapsed = usePaneComposerCollapsed(paneId) && surfaceActive;
-  const ask = useRemoteAsk(chatId), handoutAsks = useHandoutAsks(chatId);
+  const ask = useRemoteAsk(chatId), plan = useAskedPlan(chat, ask.prompt), handoutAsks = useHandoutAsks(chatId);
   const { concealed, cardHoldsKeyboard } = composerCardDock({
-    interactive: surfaceActive, permissionCardActive: ask.prompt?.kind === "permission" || handoutAsks, blockingQuestionActive: ask.prompt?.kind === "question",
+    interactive: surfaceActive, permissionCardActive: (ask.prompt?.kind === "permission" && plan === null) || handoutAsks, blockingQuestionActive: ask.prompt?.kind === "question",
   });
   useComposerKeyboard({
     chatId, activeChatId, surfaceActive, interactive: surfaceActive, composerConcealed: concealed, cardHoldsKeyboard, askCollapsed: collapsed, canvasComposerSlot: null,
@@ -298,7 +298,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
       steeringSupported streaming={false} active={surfaceActive} agentName=""
     />
   ), [copiedId, mayRun, onCopyReturned, onEditAgain, onForget, onSendAgain, problem, returned, returnedCollapsed, surfaceActive]);
-  const asks = useMemo(() => <RemoteApprovals chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, chatId, surfaceActive]);
+  const asks = useMemo(() => <RemoteApprovals plan={plan} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, chatId, plan, surfaceActive]);
   const held = !connected || starting;
   const pills = useMemo(() => agent && <>
     {isNew && <RemoteAgentPill agents={ready} agent={agent} disabled={held} onOpen={onAgents} onCloseFocus={onCloseFocus} onChoose={onAgent} />}

@@ -92,6 +92,19 @@ describe("remote tool updates", () => {
     expect(clipped("short", 60)).toBe("short");
   });
 
+  it("carries a finished plan while the person hasn't decided, and then what came of it", () => {
+    const plan = { kind: "switch_mode", rawInput: { plan: "# Plan\n\nLook at /srv/checkout/app.ts" } };
+    expect(remoteToolUpdate({ sessionUpdate: "tool_call_update", toolCallId: "p", ...plan, status: "pending" } as never, { checkout: "/srv/checkout", home: "/home/ada" }, { plans: true }))
+      .toEqual({ sessionUpdate: "tool_call_update", toolCallId: "p", title: "ExitPlanMode", kind: "switch_mode", status: "pending", content: [{ type: "text", text: "# Plan\n\nLook at /srv/checkout/app.ts" }] });
+    expect(remoteToolUpdate({ sessionUpdate: "tool_call_update", toolCallId: "p", ...plan, status: "completed", content: [{ type: "content", content: { type: "text", text: "Approved" } }] } as never, { checkout: "/srv/checkout", home: "/home/ada" }, { plans: true }))
+      .toMatchObject({ status: "completed", content: [{ type: "text", text: "Approved" }] });
+    const other = (title: string) => remoteToolUpdate({ sessionUpdate: "tool_call", toolCallId: "o", title, kind: "other", status: "completed", rawInput: { plan: "Steps" } } as never, { checkout: "/srv/checkout", home: "/home/ada" }, { plans: true });
+    expect([other("Creating plan"), other("Save")]).toMatchObject([{ title: "Creating plan", content: [{ type: "text", text: "Steps" }] }, {}]);
+    expect(other("Save")).not.toHaveProperty("content");
+    // Codex asks to widen its permissions under the same kind.
+    expect(remoteToolUpdate({ sessionUpdate: "tool_call", toolCallId: "c", title: "Expand permissions", kind: "switch_mode", rawInput: { reason: "network" } } as never, { checkout: "/srv/checkout", home: "/home/ada" }, { plans: true })).not.toHaveProperty("content");
+  });
+
   it("carries a plan's items and says how many it left out", () => {
     const todos = Array.from({ length: REMOTE_AGENT_TODOS_MAX + 5 }, (_, index) => ({ content: `step ${index}`, status: "pending" }));
     const update = remoteToolUpdate(tool({ rawInput: { todos } }), posix) as { todos: Array<{ content: string }> };
