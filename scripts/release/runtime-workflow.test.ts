@@ -65,24 +65,21 @@ describe("runtime release workflow authority", () => {
     expect(JSON.stringify(approve)).not.toContain("secrets."); expect(JSON.stringify(approve)).not.toContain("actions/checkout");
     expect(step(approve, "Record runtime approval")).toBeDefined();
     expect(release.needs).toEqual(["approve", "build"]); expect(release.if).toContain("needs.approve.result == 'success'");
-    // One approval per release: only release.yml's own approval may stand in for the runner's.
-    expect(approve.if).toContain("!inputs.release_approved");
-    expect(release.if).toContain("(inputs.release_approved && needs.approve.result == 'skipped')");
-    expect(workflow.on.workflow_call.inputs.release_approved).toEqual(expect.objectContaining({ type: "boolean", default: false }));
     expect(release.environment).toBe("${{ inputs.channel }}");
     // Runtime cleanup is switched per environment, read from that environment's variables.
     expect(release.env.ZEROS_RUNTIME_RETENTION).toBe("${{ vars.ZEROS_RUNTIME_RETENTION }}");
     expect(release.if).not.toContain("inputs.channel == 'beta'"); expect(text).not.toContain("beta-approval");
   });
-  it("lets only release.yml stand its own approval in for the runner's", () => {
-    const callers = (file: string) => Object.values((load(readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8")) as any).jobs)
-      .filter((job: any) => job.uses === "./.github/workflows/runtime-release-run.yml");
-    const production = callers("release.yml");
-    expect(production).toHaveLength(1);
-    expect((production[0] as any).with.release_approved).toBe(true);
-    expect((production[0] as any).needs).toBe("runtime-resolve");
-    for (const file of ["runtime-release.yml", "alpha-publication.yml"])
-      for (const job of callers(file)) expect((job as any).with?.release_approved, file).toBeUndefined();
+  it("waits for an approval of its own in Production, whoever calls it, and Alpha for none", () => {
+    const decide = (job: any, channel: string, ref: string, approve = "", action = "promote") => Function("github", "inputs", "needs", "startsWith", "cancelled", `return (${job.if});`)(
+      { event: { repository: { fork: false } }, ref }, { channel, action }, { approve: { result: approve }, build: { result: "skipped" } }, (value: string, start: string) => value.startsWith(start), () => false);
+    const { approve, release } = workflow.jobs, branch = "refs/heads/release/1.2.3";
+    expect([decide(approve, "production", branch), decide(approve, "alpha", "refs/heads/main")]).toEqual([true, false]);
+    expect(["success", "skipped", "failure", "cancelled"].map(result => decide(release, "production", branch, result))).toEqual([true, false, false, false]);
+    // No caller can say that an approval was given elsewhere.
+    const caller = (load(readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8")) as any).jobs.runtime;
+    expect(caller).toMatchObject({ uses: "./.github/workflows/runtime-release-run.yml", needs: "runtime-resolve" });
+    for (const name of Object.keys({ ...workflow.on.workflow_call.inputs, ...caller.with })) expect(name).not.toMatch(/approv/);
   });
   it("keeps secrets in the controller and its immediate cleanup step, and binds evidence to the attempt", () => {
     const release = workflow.jobs.release, execute = step(release, "Qualify and pin runtime"), cleanup = step(release, "Retire runtime release authority");
@@ -143,7 +140,7 @@ describe("runtime release CLI loading", () => {
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(1);
     expect(result.stderr.trim()).toBe(command.includes("runtime-auto-cli.ts")
-      ? "Usage: runtime-auto-cli.ts --resolve | --wait-ci in a release workflow" : command.includes("runtime-build-cli.ts")
+      ? "Usage: runtime-auto-cli.ts --check | --resolve | --wait-ci in a release workflow" : command.includes("runtime-build-cli.ts")
       ? "Runtime build takes its immutable inputs from the workflow environment"
       : "Usage: runtime-cli.ts --execute | --cleanup in the dispatched runtime release workflow");
   }, 60_000);
