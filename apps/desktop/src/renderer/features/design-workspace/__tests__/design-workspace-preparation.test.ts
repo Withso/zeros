@@ -31,6 +31,20 @@ it("retains exact-owner covers after a scoped mutation without promoting uncheck
   expect(projectDesignMutationSnapshot(previous, next).preparation!.epoch).not.toBe(projected.preparation!.epoch);
 });
 
+it("shows the notes of a reply that read no frame and keeps every frame on screen", () => {
+  const files = ["f0.html", "f1.html"].map(frame);
+  const previous = { ...snapshot(), frames: files };
+  const items = [{ id: "n1", kind: "note" as const, x: 0, y: 0, width: 200, height: 80, text: "Later" }];
+  const page = { id: "page", title: "Checkout", folder: "", frameFiles: files.map(({ file }) => file), frameIds: files.map(({ frameId }) => frameId!), items };
+  const projected = projectDesignMutationSnapshot(previous, { ...snapshot(), preparation: undefined, pages: [page],
+    mutationCatalog: { revision: "b".repeat(64), frames: files.map((frame, order) => ({ ...frame, id: frame.frameId!, pageId: frame.pageId!, source: frame.file,
+      kind: "html" as const, order, preparation: "unprepared" as const })) } });
+  expect(projected.pages).toEqual([page]);
+  expect(projected.frames).toEqual(files);
+  expect(projected.frames[0]).toBe(files[0]);
+  expect(designFrameViews(projected).map((view) => "previous" in view && view.previous)).toEqual(files);
+});
+
 it("keeps other frames' confirmed lint across a scoped mutation", () => {
   const violation = (file: string) => ({ ruleId: "local-refs-only", severity: "error" as const, message: "Outside reference.", file, line: 1, column: 1 });
   const previous = { ...snapshot(), frames: [frame("f0.html"), frame("f1.html")],
