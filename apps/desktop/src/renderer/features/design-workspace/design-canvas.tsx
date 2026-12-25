@@ -4,6 +4,7 @@ import { DesignRadiusDot } from "./design-radius-dot";
 import { measureDesignCanvasInsets, measureDesignFitInsets } from "./design-canvas-insets";
 import { DesignCanvasRoom } from "./design-canvas-room";
 import { DesignCanvasTools, DesignDrawingTools, DesignFramePresets } from "./design-canvas-controls";
+import { DesignCanvasBar } from "./design-canvas-bar";
 import { LocalDesignOpening } from "./design-opening-frame";
 import {
   DESIGN_CANVAS_INVERSE_ZOOM,
@@ -1664,7 +1665,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     askAgent: onAskAgent ?? null, openDesignSystem: onOpenDesignSystem ?? null });
 
   const { askHostAvailable, askRequested, toggleAsk, setAskSlot, liveAskAgent } =
-    useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId);
+    useDesignCanvasAsk(workspaceId, active, focusCanvas, activeChatId, newDesignTab);
 
   /** With an item tool, a press places that item at the pointer. */
   const startCanvasItemPlacement = useCallback((event: React.PointerEvent<HTMLElement>) => {
@@ -6420,9 +6421,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (!active) return;
     const keyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
-      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "l") return;
       const focused = document.activeElement;
       const inAsk = focused instanceof Element && Boolean(focused.closest("[data-design-canvas-ask]"));
+      // Escape turns the chat box back into the bar, once nothing in it needs the key.
+      if (newDesignTab && inAsk && event.key === "Escape") {
+        event.preventDefault();
+        toggleAsk();
+        return;
+      }
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "l") return;
       const onCanvas =
         !isEditableHotkeyTarget(event.target) &&
         focused instanceof Element &&
@@ -6435,7 +6442,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     };
     window.addEventListener("keydown", keyDown);
     return () => window.removeEventListener("keydown", keyDown);
-  }, [active, activeChatId, askRequested, toggleAsk, workspaceId]);
+  }, [active, activeChatId, askRequested, newDesignTab, toggleAsk, workspaceId]);
   useEffect(() => {
     if (!active) return;
     const pointerDown = (event: PointerEvent) => {
@@ -6906,6 +6913,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.preventDefault();
         return;
       }
+      if (newDesignTab && event.key === "Escape" && askRequested) {
+        event.preventDefault();
+        toggleAsk();
+        return;
+      }
       if (event.code === "Space" && !event.repeat) {
         event.preventDefault();
         spacePressedRef.current = true;
@@ -7191,6 +7203,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     active,
     activeTool,
     activateTool,
+    askRequested,
     deleteSelectedFrame,
     deleteSelectedNode,
     duplicateSelectedFrame,
@@ -7225,6 +7238,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     workspaceId,
     zoomActionsRef,
     zoomAt,
+    toggleAsk,
   ]);
 
   // Navigation/collapse during a drag must release window listeners and restore
@@ -9140,6 +9154,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   const menuCandidate = hitStackMenu && newDesignTab && workspaceId ? designComponentCandidate(workspaceId) : null;
 
+  const framePresets = activeTool === "frame" ? (
+    <DesignFramePresets disabled={creatingFrame} create={(name, w, h) => {
+      activateTool("select");
+      focusCanvas();
+      void createFrame({ x: frameViews.length ? Math.max(...frameViews.map(f => f.x + f.width)) + 64 : 0,
+        y: selectedDescription?.y ?? 0, w, h, z: Math.min(DESIGN_MAX_FRAMES_PER_PAGE, Math.max(0, ...frameViews.map(f => f.z + 1))) }, name, true);
+    }} />
+  ) : null;
+
   // --- RENDER ---
 
   return (
@@ -10127,26 +10150,24 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             askUnavailable={askRequested ? undefined : liveAskAgent.disabledReason ?? undefined} askOpen={askRequested} onAsk={toggleAsk}
             mainAction={mainAction} mainName={selectedMainName} onOpenMain={openSelectedMain} />
         ) : null}
-        {askRequested ? (
-          // The chat's composer renders in here; the canvas treats it as chrome.
-          <div ref={setAskSlot} data-design-controls="" data-design-canvas-ask="" className="zd-design-ask-slot pointer-events-auto absolute" />
-        ) : null}
-        <DesignCanvasTools activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId}
-          presets={activeTool === "frame" ? (
-            <DesignFramePresets disabled={creatingFrame} create={(name, w, h) => {
-              activateTool("select");
-              focusCanvas();
-              void createFrame({ x: frameViews.length ? Math.max(...frameViews.map(f => f.x + f.width)) + 64 : 0,
-                y: selectedDescription?.y ?? 0, w, h, z: Math.min(DESIGN_MAX_FRAMES_PER_PAGE, Math.max(0, ...frameViews.map(f => f.z + 1))) }, name, true);
-            }} />
-          ) : null}
-        >
-          <DesignDrawingTools activeTool={activeTool} activateTool={activateTool}
-            disabled={!workspaceId} creatingFrame={creatingFrame} />
-          <DesignPageTools activeTool={activeTool} activateTool={activateTool} itemsUnavailable={itemsUnavailable}
-            workspaceId={workspaceId} activeChatId={activeChatId} askHostAvailable={askHostAvailable}
-            askRequested={askRequested} toggleAsk={toggleAsk} />
-        </DesignCanvasTools>
+        {newDesignTab ? (
+          <DesignCanvasBar activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId} creatingFrame={creatingFrame}
+            itemsUnavailable={itemsUnavailable} presets={framePresets} focusCanvas={focusCanvas} asking={askRequested} setAskSlot={setAskSlot} />
+        ) : (
+          <>
+            {askRequested ? (
+              // The chat's composer renders in here; the canvas treats it as chrome.
+              <div ref={setAskSlot} data-design-controls="" data-design-canvas-ask="" className="zd-design-ask-slot pointer-events-auto absolute" />
+            ) : null}
+            <DesignCanvasTools activeTool={activeTool} activateTool={activateTool} disabled={!workspaceId} presets={framePresets}>
+              <DesignDrawingTools activeTool={activeTool} activateTool={activateTool}
+                disabled={!workspaceId} creatingFrame={creatingFrame} />
+              <DesignPageTools activeTool={activeTool} activateTool={activateTool} itemsUnavailable={itemsUnavailable}
+                workspaceId={workspaceId} activeChatId={activeChatId} askHostAvailable={askHostAvailable}
+                askRequested={askRequested} toggleAsk={toggleAsk} />
+            </DesignCanvasTools>
+          </>
+        )}
         {headerActions ? createPortal(
           <Tooltip label={`Themes · ${themeView.label(view.activeTheme)}`} shortcut="⌥T" side="bottom" disabled={themeEditorOpen}>
             <IconButton

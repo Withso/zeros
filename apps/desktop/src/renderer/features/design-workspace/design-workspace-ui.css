@@ -967,6 +967,44 @@
   box-shadow: var(--shadow-dropdown);
 }
 
+/* The bar of the new Design tab. It turns into the chat box at the same place. */
+.zd-design-ask-slot.zd-design-ask-bar {
+  bottom: 8px;
+}
+
+/* One line until there is something to send. The model and the settings come
+ * with the first letter, and stay while the agent works or one of them is open. */
+.zd-design-ask-bar:has(.is-editor-empty):has([data-slot="prompt-input-submit"][data-status="ready"]:disabled):not(:has([data-slot="prompt-input-toolbar"] :is([aria-expanded="true"], [aria-label="Stop agent"]))) {
+  & [data-slot="prompt-input-toolbar"] {
+    display: none;
+  }
+
+  & .composer-pm {
+    min-height: 0;
+  }
+}
+
+.zd-design-tools-rail[data-asking] {
+  visibility: hidden;
+}
+
+.zd-design-bar .zd-canvas-tool[data-active]:not([data-tool]) {
+  background-color: var(--selected-bg);
+  color: var(--fg1);
+}
+
+/* What is left of the chat box while it becomes the bar again. */
+.zd-design-bar-ground {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  visibility: hidden;
+  border-radius: var(--radius-2xl);
+  background: var(--bg1-raised);
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
 /* The one labelled tool: a sparkle and "Ask agent". */
 .zd-canvas-tool.zd-canvas-ask-tool {
   width: auto;
