@@ -126,8 +126,8 @@ export interface LocalElsewherePort {
   send(draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal, always?: boolean): Promise<HandoverSent>;
   /** `messages`: false for the state alone. `after`: only later ones. `known`: Cloud answers once the state is another one, or after a while. */
   read(at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen?: { after?: string | undefined; known?: HandoverChat["state"] | undefined }): Promise<HandoverChat>;
-  /** Ends work in Cloud, by its number. */
-  stop(handoverId: string, signal?: AbortSignal): Promise<HandoverStopped>;
+  /** Ends what one chat there does for this chat's family, by the numbers of all that it sent there, the newest first. */
+  stop(hostId: string, handoverIds: readonly string[], signal?: AbortSignal): Promise<HandoverStopped>;
   /** The question in the sending chat. Only the person can say yes, never an agent. */
   confirm(chatId: string, ask: HandoverAsk, signal?: AbortSignal): Promise<"once" | "always" | null>;
 }

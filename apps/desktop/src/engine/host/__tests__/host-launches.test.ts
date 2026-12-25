@@ -33,11 +33,11 @@ afterEach(async () => { decision.refuse = false; for (const clean of cleanups.sp
  */
 const STARTS: Record<HostOperationName, HostLaunch | null> = {
   AGENT_PROMPT: "agent", "agent.handover": "agent", "agent.handoverApart": null, AGENT_STEER: "agent", AGENT_RESUME_QUEUE: "agent", AGENT_UNQUEUE: "agent", AGENT_CANCEL: "agent", AGENT_SET_MODE: "agent", AGENT_SET_MODEL: "agent",
-  AGENT_COMPACT: "agent", AGENT_STOP_BACKGROUND_TASK: "agent", "chats.createChild": "agent",
+  AGENT_COMPACT: "agent", AGENT_STOP_BACKGROUND_TASK: "agent", "chats.createChild": "agent", "chats.rename": "agent",
   AGENT_SIGN_IN: "agent", AGENT_SIGN_IN_LINK: "agent", AGENT_SIGN_IN_CANCEL: "agent", "chats.upsert": "agent",
   PTY_CREATE: "terminal", PTY_WRITE: "terminal", PTY_RESIZE: "terminal", PTY_KILL: "terminal",
   "workspace.rerunSetup": "setup", "workspace.startRun": "run", "workspace.stopSetup": null, "workspace.stopRun": null,
-  "workspace.createFromBranch": null, "workspace.create": null, "workspace.share": null, "workspace.reassign": null, "repository.prepare": null, "repository.cancelPrepare": null,
+  "workspace.createFromBranch": null, "workspace.create": null, "workspace.rename": null, "workspace.setStatus": null, "workspace.share": null, "workspace.reassign": null, "repository.prepare": null, "repository.cancelPrepare": null,
   "checkout.create": null, "checkout.write": null, "checkout.delete": null, "checkout.rename": null, "checkout.upload": null,
   "git.stage": null, "git.unstage": null, "git.commit": null, "git.createBranch": null, "git.tagCreate": null, "git.checkoutBranch": null,
   "git.stageHunk": null, "git.unstageHunk": null, "git.discardHunk": null, "git.clean": null, "git.discard": null, "git.restore": null,

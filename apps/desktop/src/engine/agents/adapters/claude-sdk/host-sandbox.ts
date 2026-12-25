@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import { forms, splitAroundCheckout } from "../shared/around-checkout";
 import { hostProjectRoots } from "../shared/host-project-roots";
 
 /** Whether Claude Code's own sandbox can run a host session's commands, and why not. */
@@ -203,50 +204,6 @@ function within(child: string, parent: string): boolean {
   const fold = process.platform === "win32" || process.platform === "darwin";
   const relative = fold ? path.relative(parent.toLowerCase(), child.toLowerCase()) : path.relative(parent, child);
   return relative === "" || (relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative));
-}
-
-function splitAroundCheckout(denied: readonly string[], cwd: string) {
-  const checkout = forms(cwd);
-  const whole: string[] = [];
-  const around: string[] = [];
-  const holders: string[] = [];
-  for (const entry of denied) {
-    const held = checkout.find(form => form !== entry && isInside(form, entry));
-    if (checkout.includes(entry)) continue;
-    if (!held) {
-      whole.push(entry);
-      continue;
-    }
-    holders.push(entry);
-    for (let dir = entry; dir !== held;) {
-      const next = path.join(dir, path.relative(dir, held).split(path.sep)[0]!);
-      for (const name of list(dir)) if (path.join(dir, name) !== next) around.push(path.join(dir, name));
-      dir = next;
-    }
-  }
-  return { whole, around, holders, checkout };
-}
-
-function list(dir: string): string[] {
-  try {
-    return readdirSync(dir).sort();
-  } catch {
-    return [];
-  }
-}
-
-function forms(entry: string): string[] {
-  const resolved = path.resolve(entry);
-  try {
-    return [...new Set([resolved, realpathSync.native(resolved)])];
-  } catch {
-    return [resolved];
-  }
-}
-
-function isInside(child: string, parent: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
 /** The most of each checkout instruction file a host session carries. */

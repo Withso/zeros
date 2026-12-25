@@ -1,6 +1,5 @@
 package build.zeros.home
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -16,8 +15,10 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +50,7 @@ import build.zeros.core.home.HomeMenu
 import build.zeros.core.home.HomeState
 import build.zeros.core.home.HomeView
 import build.zeros.core.home.RepositoryIcon
+import build.zeros.design.ZerosBack
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosMenu
@@ -157,34 +160,47 @@ public fun HomeScreens(
     ) {
         // Nothing behind an open menu can be reached, by a screen reader neither.
         Box(if (isMenuOpen) Modifier.clearAndSetSemantics {} else Modifier) {
-            when {
-                isInSettings -> {
-                    SettingsScreen(person.email, isSigningOut, { isInSettings = false }, actions::signOut)
-                }
-
-                place is HomePlace.Inside -> {
-                    kept.SaveableStateProvider(place.organization.id) {
-                        InsideScreens(
-                            place = place,
-                            page = page,
-                            onPage = { page = it },
-                            connection = connection,
-                            actions = actions,
-                            clock = clock,
-                            profile = profile,
-                            onViewMenu = { viewMenu = HomeMenu.All },
-                        )
+            ZerosBack(
+                current = isInSettings,
+                behind = if (isInSettings) false else null,
+                onBack = { isInSettings = false },
+                isEnabled = !isMenuOpen,
+            ) { showsSettings ->
+                when {
+                    showsSettings -> {
+                        SettingsScreen(person.email, isSigningOut, { isInSettings = false }, actions::signOut)
                     }
-                }
 
-                else -> {
-                    OutsideScreen(place, organizations.isNotEmpty(), profile, actions, clock)
+                    place is HomePlace.Inside -> {
+                        kept.SaveableStateProvider(place.organization.id) {
+                            InsideScreens(
+                                place = place,
+                                page = page,
+                                onPage = { page = it },
+                                takesBack = !isMenuOpen && !isInSettings,
+                                connection = connection,
+                                actions = actions,
+                                clock = clock,
+                                profile = profile,
+                                onViewMenu = { viewMenu = HomeMenu.All },
+                            )
+                        }
+                    }
+
+                    else -> {
+                        OutsideScreen(place, organizations.isNotEmpty(), profile, actions, clock)
+                    }
                 }
             }
         }
 
         val inside = place as? HomePlace.Inside
-        ZerosMenu(viewMenu.takeIf { inside != null }, stringResource(R.string.home_view), { viewMenu = null }) { menu ->
+        ZerosMenu(
+            page = viewMenu.takeIf { inside != null },
+            name = { stringResource(it.title) },
+            onPage = { viewMenu = it },
+            parent = { it.parent },
+        ) { menu ->
             if (inside != null) {
                 ViewMenu(
                     menu = menu,
@@ -199,11 +215,10 @@ public fun HomeScreens(
             }
         }
         ZerosMenu(
-            Unit.takeIf { showsOrganizations },
-            stringResource(R.string.home_account),
-            { showsOrganizations = false },
-            Alignment.Start,
-            256.dp,
+            page = Unit.takeIf { showsOrganizations },
+            name = { stringResource(R.string.home_account) },
+            onPage = { showsOrganizations = it != null },
+            side = Alignment.Start,
         ) {
             OrganizationMenu(
                 organizations = organizations,
@@ -218,24 +233,6 @@ public fun HomeScreens(
                     isInSettings = true
                 },
             )
-        }
-    }
-
-    // Home itself leaves Back to the system, which puts the app away.
-    BackHandler(isMenuOpen || isInSettings || page != Page.Home) {
-        when {
-            isMenuOpen -> {
-                viewMenu = viewMenu?.parent
-                showsOrganizations = false
-            }
-
-            isInSettings -> {
-                isInSettings = false
-            }
-
-            else -> {
-                page = Page.Home
-            }
         }
     }
 }
@@ -260,7 +257,12 @@ private fun OrganizationMenu(
         }
         ZerosMenuLine()
     }
-    ZerosMenuItem(stringResource(R.string.home_settings), onSettings, icon = R.drawable.ic_settings)
+    ZerosMenuItem(stringResource(R.string.home_settings), onSettings) {
+        // As wide as the discs above it, so all names begin at the same place.
+        Box(Modifier.width(24.dp), Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_settings), null, Modifier.size(20.dp), ZerosColors.fg2)
+        }
+    }
 }
 
 /** The person's picture, which opens the menu of their organizations. */
@@ -277,7 +279,7 @@ internal fun ProfileButton(profile: Profile) {
         label = stringResource(R.string.home_account),
         onClick = profile.onOpen,
         modifier = Modifier.semantics { profile.organization?.let { stateDescription = it } },
-    ) { Disc(profile.letter, 36.dp, 15.dp) }
+    ) { Disc(profile.letter, 32.dp, 14.dp) }
 }
 
 /** The first letter of a name on a round grey ground. It is a picture, so it doesn't grow with the phone's text size. */
@@ -386,7 +388,7 @@ internal fun BackBar(
 
 /** The bar at the top and the phone's own above it. */
 @Composable
-internal fun topBarHeight(): Dp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+internal fun topBarHeight(): Dp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 56.dp
 
 /** The phone's own edges at the sides, when it lies on its side. */
 private val sideInsets: WindowInsets

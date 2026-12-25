@@ -9,6 +9,8 @@ import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { AgentHandoverSchema } from "@zeros/protocol/agent-handover";
+import { LOCAL_WORKSPACE_STATUSES } from "@zeros/protocol/local-orchestration";
+import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceAccessParamsSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareV2ParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
@@ -35,6 +37,12 @@ export function boundRemoteText(text: string, max: number): string {
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
 const text = (max: number) => z.string().max(max);
+/** As the app's own name field leaves it. */
+const workspaceTitle = text(800).refine(value => {
+  const parsed = parseWorkspaceDisplayName(value);
+  return "title" in parsed && parsed.title === value;
+});
+const chatTitle = text(512).refine(value => value !== "" && value.trim() === value);
 const branchName = z.string().min(1).max(255).regex(/^(?!-)[A-Za-z0-9._/-]+$/).refine(value => !value.includes(".."));
 
 /** Providers whose own sessions a host runs. */
@@ -48,9 +56,8 @@ export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SES
  * still asks before edits and commands, or makes none: a mode that acts
  * without asking is never offered, since a person on another device answers
  * for this one. OpenCode's sessions ask through the permission defaults its
- * Local adapter installs, and offer no choice here. Codex's Read-Only is left
- * out: Codex 0.179.0 opens a folder inside the hidden profile again only for
- * writing, so its commands couldn't read the chat's own checkout.
+ * Local adapter installs, and offer no choice here. Codex's Read-Only isn't
+ * offered.
  */
 export const HOST_SESSION_MODES = {
   claude: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
@@ -102,6 +109,9 @@ export const HOST_OPERATION_PARAMS = {
   "workspace.createFromBranch": z.strictObject({ branch: branchName, expectedTarget: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/) }),
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, title: text(512).optional() })
     .refine(input => input.chatId !== input.parentChatId),
+  "workspace.rename": z.strictObject({ title: workspaceTitle }),
+  "workspace.setStatus": z.strictObject({ status: z.enum(LOCAL_WORKSPACE_STATUSES) }),
+  "chats.rename": z.strictObject({ chatId: uuid, title: chatTitle }),
   "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.reassign": RemoteWorkspaceReassignParamsSchema,
   "workspace.create": z.object({

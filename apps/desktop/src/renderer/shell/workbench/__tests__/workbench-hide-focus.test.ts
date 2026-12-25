@@ -113,7 +113,8 @@ describe("the hide handoff wiring", () => {
   });
 
   it("lets the active chat's composer answer the request", () => {
-    expect(source("../../../features/agent/agent-chat.tsx")).toMatch(
+    expect(source("../../../features/agent/agent-chat.tsx")).toContain("useComposerKeyboard({");
+    expect(source("../../../features/agent/use-composer-keyboard.ts")).toMatch(
       /listenForComposerFocusRequests\(composerEditor\.view\.dom, \(\) => composerOwnsFocus\(\{/,
     );
   });

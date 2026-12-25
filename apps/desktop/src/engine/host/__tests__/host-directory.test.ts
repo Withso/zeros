@@ -28,8 +28,14 @@ import { askDirectoryAt, DirectoryNotAnswered, DirectoryRequests, type Directory
 import { openHostStateDb } from "../host-db";
 import { HostDirectory } from "../host-directory";
 import { composeHostServices, serveHost, type ComposedHostServices, type HostServeProfile } from "../serve";
+import { hostTurnLimits } from "../turn-limits";
 import { loopbackDirectory } from "./directory-fixtures";
 import { connectDevice } from "./people-fixtures";
+
+vi.mock("../turn-limits", async load => {
+  const real = await load<typeof import("../turn-limits")>();
+  return { ...real, hostTurnLimits: vi.fn(real.hostTurnLimits) };
+});
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const ORG = randomUUID(), MACHINE = randomUUID(), WEB = randomUUID();
@@ -1010,6 +1016,7 @@ describe("what a person lets agents from elsewhere start", () => {
   });
 
   it("lets an administrator end it for everybody at once, over every choice, and opens nothing by allowing it", async () => {
+    vi.mocked(hostTurnLimits).mockReturnValueOnce({ running: 2, open: 4 });
     const host = await chosenHost(), { machine } = host.plane.facts;
     await host.choose(always({ projectId: WEB, revision: 1 }));
     // Both of the turns that may run at once, and one that waits behind them.

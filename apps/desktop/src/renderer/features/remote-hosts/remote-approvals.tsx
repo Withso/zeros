@@ -68,8 +68,8 @@ function questionReply(prompt: Extract<RemoteHostPromptView, { kind: "question" 
   return { answers: outcome.answers.map(({ selectedOptionIds, freeText }) => ({ choices: selectedOptionIds.map(Number), ...(freeText?.trim() && { text: freeText }) })) };
 }
 
-/** What an agent on another computer asks this person in one of its chats, one request at a time. */
-export function RemoteApprovals({ chatId, surfaceActive }: { chatId: string; surfaceActive: boolean }) {
+/** What an agent on another computer asks this person in one of its chats, one request at a time, and how it is answered. */
+export function useRemoteAsk(chatId: string) {
   const target = useMemo(() => parseRemoteScopedId(chatId), [chatId]);
   const prompts = useSyncExternalStore(watchRemotePrompts, () => (target && activeRemoteHostBridge()?.content(target.hostId)?.prompts) || NONE);
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
@@ -102,7 +102,11 @@ export function RemoteApprovals({ chatId, surfaceActive }: { chatId: string; sur
       else again("The other computer couldn't confirm your answer. Try again.");
     }, () => again(NOT_CONNECTED));
   }, [target]);
+  return useMemo(() => ({ prompt, answer }), [prompt, answer]);
+}
 
+export function RemoteApprovals({ chatId, surfaceActive, ask: { prompt, answer } }: { chatId: string; surfaceActive: boolean; ask: ReturnType<typeof useRemoteAsk> }) {
+  const target = useMemo(() => parseRemoteScopedId(chatId), [chatId]);
   const permission = prompt?.kind === "permission" ? prompt : null, question = prompt?.kind === "question" ? prompt : null;
   const permissionRequest = useMemo(() => permission && remotePermissionRequest(chatId, permission), [chatId, permission]);
   const questionCard = useMemo(() => question && questionRequest(chatId, question), [chatId, question]);

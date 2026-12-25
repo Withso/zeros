@@ -1,4 +1,5 @@
 // Development-only fixture: the real dock and bridge over a computer that keeps a queue in memory.
+import "./stream-render-observer";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";

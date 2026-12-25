@@ -1,16 +1,10 @@
 import SwiftUI
 import ZerosCore
 
-/// What Home opens over itself. Its menus stand over the whole screen, so the shell draws them.
+/// What Home shows besides its list.
 @Observable final class HomeState {
-    struct Menu: Hashable {
-        enum Kind { case organizations, view }
-        let kind: Kind
-        /// Where the bar's button stands in the window.
-        let button: CGRect
-    }
-
-    var menu: Menu?
+    /// Counts the taps on Home in the bottom bar while it shows, each of which goes to its top.
+    var toTop = 0
     var settingsOpen = false
     /// Home's sections stand in the list's place to be put in order, from the View menu.
     var arranging = false
@@ -19,30 +13,33 @@ import ZerosCore
     #endif
 }
 
-/// The root screen: Home, the Mac sidebar as a page, with the organization's workspaces in groups that fold under the View
-/// menu's choices, and Search beside it. The bottom menu switches between the two.
+/// Home, the Mac sidebar as a page: the organization's workspaces in groups that fold, under the View menu's choices.
 struct WorkspaceHome: View {
     let session: SessionStore
     let scope: OrganizationStores
     @Bindable var state: HomeState
-    @Binding var place: HomePlace
+    /// It is in front, not behind Search.
+    let shown: Bool
     /// Opens the new workspace composer, a sheet over Home as on the board.
     var newWorkspace: () -> Void = {}
     /// Opens the same sheet listening, from the composer's mic.
     var dictate: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    /// Search is made when you first go there, then kept with what you typed.
-    @State private var searched = false
     /// Names the Recency groups, so they move at midnight with the ages in the rows.
     @State private var today = Date()
-    @State private var buttons: [HomeState.Menu.Kind: CGRect] = [:]
     /// The list is read again because you pulled it down, until it has closed again. The loader takes the first line's
     /// place.
     @State private var pulled = false
     /// From the touch that moves the list until it rests.
     @State private var moving = false
-    @State private var shown = Shown()
+    @State private var kept = Kept()
+    /// The list's width and the safe area under it.
+    private nonisolated struct Room: Equatable { var width: CGFloat = 0, bottom: CGFloat = 0 }
+    @State private var room = Room()
+    /// The safe area with the bottom bar. The composer keeps its place while the bar leaves and comes back with a workspace
+    /// over Home.
+    @State private var bottomWithBar: CGFloat = 0
     /// Since when the list is read again because you tapped the notice.
     @State private var retrying: Date?
     /// The notice VoiceOver last spoke.
@@ -55,7 +52,7 @@ struct WorkspaceHome: View {
 
     /// What the list shows. It keeps its first line until it has closed again, and its workspaces while it moves: pulled
     /// down, it would jump by a row that comes or goes.
-    private final class Shown {
+    private final class Kept {
         var top: TopLine?
         var groups: [RowGroup<CloudWorkspaceDocument>] = []
     }
@@ -63,30 +60,24 @@ struct WorkspaceHome: View {
     var body: some View {
         let store = scope.workspaces
         let content = store.home, arranging = state.arranging
-        ZStack {
-            ScrollViewReader { list in
-                home(store, content) {
-                    guard let first = store.groups(now: today).first,
-                          let top = first.key == .all ? first.rows.first?.id : first.key.id else { return }
-                    withAnimation(reduceMotion ? nil : .default) {
-                        list.scrollTo(top, anchor: .top)
-                        // Above the first group while it shows, and nothing to scroll to otherwise.
-                        list.scrollTo(HomeNoticePill.row, anchor: .top)
+        Group {
+            if arranging {
+                SectionOrder(store: store, today: today)
+            } else {
+                ScrollViewReader { list in
+                    home(store, content).onChange(of: state.toTop) {
+                        guard let first = store.groups(now: today).first,
+                              let top = first.key == .all ? first.rows.first?.id : first.key.id else { return }
+                        withAnimation(reduceMotion ? nil : .default) {
+                            list.scrollTo(top, anchor: .top)
+                            // Above the first group while it shows, and nothing to scroll to otherwise.
+                            list.scrollTo(HomeNoticePill.row, anchor: .top)
+                        }
                     }
                 }
             }
-            .homePlace(shown: place == .home && !arranging)
-            if searched {
-                WorkspaceSearch(scope: scope) { place = .home }.homePlace(shown: place == .search)
-            }
-            if arranging { SectionOrder(store: store, today: today) }
         }
-        // The bar shows no title, as on the board; the name is for VoiceOver and the back button's menu.
-        .navigationTitle(place.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(removing: .title)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { avatar }.sharedBackgroundVisibility(.hidden)
             // Where there is nothing to arrange the View menu goes. With only archived workspaces left it shows them, and
             // where they couldn't be read it hides them again.
             if arranging {
@@ -94,14 +85,14 @@ struct WorkspaceHome: View {
                     Button("Done") { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { state.arranging = false } }
                         .fontWeight(.semibold)
                 }
-            } else if place == .home, content != .empty, content != .unavailable || store.view.includesArchived {
-                // Its glass goes while the menu stands on it: the card's rounder corner would leave some showing.
-                ToolbarItem(placement: .topBarTrailing) { viewButton }
-                    .sharedBackgroundVisibility(state.menu?.kind == .view ? .hidden : .automatic)
+            } else if content != .empty, content != .unavailable || store.view.includesArchived {
+                ToolbarItem(placement: .topBarTrailing) {
+                    WorkspaceViewMenu(store: store) {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { state.arranging = true }
+                    }
+                }
             }
         }
-        // Pushed, as on the Settings board: it opens with a back button, not as a sheet.
-        .navigationDestination(isPresented: $state.settingsOpen) { SettingsView(session: session) }
         #if DEBUG
         .sheet(isPresented: $state.requestCounts) {
             let counts = session.native?.auth?.diagnostics.screenCounts ?? [:]
@@ -115,22 +106,22 @@ struct WorkspaceHome: View {
         #endif
     }
 
-    private func home(_ store: WorkspaceStore, _ content: HomeContent, toTop: @escaping () -> Void) -> some View {
+    private func home(_ store: WorkspaceStore, _ content: HomeContent) -> some View {
         let organization = organization, connection = scope.chats.connection
         let cloud = organization?.workspaceCapabilities.cloud ?? true, viewOnly = organization?.viewOnly ?? false
         let notice = content == .unavailable ? nil
             : HomeNotice.of(store.page(store.shownFilter), missed: store.page(store.activeFilter)?.missed == true,
                             online: connection.online, reconnecting: connection.reconnecting, viewOnly: viewOnly)
         if !pulled {
-            shown.top = if let retrying { .loader(since: retrying) } else if let notice { .notice(notice) } else { nil }
+            kept.top = if let retrying { .loader(since: retrying) } else if let notice { .notice(notice) } else { nil }
         }
-        if !pulled || !moving { shown.groups = content == .rows ? store.groups(now: today) : [] }
-        let top = shown.top, groups = shown.groups
+        if !pulled || !moving { kept.groups = content == .rows ? store.groups(now: today) : [] }
+        let top = kept.top, groups = kept.groups
         let filteredOut = content == .rows && groups.allSatisfy(\.rows.isEmpty)
         // Only where the server lets you start a workspace, and never under a list that couldn't be read.
         let composes = cloud && !viewOnly && content != .unavailable
         // A read you asked for says itself what it came to, and where Home doesn't show only the network matters.
-        let quiet = pulled || retrying != nil || (place != .home || state.arranging) && notice != .offline
+        let quiet = pulled || retrying != nil || !shown && notice != .offline
         return List {
             if let top {
                 Group {
@@ -212,15 +203,18 @@ struct WorkspaceHome: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             today = Date()
         }
-        .boardBottomBar(solid: composes ? 19 : 0) {
-            VStack(spacing: 10) {
-                if composes { HomeComposer(action: newWorkspace, dictate: dictate) }
-                HomeMenu(place: .home) { next in
-                    if next == .home { return toTop() }
-                    searched = true
-                    place = next
-                }
+        // iOS 27 draws a lighter band with a line under the bar otherwise.
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            if composes {
+                HomeComposer(action: newWorkspace, dictate: dictate).padding(.bottom, 10 + max(0, bottomWithBar - room.bottom))
             }
+        }
+        .onGeometryChange(for: Room.self) {
+            Room(width: $0.size.width.rounded(), bottom: $0.safeAreaInsets.bottom.rounded())
+        } action: {
+            bottomWithBar = max($0.width == room.width ? bottomWithBar : 0, $0.bottom)
+            room = $0
         }
         // Home has no field of its own: Search's keyboard moves nothing here.
         .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -308,24 +302,6 @@ struct WorkspaceHome: View {
             .tint(.red)
             .accessibilityIdentifier("stop-" + row.id)
         }
-    }
-
-    private var avatar: some View {
-        AccountButton(name: session.accountName, open: state.menu?.kind == .organizations,
-                      place: { buttons[.organizations] = $0 }) { open(.organizations) }
-            .accessibilityValue(organization?.name ?? "")
-    }
-
-    private var viewButton: some View {
-        Button { open(.view) } label: {
-            Label { Text("View options") } icon: { Image("lucide-list-filter") }
-                .opacity(state.menu?.kind == .view ? 0 : 1)
-                .modifier(WindowFrame { buttons[.view] = $0 })
-        }
-    }
-
-    private func open(_ kind: HomeState.Menu.Kind) {
-        state.menu = HomeState.Menu(kind: kind, button: buttons[kind] ?? .zero)
     }
 }
 
@@ -415,7 +391,7 @@ struct HomeComposer: View {
             }
         }
         .padding(.leading, 8).padding(.trailing, 6).padding(.vertical, 8)
-        .boardGlass(in: .capsule)
+        .glassEffect(.regular.interactive(), in: .capsule)
         .padding(.horizontal, 14)
     }
 }

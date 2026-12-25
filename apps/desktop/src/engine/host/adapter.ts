@@ -61,6 +61,7 @@ import {
   type RemoteWorkspaceBinding,
   canonicalRemoteOperationInput,
 } from "@zeros/protocol/remote-host";
+import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import { HostSpacesSchema } from "@zeros/protocol/remote-host-spaces";
 import { HostUpdateSchema } from "@zeros/protocol/remote-host-update";
 import type { HostUpdate } from "./host-update";
@@ -81,6 +82,7 @@ import { WorkspaceLimitReached } from "./host-directory";
 import { agentChainId, agentHandoverPrompt, decideAgentHandover, type AgentHandover, type RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { HOST_AUTOMATION_CHANGES, HostAutomationSchema, type HostAutomation } from "@zeros/protocol/remote-host-automation";
 import { hostAccess, type HostAccessDirectory } from "./workspace-access";
+import { hasRoom, hostTurnLimits } from "./turn-limits";
 import type { WorkspaceReservation } from "./bindings";
 import {
   HOST_OPERATION_PARAMS, HOST_READ_PARAMS, sessionResponses, type SessionCommand, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName, isHostSessionProvider,
@@ -172,6 +174,10 @@ export interface HostEnginePort {
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
+  /** False: it isn't there any more, or the chat is in another workspace. `renameWorkspace` is absent where the workspaces are Local's own. */
+  renameWorkspace?(native: string, title: string): boolean;
+  setWorkspaceStatus?(native: string, status: LocalWorkspaceStatus): boolean;
+  renameChat?(native: string, chatId: string, title: string): boolean;
   createChild?(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean): Promise<string | null>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
@@ -226,7 +232,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; /** Whether one more turn may start here now. */ room?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   /** Ends the closed spaces, with everything in them. */
   stopSpaces?(): Promise<void>;
@@ -593,7 +599,7 @@ const refuse = (reason: HostRefusal): HostResult => ({ ok: false, reason });
 const MAC_OPERATIONS = new Set<string>([
   "workspace.list", "workspace.get", "workspace.access", "chats.list", "chats.queue", "chats.history", "chats.historyChanges",
   "chats.upsert", "AGENT_PROMPT", "AGENT_CANCEL", "AGENT_UNQUEUE", "AGENT_RESUME_QUEUE",
-  "checkout.list", "checkout.read", "git.diff", "git.status", "git.hasChanges", "git.changeCounts", "git.changeLineCounts",
+  "chats.rename", "checkout.list", "checkout.read", "git.diff", "git.status", "git.hasChanges", "git.changeCounts", "git.changeLineCounts",
 ]);
 
 /** The engine may or may not have kept what it started; only the host administrator can tell. */
@@ -617,6 +623,7 @@ export class HostAdapter {
   private readonly slots = new Map<string, string>();
   private readonly waiting = new Map<string, Array<(start: boolean) => void>>();
   private queueClosed = false;
+  private readonly turnLimits = hostTurnLimits();
   private detachOwner?: () => void;
   private readonly localPriority = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly turns = new Map<string, Turn>();
@@ -670,8 +677,8 @@ export class HostAdapter {
       denied: ({ sender: { operationId, accountId }, workspaceId, target: { repositoryId } }) => {
         if (this.lostAccess(accountId, { repositoryId, workspaceId })) this.cutOff(operationId, "no-access");
       },
-      available: ({ chatId }) => !this.localPriority.has(chatId) && !deps.port.macOwner?.busy(chatId) &&
-        ![...this.turns.values()].some(turn => turn.chatId === chatId),
+      available: ({ chatId, sender }) => !this.localPriority.has(chatId) && !deps.port.macOwner?.busy(chatId) &&
+        ![...this.turns.values()].some(turn => turn.chatId === chatId) && this.room(sender),
       start: async (message, dispatch) => {
         await this.execute(message.sender.operationId, "AGENT_PROMPT", message, message.target,
           this.originalPrincipal(message), message.workspaceId, "run-agent", message, dispatch);
@@ -684,6 +691,17 @@ export class HostAdapter {
   }
 
   get supportsAuthority(): boolean { return !!this.prompts; }
+
+  /**
+   * Whether one more turn may start for this person. The queue asks before it takes a message out, and the provider's
+   * sessions right before `starting` begins: one count for both, or a message would be taken out again and again.
+   */
+  private room({ accountId, controllerId }: Omit<HostSender, "operationId">, starting?: string): boolean {
+    const { handouts } = this.deps, asked = new Set([...this.pending.values()].map(({ turnId }) => turnId));
+    const open = (this.prompts?.open() ?? [...this.turns.values()].filter(turn => !turn.local)).filter(({ turnId }) => turnId !== starting);
+    return hasRoom(open.map(({ turnId, chatId, sender }) => ({ who: sender.accountId ?? sender.controllerId, waits: asked.has(turnId) || handouts?.asks(chatId) === true })),
+      accountId ?? controllerId, this.turnLimits);
+  }
 
   recoverPrompts(): void {
     const mac = this.deps.port.macOwner;
@@ -1456,6 +1474,8 @@ export class HostAdapter {
             return;
           }
           this.pending.set(requestId, pending);
+          // While it waits, another agent can use its place.
+          if (this.prompts) queueMicrotask(() => this.prompts?.recheck());
           this.deps.publish?.(scope(event.kind), shown, routing);
           this.turnChanged(turn);
         };
@@ -2302,7 +2322,7 @@ export class HostAdapter {
     const has: Record<HostFeature, boolean> = {
       handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
-      agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
+      names: !!port.renameChat, agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
@@ -3124,6 +3144,23 @@ export class HostAdapter {
       if (!rootChatId) throw new HostFailure("chat-unavailable");
       return { chatId: child.chatId, parentChatId: child.parentChatId, rootChatId };
     }
+    if (operation === "workspace.rename" || operation === "chats.rename" || operation === "workspace.setStatus") {
+      this.assertAccess(session, "read", target, workspaceId);
+      const { port } = this.deps;
+      if (operation === "workspace.rename") {
+        const { title } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.rename"]>;
+        if (!port.renameWorkspace?.(native, title)) throw new HostFailure("host-operation-failed");
+        return { workspaceId, title };
+      }
+      if (operation === "workspace.setStatus") {
+        const { status } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.setStatus"]>;
+        if (!port.setWorkspaceStatus?.(native, status)) throw new HostFailure("host-operation-failed");
+        return { workspaceId, status };
+      }
+      const { chatId, title } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.rename"]>;
+      if (!port.renameChat?.(native, chatId, title)) throw new HostFailure("chat-not-in-workspace");
+      return { chatId, title };
+    }
     if (operation === "chats.upsert") {
       const { chat } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.upsert"]>;
       // Before and after the write: a snapshot collecting across it collects again.
@@ -3249,6 +3286,7 @@ export class HostAdapter {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
+          room: () => this.room(sender, turnId),
           dispatch: dispatch && (() => dispatch(() => {
             if (this.deps.port.macOwner && this.deps.recordPayer) return this.deps.recordPayer(turnId, provider!);
             const identity = { workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId };

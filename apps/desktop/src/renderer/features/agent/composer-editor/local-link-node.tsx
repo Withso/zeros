@@ -87,3 +87,8 @@ export function localLinkPasteSlice(
     });
   return new Slice(Fragment.from(paragraphs), 1, 1);
 }
+
+/** The pasted text as it is, a paragraph for each line. */
+export function textPasteSlice(text: string, schema: Schema): Slice {
+  return localLinkPasteSlice(text, schema, undefined, true) ?? new Slice(Fragment.from(schema.text(text)), 0, 0);
+}

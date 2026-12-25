@@ -1,4 +1,5 @@
 import { withHostGitActor } from "../git/host-git-environment";
+import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import type { HostGitActor } from "./git-actor";
 import { accountGitAuthor, hasGitAuthor, missingGitAuthor, writesCommit, type GitAuthor } from "./git-author";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
@@ -33,7 +34,7 @@ import { commit } from "../git/ops";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { runGit, runGitRead } from "../git/git-exec";
 import {
-  clearChatProviderIdentity, getChat, listChatsForFolder, updateChatProviderIdentity, upsertChatIfOwnedOrAbsent, type ChatRow,
+  clearChatProviderIdentity, getChat, listChatsForFolder, renameChat, updateChatProviderIdentity, upsertChatIfOwnedOrAbsent, type ChatRow,
 } from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
@@ -42,8 +43,8 @@ import { submodulesWithOwnCommits } from "../git/submodule-commits";
 import { unseenSubmodules } from "../git/submodules";
 import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
 import {
-  getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles, listWorkspaces, setWorkspaceMeta,
-  updateWorkspace,
+  getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles, listWorkspaces, refreshWorktreeSeed,
+  setWorkspaceMeta, updateWorkspace,
 } from "../git/state";
 import type {
   HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
@@ -328,6 +329,26 @@ export class RealHostEnginePort implements HostEnginePort {
       this.pinWorktree(nativeWorkspaceId, repositoryId);
       return { nativeWorkspaceId };
     });
+  }
+
+  /** Somebody's own choice, as in this computer's app: nothing that Zeros does by itself is in its way. */
+  setWorkspaceStatus(native: string, status: LocalWorkspaceStatus) {
+    if (!getWorkspaceById(native)) return false;
+    updateWorkspace(native, { status });
+    return true;
+  }
+
+  renameWorkspace(native: string, title: string) {
+    if (!getWorkspaceById(native)) return false;
+    updateWorkspace(native, { title });
+    refreshWorktreeSeed(native);
+    return true;
+  }
+
+  renameChat(native: string, chatId: string, title: string) {
+    const ws = getWorkspaceById(native), renamed = ws && renameChat(chatId, ws.path, title);
+    if (renamed?.titled) refreshWorktreeSeed(renamed.titled);
+    return !!renamed;
   }
 
   async createChild(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean) {
@@ -848,7 +869,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
       prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, controllerId: input.scope?.controllerId,
-      authorize, dispatch: input.dispatch,
+      authorize, dispatch: input.dispatch, room: input.room,
     });
   }
 

@@ -1,0 +1,67 @@
+import { z } from "zod";
+import { RemoteAgentChoiceSchema, RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import type { RemoteChatChoice } from "./remote-chat-queues";
+
+export const REMOTE_MENUS_KEY = "zeros:remote-menus:v1";
+const MAX_PAIRINGS = 16, MAX_CHATS = 200;
+const Saved = z.record(z.string(), z.object({ agents: RemoteAgentsListResultSchema.optional(), choices: z.array(z.tuple([z.string(), RemoteAgentChoiceSchema])) }));
+interface Menus { agents?: RemoteAgentsList; choices: Map<string, RemoteChatChoice> }
+
+/**
+ * What each computer last answered the menus of a message box with, so that a
+ * chat has them from its first moment and not only once its computer is
+ * connected. Names of agents, models and modes, never an account, a path or
+ * anything somebody wrote. By pairing: the same computer under another account,
+ * or added anew, starts without them.
+ */
+export class RemoteMenus {
+  private readonly pairings = new Map<string, Menus>();
+
+  constructor(private readonly storage?: Pick<Storage, "getItem" | "setItem">) {
+    try {
+      const saved = Saved.safeParse(JSON.parse(storage?.getItem(REMOTE_MENUS_KEY) ?? "null"));
+      if (saved.success) for (const [pairing, { agents, choices }] of Object.entries(saved.data)) this.pairings.set(pairing, { ...(agents && { agents }), choices: new Map(choices) });
+    } catch { /* The computers answer again. */ }
+  }
+
+  agents(pairing: string): RemoteAgentsList | undefined { return this.pairings.get(pairing)?.agents; }
+  choice(pairing: string, chatKey: string): RemoteChatChoice | undefined { return this.pairings.get(pairing)?.choices.get(chatKey); }
+
+  keepAgents(pairing: string, agents: RemoteAgentsList): void {
+    if (same(this.agents(pairing), agents)) return;
+    this.used(pairing).agents = agents;
+    this.save();
+  }
+
+  /** Undefined: there is nothing to choose in that chat. */
+  keepChoice(pairing: string, chatKey: string, choice: RemoteChatChoice | undefined): void {
+    if (same(this.choice(pairing, chatKey), choice)) return;
+    const { choices } = this.used(pairing);
+    choices.delete(chatKey);
+    if (choice) choices.set(chatKey, choice);
+    for (const old of [...choices.keys()].slice(0, -MAX_CHATS)) choices.delete(old);
+    this.save();
+  }
+
+  /** The pairings there are. Of any other nothing stays. */
+  retain(pairings: readonly string[]): void {
+    const gone = [...this.pairings.keys()].filter(pairing => !pairings.includes(pairing));
+    for (const pairing of gone) this.pairings.delete(pairing);
+    if (gone.length) this.save();
+  }
+
+  private used(pairing: string): Menus {
+    const menus = this.pairings.get(pairing) ?? { choices: new Map() };
+    this.pairings.delete(pairing);
+    this.pairings.set(pairing, menus);
+    for (const old of [...this.pairings.keys()].slice(0, -MAX_PAIRINGS)) this.pairings.delete(old);
+    return menus;
+  }
+
+  private save(): void {
+    try { this.storage?.setItem(REMOTE_MENUS_KEY, JSON.stringify(Object.fromEntries([...this.pairings].map(([pairing, { agents, choices }]) => [pairing, { agents, choices: [...choices] }])))); }
+    catch { /* They are still in this window. */ }
+  }
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

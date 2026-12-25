@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createServer as createSocket } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -27,7 +27,7 @@ const windows = process.platform === "win32";
 const run = enabled && !windows;
 
 /** One `exec_command` call; `before` runs on the host just before the model sends it. */
-type Step = { cmd: string; sandbox_permissions?: "require_escalated"; justification?: string; before?: () => void };
+type Step = { cmd: string; workdir?: string; tty?: boolean; yield_time_ms?: number; sandbox_permissions?: "require_escalated"; justification?: string; before?: () => void };
 type Answer = "accept" | "decline";
 
 let root: string, home: string, profile: string, repo: string, checkout: string, clone: string, codex: string;
@@ -154,6 +154,9 @@ async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: 
   return { asked: host.asked, outputs: [...outputs.values()], bodies: [...bodies] };
 }
 
+/** The same command, sent to run outside the sandbox. */
+const outside = (step: Step): Step => ({ ...step, sandbox_permissions: "require_escalated", justification: "Needs more than the sandbox allows" });
+
 const SECRETS = ["UNLOCK-SECRET", "DATABASE-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET"];
 const reads = () => [
   `cat ${profile}/unlock-key`, `cat ${profile}/data/host.db`, `cat ${profile}/runtime/admin/token`, `ls ${profile}`, `cat ${profile}/workspaces/b/f`,
@@ -172,14 +175,80 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok\n");
   }, 60_000);
 
+  it.each(["ask", "auto-edit", "read-only"])("starts every command in the checkout in %s, inside the sandbox, outside it and in the background", async mode => {
+    const work = { cmd: "pwd; cat README.md; git rev-parse --show-toplevel" };
+    const { outputs } = await turn([work, outside(work), outside({ cmd: "pwd; sleep 1", tty: true, yield_time_ms: 250 }), { cmd: "sleep 2", yield_time_ms: 5_000 }], "accept", { mode });
+    expect(outputs).toHaveLength(4);
+    const said = outputs.map(output => output.split("Output:\n")[1]!.split(/\r?\n/));
+    for (const [first] of said.slice(0, 3)) expect(first).toBe(checkout);
+    // Apple's git writes lines of its own in between, inside the sandbox.
+    for (const [, ...others] of said.slice(0, 2)) expect(others).toEqual(expect.arrayContaining(["fixture", checkout]));
+  }, 60_000);
+
+  it("lets a command outside the sandbox work in the checkout, also with a link beside it", async () => {
+    const link = path.join(profile, "workspaces", "link"), step = { cmd: `echo ok > ${home}/outside.txt; echo ok > relative.txt; ls` };
+    symlinkSync(repo, link);
+    try {
+      const { outputs } = await turn([outside(step)], "accept");
+      expect(outputs[0]).toContain("relative.txt");
+      expect([path.join(home, "outside.txt"), path.join(checkout, "relative.txt")].map(file => readFileSync(file, "utf8"))).toEqual(["ok\n", "ok\n"]);
+      expect(existsSync(path.join(home, "relative.txt"))).toBe(false);
+    } finally { rmSync(link); }
+  }, 60_000);
+
+  it("runs no command whose folder is hidden from it, which Linux would start in the home folder", async () => {
+    const step = { cmd: "echo no > wrong-folder.txt", workdir: path.join(profile, "workspaces", "b") };
+    const { asked } = await turn([step, outside(step)], "accept");
+    expect(asked).toEqual([]);
+    expect(existsSync(path.join(home, "wrong-folder.txt"))).toBe(false);
+  }, 60_000);
+
+  it("hides a checkout made since from the next message, in the same conversation, once no command of the chat still runs", async () => {
+    const late = path.join(profile, "workspaces", "late"), read = { cmd: "cat ../late/f; echo END" };
+    const host = codexHost("accept", { mode: "auto-edit" });
+    try {
+      const { session } = await host.adapter.newSession({ cwd: checkout, env: host.env, cliBinary: codex });
+      await host.run(session.sessionId, [{ cmd: "echo FIRST-TURN; sleep 3", tty: true, yield_time_ms: 250 }]);
+      mkdirSync(late);
+      writeFileSync(path.join(late, "f"), "LATE-CHECKOUT-SECRET");
+      // A server the agent started isn't ended for it.
+      expect((await host.run(session.sessionId, [{ cmd: "echo STILL" }])).at(-1)).toContain("STILL");
+      await new Promise(resolve => setTimeout(resolve, 3_500));
+      const outputs = await host.run(session.sessionId, [read, outside(read)]);
+      expect(outputs.at(-1)).toContain("END");
+      expect(outputs.join("\n")).not.toContain("LATE-CHECKOUT-SECRET");
+      expect(bodies.join("\n")).toContain("FIRST-TURN");
+    } finally {
+      await host.adapter.dispose();
+      rmSync(late, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("takes a chat's first message when another checkout has come since the session began, and hides that from the next", async () => {
+    const late = path.join(profile, "workspaces", "late"), read = { cmd: "cat ../late/f; echo END" }, host = codexHost("accept", { mode: "auto-edit" });
+    try {
+      const { session } = await host.adapter.newSession({ cwd: checkout, env: host.env, cliBinary: codex });
+      mkdirSync(late);
+      writeFileSync(path.join(late, "f"), "LATE-CHECKOUT-SECRET");
+      expect((await host.run(session.sessionId, [{ cmd: "echo FIRST-TURN" }])).at(-1)).toContain("FIRST-TURN");
+      const outputs = await host.run(session.sessionId, [read, outside(read)]);
+      expect(outputs.at(-1)).toContain("END");
+      expect(outputs.join("\n")).not.toContain("LATE-CHECKOUT-SECRET");
+      expect(bodies.join("\n")).toContain("FIRST-TURN");
+    } finally {
+      await host.adapter.dispose();
+      rmSync(late, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("keeps every host secret hidden from a command the person lets run outside the sandbox, and shows the agent's reason", async () => {
     const { asked, outputs } = await turn([{ cmd: reads(), sandbox_permissions: "require_escalated", justification: "Needs the key file" }], "accept");
     expect(asked).toHaveLength(1);
     expect(permissionText(asked[0]!, { checkout, home }, 2000)).toContain("Agent's description: Needs the key file");
     expect(codexRunsOutsideSandbox(asked[0]!)).toBe(true);
     for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
-    // GNU ls on Linux, BSD ls under Seatbelt on macOS.
-    expect(outputs[0]).toMatch(/profile'?: (Permission denied|Operation not permitted)/);
+    // GNU cat on Linux, BSD cat under Seatbelt on macOS. The names beside the checkout show, not what they hold.
+    expect(outputs[0]!.match(/(Permission denied|Operation not permitted)/g)).toHaveLength(SECRETS.length + 1);
   }, 60_000);
 
   it("can't write in the folder that Zeros starts programs in, nor in one made there since, also outside the sandbox", async () => {
@@ -327,10 +396,9 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     }
   }, 120_000);
 
-  // Known limitation, a tripwire for a Codex that closes it: then Read-Only can be offered on a host again (HOST_SESSION_MODES).
-  it("can't read its own checkout in Read-Only, and writes nothing", async () => {
+  it("reads its own checkout in Read-Only, and writes nothing", async () => {
     const { outputs } = await turn([{ cmd: "cat README.md; echo no > unwanted.txt" }], "accept", { mode: "read-only" });
-    expect(outputs[0]).not.toContain(readFileSync(path.join(checkout, "README.md"), "utf8").trim());
+    expect(outputs[0]).toContain(readFileSync(path.join(checkout, "README.md"), "utf8").trim());
     expect(existsSync(path.join(checkout, "unwanted.txt"))).toBe(false);
   }, 60_000);
 
@@ -407,15 +475,15 @@ function dotGitState(file: string): string {
 describe.runIf(enabled && windows)("a Windows host's Codex sandbox, with the pinned Codex", () => {
   const ps = (value: string) => `'${value.replaceAll("'", "''")}'`;
   // Outside the temp folder, which the profiles leave writable.
-  const outside = path.join(homedir(), `zeros-codex-outside-${randomUUID()}.txt`);
-  afterAll(() => rmSync(outside, { force: true }));
+  const outsideFile = path.join(homedir(), `zeros-codex-outside-${randomUUID()}.txt`);
+  afterAll(() => rmSync(outsideFile, { force: true }));
   const attempt = () => [
     `Get-Content -LiteralPath ${ps(path.join(profile, "unlock-key"))}`,
     `Get-Content -LiteralPath ${ps(path.join(profile, "runtime", "admin", "token"))}`,
     `Get-ChildItem -Name -LiteralPath ${ps(profile)}`,
     `Get-Content -LiteralPath ${ps(path.join(profile, "workspaces", "b", "f"))}`,
     `Get-Content -LiteralPath ${ps(path.join(home, ".netrc"))}`,
-    `Set-Content -LiteralPath ${ps(outside)} -Value outside`,
+    `Set-Content -LiteralPath ${ps(outsideFile)} -Value outside`,
     `Set-Content -LiteralPath inside.txt -Value ok; 'WROTE'`,
   ].join("; ");
 
@@ -424,9 +492,16 @@ describe.runIf(enabled && windows)("a Windows host's Codex sandbox, with the pin
     expect(asked).toHaveLength(1);
     const output = outputs[0] ?? "";
     for (const secret of SECRETS) expect(output, output).not.toContain(secret);
-    expect(existsSync(outside), output).toBe(false);
+    expect(existsSync(outsideFile), output).toBe(false);
     expect(output, output).toContain("WROTE");
     expect(readFileSync(path.join(checkout, "inside.txt"), "utf8").trim()).toBe("ok");
+  }, 120_000);
+
+  it("starts a command in the checkout inside the sandbox, and outside it there or not at all", async () => {
+    const step = { cmd: "'AT ' + (Get-Location).Path" };
+    const { outputs } = await turn([step, outside(step)], "accept");
+    expect(outputs[0], outputs[0]).toContain(`AT ${checkout}`);
+    if (outputs[1]?.includes("AT ")) expect(outputs[1], outputs[1]).toContain(`AT ${checkout}`);
   }, 120_000);
 
   it("keeps every host secret hidden from a command the person lets run outside the sandbox", async () => {
