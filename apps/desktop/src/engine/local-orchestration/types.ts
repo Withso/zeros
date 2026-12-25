@@ -124,8 +124,8 @@ export interface LocalElsewherePort {
   computers(signal?: AbortSignal): Promise<HandoverComputer[]>;
   /** `agreed`: the person's yes to exactly this draft. `always`: and to its project there from now on. */
   send(draft: AgentHandoverDraft, agreed: boolean, signal?: AbortSignal, always?: boolean): Promise<HandoverSent>;
-  /** `messages`: false for the state alone. `after`: only later ones. `known`: Cloud answers once the state is another one, or after a while. */
-  read(at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen?: { after?: string | undefined; known?: HandoverChat["state"] | undefined }): Promise<HandoverChat>;
+  /** `messages`: false for the state alone. `after`: only later ones. `known`: Cloud answers once the state is another one, or after a while. `work`: the number of the newest work there. */
+  read(at: { hostId: string; workspaceId: string; chatId: string }, messages: boolean, signal?: AbortSignal, seen?: { after?: string | undefined; known?: HandoverChat["state"] | undefined; work?: string | undefined }): Promise<HandoverChat>;
   /** Ends what one chat there does for this chat's family, by the numbers of all that it sent there, the newest first. */
   stop(hostId: string, handoverIds: readonly string[], signal?: AbortSignal): Promise<HandoverStopped>;
   /** Whether a chat here goes on by itself once work elsewhere is over. Zeros can switch it off. */

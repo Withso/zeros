@@ -66,6 +66,7 @@ import {
 import { logCallFault } from "../agents/call-fault";
 import type { ChatRow } from "../db/chats";
 import {
+  localElsewhere,
   localNameElsewhere,
   claimLocalRequest,
   claimLocalNotification,
@@ -102,6 +103,8 @@ import { searchMessages } from "../db/messages";
 import { listTurnsForChat } from "../db/turns";
 import { assertAnswerAllowed, cardKind, parseCardId, projectCard } from "./cards";
 import { elsewhereId, LocalElsewhere, elsewherePlace } from "./elsewhere";
+import { CLOUD } from "../../../shared/agent-handover";
+import { handoverId } from "../agents/handed-over";
 import { LocalHandOns } from "./hand-ons";
 import { ElsewhereResults } from "./results";
 import { FOLDER_WORKSPACE_PREFIX, isWithinPath, LocalOwnerIndex, requireLocalOwner } from "./owners";
@@ -202,7 +205,8 @@ export class LocalOrchestrationService {
     look: async sessionId => {
       const port = this.ports.elsewhere, at = elsewherePlace(sessionId);
       if (!port?.available() || !at) throw new LocalOrchestrationError("UNAVAILABLE", "No app reaches that place now.");
-      const { state, endedAt } = await port.read({ hostId: at.hostId, workspaceId: at.workspaceId, chatId: at.id }, false);
+      const work = at.hostId === CLOUD ? undefined : localElsewhere("open", { sessionId }).at(-1);
+      const { state, endedAt } = await port.read({ hostId: at.hostId, workspaceId: at.workspaceId, chatId: at.id }, false, undefined, work && { work: handoverId(work.chatId, work.requestId) });
       return { state, endedAt: endedAt ?? null };
     },
     ready: chatId => this.readyForResult(chatId),

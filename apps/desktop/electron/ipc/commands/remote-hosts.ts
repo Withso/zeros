@@ -32,6 +32,7 @@ import { CloudHandovers } from "../../remote-hosts/cloud-handovers";
 import { HandoutCarrier } from "../../remote-hosts/handout-carrier";
 import { CloudQuestions } from "../../remote-hosts/cloud-questions";
 import { deviceIdFor, deviceNameFor } from "../../local-commands/device-identity";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { attachHandovers } from "../../sidecar";
 import { getAppSetting, setAppSetting } from "./app";
 import {
@@ -107,7 +108,7 @@ const handovers = new AgentHandoverControl({
     status: (...input) => service.handoverHosts().status(...input) },
   person,
   computerId: accountId => deviceIdFor({ get: getAppSetting, set: setAppSetting }, accountId),
-  cloud: new CloudHandovers(accountRequest), entitled: () => { const owner = signedInIdentity(); return !!owner && entitlements.entitled(owner); }, any: any => handoverPipe.any(any),
+  cloud: new CloudHandovers(accountRequest), entitled: () => { const owner = signedInIdentity(); return !!owner && entitlements.entitled(owner); }, any: any => handoverPipe.any(any, any),
   write: line => handoverPipe.write(line),
 });
 const handoverPipe = attachHandovers(message => { void handovers.receive(message); });
@@ -142,7 +143,9 @@ service = new RemoteHostsService({
     present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
   } : undefined,
   deviceName: () => deviceNameFor({ get: getAppSetting, set: setAppSetting }),
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions, hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, handouts, cloudQuestions,
+  handedOn: { ended: (hostId, workspaceId, chatId) => handoverPipe.ended(remoteScopedId({ hostId, workspaceId }, chatId)), back: hostId => handoverPipe.back(hostId) },
+  hostsChanged: any => { void handovers.reaches(any); }, ...systemSsh,
   signedIn: account => listSignedInAccountsForMain().some(entry => entry.accountId === account),
   // Every build: a sign-out also clears what an earlier build with other computers left there.
   forgetSaved: account => { if (app.isReady()) forgetSavedIn(accountControllerRoot(app.getPath("userData"), account), account); },

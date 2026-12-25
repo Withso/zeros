@@ -41,6 +41,18 @@ describe("the engine's line to the app for handed over work", () => {
     pipe.reset(); expect(pipe.resultsCome()).toBe(false);
   });
 
+  it("hands on what the app hears of other places, and nothing it can't read", () => {
+    const { pipe } = line(), heard: unknown[] = [];
+    const say = (message: object) => pipe.accept(message);
+    expect(say({ type: "host.handover.ended", sessionId: "remote:a" })).toBe(true);
+    pipe.hears = { ended: sessionId => { heard.push(["ended", sessionId]); }, back: hostId => { heard.push(["back", hostId]); } };
+    say({ type: "host.handover.computers", any: true, results: false }); say({ type: "host.handover.computers", any: false, results: true });
+    expect(heard).toEqual([]);
+    say({ type: "host.handover.computers", any: true, results: true }); say({ type: "host.handover.ended", sessionId: "remote:a" }); say({ type: "host.handover.back", hostId: "a" });
+    for (const odd of [{ type: "host.handover.ended" }, { type: "host.handover.ended", sessionId: 5 }, { type: "host.handover.back", hostId: null }]) expect(say(odd)).toBe(true);
+    expect(heard).toEqual([["back", null], ["ended", "remote:a"], ["back", "a"]]);
+  });
+
   it("says that the app has to be open, and keeps nothing for later", async () => {
     const write = vi.fn(() => { throw new Error("Desktop host is unavailable."); }), pipe = new HandoverLine(write);
     await expect(pipe.send(draft, false)).rejects.toThrow("Zeros has to be open on this Mac to hand work to another computer.");

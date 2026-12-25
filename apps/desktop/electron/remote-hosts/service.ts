@@ -313,6 +313,8 @@ export interface RemoteHostsServiceDeps {
   hostsChanged?: (any: boolean | null) => void;
   /** Carries work between the person's computers for agents on them. */
   handouts?: Pick<HandoutCarrier, "connected" | "again" | "gone" | "frame" | "press">;
+  /** For work that chats on this Mac handed on: a turn ended in a chat there, and the line to that computer is up. */
+  handedOn?: { ended(hostId: string, workspaceId: string, chatId: string): void; back(hostId: string): void };
   /** What the person's computers ask about work of an agent in Cloud. */
   cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "has" | "press" | "seated" | "listed">;
   consent?: {
@@ -1685,6 +1687,7 @@ export class RemoteHostsService {
             this.deps.notices?.event(hostId, this.reader(hostId), event);
           }
           void this.prompts.receive(hostId, event);
+          if (event.kind === "done") this.deps.handedOn?.ended(hostId, event.workspaceId, event.chatId);
         },
         // The list names what the host allows now. A revalidation publishes it again when it ends.
         onGrant: () => { if (this.generation === generation) this.publish(); },
@@ -1775,6 +1778,7 @@ export class RemoteHostsService {
     void (unconfirmed ? this.promptChats(hostId).catch(() => {}).then(() => this.prompts.connected(hostId)) : this.prompts.connected(hostId));
     void this.checkHistory(hostId);
     void this.deps.handouts?.connected(hostId).catch(() => {});
+    this.deps.handedOn?.back(hostId);
     return { ok: true };
   }
 

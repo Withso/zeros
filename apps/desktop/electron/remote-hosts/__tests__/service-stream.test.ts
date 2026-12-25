@@ -65,6 +65,7 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
 async function connected(options: {
   timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled"; registrations?: ConstructorParameters<typeof RemoteHostsService>[0]["registrations"];
   handouts?: (service: () => RemoteHostsService, now: () => number) => HandoutCarrier;
+  handedOn?: ConstructorParameters<typeof RemoteHostsService>[0]["handedOn"];
 } = {}) {
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
@@ -122,6 +123,7 @@ async function connected(options: {
   await update(permissions);
   const emitted: RemoteHostsEvent[] = [], alerts: RemoteNotice[] = [], open = new Set<string>();
   const service: RemoteHostsService = new RemoteHostsService({
+    ...(options.handedOn && { handedOn: options.handedOn }),
     ...(options.handouts && { handouts: options.handouts(() => service, () => h.clock.now) }),
     notices: new RemoteNotices({
       show: notice => { alerts.push(notice); open.add(notice.chatId); },
@@ -185,6 +187,21 @@ it("says once in the app's log why it ended all connections, and nothing without
   const { service } = await connected(), said = () => warn.mock.calls.flat();
   service.setEnabled(OWNER, false); service.setEnabled(OWNER, true); service.contentsEnded(OWNER.contents);
   expect(said()).toEqual(["[remote-hosts] connection ended here computer=all reason=turned-off"]);
+});
+
+it("says which chat there ended a turn, and each time the line is up again, for work that chats here handed on", async () => {
+  const heard: unknown[] = [], { service, h } = await connected({ handedOn: { ended: (...at) => { heard.push(["ended", ...at]); }, back: hostId => { heard.push(["back", hostId]); } } });
+  expect(heard).toEqual([["back", HOST]]);
+  const { workspaceId, chatId, turnId } = await startTurn(service);
+  await until(() => h.port.turns.has(turnId), "the provider start");
+  h.port.text(turnId, "Working"); await settle(20);
+  expect(heard).toHaveLength(1);
+  h.port.finish(turnId, "end_turn");
+  await until(() => heard.length === 2, "the end");
+  expect(heard[1]).toEqual(["ended", HOST, workspaceId, chatId]);
+  sessionOf(service).close();
+  await until(() => heard.length === 3, "the new connection");
+  expect(heard[2]).toEqual(["back", HOST]);
 });
 
 describe("work that an agent there wants to hand to another computer", () => {
