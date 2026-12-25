@@ -59,6 +59,8 @@ struct WorkspaceShell: View {
             } label: { icon(.search) }
         }
         .tabViewSearchActivation(Self.split ? .searchTabSelection : .automatic)
+        // The bar's chosen icon is blue otherwise.
+        .tint(ZerosColor.ink)
         .sheet(item: $sheet) { item in
             switch item {
             case .status(let key):
@@ -210,7 +212,7 @@ extension WorkspaceShell {
                     SettingsView(session: session).toolbarVisibility(.hidden, for: .tabBar)
                 }
                 .navigationDestination(for: Route.self) { route in
-                    destination(route).toolbarVisibility(.hidden, for: .tabBar)
+                    destination(route).tint(.blue).toolbarVisibility(.hidden, for: .tabBar)
                 }
         }
     }
