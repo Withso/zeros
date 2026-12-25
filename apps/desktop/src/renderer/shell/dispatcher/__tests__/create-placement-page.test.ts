@@ -40,8 +40,8 @@ vi.mock("../../../features/remote-hosts/remote-create-here", async (original) =>
   ...(await original<object>()), pickForCreate: s.pick, machineOwner: ({ hostId }: { hostId: string }) => s.owners[hostId],
 }));
 vi.mock("../../../platform/bridge/remote-host-bridge", async (original) => ({ ...(await original<object>()), activeRemoteHostBridge: () => ({ rows: { view: () => s.rows } }) }));
-vi.mock("../remote-create-page", () => ({
-  RemoteCreatePage: (props: { machine: { name: string }; picker: React.ReactNode }) => createElement("main", { "data-remote": props.machine.name }, props.picker),
+vi.mock("../create-computer-page", () => ({
+  CreateComputerPage: (props: { machine: { name: string }; picker: React.ReactNode }) => createElement("main", { "data-remote": props.machine.name }, props.picker),
 }));
 vi.mock("../../../state/cloud-workspace-create", () => ({
   createCloudWorkspaceWithPending: (...args: unknown[]) => s.createCloud(...args),

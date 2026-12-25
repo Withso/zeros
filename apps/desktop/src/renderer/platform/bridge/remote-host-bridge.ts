@@ -29,6 +29,7 @@ import {
 import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
+import { HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import type { RemoteAutomation } from "@zeros/protocol/agent-handover";
 import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS, type HostApproval } from "@zeros/protocol/remote-host-approvals";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS, type HostAutomation } from "@zeros/protocol/remote-host-automation";
@@ -281,6 +282,7 @@ const READ_RESULTS = {
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
+  "hostGithub.projects": HOST_GITHUB_READS["hostGithub.projects"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
@@ -481,6 +483,13 @@ export class RemoteHostBridge implements RemoteRouter {
   async hostSpaces(hostId: string): Promise<string | null> {
     if (!listsHostRead(await this.deps.commands.operations(hostId), "hostSpaces.show")) return null;
     return (await this.prepareRead("hostSpaces.show", hostId, { kind: "host", hostId }))().state;
+  }
+  /** The GitHub project of each repository where a new workspace can go on with a branch: only on a person's own computer. By repository. */
+  async githubProjects(hostId: string): Promise<Readonly<Record<string, string>>> {
+    const listed = await this.deps.commands.operations(hostId);
+    if (this.hosts.get(hostId)?.organizationId !== null || !takesRevision(listed, "workspace.create", 2) || !listsHostRead(listed, "hostGithub.projects")) return {};
+    const { repositories } = (await this.prepareRead("hostGithub.projects", hostId, { kind: "host", hostId }))();
+    return Object.fromEntries(repositories.map(row => [row.repositoryId, row.project]));
   }
   /** What agents from elsewhere may start on a computer, by this person's own choice. */
   readonly hostAutomation = {
@@ -1363,7 +1372,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private async prepareRead<R extends RemoteRead>(
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
   ): Promise<() => z.infer<(typeof READ_RESULTS)[R]>> {
-    if (Object.hasOwn(HOST_AGENT_READS, operation) || Object.hasOwn(HOST_UPDATE_READS, operation) || Object.hasOwn(HOST_SPACES_READS, operation) || Object.hasOwn(HOST_AUTOMATION_READS, operation) || Object.hasOwn(HOST_APPROVAL_READS, operation)) this.reachable(hostId);
+    if (Object.hasOwn(HOST_AGENT_READS, operation) || Object.hasOwn(HOST_UPDATE_READS, operation) || Object.hasOwn(HOST_SPACES_READS, operation) || Object.hasOwn(HOST_GITHUB_READS, operation) || Object.hasOwn(HOST_AUTOMATION_READS, operation) || Object.hasOwn(HOST_APPROVAL_READS, operation)) this.reachable(hostId);
     else this.dispatchable(hostId);
     const deliver = await this.prepareReply(() => destination?.kind === "workspace"
       ? this.connection(destination).read(operation, params)

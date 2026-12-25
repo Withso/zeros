@@ -5,9 +5,13 @@ import type { Editor } from "@tiptap/react";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-4444-8444-444444444444", OTHER = "55555555-5555-4555-8555-555555555555";
-const h = vi.hoisted(() => ({ back: vi.fn(), reading: null as Promise<void> | null, page: undefined as (() => void) | undefined, bridge: null as never, listeners: new Set<() => void>(), open: vi.fn(async () => true), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), dismiss: vi.fn() } }));
+const h = vi.hoisted(() => ({ github: vi.fn(), back: vi.fn(), reading: null as Promise<void> | null, page: undefined as (() => void) | undefined, bridge: null as never, listeners: new Set<() => void>(), open: vi.fn(async () => true), toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), dismiss: vi.fn() } }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
+vi.mock("../../../features/team/control-plane", async original => {
+  const real = await original<typeof import("../../../features/team/control-plane")>();
+  return { ...real, controlPlane: { ...real.controlPlane, remoteGithubSources: h.github } };
+});
 vi.mock("../../../features/remote-hosts/use-machine-page", async original => ({ ...await original<object>(), useMachinePage: () => h.page }));
 vi.mock("../../shell-tabs-actions", async original => ({ ...await original<object>(), goBackInShellHistory: h.back }));
 // A part of a file that the box still reads, such as the frames of a video.
@@ -36,7 +40,12 @@ import { setModelPreference } from "../../../features/agent/model-preferences";
 import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { setDefaultAgentId } from "../../../features/settings/default-agent";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
-import { RemoteCreatePage, remoteRepositories } from "../remote-create-page";
+import { CreateComputerPage } from "../create-computer-page";
+import { createSourceTabStorageKey } from "../create-source-tab";
+import { peekCreateFromSourceRequest, requestCreateFromSource, resetCreateFromSourceRequestForTests } from "../create-source-request";
+import { remoteRepositories } from "../use-computer-create";
+import { resetComputerSourcesForTests } from "../../../features/remote-hosts/computer-sources";
+import { ControlPlaneError } from "../../../features/team/control-plane";
 
 const EVERYTHING = ["read", "edit", "create-workspace", "commit-local", "run-agent", "terminal"];
 const agent = (provider: string, change = {}) => ({ provider, allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], ...change });
@@ -67,6 +76,7 @@ function computer() {
       detach: async () => {}, has: async (_target, attachmentId) => files.there.has(attachmentId),
     }),
     host: () => host, rows: { subscribe: () => () => {}, view: () => rows, refresh: vi.fn(async () => {}) },
+    githubProjects: vi.fn(async (): Promise<Record<string, string>> => ({})),
     agentLists: { subscribe: () => () => {}, view: () => list, refresh: async () => {} }, agents: async () => list,
     queues: { drafts: new RemoteChatDrafts(async (chatKey, action) => {
       if (action.do === "draft") return files.disk[chatKey] ?? { text: null };
@@ -90,6 +100,10 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView ??= () => {};
   for (const mock of [h.open, ...Object.values(h.toast)]) mock.mockClear();
+  h.github.mockReset();
+  localStorage.removeItem(createSourceTabStorageKey);
+  resetComputerSourcesForTests();
+  resetCreateFromSourceRequestForTests();
   retainCreates(new Set());
   c = computer();
 });
@@ -102,8 +116,8 @@ async function show(at = { active: true }) {
   const leave = () => { if (!gone) act(() => root.unmount()); gone = true; parent.remove(); };
   onTestFinished(leave);
   const render = async (active: boolean) => {
-    await act(async () => root.render(createElement(TooltipProvider, null, createElement(RemoteCreatePage, {
-      account: "me", machine, active, projects: [{ name: "Website", originUrl: "git@github.com:acme/web.git" }] as never, picker: null }))));
+    await act(async () => root.render(createElement(TooltipProvider, null, createElement(CreateComputerPage, {
+      account: "me", machine, active, projects: [{ id: "website", name: "Website", repoRoot: "/code/website", repoSlug: "website", addedAt: 1, originUrl: "git@github.com:acme/web.git" }], picker: null }))));
     await settle();
   };
   await render(at.active);
@@ -121,6 +135,8 @@ const menu = async (label: string) => {
   await act(async () => { button(label)!.focus(); button(label)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   return [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
 };
+/** A row's name, without the letter of its icon. */
+const nameOf = (item: Element) => item.querySelector(".truncate")?.textContent;
 /** A closed menu hands the focus back a moment later, which would close the next one. */
 const closed = (label: string) => vi.waitFor(async () => { await settle(); expect(document.activeElement).toBe(button(label)); });
 /** The line under the box, as on Local's Create page. */
@@ -130,14 +146,26 @@ const offered = () => document.querySelector("[role=status] button")?.textConten
 const notice = () => { const [text, more] = h.toast.error.mock.calls.at(-1) ?? []; return [text, (more as { action?: { label: string } } | undefined)?.action?.label]; };
 const said = () => line().slice(0, line().length - offered().length);
 const off = () => button("Create")!.getAttribute("aria-disabled") === "true";
+/** Where the workspace begins, and what it merges into. */
+const from = () => document.querySelector<HTMLButtonElement>("[data-create-source-trigger]"), into = () => document.querySelector<HTMLButtonElement>("[data-create-target-trigger]");
+const open = async (menu: HTMLButtonElement | null) => { await act(async () => menu!.click()); await settle(); };
+/** The rows of the open menu, without the tabs. */
+const choices = () => [...document.querySelectorAll<HTMLElement>("[role=dialog] [role=tabpanel] button, [role=dialog] [role=option]")];
+const choose = async (text: string) => {
+  const row = choices().find(element => element.textContent!.includes(text));
+  if (!row) throw new Error(`No ${text} among ${choices().map(element => element.textContent).join(", ")}`);
+  await act(async () => row.click());
+  await settle();
+};
+const begins = () => { const { agentId: _, ...rest } = c.calls.find(call => call.operation === "workspace.create")!.params; return rest; };
 const chatKey = () => `remote:${HOST}:${WORKSPACE}:${(c.calls[1]!.params.chat as { chatId: string }).chatId}`;
 
 it("makes the workspace and its chat, gives the first message to that chat's queue and opens it", async () => {
   await show();
-  expect(button("Choose repository")!.textContent).toBe("tools");
-  const [, website] = await menu("Choose repository");
+  expect(button("Choose project")!.textContent).toBe("tools");
+  const [, website] = await menu("Choose project");
   await act(async () => website!.click());
-  expect(button("Choose repository")!.textContent).toBe("Website");
+  expect(button("Choose project")!.textContent).toBe("Website");
   await write("Fix the menu");
   await click("Create");
   expect(c.calls.map(({ operation, destination, params }) => [operation, destination, params])).toMatchObject([
@@ -435,11 +463,11 @@ it("greys out what the computer can't do, with why", async () => {
   c.host.grant.repositories.web = ["read", "create-workspace"];
   c.host.grant.repositories.hidden = ["read"];
   await show();
-  const repositories = await menu("Choose repository");
+  const repositories = await menu("Choose project");
   // In one without agents an empty workspace can still be made.
-  expect(repositories.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["tools", null], ["Website", null]]);
+  expect(repositories.map(item => [nameOf(item), item.getAttribute("aria-disabled")])).toEqual([["tools", null], ["Website", null]]);
   await act(async () => repositories[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  await closed("Choose repository");
+  await closed("Choose project");
   await click("Model: OpenCode, Default model");
   const rows = [...document.querySelectorAll<HTMLElement>("[data-model-key]")];
   expect(rows.map(row => [row.dataset.modelKey, row.hasAttribute("data-model-unavailable")])).toEqual([["claude:", true], ["opencode:", false], ["opencode:fast", false]]);
@@ -449,21 +477,25 @@ it("greys out what the computer can't do, with why", async () => {
   await act(async () => rows[2]!.click());
   expect(button("Model: OpenCode, Fast")).toBeDefined();
   // No workspace of it can answer for its branches yet.
-  expect(button("Create from")!.getAttribute("aria-disabled")).toBe("true");
+  expect([from()!.textContent, from()!.getAttribute("aria-disabled")]).toEqual(["Default branch", "true"]);
+  await open(from());
+  await act(async () => requestCreateFromSource(null));
+  await settle();
+  expect(document.querySelector("[aria-label='Create from source'][role=dialog]")).toBeNull();
 });
 
 it("keeps the repository, model and mode picked when the person comes back to it", async () => {
   const leave = await show();
-  const [, website] = await menu("Choose repository");
+  const [, website] = await menu("Choose project");
   await act(async () => website!.click());
-  await closed("Choose repository");
+  await closed("Choose project");
   await click("Model: OpenCode, Default model");
   await act(async () => document.querySelector<HTMLElement>('[data-model-key="opencode:fast"]')!.click());
   await click([...document.querySelectorAll("button")].find(element => /default/i.test(element.getAttribute("aria-label") ?? ""))!.getAttribute("aria-label")!);
   await write("Plan it");
   leave();
   await show();
-  expect([button("Choose repository")!.textContent, !!button("Model: OpenCode, Fast"), prompt().value]).toEqual(["Website", true, "Plan it"]);
+  expect([button("Choose project")!.textContent, !!button("Model: OpenCode, Fast"), prompt().value]).toEqual(["Website", true, "Plan it"]);
   await click("Create");
   expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan", modelId: "fast" }]);
 });
@@ -548,7 +580,7 @@ it("names the chat from its first message as this Mac does when no service can, 
 
 it("names a repository by this person's project only through its GitHub name", () => {
   const named = (github: string | null) => remoteRepositories({ grant: { repositories: { web: EVERYTHING } } as never, repositoryLabels: {} },
-    [{ key: "k", github, repository: { repositoryId: "web", name: "their-web" } }], [{ name: "Website", originUrl: "https://github.com/acme/web" }, { name: "their-web", originUrl: null }])[0]!.name;
+    [{ key: "k", github, repository: { repositoryId: "web", name: "their-web" } }], [{ name: "Website", originUrl: "https://github.com/acme/web" }, { name: "their-web", originUrl: null }] as never)[0]!.name;
   expect([named("acme/web"), named("acme/other"), named(null)]).toEqual(["Website", "their-web", "their-web"]);
 });
 
@@ -620,13 +652,13 @@ it("doesn't say that no agent can start to somebody who may start none", async (
 it("starts in a repository with agents, and keeps what was typed there when another one has none", async () => {
   c.host.grant.repositories = { archive: FILES, web: EVERYTHING };
   await show();
-  expect(button("Choose repository")!.textContent).toBe("Website");
+  expect(button("Choose project")!.textContent).toBe("Website");
   await write("Fix the menu");
-  const archive = (await menu("Choose repository")).find(item => item.textContent === "archive")!;
+  const archive = (await menu("Choose project")).find(item => nameOf(item) === "archive")!;
   await act(async () => archive.click());
-  await closed("Choose repository");
+  await closed("Choose project");
   expect([prompt().value, prompt().disabled]).toEqual(["", true]);
-  const website = (await menu("Choose repository")).find(item => item.textContent === "Website")!;
+  const website = (await menu("Choose project")).find(item => nameOf(item) === "Website")!;
   await act(async () => website.click());
   expect([prompt().value, prompt().disabled, line()]).toEqual(["Fix the menu", false, ""]);
 });
@@ -674,9 +706,9 @@ it("keeps several lines, and nothing of what is only spaces", async () => {
 it("takes what is typed along to another repository, unless something waits there already", async () => {
   await show();
   const go = async (name: string) => {
-    const item = (await menu("Choose repository")).find(row => row.textContent === name)!;
+    const item = (await menu("Choose project")).find(row => nameOf(row) === name)!;
     await act(async () => item.click());
-    await closed("Choose repository");
+    await closed("Choose project");
   };
   await write("Fix the menu");
   await go("Website");
@@ -872,9 +904,9 @@ it("shows the files of the repository that is chosen, also where the text is the
   createDrafts.set({ ...tools, repositoryId: "web" }, { text: "Look", files: [row("menu.png", WORKSPACE)] });
   await show();
   expect(pills()).toEqual(["plan.png"]);
-  const website = (await menu("Choose repository")).find(row => row.textContent === "Website")!;
+  const website = (await menu("Choose project")).find(row => nameOf(row) === "Website")!;
   await act(async () => website.click());
-  await closed("Choose repository");
+  await closed("Choose project");
   expect(pills()).toEqual(["menu.png"]);
 });
 
@@ -934,8 +966,218 @@ it("takes the files along to another repository, and leaves them behind with a s
   c.files.takes = true;
   await show();
   await pick(file("plan.png"));
-  const website = (await menu("Choose repository")).find(row => row.textContent === "Website")!;
+  const website = (await menu("Choose project")).find(row => nameOf(row) === "Website")!;
   await act(async () => website.click());
-  await closed("Choose repository");
+  await closed("Choose project");
   expect([pills(), line(), createDrafts.get({ ...tools, repositoryId: "web" })?.files?.length, createDrafts.get(tools)]).toEqual([["plan.png"], "", 1, undefined]);
+});
+
+/** The person's own computer, where a workspace can go on with a branch of GitHub's. */
+function onGithub(change: { branches?: { name: string; isDefault: boolean }[]; fails?: string } = {}) {
+  const branches = change.branches ?? [{ name: "main", isDefault: true }, { name: "release", isDefault: false }, { name: "topic", isDefault: false }];
+  const pull = (number: number, title: string, headRepository = "Acme/Web") => ({ number, title, isDraft: false, headBranch: `head-${number}`, baseBranch: "release", url: `https://github.com/Acme/Web/pull/${number}`, headRepository });
+  c.host.grant.repositories = { web: EVERYTHING };
+  c.bridge.githubProjects.mockResolvedValue({ web: "Acme/Web", tools: "acme/tools" });
+  h.github.mockImplementation(async ({ kind }: { kind: string }) => {
+    if (change.fails) throw new ControlPlaneError(409, change.fails, "no");
+    return kind === "branches" ? { branches } : { pullRequests: [pull(7, "Faster menu"), pull(8, "From a fork", "somebody/web")] };
+  });
+}
+
+it("goes on with a branch or a pull request of GitHub's on a person's own computer", async () => {
+  onGithub();
+  await show();
+  expect([from()!.textContent, from()!.getAttribute("aria-label"), into()!.textContent]).toEqual(["main", "Create from GitHub branch: main", "Merge intomain"]);
+  await open(from());
+  expect(choices().map(row => row.textContent)).toEqual(["mainDefault", "release", "topic"]);
+  await choose("topic");
+  expect([from()!.textContent, into()!.textContent]).toEqual(["topic", "Merge intomain"]);
+  await click("Create");
+  expect(begins()).toEqual({ continues: { branch: "topic", target: "main" } });
+});
+
+it("goes on with a pull request, which merges where it says unless the person picks another branch", async () => {
+  onGithub();
+  await show();
+  await open(from());
+  const pulls = [...document.querySelectorAll<HTMLElement>("[role=tab]")].find(tab => tab.textContent === "Pull requests")!;
+  await act(async () => pulls.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+  await settle();
+  expect(choices().map(row => row.textContent)).toEqual([expect.stringContaining("Faster menu")]);
+  expect(document.querySelector("[role=note]")!.textContent).toBe("Pull requests from forks aren't supported on another computer yet.");
+  await choose("Faster menu");
+  expect([from()!.textContent, into()!.textContent]).toEqual(["#7 · Faster menu", "Merge intorelease"]);
+  c.answers["workspace.create"] = () => ({ ok: false, reason: "failed", operationId: "op-1", error: { code: "branch-gone" } });
+  await click("Create");
+  expect([begins(), line()]).toEqual([{ continues: { branch: "head-7", target: "release", pullRequest: 7 } }, "That branch isn’t on GitHub any more. Nothing was created."]);
+  c.calls.length = 0;
+  await open(into());
+  await choose("main");
+  await click("Create");
+  expect(begins()).toEqual({ continues: { branch: "head-7", target: "main", pullRequest: 7 } });
+});
+
+it("doesn't go on with the same branch for the next workspace, and keeps it after a refusal", async () => {
+  onGithub();
+  await show();
+  await open(from());
+  await choose("topic");
+  await open(into());
+  await choose("release");
+  const made = c.answers["workspace.create"]!;
+  c.answers["workspace.create"] = () => ({ ok: false, reason: "failed", operationId: "op-1", error: { code: "github-unreachable" } });
+  await click("Create");
+  expect([from()!.textContent, into()!.textContent]).toEqual(["topic", "Merge intorelease"]);
+  c.answers["workspace.create"] = made;
+  await click("Create");
+  expect(h.open).toHaveBeenCalledOnce();
+  expect([from()!.textContent, into()!.textContent]).toEqual(["main", "Merge intomain"]);
+});
+
+it("starts a new branch from what it merges into when no other source is picked, and from the default when nothing is", async () => {
+  onGithub();
+  const leave = await show();
+  await click("Create");
+  expect(begins()).toEqual({});
+  leave();
+  retainCreates(new Set());
+  c.calls.length = 0;
+  await show();
+  await open(into());
+  await choose("release");
+  await click("Create");
+  expect(begins()).toEqual({ baseBranch: "release" });
+});
+
+it("keeps what was picked for its repository, and for no other", async () => {
+  onGithub();
+  c.host.grant.repositories = { tools: EVERYTHING, web: EVERYTHING };
+  const pickProject = async (name: string) => { const row = (await menu("Choose project")).find(item => nameOf(item) === name)!; await act(async () => row.click()); await closed("Choose project"); };
+  const leave = await show();
+  await pickProject("Website");
+  await open(from());
+  await choose("topic");
+  await open(into());
+  await choose("release");
+  await pickProject("tools");
+  expect([from()!.textContent, into()!.textContent]).toEqual(["main", "Merge intomain"]);
+  await pickProject("Website");
+  expect([from()!.textContent, into()!.textContent]).toEqual(["topic", "Merge intorelease"]);
+  leave();
+  await show();
+  expect([from()!.textContent, into()!.textContent]).toEqual(["topic", "Merge intorelease"]);
+  // The x beside it brings the default back.
+  await click("Use default branch");
+  expect(from()!.textContent).toBe("main");
+});
+
+it.each([
+  ["the computer can't go on with one", () => c.bridge.githubProjects.mockResolvedValue({})],
+  ["it doesn't answer", () => c.bridge.githubProjects.mockRejectedValue(new RemoteRefusedError("not-available"))],
+  ["GitHub isn't connected", () => onGithub({ fails: "github_connection_required" })],
+  ["GitHub doesn't show them the repository", () => onGithub({ fails: "github_repository_unavailable" })],
+  ["Zeros has no such lists yet", () => onGithub({ fails: "not_found" })],
+])("begins with a branch the computer has where %s", async (_why, given) => {
+  given();
+  c.host.grant.repositories = { web: EVERYTHING };
+  await show();
+  expect([from()!.textContent, into()]).toEqual(["Default branch", null]);
+  await open(from());
+  expect([...document.querySelectorAll("[role=tab]")].map(tab => tab.textContent)).toEqual(["Branches"]);
+  expect(choices().map(row => row.textContent)).toEqual(["main", "next", "topic"]);
+  await choose("next");
+  expect([from()!.textContent, from()!.getAttribute("aria-label")]).toEqual(["next", "Create from branch: next"]);
+  await click("Create");
+  expect(begins()).toEqual({ baseBranch: "next" });
+});
+
+it("offers the computer's own branches beside GitHub's, such as one that was never pushed", async () => {
+  onGithub();
+  await show();
+  await open(from());
+  const tab = (name: string) => [...document.querySelectorAll<HTMLElement>("[role=tab]")].find(element => element.getAttribute("aria-label") === name)!;
+  const turn = async (name: string) => { await act(async () => tab(name).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }))); await settle(); };
+  // Nothing asks the computer before the person does.
+  expect([tab("GitHub branches").getAttribute("data-state"), c.bridge.checkout.mock.calls]).toEqual(["active", []]);
+  await turn("Branches on studio");
+  expect(choices().map(row => row.textContent)).toEqual(["main", "next", "topic"]);
+  // Its own "main" isn't GitHub's.
+  await choose("main");
+  // The new branch merges into the one it starts from.
+  expect([from()!.getAttribute("aria-label"), into()]).toEqual(["Create from branch: main", null]);
+  await open(from());
+  expect([tab("Branches on studio").getAttribute("data-state"), document.querySelectorAll("[role=dialog] [data-source-row][aria-pressed=true]").length]).toEqual(["active", 1]);
+  await turn("GitHub branches");
+  expect(document.querySelectorAll("[role=dialog] [data-source-row][aria-pressed=true]")).toHaveLength(0);
+  await turn("Branches on studio");
+  await open(from());
+  await click("Create");
+  expect(begins()).toEqual({ baseBranch: "main" });
+  // The next one opens where the person was last.
+  await open(from());
+  expect([from()!.textContent, tab("Branches on studio").getAttribute("data-state")]).toEqual(["main", "active"]);
+});
+
+it("asks what a branch merges into when GitHub's list doesn't name the default one", async () => {
+  onGithub({ branches: [{ name: "release", isDefault: false }, { name: "topic", isDefault: false }] });
+  await show();
+  expect([from()!.textContent, into()!.textContent, off()]).toEqual(["Choose branch", "Merge intodefault", false]);
+  await open(from());
+  await choose("topic");
+  expect([line(), off()]).toEqual(["Choose what it merges into.", true]);
+  await open(into());
+  await choose("release");
+  await click("Create");
+  expect(begins()).toEqual({ continues: { branch: "topic", target: "release" } });
+});
+
+it("goes back to the computer's branches, and to the default one, once GitHub is no longer connected", async () => {
+  onGithub();
+  const leave = await show();
+  await open(from());
+  await choose("topic");
+  leave();
+  resetComputerSourcesForTests();
+  onGithub({ fails: "github_connection_required" });
+  // This device has not opened it for them, so what is on GitHub stays out of the list.
+  Object.assign(c.rows[0]!, { access: undefined });
+  await show();
+  expect([from()!.textContent, into()]).toEqual(["Default branch", null]);
+  await open(from());
+  expect(choices().map(row => row.textContent)).toEqual(["main", "topic"]);
+});
+
+it("doesn't say that there are no branches while the computer is still asked", async () => {
+  onGithub();
+  let answer!: (projects: Record<string, string>) => void;
+  c.bridge.githubProjects.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+  await show();
+  await open(from());
+  expect([from()!.textContent, into(), document.querySelector("[role=dialog]")!.textContent]).toEqual(["Default branch", null, expect.not.stringContaining("No branches")]);
+  answer({ web: "Acme/Web" });
+  await settle();
+  expect([from()!.textContent, choices().length]).toEqual(["main", 3]);
+});
+
+it("says why GitHub gives no list, and still begins from the default", async () => {
+  onGithub({ fails: "github_authorization_expired" });
+  await show();
+  await open(from());
+  await vi.waitFor(() => expect(document.querySelector("[role=dialog]")!.textContent).toContain("Your GitHub connection expired. Reconnect it in Settings → GitHub."), { timeout: 5_000 });
+  await press("Escape");
+  await click("Create");
+  expect(begins()).toEqual({});
+});
+
+it("opens the menu of its own page for ⇧⌘N, and leaves a request for another place alone", async () => {
+  onGithub();
+  await show();
+  await act(async () => requestCreateFromSource("a-project-here"));
+  await settle();
+  expect(document.querySelector("[role=dialog]")).toBeNull();
+  expect(peekCreateFromSourceRequest()?.projectId).toBe("a-project-here");
+  await act(async () => requestCreateFromSource(null));
+  await settle();
+  expect(peekCreateFromSourceRequest()).toBeNull();
+  expect(choices().map(row => row.textContent)).toEqual(["mainDefault", "release", "topic"]);
 });

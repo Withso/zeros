@@ -11,6 +11,7 @@
 // unavailable stops the sequence where it is; nothing falls back to This Mac.
 import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
+import type { RemoteContinuedBranch } from "@zeros/protocol/remote-host-github";
 import type { RemoteHostBridge, RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { remoteDraftKey, type RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
@@ -59,6 +60,8 @@ export interface RemoteCreateInput {
   /** Only the workspace, for somebody who may run no agent there. */
   empty?: true;
   baseBranch?: string;
+  /** The branch on GitHub that it goes on with, in place of a new one from `baseBranch`. */
+  continues?: RemoteContinuedBranch;
   title?: string;
 }
 
@@ -320,7 +323,7 @@ export class RemoteCreateFlow {
   }
 
   private async send(name: RemoteCreateStepName, retryId?: string): Promise<RemoteCallResult> {
-    const { hostId, repositoryId, chatId, prompt, baseBranch, title, agentId, empty } = this.state.input;
+    const { hostId, repositoryId, chatId, prompt, baseBranch, continues, title, agentId, empty } = this.state.input;
     const fixture = agentId === undefined && !empty && !this.ops.agents && !this.ops.host;
     if (!fixture) {
       const unavailable = { ok: false, reason: "agent-unavailable" };
@@ -342,6 +345,7 @@ export class RemoteCreateFlow {
       return this.ops.operate({ kind: "repository", hostId, repositoryId }, "workspace.create", {
         ...(!empty && { agentId: agentId ?? FIXTURE_AGENT }),
         ...(baseBranch ? { baseBranch } : {}),
+        ...(continues && { continues }),
       });
     }
     const workspaceId = this.state.workspaceId;

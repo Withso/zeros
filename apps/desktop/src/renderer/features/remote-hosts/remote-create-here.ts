@@ -4,7 +4,9 @@ import type { RemoteChatChoice } from "../../platform/bridge/remote-chat-queues"
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { toast } from "../../shared/ui/primitives/elements";
+import type { DispatcherBase } from "../../shell/dispatcher/dispatcher-source";
 import { fallbackChatTitle } from "../agent/chat-title";
+import type { Beginning } from "./computer-sources";
 import { openRemoteWorkspace } from "./open-remote-workspace";
 import { sendFromBox } from "./box-sends";
 import { boxContent, sentFiles } from "./remote-box-files";
@@ -78,24 +80,34 @@ export const lastCreateMachine = () => last;
 export const rememberCreateMachine = (pairing: string | null) => { last = pairing; };
 /** What was picked in Create for one computer. The page is built anew each time the person comes back to it. */
 export interface CreatePicks {
-  repositoryId?: string; base?: { repositoryId: string; branch: string } | null;
+  repositoryId?: string;
+  /** Where it begins, and what it merges into. Each counts for its own repository only. */
+  base?: { repositoryId: string; base: DispatcherBase } | null; target?: { repositoryId: string; branch: string } | null;
   agent?: RemoteAgentProvider; choices?: Partial<Record<RemoteAgentProvider, Partial<RemoteChatChoice>>>;
 }
 const picks = new Map<string, CreatePicks & { hostId: string }>();
 export const createPicks = (pairing: string): CreatePicks => picks.get(pairing) ?? {};
+/** Its source belongs to the workspace that was made, as on This Mac and in Cloud: the next one doesn't go on with the same pull request. */
+function begun({ hostId, repositoryId }: CreateScope): void {
+  for (const pick of picks.values()) {
+    if (pick.hostId !== hostId) continue;
+    if (pick.base?.repositoryId === repositoryId) pick.base = null;
+    if (pick.target?.repositoryId === repositoryId) pick.target = null;
+  }
+}
 export const pickForCreate = ({ hostId, pairing }: { hostId: string; pairing: string }, change: CreatePicks) => { picks.set(pairing, { ...picks.get(pairing), ...change, hostId }); };
 
 /** Its own words: Zeros' title service never gets a message for another computer. The computer names the workspace after it. */
 const titleOf = (text: string) => fallbackChatTitle(text)?.slice(0, REMOTE_TITLE_MAX_LENGTH);
 
 /** `agentId` null: this person may run no agent there, so only the workspace is made. What was typed for one stays where it is. */
-export function startCreate({ agentId, baseBranch, ...first }: Omit<First, "draft"> & { agentId: RemoteAgentProvider | null; baseBranch?: string }): void {
+export function startCreate({ agentId, begins, ...first }: Omit<First, "draft"> & { agentId: RemoteAgentProvider | null; begins: Beginning }): void {
   const bridge = activeRemoteHostBridge();
   if (!bridge) return;
   const { scope } = first, { hostId, repositoryId } = scope, draft = agentId && createDrafts.get(scope) || NOTHING;
   const title = titleOf(draft.text);
   const flow = creates.begin(scope, crypto.randomUUID(), bridge, {
-    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", ...(agentId ? { agentId } : { empty: true }), ...(title && { title }), ...(baseBranch && { baseBranch }),
+    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", ...(agentId ? { agentId } : { empty: true }), ...(title && { title }), ...begins,
   });
   if (!flow) return;
   firsts.set(flow, { ...first, draft });
@@ -214,6 +226,7 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
   if (here) await openRemoteWorkspace(made).catch(() => false);
   if (!empty && JSON.stringify(createDrafts.get(scope)) === JSON.stringify(draft)) createDrafts.delete(scope);
   creates.abandon(scope);
+  begun(scope);
   toast.dismiss(toastOf(flow));
   changed();
   if (!here) toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: open });
