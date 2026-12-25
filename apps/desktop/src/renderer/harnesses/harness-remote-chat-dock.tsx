@@ -60,7 +60,7 @@ function act(action: RemotePromptAction) {
 
 /** `before`: a computer that takes no effort and no speed yet. */
 const query = new URLSearchParams(location.search), isNew = query.has("new"), before = query.has("before");
-const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 4, "agents.list": 2, AGENT_SET_MODEL: 2 };
+const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 4, "agents.list": 3, AGENT_SET_MODEL: 2 };
 const codex: RemoteAgentsList["agents"][number] = {
   provider: "codex", installed: { version: "1.4.0", supported: true }, runtime: { source: "installed", version: "1.4.0", supported: true },
   signIn: "signed-in", allowed: true, unavailable: [], models: [{ id: "gpt", name: "GPT 6.1", ...(!before && { efforts: ["low", "high"], speeds: ["fast", "ultrafast"] }) }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "full", name: "Full access" }],
@@ -133,6 +133,12 @@ const fixture = {
   calls: there.calls,
   away() { there.paused = { reason: "away" }; bridge.queues.changed(HOST); },
   behind(behind: boolean) { there.behind = behind; bridge.queues.event(chatKey, { kind: "queue" }); },
+  /** The computer has no program of the chat's agent yet: how bringing it goes. Null: it is there. */
+  program(coming: RemoteAgentsList["agents"][number]["coming"] | null, tell = true) {
+    const { coming: _, ...row } = agents.agents.find(({ provider }) => provider === "claude")!;
+    agents.agents = agents.agents.map(other => other.provider !== "claude" ? other : { ...row, ...(coming ? { runtime: null, unavailable: ["not-installed"], coming } : { runtime: { source: "managed", version: "2.1.0", supported: true }, unavailable: [] }) });
+    if (tell) void bridge.agentLists.refresh(HOST);
+  },
   run() { bridge.queues.event(chatKey, { kind: "message", state: "running", turnId: TURN }); },
   connect(connected: boolean) { there.connected = connected; announce(); },
   plan(plan: string) {

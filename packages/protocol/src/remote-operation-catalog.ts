@@ -59,8 +59,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   AGENT_STEER: 2,
   /** `effort` and `speed`. */
   AGENT_SET_MODEL: 2,
-  /** `speeds`: how fast each model can answer, which an earlier app can't parse. */
-  'agents.list': 2,
+  /** `speeds`: how fast each model can answer, which an earlier app can't parse. 3: `coming`. */
+  'agents.list': 3,
   /** `carried`: the app only carries it for another computer. 3: it finds a named model with or without the mark for a long context. */
   'agent.handover': 3,
   'agent.handoverApart': 3,

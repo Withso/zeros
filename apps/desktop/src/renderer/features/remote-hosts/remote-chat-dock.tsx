@@ -34,7 +34,7 @@ import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyb
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
-import { configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useOwnModels, useRemoteAgents } from "./offered-agents";
+import { configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { LETTERS_ONLY } from "./letters-only";
@@ -48,6 +48,7 @@ type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId"
 const NO_COMMANDS: never[] = [];
 const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null };
 const NOTHING = () => {};
+const PROGRAM_POLL_MS = 5_000;
 /** The Design canvas is for this Mac's chats and Cloud's. */
 const NO_CANVAS = { current: null };
 const content = (text: string) => ({ json: textToDoc(text), attachments: [] });
@@ -301,7 +302,15 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   });
 
   const { selectedId, collapsed: rowsCollapsed, setCollapsed } = rowsState, saveDisabled = editingId !== null && composer.isEmpty;
-  const paused = view.paused !== null, label = pausedLabel(view, host), statusMessage = waitingHere(view, host, connected, machine);
+  const paused = view.paused !== null, label = pausedLabel(view, host);
+  const agentWaits = connected && !paused && turnId === null && agent && view.messages.some(message => message.state === "waiting") ? waitsForAgent(agent, host) : undefined;
+  const statusMessage = waitingHere(view, host, connected, machine) ?? agentWaits, watchesProgram = surfaceActive && !!agentWaits && !!agent?.coming;
+  // Nothing tells this device how the installation there goes on.
+  useEffect(() => {
+    if (!watchesProgram) return;
+    const timer = setInterval(onAgents, PROGRAM_POLL_MS);
+    return () => clearInterval(timer);
+  }, [onAgents, watchesProgram]);
   const queueCard = useMemo((): ChatBoxPlace["queue"] => ({
     messages: rows, selectedId, editingId, collapsed: rowsCollapsed, onToggleCollapsed: () => setCollapsed(value => !value), onSelect: setSelectedId,
     onEdit, onSaveEdit, saveDisabled, onDelete, onSendNow, onCopy, copiedId, steeringSupported: true, streaming: false, active: surfaceActive, agentName: "",

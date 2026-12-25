@@ -540,8 +540,8 @@ export class RemoteHostBridge implements RemoteRouter {
   readonly agentLists = new RemoteAgentLists({
     connected: hostId => this.connectedHost(hostId),
     read: async hostId => {
-      const sets = takesRevision(await this.deps.commands.operations(hostId), "agents.list", 2);
-      const list = await this.agents(hostId, { models: true, ...(sets && { speeds: true as const }) });
+      const operations = await this.deps.commands.operations(hostId), sets = takesRevision(operations, "agents.list", 2);
+      const list = await this.agents(hostId, { models: true, ...(sets && { speeds: true as const }), ...(takesRevision(operations, "agents.list", 3) && { coming: true as const }) });
       return sets ? list : withoutSettings(list);
     },
     last: hostId => this.deps.menus?.agents(this.hosts.get(hostId)?.pairing ?? ""),
