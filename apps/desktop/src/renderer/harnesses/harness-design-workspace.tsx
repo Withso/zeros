@@ -160,6 +160,11 @@ const layoutGestureHarness = new URLSearchParams(window.location.search).has(
 const frameMotionHarness = new URLSearchParams(window.location.search).has(
   "frameMotion",
 );
+const styledWordsHarness = new URLSearchParams(window.location.search).has("styledWords");
+const STYLED_WORDS = `
+          A <b data-oid="copy-bold">decisive</b> launch surface for <em data-oid="copy-soft" id="soft" style='color: crimson'>teams
+          <strong data-oid="copy-strong">building</strong></em> products &amp; more.
+        `;
 const framePlaybackHarness = new URLSearchParams(window.location.search).has("framePlayback");
 // `?designTokens`: the home frame is styled by an imported source and the
 // linked tokens.css, as a composed document carries them, so the inspector
@@ -620,7 +625,7 @@ const homeAuthoredSource = styleOriginsHarness && frameRootInstanceHarness
       <nav data-oid="home-nav"><span data-oid="home-mark" class="mark">NORTH/ONE</span><span data-oid="home-season">Summer 2026</span></nav>
       <div data-oid="home-hero" class="hero" ${new URLSearchParams(location.search).has("layerNames") ? 'data-name="Hero content"' : ""}>
         <h1 data-oid="home-heading" ${new URLSearchParams(location.search).has("layerNames") ? 'data-name="Hero heading" aria-label="Accessible heading" id="hero-title"' : ""}>Make the next move unmistakable.</h1>
-        <p data-oid="home-copy">A decisive launch surface for teams building products that deserve attention.</p>
+        <p data-oid="home-copy">${styledWordsHarness ? STYLED_WORDS : "A decisive launch surface for teams building products that deserve attention."}</p>
         <span data-oid="home-action" class="button">Explore the system →</span>
         ${framePlaybackHarness ? `<div class="playback-controls"><label><input type="checkbox">Try this control</label><button class="playback-hover">Hover preview</button></div>` : ""}
         ${Array.from(

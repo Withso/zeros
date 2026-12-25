@@ -94,6 +94,7 @@ const originalOrder = [
   "design-bar",
   "design-warnings",
   "design-agent-mark",
+  "design-styled-words",
   "design-selection-actions",
   "design-camera",
   "design-preview",

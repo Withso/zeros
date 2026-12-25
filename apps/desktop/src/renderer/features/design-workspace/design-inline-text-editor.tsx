@@ -1,11 +1,16 @@
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
+import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
+import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import type { DesignFrameRuntimeConnection } from "../../platform/bridge/design-frame-runtime";
 import {
   designSelectionBox,
   designSelectionOverlayFrame,
 } from "./design-canvas-math";
 import { designCanvasScreenPixels } from "./design-canvas-camera";
+import { designMarkedTextHtml } from "./design-marked-text";
+import type { DesignMarkedTextEdit } from "./design-marked-text-edit";
+import { DesignMarkedTextField } from "./design-marked-text-field";
 
 export interface InlineTextEditBase {
   id: string;
@@ -26,6 +31,9 @@ export interface ExistingInlineTextEdit extends InlineTextEditBase {
    * never sit with a suppressed iframe while selection readback is still in
    * flight — the exact failure that rendered text invisible. */
   initialDetails: DesignRuntimeNodeDetails;
+  /** Set for a text with styled words: `initialText` and every draft are then
+   * the inside of the layer as HTML, not its letters. */
+  marked?: DesignMarkedTextEdit;
 }
 
 export interface NewInlineTextEdit extends InlineTextEditBase {
@@ -57,6 +65,9 @@ export interface NewInlineTextEdit extends InlineTextEditBase {
 }
 
 export type InlineTextEdit = ExistingInlineTextEdit | NewInlineTextEdit;
+
+/** Only the sides a text decides itself, in CSS pixels of its frame. */
+export interface InlineTextRoom { width?: number; height?: number }
 
 export const DESIGN_TEXT_WHITE_SPACE_PRESERVES_LINES = new Set([
   "pre",
@@ -100,7 +111,8 @@ export const DesignInlineTextEditor = React.memo(
     edit: InlineTextEdit;
     details: DesignRuntimeNodeDetails | null;
     onMounted: (edit: InlineTextEdit) => void;
-    onDraft: (edit: InlineTextEdit, draft: string) => void;
+    /** `room`: the size a text with styled words takes up now. */
+    onDraft: (edit: InlineTextEdit, draft: string, room?: InlineTextRoom) => void;
     onCommit: (
       edit: InlineTextEdit,
       measured: { width: number; height: number },
@@ -115,6 +127,8 @@ export const DesignInlineTextEditor = React.memo(
     const composingRef = useRef(false);
     const blurredDuringCompositionRef = useRef(false);
     const publishedDraftRef = useRef(edit.initialText);
+    const marked = edit.kind === "existing" ? edit.marked : undefined;
+    const markedFieldRef = useRef<DesignMarkedTextField | null>(null);
     // Selection readback may lag or fail entirely; the start-of-edit snapshot
     // keeps the editor mounted and painted so the text can never disappear.
     const resolvedDetails =
@@ -129,14 +143,48 @@ export const DesignInlineTextEditor = React.memo(
           }
         : resolvedDetails?.rect;
 
+    const sizing = marked?.sizing ?? resolvedDetails?.textSizing;
+    const publishMarkedDraft = () => {
+      const editor = editorRef.current, field = markedFieldRef.current;
+      if (!editor || !field || !marked) return;
+      const draft = designMarkedTextHtml({ ...marked.text, runs: field.runs });
+      if (publishedDraftRef.current === draft) return;
+      publishedDraftRef.current = draft;
+      const { width, height } = getComputedStyle(editor);
+      onDraft(edit, draft, resolvedDetails?.styles.display === "inline" ? {} : {
+        ...(sizing?.width === "fixed" ? {} : { width: Number.parseFloat(width) }),
+        ...(sizing?.height === "fixed" ? {} : { height: Number.parseFloat(height) }),
+      });
+    };
+    const stepMarkedText = useLatestCallback((redo: boolean) => {
+      const field = markedFieldRef.current;
+      if (redo) field?.redo();
+      else field?.undo();
+      publishMarkedDraft();
+    });
+
     useLayoutEffect(() => {
       const editor = editorRef.current;
       if (!editor) return;
-      editor.textContent = edit.initialText;
+      if (!marked) editor.textContent = edit.initialText;
       composingRef.current = false;
       blurredDuringCompositionRef.current = false;
       publishedDraftRef.current = edit.initialText;
       editor.focus({ preventScroll: true });
+      if (marked) {
+        const field = new DesignMarkedTextField(editor, marked.text.runs, marked.styles);
+        markedFieldRef.current = field;
+        const beforeInput = (event: InputEvent) => {
+          if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return field.aboutToChange();
+          event.preventDefault();
+          stepMarkedText(event.inputType === "historyRedo");
+        };
+        editor.addEventListener("beforeinput", beforeInput);
+        return () => {
+          editor.removeEventListener("beforeinput", beforeInput);
+          markedFieldRef.current = null;
+        };
+      }
       const selection = window.getSelection();
       if (!selection) return;
       const range = document.createRange();
@@ -144,6 +192,8 @@ export const DesignInlineTextEditor = React.memo(
       range.collapse(false);
       selection.removeAllRanges();
       selection.addRange(range);
+      // One edit keeps its words from start to end.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [edit.id, edit.initialText]);
 
     // Painted first, suppressed second: the runtime hides its glyphs only once
@@ -179,7 +229,6 @@ export const DesignInlineTextEditor = React.memo(
     const computed =
       resolvedDetails?.styles ??
       (edit.kind === "new" ? edit.inheritedStyles : {});
-    const sizing = resolvedDetails?.textSizing;
     const intrinsicWidth =
       edit.kind === "new"
         ? edit.width === undefined
@@ -216,6 +265,11 @@ export const DesignInlineTextEditor = React.memo(
         ? "pre-wrap"
         : computed.whiteSpace || edit.whiteSpace || "normal";
     const paintColor = designInlineTextPaintColor(computed.color);
+    // With styled words every space and line break is a letter of the field;
+    // what the layer shows of them is decided when it is saved.
+    const markedWhiteSpace =
+      authoredWhiteSpace === "nowrap" || authoredWhiteSpace === "pre" ? "pre"
+        : authoredWhiteSpace === "break-spaces" ? "break-spaces" : "pre-wrap";
     const syncDraftLayout = (editor: HTMLDivElement, draft: string) => {
       editor.style.whiteSpace =
         draft.includes("\n") &&
@@ -225,7 +279,12 @@ export const DesignInlineTextEditor = React.memo(
     };
     const readDraft = (editor: HTMLDivElement) =>
       editor.innerText.replace(/\r\n?/g, "\n");
-    const publishDraft = (editor: HTMLDivElement) => {
+    const publishDraft = (editor: HTMLDivElement, change: string) => {
+      if (markedFieldRef.current) {
+        markedFieldRef.current.changed(change);
+        publishMarkedDraft();
+        return;
+      }
       let draft = readDraft(editor);
       if (draft.length > 10_000) {
         draft = draft.slice(0, 10_000);
@@ -246,6 +305,11 @@ export const DesignInlineTextEditor = React.memo(
     };
     const insertPlainText = (editor: HTMLDivElement, value: string) => {
       const text = value.replace(/\r\n?/g, "\n").slice(0, 10_000);
+      if (markedFieldRef.current) {
+        markedFieldRef.current.insert(text);
+        publishMarkedDraft();
+        return;
+      }
       const selection = window.getSelection();
       const range =
         selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
@@ -265,7 +329,7 @@ export const DesignInlineTextEditor = React.memo(
         selection?.removeAllRanges();
         selection?.addRange(range);
       }
-      publishDraft(editor);
+      publishDraft(editor, "insertFromPaste");
     };
     const measure = (editor: HTMLDivElement) => ({
       width: Math.max(1, Math.ceil(editor.scrollWidth)),
@@ -355,7 +419,7 @@ export const DesignInlineTextEditor = React.memo(
           textTransform:
             computed.textTransform as React.CSSProperties["textTransform"],
           textDecoration: computed.textDecoration,
-          whiteSpace: authoredWhiteSpace,
+          whiteSpace: marked ? markedWhiteSpace : authoredWhiteSpace,
           wordBreak: computed.wordBreak as React.CSSProperties["wordBreak"],
           overflowWrap: (computed.overflowWrap ||
             (edit.kind === "new"
@@ -370,14 +434,14 @@ export const DesignInlineTextEditor = React.memo(
           opacity: computed.opacity,
           pointerEvents: edit.status === "editing" ? "auto" : "none",
         }}
-        onInput={(event) => publishDraft(event.currentTarget)}
+        onInput={(event) => publishDraft(event.currentTarget, (event.nativeEvent as InputEvent).inputType ?? "")}
         onCompositionStart={() => {
           composingRef.current = true;
           blurredDuringCompositionRef.current = false;
         }}
         onCompositionEnd={(event) => {
           composingRef.current = false;
-          publishDraft(event.currentTarget);
+          publishDraft(event.currentTarget, "insertCompositionText");
           if (
             blurredDuringCompositionRef.current &&
             document.activeElement !== event.currentTarget
@@ -407,7 +471,10 @@ export const DesignInlineTextEditor = React.memo(
         onKeyDown={(event) => {
           event.stopPropagation();
           if (composingRef.current) return;
-          if (event.key === "Escape") {
+          if (marked && (event.metaKey || event.ctrlKey) && !event.altKey && matchesShortcutLetter(event.nativeEvent, "z")) {
+            event.preventDefault();
+            stepMarkedText(event.shiftKey);
+          } else if (event.key === "Escape") {
             event.preventDefault();
             if (edit.status === "editing") onEscape(edit, measure(event.currentTarget));
           } else if (

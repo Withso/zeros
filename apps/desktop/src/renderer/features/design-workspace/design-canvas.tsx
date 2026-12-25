@@ -18,7 +18,12 @@ import {
   DesignInlineTextEditor,
   type ExistingInlineTextEdit,
   type InlineTextEdit,
+  type InlineTextRoom,
 } from "./design-inline-text-editor";
+import { designMarkedTextAround, designMarkedTextHtml } from "./design-marked-text";
+import {
+  hideDesignMarkedText, readDesignMarkedTextEdit, resizeDesignMarkedText, showDesignMarkedText, type DesignMarkedTextEdit,
+} from "./design-marked-text-edit";
 
 // --- IMPORTS ---
 
@@ -275,7 +280,7 @@ import {
   publishDesignLayoutToolsLive,
   releaseDesignLayoutToolsLive,
 } from "./state/design-layout-tools-live";
-import { useDesignRuntimeStore, waitForDesignRuntimeFrame } from "./state/design-runtime-store";
+import { designRuntimeFrameState, useDesignRuntimeStore, waitForDesignRuntimeFrame } from "./state/design-runtime-store";
 import { cancelDesignFrameIntentDwell, clearDesignFrameIntent, noteDesignFrameIntent, noteDesignPointerMoved, primeDesignFrameIntent,
   useDesignFrameIntent } from "./state/design-frame-intent";
 import { useDesignFrameResidency } from "./state/use-design-frame-residency";
@@ -1185,6 +1190,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const [inlineTextEdit, setInlineTextEdit] = useState<InlineTextEdit | null>(
     null,
   );
+  const typing = newDesignTab && !!inlineTextEdit;
   const workspaceDrafts = useDesignAgentDrafts(workspaceId);
   const blankPage = Boolean(snapshot) && frameViews.length === 0 && pageItems.length === 0 &&
     !itemsPage?.itemsNotShown && !inlineTextEdit;
@@ -1204,7 +1210,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   inlineTextEditRef.current = inlineTextEdit;
   const inlineTextPreviewRef = useRef<{
     active: Promise<void> | null;
-    pending: { edit: ExistingInlineTextEdit; text: string } | null;
+    pending: { edit: ExistingInlineTextEdit; text: string; room?: InlineTextRoom } | null;
   }>({ active: null, pending: null });
   // Orders Escape/blur cancellation and Enter/blur commit deduplication.
   const textCommitGuardRef = useRef(
@@ -2134,7 +2140,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (canvasPageOwner && !isCurrentDesignPageOwner(canvasPageOwner)) return;
       const key = `${edit.frame ?? "canvas"}\u0000${edit.nodeId}\u0000${edit.sourceVersion ?? "draft"}`;
       if (!beginInlineTextCommit(textCommitGuardRef.current, edit, key)) return;
-      const draft = inlineTextDraftRef.current.slice(0, 10_000);
+      const marked = edit.kind === "existing" && !!edit.marked;
+      const draft = marked ? inlineTextDraftRef.current : inlineTextDraftRef.current.slice(0, 10_000);
       if (!workspaceId) {
         setInlineTextEdit(null);
         finishInlineTextCommit(textCommitGuardRef.current, key);
@@ -2157,13 +2164,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       if (edit.kind === "existing" && draft === edit.initialText) {
-        void clearDesignNodeTextPreviewTransient({
-          workspaceId,
-          frame: edit.frame,
-          sourceVersion: edit.sourceVersion,
-          runtime: edit.runtime,
-          nodeId: edit.nodeId,
-        }).catch(() => {});
+        if (edit.marked) showDesignMarkedText(edit);
+        else {
+          void clearDesignNodeTextPreviewTransient({
+            workspaceId,
+            frame: edit.frame,
+            sourceVersion: edit.sourceVersion,
+            runtime: edit.runtime,
+            nodeId: edit.nodeId,
+          }).catch(() => {});
+        }
         setInlineTextEdit(null);
         finishInlineTextCommit(textCommitGuardRef.current, key);
         return;
@@ -2188,6 +2198,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             { maxAgeMs: Number.POSITIVE_INFINITY },
           );
           const preserveLineBreaks =
+            !marked &&
             draft.includes("\n") &&
             !["pre", "pre-wrap", "pre-line", "break-spaces"].includes(
               edit.whiteSpace,
@@ -2204,12 +2215,20 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               intent: `Edit text in ${edit.nodeId}`,
               createdAt: Date.now(),
               operations: [
-                {
-                  operationId: `text:${crypto.randomUUID()}`,
-                  type: "node.set-text",
-                  nodeId: edit.nodeId,
-                  text: draft,
-                },
+                marked
+                  ? {
+                      operationId: `text:${crypto.randomUUID()}`,
+                      type: "node.set-html",
+                      nodeId: edit.nodeId,
+                      html: draft,
+                      mode: "replace-inner",
+                    }
+                  : {
+                      operationId: `text:${crypto.randomUUID()}`,
+                      type: "node.set-text",
+                      nodeId: edit.nodeId,
+                      text: draft,
+                    },
                 ...(preserveLineBreaks
                   ? ([
                       {
@@ -2392,7 +2411,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           });
         }
       } catch (textError) {
-        if (edit.kind === "existing") {
+        // The words of a marked text stay hidden: the field paints them on.
+        if (edit.kind === "existing" && !marked) {
           void clearDesignNodeTextPreviewTransient({
             workspaceId,
             frame: edit.frame,
@@ -2417,7 +2437,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   /** Text targeting is one-shot. Once an editable leaf is found, return to
    * Select while the independent inline editor owns keyboard input. */
   const finishInlineTextTool = useCallback(
-    (frame: DesignCanvasFrameWire, details: DesignRuntimeNodeDetails) => {
+    (frame: DesignCanvasFrameWire, details: DesignRuntimeNodeDetails, marked?: DesignMarkedTextEdit) => {
       // A part is read only, and text a main component's option fills is
       // that option's to set.
       const lock = designComponentTextLock(frame, details.oid);
@@ -2425,7 +2445,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         toast.info(lock.message);
         return;
       }
-      const initialText = details.text ?? "";
+      const initialText = marked ? designMarkedTextHtml(marked.text) : details.text ?? "";
       inlineTextDraftRef.current = initialText;
       activateTool("select");
       setInlineTextEdit({
@@ -2439,10 +2459,43 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         whiteSpace: details.styles.whiteSpace ?? "normal",
         status: "editing",
         initialDetails: details,
+        ...(marked ? { marked } : {}),
       });
     },
     [activateTool, workspaceId],
   );
+
+  /** Starts typing in a text whose words carry styles of their own. False when
+   * the layer is no such text; `otherwise` runs when only its file shows that
+   * it can't be edited as a whole. */
+  const editMarkedText = useLatestCallback((frame: DesignCanvasFrameWire, nodeId: string, otherwise: () => void, whole = false): boolean => {
+    if (!newDesignTab || !workspaceId || !folder) return false;
+    const tree = designRuntimeFrameState(workspaceId, frame.file)?.snapshot?.tree ?? [];
+    const around = designMarkedTextAround(tree, nodeId);
+    // An instance's part is read only.
+    if (!around || (around !== nodeId && !whole) || isDesignComponentPartNodeId(around)) return false;
+    const runtime = designFrameRuntime(workspaceId, frame.file);
+    if (!runtime) return false;
+    const tool = activeToolRef.current;
+    void (async () => {
+      const details = await runtime.getNodeDetails(around);
+      const lock = designComponentTextLock(frame, around);
+      const marked = lock ? null : await readDesignMarkedTextEdit({ workspaceId, frame, details, runtime });
+      const selection = designWorkspaceView(workspaceId);
+      if (activeToolRef.current !== tool || inlineTextEditRef.current || designFrameRuntime(workspaceId, frame.file) !== runtime ||
+        (!whole && (selection.selectedFrame !== frame.file || selection.selectedNodeId !== nodeId))) return;
+      if (lock) toast.info(lock.message);
+      else if (!marked) otherwise();
+      else {
+        if (selection.selectedNodeId !== around)
+          void selectDesignNode({ workspaceId, folder, frame, nodeId: around, details }).catch(() => {});
+        finishInlineTextTool(frame, details, marked);
+      }
+    })().catch((textError) => {
+      toast.error("Couldn’t start text editing", { description: errorMessage(textError) });
+    });
+    return true;
+  });
 
   /** Runtime glyph paint is suppressed only after the host editor has
    * actually mounted with the same text. Requesting suppression before the
@@ -2452,6 +2505,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const suppressInlineTextGlyphs = useCallback(
     (edit: InlineTextEdit) => {
       if (edit.kind !== "existing" || !workspaceId) return;
+      if (edit.marked) {
+        hideDesignMarkedText(edit);
+        return;
+      }
       void previewDesignNodeTextTransient({
         workspaceId,
         frame: edit.frame,
@@ -2468,8 +2525,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   );
 
   const previewInlineTextDraft = useCallback(
-    (edit: InlineTextEdit, text: string) => {
-      const draft = text.slice(0, 10_000);
+    (edit: InlineTextEdit, text: string, room?: InlineTextRoom) => {
+      const draft = edit.kind === "existing" && edit.marked ? text : text.slice(0, 10_000);
       inlineTextDraftRef.current = draft;
       if (
         edit.kind !== "existing" ||
@@ -2479,13 +2536,22 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       const queue = inlineTextPreviewRef.current;
-      queue.pending = { edit, text: draft };
+      queue.pending = { edit, text: draft, room };
       if (queue.active) return;
       const request = (async () => {
         while (queue.pending) {
           const pending = queue.pending;
           queue.pending = null;
           if (inlineTextEditRef.current?.id !== pending.edit.id) continue;
+          if (pending.edit.marked) {
+            const details = pending.room && await resizeDesignMarkedText(pending.edit, pending.room);
+            if (details) {
+              setInlineTextEdit((current) =>
+                current?.id === pending.edit.id && current.kind === "existing" && !designGestureRectUnchanged(current.initialDetails.rect, details.rect)
+                  ? { ...current, initialDetails: details } : current);
+            }
+            continue;
+          }
           await previewDesignNodeTextTransient({
             workspaceId,
             frame: pending.edit.frame,
@@ -2552,6 +2618,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return false;
       }
       settled = true;
+      // A document that took the save over in place still hides the words.
+      if (edit.kind === "existing" && designFrameRuntime(workspaceId, edit.frame) === edit.runtime) showDesignMarkedText(edit);
       const editor = frameElement.querySelector<HTMLElement>(
         "[data-design-inline-text-editor]",
       );
@@ -5230,7 +5298,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             selectedNodeId: clickedNode.oid,
           })
             .then((selected) => {
-              if (activeTool !== "text" || !canEditDesignNodeText(selected)) {
+              if (activeTool !== "text" || !selected || editMarkedText(frame, selected.oid, () => {}, true) ||
+                !canEditDesignNodeText(selected)) {
                 return;
               }
               finishInlineTextTool(frame, selected);
@@ -5354,6 +5423,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [
       active,
       activeTool,
+      editMarkedText,
       finishInlineTextTool,
       folder,
       liveDesignZoom,
@@ -7067,6 +7137,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           selectedNavigationTree,
           view.selectedNodeId,
         );
+        if (childId && selectedFrame && editMarkedText(selectedFrame, view.selectedNodeId, () => navigateToNode(childId))) return;
         if (childId) navigateToNode(childId);
         else if (selectedFrame && canEditDesignNodeText(selectedNodeDetails)) {
           finishInlineTextTool(selectedFrame, selectedNodeDetails);
@@ -7247,6 +7318,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     commitInlineSpacing,
     folder,
     savedEditingSession,
+    editMarkedText,
     finishInlineTextTool,
     finishNodeNudge,
     fitFrames,
@@ -7328,7 +7400,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const edit = inlineTextEditRef.current;
       if (edit) {
         cancelInlineTextCommit(textCommitGuardRef.current, edit);
-        if (edit.kind === "existing" && workspaceId) {
+        if (edit.kind === "existing" && edit.marked) showDesignMarkedText(edit);
+        else if (edit.kind === "existing" && workspaceId) {
           void clearDesignNodeTextPreviewTransient({
             workspaceId, frame: edit.frame, sourceVersion: edit.sourceVersion, nodeId: edit.nodeId,
             runtime: edit.runtime,
@@ -7445,8 +7518,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       ) {
         return;
       }
-      // Panning outlines nothing; a hover left from before the Hand tool goes.
-      if (spacePressedRef.current || handToolRef.current) {
+      // Panning and typing outline nothing; a hover left from before goes.
+      if (spacePressedRef.current || handToolRef.current || typing) {
         if (canvasHoverLastRef.current) {
           canvasHoverLastRef.current = null;
           canvasHoverSampleRef.current = null;
@@ -7461,7 +7534,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       hoverFrameAt(frame, event.currentTarget, event, event.metaKey || event.ctrlKey);
     },
-    [active, folder, hoverFrameAt, workspaceId],
+    [active, folder, hoverFrameAt, typing, workspaceId],
   );
 
   const clearCanvasHover = useCallback(
@@ -7494,7 +7567,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const hoverAtRest = useLatestCallback(() => {
     const last = canvasHoverLastRef.current, at = wheelPointerRef.current ?? last;
     wheelPointerRef.current = null;
-    if (!at || !active || gestureCancelRef.current || spacePressedRef.current || handToolRef.current) return;
+    if (!at || !active || typing || gestureCancelRef.current || spacePressedRef.current || handToolRef.current) return;
     // The camera may have brought another frame under the pointer. A handle or
     // outline over the frame counts as the frame itself, a card over it doesn't.
     const bounds = last?.element.getBoundingClientRect();
@@ -7505,7 +7578,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const frame = element && (element === last?.element ? last.frame : preparedFrames.find((item) => item.file === element.dataset.designFrame));
     if (frame) hoverFrameAt(frame, element, at, structurePressed);
   });
-  useEffect(hoverAtRest, [hoverAtRest, hoverSelectionKey, structurePressed, view.panX, view.panY, view.zoom]);
+  useEffect(hoverAtRest, [hoverAtRest, hoverSelectionKey, structurePressed, typing, view.panX, view.panY, view.zoom]);
   // The pointer may move on before the scroll has ended, also to a panel,
   // into a frame's own document or out of the window.
   useEffect(() => {
@@ -7531,13 +7604,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     return () => window.removeEventListener("pointerover", hoverCovered, true);
   }, [hoverCovered]);
 
-  // Hand outlines nothing: a hover from before it goes at once, with any
-  // sample still queued.
+  // Hand and typing outline nothing: a hover from before goes at once, with
+  // any sample still queued.
   useEffect(() => {
-    if (activeTool !== "hand") return;
+    if (activeTool !== "hand" && !typing) return;
     const last = canvasHoverLastRef.current;
     if (last) clearCanvasHover(last.frame);
-  }, [activeTool, clearCanvasHover]);
+  }, [activeTool, clearCanvasHover, typing]);
 
   const selectMenuLayer = useCallback(async (frame: DesignCanvasFrameWire, nodeId: string | null) => {
     if (!workspaceId || !folder) return;
@@ -8514,6 +8587,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         })
           .then((details) => {
             if (activeToolRef.current !== "text") return;
+            const newText = () => void openNewText(start, undefined, details).catch((insertError) => {
+              toast.error("Couldn’t start text editing", { description: errorMessage(insertError) });
+            });
+            if (details && editMarkedText(frame, details.oid, newText, true)) return;
             if (canEditDesignNodeText(details) && details.text !== null) {
               void selectDesignNode({
                 workspaceId,
@@ -8525,9 +8602,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               finishInlineTextTool(frame, details);
               return;
             }
-            void openNewText(start, undefined, details).catch((insertError) => {
-              toast.error("Couldn’t start text editing", { description: errorMessage(insertError) });
-            });
+            newText();
           })
           .catch((selectionError) => {
             toast.error("Couldn’t start text editing", {
@@ -8551,6 +8626,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       active,
       activeTool,
       activateTool,
+      editMarkedText,
       finishInlineTextTool,
       folder,
       hideCreationDraft,
@@ -9064,6 +9140,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (
             pointer.shiftKey ||
             activeTool !== "text" ||
+            (details && editMarkedText(frame, details.oid, () => {}, true)) ||
             !canEditDesignNodeText(details)
           ) {
             return;
@@ -9716,12 +9793,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                           finishInlineTextTool(frame, details);
                           return;
                         }
-                        descendAtCanvasPoint(
-                          frame,
-                          frameElement,
-                          event.clientX,
-                          event.clientY,
-                        );
+                        const { clientX, clientY } = event;
+                        const descend = () => descendAtCanvasPoint(frame, frameElement, clientX, clientY);
+                        if (!editMarkedText(frame, details.oid, descend)) descend();
                       }}
                     >
                       <DesignOverlayGeometrySync overlay={overlayFrame} />
@@ -9854,6 +9928,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                       inlineTextEdit.kind === "existing" &&
                       selectedElements.length === 1 &&
                       selectedElement?.oid === inlineTextEdit.nodeId &&
+                      !inlineTextEdit.marked &&
                       canEditDesignNodeText(selectedElement)
                         ? selectedElement
                         : null
