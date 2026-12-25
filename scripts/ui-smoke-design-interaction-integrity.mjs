@@ -248,6 +248,8 @@ export async function runDesignAbandonedReplacementSmoke({ page, check }) {
 /** A field paints its frame before the save; the undo arrives with the save. */
 export async function runDesignFrameFieldUndoSmoke({ page, check }) {
   await page.setViewportSize({ width: 1440, height: 900 });
+  // A page reopened from its saved state holds edits back until it is ready.
+  await page.evaluate(() => localStorage.clear());
   await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures&measureManipulation&engineDelayMs=60`, { waitUntil: "networkidle" });
   await page.evaluate(async () => {
     const base = "/apps/desktop/src/renderer/features/design-workspace/state/";
@@ -272,12 +274,13 @@ export async function runDesignFrameFieldUndoSmoke({ page, check }) {
     await expect.poll(place).toEqual(before);
     check(`an undo that overtakes the save of a frame's ${name} field also takes back its picture`, true);
   }
+  await page.evaluate(() => localStorage.clear());
 }
 
 export async function runDesignInteractionIntegritySmoke(context) {
-  await runDesignFrameFieldUndoSmoke(context);
   await runDesignCameraHandoffSmoke(context);
   await runDesignAbandonedReplacementSmoke(context);
   await runDesignMarqueeSelectionRaceSmoke(context);
   await runDesignInspectorScrubIntegritySmoke(context);
+  await runDesignFrameFieldUndoSmoke(context);
 }
