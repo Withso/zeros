@@ -37,7 +37,6 @@ import {
   PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
-  Tooltip,
 } from "../../shared/ui/primitives";
 import { DesignColorField } from "./design-color-picker";
 import {
@@ -46,6 +45,7 @@ import {
   InspectorGroup,
   InspectorIconButton,
   InspectorSection,
+  InspectorSegment,
   InspectorSegmented,
   InspectorSelect,
   keepDesignPopoverWhileEditing,
@@ -610,9 +610,7 @@ export function DesignTypographyRows({
                 ["Underline", Underline, lines.includes("underline"), (on: boolean) => decorate("underline", on)],
                 ["Strikethrough", Strikethrough, lines.includes("line-through"), (on: boolean) => decorate("line-through", on)],
               ] as const).map(([label, Icon, on, set]) => (
-                <Tooltip key={label} label={label}>
-                  <button type="button" className="zd-segment" aria-label={label} aria-pressed={on} disabled={disabled} onClick={() => set(!on)}><Icon /></button>
-                </Tooltip>
+                <InspectorSegment key={label} label={label} tooltip={label} aria-pressed={on} disabled={disabled} onClick={() => set(!on)}><Icon /></InspectorSegment>
               ))}
             </div>
           </DesignCardRow>

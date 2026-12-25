@@ -36,6 +36,7 @@ import {
   InspectorCheckboxRow,
   InspectorIconButton,
   InspectorSection,
+  InspectorSegment,
   InspectorSelect,
   type InspectorGlyphName,
 } from "./design-inspector-kit";
@@ -187,11 +188,9 @@ function ActionGroup({ label, disabled, actions, onAction }: {
   return (
     <div role="group" aria-label={label} className="zd-segmented">
       {actions.map(([name, Icon, action]) => (
-        <Tooltip key={name} label={name}>
-          <button type="button" className="zd-segment" aria-label={name} disabled={disabled} onClick={() => onAction(action)}>
-            <Icon />
-          </button>
-        </Tooltip>
+        <InspectorSegment key={name} label={name} tooltip={name} disabled={disabled} onClick={() => onAction(action)}>
+          <Icon />
+        </InspectorSegment>
       ))}
     </div>
   );
