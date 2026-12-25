@@ -3838,6 +3838,36 @@ describe("design workspace cache", () => {
     ]);
   });
 
+  it("never lets a runtime audit's direct read publish an edit that is still being taken over", async () => {
+    // The engine has saved the edit, but its reply has yet to bring the painted
+    // document along: publishing it here would load that document again.
+    const workspaceId = "ws_design";
+    const current = snapshot([{ file: "home.html" }, { file: "card.html" }]);
+    designWorkspaceSnapshotCache.setData(workspaceId, current);
+    const [audited, edited] = current.frames as [(typeof current.frames)[0], (typeof current.frames)[0]];
+    let finishRead!: (value: DesignWorkspaceSnapshotWire) => void;
+    platformMocks.setRuntimeAudit.mockResolvedValue(undefined);
+    platformMocks.readSnapshot.mockImplementationOnce(() => new Promise<DesignWorkspaceSnapshotWire>((resolve) => { finishRead = resolve; }));
+    let finishEdit!: (value: unknown) => void;
+    platformMocks.createFrame.mockImplementationOnce(() => new Promise((resolve) => { finishEdit = resolve; }));
+    const editing = createDesignFrameAndRefresh(workspaceId);
+    const reconcile = reconcileDesignWorkspaceRuntimeAudit({
+      workspaceId, frame: audited.file, sourceVersion: audited.sourceVersion, warnings: [],
+    });
+    await vi.waitFor(() => expect(platformMocks.readSnapshot).toHaveBeenCalledTimes(1));
+    const saved = { ...current, frames: [audited, { ...edited, sourceVersion: "f".repeat(24) }] };
+    finishRead(saved);
+    await reconcile;
+    const held = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
+    expect(held.data).toBe(current);
+
+    finishEdit({ frame: saved.frames[1], snapshot: saved });
+    await editing;
+    const settled = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
+    expect(settled.data?.frames[1]?.sourceVersion).toBe("f".repeat(24));
+    expect(settled.invalidationVersion).toBe(held.invalidationVersion + 1);
+  });
+
   it("re-reads instead of publishing an audit read older than a published reply", async () => {
     const workspaceId = "ws_design";
     const current = snapshot();
