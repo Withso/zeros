@@ -37,8 +37,8 @@ export class Directory extends DurableObject<Bindings> {
   // Only private bindings can change policy or add a registered public key.
   policy(): Policy {
     const { ENVIRONMENT: environment, ENABLED: switched } = this.env;
-    // Alpha has no operator route: whoever deploys it switches it, and open rooms read that here within a minute.
-    const on = environment === "dev" || environment === "staging" || (environment === "alpha" && switched === "1");
+    // Alpha and Production have no operator route: whoever deploys them switches them, and open rooms read that here within a minute.
+    const on = environment === "dev" || environment === "staging" || ((environment === "alpha" || environment === "production") && switched === "1");
     return (
       this.ctx.storage.kv.get<Policy>("policy") ?? {
         enabled: on,

@@ -118,7 +118,7 @@ it("enforces the exact ten-minute validity interval and key domains", async () =
     ),
   });
   const verify = (at: number) =>
-    authenticate(headers, "dev", encode(issuer.publicKey), at) !== null;
+    authenticate(headers, "dev", [encode(issuer.publicKey)], at) !== null;
   expect(
     [
       issuedAt - 1,
@@ -128,7 +128,7 @@ it("enforces the exact ten-minute validity interval and key domains", async () =
     ].map(verify),
   ).toEqual([false, true, true, false]);
   expect(
-    authenticate(headers, "staging", encode(issuer.publicKey), issuedAt),
+    authenticate(headers, "staging", [encode(issuer.publicKey)], issuedAt),
   ).toBeNull();
   headers.set(
     "X-Zeros-Room-Proof",
