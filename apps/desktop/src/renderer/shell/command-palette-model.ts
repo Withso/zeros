@@ -1228,6 +1228,13 @@ export function selectPaletteEntries(
     if (category === "design" && entry.category !== "design") rank += 4 * UNRANKED;
     matches.push({ entry, index: matches.length, rank });
   }
+  // On All, Enter keeps doing what it does without a Design tab in view.
+  if (searching && category === "all") {
+    let lead = SCATTERED;
+    for (const { entry, rank } of matches) if (entry.category !== "design") lead = Math.min(lead, rank);
+    if (lead === SCATTERED) lead = 0;
+    for (const match of matches) if (match.entry.category === "design") match.rank = Math.max(match.rank, lead) + 0.75;
+  }
   if (searching) matches.sort((a, b) => a.rank - b.rank || a.index - b.index);
   return matches
     .filter(({ entry }) => {
