@@ -22,6 +22,7 @@ import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, typ
 import type { HostAutomationChoices } from "./automation";
 import type { HandoutApp, HostHandouts } from "./handouts";
 import { HostElsewhere } from "./elsewhere";
+import { HostWorkOver, type AskingChat } from "./work-over";
 import { standingOnce } from "./handed-work";
 import type { HostSentWork } from "./sent-work";
 import { executeWorkspaceTool, workspaceToolReply } from "@zeros/protocol/workspace-tools";
@@ -678,6 +679,10 @@ export class HostAdapter {
   private readonly waiting = new Map<string, Array<(start: boolean) => void>>();
   private queueClosed = false;
   private readonly turnLimits = hostTurnLimits();
+  /** Tells a chat here that work its agent sent elsewhere is over. */
+  private readonly workOver?: HostWorkOver;
+  /** Messages of that, by their operation, and what is saved together with each. */
+  private readonly tellingOver = new Map<string, () => void>();
   private detachOwner?: () => void;
   private readonly localPriority = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly turns = new Map<string, Turn>();
@@ -718,8 +723,11 @@ export class HostAdapter {
       const repository = [...this.turns.values()].find(turn => turn.nativeWorkspaceId === native)?.repositoryId;
       return !!deps.access && !!deps.github && (repository !== undefined && this.standingFor(repository) ? "beside-git" : true);
     });
-    if (deps.handouts && deps.sentWork) {
-      const elsewhere = new HostElsewhere({ handouts: deps.handouts, sent: deps.sentWork, now: deps.now ?? Date.now });
+    if (deps.handouts && deps.sentWork && deps.handovers) {
+      const { handouts, sentWork: sent, handovers } = deps, now = deps.now ?? Date.now;
+      this.workOver = new HostWorkOver({ handouts, sent, handovers, now, newId: () => this.newId(), ready: chat => this.goesOnFor(chat),
+        start: (chat, text, operationId, record) => this.goOn(chat, text, operationId, record), changed: ids => { for (const id of ids) this.messageChanged(id); } });
+      const elsewhere = new HostElsewhere({ handouts, sent, over: this.workOver, now });
       deps.port.offerHanding?.({ offered: () => offersHandovers(deps), call: (turnId, name, raw, signal) => this.handOn(elsewhere, turnId, name, raw, signal) });
     }
     this.digest = deps.digest ?? (input => createHash("sha256").update(input).digest("hex"));
@@ -780,6 +788,7 @@ export class HostAdapter {
       }, 2000).unref());
     });
     this.prompts?.recover();
+    this.workOver?.start();
   }
 
   private sender(session: RemotePrincipal, repositoryId: string, operationId: string): HostSender {
@@ -1338,7 +1347,7 @@ export class HostAdapter {
     return workspaceToolReply(await executeWorkspaceTool(elsewhere.backend({
       chatId, workspaceId, accountId, mode: sendingLevel(port.chatProvider?.(chatId) ?? null, port.runningMode?.(chatId) ?? null),
       title: async () => (await port.listChats(nativeWorkspaceId)).find(chat => chat.chatId === chatId)?.title ?? null,
-      handOns: () => handovers.handOns(chatId, operationId, accountId, this.now()),
+      operationId, handOns: () => handovers.handOns(chatId, operationId, accountId, this.now()),
       runs: () => this.turns.get(turnId) === turn && this.finalCheck(this.turnOwner(turn), "run-agent", target, workspaceId).ok,
     }), name === "ListWorkspaceTools" ? { operation: "catalog", input: raw ?? {} } : raw, signal));
   }
@@ -1899,7 +1908,7 @@ export class HostAdapter {
   }
 
   private cutOff(operationId: string, why: HandoverCutOff): void {
-    try { this.deps.handovers?.cutOff(operationId, why); }
+    try { this.deps.handovers?.cutOff(operationId, why); this.deps.sentWork?.cutOff(operationId, why); }
     catch { /* Only for whoever handed it over. The chat ends the same way. */ }
   }
 
@@ -2428,7 +2437,7 @@ export class HostAdapter {
       const queue = { ...this.prompts.view(chat), ...(includeReason && this.prompts.waitsForOthers(chat) && { waitsForOthers: true }) };
       const after = this.finalCheck(session, "read", target, binding.workspaceId);
       const choice = includeChoice && this.deps.port.setChatMode && isHostSessionProvider(this.deps.port.chatProvider?.(chatId)) && this.deps.port.chatChoice?.(chatId);
-      const own = whole && this.prompts.waiting(chat, whole, this.sender(session, target.repositoryId, whole));
+      const own = whole && !this.byAgents(whole) && this.prompts.waiting(chat, whole, this.sender(session, target.repositoryId, whole));
       return after.ok ? { ok: true, result: { ...queue, ...(whole && { whole: own ? { operationId: whole, text: own.prompt } : null }), ...(choice && { choice: includeEffort ? choice : { modeId: choice.modeId, modelId: choice.modelId } }) } } : refuse(after.reason);
     }
     if (operation === "messages.window") {
@@ -2633,8 +2642,8 @@ export class HostAdapter {
    * nobody of theirs wrote it.
    */
   private approvalsFor(session: RemotePrincipal, { accountId }: HostSender, turn: { operationId: string; workspaceId: string; chatId: string; repositoryId: string }, provider: string | null | undefined): TurnApprovals | undefined {
-    const { keptApprovals, handovers } = this.deps, { workspaceId, chatId, repositoryId } = turn;
-    if (!keptApprovals || !accountId || !provider || handovers?.byOperation(turn.operationId)) return undefined;
+    const { keptApprovals } = this.deps, { workspaceId, chatId, repositoryId } = turn;
+    if (!keptApprovals || !accountId || !provider || this.fromElsewhere(turn.operationId)) return undefined;
     const place = { accountId, repositoryId, provider, workspaceId, chatId };
     return { allowed: () => this.actsFreely(session, workspaceId), rules: () => keptApprovals.rules(place), keep: (offer, controllerId) => keptApprovals.keep(place, offer, controllerId) };
   }
@@ -2656,8 +2665,8 @@ export class HostAdapter {
       for (let tries = 0; own && !said && tries < STOP_TRIES; tries++) { await new Promise(resolve => { setTimeout(resolve, STOP_AGAIN_MS).unref?.(); }); said = await this.stopHandover(handoverId); }
       return own && !said ? hostFailed() : { ok: true, result: HANDED_WORK_READS[operation].result.parse({ stop: said && (said.stop ?? "over") }) };
     }
-    const work = { standing: (id: string) => { const now = this.handoverStanding(id); return now && { state: now.state, reason: now.reason, chat: now.chat, result: now.result }; }, watch: (changed: (id: string) => void) => this.watchHandovers(changed) };
-    const { known, waitMs } = HANDED_WORK_READS[operation].params.parse(params);
+    const { known, waitMs, ends } = HANDED_WORK_READS[operation].params.parse(params);
+    const work = { standing: (id: string) => { const now = this.handoverStanding(id); return now && { state: now.state, reason: now.reason, chat: now.chat, result: now.result, ...(ends && { endedAt: now.endedAt }) }; }, watch: (changed: (id: string) => void) => this.watchHandovers(changed) };
     return { ok: true, result: HANDED_WORK_READS[operation].result.parse({ standing: own ? await standingOnce(work, handoverId, known, waitMs) : null }) };
   }
 
@@ -2676,8 +2685,12 @@ export class HostAdapter {
       if (destination?.kind !== "host" || destination.hostId !== session.hostId) return refuse("invalid-request");
       if (!accountId || (app && app.accountId !== accountId)) { close(); return refuse("capability-not-granted"); }
       if (operation === "handout.open") {
-        app ??= { accountId, follows: !!(params.data as { follows?: true }).follows, send: frame => { if (this.automationOf(session)?.accountId === accountId) send(frame); } };
-        return { ok: true, result: HANDOUT_READS[operation].result.parse({ asks: handouts.open(app) }) };
+        const { follows, ends } = params.data as { follows?: true; ends?: true };
+        app ??= { accountId, follows: !!follows, ends: !!ends, send: frame => { if (this.automationOf(session)?.accountId === accountId) send(frame); } };
+        const asks = handouts.open(app);
+        // It hears the answer first, so that this app knows its line before it is asked.
+        if (app.ends) setImmediate(() => void this.workOver?.opened(accountId).catch(() => {}));
+        return { ok: true, result: HANDOUT_READS[operation].result.parse({ asks }) };
       }
       if (!app) return refuse("not-available");
       if (operation === "handout.press") { const { askId, yes } = params.data as { askId: string; yes: boolean }; return { ok: true, result: { go: handouts.press(app, askId, yes) } }; }
@@ -2691,7 +2704,7 @@ export class HostAdapter {
     const { handovers } = this.deps;
     if (!handovers) return;
     this.endQuestions(reason, handovers.open(accountId));
-    this.prompts?.withdraw(operationId => handovers.carries(operationId, accountId));
+    this.prompts?.withdraw(operationId => this.fromElsewhere(operationId, accountId));
   }
 
   /** A yes that comes later finds nothing: whoever sent the work may send it again, which asks anew. */
@@ -2807,10 +2820,11 @@ export class HostAdapter {
   handoverStanding(handoverId: string): HandoverStanding | null {
     const row = this.deps.handovers?.find(handoverId);
     if (!row) return null;
-    const senderStopped = row.stopped_at !== null, of = { reason: null, result: null, personSince: row.person_since > 0, senderStopped };
+    const senderStopped = row.stopped_at !== null, of = { reason: null, result: null, personSince: row.person_since > 0, senderStopped, endedAt: row.stopped_at };
     if (!row.chat_id || !row.workspace_id || !row.operation_id) return { state: senderStopped ? "stopped" : "asking", chat: null, ...of };
-    const chat = { workspaceId: row.workspace_id, chatId: row.chat_id }, status = this.deps.promptStore?.status(row.operation_id);
+    const chat = { workspaceId: row.workspace_id, chatId: row.chat_id }, { status, cutOff, begun, waits, closedAt } = this.handedTurn(row.operation_id, row.account_id, row.cut_off);
     if (senderStopped) return { state: "stopped", chat, ...of };
+    if (status?.state === "queued" && begun) return { state: "running", chat, ...of };
     if (status?.state !== "running" || !status.turnId) {
       const state = status?.state ?? "dropped";
       return state === "dropped" && row.cut_off === "no-access" ? { ...of, state: "refused", reason: "no-access", chat } : { state, chat, ...of };
@@ -2819,7 +2833,17 @@ export class HostAdapter {
     if (this.turns.has(turnId)) return { state: [...this.pending.values()].some(ask => ask.turnId === turnId) ? "needs_answer" : "running", chat, ...of };
     // Without its end in the chat yet, that is on its way.
     const ended = this.deps.transcript?.ended?.({ ...chat, turnId });
-    return ended ? { chat, ...of, ...handoverEnd(ended, row.cut_off) } : { state: "running", chat, ...of };
+    return !ended || waits ? { state: "running", chat, ...of } : { chat, ...of, ...handoverEnd(ended, cutOff), endedAt: Math.max(ended.at, closedAt ?? 0) };
+  }
+
+  /** The newest turn of work that this message brought: its own, or a later one that a result of what it sent began. `begun`: the
+   * later one. `waits`: another one can still come. */
+  private handedTurn(operationId: string, accountId: string, cutOff: HandoverCutOff | null) {
+    const own = this.deps.promptStore?.status(operationId), after = own?.state === "running" ? this.deps.sentWork?.after(operationId, this.now()) : undefined;
+    // One that left the queue before it began changed nothing.
+    const later = after?.told.map(told => ({ ...told, status: this.deps.promptStore?.status(told.operationId) })).filter(({ status }) => status && status.state !== "dropped").at(-1);
+    return { operationId: later?.operationId ?? operationId, status: later?.status ?? own, cutOff: later ? later.cutOff : cutOff, begun: !!later,
+      waits: !!after?.waits && !this.workOver?.off(accountId), closedAt: after?.closedAt ?? null };
   }
 
   /**
@@ -2831,6 +2855,9 @@ export class HostAdapter {
   async stopHandover(handoverId: string): Promise<{ stop: "ended" | "person-since" | null; standing: HandoverStanding | null } | null> {
     const { handovers } = this.deps, now = this.handoverStanding(handoverId);
     const ended = () => {
+      // Neither does a result of what it sent itself start it again.
+      const row = handovers?.find(handoverId);
+      if (row?.chat_id && row.operation_id) this.workOver?.stopped(row.chat_id, [row.operation_id, ...this.deps.sentWork?.after(row.operation_id, this.now()).told.map(told => told.operationId) ?? []]);
       handovers?.halt(handoverId, this.now());
       this.handoverChanged(handoverId);
       return { stop: "ended" as const, standing: this.handoverStanding(handoverId) };
@@ -2841,12 +2868,14 @@ export class HostAdapter {
     }
     if (now.senderStopped || (now.state !== "queued" && now.state !== "running" && now.state !== "needs_answer")) return { stop: null, standing: now };
     if (now.personSince) return { stop: "person-since", standing: now };
-    const operationId = handovers!.find(handoverId)!.operation_id!;
-    if (now.state === "queued") {
+    const row = handovers!.find(handoverId)!, { operationId, status, waits } = this.handedTurn(row.operation_id!, row.account_id, null);
+    if (status?.state === "queued") {
       this.prompts?.withdraw(id => id === operationId);
       return this.deps.promptStore?.status(operationId)?.state === "dropped" ? ended() : null;
     }
-    const turnId = this.deps.promptStore!.status(operationId)!.turnId!, turn = this.turns.get(turnId);
+    const turnId = status!.turnId!, turn = this.turns.get(turnId);
+    // Its turn is over, and it only waited for other work.
+    if (!turn && waits && this.deps.transcript?.ended?.({ ...now.chat!, turnId })) return ended();
     // Without the turn here its end is on its way, and a person's Stop that is ending it stays theirs.
     if (!turn || this.prompts?.stopped(turnId)) return null;
     // Held as stopping first: a turn whose provider is still opening never begins.
@@ -2908,9 +2937,20 @@ export class HostAdapter {
     });
   }
 
+  /** This message, and where it only told of results: the ones whose turns had sent that work, back to the first. */
+  private origins(operationId: string): string[] { return this.deps.sentWork?.origins(operationId) ?? [operationId]; }
+
+  /** Whether another agent wrote this message, or this host, to tell of a result: nobody puts other words into its place. */
+  private byAgents(operationId: string): boolean { return !!this.deps.handovers?.byOperation(operationId) || this.origins(operationId).length > 1; }
+
+  /** Whether this message carries work that an agent elsewhere handed over, or a result of what that work had sent: for this person, or for anybody. */
+  private fromElsewhere(operationId: string, accountId?: string): boolean {
+    return this.origins(operationId).some(id => this.deps.handovers?.carries(id, accountId));
+  }
+
   private messageChanged(operationId: string): void {
     if (!this.watching.size) return;
-    try { this.handoverChanged(this.deps.handovers?.byOperation(operationId)); }
+    try { for (const id of this.origins(operationId)) this.handoverChanged(this.deps.handovers?.byOperation(id)); }
     catch { /* Only a signal, which no chat waits for. Whoever listens looks at all of it again before asking Zeros. */ }
   }
 
@@ -2920,7 +2960,39 @@ export class HostAdapter {
 
   /** A person wrote in this chat: the work there is theirs from now on. */
   private personWrote(chatId: string, accountId: string | null): void {
+    this.workOver?.wrote(chatId);
     for (const handoverId of this.deps.handovers?.person(chatId, accountId, this.now()) ?? []) this.handoverChanged(handoverId);
+  }
+
+  /** The device from which a chat's person last wrote there, or whose app brought work into it. What an agent starts by itself runs with its rights. */
+  private lastDevice({ workspaceId, chatId, accountId }: AskingChat): RemotePrincipal | null {
+    const controllerId = this.deps.sentWork?.device(workspaceId, chatId, accountId), epoch = controllerId && this.deps.grant(controllerId)?.epoch;
+    return epoch ? { hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId, grantEpoch: epoch } : null;
+  }
+
+  /** Whether this chat can go on by itself now for this person, with the rights that they have at this moment. `sentIn`: with what this message's turn had sent. */
+  private goesOnFor(chat: AskingChat & { sentIn?: string }): "now" | "later" | "never" {
+    const { chatId, workspaceId, accountId, sentIn } = chat, binding = this.trustedBinding(workspaceId), app = this.lastDevice(chat);
+    if (!binding || !app) return "never";
+    const off = this.deps.access?.elsewhere === "disabled" || this.deps.automation?.read(accountId)?.setting.agents === "disabled";
+    if (off && sentIn !== undefined && this.fromElsewhere(sentIn)) return "never";
+    if (this.queueClosed || !this.prompts || this.directoryPending(app.controllerId)) return "later";
+    const target = workspaceTarget(binding), may = (capability: RemoteCapability) => this.finalCheck(app, capability, target, workspaceId).ok;
+    if (!this.accountCurrent({ controllerId: app.controllerId, accountId }, binding.repositoryId) || !may("run-agent") || !may("read")) return "never";
+    return this.prompts.busy({ chatId, workspaceId, target }) || this.localPriority.has(chatId) || this.deps.handovers?.stopped(chatId) ||
+      [...this.turns.values()].some(turn => turn.chatId === chatId) ? "later" : "now";
+  }
+
+  /** The same operation, receipt and checks as a message from that device, in the mode that the chat has now. */
+  private async goOn(chat: AskingChat, prompt: string, operationId: string, record: () => void): Promise<boolean> {
+    const app = this.lastDevice(chat), { chatId, workspaceId } = chat;
+    if (!app) return true;
+    const params = { chatId, prompt }, unsigned = { operationId, principal: app, destination: { kind: "workspace" as const, hostId: this.deps.hostId, workspaceId }, operation: "AGENT_PROMPT" };
+    this.tellingOver.set(operationId, record);
+    try {
+      const done = await this.operate(app, { ...unsigned, payloadDigest: this.digest(canonicalRemoteOperationInput(unsigned, params)) }, params);
+      return done.ok || done.error?.code !== "agent-unavailable";
+    } finally { this.tellingOver.delete(operationId); }
   }
 
   /** New chats for handed over work that are being made: its number, and its chain. */
@@ -3218,6 +3290,7 @@ export class HostAdapter {
     this.detachOwner?.();
     for (const timeout of this.localPriority.values()) clearTimeout(timeout);
     this.localPriority.clear();
+    this.workOver?.close();
     this.prompts?.close();
     for (const waiting of this.waiting.values()) for (const resume of waiting) resume(false);
     this.waiting.clear();
@@ -3226,7 +3299,10 @@ export class HostAdapter {
   private forgetTurn(turnId: string, release = true): void {
     const turn = this.turns.get(turnId);
     if (turn && !turn.local && release) {
-      if (turn.queued) queueMicrotask(() => this.prompts?.finish(turn.queued!));
+      if (turn.queued) queueMicrotask(() => {
+        this.prompts?.finish(turn.queued!);
+        void this.workOver?.rests(turn.chatId).catch(() => {});
+      });
       else {
         this.releaseSlot(turn.operationId);
         if (this.prompts) queueMicrotask(() => this.prompts?.recheck());
@@ -3498,8 +3574,7 @@ export class HostAdapter {
       if (!authority && this.prompts && this.deps.port.agentAvailable && !await this.deps.port.agentAvailable(chatId))
         throw new HostFailure("agent-unavailable");
       if (!admitted && this.prompts && authority) {
-        // Another agent wrote what it handed over, and nobody puts other words into its place.
-        if (replaces && this.deps.handovers?.byOperation(replaces)) throw new HostFailure("turn-not-owned");
+        if (replaces && this.byAgents(replaces)) throw new HostFailure("turn-not-owned");
         const old = replaces ? this.prompts.waiting({ chatId, workspaceId, target }, replaces, sender) : null;
         const saved = old?.choice ?? this.deps.port.chatChoice?.(chatId);
         const model = modelId === undefined ? saved?.modelId ?? null : modelId;
@@ -3549,7 +3624,7 @@ export class HostAdapter {
           if (placed === "denied") throw new HostFailure("turn-not-owned");
           return placed === "gone" ? { state: "gone" } : placed;
         }
-        const accepted = this.prompts.send(message, wrote);
+        const over = this.tellingOver.get(operationId), accepted = this.prompts.send(message, over ?? wrote, !!over);
         if (!accepted) throw new HostFailure("queue-full");
         return accepted;
       }
@@ -3603,7 +3678,7 @@ export class HostAdapter {
       try {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
-          nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, exactModel: !!admitted && !!this.deps.handovers?.sentTo(chatId, admitted.sender.operationId), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
+          nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, exactModel: !!admitted && this.origins(admitted.sender.operationId).some(id => this.deps.handovers?.sentTo(chatId, id)), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
           room: () => this.room(sender, turnId),
           dispatch: dispatch && (() => dispatch(() => {
             if (this.deps.port.macOwner && this.deps.recordPayer) return this.deps.recordPayer(turnId, provider!);
@@ -3727,7 +3802,7 @@ export class HostAdapter {
     if (active?.turnId === turnId) this.prompts?.pause(active, this.sender(session, target.repositoryId, operationId));
     // Before the turn ends: work that arrives right after must find it.
     this.deps.handovers?.stop(chatId, true);
-    if (!turn) return { cancelled: true };
+    if (!turn) { this.workOver?.stopped(chatId); return { cancelled: true }; }
     const starting = !!turn.queued && this.starting.has(turnId);
     let accepted = false;
     try {
@@ -3735,7 +3810,8 @@ export class HostAdapter {
       accepted = starting || result.cancelled === true;
       return { cancelled: accepted };
     } finally {
-      if (!accepted) this.deps.handovers?.stop(chatId, false);
+      if (accepted) this.workOver?.stopped(chatId);
+      else this.deps.handovers?.stop(chatId, false);
       if (!accepted && active?.turnId === turnId) this.prompts?.failedStop(active);
     }
   }
