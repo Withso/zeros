@@ -43,6 +43,14 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   }).toBe(true);
   const saved = async (id, before) => expect.poll(() => outline(id).getAttribute("data-design-overlay-source-version")).not.toBe(before);
   const version = (id) => outline(id).getAttribute("data-design-overlay-source-version");
+  /** Nothing is being saved, so the next key doesn't have to wait. */
+  const quiet = async () => {
+    await expect.poll(() => page.evaluate(async (workspaceId) => {
+      const { hasPendingDesignEdits } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+      return hasPendingDesignEdits(workspaceId);
+    }, ID)).toBe(false);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
 
   await open();
   expect(await order()).toBe("heading,copy,action");
@@ -65,12 +73,25 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await fits("home-copy");
   check("one press is one undo", true);
 
+  await quiet();
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Control+z");
   await saved("home-copy", first);
   await expect.poll(() => version("home-copy")).toBe(first);
   await page.waitForTimeout(300);
   check("undo right after a key takes it back", await order() === "heading,copy,action" && await version("home-copy") === first, await order());
+  await fits("home-copy");
+
+  await quiet();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Control+z");
+  await quiet();
+  const taken = await order();
+  await page.keyboard.press("Control+z");
+  await expect.poll(order).toBe("heading,copy,action");
+  await quiet();
+  check("undo takes back a key that still waits, and only that one", taken === "copy,heading,action" && await order() === "heading,copy,action", taken);
   await fits("home-copy");
 
   // The next press waits for the save of the one before.
@@ -114,9 +135,11 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   check("and undo and redo put all of them in their place", true);
   await page.keyboard.press("Control+z");
   await saved("home-heading", together);
+  await quiet();
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Control+z");
-  await page.waitForTimeout(700);
+  await quiet();
+  await page.waitForTimeout(100);
   check("and an undo that overtakes the save", await order() === "heading,action,copy", await order());
   const undone = await version("home-heading");
   await page.keyboard.press("Control+Shift+z");
