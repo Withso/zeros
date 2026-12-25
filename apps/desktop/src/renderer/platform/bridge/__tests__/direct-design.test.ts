@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bindActiveWorkspaceFolder } from "../../../state/active-workspace-folder";
-import { cloudDesignAgentDirectory, cloudDesignTarget, directDesignLayers, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSource } from "../direct-design";
+import { cloudDesignAgentDirectory, cloudDesignTarget, cloudDesignVisible, directDesignLayers, directDesignCatalog, directDesignPicture, directDesignPreview, directDesignSource } from "../direct-design";
 import { publishCloudRepositoryLayouts } from "../cloud-repository-routing";
 
-const state = vi.hoisted(() => ({ invoke: vi.fn(), edit: vi.fn(), owner: 1, creator: "first", write: true, preview: 1, status: "ready", pending: false }));
+const state = vi.hoisted(() => ({ invoke: vi.fn(), edit: vi.fn(), owner: 1, creator: "first", write: true, preview: 1, status: "ready", pending: false,
+  sharing: undefined as { viewerRole: string; teamWriting?: boolean; readOnly?: boolean } | undefined }));
 vi.mock("../../runtime", () => ({ nativeInvoke: state.invoke }));
 vi.mock("../../../state/cloud-file-edit-activity", () => ({ recordCloudFileEdit: state.edit }));
 vi.mock("../../../state/cloud-workspace-catalog", () => ({
   cloudWorkspaceDocument: () => ({ ownerUserId: state.creator, capabilities: { canWrite: state.write, designPreview: state.preview }, repository: { owner: "org", name: "web" },
-    status: state.status, generation: { number: 1 } }),
+    status: state.status, generation: { number: 1 }, sharing: state.sharing }),
   canReadCloudWorkspace: () => true,
   cloudWorkspaceOwnerGeneration: () => state.owner,
   cloudCatalogGeneration: () => 1,
@@ -24,7 +25,7 @@ const source = { source: "<main/>", revision: "a".repeat(64) };
 const run = (folder = key) => directDesignSource(folder, read, new AbortController().signal);
 let changed: (() => void) | undefined;
 beforeEach(() => {
-  Object.assign(state, { write: true, status: "ready", owner: 1, pending: false });
+  Object.assign(state, { write: true, status: "ready", owner: 1, pending: false, preview: 1, sharing: undefined });
   state.edit.mockReset();
   state.invoke.mockReset().mockImplementation(async (op, args) => {
     if (op === "cloud_design_dial") return { open: true, instanceId: workspaceId };
@@ -94,6 +95,30 @@ it("gates the preview on a running owner without connecting to discover availabi
   state.status = "stopped";
   expect(cloudDesignTarget(key)).toBeUndefined();
   expect(state.invoke).not.toHaveBeenCalled();
+});
+
+it("keeps the Design tab while the machine sleeps, starts, stops or failed", () => {
+  for (const status of ["ready", "busy", "stopped", "stopping", "waking", "provisioning", "setting_up", "failed", "archived"]) {
+    state.status = status;
+    state.pending = !["ready", "busy", "stopped"].includes(status);
+    expect(cloudDesignVisible(key), status).toBe(true);
+    expect(!!cloudDesignTarget(key), status).toBe(status === "ready" || status === "busy");
+  }
+  expect(state.invoke).not.toHaveBeenCalled();
+});
+
+it("has no Design tab without the server's Design, without write access, for a teammate or in team writing", () => {
+  state.status = "stopped";
+  expect(cloudDesignVisible(key)).toBe(true);
+  for (const off of [{ preview: 0 }, { write: false }, { sharing: { viewerRole: "follower" } }, { sharing: { viewerRole: "creator", teamWriting: true } },
+    { sharing: { viewerRole: "creator", readOnly: true } }]) {
+    Object.assign(state, off);
+    expect(cloudDesignVisible(key), JSON.stringify(off)).toBe(false);
+    Object.assign(state, { preview: 1, write: true, sharing: undefined });
+  }
+  publishCloudRepositoryLayouts(new Map([[key, { repositories: [] }]]));
+  expect(cloudDesignVisible(key)).toBe(false);
+  for (const folder of ["/repo", "remote://host/repo", key + "/web"]) expect(cloudDesignVisible(folder)).toBe(false);
 });
 
 it("names a Design folder from the project folder only in a workspace of several repositories", () => {
