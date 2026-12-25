@@ -162,6 +162,7 @@ import {
 } from "./workbench/tab-model";
 import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
 import { repositoryOriginUrl } from "./workbench/repository-switcher";
+import { useRemoteCheckout } from "./pr/remote-checkout";
 import { gitShortcutsFor, runGitShortcut, type GitShortcut } from "./pr/git-shortcuts";
 
 const GIT_ACTIONS: Partial<Record<PaletteAction, GitShortcut>> = {
@@ -312,9 +313,10 @@ function CommandPaletteSession({
       ? resolvedActive
       : null;
   // The repository the side panel's PR row shows.
+  const computer = useRemoteCheckout(active.repositoryWorkspace, false);
   const gitTarget =
     ownedActive && active.repositoryWorkspace
-      ? {
+      ? computer ?? {
           workspace: active.repositoryWorkspace,
           originUrl: repositoryOriginUrl(active.workspace, active.repositoryWorkspace, active.project?.originUrl ?? null),
         }

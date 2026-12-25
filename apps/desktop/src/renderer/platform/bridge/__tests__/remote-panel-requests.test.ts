@@ -210,8 +210,29 @@ describe("Git", () => {
       staged: [{ path: "both.ts", status: "modified" }, { path: "new.ts", status: "added" }],
       unstaged: [{ path: "both.ts", status: "modified" }, { path: "gone.ts", status: "deleted" }],
       untracked: [], trackedOnly: true, conflicted: [{ path: "clash.ts", status: "conflicted" }, { path: "added-twice.ts", status: "conflicted" }], conflictState: "merge",
+      ahead: null, behind: null,
     });
     expect(reads.mock.calls[0]![3]).toEqual({ includeOperation: true });
+  });
+
+  it("says how far the branch and GitHub are apart where the host does, and keeps the files when it can't", async () => {
+    let target: Answer = ok({ base: "main", published: "zeros/fix", tracking: { ahead: 2, behind: 1 }, agentsPush: true });
+    const answer: Read = operation => operation === "git.target" ? target : status([{ path: "a.ts", index: " ", worktree: "M" }]);
+    const { reads } = setup(answer, undefined, { "git.target": 3 });
+    expect(await bridgeGitStatus(runtime, key, { includeTracking: true })).toMatchObject({ unstaged: [{ path: "a.ts" }], ahead: 2, behind: 1 });
+    expect(reads.mock.calls.find(call => call[1] === "git.target")![3]).toEqual({ published: true, tracking: true });
+    target = { ok: false, reason: "failed" };
+    expect(await bridgeGitStatus(runtime, key, { includeTracking: true })).toMatchObject({ unstaged: [{ path: "a.ts" }], ahead: null, behind: null });
+    reads.mockClear();
+    await bridgeGitStatus(runtime, key, { includeTracking: false });
+    expect(reads.mock.calls.map(call => call[1])).toEqual(["git.status"]);
+    runtime.dispose();
+    setRemoteRouter(null);
+    // One that names the branch but doesn't count is asked for no more than it knows.
+    target = ok({ base: "main", published: "zeros/fix" });
+    const older = setup(answer, undefined, { "git.target": 2 });
+    expect(await bridgeGitStatus(runtime, key, { includeTracking: true })).toMatchObject({ ahead: null, behind: null });
+    expect(older.reads.mock.calls.find(call => call[1] === "git.target")![3]).toEqual({ published: true });
   });
 
   it("never shows part of a long list as all of it", async () => {
@@ -410,6 +431,18 @@ describe("Git", () => {
     expect(await bridgeGitChangeCounts(runtime, key)).toEqual({ all: 4, uncommitted: 2, staged: 1, unstaged: 1 });
     expect(await bridgeGitChangeLineCounts(runtime, key)).toEqual({ additions: 9, deletions: 2 });
     expect(await bridgeGitHasChanges(runtime, key)).toBe(true);
+  });
+
+  it("counts committed work as changes too, also when it is too much to count", async () => {
+    let all: Answer = ok({ all: 0, uncommitted: 0, staged: 0, unstaged: 0 });
+    setup(operation => operation === "git.changeCounts" ? all : ok({ changed: false }));
+    expect(await bridgeGitHasChanges(runtime, key)).toBe(false);
+    all = ok({ all: 3, uncommitted: 0, staged: 0, unstaged: 0 });
+    expect(await bridgeGitHasChanges(runtime, key)).toBe(true);
+    all = { ok: false, reason: "failed" };
+    expect(await bridgeGitHasChanges(runtime, key)).toBe(true);
+    all = { ok: false, reason: "revoked" };
+    await expect(bridgeGitHasChanges(runtime, key)).rejects.toMatchObject({ reason: "revoked" });
   });
 
   it("says what a host can't answer yet, without asking it or anything else", async () => {

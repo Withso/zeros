@@ -25,6 +25,8 @@ import type { ComposerAttachment } from "../../features/agent/composer-attachmen
 import { prepareDesignFrameAttachments } from "../../features/agent/design-frame-attachment";
 import { encodeAttachments, type EncodedAttachments } from "../../features/agent/encode-attachments";
 import { toMessageSegments } from "../../features/agent/composer-editor/serialize";
+import { sendToRemoteChat } from "../../features/remote-hosts/send-to-remote-chat";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
@@ -54,7 +56,9 @@ export interface SendToActiveChatArgs {
    *  the icon registry doesn't know. See AgentTextMessage.autoAction. */
   autoAction?: AutoActionKind;
   /** Called when the accepted send finishes or fails. Action surfaces use it
-   *  to retain their synchronous single-flight claim for the whole turn. */
+   *  to retain their synchronous single-flight claim for the whole turn. On
+   *  another computer the message is only accepted then: its turn gates the
+   *  controls by itself. */
   onSettled?: () => void;
 }
 
@@ -127,6 +131,11 @@ export function useSendToChat(
           description: error instanceof Error ? error.message : String(error),
         });
       };
+      if (isRemoteDestinationValue(workspacePath)) {
+        void sendToRemoteChat(activeChatId, workspacePath, text, chatId => void maybeSessions?.hydrateChat(chatId).catch(() => {}))
+          .catch(reportError).finally(() => onSettled?.());
+        return true;
+      }
       const sessions = maybeSessions;
       if (!sessions) {
         reportError(new Error("Agent chats are unavailable here."));

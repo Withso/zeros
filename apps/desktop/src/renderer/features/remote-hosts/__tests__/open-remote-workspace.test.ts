@@ -9,7 +9,7 @@ vi.mock("../../../shared/ui/primitives/elements", async original => ({
 }));
 
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
+import { activeRemoteHostBridge, RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { registerShellTabsActions } from "../../../shell/shell-tabs-actions";
 import { resolveSidebarDestination } from "../../../shell/sidebar-navigation-history";
@@ -226,6 +226,53 @@ it("takes a forgotten computer's workspaces out of the window, and every one whe
   await show();
   stop();
   gone();
+});
+
+it("keeps what is written and not sent through signing out and a forgotten computer, for that person alone, and drops it with its chat", async () => {
+  setRemoteRouter(null);
+  let deliver!: (message: RemoteHostsMessage) => void, person = "ada";
+  // What main keeps, for each account.
+  const kept: Record<string, string | undefined> = {};
+  const prompts = vi.fn(async ({ chatId }: { chatId: string }, action: { do: string; text?: string }) => {
+    if (action.do === "keep-draft") kept[`${person} ${chatId}`] = action.text || undefined;
+    return { ok: true, result: { text: kept[`${person} ${chatId}`] ?? null } };
+  });
+  const start = () => startRemoteWorkspaces({
+    commands: { ...commands, prompts } as RemoteHostCommands, pairing: {} as RemoteWorkspacesRuntime["pairing"], report: async () => ({ enabled: true }), active: () => gate.active,
+    listen: async handler => { deliver = handler; return () => {}; },
+  });
+  const show = async () => {
+    deliver({ kind: "hosts", enabled: true, hosts: [host()] });
+    expect(await openRemoteWorkspace(key)).toBe(true);
+    const { drafts } = activeRemoteHostBridge()!.queues;
+    await drafts.load(chatKey(1));
+    return drafts;
+  };
+  const texts = () => ({ ...kept }), mine = { [`ada ${CHATS[1]}`]: "Half a thought" };
+  let stop = start();
+  const drafts = await show();
+  drafts.set(chatKey(1), "Half a thought");
+  await drafts.save();
+  expect(texts()).toEqual(mine);
+  // Signed out, and the next one has the same computer.
+  deliver({ kind: "hosts", enabled: false, hosts: [] });
+  expect(remoteChats()).toEqual([]);
+  person = "ben";
+  expect((await show()).get(chatKey(1))).toBeUndefined();
+  deliver({ kind: "hosts", enabled: false, hosts: [] });
+  person = "ada";
+  expect((await show()).get(chatKey(1))).toBe("Half a thought");
+  // The computer is taken out, or the feature goes off.
+  deliver({ kind: "hosts", enabled: true, hosts: [] });
+  expect((await show()).get(chatKey(1))).toBe("Half a thought");
+  stop();
+  expect(texts()).toMatchObject(mine);
+  stop = start();
+  expect((await show()).get(chatKey(1))).toBe("Half a thought");
+  // Closed by hand.
+  useWorkspaceStore.getState().dispatch({ type: "DELETE_CHAT", id: chatKey(1) });
+  await vi.waitFor(() => expect(texts()[`ada ${CHATS[1]}`]).toBeUndefined());
+  stop();
 });
 
 it("names an open chat once its computer does, and brings back none that was closed", async () => {

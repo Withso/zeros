@@ -25,6 +25,13 @@ export function newRemoteChat(folder: string): ChatThread {
   return { id, folder, agentId: null, agentName: null, model: null, effort: "medium", permissionMode: "auto", title: NEW_CHAT_TITLE, createdAt: now, updatedAt: now };
 }
 
+/** One that a start of the app brought back. */
+export function restoreNewRemoteChat(id: string, picked: RemoteChatPicks): void {
+  started.add(id);
+  picks.set(id, picked);
+}
+
+export const onNewRemoteChatsChange = subscribe;
 export const isNewRemoteChat = (id: string) => started.has(id);
 export const useIsNewRemoteChat = (id: string) => useSyncExternalStore(subscribe, () => started.has(id), () => false);
 

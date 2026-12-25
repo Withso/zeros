@@ -12,13 +12,14 @@ import {
 } from "./remote-host-stream";
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
+import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import {
   remoteArchivedList, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema,
   type RemoteArchivedWorkspace, type RemoteWorkspaceArchiveParamsSchema, type RemoteWorkspaceArchiveResult, type RemoteWorkspaceRestoreResult,
 } from "@zeros/protocol/remote-archive";
 import { parseCloudScopedId } from "./cloud-workspace-key";
-import type { HandoutCard, HandoutElsewhere, HandoutPressed } from "../../../../shared/agent-handout";
+import type { HandoutCard, HandoutElsewhere, HandoutGoOn, HandoutPressed } from "../../../../shared/agent-handout";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteOperationCapability, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
@@ -39,6 +40,7 @@ import { remotePanelRequest } from "./remote-panel-requests";
 import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteHostAgents } from "./remote-host-agents";
+import type { RemoteDraftAction } from "./remote-chat-drafts";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { withoutSettings, type RemoteMenus } from "./remote-menus";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
@@ -106,7 +108,7 @@ export type RemoteHostsMessage =
   /** A request no longer waits: answered here, on another device or on that computer. */
   | { kind: "answered"; hostId: string; stream: string; requestId: string }
   /** Everything that agents there now ask this person to let them hand on. */
-  | { kind: "handouts"; cards: readonly HandoutCard[]; elsewhere: readonly HandoutElsewhere[] }
+  | { kind: "handouts"; cards: readonly HandoutCard[]; elsewhere: readonly HandoutElsewhere[]; goOn?: readonly HandoutGoOn[] }
   /** What is held of these workspaces is no longer valid. The removed ones can't be seen any more. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   /** An administrator took this person's access there, or added them again: each said once. */
@@ -171,7 +173,7 @@ export interface RemoteHostCommands {
   read(hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>): Promise<CallResult>;
   operate(hostId: string, operation: string, destination: RemoteDestination, params: Record<string, unknown>): Promise<CallResult>;
   /** This device's own messages for a chat. Connected or not. */
-  prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction): Promise<CallResult>;
+  prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction | RemoteDraftAction): Promise<CallResult>;
   history(action: RemoteHistoryAction): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
   handout(askId: string, yes: boolean, always?: boolean): Promise<CallResult>;
@@ -277,6 +279,7 @@ const READ_RESULTS = {
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
   "chats.queue": RemoteChatQueueSchema,
+  "chats.agent": RemoteChatAgentSchema,
   "chats.history": RemoteHistoryResultSchema,
   "chats.historyChanges": RemoteHistoryChangesResultSchema,
   "workspace.list": z.strictObject({ workspaces: z.array(RemoteWorkspaceRowSchema.extend({ mayArchive: z.boolean().optional() })), ...remoteArchivedList }),
@@ -444,6 +447,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly looks = new Map<string, { at: number; waiting?: ReturnType<typeof setTimeout> }>();
   private handouts: readonly HandoutCard[] = [];
   private handoutsElsewhere: readonly HandoutElsewhere[] = [];
+  private goingOn: readonly HandoutGoOn[] = [];
 
   readonly hostAgents = new RemoteHostAgents({
     connected: hostId => this.connectedHost(hostId),
@@ -544,8 +548,8 @@ export class RemoteHostBridge implements RemoteRouter {
     connected: hostId => this.connectedHost(hostId),
     prompts: async (chatKey, action) => {
       const { target, chatId } = chatTarget(chatKey), { epoch } = this;
-      // Main keeps prompts for a workspace it has opened.
-      if (this.hosts.get(target.hostId)?.connected) await this.connection(target).scope();
+      // Main keeps prompts for a workspace it has opened. A draft needs none.
+      if (action.do !== "draft" && action.do !== "keep-draft" && this.hosts.get(target.hostId)?.connected) await this.connection(target).scope();
       const answer = await this.deps.commands.prompts({ ...target, chatId }, action);
       if (!answer.ok || !this.live() || this.epoch !== epoch) throw new RemoteRefusedError(answer.ok ? "feature-off" : answer.reason ?? "refused");
       return answer.result;
@@ -610,10 +614,16 @@ export class RemoteHostBridge implements RemoteRouter {
     return at && this.handoutsElsewhere.find(({ workspaceId, chatId }) => workspaceId === at.workspaceId && chatId === at.id)?.computer || null;
   }
 
+  /** That chat in Cloud has gone on often without the person, and asks whether it may again. `pressHandout` takes the answer. */
+  goOn(chatKey: string): HandoutGoOn | null {
+    const at = parseCloudScopedId(chatKey);
+    return at && this.goingOn.find(({ workspaceId, chatId }) => workspaceId === at.workspaceId && chatId === at.id) || null;
+  }
+
   /** Every chat in Cloud that waits for this person so. `askId`: null for one that another device answers. */
   cloudHandouts(): { workspaceId: string; chatId: string; askId: string | null }[] {
     return [...this.handouts.flatMap(({ hostId, askId, draft: { from: { workspaceId, chatId } } }) => hostId === null ? [{ workspaceId, chatId, askId }] : []),
-      ...this.handoutsElsewhere.map(({ workspaceId, chatId }) => ({ workspaceId, chatId, askId: null }))];
+      ...this.handoutsElsewhere.map(({ workspaceId, chatId }) => ({ workspaceId, chatId, askId: null })), ...this.goingOn.map(({ workspaceId, chatId, askId }) => ({ workspaceId, chatId, askId }))];
   }
 
   /** With what the person pressed on that card. */
@@ -866,6 +876,7 @@ export class RemoteHostBridge implements RemoteRouter {
     if (message.kind === "handouts") {
       this.handouts = message.cards;
       this.handoutsElsewhere = message.elsewhere;
+      this.goingOn = message.goOn ?? [];
       return promptsMoved();
     }
     if (message.kind === "access-ended" || message.kind === "access-back") return;
@@ -873,8 +884,10 @@ export class RemoteHostBridge implements RemoteRouter {
     this.reports += 1;
     if (!message.enabled) {
       this.epoch += 1;
+      this.goingOn = [];
       this.handouts = [];
       this.handoutsElsewhere = [];
+      this.queues.drafts.clear();
     }
     const changed: string[] = [], back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);

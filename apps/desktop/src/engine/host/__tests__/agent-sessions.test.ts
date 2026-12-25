@@ -2323,6 +2323,39 @@ describe("host session modes and models", () => {
     });
   });
 
+  it("says what the chat's agent can do and how full its context is, also once its session is over, and who may compact now", async () => {
+    const h = harness({ tripwire: { refresh() {}, stream: () => ({ push: (text: string) => ({ text, match: null }), release: () => "" }) as never, scan: text => text.includes("hidden-key") ? "a key" : null, matched() {}, zero() {} } });
+    Object.assign(h.gateway, { compactContext: async () => {} });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ commands: null, context: null, compact: null, compacting: false });
+    const { turnId } = h.start({ controllerId: "a" }), sessionId = await h.session();
+    h.gateway.update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "review", description: "Review" }, { name: "leak", description: "hidden-key" }] });
+    h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 50, size: 200 });
+    const said = { commands: [{ name: "review", description: "Review" }], context: { used: 50, size: 200, autoCompactAt: null } };
+    // Not while a turn runs.
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: null, compacting: false });
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    await vi.waitFor(() => expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toEqual({ ...said, compact: { turnId }, compacting: false }));
+    expect(h.sessions.agentState("chat-1", "claude", "b", "ws-1").compact).toBeNull();
+    // A usage report can come after the turn.
+    h.gateway.update(sessionId, { sessionUpdate: "usage_update", used: 60 });
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1").context).toMatchObject({ used: 60, size: 200 });
+    // Another chat knows the agent's commands before its first turn, and nothing of this one's context.
+    expect([h.sessions.agentState("chat-2", "claude", "a", "ws-1"), h.sessions.agentState("chat-2", "codex", "a", "ws-1").commands]).toEqual([{ commands: said.commands, context: null, compact: null, compacting: false }, null]);
+    await h.sessions.stop();
+    expect(h.sessions.agentState("chat-1", "claude", "a", "ws-1")).toMatchObject({ context: { used: 60 }, compact: null });
+  });
+
+  it("names an agent's commands for a new chat only from the same workspace, since they can come from its checkout", async () => {
+    const commands = [{ name: "deploy-secret-project", description: "" }];
+    for (const [provider, elsewhere] of [["codex", null], ["opencode", null], ["antigravity", null], ["cursor", null], ["claude", commands]] as const) {
+      const h = harness();
+      h.start({ provider, chatId: "one", nativeWorkspaceId: "ws-1" });
+      h.gateway.update(await h.session(), { sessionUpdate: "available_commands_update", availableCommands: commands });
+      expect([h.sessions.agentState("two", provider, "a", "ws-1").commands, h.sessions.agentState("three", provider, "a", "ws-2").commands], provider).toEqual([commands, elsewhere]);
+    }
+  });
+
   it("never selects an option that allows more than the one request, for the session or in a checkout rule", async () => {
     const h = harness();
     const { turnId } = h.start();

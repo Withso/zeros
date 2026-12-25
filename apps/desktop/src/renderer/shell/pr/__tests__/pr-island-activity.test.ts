@@ -18,7 +18,7 @@ const source = ts.createSourceFile("pr-status-island.tsx", readFileSync(new URL(
 const effects: string[] = [], declarations: string[] = [];
 function visit(node: ts.Node) {
   if (ts.isFunctionDeclaration(node) && ["livePr", "rememberIslandData"].includes(node.name?.text ?? "")) declarations.push(node.getText(source));
-  if (ts.isVariableDeclaration(node) && ["local", "cloudDocument", "scope", "refsVersion", "nativeReads", "foreground", "observing", "ISLAND_FRESH_MS", "MAX_PR_ISLAND_SNAPSHOTS"].includes(node.name.getText(source)))
+  if (ts.isVariableDeclaration(node) && ["local", "cloudDocument", "scope", "refsVersion", "nativeReads", "elsewhere", "foreground", "observing", "ISLAND_FRESH_MS", "MAX_PR_ISLAND_SNAPSHOTS"].includes(node.name.getText(source)))
     declarations.push(`const ${node.getText(source)};`);
   if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect") {
     const body = node.arguments[0]?.getText(source) ?? "";
@@ -48,7 +48,7 @@ beforeEach(() => {
 afterEach(() => { unmount(); expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); vi.unstubAllGlobals(); });
 function mount(path = "/personal/project", id = "personal-workspace", rawKind = "ready", cache = new Map(),
   options: { refreshKey?: number; forceRefreshAt?: number; failed?: boolean; reads?: ReturnType<typeof vi.fn>[];
-    prState?: string; sync?: ReturnType<typeof vi.fn>; cloudStatus?: string } = {}) {
+    prState?: string; sync?: ReturnType<typeof vi.fn>; cloudStatus?: string; computer?: { connected: boolean } } = {}) {
   const reads = options.reads ?? [vi.fn(async () => null), vi.fn(async () => null),
     vi.fn(async () => { if (options.failed) throw new Error("unavailable"); return { number: 42, state: "ready" }; }), vi.fn(async () => null)];
   const setLive = vi.fn();
@@ -58,7 +58,7 @@ function mount(path = "/personal/project", id = "personal-workspace", rawKind = 
     useCloudGithubPrDocument: () => ({ status: options.cloudStatus ?? "ready" }),
     useCloudGithubPrScope: () => cloudScope, cloudGithubPrScope: () => cloudScope,
     workspace: { id, path, repoRoot: path, prState: options.prState ?? "ready", repoSlug: "repo", prNumber: 42 },
-    active: true, localDesktop: true, prNumber: 42, dataKey: `${id}#42`, refreshKey: options.refreshKey ?? 1, forceRefreshAt: options.forceRefreshAt ?? 0,
+    computer: options.computer, active: true, localDesktop: true, prNumber: 42, dataKey: `${id}#42`, refreshKey: options.refreshKey ?? 1, forceRefreshAt: options.forceRefreshAt ?? 0,
     activationKeyRef: { current: null }, lastRequestAtRef: { current: 0 }, lastKnownData: cache,
     statusForGeneration: reads[0], changeCountsForGeneration: reads[1], ghPrGet: reads[2], ghPrChecks: reads[3],
     ghPrSync: options.sync ?? vi.fn(async () => null), notifyWorkspacesChanged: vi.fn(), setLive, setForceRefreshAt: vi.fn(),
@@ -70,6 +70,17 @@ function mount(path = "/personal/project", id = "personal-workspace", rawKind = 
 }
 
 describe("Local PR island activity", () => {
+  it("reads another computer's Git while it is connected, and never asks GitHub from here", async () => {
+    const id = "remote://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/22222222-2222-4222-8222-222222222222", status = { ahead: 2 }, counts = { all: 1 };
+    const away = mount(id, id, "ready", new Map(), { computer: { connected: false } });
+    await vi.advanceTimersByTimeAsync(0); unmount();
+    for (const read of away.reads) expect(read).not.toHaveBeenCalled();
+    const { cache, reads } = mount(id, id, "ready", new Map(), { computer: { connected: true },
+      reads: [vi.fn(async () => status), vi.fn(async () => counts), vi.fn(async () => null), vi.fn(async () => null)] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache.get(`${id}#42`)).toMatchObject({ status, counts, githubLoaded: true });
+    for (const github of reads.slice(2)) expect(github).not.toHaveBeenCalled();
+  });
   it("refreshes an acknowledged cloud ref change without dropping the confirmed row", async () => {
     const id = "cloud://organization/refs", cache = new Map();
     const first = mount(id, id, "ready", cache);
