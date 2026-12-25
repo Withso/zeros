@@ -1,52 +1,35 @@
-import { randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { DesignFrameDraft, type DesignFrameEdit, type DesignFrameResult, type DesignPlace } from "@zeros/design-runtime/agent-change";
-import type { DesignConflict } from "@zeros/design-runtime/agent-seen";
+import { DesignFrameDraft, type DesignFrameEdit } from "@zeros/design-runtime/agent-change";
 import { designFrameLayers } from "@zeros/design-runtime/agent-look";
 import { designMeasuredBoxes } from "@zeros/design-runtime/agent-measure";
-import { DESIGN_TOOL_ERRORS, DESIGN_TOOL_LIMITS, formatDesignAddress, type designChangeAnswerSchema, type DesignToolErrorCode, type DesignToolInput } from "@zeros/design-runtime/agent-tools";
-import type { z } from "zod";
+import { DESIGN_TOOL_ERRORS, DESIGN_TOOL_LIMITS, formatDesignAddress, type DesignToolErrorCode, type DesignToolInput } from "@zeros/design-runtime/agent-tools";
 import { changeDesignAgentFrame, changeDesignAgentItem, createDesignAgentFrame, designAgentItem, type DesignAgentOrigin, type DesignAgentWork } from "./agent-canvas";
 import { designAgentFrameRow, designAgentItemRow, drawDesignAgentFrame, inDesignAgentFolder, readDesignAgentFrame } from "./agent-frame";
 import { lookAtDesign, lookAtDesignFrames } from "./agent-look";
-import { DesignAgentMemory, designLineValues } from "./agent-memory";
+import { DesignAgentMemory, designLineValues, type DesignAgentDone } from "./agent-memory";
+import { changedSince, designAgentAnswer, rememberDesignAgentChange, saveDesignAgentChange, SHOWN_CONFLICTS, type DesignAgentAnswer, type DesignAgentChange, type DesignAgentConversation } from "./agent-save";
 import { designAgentFolders, DesignAgentToolError, designAgentTarget, readDesignAgentAddress, type DesignAgentFolder, type DesignAgentPlace, type DesignAgentTarget } from "./agent-target";
+import { isDesignChangeLeft, takeBackDesignChange } from "./agent-undo";
 import { assertDesignCheckoutReadable } from "./checkout-status";
-import { forgetDesignComponentRender } from "./component-last-good";
 import { designComponentRegistry } from "./component-registry";
-import { designDocumentIdForFrame, forgetWorkspaceDesignApiFrames, getWorkspaceDesignApi } from "./design-api";
-import { designDirectoryNameFor, withDesignDirectoryNameLease, withoutDesignDirectoryNameLease } from "./directory-registry";
-import type { CanvasDocument, DesignFrameRestorePoint } from "./document-model";
-import { readCanvas, writeCanvas } from "./document-storage";
+import { withDesignDirectoryNameLease } from "./directory-registry";
+import type { CanvasDocument } from "./document-model";
+import { readCanvas } from "./document-storage";
 import { initializeDesignDocumentUnlocked } from "./document-transactions";
 import { withDesignDocumentWrite } from "./document-write-lock";
-import { designComponentPlacements, designFrameOrder, designFrameRestorePoint } from "./frame-lifecycle";
-import { readDirectoryDesignLayout, type DesignStorageChange } from "./metadata";
-import { captureDesignCatalogPoint, type DesignCatalogRestorePoint } from "./page-history";
-import { designFramePage } from "./pages";
+import { designComponentPlacements } from "./frame-lifecycle";
+import { readDirectoryDesignLayout } from "./metadata";
+import { captureDesignCatalogPoint } from "./page-history";
 import { MAX_DESIGN_TEXT_BYTES } from "./render-budget";
-import { captureCatalogDesignHistory, catalogDesignHistoryEntry, MAX_DESIGN_HISTORY_BYTES, transferDesignHistoryBytes, type WorkspaceDesignHistoryEntry } from "./workspace-history";
 import { withDesignWriteAuthority } from "./write-authority";
 
 type Change = DesignToolInput<"design_change">;
 type Create = NonNullable<Change["create"]>[number];
 type Edit = NonNullable<Change["edits"]>[number];
-type Answer = z.infer<typeof designChangeAnswerSchema>;
-type Skipped = Answer["skipped"][number];
-
-/** The conversation a change belongs to. */
-export interface DesignAgentConversation {
-  /** The agent's turn. A person can take back all of its changes. */
-  turn: string;
-  /** Throws once this conversation may no longer write. */
-  assertCurrent(): void;
-  /** Adds one step to the person's Undo. */
-  record(root: string, entry: WorkspaceDesignHistoryEntry): void;
-  /** Tells the open canvases of this checkout. */
-  changed?(root: string): void;
-}
+type Skipped = DesignAgentAnswer["skipped"][number];
 
 /** One entry of the input, by its place in it. */
 interface Item {
@@ -62,18 +45,27 @@ interface EditItem extends Item {
   to?: string;
 }
 
-/** How much of what someone else wrote one skipped item shows. */
-const SHOWN_CONFLICTS = 10, SHOWN_CHARS = 500;
 /** Edits hold up everything else in this process, so they take turns with it. */
 const TURN_MS = 20;
 
 /** What `design_change` does with frames, their layers and what else stands on
  * the canvas. All of it is one write and one step in the person's Undo. */
-export async function changeDesign(input: Change, place: DesignAgentPlace, conversation: DesignAgentConversation, signal?: AbortSignal): Promise<Pick<Answer, "change" | "turn" | "touched" | "skipped">> {
+export async function changeDesign(input: Change, place: DesignAgentPlace, conversation: DesignAgentConversation, signal?: AbortSignal): Promise<DesignAgentAnswer> {
   const memory = place.memory ?? new DesignAgentMemory();
   place = { ...place, memory };
   const folders = await designAgentFolders(place);
   if (!folders.length) throw new DesignAgentToolError("no_design_folder");
+  // The same again, while the design is still as its change left it, is an agent that lost the answer.
+  const sent = createHash("sha256").update(JSON.stringify([input.create, input.edits, input.undo])).digest("hex");
+  const there = ({ folder }: DesignAgentChange) => folders.find(({ checkout: { root }, directory }) => root === folder.checkout.root && directory === folder.directory);
+  const { last } = memory;
+  const lastFolder = last?.input === sent && there(last.change);
+  if (last && lastFolder && await alone(lastFolder, () => isDesignChangeLeft(last.change))) return { ...last.answer, repeated: true };
+  if (input.undo !== undefined) {
+    const change = memory.change(input.undo), folder = change && there(change);
+    if (!change || !folder) throw new DesignAgentToolError("not_found", undefined, "This conversation has no such change, or not any more. Change the design with edits instead.");
+    return done(folder, () => takeBackDesignChange({ ...change, folder }, conversation, memory));
+  }
   const skipped: Skipped[] = [];
   const read = <Entry, Result>(list: "create" | "edits", entries: readonly Entry[] = [], item: (entry: Entry) => Result) =>
     entries.flatMap((entry, index) => {
@@ -102,7 +94,7 @@ export async function changeDesign(input: Change, place: DesignAgentPlace, conve
   const items = { creates: creates.filter(inFolder), edits: edits.filter(inFolder) };
   const { root } = folder.checkout;
   if (readDirectoryDesignLayout(root, folder.directory)?.canvasVersion !== 2) {
-    await alone(() => initializeDesignDocumentUnlocked(root));
+    await alone(folder, () => initializeDesignDocumentUnlocked(root));
     throw new DesignAgentToolError("look_first", folder.address, "This Design folder had an older format. Its frames are in page folders now.",
       { look: await lookAtDesign({ target: folder.address, depth: 3 }, place, signal) });
   }
@@ -110,19 +102,25 @@ export async function changeDesign(input: Change, place: DesignAgentPlace, conve
   await lookFirst(items.edits.filter(({ target }) => !added.has(target.file)), place, memory, signal);
   for (const create of items.creates)
     if (create.other?.id !== undefined && !(create.create.box?.width && create.create.box.height)) create.size = await drawnSize(create.other, signal);
-  try {
-    return await alone(() => write(folder, items, skipped, conversation, memory));
-  } finally {
-    memory.trim();
+  return done(folder, () => write(folder, items, skipped, conversation, memory));
+
+  async function done(folder: DesignAgentFolder, run: () => Promise<Pick<DesignAgentDone, "change" | "answer">>): Promise<DesignAgentAnswer> {
+    try {
+      const { change, answer } = await alone(folder, run);
+      memory.did({ change, answer, input: sent });
+      return answer;
+    } finally {
+      memory.trim();
+    }
   }
 
   /** Nothing else writes to this checkout meanwhile. */
-  function alone<Result>(run: () => Promise<Result>): Promise<Result> {
+  function alone<Result>({ checkout: { root }, directory, address }: DesignAgentFolder, run: () => Promise<Result>): Promise<Result> {
     const assertCurrent = () => { signal?.throwIfAborted(); conversation.assertCurrent(); };
     assertCurrent();
-    return withDesignDirectoryNameLease(root, folder!.directory, () => withDesignWriteAuthority(assertCurrent, async () =>
+    return withDesignDirectoryNameLease(root, directory, () => withDesignWriteAuthority(assertCurrent, async () =>
       withDesignDocumentWrite(root, async () => {
-        await assertDesignCheckoutReadable(root).catch(() => { throw new DesignAgentToolError("git_conflict", folder!.address); });
+        await assertDesignCheckoutReadable(root).catch(() => { throw new DesignAgentToolError("git_conflict", address); });
         return run();
       }, { anyDirectory: true })));
   }
@@ -280,7 +278,7 @@ async function write(folder: DesignAgentFolder, { creates, edits }: { creates: r
         memory.wrote(folder, file, line, around.map(({ property }) => property));
       });
       for (const html of [edit.html, edit.insert?.html]) if (html) draft.skip(file, html);
-      throw changedSince([...around, ...within].map(conflict => shown(`${address}${file}`, conflict)));
+      throw changedSince(folder, [...around, ...within].map(conflict => ({ ...conflict, file })));
     }
     if (target.id !== undefined) return draft.edit({ file, layer: target.id }, inside);
     changeDesignAgentFrame(work, file, edit, to);
@@ -294,7 +292,7 @@ async function write(folder: DesignAgentFolder, { creates, edits }: { creates: r
     const changed = line ? memory.changed(folder, at, line, lineOf(edit)) : [];
     if (changed.length) {
       told.push(() => memory.wrote(folder, at, line!, changed.map(({ property }) => property)));
-      throw changedSince(changed.map(conflict => shown(`${address}${file}`, { ...conflict, layer: id })));
+      throw changedSince(folder, changed.map(conflict => ({ ...conflict, file, layer: id })));
     }
     changeDesignAgentItem(work, file, id!, edit);
     const now = designAgentItem(canvas, file, id!);
@@ -305,32 +303,17 @@ async function write(folder: DesignAgentFolder, { creates, edits }: { creates: r
     for (const tell of told) tell();
     throw nothingLanded(skipped);
   }
-  const touched = draft.touched();
-  const changed = draft.changed();
-  for (const { to, after } of changed)
+  const touched = [...draft.touched().map(touch => ({ ...touch, name: touch.name ?? canvas.frame_info[touch.file]?.title ?? touch.file })),
+    ...[...work.items.values()].map(({ folder, id, name, kind }) => ({ file: folder, layer: id, name, kind }))];
+  const frames = draft.changed();
+  for (const { to, after } of frames)
     if (after !== null && Buffer.byteLength(after) > MAX_DESIGN_TEXT_BYTES) throw new DesignAgentToolError("invalid", `${address}${to}`, "This would make the frame larger than 2 MB.");
-  if (changed.length || work.items.size) await save(work, came, changed, conversation);
+  const done = { folder, came, canvas, frames, touched };
+  const change = await saveDesignAgentChange(done, conversation);
   for (const tell of told) tell();
-  for (const { file, before, after } of changed) if (before === null || after === null) memory.forget(folder, file);
-  memory.moved(folder, changed.filter(({ file, to, before, after }) => file !== to && before !== null && after !== null));
-  for (const { to, before, after } of changed) {
-    if (after === null) continue;
-    if (before !== null) memory.frame(folder, to)?.landed(before, after, touched.flatMap(({ kind, file, layer }) => (kind === "moved" && file === to && layer !== undefined ? [layer] : [])));
-    else {
-      memory.saw(folder, to, after);
-      memory.listed(folder, to, designAgentFrameRow(canvas, to), true);
-    }
-  }
+  rememberDesignAgentChange(done, memory);
   for (const remember of wrote) remember();
-  const label = ({ file, layer }: DesignPlace) => formatDesignAddress({ path: `${address}${file}`, id: layer });
-  return {
-    change: `change-${randomBytes(6).toString("hex")}`,
-    turn: conversation.turn,
-    touched: [...touched.map(({ was, kind, name, ...place }) => ({
-      target: label(place), ...(was ? { was: label(was) } : {}), name: name ?? canvas.frame_info[place.file]?.title ?? place.file, kind })),
-    ...[...work.items.values()].map(({ folder, id, name, kind }) => ({ target: label({ file: folder, layer: id }), name, kind }))],
-    skipped: inOrder(skipped),
-  };
+  return { change, answer: designAgentAnswer(change, conversation, inOrder(skipped)) };
 }
 
 /** Which frames place the components whose main frame is to go. */
@@ -342,54 +325,6 @@ async function usersOfRemoved(root: string, canvas: CanvasDocument, components: 
   return new Map([...mains].map(([name, main]) => [main, [...placements.get(name)!.keys()]]));
 }
 
-/** Writes everything or nothing, and gives the person one step to take it back. */
-async function save({ folder: { checkout: { root }, directory }, canvas, items }: DesignAgentWork, came: DesignCatalogRestorePoint, changed: readonly DesignFrameResult[], conversation: DesignAgentConversation): Promise<void> {
-  // The person's Undo is for the folder that is open. An agent may work in another one.
-  const open = withoutDesignDirectoryNameLease(() => designDirectoryNameFor(root)) === directory;
-  const api = open ? getWorkspaceDesignApi(root) : undefined;
-  const steps = await captureCatalogDesignHistory(api ? changed.flatMap(({ file, before }) => (before === null ? [] : [file])) : [], file => api!.captureLocalHistory(designDocumentIdForFrame(file)));
-  const files = byFile(changed);
-  const sources = [...files].flatMap(([file, { old, next }]): DesignStorageChange[] => {
-    const before = old?.before ?? null, after = next?.after ?? null;
-    return before === after ? [] : [{ file: `${directory}/${file}`, before, after }];
-  });
-  await writeCanvas(root, canvas, [...sources], { rollbackOnFailure: true });
-  const gone = changed.flatMap(({ file, to, before, after }) => (before !== null && (after === null || file !== to) ? [file] : []));
-  for (const file of gone) forgetDesignComponentRender(root, file);
-  forgetWorkspaceDesignApiFrames(root, gone);
-  if (open) {
-    const [item] = items.values();
-    const shown = changed.find(({ before }) => before === null) ?? changed.find(({ after }) => after !== null) ?? changed[0];
-    // Pages and notes are part of the whole canvas, so their step holds all of that.
-    if (item || canvas.pages!.length > came.canvas.pages!.length) {
-      const page = shown?.after != null ? designFramePage(canvas, shown.to) : canvas.pages!.find(({ folder }) => `${folder}/` === item?.folder);
-      conversation.record(root, catalogDesignHistoryEntry({ before: came, after: captureDesignCatalogPoint(root, canvas), sources }, page?.id, steps.checkpoints, steps.complete, shown ? undefined : item?.id));
-    } else {
-      const entry: WorkspaceDesignHistoryEntry = { kind: "transfer", changes: [...files.values()].map(({ old, next }) => ({ before: old ? restorePoint(came.canvas, old, "file") : null, after: next ? restorePoint(canvas, next, "to") : null })), beforeHistory: steps.checkpoints, afterHistory: [], frame: shown!.to, bytes: 0 };
-      entry.bytes = steps.complete ? transferDesignHistoryBytes(entry) : MAX_DESIGN_HISTORY_BYTES + 1;
-      conversation.record(root, entry);
-    }
-  }
-  conversation.changed?.(root);
-}
-
-/** Which frame each file had and has. One that moves can take the file of another. */
-function byFile(changed: readonly DesignFrameResult[]): Map<string, { old?: DesignFrameResult; next?: DesignFrameResult }> {
-  const files = new Map<string, { old?: DesignFrameResult; next?: DesignFrameResult }>();
-  for (const result of changed) {
-    if (result.before !== null) files.set(result.file, { ...files.get(result.file), old: result });
-    if (result.after !== null) files.set(result.to, { ...files.get(result.to), next: result });
-  }
-  return files;
-}
-
-/** One that stays where it is keeps its place in the order by itself. */
-function restorePoint(canvas: CanvasDocument, { file: from, to, before, after }: DesignFrameResult, side: "file" | "to"): DesignFrameRestorePoint {
-  const file = side === "file" ? from : to, stays = from === to && before !== null && after !== null;
-  return { ...designFrameRestorePoint(canvas, file, (side === "file" ? before : after)!), ...(stays ? {} : designFrameOrder(canvas, file)) };
-}
-
-const changedSince = (conflicts: ReturnType<typeof shown>[]) => new DesignAgentToolError("changed", undefined, undefined, { conflicts });
 const notOnCanvas = ({ checkout: { root }, directory }: DesignAgentFolder, file: string) =>
   existsSync(path.join(root, directory, file)) ? "This file is not a frame on the canvas. Edit the file itself." : undefined;
 
@@ -410,8 +345,3 @@ const inOrder = (skipped: readonly Skipped[]) => {
   const place = ({ item }: Skipped) => Number(/\d+/.exec(item)![0]) + (item.startsWith("create") ? 0 : DESIGN_TOOL_LIMITS.creates);
   return [...skipped].sort((a, b) => place(a) - place(b));
 };
-
-const shown = (frame: string, { layer, property, current }: DesignConflict) => ({
-  target: formatDesignAddress({ path: frame, id: layer }), property,
-  current: current !== null && current.length > SHOWN_CHARS ? `${current.slice(0, SHOWN_CHARS - 1)}…` : current,
-});

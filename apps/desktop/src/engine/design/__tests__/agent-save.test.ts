@@ -9,9 +9,10 @@ import { closeState, setStateRootForTesting } from "../../git";
 import { runGit } from "../../git/git-exec";
 import { insertWorkspace } from "../../git/state";
 import { WorkspaceService } from "../../workspace/service";
-import { changeDesign, type DesignAgentConversation } from "../agent-change";
+import { changeDesign } from "../agent-change";
 import { lookAtDesign } from "../agent-look";
 import { DesignAgentMemory } from "../agent-memory";
+import type { DesignAgentConversation } from "../agent-save";
 import { designAgentPlace, type DesignAgentPlace } from "../agent-target";
 import { resetWorkspaceDesignApisForTests } from "../design-api";
 
@@ -397,7 +398,7 @@ it("leaves the title and place that the person gave a frame meanwhile", async ()
   expect(await refused(change([name], later))).toMatchObject({ code: "look_first", look: 'Design/landing/home.html 900,0 390x300 name="Agent\'s"' });
   // Nothing to do is no step, and lines are not the frame: what is inside needs a look.
   vi.mocked(conversation.record).mockClear();
-  expect((await change([name, right])).touched).toEqual([]);
+  expect((await change([right, name])).touched).toEqual([]);
   expect(conversation.record).not.toHaveBeenCalled();
   expect(await refusal([{ target: "Design/landing/home.html", styles: { color: "red" } }])).toMatchObject({ code: "look_first" });
   expect(await refusal([{ target: "Design/landing/home.html", move: { to: "Design/landing/about.html" } }])).toMatchObject({ code: "exists" });
@@ -433,4 +434,130 @@ it("changes and removes notes, as steps of their own or together with frames", a
   await person("design.history.undo");
   expect(notes().map(({ text }) => text)).toEqual(["Mine", items[1]!.text, undefined]);
   expect(home()).toBe(HOME);
+});
+
+const undo = (id: string, where = place) => changeDesign(DESIGN_TOOL_INPUTS.design_change.parse({ undo: id }), where, conversation);
+
+it("takes back what one change did, keeps what others did since, and does it again", async () => {
+  await look("Design/landing/home.html");
+  const first = await change([{ target: "Design/landing/home.html#title", styles: { color: "blue" }, text: "Agent" }, { target: "Design/landing/home.html#root", insert: { html: '<p data-oid="new">New</p>' } }]);
+  await types("lead", "Person");
+  await change([{ target: "Design/landing/home.html#title", styles: { margin: "4px" } }]);
+  const both = home();
+  const back = await undo(first.change);
+  expect(back).toMatchObject({ turn: "turn-1", skipped: [], touched: [{ target: "Design/landing/home.html#title", name: "Build", kind: "changed" }, { target: "Design/landing/home.html#new", name: "New", kind: "removed" }] });
+  expect(back.change).not.toBe(first.change);
+  expect(home()).toMatch(/style="color: red; ?margin: ?4px;?">Build</);
+  expect(home()).toContain(">Person</p>");
+  expect(home()).not.toContain('"new"');
+  const taken = home();
+  // One step for the person, and the agent knows what it did.
+  await person("design.history.undo");
+  expect(home()).toBe(both);
+  await person("design.history.redo");
+  expect(home()).toBe(taken);
+  await undo(back.change);
+  expect(home()).toMatch(/style="color: blue; ?margin: ?4px;?">Agent</);
+  expect(home()).toContain('<p data-oid="new">New</p>');
+  await change([{ target: "Design/landing/home.html#title", text: "Once more" }]);
+  expect(home()).toContain(">Once more</h1>");
+});
+
+it("takes back nothing when someone changed the same thing since", async () => {
+  await look("Design/landing/home.html");
+  const { change: id } = await change([{ target: "Design/landing/home.html#title", text: "Agent" }, { target: "Design/landing/home.html#lead", styles: { color: "blue" } }, { target: "Design/landing/home.html", name: "Agent's", box: { x: 40 } }]);
+  await types("title", "Mine");
+  await person("design.canvas.update", { frame: "landing/home.html", x: 700, y: 0, w: 400, h: 300, z: 0 });
+  const [there, before] = [home(), order()];
+  expect(await refused(undo(id))).toMatchObject({ code: "changed", message: expect.stringContaining("nothing was taken back"), conflicts: [
+    { target: "Design/landing/home.html", property: "x", current: "700" }, { target: "Design/landing/home.html#title", property: "text", current: "Mine" }] });
+  expect([home(), order()]).toEqual([there, before]);
+  // It has read those now.
+  await change([{ target: "Design/landing/home.html#title", text: "Read it" }, { target: "Design/landing/home.html", box: { x: 0 } }]);
+  expect(home()).toContain(">Read it</h1>");
+  expect(await refused(undo("change-000000000000"))).toMatchObject({ code: "not_found" });
+  expect(await refused(undo(id, { ...place, memory: new DesignAgentMemory() }))).toMatchObject({ code: "not_found" });
+});
+
+it("takes new, moved and removed frames back, with their pages and places", async () => {
+  await look("Design/landing/home.html");
+  await look("Design/landing/about.html");
+  const before = [order(), home(), about()];
+  const answer = await changeDesign(DESIGN_TOOL_INPUTS.design_change.parse({ create: [{ target: "Design/parts/badge.html", html: "<b>New</b>", component: "badge" }], edits: [
+    { target: "Design/landing/home.html", remove: true }, { target: "Design/landing/about.html", move: { to: "Design/landing/home.html" }, name: "First" }, { target: "Design/landing/about.html#row", text: "Agent" }] }), place, conversation);
+  const after = [order(), home(), read("parts/badge.html")];
+  const back = await undo(answer.change);
+  expect(back.touched).toEqual([
+    { target: "Design/parts/badge.html", name: "Badge", kind: "removed" }, { target: "Design/landing/home.html", name: "landing/home.html", kind: "created" },
+    { target: "Design/landing/about.html", was: "Design/landing/home.html", name: "landing/about.html", kind: "moved" }, { target: "Design/landing/about.html#row", was: "Design/landing/home.html#row", name: "One", kind: "changed" }]);
+  expect([order(), home(), about()]).toEqual(before);
+  expect(existsSync(path.join(root, "Design/parts"))).toBe(false);
+  const again = await undo(back.change);
+  expect([order(), home(), read("parts/badge.html")]).toEqual(after);
+  expect(existsSync(path.join(root, "Design/landing/about.html"))).toBe(false);
+  // Something that others need, or put somewhere, stays.
+  await create([{ target: "Design/landing/uses.html", html: "<zd-badge></zd-badge>" }]);
+  expect(await refused(undo(again.change))).toMatchObject({ code: "changed", message: expect.stringContaining("<zd-badge> is placed here now") });
+  await person("design.history.undo");
+  writeFileSync(path.join(root, "Design/landing/about.html"), ABOUT);
+  expect(await refused(undo(again.change))).toMatchObject({ code: "changed", message: expect.stringContaining("Another file has its name now") });
+  expect([order(), home(), read("parts/badge.html")]).toEqual(after);
+  await rm(path.join(root, "Design/landing/about.html"));
+  // A page with something else on it stays, without the frame that goes.
+  await create([{ target: "Design/parts/other.html", html: "<p>Other</p>" }]);
+  await undo(again.change);
+  expect([home(), about()]).toEqual(before.slice(1));
+  expect(canvas().pages).toMatchObject([{ folder: "landing", frames: ["home", "about"] }, { folder: "parts" }]);
+  expect(existsSync(path.join(root, "Design/parts/badge.html"))).toBe(false);
+});
+
+it("gives every frame its place in the page again, also beside one that goes", async () => {
+  await look("Design/landing/home.html");
+  const { change: id } = await create([{ target: "Design/landing/start.html", html: "<p>Start</p>" }], [{ target: "Design/landing/home.html", remove: true }]);
+  await person("design.frame.create", { title: "Last", page: "p1" });
+  const after = order();
+  const back = await undo(id);
+  expect(canvas().pages[0]!.frames.slice(0, 2)).toEqual(["home", "about"]);
+  const before = order();
+  await undo(back.change);
+  expect(order()).toBe(after);
+  await person("design.history.undo");
+  expect(order()).toBe(before);
+  await person("design.history.redo");
+  expect(order()).toBe(after);
+});
+
+it("takes changes of notes back, but not over what someone wrote", async () => {
+  const items = [{ id: "note-1", kind: "note", x: 0, y: -200, width: 240, height: 120, text: "Calm" }, { id: "note-2", kind: "note", x: 300, y: -200, width: 240, height: 120, text: "Second" }];
+  writeFileSync(path.join(root, "Design/meta/canvas.json"), JSON.stringify({ ...JSON.parse(read("meta/canvas.json")), pages: [{ ...canvas().pages[0]!, items }] }));
+  const notes = () => (canvas().pages[0] as unknown as { items?: typeof items }).items;
+  await look("Design/");
+  const { change: first } = await change([{ target: "Design/landing/#note-1", remove: true }, { target: "Design/landing/#note-2", text: "Agent", box: { x: 20 } }]);
+  await person("design.canvas.item.put", { pageId: "p1", item: { ...notes()![0], y: 0 } });
+  const back = await undo(first);
+  expect(back.touched).toEqual([{ target: "Design/landing/#note-1", name: "Calm", kind: "created" }, { target: "Design/landing/#note-2", name: "Second", kind: "changed" }]);
+  expect(notes()).toEqual([items[0], { ...items[1], y: 0 }]);
+  await person("design.canvas.item.put", { pageId: "p1", item: { ...items[0], text: "Mine" } });
+  expect(await refused(undo(back.change))).toMatchObject({ code: "changed", conflicts: [{ target: "Design/landing/#note-1", property: "text", current: "Mine" }] });
+  expect(notes()![0]!.text).toBe("Mine");
+  expect(await refused(undo(first))).toMatchObject({ code: "changed", message: expect.stringContaining("left to take back") });
+});
+
+it("gives the same answer to the same change, and writes nothing twice", async () => {
+  await look("Design/landing/home.html");
+  const edits = [{ target: "Design/landing/home.html#root", insert: { html: "<p>New</p>" } }, { target: "Design/landing/home.html#gone", text: "x" }];
+  const first = await change(edits), once = home();
+  expect(await change(edits)).toEqual({ ...first, repeated: true });
+  const back = await undo(first.change);
+  expect(await undo(first.change)).toEqual({ ...back, repeated: true });
+  expect(home()).toBe(HOME);
+  // Taken back, it is a wish to have it again. So is one after the person changed the frame.
+  expect((await change(edits)).repeated).toBeUndefined();
+  expect(home()).toBe(once);
+  await person("design.history.undo");
+  await change(edits);
+  expect(home()).toBe(once);
+  await types("lead", "Mine");
+  await change(edits);
+  expect(home().split(">New</p>")).toHaveLength(3);
 });

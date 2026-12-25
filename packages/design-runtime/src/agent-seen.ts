@@ -24,17 +24,17 @@ export interface DesignConflict {
 /** What one conversation knows of a frame. It says which parts of an edit
  * would write over something that someone else changed since. */
 export class DesignFrameSight {
-  private seen: FrameVersion;
+  private seen: DesignFrameVersion;
   /** Layers and values this conversation wrote, or was told of, while the
    * frame also held changes it does not know. */
-  private newer = new Map<string, FrameVersion>();
+  private newer = new Map<string, DesignFrameVersion>();
   private values = new Map<string, Map<string, string | null>>();
   /** Layers it put, moved or took away itself, or was told of. */
   private placed = new Set<string>();
-  private current?: FrameVersion;
+  private current?: DesignFrameVersion;
 
   constructor(source: string) {
-    this.seen = new FrameVersion(source);
+    this.seen = new DesignFrameVersion(source);
   }
 
   /** How much text this holds on to. */
@@ -62,7 +62,7 @@ export class DesignFrameSight {
       if (current !== wanted && this.known(layer, property) !== current) found.push({ layer, property, current });
     };
     for (const [property, value] of Object.entries(edit.styles ?? {}))
-      for (const other of this.properties(layer, own)) if (overlaps(property, other)) compare(other, other === property ? value?.trim() ?? null : undefined);
+      for (const other of this.properties(layer, own)) if (designStylesOverlap(property, other)) compare(other, other === property ? value?.trim() ?? null : undefined);
     for (const [name, value] of Object.entries(edit.attributes ?? {})) compare(nameOf(name.toLowerCase()), value);
     if (edit.name !== undefined) compare("name", edit.name);
     if (edit.text !== undefined) compare("text", oneLine(edit.text));
@@ -102,13 +102,13 @@ export class DesignFrameSight {
   landed(before: string, after: string, moved: Iterable<string> = []): void {
     this.current = undefined;
     if (before === this.seen.source) {
-      this.seen = new FrameVersion(after);
+      this.seen = new DesignFrameVersion(after);
       this.newer.clear();
       this.values.clear();
       this.placed.clear();
       return;
     }
-    const was = new FrameVersion(before), now = new FrameVersion(after);
+    const was = new DesignFrameVersion(before), now = new DesignFrameVersion(after);
     for (const key of was.keys) if (!now.has(key)) this.placed.add(key);
     for (const key of moved) for (const inside of [key, ...now.below(key)]) this.placed.add(inside);
     for (const layer of [undefined, ...now.keys]) {
@@ -124,7 +124,7 @@ export class DesignFrameSight {
   }
 
   /** Every difference in a layer, with its own tag when that goes too. */
-  private inside(now: FrameVersion, layer: string | undefined, withTag: boolean): DesignConflict[] {
+  private inside(now: DesignFrameVersion, layer: string | undefined, withTag: boolean): DesignConflict[] {
     const found: DesignConflict[] = [];
     const before = (this.newer.get(layer ?? "") ?? this.seen).below(layer).filter(key => !this.placed.has(key));
     const after = now.below(layer);
@@ -142,8 +142,8 @@ export class DesignFrameSight {
     return found;
   }
 
-  private now(source: string): FrameVersion {
-    if (this.current?.source !== source) this.current = new FrameVersion(source);
+  private now(source: string): DesignFrameVersion {
+    if (this.current?.source !== source) this.current = new DesignFrameVersion(source);
     return this.current;
   }
 
@@ -170,7 +170,7 @@ export class DesignFrameSight {
 }
 
 /** A frame's file at one moment, read when something asks. */
-class FrameVersion {
+export class DesignFrameVersion {
   private read?: { layers: readonly DesignFrameLayer[]; places: ReadonlyMap<string, number>; rules: ReadonlyMap<string, Values> };
   private readonly facts = new Map<string | undefined, Values>();
 
@@ -202,8 +202,18 @@ class FrameVersion {
     return parent === null ? undefined : layers[parent]!.key;
   }
 
+  /** The layers directly in this one, or in the page. */
+  childrenOf(key: string | undefined): string[] {
+    const { layers, places } = this.page;
+    const place = key === undefined ? -1 : places.get(key);
+    const keys: string[] = [];
+    if (place === undefined) return keys;
+    for (let index = place + 1, end = layers[place]?.end ?? layers.length; index < end; index = layers[index]!.end) keys.push(layers[index]!.key);
+    return keys;
+  }
+
   /** What it stands in, and after which of the layers that `other` has too. */
-  placeOf(key: string, other: FrameVersion): string {
+  placeOf(key: string, other: DesignFrameVersion): string {
     const { layers, places } = this.page;
     const place = places.get(key);
     if (place === undefined) return "";
@@ -213,19 +223,23 @@ class FrameVersion {
   }
 
   markupOf(key: string): string {
-    const { startOffset, endOffset } = this.page.layers[this.page.places.get(key)!]!.element.sourceCodeLocation!;
+    const { startOffset, endOffset } = this.elementOf(key)!.sourceCodeLocation!;
     return this.source.slice(startOffset, endOffset);
+  }
+
+  /** The element of a layer, or the page's own. */
+  elementOf(key: string | undefined): Element | undefined {
+    if (key === undefined) return designDocumentBody(parse(this.source, { sourceCodeLocationInfo: true }));
+    return this.page.layers[this.page.places.get(key) ?? -1]?.element;
   }
 
   /** What a layer's own tag, words and rule say. */
   valuesOf(key: string | undefined): Values | undefined {
     const known = this.facts.get(key);
     if (known) return known;
-    const { layers, places, rules } = this.page;
-    const place = key === undefined ? undefined : places.get(key);
-    if (key !== undefined && place === undefined) return undefined;
-    const element = place === undefined ? designDocumentBody(parse(this.source, { sourceCodeLocationInfo: true })) : layers[place]!.element;
-    const values = new Map(rules.get(place === undefined ? "" : attribute(element, "data-oid")?.trim() ?? ""));
+    const element = this.elementOf(key);
+    if (!element) return undefined;
+    const values = new Map(this.page.rules.get(key === undefined ? "" : attribute(element, "data-oid")?.trim() ?? ""));
     for (const { name, value } of element.attrs)
       if (name === "style") declared(`a{${value}}`, ({ prop, value, important }) => values.set(property(prop), important ? `${value} !important` : value));
       else if (name !== "data-oid") values.set(nameOf(name), value);
@@ -277,7 +291,7 @@ const nameOf = (attribute: string) => (attribute === "data-name" ? "name" : `@${
 const property = (name: string) => (name.startsWith("--") ? name : name.toLowerCase());
 
 /** Whether setting one CSS property can change what the other one says. */
-function overlaps(a: string, b: string): boolean {
+export function designStylesOverlap(a: string, b: string): boolean {
   if (a === b) return true;
   if (/^(?:@|--)|^(?:name|text|head)$/.test(b) || a.startsWith("--")) return false;
   return a.startsWith(`${b}-`) || b.startsWith(`${a}-`) || whole(a) === b || whole(b) === a;

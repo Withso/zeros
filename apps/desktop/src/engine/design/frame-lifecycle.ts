@@ -857,7 +857,7 @@ export function designFrameOrder(canvas: CanvasDocument, file: string): Pick<Des
 
 /** Puts frames on the canvas as they were. From the front, so that each place
  * is right when its frame comes back. */
-function putFramesBack(canvas: CanvasDocument, points: readonly (DesignFrameRestorePoint & { metadata: NonNullable<DesignFrameRestorePoint["metadata"]> })[]): void {
+export function putFramesBack(canvas: CanvasDocument, points: readonly (DesignFrameRestorePoint & { metadata: NonNullable<DesignFrameRestorePoint["metadata"]> })[]): void {
   const inOrder = (key: "frameIndex" | "pageIndex") => [...points].sort((a, b) => (a[key] ?? Infinity) - (b[key] ?? Infinity) || 0);
   for (const { file, frameIndex } of points) if (frameIndex !== undefined) delete canvas.frames[file];
   for (const { file, frameIndex, geometry, metadata } of inOrder("frameIndex")) {
@@ -869,9 +869,13 @@ function putFramesBack(canvas: CanvasDocument, points: readonly (DesignFrameRest
     } else canvas.frames[file] = geometry;
     canvas.frame_info[file] = metadata;
   }
+  // Only the write drops the ids of frames that are gone, and until then they take up places.
+  const stay = new Set(Object.values(canvas.frame_info).map(({ id }) => id));
+  for (const { pageIndex, metadata: { id } } of points) if (pageIndex !== undefined) stay.delete(id);
+  for (const page of canvas.pages ?? []) page.frames = page.frames.filter(id => stay.has(id));
   for (const { file, pageIndex, metadata: { id } } of inOrder("pageIndex")) {
     const { frames } = designFramePage(canvas, file);
-    if (id && pageIndex !== undefined && !frames.includes(id)) frames.splice(Math.min(pageIndex, frames.length), 0, id);
+    if (id && pageIndex !== undefined) frames.splice(Math.min(pageIndex, frames.length), 0, id);
   }
 }
 

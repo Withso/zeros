@@ -237,5 +237,8 @@ export function changeDesignAgentItem({ canvas, items }: DesignAgentWork, folder
     throw asRefusal(error);
   }
   if (remove || !isDeepStrictEqual(left, item))
-    items.set(`${folder}#${id}`, { folder, id, name: Array.from(designCanvasItemTitle(left).replace(/\s+/g, " ").trim()).slice(0, DESIGN_TOOL_LIMITS.textChars).join(""), kind: remove ? "removed" : "changed" });
+    items.set(`${folder}#${id}`, { folder, id, name: designAgentItemName(left), kind: remove ? "removed" : "changed" });
 }
+
+export const designAgentItemName = (item: DesignCanvasItem): string =>
+  Array.from(designCanvasItemTitle(item).replace(/\s+/g, " ").trim()).slice(0, DESIGN_TOOL_LIMITS.textChars).join("");

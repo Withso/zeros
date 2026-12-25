@@ -1,22 +1,29 @@
 import { DesignFrameSight } from "@zeros/design-runtime/agent-seen";
 import { DESIGN_TOOL_LIMITS } from "@zeros/design-runtime/agent-tools";
 import path from "node:path";
+import type { DesignAgentAnswer, DesignAgentChange } from "./agent-save";
 import type { DesignAgentFolder } from "./agent-target";
 
 /** Text one conversation holds on to. A frame that has to go is looked at again. */
 const KEPT_CHARS = 16 * 1024 * 1024;
 /** Frames and notes on the canvas whose lines one conversation remembers. */
 const KEPT_LINES = 10_000;
+/** Changes one conversation can take back. */
+const KEPT_CHANGES = 100;
 
 /** What a line says of a frame or a note: `name`, `text`, `x`, `y`, `width`
  * and `height`. Null for words that it cut. */
 type Values = ReadonlyMap<string, string | null>;
 interface Line { box?: Partial<Record<"x" | "y" | "width" | "height", number>>; name?: string; text?: string }
 
+/** A change that landed, with what the agent sent for it and got. */
+export interface DesignAgentDone { change: DesignAgentChange; input: string; answer: DesignAgentAnswer }
+
 /** What one conversation saw of the designs it works on, for as long as it lasts. */
 export class DesignAgentMemory {
   private readonly frames = new Map<string, DesignFrameSight>();
   private readonly lines = new Map<string, Values>();
+  private readonly changes = new Map<string, DesignAgentDone>();
 
   frame(folder: DesignAgentFolder, file: string): DesignFrameSight | undefined {
     const key = keyOf(folder, file);
@@ -88,13 +95,30 @@ export class DesignAgentMemory {
     this.lines.delete(keyOf(folder, address));
   }
 
-  /** The latest frames that fit, and always the last one. */
+  did(done: DesignAgentDone): void {
+    this.changes.set(done.change.id, done);
+  }
+
+  change(id: string): DesignAgentChange | undefined {
+    return this.changes.get(id)?.change;
+  }
+
+  get last(): DesignAgentDone | undefined {
+    return [...this.changes.values()].at(-1);
+  }
+
+  /** The latest frames and changes that fit, and always the last one. */
   trim(): void {
     let size = 0;
     for (const [key, sight] of [...this.frames].reverse()) {
       sight.rest();
       size += sight.size;
       if (size > KEPT_CHARS && size > sight.size) this.frames.delete(key);
+    }
+    let chars = 0;
+    for (const [index, [id, { change: { frames } }]] of [...this.changes].reverse().entries()) {
+      for (const { before, after } of frames) chars += (before?.source.length ?? 0) + (after?.source.length ?? 0);
+      if (index && (index >= KEPT_CHANGES || chars > KEPT_CHARS)) this.changes.delete(id);
     }
   }
 }
