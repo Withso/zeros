@@ -81,6 +81,26 @@ export async function runDesignRightClickSmoke({ page, check }) {
   check("an instance leads to its main component", (await selection()).layers.join() === "home-composer" &&
     await row("Go to main component").count() === 1 && await row("Make component").count() === 0, await names());
   await close();
+  const chip = [390, 604];
+  await page.keyboard.down("ControlOrMeta");
+  await page.mouse.click(...chip);
+  await page.keyboard.up("ControlOrMeta");
+  await expect.poll(async () => (await selection()).layers.join()).toMatch(/^::zeros-part:home-composer:/);
+  const part = (await selection()).layers.join();
+  await rightClick(chip);
+  check("a selected part of an instance stays selected", (await selection()).layers.join() === part &&
+    await menu.locator('[aria-current="true"]').count() === 1 && await row(/^Duplicate/).count() === 0, await names());
+  await row("Show the code").click();
+  await expect.poll(() => page.evaluate(() => window.__zerosHarnessOpenedFiles?.at(-1))).toMatch(/pricing\.html:/);
+  check("its code is in the component's file", true);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await selection()).layers.join()).toBe("home-composer");
+  await page.keyboard.down("ControlOrMeta");
+  await rightClick(chip);
+  await page.keyboard.up("ControlOrMeta");
+  await expect.poll(async () => (await selection()).layers.join()).toBe(part);
+  check("⌘ and a right-click reach a part at once", true);
+  await close();
 
   await open("layoutGestures");
   const parts = {

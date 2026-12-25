@@ -281,6 +281,7 @@ import { designFramePreparationProblem, designFrameViews, designFramesAtPresente
 import { DesignPassiveSelectionPublisher } from "./state/design-passive-selection";
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { designCutPasteSupported } from "../../platform/bridge/design-bridge";
+import { isMacPlatform } from "../../platform/external-links";
 import { useDesignHistoryGeometryPreview, useDesignHistorySelection } from "./state/design-history-presentation";
 import { useDesignFramePreparation } from "./state/use-design-frame-preparation";
 import { designBackgroundWork } from "./state/design-background-work";
@@ -299,6 +300,7 @@ import {
   hoverDesignNodeAtLocation,
   inspectDesignNode,
   inspectDesignNodeAtLocation,
+  inspectDesignPartAtLocation,
   previewDesignNodeGeometry,
   previewDesignNodeStylesTransient,
   previewDesignNodeTextTransient,
@@ -7424,7 +7426,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const openHitStack = useCallback(
     (event: React.MouseEvent<HTMLElement>, frame: DesignCanvasFrameWire) => {
       if (!workspaceId || !active) return;
-      const deepest = event.metaKey || event.ctrlKey;
+      // On a Mac a click with Ctrl is a right-click, and says nothing more.
+      const deepest = event.metaKey || (event.ctrlKey && !isMacPlatform());
       event.preventDefault();
       event.stopPropagation();
       const frameBounds = event.currentTarget.getBoundingClientRect();
@@ -7449,12 +7452,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const y =
         ((clientY - frameBounds.top) * frame.height) / frameBounds.height;
       void inspectDesignNodeAtLocation({ workspaceId, frame, x, y })
-        .then((details) => {
+        .then(async (details) => {
           if (hitStackGenerationRef.current !== generation) return;
-          const runtimeSnapshot =
-            useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[
-              frame.file
-            ]?.snapshot;
+          const pointedPart = newDesignTab && details ? await inspectDesignPartAtLocation({ workspaceId, frame, host: details.oid, x, y }).catch(() => null) : null;
+          if (hitStackGenerationRef.current !== generation) return;
+          const frameState = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file];
+          const runtimeSnapshot = frameState?.snapshot;
           const rawTree = runtimeSnapshot?.tree ?? EMPTY_DESIGN_TREE;
           const tree =
             frame.kind === "text"
@@ -7474,8 +7477,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           });
           if (newDesignTab) {
             const selection = designWorkspaceView(workspaceId), inFrame = selection.selectedTargets.filter((target) => target.frame === frame.file);
-            const target = designMenuTarget({ layers, deepest, hostOf: designComponentPartHost,
-              selected: inFrame.flatMap(({ nodeId }) => nodeId ? [nodeId] : []), frameSelected: inFrame.some(({ nodeId }) => !nodeId) });
+            const selected = inFrame.flatMap(({ nodeId }) => nodeId ? [nodeId] : []);
+            // The page's layers end at an instance; what a person selected
+            // inside it, and the part pointed at, lie above it here.
+            const inside = selected.flatMap((nodeId) => {
+              const part = designComponentPartHost(nodeId) !== nodeId ? frameState?.detailsByNode[nodeId] : null;
+              return part && x >= part.rect.x && x <= part.rect.x + part.rect.width && y >= part.rect.y && y <= part.rect.y + part.rect.height ? [part] : [];
+            });
+            for (const part of [...inside, ...(pointedPart && !inside.some(({ oid }) => oid === pointedPart.oid) ? [pointedPart] : [])]) {
+              const host = layers.findIndex(({ oid }) => oid === designComponentPartHost(part.oid));
+              if (host >= 0) layers.unshift({ oid: part.oid, tag: part.tag, kind: designRuntimeLayerLabel(part), instance: false,
+                name: designLayerDisplayName({}, part) });
+            }
+            const target = designMenuTarget({ layers, deepest, hostOf: designComponentPartHost, selected, frameSelected: inFrame.some(({ nodeId }) => !nodeId) });
             if (!target.keep) void selectMenuLayer(frame, target.layer);
           }
           setHitStackMenu({

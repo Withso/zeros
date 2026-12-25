@@ -12,6 +12,7 @@ import { Braces, Check, Component, Copy, Duplicate, Frame, Image, Search, Spline
 import { designCommand, pressDesignKeys } from "./design-palette";
 import { DesignComponentSign } from "./design-component-sign";
 import type { DesignLayerLabel } from "./design-layer-label";
+import { designComponentPartHost } from "./state/design-component-parts";
 
 export interface DesignCanvasMenuLayer { oid: string; name: string; kind: DesignLayerLabel; instance: boolean }
 
@@ -64,7 +65,8 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, 
   const groups: Row[][] = [
     [
       command("copy", Copy),
-      command("duplicate", Duplicate),
+      // A part of an instance is its component's, there is only the one.
+      ...(selected.some((oid) => designComponentPartHost(oid) !== oid) ? [] : [command("duplicate", Duplicate)]),
       ...(onDuplicateIndependent ? [{ label: "Duplicate as independent frame", Icon: Duplicate, run: onDuplicateIndependent }] : []),
     ],
     [
