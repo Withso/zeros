@@ -2110,7 +2110,9 @@ export class LocalOrchestrationService {
     this.goOns.set(chainId, ask);
     void (async () => {
       const answer = await this.ports.askToGoOn!(chainId, `Agents passed work on ${passed} without you. Continue?`, ask.stop.signal).catch(() => null);
-      if (this.goOns.get(chainId) !== ask || answer === "no") return;
+      if (this.goOns.get(chainId) !== ask) return;
+      // As after a Stop, and as in Cloud: what waits now starts nothing any more, also once they write again.
+      if (answer === "no") return ask.held.forEach(chatId => this.results.stopped(chatId));
       // Without an answer nobody could be asked, so the next message that is held back tries again.
       this.goOns.delete(chainId);
       if (answer !== "yes") return;
