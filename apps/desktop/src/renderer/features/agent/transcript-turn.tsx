@@ -33,6 +33,8 @@ import type { ComposerAttachment } from "./composer-attachments";
 import type { ComposerSegment } from "./composer-editor";
 import { pickStartedAt } from "./activity-hud";
 import { MessageView, type RendererContext } from "./renderers";
+import { workOver } from "./renderers/handover-presentation";
+import { WorkOverRows } from "./renderers/handover-row";
 import { isPrAutoAction } from "./auto-action";
 import { TurnContainer, TurnPromptHeader, type EditAgentContext } from "./turn-container";
 import { TurnEventList } from "./turn-event-list";
@@ -256,6 +258,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     if (footerSideChat) actions.warmSideChat(footerSideChat);
   }, [actions, footerSideChat]);
 
+  const over = useMemo(() => workOver(prompt), [prompt]);
+
   // PR actions use the label for the action and the segments for the draft.
   // They form one provider turn, including when restored from saved history.
   const hasForwardedDraft = !!prompt?.segments?.length && isPrAutoAction(prompt.autoAction);
@@ -273,7 +277,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
           {/* Follow-up queue rows do not render here. A first prompt
               awaiting only provider admission does: it is already
               presented as this active turn, before wire dispatch. */}
-          {prompt && (
+          {over ? <div className="flex w-full max-w-(--chat-lane) min-w-0 flex-col pt-5"><WorkOverRows work={over} /></div> : prompt && (
             // Click-to-edit is enabled for ALL turns including the active one
             // ("regenerate this prompt with a tweak"). For the active turn,
             // editAndResubmit cancels the in-flight stream before truncating
