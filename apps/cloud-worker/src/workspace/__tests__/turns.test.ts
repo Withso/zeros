@@ -170,7 +170,8 @@ describe("cloud recorded turn changes", () => {
 
   it("sees a change of the same length in the moment Git last looked at the file", async () => {
     const { root, git, store, begin, tool, finish } = await setup();
-    const file = join(root, "plan.txt"), moment = new Date(Math.floor(Date.now() / 1_000) * 1_000 - 10_000);
+    // At the very end of a second: a time that is rounded up instead of down belongs to the next one.
+    const file = join(root, "plan.txt"), moment = Math.floor(Date.now() / 1_000) - 10 + 0.9997;
     // Only whole seconds and the length tell the two apart, as on a disk whose clock moves in steps.
     await git("config", "core.checkStat", "minimal"); await git("config", "core.trustctime", "false");
     await writeFile(file, "v1\n"); await utimes(file, moment, moment);

@@ -130,7 +130,9 @@ export class TurnService {
           if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return null;
           await writeFile(index, await handle.readFile(), { mode: 0o600 });
           // Git reads a file again that changed in the moment the index was written, and tells that by the index's own time.
-          await utimes(index, stat.mtime, stat.mtime);
+          // Rounded down, never up: a later time would hide such a file (as in the app's snapshot-index.ts).
+          const written = (Math.floor(stat.mtimeMs) - 1) / 1_000;
+          await utimes(index, written, written);
         } finally { await handle.close(); }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
