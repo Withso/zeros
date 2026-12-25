@@ -130,6 +130,7 @@ import { PlanReviewCard } from "./plan-review-card";
 import { GoalCard } from "./goal-card";
 import { QuestionCard } from "./question-card";
 import { readPlan, isPlanReviewRequest } from "./renderers/plan-body";
+import { workOver } from "./renderers/handover-presentation";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 import { CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { WorkspaceDirectoryPicker } from "./workspace-directory-picker";
@@ -3200,7 +3201,7 @@ function AgentChatBody({
   const stableCheckpointsRef = useRef<Checkpoint[]>([]);
   const checkpoints = useMemo(() => {
     const next = turns.flatMap((t) =>
-      t.userPrompt ? [{ id: t.userPrompt.id, text: t.userPrompt.text }] : [],
+      t.userPrompt && !workOver(t.userPrompt) ? [{ id: t.userPrompt.id, text: t.userPrompt.text }] : [],
     );
     if (sameCheckpoints(stableCheckpointsRef.current, next)) {
       return stableCheckpointsRef.current;
