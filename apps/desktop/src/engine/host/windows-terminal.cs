@@ -353,9 +353,9 @@ internal static class WorkspaceTerminal {
                     "\0SystemRoot=" + Path.GetDirectoryName(bin) + "\0TEMP=" + temp + "\0TMP=" + temp + "\0\0";
                 env = Marshal.StringToHGlobalUni(block);
             }
-            // The window's title shows this line as it is, so the sign is not to be read in it. The shell waits for a key once it has said
-            // it, and clears the screen: Windows paints the whole screen anew at every change of its size.
-            var command = new StringBuilder("cmd.exe /D /Q /K \"echo " + Ready.Insert(5, "^") + "&pause>nul&" +
+            // The window's title shows this line as it is, so the sign is not to be read in it. The shell waits for Enter once it has said
+            // it, and clears the screen: Windows paints the whole screen anew at every change of its size. `pause` would drop the key.
+            var command = new StringBuilder("cmd.exe /D /Q /K \"set /p ZEROS=" + Ready.Insert(5, "^") + "&ver>nul&" +
                 (account ? "cls" : "(if exist \"%TEMP%\\commands\" doskey /macrofile=\"%TEMP%\\commands\")&cls&echo " + Limited) + "\"");
             Check(CreateProcessW(cmd, command, P.Zero, P.Zero, false, 0x80000 | 0x400 | 4, env, root, ref startup, out child));
             stage = 6;
