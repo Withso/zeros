@@ -24,7 +24,7 @@ const SOURCE_CODES = new Set(["not_found", "github_connection_required", "github
   "github_authorization_changed", "github_sso_required", "github_repository_unavailable"]);
 const HIDDEN_REPOSITORY = new Set(["github_cloud_access_denied", "github_repository_invalid", "github_repository_changed"]);
 
-function sourceFailure(error: unknown): Response {
+export function sourceFailure(error: unknown): Response {
   if (!(error instanceof HttpError)) throw error;
   const reply = (status: number, code: string, message: string, headers: Record<string, string> = {}) =>
     Response.json({ error: { code, message } }, { status, headers: { "cache-control": "no-store", ...headers } });

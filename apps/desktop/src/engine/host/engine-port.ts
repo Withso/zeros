@@ -18,8 +18,9 @@ import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSyn
 import path from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, TransferStopped, type PublishBinding, type PublishScope } from "./publish-branch";
-import { publishedBranch, publishedTracking, workspaceBranch } from "./published-branch";
-import { type BaseAccess, baseStart, fetchBase } from "./base-branch";
+import { continuedBranch, publishedBranch, publishedTracking, workspaceBranch } from "./published-branch";
+import { type BaseAccess, baseStart, fetchBase, fetchContinued } from "./base-branch";
+import type { RemoteContinuedBranch } from "@zeros/protocol/remote-host-github";
 import { createHostWorkspaceFromBranch } from "../git/cross-tool";
 import { createHostChild } from "./child-chat";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
@@ -28,7 +29,7 @@ import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
 import { branchOrigins, sharedGitDir } from "./branch-origins";
 import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
-import type { SeenWorkspaces } from "./adapter";
+import type { ContinuedHere, SeenWorkspaces } from "./adapter";
 import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
 import type { PublishOffer, PublishOutcome } from "./publish-tool";
 import { directoryIdentity, gitFileIdentity, managedGitIdentity, smallFile } from "./checkout-identity";
@@ -327,11 +328,16 @@ export class RealHostEnginePort implements HostEnginePort {
     if (root) await fetchBase(root, baseBranch, access, () => authorized() && this.repositories.recordedRoot(repositoryId) === root, until);
   }
 
+  async fetchContinued(repositoryId: string, continues: RemoteContinuedBranch, project: string, access: BaseAccess, authorized: () => boolean, until: number): Promise<string | null> {
+    const root = this.repositories.recordedRoot(repositoryId);
+    return root ? fetchContinued(root, continues, project, access, () => authorized() && this.repositories.recordedRoot(repositoryId) === root, until) : null;
+  }
+
   /** Creates exactly the reserved native id, so the engine's create journal for
    * that id is the record of how far this operation got. */
   async createWorkspace(input: {
     operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
-    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces; uniqueBranch?: true;
+    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces; uniqueBranch?: true; continues?: ContinuedHere;
   }) {
     if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT && !(this.sessions && isHostSessionProvider(input.agentId)))
       throw new HostEnginePortError("This host runs the fixture agent only.");
@@ -341,6 +347,7 @@ export class RealHostEnginePort implements HostEnginePort {
     const start = shown && input.baseBranch ? await branchStart(repoRoot, shown, input.baseBranch) : input.baseBranch;
     if (start === null) throw new HostEnginePortError("That branch isn't here.");
     const baseBranch = start && await baseStart(repoRoot, start);
+    const { continues } = input;
     const created = await createWorkspace({
       repoRoot,
       repoSlug: hostRepositorySlug(input.repositoryId),
@@ -353,6 +360,8 @@ export class RealHostEnginePort implements HostEnginePort {
       preparedId: input.nativeWorkspaceId,
       hostOperation: { operationId: input.operationId, workspaceId: input.workspaceId },
       ...(baseBranch ? { baseBranch } : {}),
+      ...(continues && { continues: { remote: continues.remote, branch: continues.branch, target: continues.target,
+        ...(continues.pullRequest && { pullRequest: { number: continues.pullRequest, url: `https://github.com/${continues.project}/pull/${continues.pullRequest}` } }) } }),
       ...(input.prompt ? { prompt: input.prompt } : {}),
       ...(input.uniqueBranch && { uniqueBranch: true }),
     });
@@ -1155,6 +1164,11 @@ export class RealHostEnginePort implements HostEnginePort {
     return proof ? publishedTracking(proof.path, await publishedBranch(proof.path, workspaceId, project)) : null;
   }
 
+  async continuedBranch(nativeWorkspaceId: string, repositoryId: string): Promise<string | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
+    return proof && !proof.detached ? continuedBranch(proof.path) : null;
+  }
+
   async publishFacts(nativeWorkspaceId: string, repositoryId: string): Promise<PublishFacts | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId), base = getWorkspaceById(nativeWorkspaceId)?.baseBranch;
     return proof && !proof.detached && base ? publishFacts(proof.path, base) : null;
@@ -1173,7 +1187,7 @@ export class RealHostEnginePort implements HostEnginePort {
     }));
   }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; gitAuthor?: GitAuthor; publishing?: PublishBinding; publishes?: string | null; continues?: string | null; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
@@ -1266,6 +1280,8 @@ export class RealHostEnginePort implements HostEnginePort {
           const publishing = scope?.publishing ?? this.publishing;
           const branch = scope && await published(scope.workspaceId, request.params.branch);
           if (!root || !scope || !publishing || !branch || !authorize()) return null;
+          // Zeros was asked about the branch that this one went on with then.
+          if (request.operation === "git.push" && scope.publishes && await continuedBranch(proof.path) !== (scope.continues ?? null)) return null;
           return await exchangeBranch(publishing, { ...scope, repositoryId }, root, proof.path, request,
             () => this.stillInPlace(proof) && authorize(), beforeSpawn, branch);
         }
