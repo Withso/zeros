@@ -1,9 +1,10 @@
 import type React from "react";
 import { designIntrinsicPlacementStyles } from "@zeros/protocol/design-relocation";
 import { designIntrinsicSizing } from "./design-layout-values";
-import type {
-  DesignRuntimeNodeDetails,
-  DesignRuntimeNodeGeometry,
+import {
+  DESIGN_RUNTIME_DOCUMENT_BODY_ID,
+  type DesignRuntimeNodeDetails,
+  type DesignRuntimeNodeGeometry,
 } from "@zeros/protocol/design-runtime";
 import type { DesignCanvasFrameWire } from "../../platform/git";
 import { designFrameRuntime } from "../../platform/bridge/design-frame-runtime";
@@ -21,7 +22,7 @@ import {
   type DesignLayoutDrop,
 } from "./design-layout-drag";
 import { createDesignDragPresentation } from "./design-drag-presentation";
-import { createDesignDragRoom, DESIGN_ROOM_MS, designMoveEase, type DesignDragRoom } from "./design-drag-room";
+import { createDesignDragRoom, DESIGN_ROOM_MS, designMoveEase, designRoomCut, type DesignDragRoom } from "./design-drag-room";
 import type { DesignOperation } from "@zeros/design-core";
 import { designBackgroundWork } from "./state/design-background-work";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
@@ -211,8 +212,28 @@ export function startDesignLayoutDrag(input: {
     return (room ??= createDesignDragRoom({ article,
       node: { ...input.details, ...details, styles: { ...input.details.styles, ...details.styles } } }));
   };
+  /** The parents around `parentId` that cut it off, once they are known. */
+  const cutting = new Map<string, readonly string[]>();
+  let cutFor: string | null = null;
+  const cutWith = (parentId: string) => {
+    if (cutFor !== parentId) room?.cut([]);
+    cutFor = parentId;
+    let around = cutting.get(parentId);
+    if (!around) {
+      const ids: string[] = [];
+      for (let id: string | null | undefined = parentId; id && id !== DESIGN_RUNTIME_DOCUMENT_BODY_ID && !ids.includes(id);
+        id = targets?.find(({ oid }) => oid === id)?.layout?.parentId) ids.push(id);
+      around = ids;
+    }
+    // Asked after the preview left, so they are measured with the layer in place.
+    if (around.length) void Promise.all(around.map((id) => runtime.getNodeDetails(id).then(designRoomCut).catch(() => null))).then((found) => {
+      const cuts = found.filter((cut) => cut !== null);
+      cutting.set(parentId, cuts.map(({ id }) => id));
+      if (cutFor === parentId) room?.cut(cuts);
+    });
+  };
   /** What gives the layers back to layout, for the next preview that leaves. */
-  let givenBack: ReturnType<DesignDragRoom["rest"]>["others"] = [];
+  const givenBack: ReturnType<DesignDragRoom["rest"]>["others"] = [];
   const leaveRoom = () => {
     if (!room?.slot) return;
     const { own, others } = room.rest();
@@ -388,6 +409,7 @@ export function startDesignLayoutDrag(input: {
       .finally(() => {
         inFlight = null;
       });
+    if (taken) cutWith(drop.parentId);
     return inFlight;
   };
   const schedule = (immediate = false) => {

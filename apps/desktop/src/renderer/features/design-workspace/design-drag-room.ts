@@ -118,6 +118,46 @@ const paintsGround = ({ tag, styles }: DesignRuntimeNodeDetails) => ["img", "pic
   (!!styles.backgroundImage && styles.backgroundImage !== "none") ||
   (!!styles.backgroundColor && !/^transparent$|^rgba\(.*,\s*0\)$|\/\s*0\)$/.test(styles.backgroundColor));
 
+/** The area a parent cuts its layers to; a side it leaves open is endless. */
+export interface DesignRoomCut {
+  id: string;
+  left: number; top: number; right: number; bottom: number;
+  /** Top left, top right, bottom right, bottom left. */
+  corners: number[];
+}
+const FAR = 10_000;
+
+/** Null for a parent that shows what hangs out of it. */
+export function designRoomCut({ oid, rect, styles }: Pick<DesignRuntimeNodeDetails, "oid" | "rect" | "styles">): DesignRoomCut | null {
+  const [x = "visible", y = x] = (styles.overflow ?? "").split(/\s+/).filter(Boolean);
+  const cutsX = (styles["overflow-x"] ?? styles.overflowX ?? x) !== "visible", cutsY = (styles["overflow-y"] ?? styles.overflowY ?? y) !== "visible";
+  if (!cutsX && !cutsY) return null;
+  const [top, right, bottom, left] = ["Top", "Right", "Bottom", "Left"].map((side) => pixels(styles[`border${side}Width`]));
+  const round = (corner: string, ...edges: number[]) => cutsX && cutsY ? Math.max(0, pixels(styles[`border${corner}Radius`]) - Math.max(...edges)) : 0;
+  return {
+    id: oid,
+    left: cutsX ? rect.x + left : -FAR, right: cutsX ? rect.x + rect.width - right : FAR,
+    top: cutsY ? rect.y + top : -FAR, bottom: cutsY ? rect.y + rect.height - bottom : FAR,
+    corners: [round("TopLeft", top, left), round("TopRight", top, right), round("BottomRight", bottom, right), round("BottomLeft", bottom, left)],
+  };
+}
+
+/** What all of them leave to see, as a `clip-path`; empty when nothing cuts. */
+export function designRoomClipPath(cuts: readonly DesignRoomCut[]): string {
+  if (!cuts.length) return "";
+  const left = Math.max(...cuts.map((cut) => cut.left)), top = Math.max(...cuts.map((cut) => cut.top));
+  const right = Math.max(left, Math.min(...cuts.map((cut) => cut.right))), bottom = Math.max(top, Math.min(...cuts.map((cut) => cut.bottom)));
+  const most = Math.min(right - left, bottom - top) / 2;
+  // A corner is round only where it is the corner of the parent that rounds it.
+  const corners = [["left", "top"], ["right", "top"], ["right", "bottom"], ["left", "bottom"]] as const;
+  const [a, b, c, d] = corners.map(([x, y], index) =>
+    Math.min(most, Math.max(0, ...cuts.filter((cut) => cut[x] === { left, right }[x] && cut[y] === { top, bottom }[y]).map((cut) => cut.corners[index]))));
+  return `path("${roundBox(left, top, right - left, bottom - top, a, b, c, d)}")`;
+}
+
+const roundBox = (x: number, y: number, w: number, h: number, a: number, b = a, c = a, d = a) =>
+  `M${x + a} ${y}h${w - a - b}a${b} ${b} 0 0 1 ${b} ${b}v${h - b - c}a${c} ${c} 0 0 1 ${-c} ${c}h${c + d - w}a${d} ${d} 0 0 1 ${-d} ${-d}v${a + d - h}a${a} ${a} 0 0 1 ${a} ${-a}z`;
+
 const SVG = "http://www.w3.org/2000/svg";
 
 /** While a layer is dragged inside a row, a column or a grid it stays in the
@@ -160,7 +200,7 @@ export function createDesignDragRoom({ article, node, reducedMotion = () => wind
   const touched = new Set<string>();
   let shape: Shape = node;
   let place: { key: string; parent: DesignRuntimeNodeDetails; slot: Point; slots: Map<string, Point> | null } | null = null;
-  let resting: string[] = [];
+  const resting: string[] = [];
 
   const left = (id: string, now: number): Point => {
     const slide = slides.get(id);
@@ -257,11 +297,11 @@ export function createDesignDragRoom({ article, node, reducedMotion = () => wind
       shadow.style.opacity = strength < 1 ? String(strength) : "";
       // The dashes run behind the layer in the hand, though they are drawn above the document.
       const { width, height } = slotFrame, by = designLocalDelta({ x: hand.x - place.slot.x, y: hand.y - place.slot.y }, slotFrame.rotation);
-      const radius = Math.min(...corners, width / 2, height / 2), far = 10_000;
-      const box = (x: number, y: number, w: number, h: number, r: number) =>
-        `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 ${-r} ${r}h${2 * r - w}a${r} ${r} 0 0 1 ${-r} ${-r}v${2 * r - h}a${r} ${r} 0 0 1 ${r} ${-r}z`;
-      dashes.style.clipPath = `path(evenodd, "${box(-far, -far, 2 * far + width, 2 * far + height, 0)}${box(by.x, by.y, width, height, radius)}")`;
+      const radius = Math.min(...corners, width / 2, height / 2);
+      dashes.style.clipPath = `path(evenodd, "${roundBox(-FAR, -FAR, 2 * FAR + width, 2 * FAR + height, 0)}${roundBox(by.x, by.y, width, height, radius)}")`;
     },
+    /** Shadow and dashes end where the document cuts the layer itself. */
+    cut(cuts: readonly DesignRoomCut[]) { chrome.style.clipPath = designRoomClipPath(cuts); },
     remove() { chrome.remove(); },
   };
 }

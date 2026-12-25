@@ -186,6 +186,25 @@ export async function runDesignDragRoomSmoke({ page, check }) {
     check(`${name}: in the hand, then in the dashed box`, near(await layer(id).boundingBox(), place), JSON.stringify([await layer(id).boundingBox(), place]));
   }
 
+  // A row that cuts what hangs out of it: the shadow ends at the same edge.
+  await open({ hero: { overflow: "hidden", "border-radius": "20px" } });
+  {
+    const { from } = await press("copy"), row = await layer("hero").boundingBox();
+    await page.mouse.move(from.x + 20, row.y + row.height - 4, { steps: 8 });
+    const room = page.locator("[data-design-drag-room]");
+    await expect.poll(() => room.evaluate((node) => node.style.clipPath)).toMatch(/^path/);
+    await shot("3-cut-row");
+    const [seen, hero, hand] = await Promise.all([
+      room.evaluate((node) => {
+        const [x, y, width] = node.style.clipPath.match(/-?[\d.]+/g).map(Number), scale = node.getBoundingClientRect().width / node.offsetWidth, { left, top } = node.getBoundingClientRect();
+        return { x: left + (x - 20) * scale, y: top + y * scale, width: (width + 40) * scale };
+      }), layer("hero").boundingBox(), layer("copy").boundingBox()]);
+    check("a row that cuts its layers cuts their shadow too", near(seen, hero) && Math.abs(seen.width - hero.width) <= 1 && hand.y + hand.height > hero.y + hero.height + 5, JSON.stringify([seen, hero, hand]));
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await rests("heading,copy,action");
+  }
+
   await page.emulateMedia({ reducedMotion: "reduce" });
   await open();
   {

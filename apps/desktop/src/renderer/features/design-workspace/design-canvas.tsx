@@ -6348,6 +6348,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       childGeometryDetails,
       folder,
       liveDesignZoom,
+      newDesignTab,
       parentOutlineDetails,
       peerGeometryDetails,
       savedEditingSession,

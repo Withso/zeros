@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
-import { designHandTranslate, designMoveEase, designRoomChildren, designRoomSlots } from "../design-drag-room";
+import { designHandTranslate, designMoveEase, designRoomChildren, designRoomClipPath, designRoomCut, designRoomSlots } from "../design-drag-room";
 
 const layer = (oid: string, x: number, y: number, width: number, height: number, styles: Record<string, string> = {}, parentId: string | null = "row") =>
   ({ oid, tag: "div", visible: true, rect: { x, y, width, height }, styles, layout: { parentId } }) as unknown as DesignRuntimeNodeDetails;
@@ -69,5 +69,28 @@ describe("the way from its place to the hand", () => {
     expect(designMoveEase(0.5)).toBeCloseTo(0.7756, 3);
     const steps = Array.from({ length: 50 }, (_, index) => designMoveEase(index / 49));
     expect(steps.every((value, index) => !index || value > steps[index - 1])).toBe(true);
+  });
+});
+
+describe("where a parent cuts the layer in the hand", () => {
+  const cut = (styles: Record<string, string>) => designRoomCut(layer("row", 10, 20, 100, 60, styles));
+
+  it("knows the parents that cut, on one side or on both", () => {
+    expect(cut({})).toBeNull();
+    expect(cut({ "overflow-x": "visible", "overflow-y": "visible" })).toBeNull();
+    expect(cut({ overflow: "hidden", borderTopWidth: "2px", borderLeftWidth: "4px", borderTopLeftRadius: "12px", borderBottomRightRadius: "8px" }))
+      .toEqual({ id: "row", left: 14, top: 22, right: 110, bottom: 80, corners: [8, 0, 8, 0] });
+    expect(cut({ "overflow-x": "clip", "overflow-y": "visible", borderTopLeftRadius: "12px" }))
+      .toMatchObject({ left: 10, right: 110, top: -10_000, bottom: 10_000, corners: [0, 0, 0, 0] });
+  });
+
+  it("shows what all of them leave, round only at the corner of the parent that rounds it", () => {
+    const row = cut({ overflow: "hidden", borderTopLeftRadius: "10px", borderBottomLeftRadius: "10px" })!;
+    const card = designRoomCut(layer("card", 0, 0, 60, 200, { overflow: "hidden", borderTopLeftRadius: "30px" }))!;
+    expect(designRoomClipPath([])).toBe("");
+    expect(designRoomClipPath([row])).toMatch(/^path\("M20 20h90a0 0 .*v60a0 0 .*h-90a10 10 .*v-40a10 10 .*z"\)$/);
+    expect(designRoomClipPath([row, card])).toMatch(/^path\("M20 20h40/);
+    // Two that share nothing leave nothing, not a box turned inside out.
+    expect(designRoomClipPath([row, designRoomCut(layer("far", 500, 500, 10, 10, { overflow: "hidden" }))!])).toMatch(/M500 500h0/);
   });
 });
