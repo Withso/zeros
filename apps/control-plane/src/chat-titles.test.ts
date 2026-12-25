@@ -305,6 +305,8 @@ describe("title output contract", () => {
 
   it.each([
     ["the account's limit", () => Response.json({ error: { message: "You exceeded sk-synthetic for Fix the login", code: "insufficient_quota" } }, { status: 429 }), "OpenAI answered 429 (insufficient_quota)"],
+    ["an empty balance", () => Response.json({ error: { type: "insufficient_quota", code: "credit_balance_exhausted" } }, { status: 429 }), "OpenAI answered 429 (credit_balance_exhausted)"],
+    ["the project's own limit", () => Response.json({ error: { type: "insufficient_quota", code: "project_spend_limit_exceeded" } }, { status: 429 }), "OpenAI answered 429 (project_spend_limit_exceeded)"],
     ["a code that nobody knows", () => Response.json({ error: { code: "Fix the login" } }, { status: 400 }), "OpenAI answered 400"],
     ["an answer without a form", () => new Response("<html>", { status: 502 }), "OpenAI answered 502"],
     ["another form", () => Response.json({ status: "incomplete", output: [] }), "OpenAI's answer had another form"],

@@ -76,7 +76,10 @@ const ResponseSchema = z.object({
     .min(1),
 });
 
-const REASONS = new Set(["insufficient_quota", "invalid_api_key", "model_not_found", "rate_limit_exceeded", "account_deactivated", "billing_hard_limit_reached"]);
+/** Those of https://developers.openai.com/api/docs/guides/error-codes that say what somebody has to do, and the older ones. */
+const REASONS = new Set(["credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
+  "organization_usage_limit_exceeded", "slow_down", "insufficient_quota", "invalid_api_key", "model_not_found", "rate_limit_exceeded",
+  "account_deactivated", "billing_hard_limit_reached"]);
 const said = new Map<string, number>();
 /** Without a title the app names the chat by its opening words, so nobody would notice that the service is down. One line for each
  * reason in ten minutes: OpenAI's status and one of its known codes, never its words, the prompt or the key. */
