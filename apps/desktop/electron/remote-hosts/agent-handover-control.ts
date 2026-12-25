@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { AgentHandover } from "@zeros/protocol/agent-handover";
+import { agentModelMissing, type AgentHandover } from "@zeros/protocol/agent-handover";
+import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { RemoteAgentUpdateSchema, remoteUpdateText, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { automationAllowing, HostAutomationSchema, type HandoverWay } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
@@ -223,6 +224,14 @@ export class AgentHandoverControl {
     const workspaceId = to.kind === "chat" ? to.chat.workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
     const [operation, destination] = workspaceId !== null ? ["agent.handover", { kind: "workspace" as const, hostId, workspaceId }]
       : ["agent.handoverApart", { kind: "repository" as const, hostId, repositoryId: (to as { projectId: string }).projectId }];
+    let model: string | undefined;
+    // An older computer would take its default for a model that it doesn't have, whatever the person had agreed to.
+    if (!agreed && to.kind === "new-chat" && to.model) {
+      const list = await this.deps.hosts.read(hostId, "agents.list", undefined, { models: true }).catch(() => null);
+      const has = (list?.ok && (list.result as RemoteAgentsList).agents.find(row => row.provider === to.provider)?.models) || [];
+      model = has.find(({ id }) => id === to.model)?.name;
+      if (has.length && !model) return failed(agentModelMissing(AGENT_PROVIDERS[to.provider].name, `on ${name}`, to.model, has.map(({ id }) => id)));
+    }
     const ask = async (yes: boolean): Promise<Answered> => {
       const reply = await this.deps.hosts.operate(hostId, operation, destination, { handover, agreed: yes, ...(carried && { carried }) });
       if (!reply.ok) return reply;
@@ -241,7 +250,7 @@ export class AgentHandoverControl {
     if (!reply.ok) return reply.error ? failed(reply.error.message) : ["not-connected", "feature-off", "revalidating"].includes(reply.reason!) ? offline
       : failed(`${name} didn't take this work (${reply.reason}).`);
     const { result } = reply;
-    return result.state === "refused" ? result : result.state === "ask" ? { ...result, computer: name, repository: to.kind === "chat" ? null : host.labels[to.projectId] ?? to.projectId }
+    return result.state === "refused" ? result : result.state === "ask" ? { ...result, computer: name, repository: to.kind === "chat" ? null : host.labels[to.projectId] ?? to.projectId, ...(model && { model }) }
       : { ...result, computer: name };
   }
 

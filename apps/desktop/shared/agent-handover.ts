@@ -60,8 +60,9 @@ const reachedAt = reached.extend({ organizationId: uuid.optional() });
 export const HandoverAnswerSchema = z.union([z.strictObject({ state: z.literal("ask") }), z.strictObject({ state: z.literal("refused"), reason: refusal }), reached]);
 const sent = z.discriminatedUnion("state", [
   /** `repository`: its name there, for a new chat. `owner`: the organization in Cloud that it goes to. `always`: the name of the
-   * project for which the person can let that computer take work without a question from now on. */
-  z.strictObject({ state: z.literal("ask"), computer: z.string(), repository: z.string().nullable(), owner: z.string().optional(), always: z.string().min(1).optional() }),
+   * project for which the person can let that computer take work without a question from now on. `model`: what that computer calls
+   * the one that was named. */
+  z.strictObject({ state: z.literal("ask"), computer: z.string(), repository: z.string().nullable(), owner: z.string().optional(), always: z.string().min(1).optional(), model: z.string().optional() }),
   z.strictObject({ state: z.literal("refused"), reason: refusal }),
   /** The computer or this app said no before anything began. */
   z.strictObject({ state: z.literal("failed"), message: z.string() }),
@@ -95,15 +96,16 @@ export function handoverFrom({ lead, from, ...rest }: AgentHandoverDraft, person
 }
 
 /** `repository`: where a new chat goes. `chat`: the name of one that is there, when it got one. `owner`: the organization in
- * Cloud it belongs to, where that isn't the person themselves. `mode`: the asking chat's. */
-export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; owner?: string | undefined; mode?: string | undefined; always?: string | undefined; draft: Pick<AgentHandoverDraft, "to" | "text"> }
+ * Cloud it belongs to, where that isn't the person themselves. `mode`: the asking chat's. `model`: the name that the place which
+ * runs it has for the model. */
+export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; owner?: string | undefined; mode?: string | undefined; always?: string | undefined; model?: string | undefined; draft: Pick<AgentHandoverDraft, "to" | "text"> }
 /** `always`: the name of the choice between the two, where the card offers it. */
 export interface HandoverQuestion { computer: string; title: string; text: string; details: string[]; always?: string }
 /** What the person reads before they say yes: who asks is the chat itself; where, which agent, model and effort, and whose sign-in pays. */
-export function handoverQuestion({ computer, repository, chat, owner, mode, always, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string, modelName: (provider: string, id: string) => string | undefined = () => undefined): HandoverQuestion {
+export function handoverQuestion({ computer, repository, chat, owner, mode, always, model, draft: { to, text } }: HandoverAsk, agentName: (id: string) => string, modelName: (provider: string, id: string) => string | undefined = () => undefined): HandoverQuestion {
   const at = repository ? ` in ${repository}` : "", whose = owner ? ` · ${owner}` : "", cloud = (to.kind === "chat" ? to.chat : to.at).at === "cloud";
   const details = to.kind === "chat" ? [`${chat ? `In the chat “${chat}”` : "In an earlier chat"}${whose}`]
-    : [[agentName(to.provider), to.model ? (modelName(to.provider, to.model) ?? to.model).replace(/^claude\s+/i, "") : "Default model", modelSettingsText({ effort: to.effort ?? undefined })].filter(Boolean).join(" · "), `${to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`}${whose}`];
+    : [[agentName(to.provider), to.model ? (model ?? modelName(to.provider, to.model) ?? to.model).replace(/^claude\s+/i, "") : "Default model", modelSettingsText({ effort: to.effort ?? undefined })].filter(Boolean).join(" · "), `${to.workspace.kind === "new" ? `New workspace${at}${to.workspace.baseBranch ? `, from ${to.workspace.baseBranch}` : ""}` : `Existing workspace${at}`}${whose}`];
   // A chat in Cloud has a machine of its own and asks nobody there. Here the person's chat may ask for every step, and "Always"
   // holds for their chats that do.
   const alone = cloud && (mode !== "full" || !!always) && !(to.kind === "new-chat" && to.mode === "plan");

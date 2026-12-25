@@ -1831,6 +1831,9 @@ describe("work for another computer", () => {
     // The model is what costs the person money: by its name where Zeros has one, and never left out.
     const model = (model: string | null, effort: string | null = null) => handoverQuestion({ ...question, draft: { ...question.draft, to: { ...question.draft.to, model, effort } as never } }, () => "Claude", catalogModelName).details[0];
     expect(["claude-haiku-5-5", "brand-new-1", null].map(id => model(id))).toEqual(["Claude · Haiku 5.5", "Claude · brand-new-1", "Claude · Default model"]);
+    // That computer's own name comes first, and a short word stays as it came.
+    expect(handoverQuestion({ ...question, model: "Haiku there", draft: { ...question.draft, to: { ...question.draft.to, model: "claude-haiku-5-5" } as never } }, () => "Claude", catalogModelName).details[0]).toBe("Claude · Haiku there · Low");
+    expect(model("haiku")).toBe("Claude · haiku");
     // So does how long it thinks, when the agent chose that.
     expect([model("claude-opus-5-5", "max"), model(null, "xhigh")]).toEqual(["Claude · Opus 5.5 · Max", "Claude · Default model · Extra High"]);
   });
