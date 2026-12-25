@@ -112,6 +112,16 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await expect.poll(order).toBe("copy,heading,action");
   await expect.poll(() => version("home-heading")).toBe(together);
   check("and undo and redo put all of them in their place", true);
+  await page.keyboard.press("Control+z");
+  await saved("home-heading", together);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(700);
+  check("and an undo that overtakes the save", await order() === "heading,action,copy", await order());
+  const undone = await version("home-heading");
+  await page.keyboard.press("Control+Shift+z");
+  await expect.poll(order).toBe("copy,heading,action");
+  await saved("home-heading", undone);
   await shot("2-two");
 
   await select("home-copy");
