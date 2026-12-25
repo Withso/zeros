@@ -494,14 +494,19 @@ export class RemoteHostsService {
       const { placement: _, profileId: _profile, deviceId: _device, grantEpoch: _epoch, pairingId: _pairing, bindingGeneration: _binding, ...attachment } = scope;
       return this.openPromptQueue(caller, () => this.generation === generation ? attachment : undefined);
     },
-    unqueue: async ({ hostId, workspaceId, chatId }, operationId) => {
-      const caller = this.ownerCaller();
-      return caller ? this.operate(caller, hostId, "AGENT_UNQUEUE", { kind: "workspace", hostId, workspaceId }, { chatId, operationId }) : refuse("feature-off");
-    },
+    unqueue: ({ hostId, workspaceId, chatId }, operationId) => this.promptOperation(hostId, "AGENT_UNQUEUE", { kind: "workspace", hostId, workspaceId }, { chatId, operationId }),
+    change: ({ hostId, workspaceId, chatId }, replaces, text) => this.promptOperation(hostId, "AGENT_PROMPT", { kind: "workspace", hostId, workspaceId }, { chatId, prompt: text, replaces }),
+    // Its computer takes the waiting message's own words and files, whatever is said here.
+    steer: ({ hostId, workspaceId, chatId }, replaces, turnId) => this.promptOperation(hostId, "AGENT_STEER", { kind: "workspace", hostId, workspaceId }, { chatId, turnId, prompt: "Send now", replaces }),
     changed: (chat, view) => { this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view }); },
   });
 
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
+
+  private async promptOperation(hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<RemoteCallResult & { operationId?: string }> {
+    const caller = this.ownerCaller();
+    return caller ? this.operate(caller, hostId, operation, destination, params) : refuse("feature-off");
+  }
 
   private ownerCaller(): RemoteHostsCaller | null {
     return this.owner && { contents: this.owner.contents, document: this.owner.document, appWindow: true };

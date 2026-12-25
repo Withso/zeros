@@ -24,7 +24,6 @@ import { onLocalNavigation, resolveLocalLinkScheme } from "../platform/local-lin
 import { cloudScopedId, cloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
-import { setInternalFeatureEnabled } from "../features/settings/internal-features";
 import { cloudV2Document, CloudV2WorkspaceSchema } from "../platform/cloud-v2";
 import { TooltipProvider } from "../shared/ui/primitives";
 import { Toaster } from "../shared/ui/primitives/elements/toast";
@@ -50,8 +49,7 @@ restoreCloudWorkspaceCatalog([cloudV2Document(CloudV2WorkspaceSchema.parse({ id:
   capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["claude"] } }))]);
 /** The app's own start, so that the page knows its computers as the app does. */
 const hosts = [{ hostId: TOWER, name: "tower", hostKeyFingerprint: "SHA256:tower", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected: true, state: null, grant: { repositories: {} }, pairing: "a".repeat(32), savesHistory: true }];
-acceptOrganizationSnapshot({ user: { id: "33333333-3333-4333-8333-333333333333", email: "fixture@example.test", displayName: "Arun", staffRole: "developer" }, organizations: [], teams: [] });
-setInternalFeatureEnabled("remoteWorkspaces", true);
+acceptOrganizationSnapshot({ user: { id: "33333333-3333-4333-8333-333333333333", email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
 startRemoteWorkspaces({ active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ({ ok: true, result: { active: [], pending: [] } }) },
   // What this device kept of tower: one workspace and a chat in it.
   commands: { list: async () => ({ enabled: true, hosts }), operations: async () => ({ ok: false }), history: async (action: { do: string }) => action.do === "list" ? { ok: true, result: { chats: [{ hostId: TOWER, workspaceId: target.workspaceId, chatId: THERE,

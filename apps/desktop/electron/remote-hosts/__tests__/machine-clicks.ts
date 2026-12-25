@@ -73,7 +73,7 @@ export function machineClicks(page: Page) {
     },
     async approve() {
       const card = seen(page.locator("[data-permission-card]"));
-      await card.getByRole("button", { name: /Approve once/ }).click({ timeout: 40_000 });
+      await card.getByRole("button", { name: /^(Approve once|Yes)\b/ }).click({ timeout: 40_000 });
       await card.waitFor({ state: "hidden" });
     },
     async send(text: string) {

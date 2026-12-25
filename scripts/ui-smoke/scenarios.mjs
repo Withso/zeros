@@ -346,6 +346,7 @@ export const scenarioRegistry = [
   ),
   fresh("message-hover", "message-hover", "runMessageHoverSmoke", 1100, 900),
   fresh("agents-tab", "agents-tab", "runAgentsTabSmoke", 1300, 900),
+  fresh("running-chats", "running-chats", "runRunningChatsSmoke", 600, 400),
   shared("customize", "customize", "runCustomizeSmoke"),
   shared("customize-redesign", "customize-redesign", "runCustomizeRedesignSmoke"),
   fresh("customize-redesign-narrow", "customize-redesign", "runCustomizeRedesignNarrowSmoke", 1000, 700),

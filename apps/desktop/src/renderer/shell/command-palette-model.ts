@@ -720,13 +720,13 @@ export function paletteWorkspacesForOwner(
 
 /** The sidebar's rows on other computers that the window hasn't opened yet: it knows only the opened ones as workspaces. */
 export function unopenedMachineWorkspaces(
-  rows: readonly { key: string; label: string; updatedAt: number | null; repository: { name: string } }[],
+  rows: readonly { key: string; label: string; updatedAt: number | null; archivedAt?: number; repository: { name: string } }[],
   opened: readonly Pick<Workspace, "id">[],
 ): { workspace: Workspace; repository: string }[] {
   const known = new Set(opened.map((workspace) => workspace.id));
-  return rows.flatMap(({ key, label, updatedAt, repository }) => {
+  return rows.flatMap(({ key, label, updatedAt, archivedAt = null, repository }) => {
     const target = known.has(key) ? null : parseRemoteWorkspaceKey(key);
-    return target ? [{ workspace: { ...remoteWorkspaceRow(target, { branch: "", title: label }), lastActiveAt: updatedAt }, repository: repository.name }] : [];
+    return target ? [{ workspace: { ...remoteWorkspaceRow(target, { branch: "", title: label }), lastActiveAt: updatedAt, archivedAt }, repository: repository.name }] : [];
   });
 }
 

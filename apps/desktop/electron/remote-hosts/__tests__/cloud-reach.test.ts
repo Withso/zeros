@@ -9,10 +9,10 @@ import { RemoteHostsService } from "../service";
 import { fakeOverdue, fakePairedHost, fakeReconnects } from "./fake-host";
 
 const OWNER = { contents: 1, document: 0, appWindow: true }, identity = { account: randomUUID(), session: "session-1" };
-/** The app's start as main has it: the role is read once, then a window turns other places on. `unread`: that reading failed. */
-async function start(role: string | null | "unread", computers: "none" | "this" = "none") {
+/** The app's start as main has it: Zeros is asked once, then a window turns other places on. `unread`: that reading failed. */
+async function start(may: boolean | "unread", computers: "none" | "this" = "none") {
   const fetch = vi.fn(async () => Response.json({ organizations: [{ id: randomUUID(), name: "Acme", personal: false, agents: ["claude"], projects: [{ projectId: "acme/web", name: "web" }] }] })), told: boolean[] = [];
-  const entitlements = new RemoteHostsEntitlements({ api: () => "https://api.example.test", lookup: async () => { if (role === "unread") throw new Error("offline"); return { accountId: identity.account, staffRole: role }; } });
+  const entitlements = new RemoteHostsEntitlements({ api: () => "https://api.example.test", lookup: async () => { if (may === "unread") throw new Error("offline"); return { accountId: identity.account, remoteMachines: may }; } });
   const control: AgentHandoverControl = new AgentHandoverControl({
     hosts: { list: () => service.handoverHosts().list() } as never, cloud: new CloudHandovers(machineRequest({ token: async () => "token", base: () => "https://api.example.test", fetch })),
     entitled: () => entitlements.entitled(identity), any: any => { told.push(any); }, person: () => ({ accountId: identity.account, name: null }), computerId: () => randomUUID(), write: () => true });
@@ -27,15 +27,15 @@ async function start(role: string | null | "unread", computers: "none" | "this" 
 }
 
 describe("an app that starts", () => {
-  it.each([[null, "none"], ["support", "none"], ["unread", "none"], ["unread", "this"]] as const)("asks Zeros nothing about Cloud with the role %s and %s of its computers there", async (role, computers) => {
-    const { fetch, control, reason } = await start(role, computers);
-    expect(reason).toBe(role === "unread" ? "entitlement-unknown" : "not-entitled");
+  it.each([[false, "none"], ["unread", "none"], ["unread", "this"]] as const)("asks Zeros nothing about Cloud with the answer %s and %s of its computers there", async (may, computers) => {
+    const { fetch, control, reason } = await start(may, computers);
+    expect(reason).toBe(may === "unread" ? "entitlement-unknown" : "not-entitled");
     await control.receive({ type: "handover.request", requestId: randomUUID(), action: "computers" });
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("asks once with the role, and then agents hear of Cloud", async () => {
-    const { fetch, told } = await start("developer");
+  it("asks once somebody may, and then agents hear of Cloud", async () => {
+    const { fetch, told } = await start(true);
     expect(fetch.mock.calls.map(([url]: unknown[]) => url)).toEqual(["https://api.example.test/v1/cloud-v2/agent-handovers/places"]);
     expect(told.at(-1)).toBe(true);
   });

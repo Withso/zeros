@@ -124,6 +124,7 @@ const originalOrder = [
   "composer-attachments",
   "message-hover",
   "agents-tab",
+  "running-chats",
   "customize",
   "customize-redesign",
   "customize-redesign-narrow",

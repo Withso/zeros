@@ -123,6 +123,7 @@ import {
   isRecoverable,
   type AgentFailure,
 } from "../../platform/bridge/failure";
+import { createRunningChatAdoption } from "./adopt-running-chats";
 import { permissionPolicyOption } from "./policies";
 import {
   agentModeForPermission,
@@ -915,6 +916,26 @@ export function AgentSessionsProvider({
     const unsubPromptReceipts = typeof receipts.onCloudPromptReceipts === "function"
       ? receipts.onCloudPromptReceipts(event => cloudPrompts.promptReceipts(event)) : () => {};
 
+    const adoption = createRunningChatAdoption({
+      attached: (chatId, executionId) => {
+        const slot = useSessionsStore.getState().sessions[chatId];
+        return (slot?.executionId ?? slot?.sessionId) === executionId || ensureInFlightRef.current.has(chatId) || sendingChatsRef.current.has(chatId);
+      },
+      chat: (chatId) => {
+        const chat = useWorkspaceStore.getState().chats.find((c) => c.id === chatId);
+        return chat && !isCloudWorkspace(chat.folder) && !parseCloudScopedId(chatId) ? chat : null;
+      },
+      adopt: async (chat) => {
+        const agentId = chat.agentId!;
+        // Nobody has opened it: what is saved of it is read then, with its beginning, and until then its words stay out of memory.
+        if (!useSessionsStore.getState().sessions[chat.id]) useSessionsStore.getState().setSession(chat.id, { ...BLANK, transcriptState: "cold" });
+        return await loadIntoChatRef.current?.(chat.id, agentId, (chat.providerBinding?.providerId === agentId ? chat.providerBinding : null) ??
+          (chat.sessionId ? legacyProviderBinding(agentId, chat.sessionId) : null),
+        { agentName: chat.agentName ?? agentId, cwd: chat.folder, env: envForChat(chat, useSessionsStore.getState().sessions[chat.id]?.initialize), adoptOnly: true }) ?? false;
+      },
+    });
+    const unsubChats = useWorkspaceStore.subscribe((next, previous) => { if (next.chats !== previous.chats) adoption.chatsChanged(); });
+
     const unsubUpdate = bridge.on("AGENT_SESSION_UPDATE", (raw) => {
       cloudPrompts.observe(raw);
       const msg = raw as AgentSessionUpdateMessage;
@@ -973,6 +994,8 @@ export function AgentSessionsProvider({
         ];
       const sourceExecution =
         msg.notification.executionId ?? msg.notification.sessionId;
+      if (msg.chatId && msg.agentId && msg.notification.update.sessionUpdate === "turn_state")
+        adoption.turn(msg.chatId, msg.agentId, sourceExecution, msg.notification.update.state);
       const writesLost = claudeSessionWritesLostToast(
         msg.notification.update as { sessionUpdate?: string; code?: string; at?: number },
         sourceExecution,
@@ -1258,6 +1281,7 @@ export function AgentSessionsProvider({
       // bridge swap on engine respawn) doesn't drop final permission
       // prompts or exit events that the next listener can't observe.
       scheduler.flushNow();
+      unsubChats();
       unsubUpdate();
       unsubCreated();
       unsubLoaded();
@@ -6684,14 +6708,16 @@ export function AgentSessionsProvider({
           if (cancelled) closeLateExecution(agentId, executionId);
           return true;
         }
+        // A Local turn can end, or the next one begin, while the mode was on its way.
+        const promptActive = cloud ? resp.promptActive === true : boundSlot?.activeTurnStartedAt != null;
         getStore().patchSession(chatId, {
-          status: loadedSessionStatus(resp.promptActive === true),
+          status: loadedSessionStatus(promptActive),
         });
         refreshModelCatalog(chatId);
         // Recovery drain (same reasoning as ensureSession): a send parked while
         // this chat was reconnecting flushes now that loadSession restored it to
         // ready. Self-gated + lock-guarded inside drainNextQueued.
-        if (resp.promptActive !== true) {
+        if (!promptActive) {
           drainNextQueued(chatId);
           if (
             takePrebindDirty(
