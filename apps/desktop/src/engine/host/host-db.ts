@@ -1463,6 +1463,72 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'Going back stays in the record'); END;
     `,
   },
+  {
+    version: 39,
+    name: "files that came with a message",
+    sql: `
+      -- The files themselves lie in their workspace, below .context/attachments/.
+      CREATE TABLE host_attachments (
+        attachment_id      TEXT PRIMARY KEY CHECK (attachment_id = lower(attachment_id)),
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        sender_account     TEXT CHECK (sender_account = lower(sender_account)),
+        sender_controller  TEXT NOT NULL,
+        -- As people see it, and as the disk has it.
+        name               TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 255),
+        file               TEXT NOT NULL CHECK (length(file) BETWEEN 1 AND 81),
+        mime_type          TEXT NOT NULL CHECK (length(mime_type) BETWEEN 3 AND 128),
+        size               INTEGER NOT NULL CHECK (size BETWEEN 0 AND 100000000),
+        digest             TEXT NOT NULL CHECK (length(digest) = 64),
+        -- 1 once the whole file is there.
+        placed             INTEGER NOT NULL DEFAULT 0 CHECK (placed IN (0, 1)),
+        -- Since when no message names it. NULL: one does.
+        unsent_since       INTEGER
+      ) WITHOUT ROWID;
+      CREATE INDEX host_attachments_workspace ON host_attachments (workspace_id);
+      -- One file can belong to more than one message: to the one that was taken back, and to the one that replaced it.
+      CREATE TABLE host_prompt_attachments (
+        operation_id  TEXT NOT NULL CHECK (operation_id = lower(operation_id)),
+        position      INTEGER NOT NULL CHECK (position >= 0),
+        attachment_id TEXT NOT NULL REFERENCES host_attachments(attachment_id),
+        PRIMARY KEY (operation_id, position),
+        UNIQUE (operation_id, attachment_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX host_prompt_attachments_file ON host_prompt_attachments (attachment_id);
+      -- Such a message can have no words. Otherwise as versions 21 and 35 made it: SQLite can't change a column's check.
+      CREATE TABLE host_prompt_queue_39 (
+        operation_id        TEXT PRIMARY KEY REFERENCES host_prompt_states(operation_id),
+        workspace_id        TEXT NOT NULL,
+        binding_generation  INTEGER NOT NULL CHECK (binding_generation > 0),
+        repository_id       TEXT NOT NULL,
+        native_workspace_id TEXT NOT NULL,
+        chat_id             TEXT NOT NULL,
+        position            INTEGER NOT NULL,
+        grant_epoch         INTEGER NOT NULL CHECK (grant_epoch > 0),
+        mode_id             TEXT,
+        model_id            TEXT,
+        prompt              TEXT NOT NULL CHECK (length(CAST(prompt AS BLOB)) <= 100000),
+        turn_id             TEXT UNIQUE,
+        effort              TEXT,
+        speed               TEXT CHECK (speed IN ('fast', 'ultrafast'))
+      ) WITHOUT ROWID;
+      INSERT INTO host_prompt_queue_39 SELECT * FROM host_prompt_queue;
+      DROP TABLE host_prompt_queue;
+      ALTER TABLE host_prompt_queue_39 RENAME TO host_prompt_queue;
+      CREATE UNIQUE INDEX host_prompt_queue_order ON host_prompt_queue
+        (workspace_id, binding_generation, chat_id, position) WHERE turn_id IS NULL;
+      CREATE UNIQUE INDEX host_prompt_queue_running ON host_prompt_queue
+        (workspace_id, binding_generation, chat_id) WHERE turn_id IS NOT NULL;
+      CREATE TRIGGER host_prompt_queue_fixed BEFORE UPDATE ON host_prompt_queue
+        WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.workspace_id IS NOT OLD.workspace_id
+          OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.repository_id IS NOT OLD.repository_id
+          OR NEW.native_workspace_id IS NOT OLD.native_workspace_id OR NEW.chat_id IS NOT OLD.chat_id
+          OR NEW.grant_epoch IS NOT OLD.grant_epoch OR NEW.mode_id IS NOT OLD.mode_id OR NEW.model_id IS NOT OLD.model_id
+          OR NEW.effort IS NOT OLD.effort OR NEW.speed IS NOT OLD.speed
+          OR NEW.prompt IS NOT OLD.prompt OR (OLD.turn_id IS NOT NULL AND NEW.turn_id IS NOT OLD.turn_id)
+        BEGIN SELECT RAISE(ABORT, 'A waiting message keeps what was sent'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

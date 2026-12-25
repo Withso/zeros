@@ -142,3 +142,14 @@ it("saves what goes with it in the same step, or nothing", () => {
   rewinds.take(id(701), chat, { from: second, ...reached }, ME, along("Kept"));
   expect([names.all(), take(second)]).toEqual([["Kept"], "gone"]);
 });
+
+it("tells which message stands at a number of this chat, and nothing of another's", () => {
+  const { rewinds, turn, take } = record();
+  turn(101, "first"); const second = turn(102, "second"), message = rewinds.messageAt(chat, second);
+  expect(message).toBe(id(901));
+  for (const other of [{ workspaceId: id(9) }, { chatId: id(9) }, { bindingGeneration: 2 }]) expect(rewinds.messageAt({ ...chat, ...other }, second)).toBeNull();
+  expect(rewinds.messageAt(chat, second + 1)).toBeNull();
+  // Somebody who was a moment later hears that the chat isn't as they knew it, not that a file is missing.
+  take(second);
+  expect(rewinds.messageAt(chat, second)).toBe(message);
+});

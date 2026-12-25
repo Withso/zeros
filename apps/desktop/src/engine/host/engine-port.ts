@@ -9,6 +9,7 @@ import { accountShell } from "./account-shell";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostSpaces } from "./spaces";
 import { HostCheckoutArchive } from "./checkout-archive";
+import { HostCheckoutAttachments } from "./checkout-attachments";
 import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { firstMode, hostModes } from "./session-modes";
@@ -225,6 +226,7 @@ export class RealHostEnginePort implements HostEnginePort {
   private readonly signIns: HostSignIns | null;
   private readonly installs: HostInstalls | null;
   readonly checkouts: HostCheckoutArchive;
+  readonly attachments: HostCheckoutAttachments;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -298,6 +300,13 @@ export class RealHostEnginePort implements HostEnginePort {
       ]),
     });
     this.uploads = profile ? new HostCheckoutUploads(path.join(profile, "uploads"), now) : null;
+    this.attachments = new HostCheckoutAttachments({
+      uploads: this.uploads,
+      proven: async ({ nativeWorkspaceId, repositoryId: repository }) => {
+        const proof = await this.ownedCheckout(nativeWorkspaceId, repository, true);
+        return proof && { root: proof.path, owned: () => this.stillOwned(proof), current: () => this.stillInPlace(proof) };
+      },
+    });
     this.provider = new FixtureProvider((event: FixtureEvent) => {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
       else if (event.kind === "done") emit({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });

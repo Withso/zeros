@@ -1,5 +1,6 @@
 import { getWorkspaceMeta, listWorkspaces, setWorkspaceMeta } from "../git/state";
 import { HostArchives } from "./archives";
+import { HostAttachments } from "./attachments";
 import { HostScripts } from "./scripts";
 import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
@@ -427,6 +428,7 @@ export function composeHostServices(
   if (github && detector) github.standing.onAccess = (name, token) => detector.setSource?.(name, [token]);
   const adapter: HostAdapter = sink.adapter = new HostAdapter({
     update, archives,
+    attachments: port instanceof RealHostEnginePort ? new HostAttachments(db, port.attachments, bindings, now) : undefined,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
     scripts,
     ...(access ? { access } : {}),
