@@ -821,7 +821,7 @@ export const designFoundationCache =
 export const designFramePreparation = new DesignFramePreparation({
   snapshot: (workspaceId) => designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data,
   publish: (workspaceId, snapshot) => {
-    designWorkspaceSnapshotCache.setData(workspaceId,
+    designWorkspaceSnapshotCache.patchData(workspaceId,
       stabilizeDesignWorkspaceSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data, snapshot));
     queueAdmittedDesignWorkspaceBootSnapshot(workspaceId, designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data);
   },
@@ -911,7 +911,7 @@ async function refreshDesignStyleStatus(workspaceId: string): Promise<void> {
   if (latest.data !== current || latest.invalidationVersion !== started.invalidationVersion ||
     pendingLocalMutationByWorkspace.has(workspaceId)) return;
   if (!next || !sameDesignStyleInputs(current, next)) return revalidate();
-  designWorkspaceSnapshotCache.setData(workspaceId, {
+  designWorkspaceSnapshotCache.patchData(workspaceId, {
     ...current,
     styleSources: next.styleSources,
     styleSourceErrors: next.styleSourceErrors,
@@ -1483,6 +1483,7 @@ export function observeDesignDirectory(workspaceId: string, snapshot: DesignWork
 function publishDesignWorkspaceSnapshot(
   workspaceId: string,
   next: DesignWorkspaceSnapshotWire,
+  { partial = false } = {},
 ): DesignWorkspaceSnapshotWire {
   const previous = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
   next = projectDesignMutationSnapshot(previous, next);
@@ -1491,7 +1492,8 @@ function publishDesignWorkspaceSnapshot(
   }
   const retained = applyRetainedRuntimeAuditViolations(workspaceId, next);
   const stable = stabilizeDesignWorkspaceSnapshot(previous, retained);
-  designWorkspaceSnapshotCache.setData(workspaceId, stable);
+  if (partial) designWorkspaceSnapshotCache.patchData(workspaceId, stable);
+  else designWorkspaceSnapshotCache.setData(workspaceId, stable);
   // Pages the engine no longer matches stay visible as last confirmed while a
   // replacement read fetches them.
   if (stable.preparation?.stalePages?.length) designWorkspaceSnapshotCache.invalidate(workspaceId);
@@ -1521,7 +1523,7 @@ function lintWrittenDesignFrames(workspaceId: string, retried = false): void {
     if (!asked?.preparation || !asked.directoryId || !pending.size || started.loading || started.refreshing) return;
     if (!getActiveBridge()?.supportsEngineCapability?.(DESIGN_FRAMES_LINT_CAPABILITY, workspaceId)) {
       const { lintPending: _pending, ...preparation } = asked.preparation;
-      designWorkspaceSnapshotCache.setData(workspaceId, { ...asked, preparation });
+      designWorkspaceSnapshotCache.patchData(workspaceId, { ...asked, preparation });
       return;
     }
     const wanted = asked.frames.flatMap((frame) => pending.has(frame.file) && frame.sourceVersion
@@ -1557,7 +1559,7 @@ function lintWrittenDesignFrames(workspaceId: string, retried = false): void {
     const lintPending = current.preparation.lintPending?.filter((file) => !settled.has(file)) ?? [];
     const checkedFiles = current.lint.checkedFiles.filter((file) => linted.has(file) || !settled.has(file));
     const { lintPending: _pending, ...preparation } = current.preparation;
-    designWorkspaceSnapshotCache.setData(workspaceId, stabilizeDesignWorkspaceSnapshot(current, { ...current,
+    designWorkspaceSnapshotCache.patchData(workspaceId, stabilizeDesignWorkspaceSnapshot(current, { ...current,
       lint: withSourceLintRows({ ...current.lint, checkedFiles }, linted, replies.flatMap((reply) => reply?.violations ?? [])),
       preparation: { ...preparation, ...(lintPending.length ? { lintPending } : {}) } }));
     if (lintPending.length && !waits) lintWrittenDesignFrames(workspaceId, retried);
@@ -1572,6 +1574,23 @@ export function primeDesignWorkspaceSnapshot(
   snapshot: DesignWorkspaceSnapshotWire,
 ): DesignWorkspaceSnapshotWire {
   return publishDesignWorkspaceSnapshot(workspaceId, snapshot);
+}
+
+/** Rows the engine accepted for this source version hold while the canvas shows
+ * it, however often the page was read meanwhile. Its runtime reports them once. */
+function publishPreparedFrameAudit({ workspaceId, frame, sourceVersion, directoryId, violations }: {
+  workspaceId: string; frame: string; sourceVersion: string; directoryId: string | undefined;
+  violations: DesignWorkspaceSnapshotWire["lint"]["violations"];
+}): void {
+  const current = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+  if (!current?.preparation || current.directoryId !== directoryId ||
+    !preparedDesignSnapshot(current)?.frames.some((row) => row.file === frame && row.sourceVersion === sourceVersion)) return;
+  retainedRuntimeAuditByFrame.delete(runtimeAuditFrameKey(workspaceId, frame));
+  const next: DesignWorkspaceSnapshotWire = { ...current, lint: { ...current.lint,
+    violations: [...current.lint.violations.filter((row) => row.file !== frame || !RUNTIME_AUDIT_RULE_IDS.has(row.ruleId)), ...violations],
+  } };
+  // An unchanged audit would still notify every subscriber of the cache.
+  if (stabilizeDesignWorkspaceSnapshot(current, next) !== current) publishDesignWorkspaceSnapshot(workspaceId, next, { partial: true });
 }
 
 /** Replace a carried runtime audit only after the browser's exact new
@@ -1597,17 +1616,13 @@ export function reconcileDesignWorkspaceRuntimeAudit(input: {
     const persisted = await persistDesignRuntimeAuditSnapshot(input);
     if (!persisted) return;
     if (started.data?.preparation) {
-      const latest = designWorkspaceSnapshotCache.peekSnapshot(input.workspaceId);
-      if (typeof persisted !== "object" || latest.invalidationVersion !== started.invalidationVersion ||
-        latest.data?.preparation?.epoch !== started.data.preparation.epoch ||
-        !preparedDesignSnapshot(latest.data)?.frames.some((frame) => frame.file === input.frame && frame.sourceVersion === input.sourceVersion)) return;
-      const current = latest.data;
-      retainedRuntimeAuditByFrame.delete(key);
-      const next: DesignWorkspaceSnapshotWire = { ...current, lint: { ...current.lint,
-        violations: [...current.lint.violations.filter((row) => row.file !== input.frame || !RUNTIME_AUDIT_RULE_IDS.has(row.ruleId)), ...persisted.violations],
-      } };
-      // An unchanged audit would still notify every subscriber of the cache.
-      if (stabilizeDesignWorkspaceSnapshot(current, next) !== current) publishDesignWorkspaceSnapshot(input.workspaceId, next);
+      if (typeof persisted !== "object") return;
+      const { directoryId } = started.data;
+      const publish = () => publishPreparedFrameAudit({ ...input, directoryId, violations: persisted.violations });
+      const { loading, refreshing } = designWorkspaceSnapshotCache.peekSnapshot(input.workspaceId);
+      // Published now, every audit would send a read under way back to its start.
+      if (loading || refreshing) void designWorkspaceSnapshotCache.settled(input.workspaceId).then(publish);
+      else publish();
       return;
     }
     const authoritative = await designSnapshot(input.workspaceId);
@@ -3251,14 +3266,17 @@ export function designFramesChangesSupported(workspaceId: string): boolean {
  * A catalog, whole-directory or other-directory change re-reads the snapshot
  * as a Git refresh did. */
 export function applyDesignFramesChange(workspaceId: string, change: DesignFramesChange): void {
-  const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+  const { data: snapshot, loading, refreshing } = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
   if (change.all || change.catalog || !snapshot?.preparation || snapshot.directoryId !== change.directoryId) {
     invalidateDesignWorkspaceSnapshot(workspaceId);
     return;
   }
   const changed = new Set(change.frames);
   const preparation = snapshot.preparation;
-  if (!preparation.current.some((file) => changed.has(file)) && !Object.keys(preparation.errors).some((file) => changed.has(file))) return;
+  // A read under way may have seen a demanded frame before this change.
+  const overtaken = (loading || refreshing) && designFramePreparation.demands(workspaceId, change.frames);
+  if (!overtaken && !preparation.current.some((file) => changed.has(file)) &&
+    !Object.keys(preparation.errors).some((file) => changed.has(file))) return;
   // A local edit's receipt owns the next generation of its own frames.
   const mutation = pendingLocalMutationByWorkspace.get(workspaceId);
   if (mutation) {
@@ -3267,7 +3285,7 @@ export function applyDesignFramesChange(workspaceId: string, change: DesignFrame
   }
   // Source changed outside Zeros: its lint rows come with the re-preparation.
   const relint = [...new Set([...(preparation.relint ?? []), ...preparation.current.filter((file) => changed.has(file))])];
-  designWorkspaceSnapshotCache.setData(workspaceId, { ...snapshot, preparation: { ...preparation,
+  designWorkspaceSnapshotCache.patchData(workspaceId, { ...snapshot, preparation: { ...preparation,
     ...(relint.length ? { relint } : {}),
     current: preparation.current.filter((file) => !changed.has(file)),
     errors: Object.fromEntries(Object.entries(preparation.errors).filter(([file]) => !changed.has(file))) } });
