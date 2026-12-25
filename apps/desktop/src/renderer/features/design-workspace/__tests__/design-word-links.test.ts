@@ -21,7 +21,7 @@ const find = (text: DesignStyledText, words: string) => {
   const start = designRunsText(text.runs).indexOf(words);
   return { start, end: start + words.length };
 };
-const link = (text: DesignStyledText, words: string, address: string, color?: string) => linkDesignWords(text, find(text, words), address, color);
+const link = (text: DesignStyledText, words: string, address: string, color?: string) => linkDesignWords(text, find(text, words), address, color ? { color } : {});
 const color = (text: DesignStyledText, words: string, value: string) =>
   styleDesignWords(text, base, find(text, words), { property: "color", to: { value, painted: value } });
 const underline = (text: DesignStyledText, words: string) =>
@@ -84,6 +84,18 @@ describe("links on single words", () => {
     const plain = underline(text, "two three");
     expect(html(plain)).toBe(`One <a href="${NORTH}" style="color: inherit; text-decoration: none">two three</a>`);
     expect(html(underline(plain, "two three"))).toBe(`One <a href="${NORTH}" style="color: inherit; text-decoration: underline">two three</a>`);
+  });
+
+  it("stays one link where some of its words get what the words around it have, or another look than theirs", () => {
+    const styles = { b: { color: "blue", fontWeight: "700" }, l: { ...LINE, color: "blue" } };
+    const around = `<b data-oid="b" style="color: blue">big `, own = `<a data-oid="l" href="${NORTH}" style="color: blue">`, text = open(`${around}${own}our plan</a></b>`, styles);
+    expect(html(color(text, "our", "black"))).toBe(`${around}${own}<span style="color: black">our</span> plan</a></b>`);
+    expect(html(color(text, "big our", "black"))).toBe(`<b>big </b><b data-oid="b" style="color: blue">${own}<span style="color: black">our</span> plan</a></b>`);
+    const plain = `<a data-oid="l" href="${NORTH}">`;
+    expect(html(color(open(`${around}${plain}our plan</a></b>`, { b: styles.b, l: LINE }), "plan", "black"))).toBe(`${around}${plain}our <span style="color: black">plan</span></a></b>`);
+    const regular = open(`<b data-oid="b">big ${plain}our plan</a></b>`, { b: { fontWeight: "700" }, l: LINE });
+    expect(html(styleDesignWords(regular, base, find(regular, "our"), { property: "font-weight", to: { value: "400", painted: "400" } })))
+      .toBe(`<b data-oid="b">big ${plain}<span style="font-weight: 400">our</span> plan</a></b>`);
   });
 
   it("knows where a link ends", () => {

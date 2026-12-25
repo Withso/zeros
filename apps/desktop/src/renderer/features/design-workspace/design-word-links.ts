@@ -10,6 +10,8 @@ import type { DesignTextRange } from "./design-marked-text-field";
 import { addDesignTextMark, cutDesignTextRuns, designRunsSeen, joinDesignTextMarks, type DesignStyledText } from "./design-word-styles";
 
 export interface DesignWordLink { address: string; mixed: boolean }
+/** How a design paints its links, where it says so. */
+export interface DesignLinkLook { color?: string; line?: string }
 
 const linkOf = (text: DesignStyledText, run: DesignTextRun) => run.marks.find((mark) => text.marks[mark]?.link);
 const addressOf = (text: DesignStyledText, run: DesignTextRun) => text.marks[linkOf(text, run) ?? ""]?.link?.address ?? "";
@@ -55,9 +57,8 @@ export function designShownLink(address: string, file: string): string {
 }
 
 /** Lets the letters of a range lead to an address, or nowhere when it is
- * empty. `color` is the one the design gives its links, as painted; without
- * one the words keep theirs. */
-export function linkDesignWords(text: DesignStyledText, range: DesignTextRange, address: string, color: string | null = null): DesignStyledText {
+ * empty. Where the design has no color for its links the words keep theirs. */
+export function linkDesignWords(text: DesignStyledText, range: DesignTextRange, address: string, { color, line = "underline" }: DesignLinkLook = {}): DesignStyledText {
   let { start, end } = range;
   if (address) {
     // Spaces beside a word are marked with it easily, and no part of a link.
@@ -76,8 +77,8 @@ export function linkDesignWords(text: DesignStyledText, range: DesignTextRange, 
     const old = from === undefined ? undefined : text.marks[from]!;
     return addDesignTextMark(next, {
       tag: "a", ids: old ? idsOf(from!) : "", attributes: old?.attributes ?? "",
-      css: old ? old.css : color === null ? { color: "inherit" } : {}, link: { address, attributes: old?.link?.attributes ?? "" },
-    }, old ? text.styles[from!] ?? {} : { WebkitTextFillColor: "currentcolor", textDecoration: "underline", ...(color === null ? {} : { color }) });
+      css: old ? old.css : color === undefined ? { color: "inherit" } : {}, link: { address, attributes: old?.link?.attributes ?? "" },
+    }, old ? text.styles[from!] ?? {} : { WebkitTextFillColor: "currentcolor", textDecoration: line, ...(color === undefined ? {} : { color }) });
   };
   const without = new Map<string, string[]>();
   /** What else the element of a link did for its words stays with them. */

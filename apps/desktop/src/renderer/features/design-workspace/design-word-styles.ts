@@ -295,8 +295,11 @@ export function styleDesignWords(before: DesignStyledText, base: DesignWordBase,
     const around = property === "font-weight" && to?.value === "700" ? weightOf(lookOf(next, base, run.marks)[property], 400) : 0;
     return around >= 350 && around < 550 ? "strong" : null;
   };
+  /** Some words of a link: what lies around the link stays there too. */
+  const inLink = (run: DesignTextRun) => to && property !== "text-decoration" ? run.marks.findIndex((mark) => marks[mark]!.link && unchanged.has(mark)) : -1;
   const stripped = parts.map(({ run: old, changes }) => {
-    const run = changes ? { ...old, marks: old.marks.flatMap((mark) => strip(mark) ?? []) } : old;
+    const link = changes ? inLink(old) : -1;
+    const run = changes ? { ...old, marks: old.marks.flatMap((mark, depth) => depth < link ? mark : strip(mark) ?? []) } : old;
     const misses = changes && !!to && !has(next, run);
     return { run, name: misses ? nameFor(run) : null, misses };
   });

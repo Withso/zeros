@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
+import type { DesignRuntimeNodeDetails, DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
+import type { DesignFrameRuntimeConnection } from "../../../platform/bridge/design-frame-runtime";
 import {
   designMarkedTextAround, designMarkedTextHtml, designRunsText, designTextKeeps, isDesignMarkedText, replaceDesignTextRuns,
   type DesignMarkedText,
 } from "../design-marked-text";
+import { readDesignMarkedTextEdit } from "../design-marked-text-edit";
 import { readDesignMarkedText } from "../design-marked-text-source";
+import { designFrameDocumentCache, designFrameDocumentKey } from "../state/design-workspace-cache";
 
 const page = (inside: string, tag = "p", attributes = "") =>
   `<!doctype html><html><head></head><body><main data-oid="main"><${tag} data-oid="text"${attributes}>${inside}</${tag}></main></body></html>`;
@@ -89,6 +92,22 @@ describe("a text with styled words", () => {
     ]) expect(read(inside), inside).toBeNull();
     expect(read(`${"long ".repeat(2_001)}<b>text</b>`)).toBeNull();
     expect(readDesignMarkedText(page("One <b>two</b>"), "home.html", "other", designTextKeeps("normal"))).toBeNull();
+  });
+});
+
+describe("how its words are painted", () => {
+  it("keeps what a word says itself, also where the words around it say the same", async () => {
+    const source = page(`<b data-oid="b" style="color: blue">One <i data-oid="own" style="color: blue">two</i> <i data-oid="same">three</i> <i data-oid="follows" style="color: inherit">four</i></b>`);
+    const layer = (oid: string, color: string, own?: string) => ({
+      oid, tag: "i", rect: { width: 100 }, styles: { display: "inline", color, whiteSpace: "normal" },
+      ...(own ? { authoredStyleProperties: ["color"], authoredStyles: { color: { value: own } } } : { authoredStyleProperties: [] }),
+    }) as unknown as DesignRuntimeNodeDetails;
+    const layers = [layer("b", "blue", "blue"), layer("own", "blue", "blue"), layer("same", "blue"), layer("follows", "blue", "inherit")];
+    const runtime = { getNodeDetails: async (id: string) => layers.find(({ oid }) => oid === id)! } as unknown as DesignFrameRuntimeConnection;
+    const frame = { file: "home.html", sourceVersion: "1" };
+    designFrameDocumentCache.setData(designFrameDocumentKey("w", frame.file, frame.sourceVersion), { source, srcDoc: "", tree: [] } as never);
+    const edit = await readDesignMarkedTextEdit({ workspaceId: "w", frame, details: layer("text", "black"), runtime, fixed: false });
+    expect(Object.entries(edit!.styles).map(([id, { color }]) => [id, color])).toEqual([["b", "blue"], ["own", "blue"], ["same", undefined], ["follows", undefined]]);
   });
 });
 

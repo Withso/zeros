@@ -5,7 +5,7 @@
 import {
   DESIGN_MARKED_TEXT_MAX_LENGTH, designRunsText, joinDesignTextRuns, replaceDesignTextRuns, sameDesignTextRuns, type DesignTextRun,
 } from "./design-marked-text";
-import { designLinkEndsAt, designWordLink, leaveDesignLink, linkDesignWords, type DesignWordLink } from "./design-word-links";
+import { designLinkEndsAt, designWordLink, leaveDesignLink, linkDesignWords, type DesignLinkLook, type DesignWordLink } from "./design-word-links";
 import {
   designWordLook, designWordToggle, styleDesignWords, type DesignMarkStyles, type DesignStyledText, type DesignWordBase, type DesignWordChange,
   type DesignWordLook, type DesignWordProperty,
@@ -203,18 +203,23 @@ export class DesignMarkedTextField {
   insert(words: string): void {
     const { start, end } = rangeOf(this.element) ?? this.current.range;
     const text = words.slice(0, Math.max(0, DESIGN_MARKED_TEXT_MAX_LENGTH - designRunsText(this.current.runs).length + end - start));
+    if (text && this.insertStyled(text)) {
+      this.step = null;
+      return;
+    }
     const runs = replaceDesignTextRuns(this.current.runs, start, end, text);
     if (sameDesignTextRuns(runs, this.current.runs)) return;
     this.take({ ...this.current, runs, range: { start: start + text.length, end: start + text.length } }, { ...this.current, range: { start, end } });
   }
 
   /** Letters that don't get the marks of the one before them: the first after
-   * a look was chosen, and those that end a link. False when they do. */
+   * a look was chosen, and those after a link. False when they do. */
   insertStyled(text: string): boolean {
     this.moved();
     const { start, end } = this.current.range, chosen = this.next?.at === start ? this.next.changes : [];
-    const leaves = start === end && AFTER_LINK.test(text) && designLinkEndsAt(this.current, start);
-    if (start !== end || !chosen.length && !leaves) return false;
+    // What stands in place of words after a link is no part of it either.
+    const leaves = (start !== end || AFTER_LINK.test(text)) && designLinkEndsAt(this.current, start);
+    if (!leaves && (start !== end || !chosen.length)) return false;
     const before = this.current, at = { start, end: start + text.length };
     const typed = { ...before, runs: replaceDesignTextRuns(before.runs, start, end, text) };
     this.take({ ...this.withLooks(leaves ? leaveDesignLink(typed, at) : typed, at, chosen), range: { start: at.end, end: at.end } }, before);
@@ -253,9 +258,9 @@ export class DesignMarkedTextField {
   }
 
   /** Lets the marked words lead to an address, or nowhere when it is empty. */
-  link(address: string, color: string | null): void {
+  link(address: string, look: DesignLinkLook): void {
     this.leaveAsIs();
-    const linked = linkDesignWords(this.current, this.current.range, address, color);
+    const linked = linkDesignWords(this.current, this.current.range, address, look);
     if (linked !== this.current) this.take({ ...linked, range: this.current.range }, this.current);
   }
 

@@ -284,6 +284,21 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   await expect(card).not.toHaveAttribute("data-aside");
   await page.waitForTimeout(250);
   check("the next time the field shows where it leads", await link.inputValue() === "north.one/launch", await link.inputValue());
+  /** Puts words where the place in the text is, or for the marked ones. */
+  const paste = (text) => page.evaluate((text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", text);
+    document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, text);
+  await press("ArrowRight");
+  await paste(" today");
+  check("what is pasted after a link is no part of it", (await look("launches")).endsWith("underline") && !(await look(" today")).includes("underline"), `${await look("launches")} / ${await look(" today")}`);
+  await press("Shift+ArrowLeft", 6);
+  await page.keyboard.type("s");
+  await paste("oon");
+  check("nor what stands in place of words after it", (await look("launches")).endsWith("underline") && !(await look("soon")).includes("underline"), `${await look("launches")} / ${await look("soon")}`);
+  await press("ControlOrMeta+z", 3);
+  await mark(11, 8);
   await press("Shift+ArrowRight", 3);
   await expect(link).toHaveAttribute("placeholder", "Mixed");
   check("words with and without a link are mixed", await link.inputValue() === "");
@@ -297,11 +312,11 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   await expect.poll(html).not.toContain("<a ");
   check("an emptied field ends the link, also with a press outside", await html() === COPY.replace("launch", `<span style="color: #4169E1">launches</span>, new`) && await writes() === ends + 1, await html());
   const colors = await page.evaluate(async () => {
-    const { designLinkColor } = await import("/apps/desktop/src/renderer/features/design-workspace/design-words-link.tsx");
-    const of = (css) => designLinkColor(`<!doctype html><html><head><style>${css}</style></head><body><nav><p data-oid="t">One</p></nav></body></html>`, "t");
-    return [of("p { color: red }"), of("a { color: tomato }"), of("nav a:link { color: var(--accent) } footer a { color: red }"), of("@media (min-width: 1px) { a { color: inherit } }"), of("a:hover { color: red }")];
+    const { designLinkLook } = await import("/apps/desktop/src/renderer/features/design-workspace/design-words-link.tsx");
+    const of = (css) => designLinkLook(`<!doctype html><html><head><style>${css}</style></head><body><nav><p data-oid="t">One</p></nav></body></html>`, "t");
+    return [of("p { color: red }"), of("a { color: tomato }"), of("nav a:link { color: var(--accent) } footer a { color: red }"), of("@media (min-width: 1px) { a { color: inherit } }"), of("a:hover { color: red }"), of("a { color: inherit; text-decoration: none }")];
   });
-  check("a design's own color for its links is found", JSON.stringify(colors) === JSON.stringify([null, "tomato", "var(--accent)", "inherit", null]), JSON.stringify(colors));
+  check("a design's own look for its links is found", JSON.stringify(colors) === JSON.stringify([{}, { color: "tomato" }, { color: "var(--accent)" }, { color: "inherit" }, {}, { color: "inherit", line: "none" }]), JSON.stringify(colors));
 
   // A value that is typed but not taken with Enter, and where the keyboard goes next.
   const onCanvas = () => canvas.evaluate((element) => element === document.activeElement);
