@@ -218,11 +218,17 @@ export function InspectorSelect<T extends string>({
     value && !options.some((option) => option.value === value)
       ? [{ value, label: value }, ...options]
       : options;
+  // A list opened with the pointer leaves no focus behind, also after Esc:
+  // the next letter is a tool of the canvas and not another choice here.
+  const byPointer = React.useRef(false);
   return (
     <Select
       value={value || undefined}
       disabled={disabled}
       onValueChange={(next) => onChange(next as T)}
+      onOpenChange={(open) => {
+        if (open) byPointer.current = getLastInputModality() === "pointer";
+      }}
     >
       <SelectTrigger
         aria-label={label}
@@ -245,7 +251,13 @@ export function InspectorSelect<T extends string>({
           <SelectValue placeholder={placeholder} />
         </span>
       </SelectTrigger>
-      <SelectContent data-design-popover="" className={cn("min-w-36", contentClassName)}>
+      <SelectContent
+        data-design-popover=""
+        className={cn("min-w-36", contentClassName)}
+        onCloseAutoFocus={(event) => {
+          if (byPointer.current) event.preventDefault();
+        }}
+      >
         {choices.map((option) => (
           <SelectItem
             key={option.value}
