@@ -15,7 +15,6 @@ import { closeActivityForSession } from "../features/agent/session-close-lifecyc
 import { loadAgents } from "../features/agent/agents-cache";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
 import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
-import { setInternalFeatureEnabled } from "../features/settings/internal-features";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
@@ -106,8 +105,7 @@ const commands = {
 } as unknown as RemoteHostCommands;
 
 window.__ZEROS_NATIVE__ = { on: () => () => {}, invoke: async <T,>() => null as T };
-acceptOrganizationSnapshot({ user: { id: ME, email: "fixture@example.test", displayName: "Arun", staffRole: "developer" }, organizations: [], teams: [] });
-setInternalFeatureEnabled("remoteWorkspaces", true);
+acceptOrganizationSnapshot({ user: { id: ME, email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
 startRemoteWorkspaces({ commands, active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ok({ active: [], pending: [] }) } } as unknown as Parameters<typeof startRemoteWorkspaces>[0]);
 const bridge = activeRemoteHostBridge()!;
 bridge.apply({ kind: "hosts", enabled: true, hosts: hosts() });

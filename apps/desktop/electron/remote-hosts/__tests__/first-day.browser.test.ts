@@ -141,12 +141,7 @@ const WHERE = "Where is the note?";
 const CONTENT = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/;
 async function walk({ page, step, terminal, spaces, host, commands, main, preview, relay, questions, operated }: Day) {
   const settings = () => page.getByRole("button", { name: "Settings", exact: true }).last().click();
-  await step("switch it on", async () => {
-    await settings();
-    await page.getByText("Internal", { exact: true }).first().click();
-    await page.getByRole("switch", { name: "Remote workspaces" }).click();
-  });
-  await step("open Machines", async () => { await page.getByText("Machines", { exact: true }).first().click(); await page.getByRole("button", { name: "Add machine" }).waitFor(); });
+  await step("open Machines", async () => { await settings(); await page.getByText("Machines", { exact: true }).first().click(); await page.getByRole("button", { name: "Add machine" }).waitFor(); });
   await step("add the machine", async () => {
     const invite = terminal(["host", "invite", ...host.profileArgs]);
     await expect.poll(() => invite.text().split(/\r?\n/).find(line => line.startsWith("{")), { timeout: 20_000 }).toBeTruthy();
@@ -204,7 +199,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
   await step("make exactly one workspace", async () => { if (rows.length !== 1) throw new Error(`${rows.length} workspaces`); });
   const workspaceId = rows[0] ?? "";
   await step("answer the approval", async () => {
-    await page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ }).click();
+    await page.locator("[data-permission-card]").getByRole("button", { name: /^(Approve once|Yes)\b/ }).click();
     await page.locator("[data-permission-card]").waitFor({ state: "hidden" });
     await conversation().getByText("Finished").first().waitFor({ timeout: 40_000 });
   });
@@ -348,7 +343,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
   await step("commit with the agent", async () => {
     await button("Commit").click();
     await page.getByText("Commit all changes.", { exact: true }).first().waitFor();
-    const approve = page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ });
+    const approve = page.locator("[data-permission-card]").getByRole("button", { name: /^(Approve once|Yes)\b/ });
     await approve.waitFor({ timeout: 30_000 });
     await why("Commit", "Agent is working — available when the turn finishes");
     await approve.click();
@@ -409,7 +404,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
     for (const text of ["Commit 1 file and push to acme/web", "Into main", PULL.body]) await card.getByText(text).first().waitFor();
     await page.screenshot({ path: join(SHOTS, "pull-request-card.png") });
     const before = questions.length;
-    await card.getByRole("button", { name: /Approve once/ }).click();
+    await card.getByRole("button", { name: /^(Approve once|Yes)\b/ }).click();
     // Committed there in the person's name. The preview has no GitHub App, so nothing more, and the agent hears that.
     await expect.poll(async () => (await read("git.log", { limit: 1 }))?.commits?.[0]?.subject, { timeout: 20_000, interval: 800 }).toBe(PULL.title);
     await expect.poll(() => heard.at(-1), { timeout: 20_000 }).toContain("GitHub couldn't be reached");
@@ -516,7 +511,7 @@ async function walk({ page, step, terminal, spaces, host, commands, main, previe
     await inView(promptFor("allow")).waitFor({ timeout: 10_000 });
     if (await page.locator("[data-turn-footer-actions]").filter({ visible: true }).count()) throw new Error("It looks finished while it waits");
     await page.locator("[data-workspace-header]").getByText(promptFor("allow"), { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 5_000 });
-    await card.getByRole("button", { name: /Approve once/ }).click();
+    await card.getByRole("button", { name: /^(Approve once|Yes)\b/ }).click();
     await answered();
     await page.locator("[data-turn-footer-actions]").filter({ visible: true }).first().waitFor({ timeout: 10_000 });
     return `Offered: ${offered.join(", ")}`;

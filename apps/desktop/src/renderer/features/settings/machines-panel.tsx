@@ -10,7 +10,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import type { AppDevice, DeviceChange, DeviceRemoval, HostDevice, LocalDevice } from "../../../../shared/local-devices";
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
-import { useInternalFeatureActive } from "./internal-features";
+import { useComputersActive } from "../remote-hosts/computers-gate";
 import { AddMachine, ForgetMachine, RemoveDevice, RemoveMachine } from "./machine-pairing";
 import { lastSeen, machineName } from "./machine-text";
 import { connectMachine, disconnectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
@@ -247,7 +247,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
   const close = () => setDialog(null);
   const administered = useAdministeredMachines(surfaceActive);
   const { own, failed, refresh } = useOwnMachines(surfaceActive);
-  const enabled = useInternalFeatureActive("remoteWorkspaces");
+  const enabled = useComputersActive();
   const mac = useMacAccess(surfaceActive && !openMachine);
   const { devices, busy, change } = useLocalDevices(enabled && surfaceActive && !openMachine);
   const known = new Set(machines.map(row => row.hostId));

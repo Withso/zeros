@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const gate = vi.hoisted(() => ({ active: true, toast: vi.fn() }));
-vi.mock("../../settings/internal-features", async original => ({
-  ...await original<typeof import("../../settings/internal-features")>(), isInternalFeatureActive: () => gate.active,
-}));
+vi.mock("../computers-gate", () => ({ computersActive: () => gate.active }));
 vi.mock("../../../shared/ui/primitives/elements", async original => ({
   ...await original<typeof import("../../../shared/ui/primitives/elements")>(), toast: { info: gate.toast, error: gate.toast },
 }));
