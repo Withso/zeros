@@ -215,6 +215,17 @@ describe("work that an agent there wants to hand to another computer", () => {
     expect([w.cards(), w.open.size, await w.service.pressHandout(OWNER, askId, true)]).toEqual([[], 0, { ok: true, result: "over" }]);
   });
 
+  it("tells a computer that can't be read now from one that doesn't know this", async () => {
+    const w = await world(), { asks, takes, carries } = w.service.handoverHosts(), read = vi.spyOn(w.service, "read");
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([{ follows: true, cloud: true }, true, true]);
+    for (const reason of ["no-answer", "revalidating", "not-connected"]) {
+      read.mockResolvedValue({ ok: false, reason } as never);
+      expect([await asks(HOST), await takes(HOST), await carries(HOST)], reason).toEqual([undefined, null, null]);
+    }
+    read.mockResolvedValue({ ok: false, reason: "not-available" } as never);
+    expect([await asks(HOST), await takes(HOST), await carries(HOST)]).toEqual([null, false, false]);
+  });
+
   it("shows after a pause exactly what still waits", async () => {
     const w = await world(), stop = new AbortController();
     // Another app of the same person, which goes on while this one asks for the person's role again.

@@ -14,10 +14,10 @@ type Reply = { ok: true; result?: unknown; operationId?: string } | { ok: false;
 /** The connected computers, as far as an agent's work needs them. Every call goes as the person who is signed in. */
 export interface HandoverHosts {
   list(): { hostId: string; name: string; online: boolean; repositories: Record<string, readonly string[]>; labels: Record<string, string> }[];
-  /** Whether it has the operations: an older one has none, and gets no work. */
-  takes(hostId: string): Promise<boolean>;
+  /** Whether it has the operations: an older one has none, and gets no work. Null: it can't be read now. */
+  takes(hostId: string): Promise<boolean | null>;
   /** The same for work that this app only carries for another computer, which an older one can't tell from its own. */
-  carries(hostId: string): Promise<boolean>;
+  carries(hostId: string): Promise<boolean | null>;
   operate(hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<Reply>;
   read(hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>): Promise<Reply>;
   pending(hostId: string): Promise<Reply>;
@@ -37,8 +37,9 @@ const UNCERTAIN: ReadonlySet<string | undefined> = new Set(["uncertain", "outcom
 const OLDER: ReadonlySet<string | undefined> = new Set(["not-available", "unknown-operation"]);
 /** It can be asked again in a moment. */
 const AWAY: ReadonlySet<string | undefined> = new Set(["not-connected", "revalidating", "uncertain", "superseded"]);
-/** A computer waits three seconds for the whole list (HANDOUT_LIMITS.placesMs). */
-const CARRIED_ROW_MS = 2_000;
+/** One computer that doesn't answer never holds back the list of all, which an agent on a computer gets within HANDOUT_LIMITS.placesMs. */
+const ROW_MS = 5_000, CLOUD_ROW_MS = 10_000;
+const NO_ANSWER = "It didn't answer just now. Try again in a moment.";
 const AGAIN_MS = 1_000, QUIET_MS = 60_000, CLOUD_AGAIN_MS = 10 * 60_000, CLOUD_LOST_MS = 60_000;
 const recorded = z.discriminatedUnion("state", [
   z.object({ state: z.enum(["unconfirmed", "accepted", "unknown"]) }), z.object({ state: z.literal("succeeded"), result: HandoverAnswerSchema }),
@@ -54,6 +55,12 @@ export async function handoverAlways(hosts: Pick<HandoverHosts, "read" | "operat
   const shown = reply?.ok ? HostAutomationSchema.safeParse(reply.result).data : undefined, project = shown?.repository;
   const setting = project && automationAllowing(shown!, project.projectId, way);
   return setting ? { name: project.name, save: async () => { await hosts.operate(hostId, "hostAutomation.set", place, { setting }).catch(() => undefined); } } : null;
+}
+
+async function within<T>(ms: number, answer: Promise<T>): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  try { return await Promise.race([answer, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms); })]); }
+  finally { clearTimeout(timer); }
 }
 
 export class AgentHandoverControl {
@@ -155,7 +162,8 @@ export class AgentHandoverControl {
    * this app only carries, and only those that it may know of. */
   async computers(carried?: Carried): Promise<HandoverComputer[]> {
     const wanted = this.deps.entitled() && (!carried || carried.cloud);
-    const [computers, cloud] = await Promise.all([this.hosts(carried), wanted ? (carried ? this.deps.cloud.row(carried.cloud!.organization, CARRIED_ROW_MS) : this.deps.cloud.row()).catch(() => null) : null]);
+    const [computers, cloud] = await Promise.all([this.hosts(carried), wanted ? this.deps.cloud.row(carried?.cloud?.organization ?? null, CLOUD_ROW_MS)
+      .catch((): HandoverComputer => ({ computer: CLOUD, name: "Cloud", online: true, takesWork: "no", repositories: [], agents: [], note: NO_ANSWER })) : null]);
     return cloud ? [...computers, cloud] : computers;
   }
 
@@ -165,11 +173,11 @@ export class AgentHandoverControl {
   private hosts(carried?: Carried): Promise<HandoverComputer[]> {
     return Promise.all(this.deps.hosts.list().filter(({ hostId }) => !carried || carried.may(hostId)).map(async ({ hostId, name, online, repositories, labels }) => {
       const usable = Object.entries(repositories).filter(([, may]) => may.includes("run-agent") && may.includes("read"));
-      const [takes, agents, automation] = online ? await Promise.all([
-        this.deps.hosts[carried ? "carries" : "takes"](hostId).catch(() => false),
+      const read = online ? await within(ROW_MS, Promise.all([
+        this.deps.hosts[carried ? "carries" : "takes"](hostId).catch(() => null),
         this.deps.hosts.read(hostId, "agents.list", undefined, {}).catch(() => null),
         this.deps.hosts.read(hostId, "hostAutomation.show", { kind: "host", hostId }, {}).catch(() => null),
-      ]) : [false, null, null];
+      ])) : [false, null, null] as const, [takes, agents, automation] = read ?? [null, null, null];
       const chosen = automation?.ok ? HostAutomationSchema.safeParse(automation.result).data : undefined, setting = chosen?.setting;
       const off = chosen?.administrator === "disabled" || setting?.agents === "disabled";
       const always = setting?.agents === "always" && (!carried || (carried.own && setting.computers)) && chosen!.projects.every(row => setting.projects.some(({ projectId, revision }) => projectId === row.projectId && revision === row.revision));
@@ -179,6 +187,7 @@ export class AgentHandoverControl {
         takesWork: !takes || !usable.length || off ? "no" as const : always ? "yes" as const : "asks" as const,
         repositories: usable.map(([repository, may]) => ({ repository, name: labels[repository] ?? repository, newWorkspaces: may.includes("create-workspace") })),
         agents: agents?.ok ? (agents.result as RemoteAgentsList).agents.filter(row => row.allowed && !row.unavailable.length).map(row => row.provider) : [],
+        ...(online && takes === null && { note: NO_ANSWER }),
       };
     }));
   }
@@ -207,7 +216,8 @@ export class AgentHandoverControl {
     if (!host) return failed("That computer isn't in the list. Read computer.list again.");
     const { hostId, name } = host, offline = failed(`${name} isn't connected right now.`);
     if (!host.online) return offline;
-    if (!await this.deps.hosts[carried ? "carries" : "takes"](hostId)) return failed(`${name} needs a newer Zeros before it can take work from agents.`);
+    const takes = await this.deps.hosts[carried ? "carries" : "takes"](hostId).catch(() => null);
+    if (!takes) return failed(takes === null ? `${name} didn't answer. Nothing was started there.` : `${name} needs a newer Zeros before it can take work from agents.`);
     const workspaceId = to.kind === "chat" ? to.chat.workspaceId : to.workspace.kind === "existing" ? to.workspace.workspaceId : null;
     const [operation, destination] = workspaceId !== null ? ["agent.handover", { kind: "workspace" as const, hostId, workspaceId }]
       : ["agent.handoverApart", { kind: "repository" as const, hostId, repositoryId: (to as { projectId: string }).projectId }];
