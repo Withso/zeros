@@ -91,8 +91,9 @@ interface DesignLivePreviewOwner {
 
 interface DesignStyleEditorProps extends DesignStyleClient {
   details: DesignRuntimeNodeDetails;
-  /** Only the Size fields: an instance is sized from outside, never styled. */
-  only?: "size";
+  /** `size`: an instance is sized from outside, never styled. `look`: what
+   * layers in different frames share, so neither place nor size. */
+  only?: "size" | "look";
   /** An axis a control drives shows that control in Size. */
   boundSize?: { x?: React.ReactNode; y?: React.ReactNode };
   livePreviewOwner?: DesignLivePreviewOwner;
@@ -333,7 +334,7 @@ export function DesignStyleEditor({
   const removeFill = () => commit(designPaintRemovalStyles("fill", details.authoredStyleProperties), "fill");
 
   // What the card leaves out is offered by the plus in its head.
-  const rows = card && !only;
+  const rows = card && only !== "size";
   const radiusMixed = designStyleMixed(selection, selectionCount, CORNERS.map(([, property]) => property));
   const radiusUnused = radii.every((radius) => radius === "0px") && !radiusMixed
     && !isAuthored("border-top-left-radius") && !DESIGN_OBJECT_FIT_TAGS.has(details.tag);
@@ -438,8 +439,8 @@ export function DesignStyleEditor({
       onPreview={preview} onCancelPreview={cancelPreview} onCommit={(styles) => commit(styles, "fill")} />
   );
   if (form === "panel") {
-    const layout = <DesignAutoLayoutControls {...layoutProps} only={only ? "panel-size" : "panel"} arrange={arrangeMenu} onCommit={(styles) => commit(styles, "layout")} />;
-    if (only) return <div data-design-style-editor="" className="contents">{layout}</div>;
+    const layout = <DesignAutoLayoutControls {...layoutProps} only={only === "size" ? "panel-size" : "panel"} arrange={arrangeMenu} onCommit={(styles) => commit(styles, "layout")} />;
+    if (only === "size") return <div data-design-style-editor="" className="contents">{layout}</div>;
     const blend = (property: string) => designMixedSelect<string>(designStyleMixed(selection, selectionCount, property), styleValue(details, property, "normal"),
       BLEND_MODES.map(([value, label]) => ({ value, label })));
     const text = <DesignTypographyGroup {...calm} isAuthored={isAuthored} />;
@@ -457,7 +458,7 @@ export function DesignStyleEditor({
     );
     return (
       <div data-design-style-editor="" className="contents">
-        {selectionCount > 1 ? <DesignArrangeRows selection={selection} disabled={disabled} onAction={layoutAction} /> : null}
+        {selectionCount > 1 && !only ? <DesignArrangeRows selection={selection} disabled={disabled} onAction={layoutAction} /> : null}
         {textLayer ? text : null}
         {DESIGN_OBJECT_FIT_TAGS.has(details.tag) ? (
           <DesignPanelGroup title="Picture">
@@ -465,8 +466,12 @@ export function DesignStyleEditor({
             {row("Shows", "object-position", "50% 50%")}
           </DesignPanelGroup>
         ) : null}
-        {layout}
-        <DesignPositionRows details={details} renderField={renderField} disabled={disabled} frameSelected={frameSelected} layoutParents={layoutParents} onAction={layoutAction} />
+        {only ? null : (
+          <>
+            {layout}
+            <DesignPositionRows details={details} renderField={renderField} disabled={disabled} frameSelected={frameSelected} layoutParents={layoutParents} onAction={layoutAction} />
+          </>
+        )}
         <DesignPanelGroup title="Look" data-design-appearance-section="">
           {textLayer ? textBackgroundSet || textBackgroundMixed ? (
             <DesignCardRow label="Background">
@@ -538,9 +543,11 @@ export function DesignStyleEditor({
     return (
       <div data-design-style-editor="" className="contents">
         {selectionCount > 1 && !only ? <DesignArrangeRows selection={selection} disabled={disabled} onAction={layoutAction} /> : null}
-        {textLayer && !only ? <DesignTypographyRows {...calm} /> : null}
-        <DesignAutoLayoutControls {...layoutProps} only={only === "size" ? "card-size" : "card"} onCommit={(styles) => commit(styles, "layout")} />
-        {only ? null : (
+        {textLayer && only !== "size" ? <DesignTypographyRows {...calm} /> : null}
+        {only === "look" ? null : (
+          <DesignAutoLayoutControls {...layoutProps} only={only === "size" ? "card-size" : "card"} onCommit={(styles) => commit(styles, "layout")} />
+        )}
+        {only === "size" ? null : (
           <>
             {textLayer ? (
               <DesignCardRow label="Color">

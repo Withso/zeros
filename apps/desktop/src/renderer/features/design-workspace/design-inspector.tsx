@@ -92,6 +92,7 @@ import {
 import { normalizeDesignCanvasBackground } from "./design-canvas-background";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
 import { restoreDesignPageHistorySelection } from "./state/design-page-history";
+import { designEditGroupGoesOn } from "./state/design-edit-groups";
 import { useDesignFramePlayback } from "./state/design-frame-playback";
 import { saveDesignPicture } from "./design-picture";
 import { designCanvasItemOwner, setDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
@@ -2082,6 +2083,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     [],
   );
 
+  const runHistoryRef = useRef<(direction: "undo" | "redo") => void>(() => {});
   const runHistory = useCallback(
     (direction: "undo" | "redo") => {
       if (!workspaceId) return;
@@ -2117,6 +2119,12 @@ export const DesignInspector = React.memo(function DesignInspector({
               description: errorMessage(selectionError),
             });
           });
+          // A change to layers in several frames is one step for a person.
+          // Whatever was asked for meanwhile goes first.
+          if (result.historyFrame && !hasPendingDesignEdits(workspaceId) &&
+            designEditGroupGoesOn(workspaceId, direction, result.historyFrame, (file) =>
+              designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((entry) => entry.file === file)?.sourceVersion))
+            runHistoryRef.current(direction);
         })
         .catch((historyError: unknown) => {
           toast.error(`Couldn’t ${direction} the design edit`, {
@@ -2131,6 +2139,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     },
     [frame, workspaceId],
   );
+  runHistoryRef.current = runHistory;
 
   const readPreparedLayoutRuntime = useCallback(async (
     owner: string,

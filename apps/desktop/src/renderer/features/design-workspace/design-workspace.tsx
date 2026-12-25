@@ -14,7 +14,7 @@ import { pressDesignKeys } from "./design-palette";
 import { cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { cloudDesignTarget } from "../../platform/bridge/direct-design";
 import { designLayerPathNodes } from "./design-layer-tree";
-import { designSeveralFrames, type DesignSelectionTarget } from "./design-selected-targets";
+import { designSelectionSpansFrames, designSeveralFrames, type DesignSelectionTarget } from "./design-selected-targets";
 import { takeDesignSyncAgentRequest } from "../../state/design-sync-intent";
 import { useChats } from "../../state/workspace-store";
 import { useAnyChatAgentActivity } from "../agent/sessions-store";
@@ -68,6 +68,7 @@ import { designLintFindingsByFrame } from "./design-lint-summary";
 import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
 import { DesignShowCodeContext, useDesignShowCode } from "./design-show-code";
 import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
+import { DesignAcrossInspector } from "./design-across-inspector";
 import { DesignFramesInspector } from "./design-frames-inspector";
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
@@ -428,6 +429,7 @@ export function DesignWorkspaceColumn({
     });
     return frames && frames.length > 1 ? frames : null;
   }, [newDesignTab, presentedTargets, pageSnapshot, presentedHistory?.geometry]);
+  const acrossFrames = newDesignTab && designSelectionSpansFrames(presentedTargets);
   const selectedDetails = useDesignRuntimeStore((state) => {
     if (!workspaceId || !selectedFrame) return null;
     const runtimeFrame =
@@ -689,8 +691,10 @@ export function DesignWorkspaceColumn({
           <>
           {severalFrames && workspaceId ? (
             <DesignFramesInspector workspaceId={workspaceId} frames={severalFrames} disabled={!surfaceActive} form={styleCardShown ? "card" : "panel"} />
+          ) : acrossFrames && workspaceId ? (
+            <DesignAcrossInspector workspaceId={workspaceId} targets={presentedTargets} frames={designFrameViews(pageSnapshot)} active={surfaceActive} form={styleCardShown ? "card" : "panel"} />
           ) : null}
-          <div className={severalFrames ? "hidden" : "contents"} data-design-selection-settling={inspectorSelectionPresented ? undefined : ""}>
+          <div className={severalFrames || acrossFrames ? "hidden" : "contents"} data-design-selection-settling={inspectorSelectionPresented ? undefined : ""}>
           <DesignInspector
             workspaceId={workspaceId}
             pages={pageSnapshot?.pages}

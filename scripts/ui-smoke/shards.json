@@ -42,6 +42,7 @@
     "design-agent-mark",
     "design-selection-actions",
     "design-several-frames",
+    "design-across-frames",
     "native-tools",
     "custom-providers",
     "workbench-status",

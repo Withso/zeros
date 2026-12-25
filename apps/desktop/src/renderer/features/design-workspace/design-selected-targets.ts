@@ -55,6 +55,10 @@ export function designSelectionMutationTargets(
   return targets.filter(target => !target.nodeId || (!frames.has(target.frame) && !descendants.has(designSelectionTargetKey(target))));
 }
 
+/** Layers in different frames, also together with a whole frame. */
+export const designSelectionSpansFrames = (targets: readonly DesignSelectionTarget[]): boolean =>
+  targets.some(({ frame }) => frame !== targets[0]!.frame) && targets.some(({ nodeId }) => nodeId);
+
 /** The files of several selected frames, or null for any other selection. */
 export const designSeveralFrames = (targets: readonly DesignSelectionTarget[]): string[] | null =>
   targets.length > 1 && targets.every(({ nodeId }) => !nodeId) ? targets.map(({ frame }) => frame) : null;

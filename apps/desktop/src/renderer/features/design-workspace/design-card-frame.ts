@@ -59,12 +59,14 @@ export function designCardCanvas(workspaceId: string, canvas: HTMLElement, frame
         bottom: canvas.clientHeight - bottom - EDGE };
     },
     frame,
-    /** The frame, or the box around all of them when several are selected. */
-    frames: (file: string): DesignCanvasRect | undefined =>
-      designBoundsOf((designSeveralFrames(designWorkspaceView(workspaceId).selectedTargets) ?? [file]).flatMap((each) => frame(each) ?? [])) ?? undefined,
-    /** The box around the selected layers of a frame, or null for the frame itself. */
+    /** The frame of the selection, or the box around all of them when several are selected. */
+    frames(file: string): DesignCanvasRect | undefined {
+      const { selectedTargets, selectedFrame } = designWorkspaceView(workspaceId);
+      return designBoundsOf((designSeveralFrames(selectedTargets) ?? [selectedFrame ?? file]).flatMap((each) => frame(each) ?? [])) ?? undefined;
+    },
+    /** The box around the selected layers of its frame, or null for the frame itself. */
     selection(file: string): DesignCanvasRect | null {
-      const frame = drawnFrame(file);
+      const frame = drawnFrame(designWorkspaceView(workspaceId).selectedFrame ?? file);
       return designBoundsOf(designWorkspaceView(workspaceId).selectedNodeIds.flatMap((id) =>
         frame?.querySelector(`[data-design-layout-owner="${CSS.escape(id)}"]`) ?? []).map(inCanvas));
     },
