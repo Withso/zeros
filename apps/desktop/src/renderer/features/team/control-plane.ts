@@ -90,6 +90,8 @@ export type Me = {
   capabilities?: {
     createOrganization: boolean;
     pro?: boolean;
+    /** This person may use other computers. */
+    remoteMachines?: boolean;
   };
   organizations?: OrganizationSummary[];
   /** Compatibility mirror returned by the control plane. */

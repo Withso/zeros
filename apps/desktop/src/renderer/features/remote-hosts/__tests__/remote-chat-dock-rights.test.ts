@@ -31,7 +31,7 @@ it("puts one line in place of the message box for somebody who may run no agent 
     host: () => ({ name: "studio", grant: { repositories: { web: rights } } }), connected: () => true,
     rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web", name: "web" } }] },
     queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => waiting },
-    agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
+    chatAgents: { subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
   };
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
@@ -60,7 +60,7 @@ it.each<[string | null, string]>([
   let answered = false;
   h.bridge = {
     host: () => ({ name: "studio", organizationId, grant: { repositories: {} } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
-    queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => list, answered: () => answered, refresh: async () => {} },
+    queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => undefined }, chatAgents: { subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => list, answered: () => answered, refresh: async () => {} },
   };
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
@@ -82,7 +82,7 @@ it("lets a person take back what they sent from another device, and nothing of s
   const waiting = { messages: [from("acct_me", "my other Mac", "op-1"), from("acct_her", "Priya", "op-2")], failed: [], paused: null, pausedHere: false, turnId: null };
   h.bridge = {
     host: () => ({ name: "studio", grant: { repositories: { web: ["read", "run-agent"] } } }), connected: () => true, rows: { subscribe: () => () => {}, view: () => [] },
-    queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => waiting, act: act_ }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
+    queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: () => () => {}, view: () => waiting, act: act_ }, chatAgents: { subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => undefined, refresh: async () => {} },
   };
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
@@ -105,7 +105,7 @@ it("goes through a computer's modes in the order of this Mac, without the one th
     rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web", name: "web" } }] },
     queues: { drafts: new RemoteChatDrafts(async () => ({ text: null })), subscribe: (_chat: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }, view: () => queue,
       choose: async (_chat: string, change: object) => { saved.push(change); queue = { ...queue, choice: { ...queue.choice, ...change } }; for (const listener of [...listeners]) listener(); } },
-    agentLists: { subscribe: () => () => {}, view: () => list, answered: () => true, refresh: async () => {} },
+    chatAgents: { subscribe: () => () => {}, view: () => undefined }, agentLists: { subscribe: () => () => {}, view: () => list, answered: () => true, refresh: async () => {} },
   };
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); });

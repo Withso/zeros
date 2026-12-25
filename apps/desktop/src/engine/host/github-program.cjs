@@ -7,7 +7,7 @@
 //   node github-program.cjs <socket> gh <arguments>                      as `gh`
 const { execFileSync, spawn } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { accessSync, closeSync, constants, openSync, readSync, realpathSync, statSync } = require("node:fs");
+const { accessSync, closeSync, constants, existsSync, openSync, readSync, realpathSync, statSync } = require("node:fs");
 const { connect } = require("node:net");
 const { constants: { signals } } = require("node:os");
 const path = require("node:path");
@@ -149,20 +149,28 @@ function about(args, env, checkout) {
   return checkout();
 }
 
-/** The `gh` that this computer has: the first on the PATH that isn't Zeros'. Another Zeros on this account has one too, and each would start the other. */
+/** GitHub's own `gh` in the version that Zeros knows, once this computer's host has brought it. */
+const OURS = path.join(__dirname, "own", "gh");
+const beginning = file => {
+  const start = Buffer.alloc(4096), open = openSync(file, "r");
+  try { return start.subarray(0, readSync(open, start)).toString("latin1"); } finally { closeSync(open); }
+};
+/** The one to start: Zeros' copy, unless this computer has a script in its place. Somebody put that there, mostly for a login of its own. */
 function realGh() {
+  const theirs = ownGh();
+  return existsSync(OURS) && !(theirs && beginning(theirs).startsWith("#!")) ? OURS : theirs;
+}
+
+/** The `gh` that this computer has: the first on the PATH that isn't Zeros'. Another Zeros on this account has one too, and each would start the other. */
+function ownGh() {
   const real = file => { try { return realpathSync.native(file); } catch { return file; } };
-  const marked = file => {
-    const start = Buffer.alloc(4096), open = openSync(file, "r");
-    try { return start.subarray(0, readSync(open, start)).includes("# Zeros credential shim"); } finally { closeSync(open); }
-  };
   for (const folder of (process.env.PATH ?? "").split(path.delimiter)) {
     if (!path.isAbsolute(folder) || /[\\/](?:zeros-git-(?:auth|programs)-|\.local-zeros-git[\\/])/.test(real(folder))) continue;
     const file = path.join(folder, windows ? "gh.exe" : "gh");
     try {
       if (!statSync(file).isFile()) continue;
       accessSync(file, constants.X_OK);
-      if (!marked(file)) return file;
+      if (!beginning(file).includes("# Zeros credential shim")) return file;
     } catch { /* the next one */ }
   }
   return null;
@@ -179,10 +187,27 @@ function run(file, args, env) {
   });
 }
 
+/** This computer has none yet, so its host gets one. Why it isn't there afterwards. */
+async function bring() {
+  const slow = setTimeout(() => say("Getting GitHub's gh for this computer…"), 1_000);
+  const none = "GitHub's gh isn't installed on this computer.";
+  try {
+    const { failed } = await ask({ program: true });
+    return failed === "no-space" ? `${none} There isn't enough free space for it.` : failed === "download-failed" ? `${none} It couldn't be downloaded. Try again in a few minutes.` : none;
+  } catch (error) {
+    return sandboxed(error) ? unreachable(error) : error.message === "timeout" ? "Zeros is still getting GitHub's gh for this computer. Try again in a minute." : none;
+  } finally { clearTimeout(slow); }
+}
+
 async function gh(args) {
-  const file = realGh();
-  if (!file) { say("GitHub's gh isn't installed on this computer."); return 127; }
-  const env = { ...process.env };
+  let file = realGh();
+  if (!file) {
+    const why = await bring();
+    file = realGh();
+    if (!file) { say(why); return 127; }
+  }
+  // Its place changes with every start of the host, and `gh auth setup-git` writes the path it is told into Git's settings.
+  const env = { ...process.env, ...(file === OURS && { GH_PATH: "gh", GH_NO_UPDATE_NOTIFIER: "1", GH_TELEMETRY: process.env.GH_TELEMETRY ?? "false" }) };
   const topic = about(args, env, remotes);
   if (topic === "own") return run(file, args, env);
   let allowed = [], away = [];

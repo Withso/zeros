@@ -10,19 +10,18 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
   page.on("pageerror", error => errors.push(error.message));
   if (dir) await mkdir(dir, { recursive: true });
   const shot = name => dir && page.screenshot({ path: `${dir}/remote-return-${name}.png` });
-  let role = "developer";
+  let allowed = true;
   const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
   await page.route("https://api.example.test/**", route => {
     const { pathname } = new URL(route.request().url());
     if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
-    if (pathname === "/v1/me") return route.fulfill({ status: 200, headers, json: { user: { id: ME, email: "a@example.test", displayName: "Ada", staffRole: role }, teams: [],
+    if (pathname === "/v1/me") return route.fulfill({ status: 200, headers, json: { user: { id: ME, email: "a@example.test", displayName: "Ada", staffRole: null }, capabilities: { createOrganization: false, ...(allowed && { remoteMachines: true }) }, teams: [],
       organizations: [{ id: ME.replace(/3/g, "6"), slug: "personal", name: "Personal", logo: null, role: "owner", isPersonal: true, isDefault: true, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }] } });
     return route.fulfill({ status: 404, headers, json: {} });
   });
   await page.addInitScript(({ HOST, WORKSPACE, ME, CHATS }) => {
     // How the next start goes: when the computer answers, if ever, and what this device kept of it.
     const plan = JSON.parse(globalThis.localStorage.getItem("test:plan") ?? '{"after":0,"kept":false}'), listeners = new Set();
-    globalThis.localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: true }));
     let connected = plan.after === 0, state = null, begun = false;
     const hosts = () => [{ hostId: HOST, name: "studio", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, carrier: "relay", lastSeen: 1, repositoryLabels: { web: "web" }, connected, state, reconnects: true, savesHistory: true,
       grant: { repositories: { web: ["read", "edit", "run-agent"] } }, pairing: "a".repeat(32), organizationId: null }];
@@ -149,7 +148,7 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
   await expect(header("Read the logs")).toBeVisible({ timeout: 20_000 });
   await expect(box).toHaveText("");
   check("What was taken out of the box doesn't come back", true);
-  role = null;
+  allowed = false;
   await page.reload();
   await expect(tab).not.toHaveText(/Connecting|Offline|Login/, { timeout: 20_000 });
   await expect.poll(() => page.evaluate(host => JSON.stringify({ ...globalThis.localStorage }).includes(host), HOST)).toBe(false);

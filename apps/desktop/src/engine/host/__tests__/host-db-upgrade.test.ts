@@ -166,6 +166,8 @@ describe("host.db upgrades from every schema version", () => {
     expect(was.whole.get(queue)).toContain(`${rule}BETWEEN 1 AND 100000)`);
     was.whole.set(queue, was.whole.get(queue)!.replace(`${rule}BETWEEN 1 AND 100000)`, `${rule}<= 100000)`)).set("trigger host_prompt_states_received", received);
     for (const name of [...now.keys()].filter(name => / host_(?:prompt_)?attachments/.test(name))) now.delete(name);
+    // A later step widens this list.
+    was.whole.set("table host_relay_generations", now.get("table host_relay_generations")!);
     expect(Object.fromEntries(now)).toEqual(Object.fromEntries(was.whole));
     const say = (prompt: string) => () => {
       db.prepare("DELETE FROM host_prompt_queue WHERE operation_id = ?").run(waits);
@@ -181,8 +183,8 @@ describe("host.db upgrades from every schema version", () => {
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(39);
-    for (const older of [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 39 });
+    expect(latestHostSchemaVersion()).toBe(40);
+    for (const older of [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 40 });
   });
 
   it("keeps an enrolled schema 23 host as it was, with connections not paused", () => {
@@ -538,6 +540,20 @@ describe("host Relay key generations", () => {
     // The table has its own copy of the list.
     for (const environment of HOST_RELAY_ENVIRONMENTS) if (environment !== room.environment) expect(reserveRelayGeneration(next, { ...room, environment }, 101)).toBe(1);
     expect(reserveRelayGeneration(next, { ...room, roomId: randomToken(16) }, 101)).toBe(1);
+  });
+
+  it("goes on counting where it was, for each environment, after the list of them grew", () => {
+    const target = file(), before = latestHostSchemaVersion() - 1;
+    hostDbAt(target, before);
+    const old = openSqlite(target);
+    for (const [environment, generation] of [["dev", 1], ["staging", 5], ["alpha", 9]] as const)
+      old.prepare("INSERT INTO host_relay_generations VALUES (?, ?, ?, 100)").run(environment, room.roomId, generation);
+    expect(() => old.prepare("INSERT INTO host_relay_generations VALUES ('production', ?, 1, 100)").run(room.roomId)).toThrow("CHECK");
+    old.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    expect(HOST_RELAY_ENVIRONMENTS.map(environment => reserveRelayGeneration(db, { ...room, environment }, 101))).toEqual([2, 6, 10, 1]);
+    expect(() => db.prepare("INSERT INTO host_relay_generations VALUES ('elsewhere', ?, 1, 100)").run(room.roomId)).toThrow("CHECK");
   });
 
   it("never wraps or publishes from a transaction that could still roll back", () => {

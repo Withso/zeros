@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import { releaseEnvironmentErrors } from "../release-environment";
 
 /** The public WorkOS desktop contract for the channel whose API is `api`. */
-function desktopAuth(api: string) {
+function desktopAuth(api: string, signIn = api === "https://api.zeros.build" ? "https://auth-api.zeros.build" : "https://api.workos.com") {
   return {
     AUTH_DESKTOP_CLIENT_ID: "client_desktop_example",
-    AUTH_ISSUER: "https://api.workos.com/user_management/client_web_example",
-    AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web_example",
+    AUTH_ISSUER: `${signIn}/user_management/client_web_example`,
+    AUTH_JWKS_URL: `${signIn}/sso/jwks/client_web_example`,
     AUTH_AUDIENCE: api,
   };
 }
@@ -44,8 +44,8 @@ describe("desktop release environment routing", () => {
       "VITE_APP_BASE_URL must be https://app-alpha.zeros.build",
       "VITE_CONTROL_PLANE_URL must be https://api-alpha.zeros.build",
       "AUTH_DESKTOP_CLIENT_ID is required",
-      "AUTH_ISSUER must be an exact HTTPS URL",
-      "AUTH_JWKS_URL must be an exact HTTPS URL",
+      "AUTH_ISSUER must be https://api.workos.com/user_management/<client ID>",
+      "AUTH_JWKS_URL must be https://api.workos.com/sso/jwks/<client ID>",
       "AUTH_AUDIENCE must be https://api-alpha.zeros.build",
     ]);
     expect(
@@ -57,6 +57,14 @@ describe("desktop release environment routing", () => {
     ).toEqual([
       "VITE_APP_BASE_URL must be https://app.zeros.build",
       "VITE_CONTROL_PLANE_URL must be https://api.zeros.build",
+    ]);
+  });
+
+  it("says so when a channel would sign in at the other's address", () => {
+    const hosted = { VITE_APP_BASE_URL: "https://app.zeros.build", VITE_CONTROL_PLANE_URL: "https://api.zeros.build" };
+    expect(releaseEnvironmentErrors("production", { ...hosted, ...desktopAuth("https://api.zeros.build", "https://api.workos.com") })).toEqual([
+      "AUTH_ISSUER must be https://auth-api.zeros.build/user_management/<client ID>",
+      "AUTH_JWKS_URL must be https://auth-api.zeros.build/sso/jwks/<client ID>",
     ]);
   });
 

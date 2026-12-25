@@ -214,6 +214,67 @@ describe("prompts this device keeps for a chat on another computer", () => {
     expect(await w.view()).toEqual({ here: [], failed: [] });
   });
 
+  it("take other words while they wait there, in the same place, and nothing of it comes back as not sent", async () => {
+    const w = await world();
+    for (const n of [1, 2, 3]) await w.save(n);
+    await w.view();
+    expect(await w.ask({ do: "change", operationId: id(2), text: "prompt 2, changed" })).toMatchObject({ ok: true, result: { prompts: [{ text: "prompt 2, changed", state: "waiting", replaces: id(2) }, { text: "prompt 3" }], failed: [] } });
+    expect([await w.waiting(), await w.view()]).toEqual([["prompt 2, changed", "prompt 3"], { here: ["prompt 2, changed: waiting", "prompt 3: waiting"], failed: [] }]);
+    // Again, by its new name. The old one is gone.
+    const { prompts: [changed] } = (await w.ask({ do: "list" })).result as DevicePromptsView;
+    expect(await w.ask({ do: "change", operationId: id(2), text: "too late" })).toEqual({ ok: false, reason: "superseded" });
+    expect(await w.ask({ do: "change", operationId: changed!.operationId, text: "prompt 2, once more" })).toMatchObject({ ok: true });
+    w.finish();
+    await expect.poll(w.prompts).toEqual(["prompt 1", "prompt 2, once more"]);
+    expect(await w.view()).toEqual({ here: ["prompt 3: waiting"], failed: [] });
+    // Dropped there after it was changed: the new words come back, and not the old ones.
+    expect(await w.ask({ do: "change", operationId: id(3), text: "prompt 3, changed" })).toMatchObject({ ok: true });
+    const { prompts: [last] } = (await w.ask({ do: "list" })).result as DevicePromptsView;
+    expect(await w.service.operate(OWNER, HOST, "AGENT_UNQUEUE", w.at, { chatId: w.chatId, operationId: last!.operationId })).toMatchObject({ result: { removed: true } });
+    await expect.poll(w.view).toEqual({ here: [], failed: ["prompt 3, changed"] });
+  });
+
+  it("take other words also where they were sent from another device, and none without a connection", async () => {
+    const w = await world();
+    await w.save(1); await w.view();
+    const sent = await w.service.operate(OWNER, HOST, "AGENT_PROMPT", w.at, { chatId: w.chatId, prompt: "from elsewhere" }) as { operationId: string };
+    await w.save(2); await w.view();
+    expect(await w.ask({ do: "change", operationId: sent.operationId, text: "from here now" })).toMatchObject({ ok: true });
+    // Kept here from now on, so its words come back if that computer drops it.
+    expect([await w.waiting(), await w.view()]).toEqual([["from here now", "prompt 2"], { here: ["prompt 2: waiting", "from here now: waiting"], failed: [] }]);
+    await w.offline();
+    expect(await w.ask({ do: "change", operationId: id(2), text: "later" })).toEqual({ ok: false, reason: "not-connected" });
+    expect((await w.view()).here).toContain("prompt 2: waiting");
+  });
+
+  it("start before this device has heard that they were changed", async () => {
+    const w = await world();
+    for (const n of [1, 2]) await w.save(n);
+    await w.view();
+    const changed = w.service["prompts"]["deps"].change.bind(w.service["prompts"]["deps"]);
+    // The turn before it ends in the moment the change is saved there.
+    vi.spyOn(w.service["prompts"]["deps"], "change").mockImplementation(async (...args) => { const reply = await changed(...args); w.finish(); await expect.poll(w.prompts).toHaveLength(2); return reply; });
+    expect(await w.ask({ do: "change", operationId: id(2), text: "prompt 2, changed" })).toMatchObject({ ok: true });
+    await expect.poll(w.view).toEqual({ here: [], failed: [] });
+    expect(w.prompts()).toEqual(["prompt 1", "prompt 2, changed"]);
+  });
+
+  it("join the turn that runs there, or keep their place when it can't take them", async () => {
+    const w = await world(), steer = vi.fn(async () => "queued" as "queued" | "steered");
+    Object.assign(w.h.port, { steerTurn: steer });
+    for (const n of [1, 2, 3]) await w.save(n);
+    await w.view();
+    const turnId = w.running()[0]!;
+    expect(await w.ask({ do: "steer", operationId: id(3), turnId })).toEqual({ ok: false, reason: "turn-ended" });
+    expect(await w.view()).toEqual({ here: ["prompt 2: waiting", "prompt 3: waiting"], failed: [] });
+    steer.mockResolvedValue("steered");
+    expect(await w.ask({ do: "steer", operationId: id(3), turnId })).toMatchObject({ ok: true });
+    expect([await w.view(), w.prompts()]).toEqual([{ here: ["prompt 2: waiting"], failed: [] }, ["prompt 1", "prompt 3"]]);
+    expect(await w.ask({ do: "steer", operationId: id(3), turnId })).toEqual({ ok: false, reason: "superseded" });
+    w.finish();
+    await expect.poll(w.view).toEqual({ here: [], failed: [] });
+  });
+
   it("wait behind a stopped turn until someone resumes", async () => {
     const w = await world();
     for (const n of [1, 2]) await w.save(n);

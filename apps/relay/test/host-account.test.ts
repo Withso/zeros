@@ -84,9 +84,9 @@ it("refuses a controller, a disabled host and a session lost during reservation"
   expect(sign).not.toHaveBeenCalled();
 });
 
-it("requires independent operator and budget approval on a fresh production directory", async () => {
+it("opens a fresh production directory where its deployment is on, and closes it for an operator or an empty budget", async () => {
   await mf.dispose();
-  await start("1", "production");
+  await start("0", "production");
   const issue = await setup().service("production");
   const pair = ed25519.keygen();
   const result = await issue(id(), encode(pair.publicKey));
@@ -97,16 +97,23 @@ it("requires independent operator and budget approval on a fresh production dire
       ed25519.sign(registrationMessage(result.ticket), pair.secretKey),
     ),
   };
-  const ns = await mf.getDurableObjectNamespace("DIRECTORY");
-  const admin = ns.get(ns.idFromName("production")) as unknown as {
-    setEnabled(state: boolean): Promise<void>;
-    setBudgetAvailable(state: boolean): Promise<void>;
+  const policy = async () => {
+    const ns = await mf.getDurableObjectNamespace("DIRECTORY");
+    return ns.get(ns.idFromName("production")) as unknown as {
+      setEnabled(state: boolean): Promise<void>;
+      setBudgetAvailable(state: boolean): Promise<void>;
+    };
   };
   expect(await register(headers)).toBe(503);
-  await admin.setEnabled(true);
-  expect(await register(headers)).toBe(503);
-  await admin.setBudgetAvailable(true);
+  await mf.dispose();
+  await start("1", "production");
   expect(await register(headers)).toBe(201);
+  const admin = await policy();
   await admin.setEnabled(false);
   expect(await register(headers)).toBe(503);
+  await admin.setEnabled(true);
+  await admin.setBudgetAvailable(false);
+  expect(await register(headers)).toBe(503);
+  await admin.setBudgetAvailable(true);
+  expect(await register(headers)).toBe(204);
 });
