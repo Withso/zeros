@@ -14,15 +14,19 @@ export const HostUpdateSchema = z.strictObject({
   version: HostVersionSchema,
   /** The newest release its own signed feed has, when it is newer. */
   available: HostVersionSchema.optional(),
-  /** `waiting`: asked for, and something still runs there. `by-hand`: nothing on that computer installs updates. */
+  /** `waiting`: asked for by a person or their app, and something still runs there. `by-hand`: nothing on that computer installs updates. */
   state: z.enum(['idle', 'waiting', 'updating', 'by-hand']),
   lastUpdate: z.strictObject({ outcome: HostUpdateOutcomeSchema, at: z.int().nonnegative(), version: HostVersionSchema }).optional(),
 });
 export type HostUpdate = z.infer<typeof HostUpdateSchema>;
 
 export const HOST_UPDATE_CHANGES = {
-  /** Installs the newest release once nothing runs there, also after a restart. It answers at once, and twice is once. */
-  'hostUpdate.start': { params: z.strictObject({}), result: z.strictObject({ version: HostVersionSchema }) },
+  /**
+   * Installs the newest release once nothing runs there, also after a restart. It answers at once, and twice is once.
+   * Revision 2 takes `byItself`: the person's own app asked, not the person. Only a computer of theirs follows, once for each
+   * version, and it waits until it is quiet there. It says its version either way.
+   */
+  'hostUpdate.start': { params: z.strictObject({ byItself: z.literal(true).optional() }), result: z.strictObject({ version: HostVersionSchema }) },
   /** Only while it waits. */
   'hostUpdate.cancel': { params: z.strictObject({}), result: z.strictObject({ cancelled: z.boolean() }) },
 } as const;

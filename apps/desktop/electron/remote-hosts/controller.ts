@@ -80,7 +80,7 @@ import { HANDED_WORK_READS, HANDOUT_READS } from "../../shared/agent-handout";
 import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
-import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
+import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS, type HostUpdate } from "@zeros/protocol/remote-host-update";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
@@ -3053,6 +3053,19 @@ export class RemoteHostSession {
     const { hostId } = this.host, reply = await this.read("hostGithub.show", { kind: "host", hostId });
     this.keepsGithub = reply.ok;
     return reply.ok ? HOST_GITHUB_READS["hostGithub.show"].result.parse(reply.result).repositories : null;
+  }
+
+  /** Zeros on this person's own computer. Null: it isn't theirs, or can't say. */
+  async updateThere(): Promise<HostUpdate | null> {
+    if (this.access?.machine?.kind !== "personal") return null;
+    const reply = await this.read("hostUpdate.show", { kind: "host", hostId: this.host.hostId });
+    return reply.ok ? HOST_UPDATE_READS["hostUpdate.show"].result.parse(reply.result) : null;
+  }
+
+  /** Asks for its newest version without a press. It says its version either way, and asking twice is once. */
+  async followApp(): Promise<void> {
+    const reply = await this.operate("hostUpdate.start", { kind: "host", hostId: this.host.hostId }, { byItself: true });
+    if (!reply.ok && reply.operationId) try { this.controller.dismissUncertain(reply.operationId); } catch { /* It stays in the list of what may have run. */ }
   }
 
   /** Lets programs there use this repository as this person, from now on for REMOTE_GITHUB_STANDING_MS. Null ends all of them there. */

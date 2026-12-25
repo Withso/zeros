@@ -25,6 +25,7 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   AGENT_STEER: 2,
   "handout.open": 4,
   "agent.handoverState": 2,
+  "hostUpdate.start": 2,
 });
 
 type Missing = Pick<UnsupportedOperation, "reason" | "detail">;
