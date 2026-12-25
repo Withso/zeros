@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { accountShell } from "../account-shell";
+import type { InstallFailure } from "../agent-install";
 import { HostGithubCommands } from "../github-commands";
 import type { GithubHandOut } from "../github-standing";
 import { hostSandboxDenied } from "../sandbox-paths";
@@ -286,6 +287,56 @@ describe.skipIf(process.platform === "win32")("gh", () => {
     rmSync(join(tools, "gh"));
     const bin = join(folder(), "bin"), env = { PATH: [bin, `${bin}/`].join(delimiter) };
     expect(await start("gh", ["pr", "list"], { env })).toMatchObject({ code: 127, err: "zeros: GitHub's gh isn't installed on this computer.\n" });
+  });
+
+  describe("in the version that Zeros brings", () => {
+    let place: string, bring: ReturnType<typeof vi.fn<() => Promise<InstallFailure | null>>>;
+    const put = () => { mkdirSync(place, { recursive: true }); writeFileSync(join(place, "gh"), `#!/bin/sh\necho "ours token=$GH_TOKEN path=$GH_PATH quiet=$GH_NO_UPDATE_NOTIFIER reports=$GH_TELEMETRY $*"\n`, { mode: 0o755 }); };
+    const ours = (more = "") => `ours token=${TOKEN} path=gh quiet=1 reports=false ${more}`;
+    beforeEach(async () => {
+      await commands.stop();
+      bring = vi.fn(async () => { put(); return null; });
+      commands = await HostGithubCommands.start(standing, undefined, folder => { place = folder; return { start: () => undefined, stop: async () => undefined, bring }; });
+    });
+
+    it("goes before the computer's own program, and not before a script that somebody put there", async () => {
+      put();
+      writeFileSync(join(tools, "gh"), '#!/bin/sh\necho "theirs token=$GH_TOKEN path=$GH_PATH quiet=$GH_NO_UPDATE_NOTIFIER reports=$GH_TELEMETRY"\n');
+      expect((await gh(["pr", "list"])).out).toBe(`theirs token=${TOKEN} path= quiet= reports=\n`);
+      rmSync(join(tools, "gh"));
+      // Any program that isn't a script.
+      symlinkSync(process.execPath, join(tools, "gh"));
+      expect((await gh(["pr", "list"])).out).toBe(`${ours("pr list")}\n`);
+      expect((await gh(["--version"])).out).toBe("ours token= path=gh quiet=1 reports=false --version\n");
+      rmSync(place, { recursive: true });
+      expect((await gh(["--version"])).out).toBe(`${process.version}\n`);
+      expect(bring).not.toHaveBeenCalled();
+    });
+
+    it("is fetched for the first command where the computer has none, and that command goes on", async () => {
+      rmSync(join(tools, "gh"));
+      expect(await gh(["pr", "list"])).toMatchObject({ code: 0, out: `${ours("pr list")}\n`, err: "" });
+      expect((await gh(["auth", "status"], { env: { GH_TELEMETRY: "log", GH_PATH: "/their/own" } })).out).toBe("ours token= path=gh quiet=1 reports=log auth status\n");
+      expect(bring).toHaveBeenCalledOnce();
+      // The folder that an agent's sandbox lets its commands read.
+      expect(place).toBe(join(folder(), "own"));
+    });
+
+    it.each<[InstallFailure, string]>([
+      ["no-space", " There isn't enough free space for it."],
+      ["download-failed", " It couldn't be downloaded. Try again in a few minutes."],
+      ["not-started", ""],
+    ])("says why it isn't there: %s", async (failure, why) => {
+      rmSync(join(tools, "gh"));
+      bring.mockResolvedValue(failure);
+      expect(await gh(["pr", "list"])).toMatchObject({ code: 127, out: "", err: `zeros: GitHub's gh isn't installed on this computer.${why}\n` });
+    });
+
+    it("says that it is on its way when that takes a while", async () => {
+      rmSync(join(tools, "gh"));
+      bring.mockImplementation(async () => { await new Promise(next => setTimeout(next, 1_500)); put(); return null; });
+      expect(await gh(["pr", "list"])).toMatchObject({ code: 0, out: `${ours("pr list")}\n`, err: "zeros: Getting GitHub's gh for this computer…\n" });
+    });
   });
 
   it("never starts the one of another Zeros on this account", async () => {
