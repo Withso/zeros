@@ -1,21 +1,27 @@
 import { DesignFrameSight } from "@zeros/design-runtime/agent-seen";
+import { DESIGN_TOOL_LIMITS } from "@zeros/design-runtime/agent-tools";
 import path from "node:path";
 import type { DesignAgentFolder } from "./agent-target";
 
 /** Text one conversation holds on to. A frame that has to go is looked at again. */
 const KEPT_CHARS = 16 * 1024 * 1024;
+/** Frames and notes on the canvas whose lines one conversation remembers. */
+const KEPT_LINES = 10_000;
+
+/** What a line says of a frame or a note: `name`, `text`, `x`, `y`, `width`
+ * and `height`. Null for words that it cut. */
+type Values = ReadonlyMap<string, string | null>;
+interface Line { box?: Partial<Record<"x" | "y" | "width" | "height", number>>; name?: string; text?: string }
 
 /** What one conversation saw of the designs it works on, for as long as it lasts. */
 export class DesignAgentMemory {
   private readonly frames = new Map<string, DesignFrameSight>();
+  private readonly lines = new Map<string, Values>();
 
   frame(folder: DesignAgentFolder, file: string): DesignFrameSight | undefined {
-    const key = path.join(folder.checkout.root, folder.directory, file);
+    const key = keyOf(folder, file);
     const sight = this.frames.get(key);
-    if (sight) {
-      this.frames.delete(key);
-      this.frames.set(key, sight);
-    }
+    if (sight) keepLast(this.frames, key, sight);
     return sight;
   }
 
@@ -25,14 +31,61 @@ export class DesignAgentMemory {
     const known = this.frame(folder, file);
     if (known) return known;
     const sight = new DesignFrameSight(source);
-    this.frames.set(path.join(folder.checkout.root, folder.directory, file), sight);
+    this.frames.set(keyOf(folder, file), sight);
     this.trim();
     return sight;
   }
 
-  /** This frame is another one now, or none. */
-  forget(folder: DesignAgentFolder, file: string): void {
-    this.frames.delete(path.join(folder.checkout.root, folder.directory, file));
+  /** The conversation read a line about a frame, or about a note by its page
+   * folder and id. Long words are cut in it unless it had them in `full`. */
+  listed(folder: DesignAgentFolder, address: string, line: Line, full = false): void {
+    const key = keyOf(folder, address), known = this.lines.get(key);
+    const cut = (property: string, value: string) => !full && (property === "name" || property === "text") && value.length > DESIGN_TOOL_LIMITS.textChars;
+    keepLast(this.lines, key, new Map([...designLineValues(line)].map(([property, value]) =>
+      [property, cut(property, value) ? known?.get(property) ?? null : value] as const)));
+    if (this.lines.size > KEPT_LINES) this.lines.delete(this.lines.keys().next().value!);
+  }
+
+  /** Whether the conversation read all of these about it. */
+  knows(folder: DesignAgentFolder, address: string, properties: Iterable<string>): boolean {
+    const known = this.lines.get(keyOf(folder, address));
+    return known !== undefined && [...properties].every(property => known.get(property) !== null);
+  }
+
+  /** Which of the values that an edit sets are `now` not what the conversation
+   * read, and not what it wants either. `wanted` has undefined for one that goes. */
+  changed(folder: DesignAgentFolder, address: string, now: Line, wanted: ReadonlyMap<string, string | undefined>): { property: string; current: string | null }[] {
+    const known = this.lines.get(keyOf(folder, address)), current = designLineValues(now);
+    return [...wanted].flatMap(([property, value]) => {
+      const there = current.get(property), read = known?.get(property);
+      return !known || read === null || there === read || there === value ? [] : [{ property, current: there ?? null }];
+    });
+  }
+
+  /** The conversation wrote these values, or was told of them. */
+  wrote(folder: DesignAgentFolder, address: string, now: Line, properties: Iterable<string>): void {
+    const key = keyOf(folder, address), values = designLineValues(now);
+    const next = new Map(this.lines.get(key) ?? [...values.keys()].map(property => [property, null] as const));
+    for (const property of properties) {
+      const value = values.get(property);
+      if (value === undefined) next.delete(property); else next.set(property, value);
+    }
+    keepLast(this.lines, key, next);
+  }
+
+  /** These frames have other files now. Two can have changed places. */
+  moved(folder: DesignAgentFolder, files: readonly { file: string; to: string }[]): void {
+    for (const map of [this.frames, this.lines] as Map<string, unknown>[]) {
+      const known = files.map(({ file, to }) => [keyOf(folder, to), map.get(keyOf(folder, file))] as const);
+      for (const { file } of files) map.delete(keyOf(folder, file));
+      for (const [key, value] of known) if (value) map.set(key, value); else map.delete(key);
+    }
+  }
+
+  /** What is at this address is new, or gone. */
+  forget(folder: DesignAgentFolder, address: string): void {
+    this.frames.delete(keyOf(folder, address));
+    this.lines.delete(keyOf(folder, address));
   }
 
   /** The latest frames that fit, and always the last one. */
@@ -44,4 +97,19 @@ export class DesignAgentMemory {
       if (size > KEPT_CHARS && size > sight.size) this.frames.delete(key);
     }
   }
+}
+
+/** As a line shows them: whole pixels, and words on one line. */
+export function designLineValues({ box, name, text }: Line): Map<string, string> {
+  return new Map([
+    ...Object.entries(box ?? {}).map(([side, value]) => [side, String(Math.round(value))] as const),
+    ...Object.entries({ name, text }).flatMap(([property, words]) => (words === undefined ? [] : [[property, words.replace(/\s+/g, " ").trim()] as const])),
+  ]);
+}
+
+const keyOf = ({ checkout: { root }, directory }: DesignAgentFolder, address: string) => path.join(root, directory, address);
+
+function keepLast<Value>(map: Map<string, Value>, key: string, value: Value): void {
+  map.delete(key);
+  map.set(key, value);
 }

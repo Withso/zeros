@@ -68,7 +68,7 @@ export class DesignFrameSight {
     if (edit.text !== undefined) compare("text", oneLine(edit.text));
     if (edit.move && layer !== undefined && this.seen.has(layer) && !this.placed.has(layer) && now.placeOf(layer, this.seen) !== this.seen.placeOf(layer, now))
       found.push({ layer, property: "place", current: now.parentOf(layer) ?? null });
-    if (edit.html !== undefined || edit.remove) found.push(...this.inside(now, layer, layer === undefined ? /^\s*<(?:!doctype|html)\b/i.test(edit.html!) : edit.remove === true));
+    if (edit.html !== undefined || edit.remove) found.push(...this.inside(now, layer, edit.remove === true || (layer === undefined && /^\s*<(?:!doctype|html)\b/i.test(edit.html!))));
     return found;
   }
 

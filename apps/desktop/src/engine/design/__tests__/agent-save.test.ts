@@ -37,6 +37,8 @@ const refusal = (edits: unknown[]) => refused(change(edits));
 const read = (file: string) => readFileSync(path.join(root, "Design", file), "utf8");
 interface Canvas { pages: { title: string; folder: string; frames: string[] }[]; frames: Record<string, Record<string, unknown>> }
 const canvas = () => JSON.parse(read("meta/canvas.json")) as Canvas;
+/** What stands where, and in which order. */
+const order = () => JSON.stringify([canvas().pages.map(({ folder, frames }) => [folder, frames]), Object.entries(canvas().frames)]);
 const saved = (file: string) => Object.values(canvas().frames).find(({ source }) => source === file);
 const look = (target?: string) => lookAtDesign(DESIGN_TOOL_INPUTS.design_look.parse({ target }), place);
 
@@ -287,4 +289,147 @@ it("says why a new frame does not fit, and skips what needs it", async () => {
   expect(answer.touched).toMatchObject([{ target: "Design/landing/part.html" }]);
   expect(answer.skipped).toMatchObject([{ item: "create[0]", code: "invalid" }]);
   expect(read("landing/part.html")).toContain("<body>\n    <p");
+});
+
+it("names, places and moves whole frames, as one step that gives everything its place back", async () => {
+  writeFileSync(path.join(root, "Design/landing/about.html"), ABOUT.replace("<main", '<img src="pic.png" data-oid="pic"><main'));
+  const titled = HOME.replace("<head>", "<head><title>Home</title>");
+  writeFileSync(path.join(root, "Design/landing/home.html"), titled);
+  await look("Design/");
+  await look("Design/landing/about.html");
+  const [before, was] = [order(), about()];
+  const answer = await change([
+    { target: "Design/landing/home.html", name: " Start\n page ", box: { x: 40, width: 390 } },
+    { target: "Design/landing/about.html", move: { to: "Design/story/" }, styles: { color: "navy" } },
+    { target: "Design/landing/about.html#row", text: "Two" },
+    { target: "Design/story/about.html#row", styles: { color: "teal" } },
+  ]);
+  expect(answer).toMatchObject({ skipped: [], touched: [
+    { target: "Design/landing/home.html", name: "Start page", kind: "changed" },
+    { target: "Design/story/about.html", was: "Design/landing/about.html", kind: "moved" },
+    { target: "Design/story/about.html#row", was: "Design/landing/about.html#row", name: "Two", kind: "changed" }] });
+  expect(home()).toContain("<title>Start page</title>");
+  expect(saved("landing/home.html")).toMatchObject({ title: "Start page", x: 40, y: 0, width: 390, height: 300 });
+  expect(existsSync(path.join(root, "Design/landing/about.html"))).toBe(false);
+  const story = read("story/about.html");
+  expect(story).toContain('src="../landing/pic.png"');
+  expect(story).toMatch(/<p data-oid="row" style="color: ?teal;?">Two</);
+  expect(saved("story/about.html")).toMatchObject({ x: 0, y: 0, width: 400, height: 300 });
+  expect(canvas().pages).toMatchObject([{ frames: ["home"] }, { title: "Story", folder: "story", frames: ["about"] }]);
+  const after = order();
+  await person("design.history.undo");
+  expect([order(), home(), about()]).toEqual([before, titled, was]);
+  expect(existsSync(path.join(root, "Design/story"))).toBe(false);
+  await person("design.history.redo");
+  expect([order(), read("story/about.html")]).toEqual([after, story]);
+  // It knows the frame at its new address. The first of a page keeps its place in the page when it only gets another name.
+  await change([{ target: "Design/story/about.html#row", text: "Three" }, { target: "Design/landing/home.html", move: { to: "Design/landing/start.html" } }]);
+  expect(saved("landing/start.html")).toMatchObject({ title: "Start page", x: 40 });
+  await change([{ target: "Design/story/about.html", move: { to: "Design/landing/" } }]);
+  expect(canvas().pages[0]!.frames).toEqual(["home", "about"]);
+  expect(saved("landing/about.html")).toMatchObject({ x: 550, y: 0 });
+  const [full, start] = [order(), read("landing/start.html")];
+  await change([{ target: "Design/landing/start.html", move: { to: "Design/landing/first.html" } }]);
+  const renamed = order();
+  await person("design.history.undo");
+  expect([order(), read("landing/start.html")]).toEqual([full, start]);
+  await person("design.history.redo");
+  expect(order()).toBe(renamed);
+});
+
+it("lets frames swap their files, and gives each its own back", async () => {
+  await look("Design/landing/home.html");
+  await look("Design/landing/about.html");
+  await change([{ target: "Design/landing/home.html", name: "Home", box: { x: 10 } }]);
+  const before = [order(), home(), about()];
+  const swap = await change([
+    { target: "Design/landing/home.html", move: { to: "Design/landing/swap.html" } }, { target: "Design/landing/about.html", move: { to: "Design/landing/home.html" } },
+    { target: "Design/landing/swap.html", move: { to: "Design/landing/about.html" } }, { target: "Design/landing/home.html#title", text: "Still the same" }]);
+  expect(swap).toMatchObject({ skipped: [], touched: [{ target: "Design/landing/about.html", was: "Design/landing/home.html" }, { target: "Design/landing/home.html", was: "Design/landing/about.html" }, { target: "Design/landing/about.html#title" }] });
+  expect(home()).toBe(ABOUT);
+  expect(about()).toContain("Still the same");
+  expect(saved("landing/about.html")).toMatchObject({ title: "Home", x: 10 });
+  const after = [order(), home(), about()];
+  await person("design.history.undo");
+  expect([order(), home(), about()]).toEqual(before);
+  await person("design.history.redo");
+  expect([order(), home(), about()]).toEqual(after);
+  // It knows which one is where, and one can take the file of a frame that goes.
+  await change([{ target: "Design/landing/home.html", remove: true }, { target: "Design/landing/about.html", move: { to: "Design/landing/home.html" } }, { target: "Design/landing/about.html#title", text: "Alone" }]);
+  expect(home()).toContain("Alone");
+  expect(existsSync(path.join(root, "Design/landing/about.html"))).toBe(false);
+  await person("design.history.undo");
+  expect([order(), home(), about()]).toEqual(after);
+});
+
+it("removes frames, but no component that something still places", async () => {
+  await create([{ target: "Design/parts/badge.html", html: "<b>New</b>", component: "badge" }, { target: "Design/landing/draft.html", html: "<zd-badge></zd-badge>" }]);
+  await look("Design/landing/home.html");
+  const before = order();
+  const badge = { target: "Design/parts/badge.html", remove: true };
+  expect(await refusal([badge])).toMatchObject({ code: "invalid", message: expect.stringContaining("<zd-badge> is still placed in Design/landing/draft.html") });
+  const answer = await change([{ target: "Design/landing/draft.html", remove: true }, badge, { target: "Design/landing/home.html", remove: true }, { target: "Design/landing/home.html#title", text: "x" }]);
+  expect(answer.touched).toEqual([{ target: "Design/landing/draft.html", name: "Draft", kind: "removed" }, { target: "Design/parts/badge.html", name: "Badge", kind: "removed" }, { target: "Design/landing/home.html", name: "landing/home.html", kind: "removed" }]);
+  expect(answer.skipped).toMatchObject([{ item: "edits[3]", code: "not_found", message: expect.stringContaining("took it away") }]);
+  expect(existsSync(path.join(root, "Design/landing/home.html"))).toBe(false);
+  expect(Object.keys(canvas().frames)).toEqual(["about"]);
+  await person("design.history.undo");
+  expect([order(), home()]).toEqual([before, HOME]);
+  expect(await refusal([{ target: "Design/landing/home.html#title", text: "Blind" }])).toMatchObject({ code: "look_first" });
+});
+
+it("leaves the title and place that the person gave a frame meanwhile", async () => {
+  await look("Design/");
+  await person("design.frame.rename", { frame: "landing/home.html", title: "Mine" });
+  await person("design.canvas.update", { frame: "landing/home.html", x: 700, y: 0, w: 400, h: 300, z: 0 });
+  const [name, right, wide] = [{ name: "Agent's" }, { box: { x: 900 } }, { box: { width: 390 } }].map(edit => ({ target: "Design/landing/home.html", ...edit }));
+  const answer = await change([name, right, wide]);
+  expect(answer.skipped).toMatchObject([
+    { item: "edits[0]", code: "changed", conflicts: [{ target: "Design/landing/home.html", property: "name", current: "Mine" }] },
+    { item: "edits[1]", code: "changed", conflicts: [{ target: "Design/landing/home.html", property: "x", current: "700" }] }]);
+  expect(saved("landing/home.html")).toMatchObject({ title: "Mine", x: 700, width: 390 });
+  // It has read both now.
+  await change([name, right]);
+  expect(saved("landing/home.html")).toMatchObject({ title: "Agent's", x: 900 });
+  // A new conversation gets only the line that it needs, and a move needs none.
+  const later = { ...place, memory: new DesignAgentMemory() };
+  expect(await refused(change([name], later))).toMatchObject({ code: "look_first", look: 'Design/landing/home.html 900,0 390x300 name="Agent\'s"' });
+  // Nothing to do is no step, and lines are not the frame: what is inside needs a look.
+  vi.mocked(conversation.record).mockClear();
+  expect((await change([name, right])).touched).toEqual([]);
+  expect(conversation.record).not.toHaveBeenCalled();
+  expect(await refusal([{ target: "Design/landing/home.html", styles: { color: "red" } }])).toMatchObject({ code: "look_first" });
+  expect(await refusal([{ target: "Design/landing/home.html", move: { to: "Design/landing/about.html" } }])).toMatchObject({ code: "exists" });
+  expect(await refusal([{ target: "Design/landing/home.html", move: { to: "Design/assets/" } }, { target: "Design/assets/home.html", name: "Moved" }])).toMatchObject({ skipped: [{ code: "invalid" }, { code: "needs_skipped" }] });
+  expect(await refusal([{ target: "Design/landing/home.html", move: { to: "Design/landing/about.html#row" } }])).toMatchObject({ code: "invalid" });
+  expect(await refusal([{ target: "Design/landing/home.html", name: "\n" }])).toMatchObject({ code: "invalid" });
+  expect((await change([{ target: "Design/landing/about.html", move: { to: "Design/landing/us.html" } }], later)).touched).toHaveLength(1);
+});
+
+it("changes and removes notes, as steps of their own or together with frames", async () => {
+  const items = [{ id: "note-1", kind: "note", x: 0, y: -200, width: 240, height: 120, text: "Keep it calm" }, { id: "long", kind: "note", x: 300, y: -200, width: 240, height: 120, text: `First line\n${"and more ".repeat(12)}` },
+    { id: "docs", kind: "link", x: 600, y: -200, width: 240, target: "README.md" }];
+  writeFileSync(path.join(root, "Design/meta/canvas.json"), JSON.stringify({ ...JSON.parse(read("meta/canvas.json")), pages: [{ ...canvas().pages[0]!, items }] }));
+  const notes = () => (canvas().pages[0] as unknown as { items: typeof items }).items;
+  await look("Design/");
+  const before = read("meta/canvas.json");
+  const answer = await change([{ target: "Design/landing/#note-1", text: "Keep it calmer", box: { x: 20 } }, { target: "Design/landing/#docs", name: "Read me" }, { target: "Design/landing/#docs", box: { height: 9 } }]);
+  expect(answer.touched).toEqual([{ target: "Design/landing/#note-1", name: "Keep it calmer", kind: "changed" }, { target: "Design/landing/#docs", name: "Read me", kind: "changed" }]);
+  expect(answer.skipped).toMatchObject([{ item: "edits[2]", code: "invalid", message: expect.stringContaining("height") }]);
+  expect(notes()[0]).toEqual({ ...items[0], text: "Keep it calmer", x: 20 });
+  await person("design.history.undo");
+  expect(read("meta/canvas.json")).toBe(before);
+  await person("design.history.redo");
+  // A line shows only the start of long words. The whole note comes before a change of them.
+  const shorter = { target: "Design/landing/#long", text: "Short" };
+  expect(await refusal([shorter])).toMatchObject({ code: "look_first", look: expect.stringContaining("First line\nand more and more") });
+  await person("design.canvas.item.put", { pageId: "p1", item: { ...items[0], text: "Mine" } });
+  const mixed = await change([shorter, { target: "Design/landing/#note-1", remove: true }, { target: "Design/landing/home.html", name: "Start" }, { target: "Design/landing/#gone", text: "x" }]);
+  expect(mixed.skipped).toMatchObject([{ item: "edits[1]", code: "changed", conflicts: [{ target: "Design/landing/#note-1", property: "text", current: "Mine" }] }, { item: "edits[3]", code: "not_found" }]);
+  await change([{ target: "Design/landing/#note-1", remove: true }]);
+  expect(notes().map(({ id }) => id)).toEqual(["long", "docs"]);
+  await person("design.history.undo");
+  await person("design.history.undo");
+  expect(notes().map(({ text }) => text)).toEqual(["Mine", items[1]!.text, undefined]);
+  expect(home()).toBe(HOME);
 });

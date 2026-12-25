@@ -781,6 +781,25 @@ export async function captureDesignFrameRestorePoint(
   );
 }
 
+/** How often each frame places each of these components, by name and file. A
+ * component's own main frame does not count. */
+export async function designComponentPlacements(workspacePath: string, canvas: CanvasDocument, mains: ReadonlyMap<string, string>): Promise<Map<string, Map<string, number>>> {
+  const placements = new Map([...mains.keys()].map(name => [name, new Map<string, number>()]));
+  for (const file of mains.size ? Object.keys(canvas.frames) : []) {
+    const source = await readBoundedDesignFrameSource(workspacePath, file).catch(() => "");
+    for (const [name, main] of mains) {
+      const placed = file === main ? 0 : designComponentPlacementCount(source, name);
+      if (placed) placements.get(name)!.set(file, placed);
+    }
+  }
+  return placements;
+}
+
+export function designComponentPlacementCount(source: string, component: string): number {
+  const tag = `zd-${component}`;
+  return source.toLowerCase().includes(`<${tag}`) ? elementRecords(parse(source)).filter(({ element }) => element.tagName === tag).length : 0;
+}
+
 /** What deleting a main component frame leaves without a definition: the
  * instances other registered frames place and how many frames place them.
  * Null for a frame that is not registered as a component. */
@@ -792,24 +811,8 @@ export async function designFrameComponentUsage(
   const canvas = await readCanvas(workspacePath);
   const component = [...designComponentRegistry(canvas).files].find(([, source]) => source === file)?.[0];
   if (!component) return null;
-  const tag = `zd-${component}`;
-  let instances = 0;
-  let frames = 0;
-  for (const other of Object.keys(canvas.frames)) {
-    if (other === file) continue;
-    let source: string;
-    try {
-      source = await readBoundedDesignFrameSource(workspacePath, other);
-    } catch {
-      continue;
-    }
-    if (!source.toLowerCase().includes(`<${tag}`)) continue;
-    const placed = elementRecords(parse(source)).filter(({ element }) => element.tagName === tag).length;
-    if (placed === 0) continue;
-    instances += placed;
-    frames += 1;
-  }
-  return { component, title: canvas.frame_info[file]?.title ?? component, instances, frames };
+  const placed = [...(await designComponentPlacements(workspacePath, canvas, new Map([[component, file]]))).get(component)!.values()];
+  return { component, title: canvas.frame_info[file]?.title ?? component, instances: placed.reduce((sum, count) => sum + count, 0), frames: placed.length };
 }
 
 export async function deleteDesignFrame(
@@ -828,12 +831,7 @@ export async function deleteDesignFrame(
       throw new Error(`Design frame changed after this history entry: ${file}`);
     }
     const canvas = await readCanvas(workspacePath);
-    // Restoring appends to the page, so Undo needs the deleted frame's place
-    // in the page's order for meta/canvas.json to come back unchanged.
-    const id = canvas.frame_info[file]?.id;
-    const listed = canvas.pages?.find((page) => page.id === restorePoint.pageId)?.frames;
-    const pageIndex = id && listed ? listed.indexOf(id) : -1;
-    const frameIndex = Object.keys(canvas.frames).indexOf(file);
+    const order = designFrameOrder(canvas, file);
     delete canvas.frames[file];
     delete canvas.frame_info[file];
     forgetDesignComponentRender(workspacePath, file);
@@ -844,8 +842,37 @@ export async function deleteDesignFrame(
         after: null,
       },
     ]);
-    return { ...restorePoint, ...(pageIndex >= 0 ? { pageIndex } : {}), ...(frameIndex >= 0 ? { frameIndex } : {}) };
+    return { ...restorePoint, ...order };
   });
+}
+
+/** Where a frame stands in its page's list and among all frames. One that comes
+ * back needs both, or meta/canvas.json is not what it was. */
+export function designFrameOrder(canvas: CanvasDocument, file: string): Pick<DesignFrameRestorePoint, "pageIndex" | "frameIndex"> {
+  const id = canvas.frame_info[file]?.id;
+  const pageIndex = id ? designFramePage(canvas, file).frames.indexOf(id) : -1;
+  const frameIndex = Object.keys(canvas.frames).indexOf(file);
+  return { ...(pageIndex >= 0 ? { pageIndex } : {}), ...(frameIndex >= 0 ? { frameIndex } : {}) };
+}
+
+/** Puts frames on the canvas as they were. From the front, so that each place
+ * is right when its frame comes back. */
+function putFramesBack(canvas: CanvasDocument, points: readonly (DesignFrameRestorePoint & { metadata: NonNullable<DesignFrameRestorePoint["metadata"]> })[]): void {
+  const inOrder = (key: "frameIndex" | "pageIndex") => [...points].sort((a, b) => (a[key] ?? Infinity) - (b[key] ?? Infinity) || 0);
+  for (const { file, frameIndex } of points) if (frameIndex !== undefined) delete canvas.frames[file];
+  for (const { file, frameIndex, geometry, metadata } of inOrder("frameIndex")) {
+    if (frameIndex !== undefined) {
+      const entries = Object.entries(canvas.frames);
+      entries.splice(Math.min(frameIndex, entries.length), 0, [file, geometry]);
+      for (const [key] of entries) delete canvas.frames[key];
+      for (const [key, value] of entries) canvas.frames[key] = value;
+    } else canvas.frames[file] = geometry;
+    canvas.frame_info[file] = metadata;
+  }
+  for (const { file, pageIndex, metadata: { id } } of inOrder("pageIndex")) {
+    const { frames } = designFramePage(canvas, file);
+    if (id && pageIndex !== undefined && !frames.includes(id)) frames.splice(Math.min(pageIndex, frames.length), 0, id);
+  }
 }
 
 /** Restore an exact frame deletion without generating new identities or
@@ -884,20 +911,7 @@ export async function restoreDesignFrame(
     });
     if (existsSync(target))
       throw new Error(`Design frame already exists: ${file}`);
-    if (restorePoint.frameIndex !== undefined && !Object.hasOwn(canvas.frames, file)) {
-      const entries = Object.entries(canvas.frames);
-      entries.splice(Math.min(restorePoint.frameIndex, entries.length), 0, [file, geometry]);
-      for (const [key] of entries) delete canvas.frames[key];
-      for (const [key, value] of entries) canvas.frames[key] = value;
-    } else canvas.frames[file] = geometry;
-    canvas.frame_info[file] = restorePoint.metadata ?? {
-      title: meta.title,
-      kind: meta.kind,
-    };
-    const listed = canvas.pages?.find((candidate) => candidate.id === page.id)?.frames;
-    const id = canvas.frame_info[file]?.id;
-    if (listed && id && restorePoint.pageIndex !== undefined && !listed.includes(id))
-      listed.splice(Math.min(restorePoint.pageIndex, listed.length), 0, id);
+    putFramesBack(canvas, [{ ...restorePoint, geometry, metadata: restorePoint.metadata ?? { title: meta.title, kind: meta.kind } }]);
     await writeCanvas(workspacePath, canvas, [
       {
         file: `${designDirectoryNameFor(workspacePath)}/${file}`,
@@ -968,14 +982,6 @@ async function applyDesignFrameChangesUnlocked(
     if (change.after) {
       if (utf8Bytes(change.after.source) > MAX_DESIGN_TEXT_BYTES)
         throw new Error("The destination frame is too large.");
-      canvas.frames[file] = normalizeGeometry(
-        change.after.geometry,
-        change.after.geometry,
-      );
-      canvas.frame_info[file] = change.after.metadata ?? {
-        title: "Frame",
-        kind: "frame",
-      };
     } else {
       delete canvas.frames[file];
       delete canvas.frame_info[file];
@@ -987,6 +993,8 @@ async function applyDesignFrameChangesUnlocked(
       after: change.after?.source ?? null,
     });
   }
+  putFramesBack(canvas, changes.flatMap(({ after }) => (after ? [{ ...after,
+    geometry: normalizeGeometry(after.geometry, after.geometry), metadata: after.metadata ?? { title: "Frame", kind: "frame" } }] : [])));
   // Count after applying every change: a frame leaving a full page may be listed after the one arriving.
   for (const change of changes) {
     if (!change.after || change.before) continue;

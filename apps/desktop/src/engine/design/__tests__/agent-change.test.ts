@@ -227,3 +227,27 @@ it("adds a frame, and lets the same change fill it", () => {
   expect(change.touched()).toEqual([{ file: made, kind: "created" }, { ...at("title", made), was: at("title"), kind: "moved", name: "Build today" }]);
   expect(change.changed().map(({ file, before }) => [file, before])).toEqual([[FILE, HOME], [made, null]]);
 });
+
+it("gives a frame another file, and takes frames away with what is in them", () => {
+  const about = "landing/about.html", story = "story/about.html", made = "landing/new.html";
+  const change = new DesignFrameDraft(new Map([[FILE, HOME], [about, page('<img data-oid="pic" src="pic.png">')]]));
+  expect(() => change.together(() => { change.rename(about, story); throw new Error("No."); })).toThrow("No.");
+  expect([change.fileNow(about), change.touched(), change.changed()]).toEqual([about, [], []]);
+  // Everything goes on by the file it had.
+  change.rename(about, story);
+  change.edit(at("pic", about), { attributes: { alt: "Us" } });
+  change.edit(at("title"), { move: { to: at(undefined, about), at: "end" } });
+  expect(change.fileBefore(story)).toBe(about);
+  expect(change.touched()).toEqual([
+    { file: story, was: { file: about }, kind: "moved" },
+    { ...at("pic", story), was: at("pic", about), kind: "changed", name: "img" },
+    { ...at("title", story), was: at("title"), kind: "moved", name: "Build today" }]);
+  expect(change.changed()[1]).toMatchObject({ file: about, to: story, after: expect.stringContaining('src="../landing/pic.png"') });
+  change.create(made, page(""), "<p>New</p>");
+  change.removeFrame(made, "New");
+  change.removeFrame(about, "About us");
+  expect(change.touched()).toEqual([{ ...at("title"), kind: "removed", name: "Build today" }, { file: about, kind: "removed", name: "About us" }]);
+  expect(change.changed().map(({ file, after }) => [file, after === null])).toEqual([[FILE, false], [about, true]]);
+  expect(refused(change, "title", { text: "x" })).toEqual({ code: "not_found", message: expect.stringContaining("took it away") });
+  expect([change.frames, change.removed(about), change.removed("landing/other.html")]).toEqual([[FILE], true, false]);
+});

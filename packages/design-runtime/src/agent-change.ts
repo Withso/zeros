@@ -28,9 +28,13 @@ export interface DesignTouch extends DesignPlace {
   kind: "created" | "changed" | "moved" | "removed";
   /** Where it was before this change, when that is somewhere else. */
   was?: DesignPlace;
-  /** Absent for a whole frame, whose title is not in its file. */
+  /** Absent for a whole frame that is still there: its title is not in its file. */
   name?: string;
 }
+
+/** What a change made of one frame. A new one has nothing before, and one that
+ * was removed nothing after. */
+export interface DesignFrameResult { file: string; to: string; before: string | null; after: string | null }
 
 interface Page { source: string; layers: readonly DesignFrameLayer[]; ids: ReadonlyMap<string, DesignFrameLayer>; ownRules: boolean }
 /** A layer's start tag, and the words in it when those changed too. */
@@ -43,6 +47,9 @@ interface Touch { file: string; id?: string; kind: DesignTouch["kind"]; name?: s
 export class DesignFrameDraft {
   private sources: Map<string, string>;
   private touches = new Map<string, Touch>();
+  /** New files of whole frames, by the file they had. Everything here goes by
+   * that one until the end. */
+  private files = new Map<string, string>();
   /** Edits inside a tag, which move nothing. They wait here so that a large
    * frame is not read again for each of them. */
   private written = new Map<string, ReadonlyMap<string, Written>>();
@@ -60,9 +67,19 @@ export class DesignFrameDraft {
     this.sources = new Map(frames);
   }
 
+  /** The frames this change works on, without those it took away. */
+  get frames(): string[] {
+    return [...this.sources.keys()];
+  }
+
+  removed(file: string): boolean {
+    return !this.sources.has(file) && (this.came.has(file) || this.made.has(file));
+  }
+
+  /** A frame's text as the change has it so far. */
   source(file: string): string {
     const source = this.sources.get(file);
-    if (source === undefined) throw new DesignAgentToolError("not_found", file);
+    if (source === undefined) throw this.gone(file);
     const written = this.written.get(file);
     if (!written) return source;
     const { ids } = this.page(file);
@@ -76,9 +93,54 @@ export class DesignFrameDraft {
     return next;
   }
 
+  /** The file a frame gets. */
+  fileNow(file: string): string {
+    return this.files.get(file) ?? file;
+  }
+
+  /** The file a frame had, from the one an address names. One that was there
+   * before this change is meant before one that got the same name since. */
+  fileBefore(file: string): string {
+    return this.came.has(file) ? file : [...this.files].find(([, now]) => now === file)?.[0] ?? file;
+  }
+
+  /** Whether the frame that had this file left it. */
+  left(file: string): boolean {
+    return this.removed(file) || this.fileNow(file) !== file;
+  }
+
+  /** Gives a frame another file. What it links to stays the same. */
+  rename(file: string, to: string): void {
+    this.together(() => {
+      if (to === file) this.files.delete(file);
+      else this.files.set(file, to);
+      this.landed(file);
+      this.touch(file, DESIGN_DOCUMENT_BODY_ID, "moved");
+    });
+  }
+
+  /** Changes a frame as a whole, or only what is said about it elsewhere. */
+  rewrite(file: string, change: (source: string) => string = source => source): void {
+    this.write(file, change(this.source(file)));
+    this.touch(file, DESIGN_DOCUMENT_BODY_ID, "changed");
+  }
+
+  removeFrame(file: string, name: string): void {
+    this.source(file);
+    const made = this.touches.get(`${file}\0`)?.kind === "created";
+    for (const [key, touch] of [...this.touches]) if (touch.file === file) {
+      // A layer that came from another frame is gone from there.
+      if (touch.from && touch.id !== undefined) this.touches.set(key, { ...touch, kind: "removed", name: this.name(file, touch.id) });
+      else this.touches.delete(key);
+    }
+    if (!made) this.touches.set(`${file}\0`, { file, kind: "removed", name });
+    this.sources.delete(file);
+    this.files.delete(file);
+  }
+
   edit(target: DesignPlace, edit: DesignFrameEdit): void {
     try {
-      this.whole(() => this.apply(target, edit));
+      this.together(() => this.apply(target, edit));
     } catch (error) {
       for (const html of [edit.html, edit.insert?.html]) if (html) this.skip(target.file, html);
       throw error;
@@ -87,7 +149,7 @@ export class DesignFrameDraft {
 
   /** Adds a frame: `page` as it is, or with markup or a copy of a layer in it. */
   create(file: string, page: string, content?: string | DesignPlace): void {
-    this.whole(() => {
+    this.together(() => {
       this.write(file, page);
       if (typeof content === "string") this.place(file, DESIGN_DOCUMENT_BODY_ID, "end", content);
       else if (content) this.carry(content.file, this.layerId(content), file, DESIGN_DOCUMENT_BODY_ID, "end");
@@ -96,14 +158,16 @@ export class DesignFrameDraft {
     });
   }
 
-  private whole(run: () => void): void {
-    const sources = new Map(this.sources), touches = new Map(this.touches), written = new Map(this.written);
+  /** Everything in `run`, or nothing. */
+  together(run: () => void): void {
+    const sources = new Map(this.sources), touches = new Map(this.touches), written = new Map(this.written), files = new Map(this.files);
     try {
       run();
     } catch (error) {
       this.sources = sources;
       this.touches = touches;
       this.written = written;
+      this.files = files;
       if (error instanceof DesignAgentToolError) throw error;
       throw new DesignAgentToolError("invalid", undefined, refusal(error));
     }
@@ -117,26 +181,32 @@ export class DesignFrameDraft {
     this.skipped.set(file, ids);
   }
 
-  /** The frames that are not as they came. A new one has nothing before. */
-  changed(): { file: string; before: string | null; after: string }[] {
-    return [...this.sources.keys()].flatMap(file => {
-      const before = this.came.get(file) ?? null, after = this.source(file);
-      return after === before ? [] : [{ file, before, after }];
+  /** The frames that are not as they came. */
+  changed(): DesignFrameResult[] {
+    return [...new Set([...this.came.keys(), ...this.sources.keys()])].flatMap(file => {
+      const before = this.came.get(file) ?? null, after = this.sources.has(file) ? this.landed(file) : null;
+      return after === before && !this.touches.has(`${file}\0`) ? [] : [{ file, to: this.fileNow(file), before, after }];
     });
+  }
+
+  /** A frame's text for the file it gets. */
+  private landed(file: string): string {
+    return rebaseDesignHtmlReferences(this.source(file), file, this.fileNow(file), { strict: true });
   }
 
   /** Everything the edits did, with the addresses it has now. */
   touched(): DesignTouch[] {
     for (const file of [...this.written.keys()]) this.source(file);
     return [...this.touches.values()].flatMap(({ file, id, kind, name, from }): DesignTouch[] => {
-      if (id === undefined) return [{ file, kind }];
+      const at = this.fileNow(file);
+      if (id === undefined) return [{ file: at, ...(kind !== "moved" ? { kind } : at === file ? { kind: "changed" } : { kind, was: { file } }), ...(name === undefined ? {} : { name }) }];
       const before = from ?? this.keyBefore(file, id);
       if (kind === "removed") return [{ ...(before ?? { file, layer: id }), kind, name: name! }];
       const now = this.page(file).ids.get(id);
       // Something around it was replaced or removed later in the same change.
       if (!now) return [];
-      const moved = before && (before.file !== file || before.layer !== now.key);
-      return [{ file, layer: now.key, kind, ...(moved ? { was: before } : {}), name: designLayerName(now.element) }];
+      const moved = before && (before.file !== at || before.layer !== now.key);
+      return [{ file: at, layer: now.key, kind, ...(moved ? { was: before } : {}), name: designLayerName(now.element) }];
     });
   }
 
@@ -179,7 +249,7 @@ export class DesignFrameDraft {
     const { ids, layers } = this.page(file);
     if (!ids.has(id)) {
       if (!known && this.skipped.get(file)?.has(id)) throw new DesignAgentToolError("needs_skipped");
-      throw new DesignAgentToolError("not_found", undefined, known ? "Something else in this change took it away." : undefined);
+      throw new DesignAgentToolError("not_found", undefined, known ? TAKEN : undefined);
     }
     // Two layers with one id: the others take their own before this one is meant.
     const twins = layers.filter(layer => layer.renderId !== id && attribute(layer.element, "data-oid")?.trim() === id);
@@ -320,13 +390,17 @@ export class DesignFrameDraft {
   /** The layers a frame has now. Edits that still wait change none of them. */
   private page(file: string): Page {
     const source = this.sources.get(file);
-    if (source === undefined) throw new DesignAgentToolError("not_found", file);
+    if (source === undefined) throw this.gone(file);
     let page = this.pages.get(file);
     if (page?.source !== source) {
       const layers = designFrameLayers(source);
       this.pages.set(file, page = { source, layers, ids: new Map(layers.map(layer => [layer.renderId, layer])), ownRules: rulesNameLayers(source) });
     }
     return page;
+  }
+
+  private gone(file: string): DesignAgentToolError {
+    return new DesignAgentToolError("not_found", file, this.came.has(file) || this.made.has(file) ? TAKEN : undefined);
   }
 
   /** The id of each layer as the frame came, by its key. */
@@ -353,6 +427,7 @@ const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml", SVG_NAMESPACE = "http://w
 /** Elements HTML lets stand without an end tag. */
 const MAY_STAY_OPEN = /^(?:area|br|col|embed|hr|img|input|link|meta|param|source|track|wbr|li|dt|dd|p|rt|rp|optgroup|option|colgroup|caption|thead|tbody|tfoot|tr|td|th)$/;
 
+const TAKEN = "Something else in this change took it away.";
 const ELSEWHERE = "It does not fit there: a browser would put it somewhere else.";
 const UNBALANCED = "This HTML would change what is around it. Close every tag it opens, and only those.";
 

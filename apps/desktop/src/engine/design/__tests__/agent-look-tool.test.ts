@@ -104,7 +104,7 @@ it("lists every folder with its pages, notes and frames, and what the person sel
   expect(send).toBe("Design/landing/home.html#send zd-button 0,28 90x30 component=Design/ui/button.html selected L7");
   expect(rest).toEqual(list);
   select([]);
-  expect(await look(place)).toEqual(["Design/landing/home.html selected", ...list]);
+  expect(await look(place)).toEqual(["Design/landing/home.html 0,0 390x844 name=\"Home\" selected", ...list]);
   // The selected layer, or its frame, can be gone since.
   select(["gone"]);
   expect(await look(place)).toEqual(list);
