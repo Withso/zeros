@@ -19,7 +19,7 @@ import { upsertChatMessagesBulk } from "../../db/messages";
 import type { Workspace } from "../../git/types";
 import { handoverQuestion } from "../../../../shared/agent-handover";
 import { LocalOrchestrationService } from "../service";
-import type { TaskDispatch } from "@zeros/protocol/workspace-tools";
+import { ELSEWHERE_BEGUN, type TaskDispatch } from "@zeros/protocol/workspace-tools";
 import type {
   LocalCallerScope,
   LocalCreateWorkspaceInput,
@@ -1813,7 +1813,7 @@ describe("work for another computer", () => {
   });
 
   it("asks the person in the sending chat, and sends the same work again with their yes", async () => {
-    expect(data(await tool("session.create", { ...input, baseBranch: "feature-x", effort: "low", name: "Tests" }, "one"))).toEqual({ sessionId: remote, workspaceId: THERE, name: "Tests", agent: "claude", link: null });
+    expect(data(await tool("session.create", { ...input, baseBranch: "feature-x", effort: "low", name: "Tests" }, "one"))).toEqual({ sessionId: remote, workspaceId: THERE, name: "Tests", agent: "claude", link: null, note: ELSEWHERE_BEGUN });
     const [[first, before], [second, after]] = elsewhere.send.mock.calls as [[Parameters<LocalElsewherePort["send"]>[0], boolean], [unknown, boolean]];
     expect([before, after, second]).toEqual([false, true, first]);
     expect(first).toMatchObject({ lead: { workspaceId: "ws_a", chatId: "p" }, from: { workspaceId: "ws_a", chatId: "p", title: "Parent", depth: 0, mode: "auto" }, handOns: 1, text: "Run the tests",
@@ -1952,7 +1952,7 @@ describe("work for another computer", () => {
       expect(await after(tool("message.send", { sessionId: remote, text: "And the linter" }, "three"))).toMatchObject({ delivery: "queued" });
       // Everything stands there for a moment. Two seconds later it runs.
       elsewhere.read.mockResolvedValue(chat("working"));
-      expect(await after(tool("session.create", input, "four"))).not.toHaveProperty("note");
+      expect(await after(tool("session.create", input, "four"))).toHaveProperty("note", ELSEWHERE_BEGUN);
       expect(await after(tool("message.send", { sessionId: remote, text: "And the docs" }, "five"))).toMatchObject({ delivery: "delivered" });
       // Behind other work in the same chat it waits all the same, though that chat isn't standing still.
       elsewhere.read.mockResolvedValue({ ...chat("working"), waiting: "behind" });
