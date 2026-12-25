@@ -1905,6 +1905,17 @@ describe("work for another computer", () => {
       expect(turns().map(row => row.presentation?.displayText)).toEqual(["Work elsewhere is over: completed."]);
     });
 
+    it("not after another agent here has stopped it, also between two turns", async () => {
+      ports.upsertChat(chat("asks", WS_A));
+      for (const operation of ["chat.cancel", "session.cancel"] as const) {
+        await tool("session.create", input, `for-${operation}`, "asks"); there("idle");
+        ports.setLive("asks", null); ports.setLive("p", "turn-p");
+        expect((operation === "chat.cancel" ? await call(scope("p"), operation, { chat: "asks" }) : await tool(operation, { sessionId: "asks" })).ok).toBe(true);
+        service.elsewhereEnded(remote); await settled();
+      }
+      expect(ports.started.filter(row => row.chatId === "asks")).toEqual([]);
+    });
+
     it("for a message into a chat there as for new work", async () => {
       await tool("session.create", input, "one"); there("idle"); await tool("session.status", { sessionId: remote });
       await tool("message.send", { sessionId: remote, text: "And the linter" }, "two");
