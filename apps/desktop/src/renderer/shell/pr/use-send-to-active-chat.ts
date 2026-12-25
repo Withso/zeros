@@ -40,7 +40,7 @@ import {
   useActiveChatId,
   useWorkspaceStore,
 } from "../../state/store";
-import { chatFolderFor } from "../../state/workspace-repositories";
+import { aboutRepository, chatFolderFor, repositoryFolderOf } from "../../state/workspace-repositories";
 import { folderIsWithinRoot } from "../../state/workspace-resolution";
 import { toast } from "../../shared/ui/primitives/elements";
 
@@ -93,14 +93,16 @@ export function useSendToChat(
     (
       activeChatId: string | null,
       {
-        text,
-        displayText,
+        text: request,
+        displayText: label,
         bubbleAttachments,
         segments,
         autoAction,
         onSettled,
       }: SendToActiveChatArgs,
     ) => {
+      const repository = repositoryFolderOf(workspacePath), text = aboutRepository(workspacePath, request);
+      const displayText = repository && label ? `${label} in ${repository}` : label;
       const targetChat = (preparing = false) => {
         const chat = useWorkspaceStore
           .getState()

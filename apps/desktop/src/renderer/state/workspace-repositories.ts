@@ -57,6 +57,18 @@ export function chatFolderFor(workspacePath: string): string {
   return cloud ? cloudWorkspaceKey(cloud) : workspacePath;
 }
 
+/** The folder of the one repository such a row names. Null where the workspace is one repository. */
+export function repositoryFolderOf(workspacePath: string): string | null {
+  return parseCloudWorkspaceKey(workspacePath)?.relativePath || null;
+}
+
+/** A request to the agent about one repository. It works above all of them, so
+ * without the folder "all changes" would mean those of every repository. */
+export function aboutRepository(workspacePath: string, text: string): string {
+  const folder = repositoryFolderOf(workspacePath);
+  return folder ? `This is about the repository in \`${folder}/\` only. Leave the other repositories as they are.\n\n${text}` : text;
+}
+
 /**
  * The one pull request mark a workspace of several repositories shows (its
  * sidebar glyph and dashboard card), from each repository's own:

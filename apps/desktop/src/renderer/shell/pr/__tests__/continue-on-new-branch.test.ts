@@ -88,6 +88,15 @@ describe("stageContinueNote", () => {
     expect(stageContinueNote({ id: "w2", path: "/repo/.zeros/z" }, input, state)).toBe(false);
     expect(deliver).toHaveBeenCalledTimes(1);
   });
+
+  it("names the repository that moved in a workspace of several", () => {
+    const project = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const moved = { previousBranch: "zeros/a", branch: "zeros/a-2", baseBranch: "main", conflicts: [] };
+    const state = { chats: [chat({ id: "project", folder: project })], activeChatId: null };
+    const first = (path: string) => { deliver.mockClear(); stageContinueNote({ id: path, path }, moved, state); return deliver.mock.calls[0]![1].text.split("\n")[0]; };
+    expect(first(`${project}/web`)).toBe("The repository in `web/` moved to a new branch.");
+    expect(first(project)).toBe("This workspace moved to a new branch.");
+  });
 });
 
 describe("nextContinueBranchName", () => {
