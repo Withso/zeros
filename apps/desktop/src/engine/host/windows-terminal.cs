@@ -46,8 +46,6 @@ internal static class WorkspaceTerminal {
     }
     [DllImport(Profile, CharSet=CharSet.Unicode)] static extern int CreateAppContainerProfile(string name, string display, string description, P caps, int count, out P sid);
     [DllImport(Profile, CharSet=CharSet.Unicode)] static extern int DeleteAppContainerProfile(string name);
-    [DllImport(Profile, CharSet=CharSet.Unicode)]
-    static extern int GetAppContainerFolderPath(string sid, out P folder);
     [DllImport(Security)] static extern P FreeSid(P sid);
     [DllImport(Security, SetLastError=true)] static extern bool OpenProcessToken(P process, int access, out P token);
     [DllImport(Security, SetLastError=true)] static extern bool GetTokenInformation(P token, int type, P value, int size, out int length);
@@ -84,6 +82,9 @@ internal static class WorkspaceTerminal {
     struct Text { public ushort length, maximum; public P buffer; }
     [StructLayout(LayoutKind.Sequential)]
     struct Named { public int length; public P root, name; public uint flags; public P security, quality; }
+    [DllImport(Kernel)] static extern bool FreeConsole();
+    [DllImport(Kernel, SetLastError=true)] static extern bool AttachConsole(uint pid);
+    [DllImport(Kernel, CharSet=CharSet.Unicode, SetLastError=true)] static extern bool AddConsoleAliasW(string name, string text, string program);
     [DllImport("ntdll.dll")] static extern int NtCreateDirectoryObject(out P handle, uint access, ref Named attributes);
     [DllImport("ntdll.dll")] static extern int NtCreateSymbolicLinkObject(out P handle, uint access, ref Named attributes, ref Text target);
     [DllImport("ntdll.dll")] static extern int NtSetInformationProcess(P process, int cls, ref P value, int length);
@@ -280,13 +281,15 @@ internal static class WorkspaceTerminal {
             memory.Clear();
         }
     }
-    // The line editor's own names for cmd's commands: each goes to the same folder on that drive for as long as it runs. The number
-    // cuts the checkout's own path off the current folder. Somebody who went to the drive stays there.
-    static string Commands(char letter, string root) {
-        var text = new StringBuilder();
+    // Names in the shell's line editor: each command goes to the same folder on that drive for as long as it runs. The number cuts the
+    // checkout's own path off the current folder. Somebody who went to the drive stays there. A shell in an AppContainer may not
+    // name anything itself, so this program goes to its console for a moment.
+    static void Commands(uint shell, char letter, string root) {
+        FreeConsole();
+        if (!AttachConsole(shell)) return;
         foreach (var name in new[] { "dir", "del", "erase" })
-            text.Append(name + "=(if /i not \"%CD:~0,2%\"==\"" + letter + ":\" pushd \"" + letter + ":\\%CD:~" + (root.Length + 1) + "%\") & " + name + " $* & popd\r\n");
-        return text.ToString();
+            AddConsoleAliasW(name, "(if /i not \"%CD:~0,2%\"==\"" + letter + ":\" pushd \"" + letter + ":\\%CD:~" + (root.Length + 1) + "%\") & " + name + " $* & popd", "cmd.exe");
+        FreeConsole();
     }
     const string Ready = "ZEROS_READY";
     const string Limited = "This terminal is limited to this workspace, without Git and the network.";
@@ -300,13 +303,14 @@ internal static class WorkspaceTerminal {
         var child = new ProcessInfo();
         SecurityIdentifier package = null;
         Drive drive = null;
+        string local = null;
         bool attrs = false, granted = false;
         try {
             stage = 1;
             if (!account) {
                 // Windows resolves the container from the launcher's local app
                 // data. The child receives only its own newly created profile.
-                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (String.IsNullOrEmpty(local)) throw new InvalidDataException();
                 Environment.SetEnvironmentVariable("LOCALAPPDATA", local);
                 Marshal.ThrowExceptionForHR(CreateAppContainerProfile(name, name, name, P.Zero, 0, out sid));
@@ -341,22 +345,17 @@ internal static class WorkspaceTerminal {
             Install(startup.attributes, 0x20016, console, P.Size);
             stage = 5;
             string bin = Environment.SystemDirectory;
-            string cmd = Path.Combine(bin, "cmd.exe"), macros = null;
+            string cmd = Path.Combine(bin, "cmd.exe");
             if (!account) {
-                P location;
-                Marshal.ThrowExceptionForHR(GetAppContainerFolderPath(package.Value, out location));
-                string appData = Marshal.PtrToStringUni(location);
-                Marshal.FreeCoTaskMem(location);
-                string temp = Path.Combine(appData, "Temp");
-                macros = Path.Combine(temp, "commands");
-                string block = "ComSpec=" + cmd + "\0LOCALAPPDATA=" + appData + "\0PATH=" + bin +
-                    "\0SystemRoot=" + Path.GetDirectoryName(bin) + "\0TEMP=" + temp + "\0TMP=" + temp + "\0\0";
+                // Windows puts the container's own folder behind this account's one, and its Temp in both others.
+                string block = "ComSpec=" + cmd + "\0LOCALAPPDATA=" + local + "\0PATH=" + bin +
+                    "\0SystemRoot=" + Path.GetDirectoryName(bin) + "\0TEMP=" + local + "\0TMP=" + local + "\0\0";
                 env = Marshal.StringToHGlobalUni(block);
             }
             // The window's title shows this line as it is, so the sign is not to be read in it. The shell waits for Enter once it has said
             // it, and clears the screen: Windows paints the whole screen anew at every change of its size. `pause` would drop the key.
             var command = new StringBuilder("cmd.exe /D /Q /K \"set /p ZEROS=" + Ready.Insert(5, "^") + "&ver>nul&" +
-                (account ? "cls" : "(if exist \"%TEMP%\\commands\" doskey /macrofile=\"%TEMP%\\commands\")&cls&echo " + Limited) + "\"");
+                (account ? "cls" : "cls&echo " + Limited) + "\"");
             Check(CreateProcessW(cmd, command, P.Zero, P.Zero, false, 0x80000 | 0x400 | 4, env, root, ref startup, out child));
             stage = 6;
             Check(AssignProcessToJobObject(job, child.process));
@@ -373,23 +372,21 @@ internal static class WorkspaceTerminal {
                     Check(actual != P.Zero && EqualSid(actual, sid));
                 } finally { Marshal.FreeHGlobal(info); }
             }
-            // Without it cmd's own commands stay refused, and everything else works.
-            if (!account) try {
-                drive = new Drive(child.process, root, package);
-                Directory.CreateDirectory(Path.GetDirectoryName(macros));
-                File.WriteAllText(macros, Commands(drive.Letter, root), Encoding.ASCII);
-            } catch (Exception) {}
+            // Without it these commands stay refused, and everything else works.
+            if (!account) try { drive = new Drive(child.process, root, package); } catch (Exception) {}
             stage = 7;
             var source = new FileStream(new SafeFileHandle(read, false), FileAccess.Read);
             var sink = new FileStream(new SafeFileHandle(write, false), FileAccess.Write);
+            var to = Console.OpenStandardOutput();
+            var from = Console.In;
             var done = new ManualResetEvent(false);
             var reader = new Thread(() => {
                 try {
-                    var to = Console.OpenStandardOutput();
                     var chunk = new byte[4096];
                     var said = new StringBuilder();
                     for (int count; (count = source.Read(chunk, 0, chunk.Length)) > 0;) {
                         if (said != null && said.Append(Encoding.ASCII.GetString(chunk, 0, count)).ToString().Contains(Ready)) {
+                            if (drive != null) Commands(child.pid, drive.Letter, root);
                             sink.WriteByte(13);
                             sink.Flush();
                             said = null;
@@ -404,7 +401,7 @@ internal static class WorkspaceTerminal {
             var writer = new Thread(() => {
                 try {
                     string line;
-                    while ((line = Console.ReadLine()) != null) {
+                    while ((line = from.ReadLine()) != null) {
                         if (line.StartsWith("W ")) {
                             var data = Convert.FromBase64String(line.Substring(2));
                             sink.Write(data, 0, data.Length);

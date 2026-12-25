@@ -180,6 +180,8 @@ describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
     write("findstr older older.txt");
     await expect.poll(seen, { timeout: 5000 }).toMatch(new RegExp(`\\nolder\\.txt\\n+${src.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}>$`));
     write("cd ..");
+    write('echo kept>"%TEMP%\\note" & type "%TEMP%\\note"');
+    await expect.poll(seen, { timeout: 5000 }).toMatch(/\nkept\n/);
     write("del .git");
     write("dir ..\\..");
     write("erase list.txt");
@@ -198,7 +200,7 @@ describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
     const root = checkout(profile), SystemRoot = process.env.SystemRoot!;
     const { pool, owner } = terminals();
     const { terminalId } = await pool.open(owner, root, { cols: 200, rows: 30 }, () => true, { spawn: windowsAccountShell(helper!, { USERPROFILE: home, SystemRoot, PATH: join(SystemRoot, "System32") }) });
-    await expect.poll(() => screen(pool.list(owner, { terminalId }).output, 200, 30), { timeout: 5000 }).toBe(`${root}>`);
+    await expect.poll(() => screen(pool.list(owner, { terminalId }).output, 200, 30), { timeout: 5000 }).toBe(`\n${root}>`);
   }, 30_000);
 
   it("ends a busy shell when the terminal is closed, then leaves every descriptor as it was", async () => {
