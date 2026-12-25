@@ -182,8 +182,6 @@ export interface HostSessionEvents {
   onHandingTool(sessionId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult>;
 }
 
-/** Turns running at once on the host, and for one controller. A chat runs one. */
-export const HOST_SESSION_LIMITS = Object.freeze({ host: 4, controller: 2 });
 /** The longest a turn runs. */
 export const HOST_TURN_BUDGET_MS = 60 * 60_000;
 /** Provider sessions kept open between turns; opening one more ends the least recently used idle one. */
@@ -192,6 +190,10 @@ export const HOST_IDLE_SESSIONS = 8;
 const HOST_MODELS_MAX = 128;
 /** A provider session with no turn for this long is ended; the chat's next turn resumes it from its binding. */
 export const HOST_IDLE_SESSION_MS = 15 * 60_000;
+/** After a chat's last message, how long an update by itself waits for what its agent left running. */
+const HOST_LEFT_RUNNING_MS = 12 * 60 * 60_000;
+/** And how long in all, for somebody who writes every day and always leaves something running: it goes on the fourth night. */
+const HOST_HELD_BACK_MS = 71 * 60 * 60_000;
 /**
  * What a turn says first when its chat had a provider session the host could
  * not resume, so it runs in a new one without the chat's earlier context.
@@ -226,9 +228,9 @@ export const HOST_UPDATE_RATE = Object.freeze({ perSecond: 15, burst: 10, bytesP
 /**
  * What a turn may have waiting, as bytes (each update counted with
  * `OUTGOING_OVERHEAD`) and as the updates it would be sent as; a provider
- * that outruns either fails its turn. What the host's four turns could flush
- * at once (16 MiB, 1536 updates) stays under what a connection may queue
- * (32 MiB, 2048 frames).
+ * that outruns either fails its turn. A connection may queue 32 MiB in 2048
+ * frames: when more than five turns flush all of this at once, it ends, and
+ * an app that comes back reads what it missed.
  */
 export const HOST_OUTBOX_MAX = Object.freeze({ bytes: 4 * 1024 * 1024, updates: 384 });
 /** What a waiting update costs beyond its text or JSON: its objects and their fields. */
@@ -346,6 +348,8 @@ type SessionToEnd = Pick<OpenSession, "provider" | "sessionId" | "idle">;
 /** What a session's commands leave running is known by its mark, also long after its program has ended. */
 type Marked = {
   mark: string; chatId: string; nativeWorkspaceId: string; sessionId?: string;
+  /** When the chat's last message came. */
+  askedAt: number;
   /** Whether whoever ran its last turn may still run it. */
   allowed: () => boolean;
   /** Its program has ended. */
@@ -375,6 +379,8 @@ export type HostSessionStart = {
   sender?: HostSender;
   choice?: HostPromptChoice;
   controllerId?: string; authorize: () => boolean; dispatch?: () => boolean;
+  /** Whether one more turn may start on this host, asked right before it does. */
+  room?: () => boolean;
 };
 
 /**
@@ -453,9 +459,7 @@ export class HostAgentSessions {
     const { chatId, turnId, provider } = input;
     const controllerId = input.sender?.controllerId ?? input.controllerId;
     if (input.controllerId && input.controllerId !== controllerId) return false;
-    if (this.stopped || this.turns.has(chatId) || this.sessions.get(chatId)?.commands.compacting || this.turns.size >= HOST_SESSION_LIMITS.host) return false;
-    if (controllerId && [...this.turns.values()].filter(turn => turn.controllerId === controllerId).length >= HOST_SESSION_LIMITS.controller)
-      return false;
+    if (this.stopped || this.turns.has(chatId) || this.sessions.get(chatId)?.commands.compacting || input.room?.() === false) return false;
     const selected = this.runtime(provider);
     if (!selected || !authorized(input.authorize) || input.dispatch?.() === false) return false;
     const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
@@ -468,6 +472,7 @@ export class HostAgentSessions {
       outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
+    for (const marked of this.marked) if (marked.chatId === chatId) marked.askedAt = Date.now();
     turn.ended = this.run(turn, input, runtime).finally(() => {
       if (this.turns.get(chatId) === turn) this.turns.delete(chatId);
       if (turn.sessionId && this.bySession.get(turn.sessionId) === turn) this.bySession.delete(turn.sessionId);
@@ -620,6 +625,25 @@ export class HostAgentSessions {
 
   get activeForUpdate(): boolean {
     return this.turns.size > 0 || [...this.sessions.values()].some(session => session.commands.compacting);
+  }
+
+  /** Since when an update by itself waits, each time anew once nothing is left. */
+  private heldBack: number | null = null;
+
+  /** Whether an update by itself still waits for an agent's commands. */
+  async leftRunning(): Promise<boolean> {
+    if (!await this.leftSomething()) {
+      this.heldBack = null;
+      return false;
+    }
+    return Math.abs(Date.now() - (this.heldBack ??= Date.now())) < HOST_HELD_BACK_MS;
+  }
+
+  /** An open session's can't be told from the agent's own programs. */
+  private async leftSomething(): Promise<boolean> {
+    const recent = [...this.marked].filter(marked => Math.abs(Date.now() - marked.askedAt) < HOST_LEFT_RUNNING_MS);
+    // A look that fails holds no update back.
+    return recent.some(marked => !marked.over) || !!recent.length && !!await this.marks?.runs(...recent.map(({ mark }) => mark)).catch(() => false);
   }
 
   /** Cancels every turn and ends every session; nothing starts afterwards. */
@@ -1134,7 +1158,7 @@ export class HostAgentSessions {
     if (runtime.interpreter) this.verify(runtime.interpreter);
     const model = PROVIDER_SESSIONS[turn.provider].model;
     const created: string[] = [];
-    const marked: Marked | undefined = this.marks && { mark: this.marks.create(), chatId: turn.chatId, nativeWorkspaceId: input.nativeWorkspaceId, allowed: input.authorize };
+    const marked: Marked | undefined = this.marks && { mark: this.marks.create(), chatId: turn.chatId, nativeWorkspaceId: input.nativeWorkspaceId, askedAt: Date.now(), allowed: input.authorize };
     // The turn's own signal ends with it. The session, and what it was opened with, stays for the chat's next turns.
     const opening = new AbortController(), stopOpening = () => opening.abort();
     const env: Record<string, string> = {

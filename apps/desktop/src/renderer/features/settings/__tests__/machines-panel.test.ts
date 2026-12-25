@@ -170,7 +170,30 @@ it("offers to resume a sealed comparison on restart without asking for the invit
   expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", resume: alias });
 });
 
-it.each(["refused", "relay-unavailable", "approval-unknown"])("removes the code and does not retry after %s", async reason => {
+it.each(["refused", "cancelled", "wrong-code"])("says in the dialog that the computer refused this Mac, until something new is typed: %s", async reason => {
+  const said = vi.spyOn(toast, "error");
+  const { pair } = mount();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await act(async () => send({ step: "failed", reason }));
+  const field = document.querySelector("textarea")!;
+  expect([field.placeholder, field.getAttribute("aria-invalid"), dialog()?.textContent?.includes("7K4")]).toEqual([`${named.name} refused this Mac. Run the command there again.`, "true", false]);
+  expect([said.mock.calls.length, pair.mock.calls.length]).toEqual([0, 1]);
+  await act(async () => { field.value = "x"; field.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(field.placeholder).toBe("Paste the invitation");
+});
+
+it("calls a computer what it is called in Zeros, whatever its invitation says", async () => {
+  state.listMachines.mockResolvedValue([listed("pr-test", 0, { hostId: invitation.hostId })]);
+  const { pair } = mount();
+  await settle();
+  await click("Add machine");
+  await paste(JSON.stringify({ ...named, name: "d75db2ed-a74" }));
+  expect(pair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: "pr-test" }));
+  expect(dialog()?.textContent).toContain("Type this code on pr-test");
+});
+
+it.each(["relay-unavailable", "approval-unknown"])("removes the code and does not retry after %s", async reason => {
   const refused = vi.spyOn(toast, "error");
   const { pair } = mount();
   await click("Add machine");

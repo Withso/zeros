@@ -36,8 +36,8 @@ export type CloudApiPrompt = {
   /** Work an agent on one of the person's computers handed over, already decided (agent-handovers.ts). Its number is the sender. */
   handedOver?: HandedOver | undefined;
 };
-/** `digest`: of the whole document, so that its number stands for exactly this work. */
-export type HandedOver = { id: string; digest: string; planOnly: boolean; handOn: AgentHandOn };
+/** `digest`: of the whole document, so that its number stands for exactly this work. `computerId`: where the agent that sent it works. */
+export type HandedOver = { id: string; digest: string; computerId: string; planOnly: boolean; handOn: AgentHandOn };
 
 const PENDING = "('queued','inboxed','dispatching','accepted')";
 export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
@@ -267,10 +267,10 @@ export class CloudV2PromptOutbox {
         WHERE c.workspace_id=$1 AND c.chat_id=$3),
       inserted AS (
         INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload,payload_bytes,receipt,wake_after_stop,session_name,created_by_session_id,
-          sender_device_id,sender_registration_id,sender_binding_generation,sender_provider_session_id,sender_credential_kind,sender_credential_id,sender_context_id,execution_authority)
+          sender_device_id,sender_registration_id,sender_binding_generation,sender_provider_session_id,sender_credential_kind,sender_credential_id,sender_context_id,execution_authority,sender_computer_id)
         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
           CASE WHEN NOT EXISTS (SELECT 1 FROM cloud_v2_chats WHERE workspace_id=$1 AND chat_id=$3) THEN $14 ELSE NULL END, $15,
-          device_id,registration_id,generation,$18,$19,$20,$21,$23 FROM sender RETURNING workspace_id),
+          device_id,registration_id,generation,$18,$19,$20,$21,$23,$35 FROM sender RETURNING workspace_id),
       advanced AS (UPDATE cloud_v2_prompt_chats SET next_sequence=$5,stopped_by_person=stopped_by_person AND $26::boolean,
         -- Between two numbers the one with the later person counts: what an agent still sends for the round before must not
         -- undo what a person has just written. Of the same person's, a turn that a message joins keeps the higher one.
@@ -310,7 +310,7 @@ export class CloudV2PromptOutbox {
         options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null,
         authority?.authentication?.clientKind === "ios", options?.botParent === true && options.botContinuation === true, fromAgent, handOn?.count ?? null, handOn?.personAt ?? null,
         chain?.workspaceId ?? null, chain?.chatId ?? null, handOn?.depth ?? 0,
-        handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null, handOn?.chain && "computer" in handOn.chain ? handOn.chain.computer : null]);
+        handOn?.from?.workspaceId ?? null, handOn?.from?.chatId ?? null, handOn?.chain && "computer" in handOn.chain ? handOn.chain.computer : null, options?.handedOver?.computerId ?? null]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);
       await options?.authorize?.(tx);
       return { receipt, replay: false, createdBySessionId: options?.createdBySessionId ?? null, steer: payload.mode === "steer" };

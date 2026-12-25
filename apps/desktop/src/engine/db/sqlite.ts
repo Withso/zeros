@@ -45,22 +45,14 @@ function mapBindArgs(args: unknown[]): unknown[] {
   return args;
 }
 
-function wrapBunStatement(stmt: BunStatement) {
-  return {
-    run: (...a: unknown[]) => stmt.run(...mapBindArgs(a)),
-    get: (...a: unknown[]) => stmt.get(...mapBindArgs(a)),
-    all: (...a: unknown[]) => stmt.all(...mapBindArgs(a)),
-  };
-}
-
-// Only host.db relies on better-sqlite3's missing-row sentinel and scalar reads.
-// The Local engine already consumes Bun's native null on a miss.
-function ledgerStatement(stmt: BunStatement) {
+/** What the engine uses of a better-sqlite3 statement. Tests run on Node, the shipped engine on Bun: a part that is missing here
+ * fails only there. `missing`: Bun reads null where there is no row, which Local's callers already take. host.db relies on undefined. */
+function wrapBunStatement(stmt: BunStatement, missing: null | undefined) {
   // A single BLOB (for example, sealed host keys) is a positional value.
   const bind = (args: unknown[]) => ArrayBuffer.isView(args[0]) ? args : mapBindArgs(args);
   let scalar = false;
   const read = (row: unknown) => {
-    if (row == null) return undefined;
+    if (row == null) return missing;
     if (!scalar) return row;
     const value = Object.values(row as Record<string, unknown>)[0];
     return value instanceof Uint8Array ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : value;
@@ -76,10 +68,10 @@ function ledgerStatement(stmt: BunStatement) {
   };
 }
 
-function ledgerPragma(db: BunDatabase, sql: string, options?: { simple?: boolean }) {
+function bunPragma(db: BunDatabase, sql: string, options?: { simple?: boolean }) {
   const stmt = db.prepare(`PRAGMA ${sql}`);
   try {
-    return options?.simple ? ledgerStatement(stmt).pluck().get() : stmt.all();
+    return options?.simple ? wrapBunStatement(stmt, undefined).pluck().get() : stmt.all();
   } finally {
     stmt.finalize?.();
   }
@@ -116,10 +108,9 @@ function wrapBunDb(db: BunDatabase, hostLedger = false): BetterSqlite3.Database 
     return stmt;
   };
   const wrapped = {
-    prepare: (sql: string) => hostLedger ? ledgerStatement(cachedPrepare(sql)) : wrapBunStatement(cachedPrepare(sql)),
+    prepare: (sql: string) => wrapBunStatement(cachedPrepare(sql), hostLedger ? undefined : null),
     exec: (sql: string) => db.exec(sql),
-    pragma: (s: string, options?: { simple?: boolean }) =>
-      hostLedger ? ledgerPragma(db, s, options) : db.exec(`PRAGMA ${s}`),
+    pragma: (sql: string, options?: { simple?: boolean }) => bunPragma(db, sql, options),
     transaction: <F extends AnyFn>(fn: F): F => db.transaction(fn),
     close: () => {
       for (const stmt of stmtCache.values()) finalize(stmt);
@@ -127,7 +118,7 @@ function wrapBunDb(db: BunDatabase, hostLedger = false): BetterSqlite3.Database 
       db.close();
     },
   };
-  if (hostLedger) Object.defineProperty(wrapped, "inTransaction", { get: () => db.inTransaction });
+  Object.defineProperty(wrapped, "inTransaction", { get: () => db.inTransaction });
   return wrapped as unknown as BetterSqlite3.Database;
 }
 

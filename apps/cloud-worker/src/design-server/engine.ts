@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import nodePath from "node:path";
+import { DESIGN_PREVIEW_JOB_TIMEOUT_MS } from "@zeros/protocol/design-capture";
 import type { DesignCatalogOwner, DesignCatalogRead } from "@zeros/protocol/design-catalog";
 import { DesignCatalogError, DesignCatalogReader, type DesignCatalogAdmission } from "@zeros/design-engine/catalog";
 import { inspectDesignCatalog, readDesignCatalogMetadata } from "@zeros/design-engine/catalog-storage";
@@ -27,6 +28,7 @@ import { MAX_DESIGN_HISTORY_WORKSPACES, pruneWorkspaceDesignFrameHistory, pruneW
 import type { Workspace } from "@zeros/design-engine/host/git";
 import { getWorkspaceById } from "@zeros/design-engine/host/git";
 import { DESIGN_DOCUMENT_MUTATIONS, GIT_MUTATIONS } from "./checkouts";
+import { DesignPictures, type DesignPictureHost } from "./pictures";
 
 type Snapshot = DesignWorkspaceSnapshot & { protocolCapability: string | null };
 interface HandleOptions { designReplyShaped?: boolean; gitMutationAdmitted?: boolean; designDirectoryResolved?: boolean }
@@ -37,9 +39,22 @@ export const DESIGN_DIRECTORY_ACTIVATE_OP = "design.directory.activate";
 /** Desktop-only lifecycle: Settings owns registration, adoption and folder changes for a repository. */
 const SETTINGS_LIFECYCLE = new Set(["design.previewExistingDirectory", "design.adoptDirectory", "design.removeDirectory", "design.renameDirectory"]);
 
+/** One socket carries every reply in order, so an edit's answer waits behind the pictures already on their way: at
+ * 10 Mbit/s for less than a second. */
+const PICTURE_REPLY_BYTES = 1024 * 1024;
+
 export interface DesignEngineOptions {
   /** The per-connection capability the desktop's `zeros-design://` resources carry, or null for srcDoc frames. */
   protocolCapability?(workspaceId: string): string | null;
+  /** This VM's browser; without one the engine draws no pictures. */
+  pictures?: DesignPictureHost;
+  /** Whether pictures wait for this machine's memory. */
+  underPressure?(): boolean;
+}
+
+/** A picture job's deadline is written by the desktop's clock, and this machine's may be minutes apart: the job gets the same time by this one. */
+function onThisClock(params: Record<string, unknown>): Record<string, unknown> {
+  return typeof params.deadline === "number" ? { ...params, deadline: Date.now() + DESIGN_PREVIEW_JOB_TIMEOUT_MS } : params;
 }
 
 /**
@@ -59,8 +74,10 @@ export class DesignEngine {
   private readonly history = new Map<string, WorkspaceDesignHistoryState>();
   private readonly historyLayouts = new WeakMap<WorkspaceDesignHistoryState, { directory: string; generation: string | null }>();
   private readonly routeHost: DesignWorkspaceRouteHost;
+  private readonly pictures?: DesignPictures;
 
   constructor(private readonly options: DesignEngineOptions = {}) {
+    this.pictures = options.pictures && new DesignPictures(options.pictures, options.underPressure);
     this.routeHost = {
       readDesignNavigation: (workspaceId, _remote, hostLocalResources, navigation) =>
         this.withDesignReadWorkspace(workspaceId, async ({ workspace, root, designDirectory }) => {
@@ -79,6 +96,7 @@ export class DesignEngine {
           }
         }),
       previewJobs: this.previewJobs,
+      thumbnailReplyBytes: PICTURE_REPLY_BYTES,
       readDesignCatalog: (input, _remote, admission) => this.readDesignCatalog(input, admission),
       resolveDesignWorkspace: workspaceId => this.resolveDesignWorkspace(workspaceId),
       resolveReadCwd: workspaceId => this.resolveReadCwd(workspaceId),
@@ -113,8 +131,10 @@ export class DesignEngine {
       if (designDirectoryEntry(workspace.path, designDirectoryNameFor(workspace.path))?.id !== params.directoryId)
         throw new GitError({ code: "VALIDATION_FAILED", message: "The active Design directory changed. Refresh before editing." });
     }
-    if (isDesignWorkspaceRoute(op))
-      return handleDesignWorkspaceRoute(this.routeHost, op, params, { remote: false, hostLocalResources: true, catalogAdmission: admission, previewAdmission: admission });
+    if (isDesignWorkspaceRoute(op)) {
+      await this.pictures?.prepare(op);
+      return handleDesignWorkspaceRoute(this.routeHost, op, onThisClock(params), { remote: false, hostLocalResources: true, catalogAdmission: admission, previewAdmission: admission });
+    }
     if (op === "design.status") return readDesignCheckoutStatus(this.resolveDesignWorkspaceRecord(reqStr(params, "workspaceId")).path);
     if (op === DESIGN_DIRECTORY_ACTIVATE_OP) return this.activateDirectory(params);
     if (op === "design.initialize") {
@@ -160,7 +180,10 @@ export class DesignEngine {
     this.previewJobs.retire(connectionId);
   }
 
-  stop(): Promise<void> { return this.previewJobs.stop(); }
+  async stop(): Promise<void> {
+    await this.previewJobs.stop();
+    await this.pictures?.stop();
+  }
 
   private owner(workspace: Workspace, directoryId: string): DesignCatalogOwner {
     return { workspaceId: workspace.id, directoryId, organizationId: workspace.organizationId ?? null, placement: "cloud" };

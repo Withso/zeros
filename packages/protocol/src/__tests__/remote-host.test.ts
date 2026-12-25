@@ -311,7 +311,7 @@ describe('remote operation registry', () => {
         'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
         'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList', 'git.target',
       ],
-      edit: ['checkout.write', 'checkout.create', 'checkout.rename', 'checkout.delete', 'checkout.upload', 'git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean'],
+      edit: ['checkout.write', 'checkout.create', 'checkout.rename', 'checkout.delete', 'checkout.upload', 'git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean', 'workspace.rename'],
       'create-workspace': ['workspace.create', 'workspace.createFromBranch', 'workspace.prepareCreate', 'agent.handoverApart'],
       'commit-local': [
         'git.commit', 'git.createBranch', 'git.checkoutBranch', 'git.deleteBranch', 'git.renameBranch', 'git.setTarget', 'git.stashSave',
@@ -322,14 +322,14 @@ describe('remote operation registry', () => {
       'run-agent': [
         'mcp.resolveComposed', 'mcp.gateway.status',
         'AGENT_PROMPT', 'AGENT_CANCEL', 'AGENT_STEER', 'AGENT_UNQUEUE', 'AGENT_RESUME_QUEUE', 'agent.handover', 'AGENT_NEW_SESSION', 'AGENT_LOAD_SESSION', 'AGENT_CLOSE_SESSION',
-        'AGENT_SET_MODE', 'AGENT_SET_MODEL', 'AGENT_COMPACT', 'AGENT_STOP_BACKGROUND_TASK', 'AGENT_BACKGROUND_TASK_OUTPUT', 'chats.upsert', 'chats.createChild',
+        'AGENT_SET_MODE', 'AGENT_SET_MODEL', 'AGENT_COMPACT', 'AGENT_STOP_BACKGROUND_TASK', 'AGENT_BACKGROUND_TASK_OUTPUT', 'chats.upsert', 'chats.createChild', 'chats.rename',
         'agents.list', 'AGENT_SIGN_IN', 'AGENT_SIGN_IN_LINK', 'AGENT_SIGN_IN_CANCEL', 'agents.signIn',
       ],
       terminal: ['workspace.rerunSetup', 'workspace.startRun', 'workspace.runLog', 'PTY_CREATE', 'PTY_WRITE', 'PTY_RESIZE', 'PTY_KILL', 'PTY_LIST'],
     };
     const matrix = Object.fromEntries(Object.entries(expected).flatMap(([capability, ops]) => ops.map(op => [op, capability])));
     expect({ ...REMOTE_OPERATIONS }).toEqual(matrix);
-    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(103);
+    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(105);
     for (const capability of RemoteCapabilitySchema.options) expect(expected[capability].length).toBeGreaterThan(0);
     for (const name of [
       'agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString',

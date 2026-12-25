@@ -999,8 +999,37 @@
     var(--shadow-dropdown);
 }
 
+/* A card of the new Design tab. It comes out of the frame it stands at. */
+.zd-design-card {
+  top: 0;
+  left: 0;
+  width: 240px;
+  border-radius: var(--radius-xl);
+  box-shadow:
+    0 0 0 1px var(--border2),
+    var(--shadow-dropdown);
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    translate var(--duration-base) var(--ease-standard);
+}
+
+.zd-design-card[data-aside] {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+
+.zd-design-card[data-entering][data-aside] {
+  translate: 8px;
+}
+
+.zd-design-card[data-instant] {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .zd-design-directory-trigger {
+  .zd-design-directory-trigger,
+  .zd-design-card {
     transition: none;
   }
 }

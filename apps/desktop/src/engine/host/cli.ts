@@ -345,6 +345,7 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
   const stopped = new Promise<void>(resolve => { requestStop = resolve; });
   const admitting = new HostAdminChannel({
     prepareUpdate: () => running.services.transport.prepareUpdate(() => running.services.adapter.idleForUpdate()),
+    leftRunning: () => running.services.adapter.leftRunning(),
     requestStop,
     profileRoot: running.profile.layout.root, runtimeDir: running.profile.layout.runtimeDir, admin, status: statusNow,
   });

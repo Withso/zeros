@@ -87,7 +87,7 @@ import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transpor
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
-import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
+import { LOCAL_LABEL, selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
 import { ListedPairings, OverdueList, PairingList, ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
@@ -494,6 +494,8 @@ const OPERATION_RESULTS = {
   "workspace.createFromBranch": z.strictObject({ workspaceId: uuid }),
   "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, rootChatId: uuid }),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
+  "workspace.rename": z.strictObject({ workspaceId: uuid, title: z.string() }),
+  "chats.rename": z.strictObject({ chatId: uuid, title: z.string() }),
   AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
   AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
   AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),
@@ -1231,7 +1233,7 @@ export class RemoteHostController {
       pairingAlias: alias, startedAt: this.now(), expiresAt: offer.expiresAt,
       ...("ssh" in input
         ? { label: input.ssh.host, carrier: "ssh" as const, carriers: { ssh: { ...input.ssh, sshPin: { ...input.sshPin } } } }
-        : { label: "This Mac", carrier: "local" as const, carriers: { local: true as const } }),
+        : { label: LOCAL_LABEL, carrier: "local" as const, carriers: { local: true as const } }),
     };
     const pairingGeneration = this.pairingGenerationOf(alias);
     const fenced = () => pairingGeneration !== this.pairingGenerationOf(alias);
@@ -1433,6 +1435,14 @@ export class RemoteHostController {
     const host = this.deps.store.get(hostId);
     if (host?.carrier === "local") this.setDeclinedLocal(host.profileId, true);
     this.forgetRecord(hostId);
+  }
+
+  /** The name that a computer on this Mac has in its person's account. Nobody names one in the app itself. True: it changed. */
+  nameLocal(alias: string, name: string): boolean {
+    const host = this.deps.store.list().find(entry => entry.pairingAlias === alias);
+    if (host?.carrier !== "local" || host.label === name) return false;
+    this.deps.store.rename(host.hostId, name);
+    return true;
   }
 
   private forgetRecord(hostId: string): void {
@@ -2199,6 +2209,10 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const child = result as { chatId: string; parentChatId: string };
       return child.chatId === asked.chatId && child.parentChatId === (params as { parentChatId: string }).parentChatId;
     }
+    case "workspace.rename":
+      return destination?.kind === "workspace" && isDeepStrictEqual(result, { workspaceId: destination.workspaceId, ...(params as { title: string }) });
+    case "chats.rename":
+      return isDeepStrictEqual(result, params);
     case "chats.upsert":
       return (result as { chat: { chatId: string } }).chat.chatId === asked.chat?.chatId;
     default:

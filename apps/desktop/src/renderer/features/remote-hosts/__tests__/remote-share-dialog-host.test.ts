@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The share dialog over the window's own bridge, main's service and controller, and a host with its own store and directory.
+// The share dialog and new names over the window's own bridge, main's service and controller, and a host with its own store and directory.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { execFileSync } from "node:child_process";
@@ -8,6 +8,7 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import type { RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
+import { remoteScopedId, remoteWorkspaceKey, type RemoteCapability } from "@zeros/protocol/remote-host";
 
 const zeros = vi.hoisted(() => ({ listMachines: vi.fn(), listMembers: vi.fn() }));
 const toasts = vi.hoisted(() => vi.fn());
@@ -27,6 +28,7 @@ import { HostDirectory } from "../../../../engine/host/host-directory";
 import { HostRepositories } from "../../../../engine/host/repositories";
 import { HOST, repoDestination, startHarness, tempDir, uuid, workspaceDestination } from "../../../../engine/transport/__tests__/remote-host-fixtures";
 import { RemoteShareDialog } from "../remote-share-dialog";
+import { useRemoteChange } from "../use-remote-change";
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { RemoteNotices } from "../../../../../electron/remote-hosts/notices";
@@ -60,6 +62,12 @@ async function computer() {
     return directory = HostDirectory.open(deps)!;
   } });
   onTestFinished(async () => { await h.transport.stop(); h.pairings?.close(); h.db.close(); });
+  const titles = new Map<string, string>(), getWorkspace = h.port.getWorkspace.bind(h.port);
+  Object.assign(h.port, {
+    getWorkspace: async (native: string) => { const row = await getWorkspace(native); return row && { ...row, title: titles.get(native) ?? null }; },
+    renameWorkspace: (native: string, title: string) => !!titles.set(native, title),
+    renameChat: (native: string, chatId: string, title: string) => { const chat = h.port.chats.get(chatId); return chat?.native === native && !!Object.assign(chat, { title }); },
+  });
 
   const members = new Map<string, Member>();
   const person = (accountId: string, name: string): Member => ({
@@ -77,15 +85,20 @@ async function computer() {
   const ended = directory.onChange;
   directory.onChange = changed => { ended(changed); for (const id of changed) h.controllers.accessChanged(id); };
   const leave = (accountId: string) => { members.delete(accountId); return publish(); };
+  const rights = (accountId: string, capabilities: RemoteCapability[]) => {
+    const member = members.get(accountId)!;
+    members.set(accountId, { ...member, projects: member.projects.map(row => ({ ...row, revision: row.revision + 1, capabilities })) });
+    return publish();
+  };
 
   /** The host's own operation: no window asks for it yet. */
   const giveAway = (workspaceId: string, toAccountId: string) => expect(directory.reassign(h.controllers.activeControllerIds().find(id => directory.member(id, "web")?.accountId === ARUN)!, h.bindings.get(workspaceId)!, {
     toAccountId, expectedOwnerAccountId: ARUN, expectedOwnerRevision: 1,
   })).toBeNull();
 
-  const device = async (accountId: string) => {
+  const device = async (accountId: string, throughZeros = false) => {
     const script: CarrierScript = {}, c = await testController(socketCarrier(() => h.socketPath, { dropNext: false }, script), { now: () => h.clock.now, account: accountId });
-    const paired = await pairWithHarness(h, c, { web: permissions });
+    const paired = await (throughZeros ? pairWithHarness(h, c, {}, undefined, undefined, plane.facts.machine.machineId) : pairWithHarness(h, c, { web: permissions }));
     const member = members.get(accountId)!;
     members.set(accountId, { ...member, devices: [...member.devices, paired.controllerKey] });
     await publish();
@@ -118,7 +131,7 @@ async function computer() {
   const laptop = await device(ARUN), desktop = await device(ARUN), priya = await device(PRIYA);
   const workspaceId = await laptop.create();
   expect(await desktop.sees()).toEqual([workspaceId]);
-  return { laptop, desktop, priya, workspaceId, leave, giveAway };
+  return { laptop, desktop, priya, workspaceId, leave, giveAway, device, rights, told: () => h.transport.workspaceChanged(workspaceId) };
 }
 type Computer = Awaited<ReturnType<typeof computer>>;
 type Device = Computer["laptop"];
@@ -244,4 +257,41 @@ it("lets nobody pick between two of one name while Zeros hasn't said who is who"
   await click(option("shared"));
   const boxes = [...dialog().querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
   expect(boxes.map(box => [box.closest("label")!.textContent, box.disabled])).toEqual([["Alex", true], ["Alex", true], ["Priya Nair", false]]);
+});
+
+it("changes a name on that computer for whoever may, and shows it in everybody's window", async () => {
+  const { laptop, workspaceId, device, rights, told } = await computer();
+  const priya = await device(PRIYA, true);
+  result(await laptop.change("workspace.share", workspaceId, { visibility: "shared", accounts: [PRIYA], expectedRevision: 1 }));
+  const key = remoteWorkspaceKey({ hostId: HOST, workspaceId }), chatId = uuid(601), chat = remoteScopedId({ hostId: HOST, workspaceId }, chatId);
+  result(await laptop.change("chats.upsert", workspaceId, { chat: { chatId, title: "First" } }));
+  const title = ({ bridge }: Device) => bridge.rows.view().find(row => row.key === key)?.title;
+
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  onTestFinished(() => { act(() => root.unmount()); setRemoteRouter(null); });
+  const Names = () => createElement("p", null, [useRemoteChange(key, "workspace.rename"), useRemoteChange(chat, "chats.rename"), useRemoteChange("/repo/here", "workspace.rename")].join(" "));
+  const may = async (expected: string) => { await vi.waitFor(async () => { await settle(); expect(document.querySelector("p")!.textContent).toBe(expected); }); };
+  act(() => root.render(createElement(Names)));
+  await may("  ");
+  // Signed in only after the window drew it.
+  act(() => setRemoteRouter(priya.bridge));
+  laptop.bridge.rows.subscribe(() => {});
+  await may("yes yes ");
+
+  await laptop.bridge.renameWorkspace(key, "Login");
+  expect(title(laptop)).toBe("Login");
+  told();
+  await vi.waitFor(() => expect(title(priya)).toBe("Login"));
+  await priya.bridge.renameChat(chat, "Second");
+  expect((await laptop.bridge.chats(key)).map(row => row.title)).toEqual(["Second"]);
+  await expect(priya.bridge.renameChat(remoteScopedId({ hostId: HOST, workspaceId }, uuid(602)), "Nobody's")).rejects.toMatchObject({ reason: "chat-not-in-workspace" });
+
+  await rights(PRIYA, ["read", "run-agent"]);
+  await may(" yes ");
+  await expect(priya.bridge.renameWorkspace(key, "Mine")).rejects.toMatchObject({ reason: "capability-not-granted" });
+  expect(title(priya)).toBe("Login");
+  await rights(PRIYA, permissions);
+  await may("yes yes ");
+  await act(async () => { await priya.bridge.disconnect(HOST); });
+  await may("not-connected not-connected ");
 });

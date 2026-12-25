@@ -1,7 +1,9 @@
 import { designBackgroundWork } from "./design-background-work";
 import { DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, designCatalogOwnerSchema, designPageHashesSchema, type DesignCatalogFrame, type DesignCatalogOwner } from "@zeros/protocol/design-catalog";
+import { DESIGN_FRAMES_CONFIRM_LIMIT, designPreparedFrameKey, type DesignFramesConfirmation } from "@zeros/design-runtime/frame-confirm";
 import type { RuntimeClient } from "../../../platform/bridge/ws-client";
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
+import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { workspaceOp } from "../../../platform/bridge/workspace-bridge";
 import { isDesignWorkspaceSnapshotWire, type DesignWorkspaceSnapshotWire } from "../../../platform/bridge/design-bridge";
 import { DesignCatalogReadAdapter } from "./design-catalog-read-adapter";
@@ -137,7 +139,7 @@ export async function readDesignNavigation(workspaceId: string, previous?: Desig
       if (raw.unavailable === "unsupported-layout" || raw.unavailable === "unsettled") return null;
       if (raw.unavailable === "stale" && attempt === 0) continue;
       const owner = designCatalogOwnerSchema.parse(raw.owner);
-      if (owner.placement !== "local" || owner.workspaceId !== workspaceId ||
+      if (owner.placement !== (isCloudWorkspace(workspaceId) ? "cloud" : "local") || owner.workspaceId !== workspaceId ||
         !isDesignWorkspaceSnapshotWire(raw.snapshot) || raw.snapshot.directoryId !== owner.directoryId ||
         raw.snapshot.frames.length !== 0 || !/^[a-f0-9]{64}$/.test(raw.catalogRevision ?? ""))
         throw new Error("Invalid Design navigation response.");
@@ -204,6 +206,8 @@ export interface DesignPreparationDeps {
     frames: DesignWorkspaceSnapshotWire["frames"]; errors: Array<{ file: string; message: string }>; catalogRevision: string;
     lint?: { checkedFiles: string[]; violations: DesignWorkspaceSnapshotWire["lint"]["violations"] };
   }>;
+  /** Which prepared frames the engine would prepare the same again; null when it can't say. */
+  confirm?(workspaceId: string, directoryId: string, revision: string, frames: ReadonlyArray<{ file: string; key: string }>): Promise<DesignFramesConfirmation | null>;
 }
 
 /** Rows the renderer's runtime audits own; source lint never replaces them. */
@@ -249,6 +253,45 @@ const MAX_PUBLISHED_TOGETHER = 128;
 const MAX_HELD_MS = 500;
 const MAX_REVALIDATED_FRAMES = 256;
 
+/** Whether a prepared frame is the one its catalog entry describes. */
+function describes(description: FrameDescription | undefined, frame: DesignWorkspaceSnapshotWire["frames"][number]): boolean {
+  return !!description && (["frameId", "pageId", "title", "x", "y", "width", "height", "z"] as const)
+    .every(key => description[key] === frame[key]) && (description.kind ?? "frame") === (frame.kind ?? "frame");
+}
+
+/** Demanded frames that were prepared in `held` and that `next` still shows,
+ * with what the engine compares them by. */
+function confirmableFrames(held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire, demand: Demand): Array<{ file: string; key: string }> {
+  const prepared = new Set(held.preparation?.current);
+  const frames = new Map(held.frames.map(frame => [frame.file, frame]));
+  const shown = new Set(next.frames);
+  const descriptions = new Map(next.preparation!.descriptions.map(frame => [frame.file, frame]));
+  return pendingFiles(next, demand).flatMap(file => {
+    const frame = frames.get(file);
+    return frame && shown.has(frame) && prepared.has(file) && describes(descriptions.get(file), frame)
+      ? [{ file, key: designPreparedFrameKey(frame) }] : [];
+  });
+}
+
+/** `lintInputs` is missing when they moved between two requests. */
+type Confirmation = Pick<DesignFramesConfirmation, "confirmed"> & Partial<DesignFramesConfirmation>;
+
+/** Confirmed frames are prepared again as they are. Lint also reads files their
+ * identity does not cover (other stylesheets, legacy components, a main's
+ * options): unless those are the ones of the last confirmation, rows stay only
+ * until the background lint replaces them. */
+function applyConfirmedFrames(held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire,
+  { confirmed, lintInputs }: Confirmation): DesignWorkspaceSnapshotWire {
+  const checked = new Set(held.lint.checkedFiles);
+  const waiting = new Set(held.preparation?.lintPending);
+  const inputs = lintInputs && JSON.stringify([lintInputs, next.styleSources ?? [], next.styleSourceErrors ?? []]);
+  const current = inputs !== undefined && inputs === held.preparation?.lintInputs;
+  const lintPending = confirmed.filter(file => !current || waiting.has(file) || !checked.has(file));
+  return { ...next, lint: withSourceLintRows(next.lint, new Set(confirmed.filter(file => checked.has(file))), held.lint.violations),
+    preparation: { ...next.preparation!, current: [...new Set([...next.preparation!.current, ...confirmed])],
+      ...(inputs ? { lintInputs: inputs } : {}), ...(lintPending.length ? { lintPending } : {}) } };
+}
+
 /** Only engine results for this exact catalog become prepared generations. */
 function assertPreparedReply(preparation: NonNullable<DesignWorkspaceSnapshotWire["preparation"]>, files: readonly string[], result: PreparationReply): void {
   if (result.catalogRevision !== preparation.revision ||
@@ -257,11 +300,8 @@ function assertPreparedReply(preparation: NonNullable<DesignWorkspaceSnapshotWir
     [...result.frames, ...result.errors].some(frame => !files.includes(frame.file)))
     throw new Error("Incomplete Design preparation response.");
   const descriptions = new Map(preparation.descriptions.map(frame => [frame.file, frame]));
-  if (result.frames.some(frame => {
-    const description = descriptions.get(frame.file);
-    return !description || (["frameId", "pageId", "title", "x", "y", "width", "height", "z"] as const)
-      .some(key => description[key] !== frame[key]) || (description.kind ?? "frame") !== (frame.kind ?? "frame");
-  })) throw new Error("Design preparation belongs to different metadata.");
+  if (result.frames.some(frame => !describes(descriptions.get(frame.file), frame)))
+    throw new Error("Design preparation belongs to different metadata.");
 }
 
 function applyPreparedFrames(snapshot: DesignWorkspaceSnapshotWire, result: PreparationReply, requested: ReadonlySet<string>): DesignWorkspaceSnapshotWire {
@@ -319,7 +359,7 @@ export class DesignFramePreparation {
   private sent: readonly string[] = [];
   /** Files that changed after their batch was sent; its reply may predate that. */
   private readonly outdated = new Set<string>();
-  private running: Promise<PreparationReply> | null = null;
+  private running: Promise<unknown> | null = null;
   private revalidating = 0;
   private preparations = 0;
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -347,12 +387,22 @@ export class DesignFramePreparation {
 
   /** Validate a warm surface before publishing its navigation result. The
    * caller's cache retains its confirmed aggregate throughout the source read.
-   * Equal catalog metadata never carries old source authority forward. */
-  async revalidate(workspaceId: string, navigation: DesignWorkspaceSnapshotWire, isCurrent: () => boolean): Promise<DesignWorkspaceSnapshotWire> {
+   * Equal catalog metadata never carries old source authority forward: with
+   * `held`, the confirmed snapshot the navigation shares every style input
+   * with, the engine says which of its frames still hold, and only the others
+   * are prepared. */
+  async revalidate(workspaceId: string, navigation: DesignWorkspaceSnapshotWire, isCurrent: () => boolean,
+    held?: DesignWorkspaceSnapshotWire): Promise<DesignWorkspaceSnapshotWire> {
     if (!navigation.preparation || !navigation.directoryId) return navigation;
     let next = navigation;
     this.revalidating++;
     try {
+      const demanded = this.demand;
+      if (held && demanded?.input.workspaceId === workspaceId) {
+        const answer = await this.confirm(workspaceId, held, next, demanded, () => isCurrent() && this.owns(demanded));
+        if (!isCurrent()) return navigation;
+        if (answer.confirmed.length && this.owns(demanded)) next = applyConfirmedFrames(held, next, answer);
+      }
       // The normal document bound caps work even if demand changes constantly.
       for (let attempted = 0; attempted < MAX_REVALIDATED_FRAMES;) {
         const demand = this.demand;
@@ -391,24 +441,50 @@ export class DesignFramePreparation {
   }
 
   private async prepare(workspaceId: string, snapshot: DesignWorkspaceSnapshotWire, files: readonly string[], current: () => boolean): Promise<PreparationReply | null> {
-    // Revalidation shares the cold-preparation lane. A retired waiter cannot
-    // begin another engine read, including after an A → B → A round trip.
-    while (this.running) await this.running.catch(() => {});
-    if (!current()) return null;
     const relint = new Set(snapshot.preparation!.relint);
     const checked = new Set(snapshot.lint.checkedFiles);
     const lintFiles = files.filter(file => relint.has(file) || !checked.has(file));
-    const running = lintFiles.length
-      ? this.deps.prepare(workspaceId, snapshot.directoryId!, snapshot.preparation!.revision, files, lintFiles)
-      : this.deps.prepare(workspaceId, snapshot.directoryId!, snapshot.preparation!.revision, files);
-    this.running = running;
-    this.sent = files;
-    this.outdated.clear();
-    try {
-      const reply = await running;
+    return this.inLane(current, async () => {
+      this.sent = files;
+      this.outdated.clear();
+      const reply = await (lintFiles.length
+        ? this.deps.prepare(workspaceId, snapshot.directoryId!, snapshot.preparation!.revision, files, lintFiles)
+        : this.deps.prepare(workspaceId, snapshot.directoryId!, snapshot.preparation!.revision, files));
       assertPreparedReply(snapshot.preparation!, files, reply);
       return withoutFiles(reply, this.outdated);
-    } finally {
+    });
+  }
+
+  /** The held frames the engine confirms. A page one batch covers is prepared
+   * directly, and a request that fails confirms no more. */
+  private async confirm(workspaceId: string, held: DesignWorkspaceSnapshotWire, next: DesignWorkspaceSnapshotWire, demand: Demand,
+    current: () => boolean): Promise<Confirmation> {
+    const { confirm } = this.deps;
+    const frames = confirm ? confirmableFrames(held, next, demand) : [];
+    const confirmed: string[] = [];
+    const inputs = new Set<string>();
+    if (!confirm || frames.length <= BATCH_SIZE) return { confirmed };
+    try {
+      for (let start = 0; start < frames.length; start += DESIGN_FRAMES_CONFIRM_LIMIT) {
+        const answer = await this.inLane(current, () => confirm(workspaceId, next.directoryId!, next.preparation!.revision,
+          frames.slice(start, start + DESIGN_FRAMES_CONFIRM_LIMIT)));
+        if (!answer) break;
+        confirmed.push(...answer.confirmed);
+        inputs.add(answer.lintInputs);
+      }
+    } catch { /* These frames are prepared instead. */ }
+    return { confirmed, lintInputs: inputs.size === 1 ? [...inputs][0] : undefined };
+  }
+
+  /** Revalidation shares the cold-preparation lane. A retired waiter cannot
+   * begin another engine read, including after an A → B → A round trip. */
+  private async inLane<T>(current: () => boolean, run: () => Promise<T>): Promise<T | null> {
+    while (this.running) await this.running.catch(() => {});
+    if (!current()) return null;
+    const running = run();
+    this.running = running;
+    try { return await running; }
+    finally {
       if (this.running === running) { this.running = null; this.sent = []; }
     }
   }

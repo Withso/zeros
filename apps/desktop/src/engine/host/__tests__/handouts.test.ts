@@ -124,7 +124,8 @@ describe("what a computer asks of its person's apps", () => {
     expect([phone.card(), mac.card(), blind.card()]).toMatchObject([{ draft: work, leftMs: 30 * MIN }, { draft: work }, undefined]);
     expect([late.waiting, stranger.waiting]).toEqual([[{ ...phone.card(), leftMs: 25 * MIN }], []]);
     expect(host.press(stranger.app, phone.card()!.askId, true)).toBe(false);
-    expect([phone.press(), mac.press()]).toEqual([true, false]);
+    expect([host.asks(work.from.chatId), host.asks("another chat")]).toEqual([true, false]);
+    expect([phone.press(), mac.press(), host.asks(work.from.chatId)]).toEqual([true, false, false]);
     expect([phone.over(), mac.over(), late.over()]).toEqual(Array(3).fill([phone.card()!.askId]));
     expect([mac.after(begun), phone.after(begun)]).toEqual([false, true]);
     expect(await done).toEqual(begun);

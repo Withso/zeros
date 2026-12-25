@@ -972,6 +972,8 @@ export async function selectDesignFrame(
      * Off by default, because the resting activation republishes on every
      * snapshot and must not pull the list away from where the user left it. */
     reveal?: boolean;
+    /** What was selected is gone; nobody cleared the selection. */
+    removed?: boolean;
     owner?: DesignPageOwner;
   },
 ): Promise<void> {
@@ -1014,6 +1016,7 @@ export async function selectDesignFrame(
         additive: options?.additive,
         toggle: options?.additive,
         explicit: options?.explicit,
+        removed: options?.removed,
       });
   }
   if (options?.reveal) revealDesignSelectionPath(workspaceId, frame, []);

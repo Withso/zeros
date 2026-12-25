@@ -5,6 +5,7 @@ import { isDesignComponentVariantName } from "@zeros/protocol/design-path";
 import { isDesignComponentPartNodeId, refuseDesignComponentPartWrite, refuseDesignInstanceHostStyleWrite } from "./design-component-parts";
 import { completeDesignRuntimeBindings, refuseDesignBoundStyleWrite } from "./design-component-bindings";
 import { forgetDesignLayerDisclosure } from "./design-layer-disclosure";
+import { closeDesignLayersCard } from "./design-layers-card";
 import { rememberDesignDirectoryIdentity, setDesignKnownPagesReader, type DesignCanvasItemInput } from "../../../platform/bridge/design-bridge";
 // Canvas, inspector and the Layers panel consume one aggregate engine response.
 // A bounded keyed cache stops those siblings issuing independent bridge requests
@@ -35,6 +36,7 @@ import {
   designSetText,
   designSnapshot,
   designPrepareFrames,
+  designConfirmFrames,
   designLintFrames,
   designUpdateToken,
   designUpdateCanvas,
@@ -828,6 +830,7 @@ export const designFramePreparation = new DesignFramePreparation({
     return !hasPendingDesignEdits(workspaceId) && !read.loading && !read.refreshing;
   },
   prepare: designPrepareFrames,
+  confirm: designConfirmFrames,
 });
 
 /** Retirement drops reconstructible source/projections, not semantic state or
@@ -1471,6 +1474,7 @@ export function observeDesignDirectory(workspaceId: string, snapshot: DesignWork
     // Folds and pending reveals name frames and nodes of the old directory;
     // a replacement with colliding file names must start folded.
     forgetDesignLayerDisclosure(workspaceId);
+    closeDesignLayersCard(workspaceId);
   }
   rememberDesignDirectoryIdentity(workspaceId, snapshot.directoryId);
   ui.bindDirectory(workspaceId, snapshot.directoryId);
@@ -1498,43 +1502,65 @@ function publishDesignWorkspaceSnapshot(
 }
 
 const WRITTEN_LINT_BATCH = 16;
+/** Requests answered before one publication, which renders the whole canvas. */
+const WRITTEN_LINT_REQUESTS = 4;
+const WRITTEN_LINT_RETRY_MS = 5_000;
 
-/** A write acknowledgement carries no lint rows, so the write lock is never
- * held for lint; its frames are linted here, off the write path, at the
- * source version each one has. A reply applies only to frames whose source
- * version and owner are still the ones asked about. */
-function lintWrittenDesignFrames(workspaceId: string): void {
-  const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-  if (!snapshot?.preparation?.lintPending?.length) return;
-  if (!getActiveBridge()?.supportsEngineCapability?.(DESIGN_FRAMES_LINT_CAPABILITY, workspaceId)) {
-    const { lintPending: _pending, ...preparation } = snapshot.preparation;
-    designWorkspaceSnapshotCache.setData(workspaceId, { ...snapshot, preparation });
-    return;
-  }
+/** Lint, off the write and refresh paths, the frames whose rows are missing or
+ * may be old: a write acknowledgement carries none, so lint never holds the
+ * write lock, and a frame confirmed on a refresh keeps its rows from before it.
+ * Each is linted at the source version it has. Replies apply only while no read
+ * or write came between: publishing would end that read, and it may know newer
+ * stylesheets or components. Whichever came between asks again. Frames of a
+ * request that failed wait for one more try, since nothing else may come. */
+function lintWrittenDesignFrames(workspaceId: string, retried = false): void {
   void designBackgroundWork.schedule(`written-lint\0${workspaceId}`, async () => {
-    const asked = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+    const started = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
+    const asked = started.data;
     const pending = new Set(asked?.preparation?.lintPending);
-    if (!asked?.directoryId || !pending.size) return;
-    const frames = asked.frames.flatMap((frame) => pending.has(frame.file) && frame.sourceVersion
-      ? [{ file: frame.file, sourceVersion: frame.sourceVersion }] : []).slice(0, WRITTEN_LINT_BATCH);
-    const reply = frames.length ? await designLintFrames(workspaceId, asked.directoryId, frames).catch(() => null) : null;
-    const current = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
-    if (!current?.preparation || current.directoryId !== asked.directoryId || current.lint.workspacePath !== asked.lint.workspacePath ||
-      current.protocolCapability !== asked.protocolCapability) return;
+    if (!asked?.preparation || !asked.directoryId || !pending.size || started.loading || started.refreshing) return;
+    if (!getActiveBridge()?.supportsEngineCapability?.(DESIGN_FRAMES_LINT_CAPABILITY, workspaceId)) {
+      const { lintPending: _pending, ...preparation } = asked.preparation;
+      designWorkspaceSnapshotCache.setData(workspaceId, { ...asked, preparation });
+      return;
+    }
+    const wanted = asked.frames.flatMap((frame) => pending.has(frame.file) && frame.sourceVersion
+      ? [{ file: frame.file, sourceVersion: frame.sourceVersion }] : []).slice(0, WRITTEN_LINT_BATCH * WRITTEN_LINT_REQUESTS);
+    const frames: typeof wanted = [];
+    const replies: Array<Awaited<ReturnType<typeof designLintFrames>>> = [];
+    let failed = false;
+    // A request that fails ends the round; the next one asks for the rest.
+    while (frames.length < wanted.length && replies.at(-1) !== null) {
+      const batch = wanted.slice(frames.length, frames.length + WRITTEN_LINT_BATCH);
+      const reply = await designLintFrames(workspaceId, asked.directoryId, batch).catch(() => { failed = true; return null; });
+      if (failed && !retried) break;
+      frames.push(...batch);
+      replies.push(reply);
+    }
+    const latest = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
+    const current = latest.data;
+    if (!current?.preparation || current.preparation.epoch !== asked.preparation.epoch || latest.loading || latest.refreshing ||
+      latest.invalidationVersion !== started.invalidationVersion || current.directoryId !== asked.directoryId ||
+      current.lint.workspacePath !== asked.lint.workspacePath || current.protocolCapability !== asked.protocolCapability) return;
+    const waits = failed && !retried;
+    if (waits) setTimeout(() => lintWrittenDesignFrames(workspaceId, true), WRITTEN_LINT_RETRY_MS);
+    if (waits && !frames.length) return;
     const versions = new Map(current.frames.map((frame) => [frame.file, frame.sourceVersion]));
     const held = (frame: { file: string; sourceVersion: string }) => versions.get(frame.file) === frame.sourceVersion;
     // A frame asked about at the version it still has is settled even without
-    // rows (the engine saw newer source, or could not lint it); a later write
-    // or change of it asks again. One without a version cannot be asked about.
+    // rows (the engine saw newer source, or could not lint it), but it counts
+    // as unchecked: the next write, change or refresh of it asks again. One
+    // without a version cannot be asked about.
     const settled = new Set([...frames.filter(held).map((frame) => frame.file),
       ...[...pending].filter((file) => !versions.get(file))]);
-    const linted = new Set(reply?.frames.filter(held).map((frame) => frame.file));
+    const linted = new Set(replies.flatMap((reply) => reply?.frames ?? []).filter(held).map((frame) => frame.file));
     const lintPending = current.preparation.lintPending?.filter((file) => !settled.has(file)) ?? [];
+    const checkedFiles = current.lint.checkedFiles.filter((file) => linted.has(file) || !settled.has(file));
     const { lintPending: _pending, ...preparation } = current.preparation;
     designWorkspaceSnapshotCache.setData(workspaceId, stabilizeDesignWorkspaceSnapshot(current, { ...current,
-      lint: withSourceLintRows(current.lint, linted, reply?.violations ?? []),
+      lint: withSourceLintRows({ ...current.lint, checkedFiles }, linted, replies.flatMap((reply) => reply?.violations ?? [])),
       preparation: { ...preparation, ...(lintPending.length ? { lintPending } : {}) } }));
-    if (lintPending.length) lintWrittenDesignFrames(workspaceId);
+    if (lintPending.length && !waits) lintWrittenDesignFrames(workspaceId, retried);
   });
 }
 
@@ -1632,9 +1658,19 @@ export function reconcileDesignWorkspaceRuntimeAudit(input: {
   return result;
 }
 
-export async function fetchDesignWorkspaceSnapshot(
+export function fetchDesignWorkspaceSnapshot(
   workspaceId: string,
   authoritative = false,
+): Promise<DesignWorkspaceSnapshotWire> {
+  // Lint waits for a read under way; its queued task starts once this one is
+  // published or has failed.
+  return readDesignWorkspaceSnapshot(workspaceId, authoritative)
+    .finally(() => lintWrittenDesignFrames(workspaceId));
+}
+
+async function readDesignWorkspaceSnapshot(
+  workspaceId: string,
+  authoritative: boolean,
 ): Promise<DesignWorkspaceSnapshotWire> {
   const started = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
   const previous = started.data;
@@ -1647,7 +1683,7 @@ export async function fetchDesignWorkspaceSnapshot(
     next = await designFramePreparation.revalidate(workspaceId, next, () => {
       const latest = designWorkspaceSnapshotCache.peekSnapshot(workspaceId);
       return latest.data === previous && latest.invalidationVersion === started.invalidationVersion && !hasPendingDesignEdits(workspaceId);
-    });
+    }, sameDesignStyleInputs(previous, next) ? previous : undefined);
   }
   const mutation = pendingLocalMutationByWorkspace.get(workspaceId);
   if (!authoritative && mutation && previous) {
