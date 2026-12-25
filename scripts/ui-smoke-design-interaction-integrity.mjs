@@ -245,7 +245,37 @@ export async function runDesignAbandonedReplacementSmoke({ page, check }) {
   }
 }
 
+/** A field paints its frame before the save; the undo arrives with the save. */
+export async function runDesignFrameFieldUndoSmoke({ page, check }) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures&measureManipulation&engineDelayMs=60`, { waitUntil: "networkidle" });
+  await page.evaluate(async () => {
+    const base = "/apps/desktop/src/renderer/features/design-workspace/state/";
+    const { selectDesignTargets } = await import(`${base}design-selection.ts`);
+    await selectDesignTargets({ workspaceId: "ws_design_harness", folder: "/fixture", targets: [{ frame: "home.html" }] });
+  });
+  const place = () => page.locator('[data-design-frame="home.html"]').evaluate(({ style }) => [style.left, style.width]);
+  const settled = () => page.evaluate(async () => {
+    const { hasPendingDesignEdits } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    return !hasPendingDesignEdits("ws_design_harness");
+  });
+  const before = await place();
+  for (const [name, value, painted] of [["W", "1000", [before[0], "1000px"]], ["X", "40", ["40px", before[1]]]]) {
+    const field = page.getByRole("textbox", { name, exact: true });
+    await expect(field).toBeVisible();
+    await field.fill(value);
+    await field.press("Enter");
+    await expect.poll(place).toEqual(painted);
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(settled).toBe(true);
+    await expect.poll(place).toEqual(before);
+    check(`an undo that overtakes the save of a frame's ${name} field also takes back its picture`, true);
+  }
+}
+
 export async function runDesignInteractionIntegritySmoke(context) {
+  await runDesignFrameFieldUndoSmoke(context);
   await runDesignCameraHandoffSmoke(context);
   await runDesignAbandonedReplacementSmoke(context);
   await runDesignMarqueeSelectionRaceSmoke(context);
