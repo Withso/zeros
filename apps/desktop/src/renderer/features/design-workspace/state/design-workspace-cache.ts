@@ -113,6 +113,7 @@ const pendingLocalMutationByWorkspace = new Map<
 >();
 const localMutationTailByWorkspace = new Map<string, Promise<void>>();
 const changesGettingReady = new Map<string, Promise<void>>();
+const historyRunning = new Map<string, Promise<void>>();
 const editLifetimeListeners = new Map<string, Set<() => void>>();
 export function hasPendingDesignEdits(workspaceId: string): boolean {
   return pendingLocalMutationByWorkspace.has(workspaceId) || localMutationTailByWorkspace.has(workspaceId);
@@ -2963,14 +2964,22 @@ export function holdDesignHistory(workspaceId: string, ready: Promise<unknown>):
   changesGettingReady.set(workspaceId, held);
 }
 
-export async function applyDesignHistoryCached(
+/** Each undo and redo pressed until now, with every step it takes. */
+export const designHistoryRunning = (workspaceId: string): Promise<void> | undefined => historyRunning.get(workspaceId);
+
+export function applyDesignHistoryCached(
   workspaceId: string,
   frame: string | null,
   direction: "undo" | "redo",
 ): Promise<DesignApiMutationReplyWire> {
   const ready = changesGettingReady.get(workspaceId);
-  if (ready) await ready;
-  return trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction));
+  const take = () => trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction));
+  const taking = ready ? ready.then(take) : take();
+  const running = Promise.allSettled([taking, historyRunning.get(workspaceId)]).then(() => {
+    if (historyRunning.get(workspaceId) === running) historyRunning.delete(workspaceId);
+  });
+  historyRunning.set(workspaceId, running);
+  return taking;
 }
 
 /** The change to several frames that a step of undo or redo belongs to. */
@@ -3251,6 +3260,7 @@ export function resetDesignWorkspaceCacheForTests(): void {
   pendingEditPresentationByWorkspace.clear();
   localMutationTailByWorkspace.clear();
   changesGettingReady.clear();
+  historyRunning.clear();
   localFrameGenerationByOwner.clear();
   localTokenGenerationByWorkspace.clear();
   localFoundationRevisionByFrame.clear();
