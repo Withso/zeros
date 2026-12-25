@@ -15,8 +15,8 @@ export class HandoverLine {
   private readonly waiting = new Map<string, Waiting>();
   private others = false;
   private results = false;
-  /** Set by the engine. The app heard a turn end in a chat on a computer, or reaches a place again: null for all of them. */
-  hears?: { ended(sessionId: string): void; back(hostId: string | null): void };
+  /** Set by the engine. The app heard a turn end in a chat on a computer, or reaches a place again: null for all of them. `off`: no result comes now, as there is no other place or Zeros lets no chat go on by itself. */
+  hears?: { ended(sessionId: string): void; back(hostId: string | null): void; off(): void };
 
   /** Main asks what became of the work for as long as it may take to begin, and answers before this gives up. */
   constructor(private readonly write: (line: string) => void, private readonly timeoutMs = TIMEOUT_MS, private readonly startMs = HANDOVER_START_MS + TIMEOUT_MS) {}
@@ -60,7 +60,7 @@ export class HandoverLine {
     const { type, any, results } = (message ?? {}) as { type?: unknown; any?: unknown; results?: unknown };
     if (type === "host.handover.computers") {
       this.others = any === true; this.results = results === true;
-      if (this.others && this.results) this.hears?.back(null);
+      if (this.others && this.results) this.hears?.back(null); else this.hears?.off();
       return true;
     }
     if (type === "host.handover.ended" || type === "host.handover.back") {

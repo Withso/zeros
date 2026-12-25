@@ -14,7 +14,7 @@
 // user's Stop and waits stay current without polling providers.
 // ──────────────────────────────────────────────────────────
 
-import { createWorkspaceDelegation, WORKSPACE_CHAIN_LIMITS, WORKSPACE_TASK_TEXT_MAX, WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { createWorkspaceDelegation, ELSEWHERE_WAITED_FOR, WORKSPACE_CHAIN_LIMITS, WORKSPACE_TASK_TEXT_MAX, WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { goOnQuestion } from "../../../shared/agent-handover";
 import { localPromptState, localTaskDestination, localTaskScope } from "./delegation";
 import { localTools, localPage, workspaceInfo, sessionInfo, sessionMessages, waitForSessionEvent } from "./workspace-tools";
@@ -67,6 +67,12 @@ import {
 import { logCallFault } from "../agents/call-fault";
 import type { ChatRow } from "../db/chats";
 import {
+  LOCAL_FOLLOW_HELD,
+  localFollowsBy,
+  holdLocalFollow,
+  localHandedElsewhere,
+  localHeldTargets,
+  type LocalFollowRow,
   localNameElsewhere,
   claimLocalRequest,
   claimLocalNotification,
@@ -200,7 +206,11 @@ export class LocalOrchestrationService {
   }, (chatId, chainId, passed) => this.askToGoOn(chatId, chainId, passed));
   /** The one question to go on, by the chat in which the person wrote, with the chats it holds back. After "Stop here" it
    * stays here without its card, so that nobody is asked again before they write. */
-  private readonly goOns = new Map<string, { held: Set<string>; stop: AbortController }>();
+  private readonly goOns = new Map<string, { held: Set<string>; stop: AbortController; asked: boolean }>();
+  /** Held back at the limit, and nobody could be asked. */
+  private readonly unasked = new Set<string>();
+  /** The turn that a result from elsewhere started in a chat. Its end is the end of the work that the chat itself was given. */
+  private readonly resultTurns = new Map<string, string>();
   /** Work that chats here handed to Cloud or a computer, until they were told of its end. */
   private readonly results = new ElsewhereResults({
     look: async (sessionId, work) => {
@@ -214,6 +224,7 @@ export class LocalOrchestrationService {
     // Without an answer it goes on, as while no app has heard otherwise.
     on: async () => await this.ports.elsewhere?.mayGoOn().catch(() => true) ?? false,
     tell: (chatId, over) => this.tellResults(chatId, over),
+    settled: chatId => this.overWithoutTurn(chatId),
     held: (chatId, rounds) => this.askToGoOn(chatId, this.handOns.startedBy(chatId)?.chainId ?? chatId, `${rounds} times`),
   });
 
@@ -336,7 +347,7 @@ export class LocalOrchestrationService {
     return { sessionId: chat.id, stream: localPayloadHash("local", [scope.chatId, ctx.owner.id, chat.id, chat.folder]),
       state: state === "setup_failed" || (state === "idle" && last?.status === "failed") ? "error"
         : state === "starting" || state === "provisioning" ? "working" : state,
-      revision: JSON.stringify([state, last?.turnId, last?.status]) };
+      revision: JSON.stringify([state, last?.turnId, last?.status]), ...this.waitsNote(chat.id, state) };
   }
 
   /** Whether the person has another computer. Without one, no agent reads of it. */
@@ -707,7 +718,26 @@ export class LocalOrchestrationService {
       if (pending === "setup_failed") return "setup_failed";
       if (pending) return "provisioning";
     }
-    return "idle";
+    return this.goesOn(chat.id) ?? "idle";
+  }
+
+  /** Whether a result of work elsewhere can still start a turn in this chat by itself: its own work isn't over then. `needs_answer`:
+   * the person has to say first whether agents may go on. */
+  private goesOn(chatId: string, below: ReadonlySet<string> = new Set()): "working" | "needs_answer" | null {
+    if (isHumanStopped(chatId) || below.has(chatId)) return null;
+    // Zeros' note that a chat it gave work to is done will start one too, if that one's own end is held back.
+    const inside = new Set(below).add(chatId);
+    for (const { targetChatId, turnId } of localFollowsBy(chatId)) if (turnId === LOCAL_FOLLOW_HELD) { const goes = this.goesOn(targetChatId, inside); if (goes) return goes; }
+    if (!this.results.waits(chatId) || this.unasked.has(chatId)) return null;
+    const { elsewhere } = this.ports, held = this.goOns.get(this.handOns.startedBy(chatId)?.chainId ?? chatId);
+    if (elsewhere?.available() && !elsewhere.resultsCome()) return null;
+    return !held?.held.has(chatId) ? "working" : held.asked ? "needs_answer" : null;
+  }
+
+  /** Without a turn, a chat reads as at work only while it waits for work it handed on. */
+  private waitsNote(chatId: string, state: LocalChatState): { note?: string } {
+    const { activeTurn } = this.ports.liveChat(chatId);
+    return (state === "working" || state === "needs_answer") && (!activeTurn || activeTurn.cancelled) ? { note: ELSEWHERE_WAITED_FOR } : {};
   }
 
   /** A receipt that still owes this chat its first turn. */
@@ -951,8 +981,9 @@ export class LocalOrchestrationService {
 
   private chatStatus(ctx: CallContext, args: LocalArgs<"chat.status">) {
     const { chat, visibleAs } = this.visibleChat(ctx, args.chat);
+    const summary = this.summarizeChat(ctx, chat, visibleAs);
     return {
-      chat: this.summarizeChat(ctx, chat, visibleAs),
+      chat: summary, ...this.waitsNote(chat.id, summary.state),
       cards: this.cardsFor(chat.id).map((c) => projectCard(c, this.chatLink(chat.id))),
       // Cards other agents answered in this chat, newest first.
       answeredCards: localCardAnswersFor(chat.id).map((a) => ({
@@ -1017,6 +1048,8 @@ export class LocalOrchestrationService {
     const turn = turnId ? turns.find((t) => t.turnId === turnId) ?? null : turns.at(-1) ?? null;
     if (pending === "setup_failed") return { done: true, attention: false, reason: "setup_failed" as const, turn: null };
     if (pending) return { done: false, attention, reason: "provisioning" as const, turn: null };
+    const goesOn = this.goesOn(chatId), active = live.activeTurn && !live.activeTurn.cancelled ? live.activeTurn.turnId : undefined;
+    if (goesOn || (active !== undefined && active === this.resultTurns.get(chatId))) return { done: false, attention: attention || goesOn === "needs_answer", reason: "running" as const, turn };
     if (turnId && !turn) {
       // The turn row appears just after acceptance; until then the live turn
       // and the receipt say where the turn is.
@@ -1034,14 +1067,14 @@ export class LocalOrchestrationService {
       // this chat never started: nothing more will happen to wait for.
       return { done: true, attention, reason: request ? ("terminal" as const) : ("unknown_turn" as const), turn: null };
     }
-    const running =
-      (live.activeTurn && !live.activeTurn.cancelled && (!turnId || live.activeTurn.turnId === turnId)) ||
-      turn?.status === "running";
+    const running = (active !== undefined && (!turnId || active === turnId)) || turn?.status === "running";
+    // The answer to work that waited for a result is the last one, not that of the turn which handed it on.
+    const last = turns.at(-1) ?? null, answer = !running && turn && last !== turn && last && localHandedElsewhere(chatId) && localMessageOrigin(chatId, last.turnId)?.kind === "zeros" ? last : turn;
     return {
       done: !running,
       attention,
       reason: running ? ("running" as const) : ("terminal" as const),
-      turn,
+      turn: answer,
     };
   }
 
@@ -1713,6 +1746,7 @@ export class LocalOrchestrationService {
     // Also between two turns: what it had handed on would wake it again after its own requester ended it.
     this.results.stopped(chat.id);
     const outcome = await this.ports.cancelTurn(chat.id);
+    this.overWithoutTurn(chat.id);
     this.changed(chat.id);
     return { chatId: chat.id, link: this.chatLink(chat.id), outcome };
   }
@@ -1961,6 +1995,7 @@ export class LocalOrchestrationService {
       clearHumanStop(input.chatId);
       this.handOns.person(input.chatId);
       this.results.person(input.chatId);
+      this.unasked.delete(input.chatId);
       this.goOns.get(input.chatId)?.stop.abort();
       this.goOns.delete(input.chatId);
       const links = extractLocalLinks(input.text).filter((link) => link.scheme === this.ports.linkScheme());
@@ -1991,6 +2026,7 @@ export class LocalOrchestrationService {
       recordHumanStop(chatId);
       retireLocalNotifications(chatId);
       this.results.stopped(chatId);
+      this.overWithoutTurn(chatId);
     } catch {
       /* never break Stop */
     }
@@ -2009,13 +2045,36 @@ export class LocalOrchestrationService {
     void this.flushPending(input.chatId);
     // What the person has written meanwhile goes first, and its turn begins in this moment.
     setTimeout(() => void this.results.idle(input.chatId).catch(() => {}), PERSON_FIRST_MS).unref?.();
-    if (this.noteTurns.delete(`${input.chatId}:${input.turnId}`)) return;
+    if (this.resultTurns.get(input.chatId) === input.turnId) this.resultTurns.delete(input.chatId);
+    const noted = this.noteTurns.delete(`${input.chatId}:${input.turnId}`);
     try {
-      if (localMessageOrigin(input.chatId, input.turnId)?.kind === "zeros") return;
+      const own = !noted && localMessageOrigin(input.chatId, input.turnId)?.kind !== "zeros";
+      const due = localFollowersOf(input.chatId).filter(follow => follow.events.includes("done") && (follow.turnId === LOCAL_FOLLOW_HELD || (own && (!follow.turnId || follow.turnId === input.turnId))));
+      // Its work isn't over while a result can still start a turn there. Whoever gave it hears it once, at the real end.
+      if (this.goesOn(input.chatId)) for (const follow of due) { if (follow.turnId !== LOCAL_FOLLOW_HELD) holdLocalFollow(follow); }
+      else this.notifyDone(input, due);
+    } catch {
+      /* notifications are best-effort */
+    }
+  }
+
+  /** Nothing can start a turn in this chat by itself any more, and none runs that would end. */
+  private overWithoutTurn(chatId: string): void {
+    this.changed(chatId);
+    try {
+      const { activeTurn } = this.ports.liveChat(chatId), last = this.lastTurn(chatId);
+      if ((activeTurn && !activeTurn.cancelled) || this.goesOn(chatId)) return;
+      this.notifyDone({ chatId, turnId: `${last?.turnId ?? chatId}:over`, status: isHumanStopped(chatId) ? "cancelled" : last?.status ?? "completed" },
+        localFollowersOf(chatId).filter(follow => follow.turnId === LOCAL_FOLLOW_HELD));
+    } catch {
+      /* notifications are best-effort */
+    }
+  }
+
+  private notifyDone(input: { chatId: string; turnId: string; status: string }, follows: readonly LocalFollowRow[]): void {
+    try {
       const chat = this.ports.getChat(input.chatId);
-      for (const follow of localFollowersOf(input.chatId)) {
-        if (!follow.events.includes("done")) continue;
-        if (follow.turnId && follow.turnId !== input.turnId) continue;
+      for (const follow of follows) {
         if (!this.noteAllowed(follow.followerChatId, input.chatId)) continue;
         const text =
           `${LOCAL_NOTE_PREFIX} Chat "${chat?.title ?? input.chatId}" (${this.chatLink(input.chatId)}) finished its turn: ${input.status}.\n` +
@@ -2040,7 +2099,13 @@ export class LocalOrchestrationService {
   elsewhereEnded(sessionId: string): void { void this.results.ended(sessionId).catch(() => {}); }
 
   /** The app has come, or reaches a place again. An end there may have been missed. `hostId`: null for every place. */
-  elsewhereBack(hostId: string | null): void { void this.results.back(sessionId => hostId === null || elsewherePlace(sessionId)?.hostId === hostId).catch(() => {}); }
+  elsewhereBack(hostId: string | null): void {
+    void this.results.back(sessionId => hostId === null || elsewherePlace(sessionId)?.hostId === hostId)
+      .then(() => { if (hostId === null) this.elsewhereSettled(); }).catch(() => {});
+  }
+
+  /** Whatever ended without a turn, as before a restart or once Zeros has switched it off. The rest is over after a day at the latest. */
+  elsewhereSettled(): void { this.results.arm(); for (const chatId of localHeldTargets()) this.overWithoutTurn(chatId); }
 
   close(): void { this.results.close(); }
 
@@ -2107,18 +2172,31 @@ export class LocalOrchestrationService {
   /** Agents reached the limit without a person. That person alone can let them go on, once and for this time. */
   private askToGoOn(heldChatId: string, chainId: string, passed: string): void {
     const open = this.goOns.get(chainId);
-    if (open) return void open.held.add(heldChatId);
-    if (!this.ports.askToGoOn || isHumanStopped(chainId)) return;
-    const ask = { held: new Set([heldChatId]), stop: new AbortController() };
+    if (open) {
+      open.held.add(heldChatId);
+      return open.asked ? undefined : this.overWithoutTurn(heldChatId);
+    }
+    if (!this.ports.askToGoOn || isHumanStopped(chainId)) {
+      this.unasked.add(heldChatId);
+      return this.overWithoutTurn(heldChatId);
+    }
+    const ask = { held: new Set([heldChatId]), stop: new AbortController(), asked: true };
     this.goOns.set(chainId, ask);
+    this.unasked.delete(heldChatId);
     void (async () => {
       const answer = await this.ports.askToGoOn!(chainId, goOnQuestion(passed), ask.stop.signal).catch(() => null);
+      ask.asked = false;
       if (this.goOns.get(chainId) !== ask) return;
-      // As after a Stop, and as in Cloud: what waits now starts nothing any more, also once they write again.
-      if (answer === "no") return ask.held.forEach(chatId => this.results.stopped(chatId));
       // Without an answer nobody could be asked, so the next message that is held back tries again.
-      this.goOns.delete(chainId);
-      if (answer !== "yes") return;
+      if (answer !== "no") this.goOns.delete(chainId);
+      if (answer !== "yes") {
+        for (const chatId of ask.held) {
+          // As after a Stop, and as in Cloud: what waits now starts nothing any more, also once they write again.
+          if (answer === "no") this.results.stopped(chatId); else this.unasked.add(chatId);
+          this.overWithoutTurn(chatId);
+        }
+        return;
+      }
       this.handOns.goOn(chainId);
       const note: LocalMessageNote = { ...this.chatRef(chainId), event: "continue" };
       for (const chatId of ask.held) {
@@ -2147,6 +2225,7 @@ export class LocalOrchestrationService {
     if (!this.ports.featureOpen()) return; // stays pending until the gate opens again
     if (isHumanStopped(row.followerChatId) || !this.noteAllowed(row.followerChatId, row.sourceChatId)) {
       setLocalNotificationState(row.id, "retired");
+      this.overWithoutTurn(row.followerChatId);
       return;
     }
     if (!claimLocalNotification(row.id)) return;
@@ -2214,6 +2293,7 @@ export class LocalOrchestrationService {
       userSettings: this.ports.userSettings(chat.folder),
     });
     if (origin === "zeros" && presentation?.localNote?.event !== "continue") this.noteTurns.add(`${chatId}:${messageId}`);
+    if (presentation?.localNote?.elsewhere) this.resultTurns.set(chatId, messageId);
     const outcome = await this.ports.startTurn({
       chatId,
       agentId: chat.agentId,
