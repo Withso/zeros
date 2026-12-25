@@ -148,14 +148,16 @@ interface VectorEntry {
   leases: number; confirmed: boolean; retired: boolean; touched: number; sequence: number;
   image: HTMLImageElement | null;
 }
+type DesignSourceCanvas = Pick<DesignSourceVectorOwner, "workspaceId" | "directoryId">;
+const canvasKey = (canvas: DesignSourceCanvas) => JSON.stringify([canvas.workspaceId, canvas.directoryId]);
 const ownerKey = (owner: DesignSourceVectorOwner) => JSON.stringify([owner.workspaceId, owner.folder, owner.directoryId, owner.capability]);
 export const designSourceVectorKey = (target: DesignSourceVectorTarget) => JSON.stringify([
   ownerKey(target), target.file, target.sourceVersion, target.theme, target.width, target.height,
   ...(target.variant ? [target.variant] : []),
 ]);
 export const DESIGN_SOURCE_VECTOR_IDLE_MS = 24 * 60 * 60_000;
-/** A loaded image keeps a whole SVG document in memory. Once a canvas showed
- * nothing for this long, its images go and its source stays. */
+/** A loaded image keeps a whole SVG document in memory. Once its canvas was
+ * closed for this long, the images go and the source stays. */
 export const DESIGN_WARM_IMAGE_IDLE_MS = 10 * 60_000;
 
 /** Navigation releases display leases, not completed source. A small warm
@@ -176,6 +178,7 @@ export class DesignSourceVectorCache {
   private readonly maxImages: number;
   private readonly maxImageBytes: number;
   private readonly setTimer: (callback: () => void, ms: number) => unknown;
+  private readonly canvases = new Map<string, { open: number; closed: number }>();
   private resting = false;
   private sequence = 0;
   constructor(private readonly budget: DesignSourceVectorBudget, options: { now?: () => number; maxEntries?: number; maxImages?: number; maxImageBytes?: number;
@@ -185,6 +188,20 @@ export class DesignSourceVectorCache {
     this.maxEntries = options.maxEntries ?? 2048;
     this.maxImages = options.maxImages ?? 512;
     this.maxImageBytes = options.maxImageBytes ?? 32 * 1024 * 1024;
+  }
+
+  /** A canvas on screen keeps its loaded images, also while a far overview
+   * shows none of them and holds no lease. */
+  show(canvas: DesignSourceCanvas): () => void {
+    const key = canvasKey(canvas), state = this.canvases.get(key) ?? { open: 0, closed: 0 };
+    this.canvases.set(key, state);
+    state.open++;
+    let shown = true;
+    return () => {
+      if (!shown) return;
+      shown = false; state.open--; state.closed = this.now();
+      this.restImages();
+    };
   }
 
   open(target: DesignSourceVectorTarget): DesignSourceVectorRequest {
@@ -311,14 +328,10 @@ export class DesignSourceVectorCache {
     this.resting = true;
     this.setTimer(() => {
       this.resting = false;
-      // A frame panned out of view stays loaded while its canvas shows others.
-      const shown = new Map<string, number>();
-      for (const entry of this.entries) {
-        const owner = ownerKey(entry.target);
-        shown.set(owner, Math.max(shown.get(owner) ?? 0, entry.leases ? Infinity : entry.touched));
-      }
       const deadline = this.now() - DESIGN_WARM_IMAGE_IDLE_MS;
-      for (const entry of this.entries) if (entry.image && shown.get(ownerKey(entry.target))! <= deadline) this.dropImage(entry);
+      for (const [key, canvas] of this.canvases) if (!canvas.open && canvas.closed <= deadline) this.canvases.delete(key);
+      for (const entry of this.entries)
+        if (entry.image && !entry.leases && entry.touched <= deadline && !this.canvases.has(canvasKey(entry.target))) this.dropImage(entry);
       this.restImages();
     }, DESIGN_WARM_IMAGE_IDLE_MS);
   }

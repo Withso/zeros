@@ -275,6 +275,7 @@ import { useDesignHistoryGeometryPreview, useDesignHistorySelection } from "./st
 import { useDesignFramePreparation } from "./state/use-design-frame-preparation";
 import { designBackgroundWork } from "./state/design-background-work";
 import { designSourceTiles } from "./design-source-tiles";
+import { designSourceVectorCache } from "./design-source-vector";
 import { activeDesignPreviewDemand, designPreviewCovers, designPreviewDemandItems, type DesignPreviewLevel } from "./state/design-frame-previews";
 import {
   useDesignFramePictured,
@@ -1486,6 +1487,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [active, frameTheme, gpuCanvas, previewCovers, previewItems, previewOwner],
   );
   useDesignFramePreviewDemand(previewDemand);
+  const directoryId = snapshot?.directoryId;
+  useEffect(() => active && workspaceId && directoryId ? designSourceVectorCache.show({ workspaceId, directoryId }) : undefined,
+    [active, directoryId, workspaceId]);
   // A zoom-in's first source paint would otherwise create the shared GPU
   // context inside that frame; create it in a quiet moment after opening.
   const sourceSurfacesAvailable = active && !!snapshot?.protocolCapability && !gpuCanvas;
