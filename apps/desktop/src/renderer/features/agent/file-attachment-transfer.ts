@@ -17,10 +17,11 @@ import type { ComposerAttachment } from "./composer-attachments";
 import { offerPendingFilePreview } from "../../platform/pending-file-preview";
 import { workspaceFileAccessKey } from "../../platform/workspace-file-scope";
 import { blobBase64 } from "@/renderer/shared/lib/blob-base64";
-import { parseRemoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+import { parseRemoteWorkspaceKey, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
 import { RemoteFileError } from "../../platform/bridge/remote-attachments";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { messageFile, messageFilePath } from "../../platform/bridge/remote-message-files";
+import { createDrafts } from "../remote-hosts/remote-create-drafts";
 
 export type FileAttachmentProgress = {
   phase: "saving" | "ready" | "error";
@@ -106,12 +107,23 @@ async function withUploadSlot<T>(task: () => Promise<T>): Promise<T> {
   }
 }
 
+/** A file of a first message was picked before its workspace was there. Its bytes lie on this device until that computer has them. */
+async function keptForComputer(attachmentId: string): Promise<ComposerAttachment | undefined> {
+  const kept = createDrafts.going(attachmentId);
+  if (!kept) return undefined;
+  const source: ComposerAttachment = { ...kept, id: attachmentId, kind: "file", data: "", sourcePortable: true, validation: { ok: true } };
+  source.sourceFile = await prepareAttachmentSource(source, true).then(({ blob }) => blob, () => undefined);
+  return source;
+}
+
 /** To another computer a file goes over that computer's own connection, and no copy of it stays on this device. */
 async function sendToComputer(target: RemoteWorkspaceTarget, attachment: ComposerAttachment, onPercent: (percent: number) => void): Promise<AttachmentWriteResult> {
   const files = activeRemoteHostBridge()?.attachments, file = messageFile(attachment);
   if (!files) throw new RemoteFileError("Connect to that computer first.");
-  await files.send(target, file, attachment.sourceFile, onPercent);
-  const path = messageFilePath(file);
+  const kept = await keptForComputer(file.attachmentId), path = messageFilePath(file);
+  await files.send(target, file, attachment.sourceFile ?? kept?.sourceFile, onPercent);
+  createDrafts.gone(file.attachmentId);
+  if (kept) void completeAttachmentSource({ ...kept, diskPath: path, owner: attachmentOwner(remoteWorkspaceKey(target)) }).catch(() => {});
   return { relativePath: path, absolutePath: path, mimeType: file.mimeType, bytes: file.size };
 }
 

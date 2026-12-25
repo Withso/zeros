@@ -6,8 +6,7 @@ import { withPick } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
-import { useComposerEditor } from "../../features/agent/composer-editor";
-import { textToDoc } from "../../features/agent/composer-editor/serialize";
+import { useComposerEditor, type ComposerEditorApi } from "../../features/agent/composer-editor";
 import { ComposerTray } from "../../features/agent/composer-tray";
 import { PermissionToggle } from "../../features/agent/composer-pills";
 import { agentReason, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, shownModel, uncheckedAgents, useAgentsAskedAgain, useOwnModels } from "../../features/remote-hosts/offered-agents";
@@ -15,12 +14,17 @@ import { remoteBox } from "../../features/remote-hosts/letters-only";
 import { agentForNewChat, startChoice } from "../../features/remote-hosts/new-remote-chat";
 import { offlineLine, refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
 import { remotePromptFits } from "../../features/remote-hosts/remote-create";
+import { createDrafts, remoteDraftKey, type RemoteCreateDraft } from "../../features/remote-hosts/remote-create-drafts";
+import { createContent, filesAreReady, keptFiles } from "../../features/remote-hosts/remote-create-files";
 import {
-  createDrafts, createFor, createPicks, createsVersion, createTrouble, pickForCreate, retainCreateAccount, retryCreate, showCreate, startCreate, subscribeCreates, type CreatePicks,
+  createFor, createPicks, createsVersion, createTrouble, pickForCreate, retainCreateAccount, retryCreate, showCreate, startCreate, subscribeCreates, type CreatePicks,
 } from "../../features/remote-hosts/remote-create-here";
 import { useMachinePage, useManagesAgents } from "../../features/remote-hosts/use-machine-page";
 import type { RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
+import { useFilesAnswer } from "../../features/remote-hosts/use-takes-files";
+import { useSettingsEscape } from "../../features/settings/settings-escape";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
+import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { Button } from "../../shared/ui/primitives/button";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "../../shared/ui/primitives/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
@@ -30,14 +34,19 @@ import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { repositoryOriginKey } from "../../state/project-identity";
 import type { Project } from "../../state/projects-store";
 import { useCachedRead } from "../../state/use-cached-read";
+import { goBackInShellHistory } from "../shell-tabs-actions";
 import { AgentModelPicker } from "./agent-model-picker";
 import { CreateBox } from "./create-box";
 import { useCreateOpenFocus } from "./create-open-focus";
+import { useCreateAttachmentPreview } from "./use-create-attachment-preview";
 import { shownModes } from "../../features/remote-hosts/offered-agents";
 
 const NOTHING = () => {};
 const NO_COMMANDS: never[] = [];
-const boxText = (text: string) => ({ json: textToDoc(text), attachments: [] });
+const EMPTY: RemoteCreateDraft = { text: "" };
+const mark = ({ text, files = [] }: RemoteCreateDraft) => JSON.stringify([text, files.map(file => file.attachmentId)]);
+const written = (typed: ReturnType<ComposerEditorApi["serialize"]>): RemoteCreateDraft =>
+  typed ? { text: typed.isEmpty ? "" : typed.displayText, files: keptFiles(typed.attachments) } : EMPTY;
 const NO_ROWS: ReturnType<NonNullable<ReturnType<typeof activeRemoteHostBridge>>["rows"]["view"]> = [];
 const PILL = "text-fg2 h-7 min-w-0 gap-1.5 px-2 text-sm font-normal hover:bg-transparent";
 const branchCache = new KeyedAsyncCache<readonly string[]>({ maxEntries: 32 });
@@ -89,27 +98,36 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   const catalog = useMemo(() => offeredCatalog(offered.find(row => row.id === agent?.provider)?.models ?? []), [agent?.provider, offered]);
 
   const scope = useMemo(() => ({ account, hostId, repositoryId: repository?.repositoryId ?? null }), [account, hostId, repository?.repositoryId]);
-  const flow = createFor(scope), text = empty ? "" : createDrafts.get(scope)?.text ?? "";
+  const answer = useFilesAnswer(bridge, hostId, active && !!host?.connected), takesFiles = answer ?? bridge?.takesFiles(hostId) ?? false;
+  const flow = createFor(scope), saved = !empty && createDrafts.get(scope) || EMPTY, { text } = saved;
+  /** What the box shows. Files that their computer doesn't take stay out of it. */
+  const draft = takesFiles ? saved : { text }, drafted = mark(draft);
+  const preview = useCreateAttachmentPreview(active, remoteDraftKey(scope));
+  useSettingsEscape(active, () => { if (!preview.close()) goBackInShellHistory(); });
   const phase = flow?.snapshot().phase, busy = asking || phase === "running" || phase === "done";
   useEffect(() => active ? showCreate(scope) : undefined, [active, scope]);
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef<(hold: boolean) => void>(NOTHING);
   const composer = useComposerEditor({
     agentId: agent?.provider ?? null, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: NO_COMMANDS,
-    attachmentImagesActive: active, sourceFilesOpen: false, suggestionPlacement: "caret", ...remoteBox(false, !!host?.connected),
+    attachmentImagesActive: active, sourceFilesOpen: false, suggestionPlacement: "caret", ...remoteBox(takesFiles, true), stageIntoContextGraph: false, forComputer: true, portableAttachmentSources: true,
+    onOpenAttachment: preview.open,
     placeholder: "What do you want to work on?",
     onSubmit: () => submitRef.current(false),
     onAltEnter: () => { submitRef.current(true); return true; },
     onShiftTab: () => cycle.current?.() ?? false,
     onChange: () => {
-      const typed = written();
-      if (typed !== undefined && typed !== text) createDrafts.set(scope, { text: typed });
+      const typed = serialize();
+      if (!typed) return;
+      const now = written(typed);
+      if (mark(now) !== drafted) createDrafts.set(scope, { text: now.text, files: takesFiles ? now.files : saved.files });
+      preview.changed(typed.attachments);
     },
-    initialContent: useRef(boxText(text)).current,
+    initialContent: useRef(createContent(draft)).current,
   });
   const { editor, serialize, setContent, focus } = composer;
-  const written = useCallback(() => { const typed = serialize(); return typed ? typed.isEmpty ? "" : typed.displayText : undefined; }, [serialize]);
-  // Another repository has a text of its own, and Create empties the box.
-  useLayoutEffect(() => { if (editor && written() !== text) setContent(boxText(text)); }, [editor, setContent, text, written]);
+  // Another repository has a message of its own, and Create empties the box.
+  const show = useLatestCallback(() => { if (editor && mark(written(serialize())) !== drafted) setContent(createContent(draft)); });
+  useLayoutEffect(show, [drafted, editor, show]);
   const openFocus = useCreateOpenFocus(), { take } = openFocus, create = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!active || !empty) return;
@@ -120,8 +138,8 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   const chooseRepository = (repositoryId: string) => {
     const next = { ...scope, repositoryId };
     // What is typed goes along, unless something is waiting there already.
-    if (text && repositoryId !== scope.repositoryId && !createDrafts.get(next) && repositories.find(row => row.repositoryId === repositoryId)?.agents) {
-      createDrafts.set(next, { text });
+    if (saved !== EMPTY && repositoryId !== scope.repositoryId && !createDrafts.get(next) && repositories.find(row => row.repositoryId === repositoryId)?.agents) {
+      createDrafts.set(next, saved);
       createDrafts.delete(scope);
     }
     pick({ repositoryId });
@@ -146,6 +164,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   /** What a try came to, until the next one. Create may be pressed again. */
   const said = busy || holding || (off && off !== noAgent) ? undefined : unread ?? (trouble && !(noAgent && trouble.agent) ? trouble.message : undefined);
   const alone = empty ? `You can’t run agents on ${name}. Create opens an empty workspace.` : null;
+  const behind = answer === false && saved.files ? `${name} takes no files yet, so yours stayed on this Mac.` : null;
   // A newer list says more than why the last one didn't come.
   useEffect(() => setUnread(undefined), [agents]);
   /** Its agents anew, also those it couldn't look at a moment ago. */
@@ -164,6 +183,16 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     setUnread(undefined);
     const made = { scope: { ...scope, repositoryId: repository.repositoryId }, ...(branch && { baseBranch: branch }) };
     if (empty) return startCreate({ ...made, agentId: null, choice: {}, hold: false });
+    if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
+    // One that is too large stands in the box, but not in the draft.
+    const attachments = () => serialize()?.attachments ?? [];
+    if (attachments().length || composer.hasPendingAttachmentReads()) {
+      setAsking(true);
+      while (composer.hasPendingAttachmentReads()) await composer.waitForAttachmentReads();
+      const ready = await filesAreReady(attachments());
+      setAsking(false);
+      if (!ready || !here.current) return;
+    }
     let starter = agent;
     if (!starter) {
       // Its agents were not read yet, or couldn't be.
@@ -179,7 +208,6 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     const { provider: agentId } = starter, choice = startChoice(starter, choices[agentId] ?? {});
     // Its workspace is there: another try is only for what is missing in it.
     if (flow?.snapshot().workspaceId) return retryCreate(flow, { agentId, choice, hold });
-    if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
     startCreate({ ...made, agentId, choice, hold });
   };
   submitRef.current = hold => void submit(hold);
@@ -210,9 +238,10 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
             {picker}
           </div>
           <section aria-label="Workspace prompt">
-            <ComposerTray message={said ?? off ?? alone} action={trouble?.action ?? (!noAgent || busy ? undefined : uncheckedAgents(agents!).length ? { label: "Retry", onClick: () => void lookAgain() } : managed && { label: "Open Settings", onClick: managed })}>
+            <ComposerTray message={said ?? off ?? alone ?? behind} action={trouble?.action ?? (!noAgent || busy ? undefined : uncheckedAgents(agents!).length ? { label: "Retry", onClick: () => void lookAgain() } : managed && { label: "Open Settings", onClick: managed })}>
               <CreateBox
                 composer={composer} active={active} writable={!empty} focusOnReady={openFocus.requested} onFocused={take}
+                attach={takesFiles && !empty ? { label: "Add attachment", disabled: busy || !active } : undefined}
                 pills={<>
                   <AgentModelPicker agents={null} offered={offered} onManageOffered={managed} initialize={catalog}
                     value={shown && agent ? { agentId: agent.provider, agentName: AGENT_PROVIDERS[agent.provider].name, model: shown.model } : null}
@@ -235,6 +264,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
           </section>
         </div>
       </div>
+      {preview.panel}
     </main>
   );
 }

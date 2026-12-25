@@ -164,7 +164,8 @@ vi.mock("../cloud-create", () => ({
 }));
 
 import { DispatcherPage } from "../dispatcher-modal";
-import { createDrafts, rememberCreateMachine } from "../../../features/remote-hosts/remote-create-here";
+import { createDrafts } from "../../../features/remote-hosts/remote-create-drafts";
+import { rememberCreateMachine } from "../../../features/remote-hosts/remote-create-here";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { createComposerDrafts, createComposerDraftKey, createComposerDraftOwner } from "../../../state/create-composer-drafts";
 import { CONTROL_PLANE_URL } from "../../../features/team/control-plane";
@@ -247,7 +248,9 @@ describe("Create placement control", () => {
     const online = { hostId: "host-a", pairing: "pair-a", name: "Studio", connected: true };
     s.machines = [online, { ...online, hostId: "host-b", pairing: "pair-b", connected: false }, { ...online, hostId: "host-c", pairing: "pair-c", name: "Mine" }];
     s.owners = { "host-a": ORG, "host-b": ORG, "host-c": null };
-    createComposerDrafts.set(localDraft, { text: "Fix the menu", json: null, attachments: [] });
+    const picked = (name: string, size: number, id: string) => ({ id: `att-${id}`, name, mimeType: "image/png", size, kind: "image" as const, data: "", validation: { ok: true }, sourceRecoveryId: id });
+    const plan = "66666666-6666-4666-8666-666666666661", film = "66666666-6666-4666-8666-666666666662";
+    createComposerDrafts.set(localDraft, { text: "Fix the menu", json: null, attachments: [picked("plan.png", 3, plan), picked("film.png", 100_000_001, film), { ...picked("notes", 3, ""), sourceRecoveryId: undefined }], additionalDirectories: ["/other"] });
     render();
     expect(control()).toBeNull();
     const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Run on"]');
@@ -260,8 +263,12 @@ describe("Create placement control", () => {
     expect(items[3]!.getAttribute("aria-disabled")).toBe("true");
     act(() => items[2]!.click());
     expect(container.querySelector("[data-remote]")?.getAttribute("data-remote")).toBe("Studio");
-    expect(createDrafts.get({ account: "me", hostId: "host-a", repositoryId: null })).toEqual({ text: "Fix the menu" });
-    expect(createComposerDrafts.get(localDraft)?.draft.text).toBe("Fix the menu");
+    // A copy, which names the same bytes. On its computer it is another file, as each of these is there once.
+    // One that is only a path on this Mac has none.
+    const copy = createDrafts.get({ account: "me", hostId: "host-a", repositoryId: null })!;
+    expect(copy).toEqual({ text: "Fix the menu", files: [{ attachmentId: expect.not.stringMatching(plan), name: "plan.png", mimeType: "image/png", size: 3, sourceRecoveryId: plan }] });
+    expect(s.toastInfo).toHaveBeenCalledExactlyOnceWith("Files over 100 MB can’t go to another computer, so they stayed behind.");
+    expect(createComposerDrafts.get(localDraft)?.draft).toMatchObject({ text: "Fix the menu", attachments: [{ name: "plan.png" }, { name: "film.png" }, { name: "notes" }] });
     expect(s.createCloud).not.toHaveBeenCalled();
     expect(s.settings.has("create:placement:v1")).toBe(false);
     // The computer is gone: Create is what it was, and has sent nothing.

@@ -25,7 +25,7 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
     await shot(`empty${theme && "-light"}`);
   }
   await open();
-  check("It has the size of the box for This Mac and the caret in it, and no button for files", await button("Add attachment").count() === 0);
+  check("It has the size of the box for This Mac and the caret in it, and its button for files", await button("Add attachment").count() === 1);
 
   await page.keyboard.type("/plan @src #12");
   await page.waitForTimeout(300);
@@ -62,5 +62,35 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
   await expect(box).toHaveText("");
   check("The text comes back after a restart, and Enter makes the workspace, its chat and the first message", made[0] === "workspace.create" && made[1].startsWith("chats.upsert: ") &&
     made.at(-1).startsWith("save: Fix the build today ("), made.join());
+
+  const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const pill = card.locator("[data-attachment-pill]"), preview = page.getByRole("complementary", { name: "Attachment preview" });
+  await card.locator("input[type=file]").setInputFiles({ name: "plan.png", mimeType: "image/png", buffer: picture });
+  await page.keyboard.type("Build this");
+  await expect(pill).toHaveCount(1);
+  // Saved a moment after the last letter.
+  await page.waitForTimeout(400);
+  await page.reload();
+  await expect(pill).toContainText("plan.png");
+  await card.getByRole("button", { name: "Open plan.png" }).click();
+  await expect.poll(() => preview.locator("img").evaluate(image => image.naturalWidth).catch(() => 0)).toBe(1);
+  await shot("file");
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveCount(0);
+  await page.evaluate(() => globalThis.remoteDock.hold());
+  await box.press("Enter");
+  await expect.poll(async () => (await calls()).some(call => call.startsWith("chats.upsert: "))).toBe(true);
+  const { text, files } = await page.waitForFunction(() => globalThis.remoteDock.draft().files && globalThis.remoteDock.draft()).then(handle => handle.jsonValue());
+  const early = (await calls()).filter(call => /^(save|attach): /.test(call));
+  await page.evaluate(() => globalThis.remoteDock.go());
+  await expect.poll(async () => (await calls()).at(-1)).toMatch(/^save: /);
+  const last = (await calls()).slice(-2);
+  await expect(pill).toHaveCount(0);
+  check("A picked file is there after a restart, opens beside the box, and stands in the new chat until the computer has it", text.trim() === "Build this" && files[0].name === "plan.png" && !early.length &&
+    last[0] === "attach: plan.png" && last[1].startsWith("save: Build this (") && last[1].endsWith(" + plan.png"), JSON.stringify([text, files, early, last]));
+
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html?create&before`);
+  await expect(create).toHaveText("Create");
+  check("An older computer has no button for files", await button("Add attachment").count() === 0);
   check("The page runs without page errors", errors.length === 0, errors.join("; "));
 }

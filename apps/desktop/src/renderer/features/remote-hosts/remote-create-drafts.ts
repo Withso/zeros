@@ -1,22 +1,26 @@
-// Unsent Create text for a paired Mac, saved on this device as Local's and
-// Cloud's is, in a place of its own. A draft belongs to one account, one Mac
+// Unsent Create messages for a paired Mac, saved on this device as Local's and
+// Cloud's are, in a place of their own. A draft belongs to one account, one Mac
 // and one repository on it, and is never written to the Local/Cloud Create
-// drafts (create-composer-drafts.ts) or any other Local cache. Moving work between machines is a deliberate copy of the text: the
-// original stays, and attachments, repository, branch, directories and
-// provider are chosen again on the destination. Crossing to or from a Mac
-// never uses the Local/Cloud draft carry.
-import type { CreateComposerDraft } from "../../state/create-composer-drafts";
+// drafts (create-composer-drafts.ts) or any other Local cache. Changing "Run on"
+// from Local or Cloud copies the text and the files: the original stays, and
+// repository, branch, directories and provider are chosen again there.
+// Crossing to or from a Mac never uses the Local/Cloud draft carry.
+import { ATTACHMENT_LIMITS, MessageFileSchema, saysSomething, type MessageFile } from "../../../../shared/remote-attachment-contract";
+import { registerAttachmentSourceOwner } from "../agent/attachment-source-retention";
 
 export interface RemoteDraftScope {
   account: string;
   hostId: string;
-  /** The approved repository on that Mac, or not chosen yet. */
+  /** The approved repository on that Mac, or not chosen yet. For files that still go to their new chat, that chat. */
   repositoryId: string | null;
 }
 
-/** Only text: a Mac sees no Local attachment, path or editor state. */
+/** A file of a message that nobody has sent yet. Until its workspace has it, its bytes lie on this device under `sourceRecoveryId`. */
+export type KeptFile = MessageFile & { sourceRecoveryId: string };
+/** Text and files: a Mac sees no path or editor state of this one. */
 export interface RemoteCreateDraft {
   text: string;
+  files?: readonly KeptFile[];
 }
 
 export function remoteDraftKey(scope: RemoteDraftScope): string {
@@ -36,11 +40,19 @@ function parseKey(key: string): RemoteDraftScope | null {
   }
 }
 
+function parseFiles(value: unknown): KeptFile[] {
+  return !Array.isArray(value) ? [] : value.flatMap((row: unknown) => {
+    const { sourceRecoveryId, ...file } = (row ?? {}) as Partial<KeptFile>, parsed = MessageFileSchema.safeParse(file);
+    return parsed.success && typeof sourceRecoveryId === "string" ? { ...parsed.data, sourceRecoveryId } : [];
+  });
+}
+
+type Kept = RemoteCreateDraft & { /** When its files of a new chat were kept. */ since?: number };
 const MAX_DRAFTS = 64, MAX_STORE_LENGTH = 4_000_000, SAVE_DELAY_MS = 300;
 export const REMOTE_CREATE_DRAFTS_KEY = "zeros:remote-create-drafts:v1";
 
 export class RemoteCreateDrafts {
-  private readonly drafts = new Map<string, RemoteCreateDraft>();
+  private readonly drafts = new Map<string, Kept>();
   private readonly listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -48,8 +60,12 @@ export class RemoteCreateDrafts {
     try {
       const raw = storage?.getItem(REMOTE_CREATE_DRAFTS_KEY), saved: unknown = raw && raw.length <= MAX_STORE_LENGTH ? JSON.parse(raw) : null;
       if (!Array.isArray(saved)) return;
-      for (const row of saved.slice(-MAX_DRAFTS) as unknown[])
-        if (Array.isArray(row) && typeof row[0] === "string" && parseKey(row[0]) && typeof row[1] === "string" && row[1]) this.drafts.set(row[0], { text: row[1] });
+      for (const row of saved.slice(-MAX_DRAFTS) as unknown[]) {
+        if (!Array.isArray(row) || typeof row[0] !== "string" || !parseKey(row[0]) || typeof row[1] !== "string") continue;
+        const files = parseFiles(row[2]), since = typeof row[3] === "number" ? row[3] : undefined;
+        if (saysSomething(row[1], files) && !(since !== undefined && Date.now() - since > ATTACHMENT_LIMITS.unsentMs))
+          this.drafts.set(row[0], { text: row[1], ...(files.length && { files }), ...(since !== undefined && { since }) });
+      }
     } catch { /* Create opens without them. */ }
   }
 
@@ -58,22 +74,51 @@ export class RemoteCreateDrafts {
     if (this.timer === undefined) return;
     clearTimeout(this.timer);
     this.timer = undefined;
-    try { this.storage?.setItem(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify([...this.drafts].map(([key, { text }]) => [key, text]))); } catch { /* The text is still on screen. */ }
+    try { this.storage?.setItem(REMOTE_CREATE_DRAFTS_KEY, JSON.stringify([...this.drafts].map(([key, { text, files, since }]) => files ? [key, text, files, ...(since === undefined ? [] : [since])] : [key, text]))); } catch { /* The text is still on screen. */ }
   }
 
   get(scope: RemoteDraftScope): RemoteCreateDraft | undefined {
     return this.drafts.get(remoteDraftKey(scope));
   }
 
-  set(scope: RemoteDraftScope, draft: RemoteCreateDraft): void {
+  all(): RemoteCreateDraft[] { return [...this.drafts.values()]; }
+
+  /** A file of a first message whose workspace is there, but which that computer may not have yet. */
+  going(attachmentId: string): KeptFile | undefined {
+    for (const { files, since } of this.drafts.values()) {
+      const file = since !== undefined && files?.find(row => row.attachmentId === attachmentId);
+      if (file) return file;
+    }
+    return undefined;
+  }
+
+  /** That computer has it, or the person took it out. */
+  gone(attachmentId: string): void {
+    for (const [key, { files = [], since }] of [...this.drafts]) {
+      if (since === undefined || !files.some(file => file.attachmentId === attachmentId)) continue;
+      const left = files.filter(file => file.attachmentId !== attachmentId);
+      if (left.length) this.drafts.set(key, { text: "", files: left, since });
+      else this.drafts.delete(key);
+      this.emit();
+    }
+  }
+
+  /** A first message stands in its new chat's box from now on. Its files are kept for as long as that computer keeps one that nobody sends. */
+  move({ account, hostId }: RemoteDraftScope, chatKey: string, files: readonly KeptFile[]): void {
+    this.drafts.set(remoteDraftKey({ account, hostId, repositoryId: chatKey }), { text: "", files, since: Date.now() });
+    this.emit();
+    this.flush();
+  }
+
+  set(scope: RemoteDraftScope, { text, files }: RemoteCreateDraft): void {
     const key = remoteDraftKey(scope);
-    if (!draft.text) {
+    if (!saysSomething(text, files)) {
       this.delete(scope);
       return;
     }
     this.drafts.delete(key);
     // Kept whole: a prompt over the host's limit is refused at Create, never cut here.
-    this.drafts.set(key, { text: draft.text });
+    this.drafts.set(key, { text, ...(files?.length && { files }) });
     // Oldest first: the least recently written draft is dropped past the bound.
     while (this.drafts.size > MAX_DRAFTS) {
       const oldest = this.drafts.keys().next().value;
@@ -127,28 +172,8 @@ export class RemoteCreateDrafts {
   }
 }
 
-/**
- * "Copy text to <Mac>": the text of a draft, and nothing else. The source
- * draft is not changed or removed. Attachments, directories, editor pills and
- * any canvas selection stay where they were.
- */
-export function copyDraftText(source: Pick<CreateComposerDraft, "text"> | RemoteCreateDraft | undefined): RemoteCreateDraft | null {
-  const text = source?.text ?? "";
-  return text.trim() ? { text } : null;
-}
-
-/**
- * Copies a draft's text into a remote scope, keeping whatever text the
- * destination already had above it. Returns whether anything was copied.
- */
-export function copyTextToRemote(
-  drafts: RemoteCreateDrafts,
-  source: Pick<CreateComposerDraft, "text"> | RemoteCreateDraft | undefined,
-  destination: RemoteDraftScope,
-): boolean {
-  const copied = copyDraftText(source);
-  if (!copied) return false;
-  const existing = drafts.get(destination)?.text;
-  drafts.set(destination, { text: existing ? `${existing}\n\n${copied.text}` : copied.text });
-  return true;
-}
+const storage = () => { try { return globalThis.localStorage; } catch { return undefined; } };
+export const createDrafts = new RemoteCreateDrafts(storage());
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => createDrafts.flush());
+// What a message still names is kept, also after the app's start.
+registerAttachmentSourceOwner(() => createDrafts.all());

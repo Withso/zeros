@@ -157,6 +157,8 @@ export interface UseComposerEditorOpts {
   stageIntoContextGraph?: boolean;
   /** Create drafts must recover independently of a native source or workspace. */
   portableAttachmentSources?: boolean;
+  /** The files go to another computer whose workspace isn't there yet. */
+  forComputer?: boolean;
   /** No workspace exists yet in cloud Create; never discover Local skills there. */
   discoverSkills?: boolean;
   /** What the chat's place doesn't take so far. "/", or "@" and "#", then stay letters. Without files a long paste stays text,
@@ -359,8 +361,8 @@ export function insertAttachmentsAfter(
   return true;
 }
 
-const attachmentOptions = ({ agentName, agentSupportsImage, modelId, portableAttachmentSources, cwd }: UseComposerEditorOpts) =>
-  ({ agentName, agentSupportsImage, modelId, portableSources: portableAttachmentSources, computer: !!cwd && !!parseRemoteWorkspaceKey(cwd) });
+const attachmentOptions = ({ agentName, agentSupportsImage, modelId, portableAttachmentSources, cwd, forComputer }: UseComposerEditorOpts) =>
+  ({ agentName, agentSupportsImage, modelId, portableSources: portableAttachmentSources, computer: forComputer || !!cwd && !!parseRemoteWorkspaceKey(cwd) });
 
 function looksLikeFileDrag(e: DragEvent | React.DragEvent): boolean {
   const dt =
