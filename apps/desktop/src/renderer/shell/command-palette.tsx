@@ -5,15 +5,19 @@ import {
   ArrowUp,
   Cloud,
   Command,
+  Component,
   Copy,
   CornerDownLeft,
+  Diamond,
   Download,
   File,
   Folder,
+  Frame,
   GitCompareArrows,
   GitPullRequest,
   Globe,
   Home,
+  Image,
   Keyboard,
   MessageCircle,
   Monitor,
@@ -25,9 +29,11 @@ import {
   Server,
   Settings,
   Sparkles,
+  Spline,
   SquareArrowOutUpRight,
   Sun,
   Terminal,
+  Type,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -69,7 +75,7 @@ import {
 } from "./command-palette-model";
 import { resolveNavigationShortcut } from "../shared/lib/navigation-shortcuts";
 
-const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon> = {
+const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon | null> = {
   workspace: Folder,
   cloud: Cloud,
   remote: Server,
@@ -98,6 +104,15 @@ const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon> = {
   open: SquareArrowOutUpRight,
   update: Download,
   news: Sparkles,
+  frame: Frame,
+  text: Type,
+  image: Image,
+  shape: Spline,
+  component: Component,
+  instance: Diamond,
+  page: File,
+  // The words of a Design command say it already.
+  command: null,
 };
 
 /** The letters each row's search matched: path letters for files (as in the
@@ -130,7 +145,7 @@ function EntryIcon({ entry }: { entry: PaletteEntry }) {
       />
     );
   const Icon = ICONS[entry.icon];
-  return <Icon className="text-fg2 size-4 shrink-0" />;
+  return Icon && <Icon className="text-fg2 size-4 shrink-0" />;
 }
 
 /** Number · branch · project · placement · state. The project drops first
@@ -159,6 +174,8 @@ export interface CommandPaletteProps {
   notice?: string;
   /** There are chats on other computers, which a search doesn't reach. */
   chatsElsewhere?: boolean;
+  /** Some frames of the Design tab aren't loaded, so their layers can't be found. */
+  layersUnread?: boolean;
   onRetry?: () => void;
   onDismiss: () => void;
   /** False rejects a row whose owner or availability changed before the click. */
@@ -184,6 +201,7 @@ export function CommandPalette({
   loading,
   notice,
   chatsElsewhere = false,
+  layersUnread = false,
   onRetry,
   onDismiss,
   onSelect,
@@ -213,6 +231,7 @@ export function CommandPalette({
     }
     return [...result];
   }, [rows]);
+  const categories = PALETTE_CATEGORIES.filter(({ id }) => id !== "design" || entries.some((entry) => entry.category === "design"));
   const changeCategory = (next: PaletteCategory) => {
     setSelection("");
     onCategoryChange(next);
@@ -306,15 +325,15 @@ export function CommandPalette({
               return;
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
             event.preventDefault();
-            const index = PALETTE_CATEGORIES.findIndex(
+            const index = categories.findIndex(
               (tab) => tab.id === category,
             );
             const next =
               (index +
                 (event.key === "ArrowRight" ? 1 : -1) +
-                PALETTE_CATEGORIES.length) %
-              PALETTE_CATEGORIES.length;
-            changeCategory(PALETTE_CATEGORIES[next].id);
+                categories.length) %
+              categories.length;
+            changeCategory(categories[next].id);
           }}
         />
         <div
@@ -324,7 +343,7 @@ export function CommandPalette({
           }}
           className="flex shrink-0 flex-wrap items-center gap-1 px-2 py-2"
         >
-          {PALETTE_CATEGORIES.map((tab) => (
+          {categories.map((tab) => (
             <PaletteCategoryButton
               key={tab.id}
               searchRef={searchRef}
@@ -404,7 +423,7 @@ export function CommandPalette({
               {loading
                 ? "Loading results…"
                 : query.trim()
-                  ? `No results found.${chatsElsewhere ? " Chats on other computers aren’t searched yet." : ""}`
+                  ? `No results found.${layersUnread ? " Layers of frames that aren’t loaded aren’t searched." : ""}${chatsElsewhere ? " Chats on other computers aren’t searched yet." : ""}`
                   : "No results available."}
             </div>
           )}

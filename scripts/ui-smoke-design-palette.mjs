@@ -1,0 +1,113 @@
+import { expect } from "@playwright/test";
+
+// ⌘K over the new Design tab (a staff switch, off by default): the commands
+// that fit the selection, and every frame and layer by name, on any page.
+// DESIGN_PALETTE_SHOTS=<dir> saves pictures for review.
+const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
+
+export async function runDesignPaletteSmoke({ page, check }) {
+  const origin = new URL(page.url()).origin;
+  const canvas = page.locator("[data-design-canvas-viewport]");
+  const dialog = page.getByRole("dialog");
+  const shot = async (name) => {
+    if (process.env.DESIGN_PALETTE_SHOTS) await page.screenshot({ path: `${process.env.DESIGN_PALETTE_SHOTS}/${name}.png` });
+  };
+  const open = async (query, workspace = "ws_design_harness") => {
+    await page.goto(`${origin}/${HARNESS}?${query}&newDesignTab&panelClosed&palette`, { waitUntil: "networkidle" });
+    await page.locator("[data-design-frame] iframe[data-design-document-ready]").first().waitFor({ timeout: 30_000 });
+    await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setViewport(id, { zoom: 0.5, panX: 300, panY: 120 }), workspace);
+  };
+  const view = (workspace = "ws_design_harness") => page.evaluate((id) => {
+    const { selectedFrame, selectedNodeId, zoom, activePageId, propertiesOpen } = window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id];
+    return { frame: selectedFrame, node: selectedNodeId ?? null, zoom, page: activePageId ?? null, panel: propertiesOpen };
+  }, workspace);
+  const close = async () => {
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    // The dialog hands the keys back a moment after it is gone.
+    await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+  };
+  const rows = () => dialog.getByRole("option");
+  const ask = async (words = "") => {
+    await page.keyboard.press("ControlOrMeta+k");
+    await expect(dialog).toBeVisible();
+    if (words) await page.keyboard.type(words);
+  };
+  const go = async (words) => {
+    await ask(words);
+    await expect(rows().first()).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+  };
+
+  await open("layoutGestures");
+  await expect.poll(() => page.evaluate(async () => {
+    const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
+    return Boolean(useDesignRuntimeStore.getState().byWorkspace.ws_design_harness?.frames["pricing.html"]?.snapshot);
+  }), { timeout: 15_000 }).toBe(true);
+  await page.locator('[data-design-frame="home.html"] [data-design-frame-label]').click();
+  await ask();
+  await expect(dialog.getByRole("button", { name: "Design", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(rows().filter({ hasText: "Rename" })).toHaveCount(1);
+  check("⌘K opens on the few usual commands for the selection", await rows().count() < 10 && await rows().filter({ hasText: "Bold" }).count() === 0);
+  await shot("1-frame");
+  await close();
+
+  await go("lets talk");
+  await expect.poll(async () => (await view()).node).toBe("pricing-custom-price");
+  await expect(canvas).toBeFocused();
+  check("a layer is found by its words, selected, and the canvas has the keys", (await view()).frame === "pricing.html");
+  await ask("pric");
+  await expect(rows().first()).toContainText("Pricing");
+  await shot("2-search");
+  await page.keyboard.press("Enter");
+  await expect.poll(view).toMatchObject({ frame: "pricing.html", node: null });
+  check("a frame is found by its name", true);
+
+  await go("zoom to 100");
+  await expect.poll(async () => (await view()).zoom).toBe(1);
+  await canvas.press("-");
+  await expect.poll(async () => (await view()).zoom).toBeLessThan(1);
+  await canvas.press("+");
+  await expect.poll(async () => (await view()).zoom).toBe(1);
+  check("commands run on the canvas, and + and − zoom", true);
+  await go("full style");
+  await expect.poll(async () => (await view()).panel).toBe(true);
+  await go("full style");
+  await expect.poll(async () => (await view()).panel).toBe(false);
+  await go("rename");
+  const name = page.locator('[data-design-frame="pricing.html"] input');
+  await expect(name).toBeFocused();
+  await name.fill("Plans");
+  await name.press("Enter");
+  await expect(canvas).toBeFocused();
+  await ask("plans");
+  await expect(rows().filter({ hasText: /^Plans$/ })).toHaveCount(1);
+  check("Rename types on the frame's name, gives the keys back, and the new name is found", true);
+  await close();
+
+  await ask("zzzzqqq");
+  await expect(rows()).toHaveCount(0);
+  check("nothing found says so", await dialog.getByText("No results found.").count() === 1);
+  await close();
+  await expect(canvas).toBeFocused();
+  check("closing gives the canvas its keys back", true);
+
+  const PAGES = "ws_design_pages_harness";
+  await open("pages=1", PAGES);
+  const first = (await view(PAGES)).page;
+  await canvas.focus();
+  await page.keyboard.press("l");
+  await page.getByRole("button", { name: /^Page: / }).click();
+  await page.getByRole("menuitem", { name: "New page", exact: true }).click();
+  await expect.poll(async () => (await view(PAGES)).page).not.toBe(first);
+  await ask("launch home");
+  await expect(rows().first()).toContainText("Page 1");
+  await shot("3-pages");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => view(PAGES)).toMatchObject({ page: first, frame: "page-1/home.html" });
+  check("a frame of another page opens that page", true);
+  await go("page 2");
+  await expect.poll(async () => (await view(PAGES)).page).not.toBe(first);
+  check("another page is one ⌘K away", true);
+}
