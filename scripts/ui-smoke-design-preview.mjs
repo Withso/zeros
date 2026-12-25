@@ -13,10 +13,11 @@ export async function runDesignPreviewSmoke({ page, check }) {
     // Reuse the module instances published before the harness mounts.
     const { React, createRoot, flushSync } = window.__zerosDesignHarnessRuntime;
     const { DesignInspector } = await import("/apps/desktop/src/renderer/features/design-workspace/design-inspector.tsx");
+    const { NewDesignIconsContext } = await import("/apps/desktop/src/renderer/features/design-workspace/design-icons.tsx");
     const { TooltipProvider } = await import("/apps/desktop/src/renderer/shared/ui/primitives/tooltip.tsx");
     const { getActiveBridge } = await import("/apps/desktop/src/renderer/platform/bridge/active-bridge.ts");
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    let workspaceId = "preview-race", folder = "/design/preview-race", active = true;
+    let workspaceId = "preview-race", folder = "/design/preview-race", active = true, newTab = false;
     const container = document.createElement("div");
     container.dataset.previewRace = "";
     container.style.cssText = "position:fixed;inset:0 auto 0 0;width:320px;z-index:10;background:white";
@@ -32,12 +33,12 @@ export async function runDesignPreviewSmoke({ page, check }) {
       ? new Promise(resolve => { settle = resolve; requestedWorkspace = message.params.workspaceId; }) : request(message);
     // Commit fixture visibility/owner changes before settling a bridge reply.
     const render = () => flushSync(() => root.render(React.createElement(React.StrictMode, null,
-      React.createElement(TooltipProvider, null, React.createElement(DesignInspector, {
+      React.createElement(NewDesignIconsContext.Provider, { value: newTab }, React.createElement(TooltipProvider, null, React.createElement(DesignInspector, {
         workspaceId, folder, active,
         frame: { file: "phone.html", frameId: "frame-a", title: "Phone", width: 390, height: 844, x: 0, y: 0, z: 0, nodeCount: 1, modifiedAt: 1, sourceVersion: "a".repeat(24) },
         frameSelected: true, selectedNodeId: null, selectedNodeIds: [], details: null, lint: null,
         canvasBackground: "white", onCanvasBackgroundChange() {}, zoomActionsRef: { current: null },
-      })))));
+      }))))));
     const directory = (id) => useDesignWorkspaceUiStore.getState().bindDirectory(workspaceId, id);
     const { useWorkspaceStore, workbenchScopeForFolder } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
     const browserIntents = [];
@@ -66,6 +67,7 @@ export async function runDesignPreviewSmoke({ page, check }) {
       accountChanged: () => clearTeamStore({ resetSelection: true }),
       local: () => { workspaceId = "preview-race"; folder = "/design/preview-race"; directory("directory-a"); render(); },
       visible: (value) => { active = value; render(); },
+      newTab: (value) => { newTab = value; render(); },
       browsers: () => (useWorkspaceStore.getState().workbenchByScope[workbenchScopeForFolder(cloudKey)]?.tabs ?? []).filter(tab => tab.type === "browser"),
       cloud: () => {
         const organization = { id: organizationId, slug: "fixture", name: "Example", logo: null, isPersonal: false, role: "admin", defaultTeamId: organizationId,
@@ -131,19 +133,25 @@ export async function runDesignPreviewSmoke({ page, check }) {
   check("hiding Local retires a preview reply delivered in the same browser task", true);
 
   const intentsBefore = await page.evaluate(() => window.__designPreviewRace.browserIntents.length);
+  const picture = page.locator("[data-preview-race]").getByRole("button", { name: "Export PNG", exact: true });
   await page.evaluate(() => window.__designPreviewRace.cloud());
-  await expect(open).toBeVisible();
-  await expect(open).toBeDisabled();
+  for (const newTab of [true, false]) {
+    await page.evaluate(value => window.__designPreviewRace.newTab(value), newTab);
+    await expect(picture).toBeVisible();
+    await expect(open).toHaveCount(0);
+  }
   expect(await page.evaluate(() => window.__designPreviewRace.pending())).toBe(false);
   expect(await page.evaluate(() => window.__designPreviewRace.browserIntents.length)).toBe(intentsBefore);
   expect(await page.evaluate(() => window.__designPreviewRace.browsers().length)).toBe(0);
   expect(await page.evaluate(() => window.__designPreviewRace.opened.length)).toBe(2);
-  check("cloud workspaces open no Design preview, workspace Browser or Mac loopback", true);
+  check("cloud workspaces offer no Design preview and open no workspace Browser or Mac loopback", true);
 
   await page.evaluate(() => window.__designPreviewRace.accountChanged());
   await page.evaluate(() => window.__designPreviewRace.local());
-  await expect(open).toBeVisible();
-  await expect(open).toBeEnabled();
+  for (const newTab of [true, false]) {
+    await page.evaluate(value => window.__designPreviewRace.newTab(value), newTab);
+    await expect(open).toBeEnabled();
+  }
   await request();
   await page.evaluate(() => window.__designPreviewRace.resolve());
   await expect.poll(() => page.evaluate(() => window.__designPreviewRace.opened.length)).toBe(3);

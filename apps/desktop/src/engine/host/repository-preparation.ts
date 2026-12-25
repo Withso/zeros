@@ -15,6 +15,7 @@ import { canonicalHostPath, within } from "./profile";
 import type { HostRepositories } from "./repositories";
 import { allowsSource, originSource, parseAllowedSource, parseRepositorySource, sourceKey, sourceName, type RepositorySource } from "./repository-source";
 import { HostRepositoryError, nativePath, storedPath } from "./stored-path";
+import { systemGit } from "./system-git";
 import { assertWindowsStorage, createPrivateWindowsProfile, localWindowsPath } from "./windows-profile";
 
 export class RepositoryPrepareRefused extends Error {
@@ -371,9 +372,9 @@ export class HostRepositoryPreparations {
       "-c", `core.hooksPath=${nullDevice}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
       "-c", "http.followRedirects=false", "-c", "fetch.uriprotocols=", "-c", "transfer.bundleURI=false",
       "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
-      "-c", "clone.rejectShallow=true", "-c", "core.longpaths=true",
+      "-c", "clone.rejectShallow=true",
       // Progress also ends the clone if this host dies: Git's next line to the closed pipe stops it.
-      "clone", "--progress", "--template=", "--no-local", "--origin", "origin", "--", from, checkout,
+      "clone", ...(process.platform === "win32" ? ["--config", "core.longpaths=true"] : []), "--progress", "--template=", "--no-local", "--origin", "origin", "--", from, checkout,
     ], env, path.dirname(checkout), run.stop.signal, () => this.end(run, "timeout"));
     let result = await clone(url);
     // GitLab answers an address without `.git` only by naming the one with it. That one is asked for on the same
@@ -412,9 +413,6 @@ export function privateFolder(at: string, stat: BigIntStats, {
 }
 
 const stagingOf = (row: Row) => path.join(row.folder, `.zeros-preparing-${row.operation_id}`);
-
-/** The system's Git, as publishing uses: one found on the account's PATH can be a wrapper that adds its own credentials. */
-const systemGit = () => process.platform === "win32" ? path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd", "git.exe") : "/usr/bin/git";
 
 function cloneEnvironment(own: { home: string; xdgConfigHome: string; globalConfig: string }, protocol: string): NodeJS.ProcessEnv {
   const windows: NodeJS.ProcessEnv = process.platform === "win32" ? {

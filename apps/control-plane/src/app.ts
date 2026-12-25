@@ -506,8 +506,9 @@ export function createApp(
     // from the router's HMAC answers, which accept only a hex challenge.
     if (config.previewRouterProof)
       app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
-  } else if (dependencies.remoteMachines && config.remoteMachines?.relaySecret)
-    app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(config.remoteMachines.relaySecret, "alpha") }));
+  } else if (dependencies.remoteMachines && config.remoteMachines?.relaySecrets)
+    app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(config.remoteMachines.relaySecrets.map(({ secret }) => secret),
+      config.deploymentChannel === "production" ? "production" : "alpha") }));
 
   if (dependencies.remoteMachines) {
     app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay, dependencies.remoteAdding));

@@ -40,7 +40,8 @@ export async function cleanUpHostProcesses(): Promise<void> {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  // Windows keeps a folder for as long as a program that was ended still holds a file in it.
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, ...(onWindows && { maxRetries: 40, retryDelay: 100 }) });
 }
 
 export function tempDir(prefix: string): string {
@@ -61,7 +62,7 @@ export function git(cwd: string, ...args: string[]): string {
 export function gitWorktrees(repo: string): string[] {
   return git(repo, "worktree", "list", "--porcelain").split("\n")
     .filter(line => line.startsWith("worktree "))
-    .map(line => line.slice("worktree ".length))
+    .map(line => path.normalize(line.slice("worktree ".length)))
     .filter(worktree => worktree !== repo)
     .sort();
 }
@@ -117,6 +118,9 @@ export function provisioned(options: { origin?: string; automation?: boolean; pr
     opened.release();
   }
 }
+
+/** How a process ends that killed itself. Windows knows no signals. */
+export const KILLED = onWindows ? 1 : "SIGKILL";
 
 export interface HostProcess {
   child: ChildProcess;

@@ -104,13 +104,14 @@ async function settle(flow: RemoteCreateFlow, work: Promise<unknown>, ask = true
   const { phase } = flow.snapshot();
   waiting.delete(flow);
   if (phase === "done") return deliver(flow);
+  if (phase === "failed") void activeRemoteHostBridge()?.agentLists.refresh(flow.snapshot().input.hostId);
   if (phase !== "waiting") return tell(flow);
   if (ask && connectedTo(flow)) return settle(flow, flow.recover(), false);
   waiting.set(flow, connectedTo(flow));
   tell(flow);
 }
 
-export interface CreateTrouble { message: string; action?: { label: string; onClick(): void } }
+export interface CreateTrouble { message: string; action?: { label: string; onClick(): void }; /** Its agents can say more about it. */ agent?: true }
 /** What a create that did not simply finish says, and what the person can do. Never a second create by itself. */
 export function createTrouble(flow: RemoteCreateFlow): CreateTrouble | null {
   const { phase, steps, workspaceId, input: { hostId } } = flow.snapshot(), host = activeRemoteHostBridge()?.host(hostId), name = host?.name ?? "That computer";
@@ -118,7 +119,7 @@ export function createTrouble(flow: RemoteCreateFlow): CreateTrouble | null {
   if (phase === "failed") {
     const failed = Object.values(steps).find(step => step.status === "failed"), reason = failed?.status === "failed" ? failed.reason : undefined;
     return {
-      message: reason === "agent-unavailable" ? `That agent can’t start on ${name} now.` : refusalText(reason),
+      ...(reason === "agent-unavailable" ? { message: `That agent can’t start on ${name} now.`, agent: true as const } : { message: refusalText(reason, name) }),
       ...(workspaceId && { action: { label: "Open workspace", onClick: () => { openCreated(flow); dropCreate(flow); } } }),
     };
   }
@@ -132,9 +133,8 @@ export function createTrouble(flow: RemoteCreateFlow): CreateTrouble | null {
 const toastOf = (flow: RemoteCreateFlow) => `remote-create:${flow.snapshot().input.chatId}`;
 function tell(flow: RemoteCreateFlow): void {
   const trouble = createTrouble(flow);
-  // Nothing has failed while the answer may still come.
-  // On its own page the line under the box says it, and stays. A refusal is over at once.
-  const here = flow.snapshot().phase !== "failed" && shown === remoteDraftKey(firsts.get(flow)!.scope);
+  // Nothing has failed while the answer may still come. On its own page the line under the box says it, and stays.
+  const here = shown === remoteDraftKey(firsts.get(flow)!.scope);
   if (trouble && !here) toast[flow.snapshot().phase === "failed" ? "error" : "info"](trouble.message, { id: toastOf(flow), ...(trouble.action && { action: trouble.action }) });
   changed();
 }

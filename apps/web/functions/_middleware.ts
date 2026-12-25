@@ -18,6 +18,7 @@ import {
 } from "../lib/hosts";
 import type { Env } from "../lib/session";
 import { DEPLOYMENT_MANIFEST_PATH } from "../lib/deployment-manifest.mjs";
+import { packageLocation } from "../lib/packages";
 import { previewHealthResponse } from "../lib/preview-environment.mjs";
 
 /** Marketing client routes that must fall back to the SPA entrypoint.
@@ -71,6 +72,18 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   if (kind === "marketing") {
+    const location = packageLocation(url.pathname);
+    if (location) {
+      return withHeaders(
+        // Never kept, so that it can lead elsewhere from one moment to the next.
+        new Response(null, {
+          status: 302,
+          headers: { location, "cache-control": "no-store" },
+        }),
+        kind,
+        url.pathname,
+      );
+    }
     // App surfaces must not be reachable on the marketing host (would mint
     // host-only cookies on the wrong origin / confuse users).
     if (isAppOnlyPath(url.pathname)) {

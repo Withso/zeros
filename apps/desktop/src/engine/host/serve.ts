@@ -36,6 +36,7 @@ import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
 import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
+import { diskFull } from "./file-problem";
 import { ensureHostIdentity, type HostIdentity } from "./host-db";
 import { endEarlierCommands } from "./session-marks";
 import { HostReceiptLedger } from "./receipt-ledger";
@@ -441,7 +442,7 @@ export function composeHostServices(
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
-    now,
+    now, diskFull: () => diskFull(profile.layout.root),
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)), rewinds: new HostRewinds(db, new SqliteTranscriptSenders(db), now),
     promptStore: new SqlitePromptStore(db), handovers: new HostHandovers(db), automation: new HostAutomationChoices(db), personModes: new HostPersonModes(db), keptApprovals: new HostKeptApprovals(db, now), handouts: new HostHandouts(), sentWork: new HostSentWork(db), fromServer: !!fromServer, heardFromServer: () => heard(),
     fixtureEdits: new HostFixtureEdits(db, now),

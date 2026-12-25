@@ -1,4 +1,5 @@
 import { useDesignWorkspaceUiStore } from "./design-workspace-ui";
+import type { DesignSelectionTarget } from "../design-selected-targets";
 import type { DesignMovementGuard } from "@zeros/protocol/design-relocation";
 import { normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
 import { isDesignComponentVariantName } from "@zeros/protocol/design-path";
@@ -902,7 +903,11 @@ export function invalidateDesignWorkspacesForStyleBuild(
     invalidateSettledDesignCache(designWorkspaceSnapshotCache);
     return;
   }
-  for (const workspaceId of workspaceIds) {
+  // A cloud machine names its workspace; with several repositories in it, each
+  // canvas is keyed by its own repository below that name.
+  const canvases = workspaceIds.flatMap((id) => isCloudWorkspace(id)
+    ? [id, ...designWorkspaceSnapshotCache.keys().filter((key) => key.startsWith(`${id}/`))] : [id]);
+  for (const workspaceId of canvases) {
     const localMutation = pendingLocalMutationByWorkspace.get(workspaceId);
     if (localMutation) localMutation.deferredRefresh = true;
     else designWorkspaceSnapshotCache.invalidate(workspaceId);
@@ -2534,7 +2539,9 @@ export function applyDesignEditCached(
   }: Pick<DesignFrameDocumentWire, "file" | "sourceVersion">,
   intent: DesignEditIntent | DesignEditIntentFactory,
   measured?: DesignMeasuredMovement,
-  options?: { structurePreviewId?: string; recover?: DesignEditRecovery },
+  options?: { structurePreviewId?: string; recover?: DesignEditRecovery;
+    /** What the edit is about, when that isn't selected anymore. */
+    selected?: readonly DesignSelectionTarget[] },
 ): Promise<DesignApiMutationReplyWire> {
   const intentFactory: DesignEditIntentFactory | null =
     typeof intent === "function" ? intent : null;
@@ -2564,7 +2571,7 @@ export function applyDesignEditCached(
     const editSourceVersion = measured
       ? measured.placeOnly ? movementSourceVersion(workspaceId, file, measured) : sourceVersion
       : preparedSourceVersion ?? resolveLocalFrameSourceVersion(workspaceId, file, sourceVersion);
-    rememberDesignEditSelection(workspaceId, file, editSourceVersion);
+    rememberDesignEditSelection(workspaceId, file, editSourceVersion, options?.selected);
     const key = designFoundationKey(workspaceId, file, editSourceVersion);
     const foundation = await designFoundationCache.load(
       key,

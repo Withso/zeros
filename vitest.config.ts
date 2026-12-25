@@ -120,7 +120,8 @@ export default defineConfig({
     // Each test spins up a temp repo; allow up to 20s for the slow
     // ones (initial `git init` + first commit can run long on cold
     // CI).
-    testTimeout: 20_000,
+    testTimeout: process.platform === "win32" ? 60_000 : 20_000,
+    ...(process.platform === "win32" && { hookTimeout: 60_000 }),
     // `expect.poll` gives up after one second by itself. A browser on a busy runner needs longer for one step.
     expect: { poll: { timeout: 10_000 } },
     // Agents re-run a few suites after every edit. Reusing transformed modules

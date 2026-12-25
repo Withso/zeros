@@ -154,6 +154,7 @@ export function SettingsRow({
   children,
   className,
   align = "center",
+  wraps,
   rowRef,
 }: {
   label?: React.ReactNode;
@@ -164,6 +165,8 @@ export function SettingsRow({
   children?: React.ReactNode;
   className?: string;
   align?: "center" | "start";
+  /** What doesn't fit beside the words goes below them. */
+  wraps?: boolean;
 }) {
   const labelCls = NAME_CLS;
   const text = (label || hint) && (
@@ -185,6 +188,7 @@ export function SettingsRow({
       className={cn(
         "flex min-h-13 justify-between gap-4 py-2.5",
         align === "center" ? "items-center" : "items-start",
+        wraps && "flex-wrap gap-y-2",
         className,
       )}
     >
@@ -196,7 +200,7 @@ export function SettingsRow({
       ) : (
         text
       )}
-      {children != null && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+      {children != null && <div className={cn("flex items-center gap-2", wraps ? "ml-auto min-w-0" : "shrink-0")}>{children}</div>}
     </div>
   );
 }

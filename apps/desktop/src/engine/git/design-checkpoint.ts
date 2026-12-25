@@ -1,5 +1,5 @@
 import path from "node:path";
-import { parseDesignManifest } from "../design/manifest";
+import { HIDDEN_DESIGN_MANIFEST_FILE, parseDesignManifest } from "../design/manifest";
 import { decodeCanvasFile } from "../design/canvas-file";
 import { resolveDesignManifestLayout, type DesignDirectoryLayout } from "../design/layout";
 import { stickyRecognizedDesignDirectories } from "../design/recognition-store";
@@ -61,6 +61,8 @@ export async function assertDesignCommitMetadata(
       // Existing portable legacy documents remain committable until explicit
       // initialization migrates them. A new document must carry its manifest.
       if (entries.has(`${root}/.zeros-canvas.json`)) continue;
+      // Until it is restored, a hidden folder is committed like any other.
+      if (entries.has(`${root}/meta/${HIDDEN_DESIGN_MANIFEST_FILE}`)) continue;
       const registry = await designRegistryAtGitRef(cwd, ":", env);
       if (
         Object.values(registry?.directories ?? {}).some(

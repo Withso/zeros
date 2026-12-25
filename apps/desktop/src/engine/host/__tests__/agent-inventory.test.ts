@@ -150,6 +150,22 @@ describe("host agent inventory", () => {
     expect(calls()).toHaveLength(4);
   });
 
+  it.runIf(posix)("looks again soon at an agent it couldn't check", async () => {
+    let answer: "unverified" | "signed-in" = "unverified";
+    const { inventory, clock } = harness({ claude }, { signIn: async () => answer });
+    const row = async () => (await inventory.list()).agents[0]!.unavailable;
+    expect(await row()).toEqual(["unverified"]);
+    answer = "signed-in";
+    clock.now += AGENT_INVENTORY_REFRESH_MS - 1;
+    expect(await row()).toEqual(["unverified"]);
+    clock.now += 1;
+    expect(await row()).toEqual([]);
+    // What it could check counts as long as before.
+    answer = "unverified";
+    clock.now += AGENT_INVENTORY_TTL_MS - 1;
+    expect(await row()).toEqual([]);
+  });
+
   it.runIf(posix)("checks a shared installed and configured path once and keeps its repin notice", async () => {
     let chosen = "";
     const trust = vi.fn(async (_path: string) => true);
@@ -227,6 +243,12 @@ describe("host agent inventory", () => {
     expect(rows.cursor).toMatchObject({ runtime: { source: "packaged", version: null, supported: true }, signIn: "unverified", allowed: true, unavailable: ["unsupported-platform"] });
     expect(rows.antigravity).toMatchObject({ runtime: { version: "1.5.23", supported: true }, unavailable: ["unsupported-platform"] });
     expect([inventory.runtime("cursor"), inventory.signInTarget("cursor")]).toEqual([undefined, undefined]);
+  });
+
+  it("says that Windows is what it can't run on, before anything somebody could change there", async () => {
+    const { inventory } = harness({}, { platform: "win32", search: async () => ({ filename: null, untrusted: false }) });
+    const rows = Object.fromEntries((await inventory.list()).agents.map(row => [row.provider, row.unavailable]));
+    expect([rows.antigravity, rows.cursor, rows.claude]).toEqual([["unsupported-platform"], ["unsupported-platform"], ["not-installed"]]);
   });
 });
 

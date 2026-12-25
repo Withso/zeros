@@ -294,7 +294,7 @@ describe("page operations through WorkspaceService", () => {
       await call("design.history.redo");
       expect(await read()).toEqual(after);
     }
-  });
+  }, 60_000);
 
   it("keeps history selection on an empty affected page when another page still has frames", async () => {
     const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
@@ -467,6 +467,17 @@ describe("page operations through WorkspaceService", () => {
       const writes = [replies[1], replies[3], replies[4]]
         .map(reply => (shown(reply).items?.length ?? 0) + (shown(reply).title === "Three" ? 1 : 0));
       expect(writes.sort()).toEqual([1, 2, 3]);
+    });
+
+    it("completes Undo and Redo while the replies of other changes wait for the same lane", async () => {
+      const { frame } = await call("design.frame.create", { title: "First" });
+      const rename = (title: string) => call("design.frame.rename", { frame: frame.file, title });
+      for (const title of ["One", "Two", "Three"]) await rename(title);
+      for (let round = 0; round < 5; round++) {
+        const replies = await Promise.all([rename(`Four ${round}`), rename(`Five ${round}`), call("design.history.undo"),
+          call("design.history.undo"), call("design.history.redo"), call("design.history.undo")]);
+        for (const reply of replies) expect(prepared(reply)).toEqual([frame.file]);
+      }
     });
   });
 

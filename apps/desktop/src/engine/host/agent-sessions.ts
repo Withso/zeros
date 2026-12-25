@@ -361,6 +361,8 @@ interface Turn {
   outbox: Outgoing[];
   waiting: { bytes: number; updates: number };
   readyAt?: number;
+  /** When it last sent something, as a number that only grows. The one that waited longest is next. */
+  served?: number;
   /** A digest of the output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
   shown: Map<string, string>;
   statuses: Map<string, string>;
@@ -501,10 +503,10 @@ export class HostAgentSessions {
   private readonly sessionModels = new Map<HostSessionProvider, unknown[]>();
   private stopped = false;
   private gateway: HostSessionGateway | null = null;
-  /** The host-wide update budget left, when it was last worked out, its timer, and the chat served last. */
+  /** The host-wide update budget left, when it was last worked out, its timer, and how many updates went out. */
   private readonly pace: { messages: number; bytes: number; at: number } = { messages: HOST_UPDATE_RATE.burst, bytes: HOST_UPDATE_RATE.byteBurst, at: Date.now() };
   private paceTimer?: ReturnType<typeof setTimeout>;
-  private servedLast?: string;
+  private served = 0;
 
   /** The gateway's events, for the host to pass when it creates the gateway. */
   readonly events: HostSessionEvents = {
@@ -1249,21 +1251,22 @@ export class HostAgentSessions {
 
   /**
    * Publishes as much as the host's budget allows, one update per waiting
-   * turn at a time, starting after the turn served last. Each turn's own
+   * turn at a time, starting with the one that waited longest since its last.
+   * A chat that writes has nothing waiting right after it was served, so it
+   * keeps its place while it isn't among those that wait. Each turn's own
    * updates stay in order; the rest waits for the next window.
    */
   private drain(): void {
     this.paceTimer = undefined;
     this.refill();
     const now = Date.now();
-    const ready = [...this.turns.values()].filter(turn => turn.outbox.length && !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now);
-    const after = ready.findIndex(turn => turn.chatId === this.servedLast);
-    const order = [...ready.slice(after + 1), ...ready.slice(0, after + 1)];
+    const order = [...this.turns.values()].filter(turn => turn.outbox.length && !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now)
+      .sort((a, b) => (a.served ?? 0) - (b.served ?? 0));
     while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0) {
       const turn = order.shift()!;
       const bytes = this.sendNext(turn);
       if (bytes) this.spend(bytes);
-      this.servedLast = turn.chatId;
+      turn.served = ++this.served;
       if (turn.outbox.length) order.push(turn);
     }
     this.schedule();

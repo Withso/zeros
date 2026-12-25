@@ -1,6 +1,7 @@
 import { REMOTE_ARCHIVE_FAILURES, type RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import type { RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
+import { noSpaceOn } from "../../platform/bridge/remote-unavailable";
 
 /** Every word a chat on another computer adds to the composer's own. */
 
@@ -21,7 +22,7 @@ export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | 
   const held = view.messages.find(message => message.held)?.held;
   if (held) return held === "pairing-changed" ? `${host} was paired again. Remove this message and send it again.` : "This workspace changed. Remove this message and send it again.";
   // Said once, beside the one that came back.
-  return view.problem === undefined || view.failed.length ? undefined : refusalText(view.problem);
+  return view.problem === undefined || view.failed.length ? undefined : refusalText(view.problem, host);
 }
 
 /** Why the first message of a new chat can't go yet: its computer has to make the chat. */
@@ -31,8 +32,8 @@ export const firstWaits = (host: string, machine?: { reconnects?: true; paused?:
 export const AGENT_WROTE = "An agent wrote this, so it can only be removed.";
 export const NOT_CONNECTED = "Connect to that computer first.";
 
-export const refusalText = (reason: string | undefined) =>
-  reason !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason)
+export const refusalText = (reason: string | undefined, computer?: string) =>
+  reason === "no-space" ? noSpaceOn(computer) : reason !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason)
     ? REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS]
     : REFUSALS[reason ?? ""] ?? "That didn’t work. Try again.";
 
@@ -43,6 +44,7 @@ const REFUSALS: Record<string, string> = {
   "not-connected": NOT_CONNECTED,
   superseded: "That message was already sent.",
   "turn-ended": "The agent can’t take it now. It stays in line.",
+  "attachment-missing": "A file isn’t on that computer any more. Attach it again.",
   "agent-choice-invalid": "That computer doesn’t offer this now. Choose another.",
   "agent-choice-unavailable": "There is nothing to choose for this chat now.",
   uncertain: "No answer came back. The message may have been sent.",

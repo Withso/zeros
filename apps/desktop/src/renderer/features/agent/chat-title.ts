@@ -4,6 +4,7 @@
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { getSession, onAuthStateChange } from "../auth/auth-store";
 import { isLocalDevelopment } from "../../platform/runtime";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { CONTROL_PLANE_URL } from "../team/control-plane";
 import { controlPlaneFetch } from "../update/control-plane-fetch";
 import { useWorkspaceStore, type Action } from "../../state/workspace-store";
@@ -146,7 +147,10 @@ export function requestAiChatTitle(
       args.dispatch({ type: "UPDATE_CHAT_TITLE_IF", id: args.chatId, title, expectedTitle: args.expectedTitle });
     return false;
   }
-  const { folder, createdAt } = original;
+  const { folder } = original;
+  // A Cloud chat takes over the time of the row that its first message made there, often while this runs.
+  const madeAt = (chat: { createdAt: number }) => isCloudWorkspace(folder) ? null : chat.createdAt;
+  const createdAt = madeAt(original);
   const current = () => {
     const chat = useWorkspaceStore
       .getState()
@@ -154,7 +158,7 @@ export function requestAiChatTitle(
     return (
       chat &&
       chat.folder === folder &&
-      chat.createdAt === createdAt &&
+      madeAt(chat) === createdAt &&
       chat.title === args.expectedTitle
     );
   };

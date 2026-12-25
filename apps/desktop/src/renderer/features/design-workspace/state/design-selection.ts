@@ -677,9 +677,10 @@ function rememberCurrentSelection(workspaceId: string, frame: string, snapshot: 
 /** An edit is leaving `sourceVersion`: the selection it is made with belongs
  * to that generation, which an undo back to it brings back, even when the
  * runtime had not shown that generation yet when the selection changed. */
-export function rememberDesignEditSelection(workspaceId: string, frame: string, sourceVersion: string): void {
+export function rememberDesignEditSelection(workspaceId: string, frame: string, sourceVersion: string,
+  made?: readonly DesignSelectionTarget[]): void {
   const root = designRuntimeFrameState(workspaceId, frame)?.snapshot?.frame.oid;
-  const selected = (useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId]?.selectedTargets ?? [])
+  const selected = (made ?? useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId]?.selectedTargets ?? [])
     .filter(target => target.frame === frame && (!target.nodeId || target.nodeId !== root));
   rememberSelectionGeneration(workspaceId, frame, sourceVersion, selected);
 }
@@ -702,13 +703,16 @@ export function settleDesignHistorySelection(workspaceId: string, frame: string 
     return;
   }
   historySelectionByWorkspace.set(workspaceId, { ...asked, until: performance.now() + HISTORY_SELECTION_MS, frame });
-  const snapshot = designRuntimeFrameState(workspaceId, frame)?.snapshot;
-  const restored = snapshot && holdsEveryLayer(snapshot) ? historySelectionFor(workspaceId, frame, snapshot, designWorkspaceView(workspaceId).selectedTargets) : null;
+  // A frame that shows only its picture sends no snapshot. What was selected in exactly this source is in it.
+  const runtime = designFrameRuntime(workspaceId, frame);
+  const sourceVersion = runtime && runtime.isActive?.() !== false ? undefined : readSelectionSnapshot(workspaceId)?.frames.find(({ file }) => file === frame)?.sourceVersion;
+  const snapshot = sourceVersion ? { sourceVersion } : designRuntimeFrameState(workspaceId, frame)?.snapshot;
+  const restored = snapshot && (!("tree" in snapshot) || holdsEveryLayer(snapshot)) ? historySelectionFor(workspaceId, frame, snapshot, designWorkspaceView(workspaceId).selectedTargets) : null;
   if (restored) void selectDesignTargets({ workspaceId, folder: useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.folder ?? "",
     targets: restored, explicit: false }).catch(() => {});
 }
 
-function historySelectionFor(workspaceId: string, frame: string, snapshot: DesignRuntimeSnapshot,
+function historySelectionFor(workspaceId: string, frame: string, snapshot: Pick<DesignRuntimeSnapshot, "sourceVersion"> & Partial<Pick<DesignRuntimeSnapshot, "tree">>,
   current: readonly DesignSelectionTarget[]): readonly DesignSelectionTarget[] | null {
   const pending = historySelectionByWorkspace.get(workspaceId);
   if (!pending || pending.frame !== frame || pending.until < performance.now()) return null;
@@ -718,7 +722,7 @@ function historySelectionFor(workspaceId: string, frame: string, snapshot: Desig
     historySelectionByWorkspace.delete(workspaceId);
     return null;
   }
-  const there = (target: DesignSelectionTarget) => !target.nodeId || treeContainsOid(snapshot.tree, target.nodeId);
+  const there = (target: DesignSelectionTarget) => !target.nodeId || !snapshot.tree || treeContainsOid(snapshot.tree, target.nodeId);
   // What is selected in other frames stays as well.
   const here = current.filter((target) => target.frame === frame);
   // Nothing was selected in that generation: only a layer it doesn't have goes.

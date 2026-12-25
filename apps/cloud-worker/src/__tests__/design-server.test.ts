@@ -6,10 +6,12 @@ import { DESIGN_PREVIEW_JOB_TIMEOUT_MS, designCaptureRasterSize, type DesignBatc
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesignEngine } from "../design-server/engine";
 import { configureDesignHost } from "../design-server/host-state";
+import type { DesignDirectoryChange, DesignDirectoryChangeReply } from "@zeros/design-runtime/directories";
 import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
 import type { DesignPictureHost } from "../design-server/pictures";
 import { resolveGitdir } from "../design-server/git-dir";
 import { opSettingsResolve, opSettingsWrite } from "../design-server/host/settings-ops";
+import { configureDesignFonts, resetDesignFontsForTests } from "@zeros/design-engine/style-fonts";
 
 const KEY = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const admission = { connectionId: "connection", authority: "desktop", authorized: () => true };
@@ -86,6 +88,43 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(status).toBeTruthy();
   });
 
+  it("reports a Google font that arrived after its frame was answered with the fallback", async () => {
+    const fontsReady = vi.fn();
+    engine = new DesignEngine({ fontsReady });
+    let arrive!: () => void;
+    const arrived = new Promise<void>(resolve => { arrive = resolve; });
+    configureDesignFonts({ fetch: (async (url: URL) => {
+      await arrived;
+      return new Response(url.hostname === "fonts.googleapis.com"
+        ? "@font-face { font-family: 'Inter'; src: url(https://fonts.gstatic.com/s/inter/v1/latin.woff2) format('woff2'); }" : "font");
+    }) as typeof fetch });
+    try {
+      const call = (op: string, params: Record<string, unknown> = {}) => engine.handle(op, { workspaceId: KEY, ...params }, admission);
+      const { snapshot } = await call("design.initialize") as { snapshot: { directory: string } };
+      const created = await call("design.frame.create", { title: "Hero" }) as { snapshot: { frames: { file: string }[] } };
+      const file = created.snapshot.frames[0]!.file;
+      const canvas = join(root, snapshot.directory, "meta/canvas.json");
+      await writeFile(canvas, JSON.stringify({ ...JSON.parse(await readFile(canvas, "utf8")), fonts: [{ family: "Inter", provider: "google" }] }));
+      const document = join(root, snapshot.directory, file);
+      await writeFile(document, (await readFile(document, "utf8")).replace("</body>", "<p style=\"font-family: Inter, serif\">Hello</p></body>"));
+      const read = async () => {
+        const { directoryId, catalogRevision } = await call("design.navigation.read") as { directoryId: string; catalogRevision: string };
+        const { frame } = await call("design.frame", { frame: file }) as { frame: { srcDoc: string } };
+        const { frames } = await call("design.frames.prepare", { directoryId, catalogRevision, files: [file], surfaceCosts: true,
+          componentOptions: true, includeComponentIdentity: true }) as { frames: Parameters<typeof designPreparedFrameKey>[0][] };
+        return { font: frame.srcDoc.includes("@font-face"), key: designPreparedFrameKey(frames[0]!) };
+      };
+      const fallback = await read();
+      expect(fallback.font).toBe(false);
+      expect(fontsReady).not.toHaveBeenCalled();
+      arrive();
+      await vi.waitFor(() => expect(fontsReady).toHaveBeenCalledOnce());
+      const shown = await read();
+      expect(shown.font).toBe(true);
+      expect(shown.key).not.toBe(fallback.key);
+    } finally { resetDesignFontsForTests(); }
+  });
+
   it("answers a note and its Undo without reading the frames beside it", async () => {
     type Reply = { page: { id: string }; item: { id: string }; snapshot: { frames: unknown[]; mutationCatalog: { frames: unknown[] }; pages: { id: string; items?: unknown[] }[] } };
     const call = (op: string, params: Record<string, unknown> = {}) =>
@@ -121,6 +160,34 @@ describe("the desktop Design engine on a VM checkout", () => {
     expect(await engine.handle("design.directory.activate", { workspaceId: KEY, directory: first }, admission)).toEqual({ directory: first });
     expect(await active()).toBe(first);
     expect(git("status", "--porcelain")).toBe(status);
+  });
+
+  it("creates, renames, hides and brings back Design folders, and undoes an edit made before the rename", async () => {
+    let busy = false;
+    configureDesignHost({ dataDir: data, agentsAtWork: () => busy, checkouts: () => [{ id: KEY, path: root, organizationId: "11111111-1111-4111-8111-111111111111",
+      repository: "acme/site", branch: "main", baseBranch: "main" }] });
+    type Snapshot = { snapshot: { directory: string; directoryId: string; frames: { title: string }[] } };
+    const call = <T = Snapshot>(op: string, params: Record<string, unknown> = {}) => engine.handle(op, { workspaceId: KEY, ...params }, admission) as Promise<T>;
+    const change = (value: DesignDirectoryChange) => call<DesignDirectoryChangeReply>("design.directory.change", { change: value });
+    const { directory: first, directoryId } = (await call("design.initialize")).snapshot;
+    await call("design.frame.create", { title: "Hero" });
+
+    const renamed = await change({ kind: "rename", directory: first, name: "Renamed" });
+    expect(renamed).toMatchObject({ directory: "Renamed", listing: { directories: ["Renamed"], active: "Renamed", directoryIds: { Renamed: directoryId } } });
+    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "Renamed", directoryId, frames: [{ title: "Hero" }] });
+    expect((await call("design.history.undo")).snapshot.frames).toEqual([]);
+    expect((await call("design.history.redo")).snapshot.frames).toMatchObject([{ title: "Hero" }]);
+
+    expect(await change({ kind: "hide", directory: "Renamed" })).toMatchObject({ refused: "last" });
+    expect(await change({ kind: "create", directory: "Brand" })).toMatchObject({ directory: "Brand", listing: { active: "Brand" } });
+    busy = true;
+    expect(await change({ kind: "hide", directory: "Brand" })).toMatchObject({ refused: "busy", listing: { active: "Brand", hidden: [] } });
+    busy = false;
+    expect(await change({ kind: "hide", directory: "Brand" })).toMatchObject({ listing: { directories: ["Renamed"], hidden: ["Brand"], active: "Renamed" } });
+    expect((await call("design.snapshot")).snapshot).toMatchObject({ directory: "Renamed", directoryId });
+    const restored = await change({ kind: "restore", directory: "Brand" });
+    expect(restored).toMatchObject({ listing: { directories: ["Brand", "Renamed"], hidden: [], active: "Renamed" } });
+    expect(await call("design.listDirectories")).toEqual(restored.listing);
   });
 
   describe("pictures of saved frames", () => {

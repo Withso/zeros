@@ -16,13 +16,14 @@ import { acceptOrganizationSnapshot } from "../features/team/team-store";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { newRemoteChat } from "../state/remote-new-chats";
 import type { ChatThread } from "../state/store";
+import type { AttachmentPiece, MessageFile } from "../../../shared/remote-attachment-contract";
 import { useWorkspaceStore } from "../state/workspace-store";
 import { Toaster } from "../shared/ui/primitives/elements";
 
 const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
 const [HOST, WORKSPACE, CHAT, DEVICE, TURN, PRIYA] = [1, 2, 3, 4, 5, 6].map(id) as [string, string, string, string, string, string];
 const chat = { hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT };
-type Saved = { operationId: string; text: string; state: "unsent" | "uncertain" | "waiting"; modeId?: string | null; modelId?: string | null; replaces?: string };
+type Saved = { operationId: string; text: string; files?: readonly MessageFile[]; state: "unsent" | "uncertain" | "waiting"; modeId?: string | null; modelId?: string | null; replaces?: string };
 const by = (controllerId: string, name: string | null) => ({ accountId: id(controllerId === PRIYA ? 101 : 100), controllerId, name });
 
 const there = {
@@ -36,6 +37,9 @@ const there = {
   behind: false,
   choice: { modeId: null, modelId: "opus" } as RemoteChatChoice,
   calls: [] as string[],
+  /** The files that got there. A slow line holds the last piece of the next one back. */
+  files: new Map<string, string>(), slow: undefined as Promise<void> | undefined,
+  draft: { text: null } as { text: string | null; files?: readonly MessageFile[] },
 };
 const view = () => ({ prompts: there.mine, failed: there.failed, deviceId: DEVICE });
 const hosts = (): RemoteHostView[] => [{
@@ -44,13 +48,13 @@ const hosts = (): RemoteHostView[] => [{
 }];
 
 function act(action: RemotePromptAction) {
-  there.calls.push(`${action.do}${"text" in action ? `: ${action.text}${action.do !== "save" || action.modeId === undefined ? "" : ` (${[action.modeId, action.modelId, action.effort, action.speed].filter(value => value !== undefined).map(String).join(", ")})`}` : ""}`);
+  there.calls.push(`${action.do}${"text" in action ? `: ${action.text}${action.do !== "save" || action.modeId === undefined ? "" : ` (${[action.modeId, action.modelId, action.effort, action.speed].filter(value => value !== undefined).map(String).join(", ")})`}` : ""}${"files" in action && action.files ? ` + ${action.files.map(file => file.name).join(" + ")}` : ""}`);
   if (action.do === "save") {
     const saved = there.mine.find(item => item.operationId === action.operationId);
-    if (saved) saved.text = action.text;
-    else there.mine.push({ operationId: action.operationId, text: action.text, state: there.connected ? "waiting" : "unsent" });
+    if (saved) Object.assign(saved, { text: action.text, files: action.files });
+    else there.mine.push({ operationId: action.operationId, text: action.text, ...(action.files && { files: action.files }), state: there.connected ? "waiting" : "unsent" });
   } else if (action.do === "change") {
-    there.mine = there.mine.map(item => item.operationId === action.operationId ? { ...item, operationId: id(40 + there.calls.length), text: action.text, replaces: item.operationId } : item);
+    there.mine = there.mine.map(item => item.operationId === action.operationId ? { ...item, operationId: id(40 + there.calls.length), text: action.text, files: action.files ?? item.files, replaces: item.operationId } : item);
   } else if (action.do === "steer") {
     there.mine = there.mine.filter(item => item.operationId !== action.operationId);
   } else if (action.do === "dismiss" || action.do === "cancel") {
@@ -86,14 +90,18 @@ const commands = {
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1",
   } }),
   operations: async () => ok({
-    operations: ["chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", ...(before ? [] : ["AGENT_PROMPT", "AGENT_STEER", "AGENT_UNQUEUE"])].map(operation => ({
+    operations: [...(before ? [] : ["chats.attach", "chats.detach", "chats.attachment"]), "chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", ...(before ? [] : ["AGENT_PROMPT", "AGENT_STEER", "AGENT_UNQUEUE"])].map(operation => ({
       operation, revision: revisions[operation] ?? 1, state: "available",
     })),
   }),
   history: async () => ({ ok: false, reason: "not-available" }),
-  prompts: async (_chat: unknown, action: RemotePromptAction | RemoteDraftAction) => ok(action.do === "draft" || action.do === "keep-draft" ? { text: null } : act(action)),
+  prompts: async (_chat: unknown, action: RemotePromptAction | RemoteDraftAction) => {
+    if (action.do === "keep-draft") there.draft = { text: action.text, ...(action.files && { files: action.files }) };
+    return ok(action.do === "draft" ? there.draft : action.do === "keep-draft" ? { text: null } : act(action));
+  },
   handout: async (_askId: string, yes: boolean) => { there.calls.push(`goOn: ${yes}`); return ok("taken"); },
-  read: async (_host: string, operation: string) => ok(operation === "agents.list" ? agents : {
+  read: async (_host: string, operation: string, _to: unknown, asked: { attachmentId: string }) => operation === "chats.attachment" ? there.files.has(asked.attachmentId)
+    ? ok({ attachmentId: asked.attachmentId, digest: "d".repeat(64), size: 1, offset: 0, encoding: "base64", base64: "eA==" }) : { ok: false, reason: "failed" } : ok(operation === "agents.list" ? agents : {
     chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused, ...(there.behind && { waitsForOthers: true }),
     waiting: [
       ...there.hers.map(({ operationId, text }) => ({ sender: { ...by(PRIYA, "Priya"), operationId }, text, cut: false })),
@@ -102,8 +110,20 @@ const commands = {
   }),
   answer: async (_host: string, _answer: unknown, response: unknown) => { there.calls.push(`answer: ${JSON.stringify(response)}`); return ok(); },
   operate: async (_host: string, operation: string, _to: unknown, params: Partial<SentChoice> & { chatId?: string; chat?: { chatId: string; agentId: string }; hold?: boolean }) => {
-    const { chatId: _, ...change } = params;
+    const { chatId: _, ...change } = params, piece = params as Partial<AttachmentPiece>;
     if (params.hold !== undefined) { there.calls.push(params.hold ? "hold" : "let go"); return ok({ removed: false, held: params.hold }); }
+    if (operation === "chats.attach") {
+      const { attachmentId, offset = 0, size = 0, base64 = "" } = piece, received = offset + atob(base64).length;
+      if (received < size) return ok({ attachmentId, state: "receiving", received });
+      await there.slow;
+      there.files.set(attachmentId!, piece.name!);
+      there.calls.push(`attach: ${piece.name}`);
+      return ok({ attachmentId, state: "attached" });
+    }
+    if (operation === "chats.detach") {
+      there.calls.push(`detach: ${there.files.get(piece.attachmentId!)}`);
+      return ok({ detached: there.files.delete(piece.attachmentId!) });
+    }
     if (params.chat) {
       there.calls.push(`${operation}: ${params.chat.agentId} ${params.chat.chatId}`);
       if (there.loseAnswer) return { ok: false, reason: "uncertain", operationId: id(31) };
@@ -166,6 +186,10 @@ const fixture = {
   },
   /** Agents there have gone on often without the person. */
   goOn(asks: boolean) { bridge.apply({ kind: "handouts", cards: [], elsewhere: [], goOn: asks ? [{ ...chat, askId: id(60 + asked++), times: 50 }] : [] }); },
+  /** Holds a file back until it is called again. */
+  hold: () => { let go = () => {}; there.slow = new Promise(resolve => { go = resolve; }); fixture.go = () => { there.slow = undefined; go(); }; },
+  go: () => {},
+  draft: () => there.draft,
   lose(lost: boolean) { there.loseAnswer = lost; },
   refuse(refused: boolean) { there.refuseChoice = refused; },
   empty() {

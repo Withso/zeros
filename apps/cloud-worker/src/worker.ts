@@ -385,6 +385,7 @@ export class CloudWorker {
     const host: DesignHostConfig = {
       dataDir: join(options.directory, "design"),
       checkouts: () => this.scope ? designCheckoutsFor(this.scope) : [],
+      agentsAtWork: () => this.agents?.busy ?? false,
       commit: (workspaceId, message) => {
         const { scope, service } = designService(workspaceId);
         return service.git.handle("git.commit", { workspaceId: scope.workspace.id, message });
@@ -396,7 +397,9 @@ export class CloudWorker {
     };
     // Evaluated on the first Design request, so a VM whose Design tab never opens never loads it.
     const designEngine = () => this.designEngine ??= Promise.all([import("./design-server/engine"), import("./design-server/host-state")])
-      .then(([{ DesignEngine }, { configureDesignHost }]) => { configureDesignHost(host); return new DesignEngine({ pictures: this.designBrowser }); })
+      .then(([{ DesignEngine }, { configureDesignHost }]) => { configureDesignHost(host); return new DesignEngine({ pictures: this.designBrowser, fontsReady: () => {
+        if (this.scope) void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["designStyles"], workspaceIds: [this.scope.workspace.id] }));
+      } }); })
       .catch(error => { this.designEngine = undefined; throw error; });
     transport.setDesignEngine?.({
       organizationId: () => this.scope?.workspace.organizationId.toLowerCase(),

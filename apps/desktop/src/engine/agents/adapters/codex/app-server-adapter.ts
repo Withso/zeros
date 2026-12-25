@@ -2221,7 +2221,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    *  new workspace. So does one that no message has reached yet: Codex couldn't take its conversation up again. */
   private hidesByOldList(session: CodexSession): boolean {
     if (!session.hostHidden || !this.ctx.hostSandboxDenied || !session.recorded || session.backgroundTasks.size) return false;
-    return !codexStillHides(session.hostHidden, codexHostHidden(this.ctx.hostSandboxDenied(), session.cwd));
+    return !codexStillHides(session.hostHidden, codexHostHidden(this.ctx.hostSandboxDenied(), session.cwd, process.platform, session.cliBinary));
   }
 
   private async rebootWithConnection(
@@ -2697,7 +2697,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         "[codex-app-server] Direct SSE MCP connections are unavailable in Codex. Use Streamable HTTP, or an authenticated server through the Zeros gateway. Other MCP servers remain available.",
       );
     }
-    const hostHidden = this.ctx.hostSandboxDenied ? codexHostHidden(this.ctx.hostSandboxDenied(), opts.cwd) : undefined;
+    const hostHidden = this.ctx.hostSandboxDenied ? codexHostHidden(this.ctx.hostSandboxDenied(), opts.cwd, process.platform, opts.cliBinary) : undefined;
     const bootRuntime = async (): Promise<CodexAppServerHandle> => {
       let booted: CodexAppServerHandle | undefined;
       try {

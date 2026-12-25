@@ -3,6 +3,8 @@ import { z } from "zod";
 import { DESIGN_DIRECTORY_ID_PATTERN } from "@zeros/protocol/design-path";
 
 export const DESIGN_MANIFEST_FILE = "design.toml";
+/** What a hidden Design folder's manifest is called: the folder keeps its files and its ID. */
+export const HIDDEN_DESIGN_MANIFEST_FILE = "design.unregistered.toml";
 export const DESIGN_MANIFEST_FORMAT = "zeros-design";
 const registrationSchema = z.object({
   format: z.literal(DESIGN_MANIFEST_FORMAT),

@@ -1,8 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -20,7 +19,7 @@ async function world() {
 }
 
 describe("branches an agent made with Git itself", () => {
-  itDirectHost("are listed for its person, also while others work, and for nobody else", async () => {
+  it("are listed for its person, also while others work, and for nobody else", async () => {
     const w = await world();
     w.as("priya", "switch", "-q", "-c", "hers");
     w.as("arun", "switch", "-q", "-c", "his-one");
@@ -39,7 +38,7 @@ describe("branches an agent made with Git itself", () => {
     expect(fs.readdirSync(w.checkout((await w.must<{ workspaceId: string }>(Promise.resolve(made))).workspaceId))).toContain("one.md");
   }, 60_000);
 
-  itDirectHost("stay someone else's when an agent only opens or copies them", async () => {
+  it("stay someone else's when an agent only opens or copies them", async () => {
     const w = await world();
     w.as("arun", "switch", "-q", "-c", "his-one");
     w.as("arun", "switch", "-q", w.first.arun);
@@ -52,7 +51,7 @@ describe("branches an agent made with Git itself", () => {
 });
 
 describe("a name used again after its branch was deleted", () => {
-  itDirectHost("is the new person's branch, and its commits are not the first one's to read", async () => {
+  it("is the new person's branch, and its commits are not the first one's to read", async () => {
     const w = await world(), head = w.as("arun", "rev-parse", "HEAD");
     await w.must(w.operate("arun", "git.createBranch", w.ids.arun, { name: "fix-login", expectedHead: head }));
     expect(await w.names("arun")).toContain("fix-login");
@@ -86,7 +85,7 @@ describe("a name used again after its branch was deleted", () => {
     }],
     ["they were deleted", w => { fs.rmSync(path.join(w.repo, ".git/logs"), { recursive: true }); }],
   ];
-  itDirectHost.each(LOST)("is not the first one's to read once Git no longer says who made it: %s", async (_how, lose) => {
+  it.each(LOST)("is not the first one's to read once Git no longer says who made it: %s", async (_how, lose) => {
     const w = await world(), head = w.as("arun", "rev-parse", "HEAD");
     await w.must(w.operate("arun", "git.createBranch", w.ids.arun, { name: "fix-login", expectedHead: head }));
     w.as("arun", "branch", "-D", "fix-login");
@@ -99,7 +98,7 @@ describe("a name used again after its branch was deleted", () => {
     expect(await w.names("arun")).toEqual(["main", w.first.arun].sort());
   }, 60_000);
 
-  itDirectHost("is not the first one's to read when it was made again in the main folder", async () => {
+  it("is not the first one's to read when it was made again in the main folder", async () => {
     const w = await world(), head = w.as("arun", "rev-parse", "HEAD");
     await w.must(w.operate("arun", "git.createBranch", w.ids.arun, { name: "fix-login", expectedHead: head }));
     git(w.repo, "branch", "-D", "fix-login");
@@ -113,7 +112,7 @@ describe("a name used again after its branch was deleted", () => {
     expect(await w.names("arun")).not.toContain("fix-login");
   }, 60_000);
 
-  itDirectHost("stays someone's own while they have it open, whatever Git still says", async () => {
+  it("stays someone's own while they have it open, whatever Git still says", async () => {
     const w = await world();
     w.as("arun", "switch", "-q", "-c", "his-one");
     git(w.repo, "reflog", "expire", "--expire=now", "--all");
@@ -123,15 +122,17 @@ describe("a name used again after its branch was deleted", () => {
     expect(await w.names("priya")).not.toContain("his-one");
   }, 60_000);
 
-  itDirectHost("can't be claimed by pointing a checkout at someone else's log", async () => {
+  it("can't be claimed by pointing a checkout at someone else's log", async () => {
     const w = await world();
     w.as("arun", "switch", "-q", "-c", "his-one");
     w.commit("arun", "private.md");
     const link = path.join(w.checkout(w.ids.priya), ".git"), own = fs.readFileSync(link, "utf8");
-    fs.writeFileSync(link, fs.readFileSync(path.join(w.checkout(w.ids.arun), ".git"), "utf8"));
+    // Git hides this file on Windows, and nobody can write over a hidden one there.
+    const point = (text: string) => { fs.rmSync(link); fs.writeFileSync(link, text); };
+    point(fs.readFileSync(path.join(w.checkout(w.ids.arun), ".git"), "utf8"));
     await w.read("priya", "git.branches", w.ids.priya, {});
     expect(await w.operate("priya", "workspace.create", null, { baseBranch: "his-one" })).toMatchObject({ ok: false });
-    fs.writeFileSync(link, own);
+    point(own);
     expect(await w.names("priya")).not.toContain("his-one");
   }, 60_000);
 });

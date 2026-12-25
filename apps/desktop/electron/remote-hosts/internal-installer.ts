@@ -37,7 +37,7 @@ const issuer = createPublicKey({ type: "spki", format: "der", key: Buffer.from(_
 const windows = process.platform === "win32";
 const standalone = typeof __ZEROS_INTERNAL_STANDALONE__ !== "undefined" && __ZEROS_INTERNAL_STANDALONE__;
 const runtime = windows ? "node.exe" : "node";
-const launcher = windows ? "zeros.ps1" : "zeros";
+const launcher = windows ? "zeros.cmd" : "zeros";
 const bootstrapNames = standalone ? ["bootstrap.json", runtime, "NODE-LICENSE", launcher] : [];
 const unavailable = () => new Error("Host package unavailable");
 const names = z.enum(["zeros.cjs", "host.cjs", "host-process-supervisor.mjs", "sqlite.node", "pty.node", "terminal.exe", "spawn-helper",
@@ -696,6 +696,9 @@ function installFiles(root: string, source: string) {
   } finally { lock.release(); }
 }
 
+/** Windows removes no program that runs, and reads a command file line by line. So the start file removes its Node and itself, last. */
+const stillRuns = (name: string) => windows && (name === runtime || name === launcher);
+
 /** Whether `root` is missing, or an uninstall left nothing in it. Its own private folder is checked before anything in it is trusted. */
 function emptiedByUninstall(base: string, root: string, check: (dir: string, privateMode: boolean) => void) {
   try {
@@ -704,7 +707,7 @@ function emptiedByUninstall(base: string, root: string, check: (dir: string, pri
     if (!lstatSync(root, { throwIfNoEntry: false })) return readdirSync(base).some(name => PROFILE.test(name));
     check(root, true);
     const names = readdirSync(root);
-    if (!names.every(name => incidental(root, name))) return false;
+    if (!names.every(name => incidental(root, name) || stillRuns(name))) return false;
     for (const name of names) rmSync(join(root, name), { force: true });
     return true;
   } catch { return false; }
@@ -723,8 +726,8 @@ function removeEmptied(root: string) {
     if (beside.length && !beside.some(name => PROFILE.test(name))) return;
     for (const dir of [root, base]) {
       const names = readdirSync(dir);
-      if (!names.every(name => dir === root ? incidental(root, name) : finderFile(base, name))) return;
-      for (const name of names) rmSync(join(dir, name), { force: true });
+      if (!names.every(name => dir === root ? incidental(root, name) || stillRuns(name) : finderFile(base, name))) return;
+      for (const name of names) if (!stillRuns(name)) rmSync(join(dir, name), { force: true });
       rmdirSync(dir);
     }
   } catch { /* It is gone already, or somebody installs again. */ }
@@ -922,8 +925,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
         writeRejected(root, null);
         owned();
         for (const { name } of support) {
-          // Windows keeps the running image locked until its PowerShell caller resumes.
-          if (windows && name === runtime && process.execPath === join(root, runtime)) continue;
+          if (stillRuns(name) && process.execPath === join(root, runtime)) continue;
           unlinkSync(join(root, name));
         }
         unlinkSync(__filename);
@@ -940,7 +942,8 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
   }
 }
 function failed(error: unknown) {
-  const fallback = process.argv[2] === "install-user" ? "Zeros install failed. Check private folder permissions and free space." :
+  const full = ["ENOSPC", "EDQUOT"].includes((error as NodeJS.ErrnoException | null)?.code ?? "");
+  const fallback = full ? "There is no space left on this computer. Make some room, then try again." : process.argv[2] === "install-user" ? "Zeros install failed. Check private folder permissions and free space." :
     "Internal host unavailable. Check the build, folder and running processes.";
   console.error(error instanceof UpdateRefused ? error.message : fallback);
   process.exitCode = error instanceof UpdateRefused ? error.exit : 1;

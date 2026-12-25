@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -51,6 +51,17 @@ describe.skipIf(process.platform === "win32")("the name of an installed zeros", 
     removeStartFile(launcher, home);
     expect(readFileSync(file, "utf8")).toMatch(/# mine\n$/);
     expect(commandHere(launcher, { home, path })).toBe("~/.local-zeros-alpha/install/zeros");
+
+    rmSync(file);
+    addStartFile(launcher, { home, path });
+    renameSync(file, join(home, "moved"));
+    symlinkSync(join(home, "moved"), file);
+    removeStartFile(launcher, home);
+    expect(existsSync(file)).toBe(true);
+    rmSync(file);
+    execFileSync("mkfifo", [file]);
+    removeStartFile(launcher, home);
+    expect([existsSync(file), commandHere(launcher, { home, path })]).toEqual([true, "~/.local-zeros-alpha/install/zeros"]);
   });
 
   it("can be pasted from a folder with a space or a quote too", async () => {
@@ -88,5 +99,50 @@ describe.skipIf(process.platform === "win32")("the name of an installed zeros", 
     expect(said).toEqual([[`{"next":"${full} setup"}`, 3]]);
     expect(JSON.parse(said[0]![0] as string)).toEqual({ next: `${full} setup` });
     chmodSync(launcher, 0o700);
+  });
+});
+
+describe.runIf(process.platform === "win32")("the name of an installed zeros on Windows", () => {
+  async function pc(folder = "Priya") {
+    vi.resetModules();
+    vi.stubGlobal("__ZEROS_CLI_PLACE__", { place: "alpha", title: "Zeros Alpha" });
+    const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "cli-name-"))), home = join(parent, folder), root = join(home, ".local-zeros-alpha", "install"), launcher = join(root, "zeros.cmd");
+    onTestFinished(() => rmSync(parent, { recursive: true, force: true }));
+    const apps = join(home, "AppData", "Local", "Microsoft", "WindowsApps"), system = join(process.env.SystemRoot!, "System32");
+    for (const dir of [root, apps]) mkdirSync(dir, { recursive: true });
+    writeFileSync(launcher, "@echo it runs %*\r\n@exit /b 7\r\n");
+    const path = `${system};${join(system, "WindowsPowerShell", "v1.0")};${apps.toUpperCase()}\\;`, env = { ...process.env, USERPROFILE: home, PATH: path, Path: path };
+    const powershell = (line: string) => spawnSync(join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Restricted", "-Command", `${line}; exit $LASTEXITCODE`], { env, encoding: "utf8" });
+    const command = (line: string) => spawnSync(join(system, "cmd.exe"), ["/d", "/s", "/c", `"${line}"`], { env, encoding: "utf8", windowsVerbatimArguments: true });
+    return { home, root, apps, launcher, where: { home, path }, powershell, command, ...await import("../../../cli-name") };
+  }
+  const ran = (result: { stdout: string; status: number | null }) => [result.stdout.trim(), result.status];
+
+  it("is zeros in both windows once setup made its start file, also in a home folder with other letters", async () => {
+    const { apps, home, launcher, where, addStartFile, commandHere, removeStartFile, powershell, command } = await pc("Łukasz O'Brien 測試");
+    const full = `& '${launcher.slice(0, -4).replaceAll("'", "''")}'`;
+    expect(commandHere(launcher, where)).toBe(full);
+    expect(ran(powershell(`${full} setup now`))).toEqual(["it runs setup now", 7]);
+    expect(addStartFile(launcher, where)).toBe(true);
+    expect([commandHere(launcher, where), ran(powershell("zeros setup now")), ran(command("zeros setup now"))]).toEqual(["zeros", ["it runs setup now", 7], ["it runs setup now", 7]]);
+    expect(addStartFile(launcher, where)).toBe(false);
+    removeStartFile(launcher, home);
+    expect(existsSync(join(apps, "zeros.cmd"))).toBe(false);
+  });
+
+  it("is the whole path otherwise, as both windows take it, and never ours where something else has the name", async () => {
+    const { apps, home, launcher, where, addStartFile, commandHere, removeStartFile, powershell, command, installedLauncher, root } = await pc(), full = launcher.slice(0, -4);
+    expect([commandHere(launcher, where), ran(powershell(`${full} whoami`)), ran(command(`${full} whoami`))]).toEqual([full, ["it runs whoami", 7], ["it runs whoami", 7]]);
+    expect(addStartFile(launcher, { home, path: "C:\\Windows" })).toBe(false);
+    // A script beside it would run first in PowerShell.
+    writeFileSync(join(apps, "zeros.ps1"), "");
+    expect(addStartFile(launcher, where)).toBe(false);
+    rmSync(join(apps, "zeros.ps1"));
+    expect(addStartFile(join(home, "..", "elsewhere", "zeros.cmd"), where)).toBe(false);
+    addStartFile(launcher, where);
+    writeFileSync(join(apps, "zeros.cmd"), "@rem mine\r\n");
+    removeStartFile(launcher, home);
+    expect([existsSync(join(apps, "zeros.cmd")), commandHere(launcher, where)]).toEqual([true, full]);
+    expect(installedLauncher(join(root, "build-7", "zeros.cjs"))).toBe(launcher);
   });
 });

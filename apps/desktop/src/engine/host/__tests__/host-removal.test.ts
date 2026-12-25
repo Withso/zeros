@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { operation, workspaceDestination } from "../../transport/__tests__/remote-host-fixtures";
 import { git, peopleOnOneHost } from "./people-fixtures";
-import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
@@ -23,7 +22,7 @@ const WAYS: Array<[string, (w: World, id: string) => unknown, string]> = [
 ];
 
 describe("someone using a workspace who is", () => {
-  itDirectHost.each(WAYS)("%s gets nothing more of it within two seconds", async (_way, lose, reason) => {
+  it.each(WAYS)("%s gets nothing more of it within two seconds", async (_way, lose, reason) => {
     const w = await world(), id = await w.workspace("arun"), at = w.checkout(id);
     await w.share("arun", id, "shared", ["priya"]);
     fs.writeFileSync(path.join(at, "big.bin"), Buffer.alloc(2 * CHUNK, 1));

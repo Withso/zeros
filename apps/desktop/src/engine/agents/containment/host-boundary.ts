@@ -326,7 +326,7 @@ async function processStartToken(pid: number): Promise<string | null> {
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CreationDate.ToFileTimeUtc()`,
+          `Import-Module CimCmdlets; (Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CreationDate.ToFileTimeUtc()`,
         ]);
         const identity = stdout.trim();
         return /^[0-9]+$/.test(identity) ? `win32:${pid}:${identity}` : null;
@@ -533,7 +533,7 @@ async function processCommandLine(pid: number): Promise<string | null> {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CommandLine`,
+        `Import-Module CimCmdlets; (Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CommandLine`,
       ]);
       return stdout.trim() || null;
     } catch {

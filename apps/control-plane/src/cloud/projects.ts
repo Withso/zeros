@@ -301,6 +301,21 @@ export class CloudProjects {
     });
   }
 
+  /** What this person can begin a workspace from, by the `repository` that a create through the workspace API takes: `owner/name`
+   * where `forRepository` answers that project, else the project's ID. The project of `workspaceId` comes first. */
+  async sources(organizationId: string, userId: string, workspaceId: string | null): Promise<{ repository: string; current: boolean; project: CloudProject }[]> {
+    return this.tx(async tx => {
+      const { role, personalAllowed } = await this.member(tx, organizationId, userId);
+      const { rows } = await tx.query<ProjectRow & { named: string | null; current: boolean }>(`WITH usable AS (
+          SELECT *, (SELECT min(r.repository) FROM cloud_project_repositories r WHERE r.project_id=cloud_projects.id HAVING count(*)=1) AS single
+          FROM cloud_projects WHERE org_id=$1 AND (level='organization' OR owner_user_id=$2 AND $3) AND ${IN_CLOUD})
+        SELECT *, CASE WHEN row_number() OVER (PARTITION BY single ORDER BY level='personal', created_at, id)=1 THEN single END AS named,
+          coalesce(id=(SELECT w.project_id FROM cloud_v2_workspaces w WHERE w.id=$4), false) AS current
+        FROM usable ORDER BY current DESC, level='personal', lower(name), id`, [organizationId, userId, personalAllowed, workspaceId]);
+      return (await this.read(tx, rows, userId, role)).map((project, index) => ({ repository: rows[index]!.named ?? project.id, current: rows[index]!.current, project }));
+    });
+  }
+
   /** One-repository projects as the old Cloud Computer recipe: organization ones
    * for the recipe, plus the caller's own for the repository list. Multi-repository
    * projects are never offered to released desktops. */

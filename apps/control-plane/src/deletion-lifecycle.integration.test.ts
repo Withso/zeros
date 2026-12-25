@@ -1098,6 +1098,76 @@ d("account, organization, and operator deletion lifecycle", () => {
     expect(retired).toEqual([{ ids: seeded.sort(), remainingThen: 0 }]);
   });
 
+  it("erases what is kept about the account's computers, its own and an organization's", async () => {
+    const customer = await signup("ComputersPurge"), owner = await signup("ComputersPurgeOwner");
+    const organizationId = await createOrganization(owner, "Computers Purge Team");
+    await addOrganizationMember(organizationId, customer, "member");
+    const own = randomUUID(), shared = randomUUID(), workspace = randomUUID(), key = () => randomBytes(32).toString("base64url");
+    const computer = `INSERT INTO remote_machines(id,org_id,owner_user_id,host_id,profile_id,host_key,name,offline_history,max_age_ms)
+      VALUES($1,$2,$3,gen_random_uuid(),gen_random_uuid(),$4,$5,'allowed',$6)`;
+    await pool.query(computer, [own, null, customer.id, key(), "My laptop", null]);
+    await pool.query(computer, [shared, organizationId, null, key(), "Build server", 900_000]);
+    for (const [id, org] of [[own, null], [shared, organizationId]]) {
+      await pool.query("INSERT INTO remote_machine_people(machine_id,user_id,org_id) VALUES($1,$2,$3)", [id, customer.id, org]);
+      await pool.query("INSERT INTO remote_machine_devices(machine_id,user_id,device_key) VALUES($1,$2,$3)", [id, customer.id, key()]);
+    }
+    await pool.query("INSERT INTO remote_machine_people(machine_id,user_id,org_id) VALUES($1,$2,$3)", [shared, owner.id, organizationId]);
+    await pool.query("INSERT INTO remote_machine_wishes(id,machine_id,user_id,device_key) VALUES($1,$2,$3,$4)", [key(), own, customer.id, key()]);
+    await pool.query("INSERT INTO remote_github_off(user_id) VALUES($1)", [customer.id]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Shared','acme/example','topic','main','stopped')`, [workspace, organizationId, owner.id]);
+    const handover = `INSERT INTO agent_handovers(id,user_id,workspace_id,chat_id,machine_id,input_sha256,document,deadline)
+      VALUES(gen_random_uuid(),$1,$2,'chat',$3,sha256('x'),'{}',clock_timestamp()+interval '30 minutes')`;
+    for (const user of [customer, owner]) await pool.query(handover, [user.id, workspace, shared]);
+    await pool.query("INSERT INTO agent_handover_lookups(id,machine_id,user_id) VALUES(gen_random_uuid(),$1,$2)", [shared, customer.id]);
+    const mac = randomUUID();
+    await pool.query(`INSERT INTO cloud_v2_device_machines(id,user_id,public_key,name,platform,shell,provider_session_id)
+      VALUES($1,$2,$3,'My laptop','darwin','posix','session')`, [mac, customer.id, key()]);
+    // The app itself on that computer, its key for approvals and a code it showed.
+    const app = randomUUID(), approver = randomBytes(32).toString("hex");
+    await pool.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name)
+      VALUES($1,$2,'session',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),sha256('x'),'My laptop')`, [customer.id, app]);
+    await pool.query("INSERT INTO cloud_v2_approver_keys(user_id,key_id,public_key,device_id) VALUES($1,$2,$3,$4)", [customer.id, approver, key(), app]);
+    await pool.query(`INSERT INTO cloud_v2_device_pairings(id,user_id,workspace_id,chat_id,code_digest,approver_key_id,expires_at)
+      VALUES(gen_random_uuid(),$1,$2,'chat',sha256('code'),$3,clock_timestamp()+interval '5 minutes')`, [customer.id, workspace, approver]);
+    // Commands for them, in a workspace that stays: on the paired computer, through the app, and one that found none.
+    const command = `INSERT INTO local_command_requests(workspace_id,request_id,chat_id,sender_user_id,target_kind,target_machine_id,target_device_id,target_name,default_mac_name,access_epoch,stop_generation,
+        worker_boot_id,execution_id,input_hash,phase,outcome,terminal_at,timeout_ms,delivery_deadline,approval_deadline,result_summary)
+      VALUES($1,gen_random_uuid(),'chat',$2,$3,$4,$5,$6,$7,0,0,gen_random_uuid(),'execution',sha256('x'),'terminal',$8,now(),60000,now(),now(),$9)`;
+    for (const [kind, machine, device, target, standard, outcome, result] of [
+      ["machine", mac, null, "My laptop", null, "completed", { outcome: "completed", mac: "My laptop" }],
+      ["mac", null, app, "My laptop", "My laptop", "completed", { outcome: "completed", mac: "My laptop" }],
+      ["mac", null, null, null, null, "no_target", { outcome: "no_target", connectedMacs: [{ name: "My laptop", isDefault: true }] }],
+    ]) await pool.query(command, [workspace, customer.id, kind, machine, device, target, standard, outcome, JSON.stringify(result)]);
+
+    // Each table about computers that names whose a row is, so that a new one is asked for here too.
+    const { rows: tables } = await pool.query<{ name: string; person: string }>(`SELECT c.conrelid::regclass::text AS name, a.attname AS person
+      FROM pg_constraint c JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=c.conkey[1]
+      WHERE c.contype='f' AND c.confrelid='users'::regclass AND c.confdeltype='c' AND c.conrelid::regclass::text ~ '^(remote_|agent_handover|cloud_v2_device_|cloud_v2_approver_keys|local_command_devices)'
+      ORDER BY 1`);
+    const kept = async (user: AuthedUser) => Object.fromEntries(await Promise.all(tables.map(async ({ name, person }) =>
+      [name, (await pool.query(`SELECT 1 FROM ${name} WHERE ${person}=$1`, [user.id])).rowCount!] as const)));
+    const before = await kept(customer);
+    expect(Object.keys(before)).toContain("remote_machines");
+    expect(Object.values(before).every(Boolean), JSON.stringify(before)).toBe(true);
+
+    const scheduled = await scheduleAccount(customer);
+    expect(scheduled.response.status).toBe(202);
+    await pool.query(`UPDATE workos_command_outbox SET state = 'succeeded', completed_at = now(), updated_at = now()
+      WHERE user_id = $1 AND operation = 'sessions.revoke_all' AND state = 'queued'`, [customer.id]);
+    await makeDue(scheduled.body.deletion.id);
+    const processor = new DeletionLifecycleProcessor(pool, { workerId: "test-computers-purge", logger: { warn: () => undefined, error: () => undefined } });
+    expect(await processor.tick(1)).toBe(1);
+    await succeedPurgeCommand(scheduled.body.deletion.id);
+    expect(await processor.tick(1)).toBe(1);
+    await expect(pool.query("SELECT state FROM deletion_requests WHERE id=$1", [scheduled.body.deletion.id])).resolves.toMatchObject({ rows: [{ state: "purged" }] });
+    expect(await kept(customer)).toEqual(Object.fromEntries(tables.map(({ name }) => [name, 0])));
+    expect((await pool.query("SELECT id FROM remote_machines WHERE id=ANY($1)", [[own, shared]])).rows).toEqual([{ id: shared }]);
+    const commands = await pool.query("SELECT target_name,default_mac_name,result_summary FROM local_command_requests WHERE workspace_id=$1 ORDER BY outcome", [workspace]);
+    expect(commands.rows).toEqual(["completed", "completed", "no_target"].map(outcome => ({ target_name: null, default_mac_name: null, result_summary: { outcome } })));
+    expect(await kept(owner)).toMatchObject({ remote_machine_people: 1, agent_handovers: 1 });
+  });
+
   it("keeps organization Personal classification immutable", async () => {
     const customer = await signup("PersonalClassification");
     const personal = await pool.query<{ id: string }>(

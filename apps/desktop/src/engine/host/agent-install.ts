@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, statfs, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm, statfs, unlink } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { agentReleases, claudeLibraries, githubCliReleases, installedCursorRipgrep, type AgentDownload, type AgentRelease, type InstallableAgent, type InstalledPart } from "./agent-releases";
 import { hostAgentSettingsFile } from "./agent-settings";
+import { renameReadOnlyFolder } from "../agents/rename-folder";
 import { filesDigest, type HostAgentFiles } from "./installed-files";
 import { trustedExecutable, trustedPath } from "./trusted-executable";
 import { prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
@@ -162,8 +163,8 @@ async function place(provider: InstalledPart, release: AgentRelease, root: strin
     await options.settled?.();
     options.signal?.throwIfAborted();
     const damaged = await lstat(root).then(() => join(parent, SCRATCH + randomUUID()), () => null);
-    if (damaged) await rename(root, damaged);
-    await rename(stage, root);
+    if (damaged) await renameReadOnlyFolder(root, damaged);
+    await renameReadOnlyFolder(stage, root);
     if (damaged) await discard(damaged);
   } finally { await discard(stage); }
 }

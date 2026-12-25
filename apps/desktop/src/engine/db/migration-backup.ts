@@ -2,7 +2,7 @@
 // A foreground host requires it (database.ts requireMigrationBackup).
 
 import type Database from "better-sqlite3";
-import { closeSync, existsSync, fsyncSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 
 const KEEP_PREVIOUS = 1;
@@ -76,19 +76,21 @@ function sync(target: string, flags: string) {
  * or power loss never leaves a truncated file that counts as a recovery copy.
  * The unfinished name is fixed: the next attempt replaces what a kill left. */
 function writeCopy(db: Database.Database, file: string, target: string) {
-  const partial = `${file}.pre-migration.partial`;
-  const discard = () => { for (const suffix of ["", "-journal"]) rmSync(partial + suffix, { force: true }); };
+  const partial = `${file}.pre-migration.partial`, copy = path.join(partial, "copy");
+  const discard = () => { for (const suffix of ["", "-journal"]) rmSync(partial + suffix, { recursive: true, force: true }); };
   discard();
   try {
-    // SQLite accepts an empty target, so the copy is private from its first byte.
-    closeSync(openSync(partial, "wx", 0o600));
+    // A folder of its own keeps the copy private from its first byte. macOS' own SQLite, on which the packaged
+    // app's engine runs, takes no target that is there, not even an empty one.
+    mkdirSync(partial, { mode: 0o700 });
     // VACUUM INTO writes a consistent single-file copy, WAL contents included, and does not sync it.
-    db.prepare("VACUUM INTO ?").run(partial);
-    sync(partial, "r+");
-    renameSync(partial, target);
-  } catch (error) {
-    discard();
-    throw error;
+    db.prepare("VACUUM INTO ?").run(copy);
+    chmodSync(copy, 0o600);
+    sync(copy, "r+");
+    renameSync(copy, target);
+  } finally {
+    // What can't be removed now, the next attempt removes.
+    try { discard(); } catch { /* The copy is whole, or the reason is on its way. */ }
   }
   if (process.platform !== "win32") sync(path.dirname(target), "r");
 }

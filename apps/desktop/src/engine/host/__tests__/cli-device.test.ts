@@ -179,7 +179,7 @@ function setup(options: Options = {}) {
     if (options.personCompares) return printed() !== undefined && printed() === shown.at(-1) ? "yes" : "no";
     return answers.shift() ?? "";
   });
-  const deps = { home, out: (line: string) => lines.push(line), prompt, machineStore, platform: "linux" as const, computerName: () => "build-box",
+  const deps = { home, out: (line: string) => lines.push(line), prompt, machineStore, platform: onWindows ? "win32" as const : "linux" as const, computerName: () => "build-box",
     wait: async () => undefined, pollMs: 1, serve: { stopped: Promise.resolve(), terminal: null }, account: async (value: string, step: (account: MachineAccount) => Promise<number>) => {
       expect(value).toBe(preview);
       return step(login);

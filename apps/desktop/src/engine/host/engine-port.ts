@@ -29,7 +29,7 @@ import { branchChange, observeBranches, rememberBranches } from "./observed-bran
 import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
 import { branchOrigins, sharedGitDir } from "./branch-origins";
-import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
+import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, takeRoom, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { ContinuedHere, SeenWorkspaces } from "./adapter";
 import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
 import type { PublishOffer, PublishOutcome } from "./publish-tool";
@@ -887,6 +887,9 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!this.agents || !isHostSessionProvider(provider)) return false;
     await this.agents.list({ forLaunch: true });
     if (this.agents.runtime(provider)) return true;
+    // A look that failed counts for minutes. What was in its way, as a full disk, may be over.
+    await this.agents.list({ refresh: true });
+    if (this.agents.runtime(provider)) return true;
     if (now || !await this.comes(provider)) return false;
     this.installs?.wanted(provider);
     return true;
@@ -1506,8 +1509,8 @@ export class RealHostEnginePort implements HostEnginePort {
    * is tracked) unchanged since before the tracked-file check, the path and
    * the descriptor's identity and link count, and last the caller's
    * `authorize`, which reads the grant and the clock. Anything unproven
-   * writes nothing (`refused`); a failure once the file was truncated may
-   * have changed it (`uncertain`).
+   * writes nothing (`refused`). A full disk throws and leaves the file as it
+   * was; any other failure once writing began may have changed it (`uncertain`).
    */
   private async containedWrite(
     nativeWorkspaceId: string, repositoryId: string, relative: string, content: string | Buffer | CheckoutContent,
@@ -1545,10 +1548,11 @@ export class RealHostEnginePort implements HostEnginePort {
       if (!authorize()) return "refused";
       const source = typeof content === "string" ? bufferContent(Buffer.from(content, "utf8"))
         : Buffer.isBuffer(content) ? bufferContent(content) : content;
+      takeRoom(fd, source.size);
       try {
         this.beforeWrite?.(fd);
-        ftruncateSync(fd, 0);
         source.writeTo(fd);
+        ftruncateSync(fd, source.size);
         fsyncSync(fd);
       } catch {
         return "uncertain";

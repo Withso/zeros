@@ -2,13 +2,14 @@ name: PR rules
 
 # Checks a pull request's title, description and commit messages against
 # RULES.md §9 (format and safe public text). It runs again whenever the title
-# or description is edited. The trigger is unfiltered and merge-queue SHAs get
+# or description is edited or a label comes or goes. Before a release it also
+# keeps `main` for repairs (scripts/ci/quiet-days.mjs). The trigger is unfiltered and merge-queue SHAs get
 # a skipped run, so the check can be a required ruleset context without
 # leaving any PR waiting for a status that never arrives.
 
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize, ready_for_review]
+    types: [opened, edited, reopened, synchronize, ready_for_review, labeled, unlabeled]
   merge_group:
 
 permissions:
@@ -42,3 +43,23 @@ jobs:
         run: gh api --paginate --slurp "repos/$REPOSITORY/pulls/$NUMBER/commits" > "$RUNNER_TEMP/commits.json"
       - name: Check the title, description and commits
         run: node scripts/ci/pr-rules.mjs --event "$GITHUB_EVENT_PATH" --commits "$RUNNER_TEMP/commits.json"
+      - name: Checkout main's quiet days
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Not from the pull request, which may be older than they are.
+          ref: main
+          path: main
+          sparse-checkout: |
+            scripts/ci/quiet-days.mjs
+            scripts/ci/quiet-days.json
+          sparse-checkout-cone-mode: false
+      - name: The quiet days before a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [ -f main/scripts/ci/quiet-days.mjs ] || exit 0 # Until the change that brings it is on main.
+          LABELS=$(gh api "repos/$REPOSITORY/pulls/$NUMBER" --jq '[.labels[].name]')
+          node main/scripts/ci/quiet-days.mjs --labels "$LABELS"

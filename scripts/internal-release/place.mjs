@@ -2,10 +2,14 @@
 // package, which names a preview. Everything here is public.
 import { readFileSync } from "node:fs";
 
-/** The release its packages lie in. Alpha's `install.sh` has the same address. */
+/**
+ * Where its packages are loaded from. Alpha's is the GitHub release itself, and its `install.sh` has the same address.
+ * A first program asks this address for as long as it's installed, so Production's is one of ours, which sends on to where
+ * they lie (apps/web/lib/packages.ts): the repository can move, get another name or stop being public.
+ */
 export const PACKAGES = {
   alpha: "https://github.com/Withso/zeros/releases/download/zeros-alpha/",
-  production: "https://github.com/Withso/zeros/releases/download/zeros/",
+  production: "https://zeros.build/packages/",
 };
 const TITLE = { alpha: "Zeros Alpha", production: "Zeros" };
 /** Where each one's accounts sign in. scripts/release-environment.ts asks for the same. */

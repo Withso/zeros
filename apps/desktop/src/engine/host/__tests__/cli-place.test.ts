@@ -28,7 +28,7 @@ it("builds a place in only for Alpha and Production, each with its own server an
   expect(builtPlace(env, RELAY)).toEqual({ place: "alpha", title: "Zeros Alpha", api: API, auth: { clientId: "client_desktop", issuer: env.AUTH_ISSUER, jwksUrl: env.AUTH_JWKS_URL, audience: API }, relay: RELAY,
     packages: "https://github.com/Withso/zeros/releases/download/zeros-alpha/" });
   expect(builtPlace(production, OWN)).toEqual({ place: "production", title: "Zeros", api: PRODUCTION, auth: { clientId: "client_desktop", issuer: production.AUTH_ISSUER, jwksUrl: production.AUTH_JWKS_URL, audience: PRODUCTION }, relay: OWN,
-    packages: "https://github.com/Withso/zeros/releases/download/zeros/" });
+    packages: "https://zeros.build/packages/" });
   // Neither takes anything of the other.
   for (const [mixed, relay] of [[{ ...production, VITE_CONTROL_PLANE_URL: API }, OWN], [{ ...production, AUTH_AUDIENCE: API }, OWN], [{ ...production, AUTH_ISSUER: env.AUTH_ISSUER, AUTH_JWKS_URL: env.AUTH_JWKS_URL }, OWN],
     [{ ...env, AUTH_ISSUER: production.AUTH_ISSUER, AUTH_JWKS_URL: production.AUTH_JWKS_URL }, RELAY], [{ ...production, AUTH_ISSUER: production.AUTH_ISSUER.replace("auth-api.", "auth-api-") }, OWN], [production, RELAY], [env, OWN],
@@ -105,7 +105,7 @@ it("signs somebody who may not connect computers out again, says so and keeps no
 
 it("asks for a login's phrase only while no key of it is stored", async () => {
   const { home, lines, run } = await signsIn(() => Response.json({ machines: [] }));
-  const { runCliAccount } = await import("../../../cli-account"), store = { platform: "linux" as const, exists: () => false }, phrase = "synthetic phrase for tests";
+  const { runCliAccount } = await import("../../../cli-account"), store = process.platform === "win32" ? { platform: "win32" as const, dpapi: (_: "Protect" | "Unprotect", data: Buffer) => Buffer.from(data.map(byte => byte ^ 0x5a)) } : { platform: "linux" as const, exists: () => false }, phrase = "synthetic phrase for tests";
   const secret = vi.fn(async () => phrase), key = (verb: string) => runCliAccount(["login", "unlock-key", verb, "--preview", "alpha"], { home, store, secret, out: () => {} });
   expect(await run("login")).toBe(0);
   expect(await key("store")).toBe(0);

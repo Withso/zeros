@@ -104,6 +104,7 @@ export class CloudElsewhere {
   }
 
   private async start({ computer, repository, workspaceId, baseBranch, agent, model, effort, text, name }: Start, requestId: string, signal?: AbortSignal) {
+    if (computer === "cloud") throw new WorkspaceToolError("USAGE", "This is Cloud already. Use workspace.create, then session.create with its workspaceId and without a computer.");
     const receipt = await this.settled(await this.hand(computer, { kind: "new-chat", repositoryId: repository,
       workspace: workspaceId ? { kind: "existing", workspaceId } : { kind: "new", name: null, baseBranch: baseBranch ?? null },
       provider: agent, model: model && model !== "default" ? model : null, effort: effort ?? null, name: name ?? null }, text, requestId, signal), signal), chat = receipt.chat!;
