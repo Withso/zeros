@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { designSeveralFrames } from "../design-selected-targets";
 import { revealDesignLayerPath } from "./design-layer-disclosure";
 import { designWorkspaceView, hasDesignSelection, useDesignWorkspaceUiStore, type DesignWorkspaceViewState } from "./design-workspace-ui";
 
@@ -68,8 +69,12 @@ const shows = (kind: DesignCardKind, card: DesignCardState | null | undefined, v
   if (!card) return false;
   // The full panel has everything of the style card, so only one is there.
   if (kind === "style" && view?.propertiesOpen) return false;
-  return card.frame === null || (!!view && card.frame === (kind === "layers" ? frameAtHand(view) : view.selectedFrame) &&
-    (kind === "layers" || hasDesignSelection(view)));
+  if (card.frame === null) return true;
+  if (!view) return false;
+  if (kind === "layers") return card.frame === frameAtHand(view);
+  // One more frame joins the selection: the card is about all of them.
+  return hasDesignSelection(view) && (card.frame === view.selectedFrame ||
+    designSeveralFrames(view.selectedTargets)?.includes(card.frame) === true);
 };
 
 /** The card that is open, also while another selection hides it. */

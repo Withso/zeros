@@ -54,3 +54,7 @@ export function designSelectionMutationTargets(
   }
   return targets.filter(target => !target.nodeId || (!frames.has(target.frame) && !descendants.has(designSelectionTargetKey(target))));
 }
+
+/** The files of several selected frames, or null for any other selection. */
+export const designSeveralFrames = (targets: readonly DesignSelectionTarget[]): string[] | null =>
+  targets.length > 1 && targets.every(({ nodeId }) => !nodeId) ? targets.map(({ frame }) => frame) : null;

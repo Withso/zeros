@@ -41,6 +41,7 @@
     "design-warnings",
     "design-agent-mark",
     "design-selection-actions",
+    "design-several-frames",
     "native-tools",
     "custom-providers",
     "workbench-status",

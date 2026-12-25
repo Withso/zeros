@@ -702,8 +702,10 @@ function historySelectionFor(workspaceId: string, frame: string, snapshot: Desig
   }
   const remembered = selectionByGeneration.get(`${workspaceId}\u0000${frame}`)?.get(snapshot.sourceVersion);
   if (!remembered?.every(target => !target.nodeId || treeContainsOid(snapshot.tree, target.nodeId))) return null;
-  const same = remembered.length === current.length &&
-    remembered.every((target, index) => designSelectionTargetKey(target) === designSelectionTargetKey(current[index]!));
+  // What is selected in other frames stays as well.
+  const here = current.filter((target) => target.frame === frame);
+  const same = remembered.length === here.length &&
+    remembered.every((target, index) => designSelectionTargetKey(target) === designSelectionTargetKey(here[index]!));
   if (same) return null;
   historySelectionByWorkspace.delete(workspaceId);
   return remembered;

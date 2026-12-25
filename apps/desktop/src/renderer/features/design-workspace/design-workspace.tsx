@@ -14,7 +14,7 @@ import { pressDesignKeys } from "./design-palette";
 import { cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { cloudDesignTarget } from "../../platform/bridge/direct-design";
 import { designLayerPathNodes } from "./design-layer-tree";
-import type { DesignSelectionTarget } from "./design-selected-targets";
+import { designSeveralFrames, type DesignSelectionTarget } from "./design-selected-targets";
 import { takeDesignSyncAgentRequest } from "../../state/design-sync-intent";
 import { useChats } from "../../state/workspace-store";
 import { useAnyChatAgentActivity } from "../agent/sessions-store";
@@ -68,6 +68,7 @@ import { designLintFindingsByFrame } from "./design-lint-summary";
 import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
 import { DesignShowCodeContext, useDesignShowCode } from "./design-show-code";
 import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
+import { DesignFramesInspector } from "./design-frames-inspector";
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
 import { DesignStyleCardPlace } from "./design-style-card-place";
@@ -417,6 +418,16 @@ export function DesignWorkspaceColumn({
     },
     [selectedFrameFile, pageSnapshot, presentedHistory?.geometry],
   );
+  // Several frames have a small panel of their own, about their place and size.
+  const presentedTargets = presentedSelection ? presentedSelection.selectedTargets : selectedTargets;
+  const severalFrames = useMemo(() => {
+    const files = newDesignTab ? designSeveralFrames(presentedTargets) : null, views = designFrameViews(pageSnapshot);
+    const frames = files?.flatMap((file) => {
+      const frame = views.find((view) => view.file === file), geometry = presentedHistory?.geometry?.frames.get(file);
+      return !frame ? [] : geometry ? { ...frame, x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h, z: geometry.z } : frame;
+    });
+    return frames && frames.length > 1 ? frames : null;
+  }, [newDesignTab, presentedTargets, pageSnapshot, presentedHistory?.geometry]);
   const selectedDetails = useDesignRuntimeStore((state) => {
     if (!workspaceId || !selectedFrame) return null;
     const runtimeFrame =
@@ -675,7 +686,11 @@ export function DesignWorkspaceColumn({
           />
         ),
         inspector: (
-          <div className="contents" data-design-selection-settling={inspectorSelectionPresented ? undefined : ""}>
+          <>
+          {severalFrames && workspaceId ? (
+            <DesignFramesInspector workspaceId={workspaceId} frames={severalFrames} disabled={!surfaceActive} form={styleCardShown ? "card" : "panel"} />
+          ) : null}
+          <div className={severalFrames ? "hidden" : "contents"} data-design-selection-settling={inspectorSelectionPresented ? undefined : ""}>
           <DesignInspector
             workspaceId={workspaceId}
             pages={pageSnapshot?.pages}
@@ -700,6 +715,7 @@ export function DesignWorkspaceColumn({
             onLayersShownChange={newDesignTab ? undefined : setLayersExpanded}
           />
           </div>
+          </>
         ),
       }}
       cards={cardSurface && (

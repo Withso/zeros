@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import { getLastInputModality } from "../../shared/ui/overlay-focus";
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import type { DesignCanvasRect } from "./design-canvas-math";
+import { designSeveralFrames } from "./design-selected-targets";
 import { designBoundsOf, type DesignPlacementArea } from "./design-selection-placement";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { designWarningsShown, setDesignCardOutOfView, type DesignCardState } from "./state/design-cards";
@@ -41,6 +42,12 @@ export function designCardCanvas(workspaceId: string, canvas: HTMLElement, frame
     return { x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height };
   };
   const drawnFrame = (file: string) => canvas.querySelector(`[data-design-frame="${CSS.escape(file)}"]`);
+  const frame = (file: string): DesignCanvasRect | undefined => {
+    const drawn = drawnFrame(file);
+    if (drawn) return inCanvas(drawn);
+    const bounds = frameBounds(file), { zoom, panX, panY } = designWorkspaceView(workspaceId);
+    return bounds && { x: bounds.x * zoom + panX, y: bounds.y * zoom + panY, width: bounds.width * zoom, height: bounds.height * zoom };
+  };
   return {
     inCanvas,
     /** What no fixed chrome covers. The cards themselves are not counted,
@@ -51,12 +58,10 @@ export function designCardCanvas(workspaceId: string, canvas: HTMLElement, frame
         right: canvas.clientWidth - (designWorkspaceView(workspaceId).propertiesOpen || designWarningsShown(workspaceId) ? right : 0) - EDGE,
         bottom: canvas.clientHeight - bottom - EDGE };
     },
-    frame(file: string): DesignCanvasRect | undefined {
-      const drawn = drawnFrame(file);
-      if (drawn) return inCanvas(drawn);
-      const bounds = frameBounds(file), { zoom, panX, panY } = designWorkspaceView(workspaceId);
-      return bounds && { x: bounds.x * zoom + panX, y: bounds.y * zoom + panY, width: bounds.width * zoom, height: bounds.height * zoom };
-    },
+    frame,
+    /** The frame, or the box around all of them when several are selected. */
+    frames: (file: string): DesignCanvasRect | undefined =>
+      designBoundsOf((designSeveralFrames(designWorkspaceView(workspaceId).selectedTargets) ?? [file]).flatMap((each) => frame(each) ?? [])) ?? undefined,
     /** The box around the selected layers of a frame, or null for the frame itself. */
     selection(file: string): DesignCanvasRect | null {
       const frame = drawnFrame(file);

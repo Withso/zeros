@@ -18,7 +18,6 @@ import {
   Spline,
   StylePanel,
   Type,
-  X,
   NewDesignIconsContext,
 } from "./design-icons";
 import React, {
@@ -278,7 +277,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignSelectionHeader } from "./design-inspector-tabs";
+import { DesignBaseCssContext, DesignPlaybackButton, DesignInspectorTabs, DesignPanelClose, DesignSelectionHeader } from "./design-inspector-tabs";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -4016,13 +4015,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             </Tooltip>
           ) : null}
         </>}
-        {panelForm ? (
-          <Tooltip label="Close" shortcut="⇧S">
-            <IconButton size="compact" label="Close the full panel" onClick={() => workspaceId && useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: false })}>
-              <X />
-            </IconButton>
-          </Tooltip>
-        ) : null}
+        {panelForm ? <DesignPanelClose workspaceId={workspaceId} /> : null}
       </DesignSelectionHeader>
       {/* The frame's findings: one quiet row, not a chip beside the name. The
        * small card leaves them to the full panel and ⌘K. */}

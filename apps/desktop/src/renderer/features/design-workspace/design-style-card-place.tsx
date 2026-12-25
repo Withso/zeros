@@ -49,7 +49,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
 
     const measure = designCardCanvas(workspaceId, canvas, (file) => frameBoundsRef.current(file));
     const beside = layers?.frame ? surface.querySelector<HTMLElement>('[data-design-card="layers"]') : null;
-    const selected = () => designWorkspaceView(workspaceId).selectedNodeIds.join();
+    const selected = () => designWorkspaceView(workspaceId).selectedTargets.map(({ frame, nodeId }) => `${frame} ${nodeId ?? ""}`).join();
     /** A press in the card holds one of its values, and for a moment after the
      * hand is up, while the canvas shows what was saved. */
     let heldUntil = 0, stands = { x: 0, y: 0, for: "" };
@@ -59,7 +59,7 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
       element.style.transform = `translate(${x}px, ${y}px)`;
     };
     const place = () => {
-      const room = measure.area(), rect = measure.frame(frame);
+      const room = measure.area(), rect = measure.frames(frame);
       if (!rect) return;
       element.style.setProperty("--design-card-room", `${Math.max(0, room.bottom - room.top)}px`);
       const size = { width: element.offsetWidth, height: element.offsetHeight };
@@ -74,14 +74,14 @@ export function DesignStyleCardPlace({ workspaceId, active, zoomActionsRef, fram
     };
     const makeRoom = () => {
       if (crowded()) closeDesignCard(workspaceId, "layers");
-      const rect = measure.frame(frame);
+      const rect = measure.frames(frame);
       if (!rect) return;
       const missing = designRoomForCards(rect, measure.selection(frame) ?? rect,
         { left: beside && !crowded() ? DESIGN_CARD_WIDTH : 0, right: DESIGN_CARD_WIDTH }, measure.area());
       if (missing) zoomActionsRef.current?.makeRoom?.("style", missing, designCardMovesAtOnce());
     };
 
-    const leftWithFrame = followDesignCardFrame(card, settledIn.has(card), canvas, () => measure.frame(frame));
+    const leftWithFrame = followDesignCardFrame(card, settledIn.has(card), canvas, () => measure.frames(frame));
     const settle = () => {
       const stays = held() || inUse(element);
       if (leftWithFrame()) {
