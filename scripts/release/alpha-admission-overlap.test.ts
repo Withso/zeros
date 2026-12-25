@@ -144,7 +144,8 @@ describe("Alpha barrier overlapping an older feed publication", () => {
     expect(await readFile(path.join(directory, "output"), "utf8")).toBe("admission_issued=true\nready=true\n");
     expect(fixture.requiredChecks).toHaveBeenCalledTimes(3);
     expect(fixture.pause).toHaveBeenCalledTimes(2);
-    expect(snapshots).toBe(5);
+    // The last round reads every frontier after its green gate, not before it as well.
+    expect(snapshots).toBe(4);
   });
 
   it.each(["observations", "deadline"])("keeps a persistent mismatch red within the %s bound", async bound => {
