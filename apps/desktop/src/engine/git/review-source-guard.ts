@@ -8,7 +8,7 @@ import {
 import {
   DESIGN_METADATA_PROTECTED_PATHS,
   isDesignMetadataRepoPath,
-  readDesignDirectoryRegistry,
+  registeredDesignDirectories,
 } from "../design/metadata";
 import { stickyRecognizedDesignDirectories } from "../design/recognition-store";
 import { repoPathOverlapsDesignRoot } from "../design/path-authority";
@@ -33,9 +33,7 @@ export async function assertReviewSourceWriteAllowed(
     ...discovered,
     ...sticky,
     ...DESIGN_METADATA_PROTECTED_PATHS,
-    ...Object.values(readDesignDirectoryRegistry(cwd)?.directories ?? {}).map(
-      (entry) => entry.path,
-    ),
+    ...registeredDesignDirectories(cwd),
   ];
   const active = activeDesignDirectoryNameFor(cwd);
   if (active) roots.push(active);

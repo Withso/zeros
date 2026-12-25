@@ -201,6 +201,11 @@ function decodeDesignStorageBytes(target: string, content: Buffer, strictUtf8: b
   return entry.source;
 }
 
+/** When the file was made or last written, which a move of its folder keeps. */
+export function designStorageFileChangedAt(root: string, relative: string): number {
+  return lstatSync(path.join(root, relative), { throwIfNoEntry: false })?.ctimeMs ?? Infinity;
+}
+
 export function readDesignStorageFile(
   root: string,
   relative: string,

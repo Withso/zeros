@@ -26,17 +26,26 @@ import { initializeDesignDocumentUnlocked, recoverPendingDesignTransactionUnlock
 import { assertDesignFilesNotIgnored, DesignFilesIgnoredError, designGitignoreSource } from "./gitignore";
 import { opSettingsPreviewWrite, opSettingsResolve, opSettingsWrite } from "./host/settings-ops";
 import { editParsedJsonPreservingFormat } from "./json-format-edit";
-import { DESIGN_MANIFEST_FILE, HIDDEN_DESIGN_MANIFEST_FILE } from "./manifest";
+import {
+  DESIGN_MANIFEST_FILE,
+  HIDDEN_DESIGN_MANIFEST_FILE,
+  parseDesignManifest,
+  serializeDesignManifest,
+  serializeDesignRegistration,
+} from "./manifest";
 import {
   assertSafeDesignStoragePath,
+  copiedDesignDirectories,
   createDesignDirectoryPages,
   designDirectoryEntry,
   invalidateDesignManifestDiscovery,
+  newDesignDirectoryId,
   readDesignDirectoryRegistry,
   readDesignStorageFile,
   readDirectoryDesignLayout,
   recoverWorkspaceDesignMetadata,
 } from "./metadata";
+import { rememberKnownDesignDirectories } from "./known-directories";
 import { atomicWriteDesignStorageFile, syncDesignStorageDirectory } from "./metadata-storage";
 import { renamedDesignStyles } from "./page-history";
 import { designPagesMigrationGeneration } from "./pages-migration";
@@ -154,6 +163,13 @@ function moveOnDisk(root: string, from: string, to: string, did: (undo: () => vo
   did(() => move(to, from));
 }
 
+function writeId(root: string, file: string, id: string, did: (undo: () => void) => void): void {
+  const before = readDesignStorageFile(root, file)!;
+  const manifest = parseDesignManifest(before)!;
+  writeSource(root, file, before,
+    manifest.document ? serializeDesignManifest(id, manifest.document) : serializeDesignRegistration(id, manifest.version), did);
+}
+
 /** The registration under its other name: hidden, or found again. The folder and its ID stay as they are. */
 function moveRegistration(root: string, directory: string, from: string, to: string, did: (undo: () => void) => void): void {
   assertDesignWriteAuthorized();
@@ -256,6 +272,8 @@ async function rename(workspace: Workspace, from: string, requested: string, hos
   runTogether((did) => {
     writeSource(root, ".gitignore", rules.before, rules.after, did);
     moveOnDisk(root, from, to, did);
+    rememberKnownDesignDirectories(root, { [id]: to });
+    did(() => rememberKnownDesignDirectories(root, { [id]: from }));
     for (const { file, before, after } of canvases) writeSource(root, file, before, after, did);
     if (designDirectoryEntry(root, to)?.id !== id) throw new Error("The renamed Design folder lost its ID.");
   });
@@ -293,16 +311,19 @@ async function restore(workspace: Workspace, directory: string): Promise<Outcome
   const root = workspace.path;
   const live = await liveDesignDirectories(root);
   const hidden = hiddenDesignDirectories(root);
-  const id = hidden.get(directory);
-  if (!id) return refuse("gone");
+  const saved = hidden.get(directory);
+  if (!saved) return refuse("gone");
   if (live.some((folder) => contains(folder, directory) || contains(directory, folder))) return refuse("name");
-  if (Object.hasOwn(readDesignDirectoryRegistry(root)?.directories ?? {}, id)) return refuse("taken");
   const rules = plannedIgnoreRules(root, [...live, ...hidden.keys()], designFilesOf(directory));
   if (!rules) return refuse("ignored");
   const active = activeDesignDirectory(root, await pointerOf(workspace), live);
+  const copied = copiedDesignDirectories(root).has(directory);
+  // Another folder can have its ID by now.
+  const id = Object.hasOwn(readDesignDirectoryRegistry(root)?.directories ?? {}, saved) ? newDesignDirectoryId() : saved;
   runTogether((did) => {
     writeSource(root, ".gitignore", rules.before, rules.after, did);
-    moveRegistration(root, directory, HIDDEN_DESIGN_MANIFEST_FILE, DESIGN_MANIFEST_FILE, did);
+    if (id !== saved) writeId(root, copied ? readDirectoryDesignLayout(root, directory)!.manifestFile : `${directory}/meta/${HIDDEN_DESIGN_MANIFEST_FILE}`, id, did);
+    if (!copied) moveRegistration(root, directory, HIDDEN_DESIGN_MANIFEST_FILE, DESIGN_MANIFEST_FILE, did);
     if (designDirectoryEntry(root, directory)?.id !== id) throw new Error("The restored Design folder lost its ID.");
   });
   await keepChosen(workspace, active);
