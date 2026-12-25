@@ -60,7 +60,7 @@ process.send({ outcome }, () => process.disconnect());
 async function installs(how: "command" | "app" | "alone", provider: InstallableAgent, home: string, way: { address: string }, silentMs = 60_000): Promise<string> {
   const script = join(folder(), "run.mts");
   writeFileSync(script, RUN);
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/TOKEN|SECRET|PASSWORD|API_KEY|_proxy$/i.test(name)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/TOKEN|SECRET|PASSWORD|API_KEY|_proxy/i.test(name)));
   const child = fork(script, [how, provider, home, String(silentMs)], { cwd: resolve("."), execArgv: ["--import", "tsx"], stdio: ["ignore", "inherit", "inherit", "ipc"],
     env: { ...env, HOME: home, USERPROFILE: home, NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: way.address, HTTP_PROXY: way.address, NO_PROXY: "", NODE_NO_WARNINGS: "1" } });
   onTestFinished(() => { child.kill("SIGKILL"); });
