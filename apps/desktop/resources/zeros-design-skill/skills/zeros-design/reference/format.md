@@ -61,7 +61,7 @@ To create a frame:
 - **IDs** start with a letter, use letters, digits, `_` or `-`, and are at most 128 characters. Never change an existing directory, page or frame ID. Renaming a file changes only its `source`.
 - **Geometry.** `width`/`height` (1–16,384) are the frame's viewport; `x`/`y` stay within ±1,000,000; optional `z` is 0–1,000 within its page.
 - **`data-oid`** is optional: the canvas derives selection identities for plain HTML, and visual edits save the IDs they need. Keep existing values when you edit; add stable, unique ones when selection must survive a large restructure. Document plumbing (`html`, `head`, `body`, `meta`, `link`, `title`, `style`, `script`, `template`) never takes one.
-- **References** resolve relative to the file that contains them, so frames in page folders link `../tokens.css` and `../assets/…`.
+- **References** resolve relative to the file that contains them, so frames in page folders link `../tokens.css` and `../assets/…`. Only the `href` of a text link (`<a>`) may leave the design: an `https:`, `http:`, `mailto:` or `tel:` address. The canvas shows the link and never opens it.
 - **Layout.** Prefer normal flow, flex and grid with `gap` and padding for content. Use absolute positioning for intentional overlays and decorative shapes inside a relative container.
 - Keep unrelated metadata, unknown fields and other agents' changes. Re-read a file before editing it.
 
@@ -99,7 +99,7 @@ A page's optional `items` list holds canvas annotations people place with the Se
 
 - Markup used three or more times is a component. Make it a **main frame**: an ordinary frame in a page folder, registered with a `component` field (below), and place it elsewhere as `<zd-<name> data-oid="…">`. Never add `components/<name>.html`.
 - Keep the main's `data-oid` values stable: an instance's inner layers are named by them, and its overrides point at them.
-- Keep scripts, event handlers and external URLs out of a main, as in any frame.
+- Keep scripts, event handlers and external URLs (text links aside) out of a main, as in any frame.
 - **Older `components/<name>.html` files** stay valid and render as before: `data-zid` names their layers, `<slot>` takes instance children and `<slot data-zd-attr="label">` an escaped attribute value, and their references resolve from the Design root. Leave them as they are unless asked; a person turns one into a main with Move main to canvas on a selected instance, one undo step.
 
 ### Components with options

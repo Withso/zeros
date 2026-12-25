@@ -79,14 +79,19 @@ function attributeRemovalStart(source: string, start: number): number {
   return cursor;
 }
 
-function activeUrl(value: string): boolean {
-  const normalized = [...value]
+/** The characters a browser drops from a URL can't hide its scheme here. */
+function urlText(value: string): string {
+  return [...value]
     .filter((character) => {
       const codePoint = character.codePointAt(0) ?? 0;
       return codePoint > 0x20 && codePoint !== 0x7f;
     })
     .join("")
     .toLowerCase();
+}
+
+function activeUrl(value: string): boolean {
+  const normalized = urlText(value);
   if (
     normalized.startsWith("javascript:") ||
     normalized.startsWith("vbscript:")
@@ -100,6 +105,14 @@ function activeUrl(value: string): boolean {
   return !/^data:image\/(?:avif|gif|jpeg|png|webp);base64,[a-z0-9+/]*={0,2}$/i.test(
     normalized,
   );
+}
+
+/** What a link that leaves the design points at in a rendered frame. It still
+ * looks like a link, and no surface, played or not, can load its address. */
+const LINK_IN_FRAME = "#zeros-web-address";
+
+function leavesDesign(tagName: string, value: string): boolean {
+  return (tagName === "a" || tagName === "area") && /^(?:[/\\]{2}|[a-z][a-z0-9+.-]*:)/.test(urlText(value));
 }
 
 /** Remove active authored markup using parse5's decoded attribute values and
@@ -147,7 +160,8 @@ export function sanitizeDesignFrameMarkup(source: string): string {
         name.startsWith("on") ||
         name === "srcdoc" ||
         (urlAttributes.has(name) && activeUrl(attribute.value));
-      if (!dangerous) continue;
+      const away = !dangerous && name === "href" && leavesDesign(element.tagName, attribute.value);
+      if (!dangerous && !away) continue;
       // parse5 decodes namespace-qualified attributes (`xlink:href`) to
       // name="href", prefix="xlink", while its location map retains the raw
       // qualified spelling. Check that spelling first so active SVG links are
@@ -158,6 +172,10 @@ export function sanitizeDesignFrameMarkup(source: string): string {
       const attributeLocation =
         location?.attrs?.[qualifiedName] ?? location?.attrs?.[attribute.name];
       if (!attributeLocation) continue;
+      if (away) {
+        edits.push({ start: attributeLocation.startOffset, end: attributeLocation.endOffset, text: `${qualifiedName}="${LINK_IN_FRAME}"` });
+        continue;
+      }
       edits.push({
         start: attributeRemovalStart(source, attributeLocation.startOffset),
         end: attributeLocation.endOffset,

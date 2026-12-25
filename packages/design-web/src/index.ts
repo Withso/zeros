@@ -4,6 +4,7 @@ export * from "./component-overrides";
 export * from "./component-slots";
 export * from "./css";
 export * from "./html";
+export * from "./link-address";
 export * from "./model";
 export * from "./playwright";
 export * from "./revision";
