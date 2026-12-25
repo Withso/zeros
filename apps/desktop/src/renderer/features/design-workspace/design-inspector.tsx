@@ -4028,8 +4028,9 @@ export const DesignInspector = React.memo(function DesignInspector({
           </Tooltip>
         ) : null}
       </DesignSelectionHeader>
-      {/* The frame's findings: one quiet row, not a chip beside the name. */}
-      {!playing && frame && workspaceId && folder ? (
+      {/* The frame's findings: one quiet row, not a chip beside the name. The
+       * small card leaves them to the full panel and ⌘K. */}
+      {!playing && !card && frame && workspaceId && folder ? (
         <DesignFrameLintBadge
           title={frame.title}
           violations={frameFindings}

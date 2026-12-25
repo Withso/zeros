@@ -1185,6 +1185,21 @@
     translate var(--duration-base) var(--ease-standard);
 }
 
+/* The warnings stand where the full panel would, above the bar. */
+.zd-design-card[data-design-card="warnings"] {
+  top: 52px;
+  right: 8px;
+  left: auto;
+  width: 280px;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 116px);
+}
+
+.zd-design-warnings {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .zd-design-card[data-aside] {
   opacity: 0;
   pointer-events: none;

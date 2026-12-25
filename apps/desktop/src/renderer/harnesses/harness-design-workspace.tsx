@@ -535,7 +535,7 @@ const STYLE_ORIGINS_HOME_SOURCE = `<!doctype html>
   <body>
     <main data-oid="home-main" data-zeros-frame-root>
       <div data-oid="home-send" class="btn btn--primary h-7 px-2.5 gap-1.5 composer-send" style="border-radius: 8px"><span data-oid="home-send-label">Send</span></div>
-      <div data-oid="home-cancel" class="btn"><span data-oid="home-cancel-label">Cancel</span></div>
+      <div data-oid="home-services" class="btn"><span data-oid="home-cancel-label">Cancel</span></div>
       <div data-oid="home-retry" class="btn legacy"><span data-oid="home-retry-label">Retry</span></div>
       <div data-oid="home-badge" class="btn missing"><span data-oid="home-badge-label">Badge</span></div>
       <p data-oid="home-note" style="margin: 0">This text takes its colour from the page.</p>
@@ -824,6 +824,16 @@ async function main() {
     });
   };
   retainMeasurementScope(workspacePath);
+  const pageWarnings = ([
+    ["contrast", "warning", "home.html", "home-copy", "Text contrast is 3.10:1; this text needs at least 4.5:1.", "Use a darker text color or a lighter background."],
+    ["contrast", "warning", "home.html", "home-services", "Text contrast is 2.80:1; this text needs at least 4.5:1.", "Use a darker text color or a lighter background."],
+    ["literal-token-value", "warning", "home.html", "home-action", "Write var(--ink) instead of the literal colour “black” (line 12).", "Use the token."],
+    ["contrast", "warning", "pricing.html", "pricing-start-copy", "Text contrast is 3.90:1; this text needs at least 4.5:1.", "Use a lighter text color or a darker background."],
+    ["contrast", "warning", "pricing.html", "pricing-scale-copy", "Text contrast is 3.20:1; this text needs at least 4.5:1.", "Use a lighter text color or a darker background."],
+    ["contrast", "warning", "pricing.html", "pricing-custom-copy", "Text contrast is 3.90:1; this text needs at least 4.5:1.", "Use a lighter text color or a darker background."],
+    ["unknown-token", "error", "pricing.html", "pricing-custom", "--plan-edge isn’t declared in this frame or in tokens.css.", "Declare --plan-edge or use an existing token."],
+  ] as const).map(([ruleId, severity, file, oid, message, fix], index) => ({ ruleId, severity, file, oid, message, fix, line: index + 12, column: 1 }));
+  const showsPageWarnings = new URLSearchParams(window.location.search).has("warnings");
   const reviewFindings = Array.from({ length: 95 }, (_, index) => ({
     ruleId: "spacing-scale" as const,
     severity: "warning" as const,
@@ -959,7 +969,7 @@ async function main() {
     lint: {
       workspacePath,
       checkedFiles: ["home.html", "pricing.html"],
-      violations: reviewFindings,
+      violations: showsPageWarnings ? pageWarnings : reviewFindings,
       healedOids: 0,
     },
   });
@@ -3067,8 +3077,9 @@ async function main() {
                 column: 1,
               }))
           : [];
-        const warnings =
-          runtimeWarnings.length > 0
+        const warnings = showsPageWarnings
+          ? pageWarnings.filter(({ file }) => file === frame)
+          : runtimeWarnings.length > 0
             ? runtimeWarnings
             : [
                 {

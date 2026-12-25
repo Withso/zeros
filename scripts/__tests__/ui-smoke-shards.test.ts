@@ -92,6 +92,7 @@ const originalOrder = [
   "design-arrow-order",
   "design-corners",
   "design-bar",
+  "design-warnings",
   "design-camera",
   "design-preview",
   "design-gpu-canvas",

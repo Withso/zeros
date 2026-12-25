@@ -11,6 +11,7 @@ import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { designFrameDisplayName, designRuntimeLayerLabel, type DesignLayerLabel } from "./design-layer-label";
 import { designFrameLayerChildren } from "./design-layer-tree";
 import type { DesignCodeTarget } from "./design-show-code";
+import { designWarningsShown, toggleDesignWarnings } from "./state/design-cards";
 import { designSelectableLayerTree } from "./state/design-component-bindings";
 import { designLayerDisplayName } from "./state/design-component-parts";
 import { designFrameViews, designPresentedFrame, type DesignFrameView } from "./state/design-frame-view";
@@ -137,6 +138,28 @@ interface DesignPaletteOwner {
   openDesignSystem: (() => void) | null;
 }
 
+interface DesignPlaceOwner { workspaceId: string; folder: string; zoomActions: RefObject<DesignCanvasZoomActions | null> }
+
+const pageWith = (workspaceId: string, file: string) =>
+  designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.pages?.find((page) => page.frameFiles.includes(file))?.id;
+
+/** Selects a frame and brings it into view, on its page. */
+export async function showDesignFrame({ workspaceId, folder, zoomActions }: DesignPlaceOwner, file: string): Promise<void> {
+  zoomActions.current?.revealFrames?.({ files: [file], pageId: pageWith(workspaceId, file) });
+  await selectDesignTargets({ workspaceId, folder, targets: [{ frame: file }] });
+}
+
+/** Its place is known once it is selected: a long frame in view may hide it. */
+export async function showDesignLayer({ workspaceId, folder, zoomActions }: DesignPlaceOwner, file: string, nodeId: string): Promise<void> {
+  // Only the open page's layers can be selected.
+  const pageId = pageWith(workspaceId, file);
+  if (pageId && pageId !== designWorkspaceView(workspaceId).activePageId) zoomActions.current?.revealFrames?.({ files: [file], pageId });
+  const details = await selectDesignTargets({ workspaceId, folder, targets: [{ frame: file, nodeId }] });
+  const rect = details?.[0]?.rect;
+  const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).find((candidate) => candidate.file === file);
+  if (rect && frame) zoomActions.current?.revealFrames?.({ files: [], rects: [{ ...rect, x: frame.x + rect.x, y: frame.y + rect.y }] });
+}
+
 /** The canvas in view answers ⌘K; a hidden one is never asked. */
 export function useDesignPalette(on: boolean, input: Omit<DesignPaletteOwner, "workspaceId" | "folder"> & { workspaceId: string | null; folder: string | null }): void {
   const ref = useRef(input as DesignPaletteOwner);
@@ -152,7 +175,6 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
   const pageOf = new Map(pages.flatMap((page) => page.frameFiles.map((file) => [file, page] as const)));
   const runtime = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames;
   const mainTitle = (file: string) => byFile.get(file)?.title;
-  const reveal = (target: Parameters<NonNullable<DesignCanvasZoomActions["revealFrames"]>>[0]) => zoomActions.current?.revealFrames?.(target);
 
   const targets = view.selectedTargets, target = targets[0], targetFrame = target && byFile.get(target.frame);
   const node = target?.nodeId ? runtime?.[target.frame]?.detailsByNode[target.nodeId] : undefined;
@@ -182,41 +204,35 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
     keywords: ["create", "reuse", "variant"], run: () => askAgent(designCreateComponentBrief(candidate)) });
   if (openDesignSystem) entries.push({ id: "design:system", group: "This page", label: "Design system", icon: "command", first: false,
     keywords: ["tokens", "fonts", "components", "colors"], run: openDesignSystem });
+  const onPage = new Set((pages.find(({ id }) => id === view.activePageId)?.frameFiles) ?? byFile.keys());
+  const warnings = (snapshot?.lint?.violations ?? []).filter(({ file }) => onPage.has(file)), warningsShown = designWarningsShown(workspaceId);
+  if (warnings.length || warningsShown) entries.push({ id: "design:warnings", group: "This page", label: warningsShown ? "Hide the warnings" : "Show the warnings",
+    detail: String(warnings.length), icon: "command", first: false, keywords: ["errors", "problems", "check", "lint", "review", "fix"],
+    run: () => { viewport.current?.focus({ preventScroll: true }); toggleDesignWarnings(workspaceId); } });
   // One group each: what is selected, then its page.
   entries.sort((a, b) => Number(a.group !== selected) - Number(b.group !== selected));
 
-  const showFrame = (file: string) => {
+  const place = { workspaceId, folder, zoomActions };
+  const go = (way: () => Promise<void>) => {
     viewport.current?.focus({ preventScroll: true });
-    reveal({ files: [file], pageId: pageOf.get(file)?.id });
-    return selectDesignTargets({ workspaceId, folder, targets: [{ frame: file }] });
-  };
-  // Its place is known once it is selected: a long frame in view may hide it.
-  const showLayer = async (file: string, nodeId: string) => {
-    viewport.current?.focus({ preventScroll: true });
-    // Only the open page's layers can be selected.
-    const pageId = pageOf.get(file)?.id;
-    if (pageId && pageId !== designWorkspaceView(workspaceId).activePageId) reveal({ files: [file], pageId });
-    const details = await selectDesignTargets({ workspaceId, folder, targets: [{ frame: file, nodeId }] });
-    const rect = details?.[0]?.rect;
-    const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data).find((candidate) => candidate.file === file);
-    if (rect && frame) reveal({ files: [], rects: [{ ...rect, x: frame.x + rect.x, y: frame.y + rect.y }] });
+    void way().catch(() => {});
   };
 
   for (const page of pages) if (page.id !== view.activePageId) entries.push({
     id: `design-page:${encodeURIComponent(page.id)}`, group: "Pages", label: page.title, icon: "page", first: false,
-    run: () => reveal({ files: [], pageId: page.id }),
+    run: () => zoomActions.current?.revealFrames?.({ files: [], pageId: page.id }),
   });
   for (const frame of frames) {
     const page = pageOf.get(frame.file);
     entries.push({
       id: `design-frame:${encodeURIComponent(frame.file)}`, group: "Frames", label: designFrameDisplayName(frame), first: false,
       detail: pages.length > 1 ? page?.title : undefined, icon: "component" in frame && frame.component ? "component" : frame.kind === "text" ? "text" : "frame",
-      run: () => void showFrame(frame.file).catch(() => {}),
+      run: () => go(() => showDesignFrame(place, frame.file)),
     });
   }
   for (const { frame, id, name, words, icon } of designNamedLayers(frames, (file) => runtime?.[file]?.snapshot, mainTitle)) entries.push({
     id: `design-layer:${encodeURIComponent(frame.file)}:${encodeURIComponent(id)}`, group: "Layers", label: name, detail: designFrameDisplayName(frame), icon, first: false, wordsOnly: true, keywords: words ? [words] : undefined,
-    run: () => void showLayer(frame.file, id).catch(() => {}),
+    run: () => go(() => showDesignLayer(place, frame.file, id)),
   });
   const focus = document.activeElement;
   return { entries, focused: !focus || focus === document.body || !!viewport.current?.closest("[data-design-workspace-surface]")?.contains(focus),

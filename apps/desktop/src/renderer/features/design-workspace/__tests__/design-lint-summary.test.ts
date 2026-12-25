@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   blockingDesignLintReason,
+  designFindingsLabel,
   designLintFindingsByFrame,
+  designPageWarnings,
   frameBlockingDesignLintErrors,
   groupDesignLintViolations,
   lintReviewBadgeLabel,
@@ -100,5 +102,21 @@ describe("design lint review summary", () => {
         column: 3,
       }),
     ).toBe("checkout.html:14 · component-invalid");
+  });
+
+  it("says each problem of a frame once, errors first, and leaves other pages out", () => {
+    const finding = (ruleId: string, file: string, oid?: string, severity: "error" | "warning" = "warning") =>
+      ({ ruleId, severity, message: `Only ${oid ?? "it"}.`, fix: "Do this.", file, line: 1, column: 1, ...(oid ? { oid } : {}) });
+    const all = [finding("contrast", "home.html", "a"), finding("contrast", "home.html", "b"), finding("contrast", "home.html", "b"),
+      finding("contrast", "other-page.html", "x"), finding("contrast", "plans.html", "c"), finding("a-newer-rule", "home.html"),
+      finding("unknown-token", "plans.html", "d", "error")];
+    const warnings = designPageWarnings(all, ["home.html", "plans.html"]);
+    expect(warnings.map(({ title, file, layers, detail }) => [title, file, layers.join(), detail])).toEqual([
+      ["This token doesn’t exist", "plans.html", "d", "Only d."],
+      ["Text is hard to read", "home.html", "a,b", "Do this."],
+      ["a-newer-rule", "home.html", "", "Only it."],
+      ["Text is hard to read", "plans.html", "c", "Only c."],
+    ]);
+    expect(designFindingsLabel(warnings.flatMap(({ findings }) => findings))).toBe("1 error and 5 warnings");
   });
 });

@@ -31,7 +31,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { designSelectPage, type DesignCanvasFrameWire } from "../../platform/git";
+import { designSelectPage, type DesignCanvasFrameWire, type DesignLintViolationWire } from "../../platform/git";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { toast } from "../../shared/ui/primitives";
 import { clearWorkspaceSettling } from "../../state/pending-workspaces";
@@ -70,6 +70,7 @@ import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./desig
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
 import { DesignStyleCardPlace } from "./design-style-card-place";
+import { DesignWarningsCard } from "./design-warnings-card";
 import { bringDesignPanelsBack, designOnlyCanvas, setDesignOnlyCanvas, toggleDesignFullPanel, useDesignCard, useDesignOnlyCanvas } from "./state/design-cards";
 import { useInternalFeatureActive } from "../settings/internal-features";
 import type { DesignRuntimeTreeNode } from "@zeros/protocol/design-runtime";
@@ -100,6 +101,7 @@ function isDesignTreeSelection(target: EventTarget | null): boolean {
  * view never start, or wait on, saved-source editing. */
 const SAVED_EDITING_EXEMPT = "[data-design-agent-activity], [data-design-system-view]";
 const NO_TARGETS: readonly DesignSelectionTarget[] = [];
+const NO_VIOLATIONS: readonly DesignLintViolationWire[] = [];
 
 export function DesignWorkspaceColumn({
   workspace,
@@ -694,6 +696,10 @@ export function DesignWorkspaceColumn({
             )}
           </DesignLayersCard>
           <DesignStyleCardPlace {...cardSurface} />
+          {folder ? (
+            <DesignWarningsCard {...cardSurface} folder={folder} directory={loadedDirectory ?? ""} frames={designFrameViews(pageSnapshot)}
+              violations={pageSnapshot?.lint?.violations ?? NO_VIOLATIONS} onAskAgent={askAgent} />
+          ) : null}
         </>
       )}
       overlay={designSystemOpen ? (

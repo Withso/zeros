@@ -163,7 +163,7 @@ export function DesignDirectoryPill({
         </IconButton>
       </Tooltip>}
       <DesignPanelToggle workspaceId={workspaceId} panelVisible={panelVisible} active={active}
-        findings={findings} onTogglePanel={onTogglePanel} />
+        findings={corners ? undefined : findings} onTogglePanel={onTogglePanel} />
     </>
   );
   // The toolbar slot sits outside the Design surface, so the header names

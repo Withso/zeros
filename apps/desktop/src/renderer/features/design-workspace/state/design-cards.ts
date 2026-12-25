@@ -13,8 +13,8 @@ export interface DesignCardState { readonly frame: string | null }
 
 type OpenCards = Partial<Record<DesignCardKind, DesignCardState>>;
 
-const useDesignCardStore = create<{ byWorkspace: Readonly<Record<string, OpenCards>>; aroundOpen: boolean; onlyCanvas: string | null }>(() =>
-  ({ byWorkspace: {}, aroundOpen: true, onlyCanvas: null }));
+const useDesignCardStore = create<{ byWorkspace: Readonly<Record<string, OpenCards>>; aroundOpen: boolean; onlyCanvas: string | null; warnings: string | null }>(() =>
+  ({ byWorkspace: {}, aroundOpen: true, onlyCanvas: null, warnings: null }));
 
 /** Whether everything around the design is put away. What was open stays so. */
 export const useDesignOnlyCanvas = (workspaceId: string | null): boolean =>
@@ -28,6 +28,27 @@ export function bringDesignPanelsBack(workspaceId: string): boolean {
   const away = designOnlyCanvas(workspaceId);
   if (away) setDesignOnlyCanvas(workspaceId, false);
   return away;
+}
+
+/** Whether the warnings of the page are asked for. The full panel stands at the
+ * same place and goes first. */
+export function useDesignWarningsShown(workspaceId: string | null): boolean {
+  const asked = useDesignCardStore((state) => workspaceId !== null && state.warnings === workspaceId);
+  const panel = useDesignWorkspaceUiStore((state) => !!workspaceId && state.byWorkspace[workspaceId]?.propertiesOpen === true);
+  const away = useDesignOnlyCanvas(workspaceId);
+  return asked && !panel && !away;
+}
+export const designWarningsShown = (workspaceId: string): boolean =>
+  useDesignCardStore.getState().warnings === workspaceId && !designWorkspaceView(workspaceId).propertiesOpen && !designOnlyCanvas(workspaceId);
+
+export function toggleDesignWarnings(workspaceId: string): void {
+  if (designWarningsShown(workspaceId)) {
+    useDesignCardStore.setState({ warnings: null });
+    return;
+  }
+  bringDesignPanelsBack(workspaceId);
+  useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: false });
+  useDesignCardStore.setState({ warnings: workspaceId });
 }
 
 /** The rows of the layer around, at the end of every style card. Folded once,
@@ -85,6 +106,7 @@ export function closeDesignCard(workspaceId: string, kind: DesignCardKind): void
 export function forgetDesignCards(workspaceId: string): void {
   useDesignCardStore.setState(({ byWorkspace: { [workspaceId]: closed, ...byWorkspace } }) => closed ? { byWorkspace } : {});
   bringDesignPanelsBack(workspaceId);
+  if (useDesignCardStore.getState().warnings === workspaceId) useDesignCardStore.setState({ warnings: null });
 }
 
 /** Closes the card a person sees, else opens one for the frame at hand. */
