@@ -37,9 +37,9 @@ interface Page { source: string; layers: readonly DesignFrameLayer[]; ids: Reado
 interface Written { open: string; words?: string }
 interface Touch { file: string; id?: string; kind: DesignTouch["kind"]; name?: string; from?: DesignPlace }
 
-/** The frames one change works on, as text. Nothing is read or saved here. An
- * edit lands whole or throws and leaves every frame as it was. Addresses mean
- * the frames as they came, or what an earlier edit added. */
+/** The frames one change works on, as text. Nothing is read or saved here. A
+ * new frame or an edit lands whole, or throws and leaves every frame as it was.
+ * Addresses mean the frames as they came, or what this change added before. */
 export class DesignFrameDraft {
   private sources: Map<string, string>;
   private touches = new Map<string, Touch>();
@@ -47,6 +47,8 @@ export class DesignFrameDraft {
    * frame is not read again for each of them. */
   private written = new Map<string, ReadonlyMap<string, Written>>();
   private readonly came: ReadonlyMap<string, string>;
+  /** New frames, as this change made them. Edits of them can follow. */
+  private readonly made = new Map<string, string>();
   private readonly keys = new Map<string, ReadonlyMap<string, string>>();
   private readonly pages = new Map<string, Page>();
   private readonly skipped = new Map<string, Set<string>>();
@@ -75,14 +77,33 @@ export class DesignFrameDraft {
   }
 
   edit(target: DesignPlace, edit: DesignFrameEdit): void {
+    try {
+      this.whole(() => this.apply(target, edit));
+    } catch (error) {
+      for (const html of [edit.html, edit.insert?.html]) if (html) this.skip(target.file, html);
+      throw error;
+    }
+  }
+
+  /** Adds a frame: `page` as it is, or with markup or a copy of a layer in it. */
+  create(file: string, page: string, content?: string | DesignPlace): void {
+    this.whole(() => {
+      this.write(file, page);
+      if (typeof content === "string") this.place(file, DESIGN_DOCUMENT_BODY_ID, "end", content);
+      else if (content) this.carry(content.file, this.layerId(content), file, DESIGN_DOCUMENT_BODY_ID, "end");
+      this.touch(file, DESIGN_DOCUMENT_BODY_ID, "created");
+      this.made.set(file, this.source(file));
+    });
+  }
+
+  private whole(run: () => void): void {
     const sources = new Map(this.sources), touches = new Map(this.touches), written = new Map(this.written);
     try {
-      this.apply(target, edit);
+      run();
     } catch (error) {
       this.sources = sources;
       this.touches = touches;
       this.written = written;
-      for (const html of [edit.html, edit.insert?.html]) if (html) this.skip(target.file, html);
       if (error instanceof DesignAgentToolError) throw error;
       throw new DesignAgentToolError("invalid", undefined, refusal(error));
     }
@@ -94,6 +115,14 @@ export class DesignFrameDraft {
     const ids = this.skipped.get(file) ?? new Set();
     for (const element of elementsIn(parseFragment(html))) ids.add(attribute(element, "data-oid") ?? "");
     this.skipped.set(file, ids);
+  }
+
+  /** The frames that are not as they came. A new one has nothing before. */
+  changed(): { file: string; before: string | null; after: string }[] {
+    return [...this.sources.keys()].flatMap(file => {
+      const before = this.came.get(file) ?? null, after = this.source(file);
+      return after === before ? [] : [{ file, before, after }];
+    });
   }
 
   /** Everything the edits did, with the addresses it has now. */
@@ -245,17 +274,21 @@ export class DesignFrameDraft {
     this.touch(file, id, "moved");
   }
 
-  private moveAcross(from: string, id: string, to: string, target: string, at: Side): void {
-    const before = this.source(from);
+  /** Copies a layer into another frame, with the styles it needs there. */
+  private carry(from: string, id: string, to: string, target: string, at: Side): DesignFrameLayer {
     const own = new Set([id, ...[...this.below(from, id)].map(layer => layer.renderId)]);
-    const source = healDesignHtmlIdentities(before, { native: true, only: own }).source;
+    const source = healDesignHtmlIdentities(this.source(from), { native: true, only: own }).source;
     assertDesignRelocationSource(source, id, this.components);
     const span = findLayer(source, id).sourceCodeLocation!;
-    const markup = rebaseDesignHtmlReferences(withoutSlot(source, id), from, to, { strict: true });
-    this.remove(from, id);
-    const [moved] = this.place(to, target, at, markup, false);
-    if (!moved) throw new Error(ELSEWHERE);
+    const [copy] = this.place(to, target, at, rebaseDesignHtmlReferences(withoutSlot(source, id), from, to, { strict: true }), false);
+    if (!copy) throw new Error(ELSEWHERE);
     this.write(to, carryDesignStyles(parse(source, { sourceCodeLocationInfo: true }), source, from, [span], this.source(to), to, assertSafeDesignHtmlFragment));
+    return copy;
+  }
+
+  private moveAcross(from: string, id: string, to: string, target: string, at: Side): void {
+    const moved = this.carry(from, id, to, target, at);
+    this.remove(from, id);
     const known = this.touches.get(`${from}\0${id}`);
     this.touches.delete(`${from}\0${id}`);
     this.touch(to, moved.renderId, known?.kind === "created" ? "created" : "moved", undefined, known?.from ?? this.keyBefore(from, id));
@@ -277,6 +310,8 @@ export class DesignFrameDraft {
     const layer = id === DESIGN_DOCUMENT_BODY_ID ? undefined : id;
     const key = `${file}\0${layer ?? ""}`;
     const known = this.touches.get(key);
+    // A new frame speaks for all that is in it, but not for a layer that came from elsewhere.
+    if (!known && !from && layer !== undefined && this.touches.get(`${file}\0`)?.kind === "created") return;
     if (known?.kind === "created" && kind === "removed") this.touches.delete(key);
     else if (known && RANK[known.kind] >= RANK[kind]) return;
     else this.touches.set(key, { file, ...(layer === undefined ? {} : { id: layer }), kind, ...(name === undefined ? {} : { name }), ...(from ?? known?.from ? { from: from ?? known!.from! } : {}) });
@@ -298,7 +333,7 @@ export class DesignFrameDraft {
   private idsBefore(file: string): ReadonlyMap<string, string> {
     let ids = this.keys.get(file);
     if (!ids) {
-      const came = this.came.get(file) ?? "";
+      const came = this.came.get(file) ?? this.made.get(file) ?? "";
       const layers = this.sources.get(file) === came ? this.page(file).layers : designFrameLayers(came);
       this.keys.set(file, ids = new Map(layers.map(layer => [layer.key, layer.renderId])));
     }

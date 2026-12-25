@@ -529,7 +529,7 @@ export function assertDesignNodeId(value: string): string {
   return nodeId;
 }
 
-function rewriteFrameTitleSource(source: string, title: string): string {
+export function rewriteFrameTitleSource(source: string, title: string): string {
   const document = parse(source, { sourceCodeLocationInfo: true });
   const edits: Array<{ start: number; end: number; text: string }> = [];
   for (const { element } of elementRecords(document)) {

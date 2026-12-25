@@ -30,6 +30,11 @@ export class DesignAgentMemory {
     return sight;
   }
 
+  /** This frame is another one now, or none. */
+  forget(folder: DesignAgentFolder, file: string): void {
+    this.frames.delete(path.join(folder.checkout.root, folder.directory, file));
+  }
+
   /** The latest frames that fit, and always the last one. */
   trim(): void {
     let size = 0;

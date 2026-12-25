@@ -212,3 +212,18 @@ it("takes the parts of a drawing", () => {
   const source = page('<svg data-oid="icon" viewBox="0 0 8 8"><g data-oid="g"></g></svg>');
   expect(body(edited(source, "g", { insert: { html: '<path data-oid="line" d="M0 0h8"/>', at: "end" } }))).toBe('<svg data-oid="icon" viewBox="0 0 8 8"><g data-oid="g"><path data-oid="line" d="M0 0h8"/></g></svg>');
 });
+
+it("adds a frame, and lets the same change fill it", () => {
+  const change = draft(), made = "landing/new.html";
+  const refusedFrame = () => { try { change.create(made, page(""), "<div>"); } catch (error) { return (error as { code?: string }).code; } return null; };
+  expect(refusedFrame()).toBe("invalid");
+  expect(() => change.source(made)).toThrow();
+  change.create(made, page("\n"), '<main data-oid="shell"><p>Words</p></main>');
+  change.edit(at("title"), { move: { to: at("shell", made), at: "start" } });
+  change.edit(at("shell", made), { insert: { html: '<a data-oid="more">More</a>', at: "end" } });
+  change.edit(at("more", made), { text: "Less" });
+  expect(body(change.source(made))).toMatch(/<main data-oid="shell"><h1 data-oid="title"[^>]*>Build today<\/h1><p[^>]*>Words<\/p><a data-oid="more">Less<\/a><\/main>/);
+  // The new frame speaks for what is in it. What came from elsewhere is news of its own.
+  expect(change.touched()).toEqual([{ file: made, kind: "created" }, { ...at("title", made), was: at("title"), kind: "moved", name: "Build today" }]);
+  expect(change.changed().map(({ file, before }) => [file, before])).toEqual([[FILE, HOME], [made, null]]);
+});
