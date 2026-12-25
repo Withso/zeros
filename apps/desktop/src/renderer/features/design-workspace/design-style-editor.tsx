@@ -42,7 +42,9 @@ import {
 } from "./design-addable-sections";
 import { DesignAutoLayoutControls } from "./design-auto-layout-controls";
 import { designAutoLayoutFlow } from "./design-auto-layout-values";
+import { useOfferedDesignCommands } from "./state/design-offered-commands";
 import {
+  designArrangeCommands,
   DesignArrangeRows,
   DesignLayoutArrangeMenu,
   DesignPositionRows,
@@ -367,6 +369,10 @@ export function DesignStyleEditor({
       }),
     );
   };
+  useOfferedDesignCommands(form !== false && active && !disabled && !only, () =>
+    designArrangeCommands({ details, layoutParents, frameSelected }).map(({ label, action }) => ({
+      id: `arrange-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, label, selection: true, keywords: ["arrange", "position"], run: () => layoutAction(action),
+    })));
   const layoutProps = {
     boundSize, details, livePreviewOwner, renderField, disabled, active, frameSelected, componentMainSelected, layoutParents, selectionCount,
     onAction: layoutAction,

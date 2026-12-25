@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import { revealDesignLayerPath } from "./design-layer-disclosure";
+import { foldDesignFrames, revealDesignLayerPath } from "./design-layer-disclosure";
 import { designWorkspaceView, hasDesignSelection, useDesignWorkspaceUiStore, type DesignWorkspaceViewState } from "./design-workspace-ui";
 
 export type DesignCardKind = "layers" | "style";
@@ -109,16 +109,18 @@ export function forgetDesignCards(workspaceId: string): void {
   if (useDesignCardStore.getState().warnings === workspaceId) useDesignCardStore.setState({ warnings: null });
 }
 
-/** Closes the card a person sees, else opens one for the frame at hand. */
-export function toggleDesignLayersCard(workspaceId: string): void {
+/** Closes the card a person sees, else opens one for the frame at hand, or with
+ * every frame of the page as one row each. */
+export function toggleDesignLayersCard(workspaceId: string, pageFrames: readonly string[] = []): void {
   const back = bringDesignPanelsBack(workspaceId);
   if (seen(workspaceId, "layers")) {
     if (!back) closeDesignCard(workspaceId, "layers");
     return;
   }
-  const frame = frameAtHand(designWorkspaceView(workspaceId));
+  const frame = frameAtHand(designWorkspaceView(workspaceId)), alone = frame ?? (pageFrames.length === 1 ? pageFrames[0] : null);
   // A frame's own card would otherwise open as one folded row.
-  if (frame) revealDesignLayerPath(workspaceId, frame, []);
+  if (alone) revealDesignLayerPath(workspaceId, alone, []);
+  else foldDesignFrames(workspaceId);
   setCard(workspaceId, "layers", { frame });
 }
 

@@ -203,6 +203,8 @@ import { layerRowKey } from "./design-layer-panel-rows";
 import { startDesignLayoutDrag } from "./design-layout-drag-gesture";
 import { designFramesStacked, designLayersStandFree, designStackShortcut, isDesignStackKey, type DesignStackKey } from "./design-front-and-back";
 import { designLayersAreOrdered, startDesignOrderKeys, type DesignOrderKey, type DesignOrderKeys } from "./design-order-keys";
+import { designSelectionHiding } from "./state/design-hide";
+import { useOfferedDesignCommands } from "./state/design-offered-commands";
 import { designFrameCopyGeometry, presentDesignFrameCopy, startDesignFrameCopy } from "./design-frame-copy-gesture";
 import { handDesignSelectionPresentation } from "./state/design-selection-handoff";
 import { DESIGN_REPARENT_HYSTERESIS_PIXELS, designMovementDelta, designNodeMovementStyles, designNudgeStep } from "./design-movement-geometry";
@@ -6957,9 +6959,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // the tree itself cannot move past.
       const selectionPanel = newDesignTab ? designSelectionPanelShortcut(event) : null;
       const stackKey = newDesignTab ? designStackShortcut(event) : null;
+      // A row of Layers that has the keyboard hides its own layer.
+      const hideKey = newDesignTab && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && matchesShortcutLetter(event, "h");
       const panelShortcutFocus =
         designSurfaceFocused &&
-        (arrowShortcut || toolShortcut || selectionPanel || stackKey || escapeShortcut) &&
+        (arrowShortcut || toolShortcut || selectionPanel || stackKey || hideKey || escapeShortcut) &&
         !panelControlKeepsArrows &&
         !(arrowShortcut && (keyboardTreeFocus || (keyboardSegmentFocus && !event.shiftKey)));
       if (!viewport.contains(document.activeElement) && !panelShortcutFocus) return;
@@ -7152,7 +7156,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.preventDefault();
         // A held value would lose the panel under it.
         if (event.repeat || viewport.hasAttribute(DESIGN_PRESSED)) return;
-        toggleDesignSelectionPanel(workspaceId, selectionPanel);
+        toggleDesignSelectionPanel(workspaceId, selectionPanel, frameViews.map(({ file }) => file));
         // A closed panel cannot keep the focus its own row or field held.
         if (!viewport.contains(document.activeElement)) viewport.focus({ preventScroll: true });
         return;
@@ -7204,6 +7208,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.preventDefault();
         if (event.key === "-") zoomActionsRef.current?.zoomOut();
         else zoomActionsRef.current?.zoomIn();
+        return;
+      }
+      if (hideKey) {
+        const hiding = event.repeat || !workspaceId ? null : designSelectionHiding(workspaceId);
+        if (!hiding) return;
+        event.preventDefault();
+        void hiding.toggle();
         return;
       }
       if (stackKey) {
@@ -9246,6 +9257,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const structureFrame = useDesignRuntimeStore((state) =>
     structurePressed && workspaceId ? state.byWorkspace[workspaceId]?.hoveredFrame ?? null : null);
 
+  useOfferedDesignCommands(newDesignTab && active && !itemsUnavailable, () =>
+    [{ id: "live-page", label: "Add a live page", keywords: ["tool", "browser", "website", "url", "new"], run: () => activateTool("live") }]);
   const menuCandidate = hitStackMenu && newDesignTab && workspaceId ? designComponentCandidate(workspaceId) : null;
 
   const framePresets = activeTool === "frame" ? (
@@ -10127,7 +10140,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           <DesignCanvasMenu open={active && hitStackMenu.workspaceId === workspaceId} anchor={hitStackMenu.anchor}
             frame={hitStackMenu.frame} layers={hitStackMenu.layers} canvas={viewportRef}
             selected={view.selectedTargets.flatMap(({ frame, nodeId }) => nodeId && frame === hitStackMenu.frame.file ? [nodeId] : [])}
-            free={designSelectionStandsFree(hitStackMenu.workspaceId)}
+            free={designSelectionStandsFree(hitStackMenu.workspaceId)} hiding={designSelectionHiding(hitStackMenu.workspaceId)}
             main={mainAction ? { label: mainAction, open: openSelectedMain } : null}
             onClose={() => setHitStackMenu(null)}
             onSelectLayer={(nodeId) => void selectMenuLayer(hitStackMenu.frame, nodeId)}
