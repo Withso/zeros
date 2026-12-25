@@ -65,6 +65,9 @@ export function designGitignoreSource(
   return `${before}${before && !before.endsWith("\n") ? newline : ""}${block}`;
 }
 
+/** A rule outside the managed block still hides Design files from Git. */
+export class DesignFilesIgnoredError extends Error {}
+
 const visibilityChecks = new Map<string, string>();
 
 /** Root rules override global/local excludes, but a nested .gitignore has
@@ -74,6 +77,8 @@ export function assertDesignFilesNotIgnored(
   workspace: string,
   files: string[],
   plannedRootSource?: string,
+  /** `files` are named as after this rename, which has not happened yet. */
+  renamed?: { from: string; to: string },
 ): void {
   if (!existsSync(path.join(workspace, ".git"))) return;
   const ignores = new Set<string>();
@@ -88,13 +93,14 @@ export function assertDesignFilesNotIgnored(
   // Check the prospective root rules with Git before admitting a migration.
   // A private, minimal worktree copies only ignore inputs; no authored file or
   // index is changed to test visibility, including nested rule precedence.
-  if (plannedRootSource !== undefined && plannedRootSource !== readDesignStorageFile(workspace, ".gitignore")) {
+  if (plannedRootSource !== undefined && (renamed || plannedRootSource !== readDesignStorageFile(workspace, ".gitignore"))) {
     const temporary = createPrivateDirectory("zeros-design-ignore-");
     try {
       writeFileSync(path.join(temporary, ".gitignore"), plannedRootSource);
       for (const file of ignores) {
         if (file === ".gitignore") continue;
-        const source = readDesignStorageFile(workspace, file);
+        const source = readDesignStorageFile(workspace,
+          renamed && file.startsWith(`${renamed.to}/`) ? `${renamed.from}${file.slice(renamed.to.length)}` : file);
         if (source !== null) {
           mkdirSync(path.dirname(path.join(temporary, file)), { recursive: true });
           writeFileSync(path.join(temporary, file), source);
@@ -134,7 +140,7 @@ function checkIgnored(workspace: string, files: string[], prefix: string[] = [])
     { input: files.join("\0") + "\0", expectedExitCodes: [1] },
   );
   if (ignored)
-    throw new Error(
+    throw new DesignFilesIgnoredError(
       `Design metadata is still ignored by a conflicting .gitignore: ${ignored.split("\0").filter(Boolean).join(", ")}. Remove the conflicting parent or nested rule before editing Design.`,
     );
 }
