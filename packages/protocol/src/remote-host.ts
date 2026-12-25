@@ -433,7 +433,7 @@ const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = O
     'agent.handoverState': 'own-automation', 'agent.handoverStop': 'own-automation',
     // remote-host-automation.ts
     'hostAutomation.show': 'own-automation', 'hostAutomation.set': 'own-automation',
-    // remote-github.ts. Each names repositories where the host also requires `push-publish`.
+    // remote-host-github.ts. Each names repositories where the host also requires `push-publish`.
     'hostGithub.show': 'own-automation', 'hostGithub.allow': 'own-automation', 'hostGithub.end': 'own-automation',
     // remote-host-spaces.ts
     'hostSpaces.show': 'manage-agents',

@@ -3,7 +3,7 @@ import {
   REMOTE_EXCLUDED_OPERATIONS, type OperationCatalog, type UnsupportedOperation,
 } from "@zeros/protocol/remote-operation-catalog";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
-import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-github";
+import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
