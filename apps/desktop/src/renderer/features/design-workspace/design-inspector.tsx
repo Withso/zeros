@@ -1208,7 +1208,10 @@ export function InspectorEditField({
               }
               const viewport = inspectorCanvasViewport(input);
               input.blur();
-              window.requestAnimationFrame(() => viewport?.focus({ preventScroll: true }));
+              // Not from a field that took the keys in the meantime.
+              window.requestAnimationFrame(() => {
+                if (document.activeElement === document.body) viewport?.focus({ preventScroll: true });
+              });
             }
           }}
         />

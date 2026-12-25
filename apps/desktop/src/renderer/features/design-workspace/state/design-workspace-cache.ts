@@ -1611,10 +1611,10 @@ export function reconcileDesignWorkspaceRuntimeAudit(input: {
     // over that newer state: an invalidation already owns a replacement
     // read, and any other publication gets one fresh read instead.
     if (latest.invalidationVersion !== started.invalidationVersion) return;
-    if (latest.data !== started.data) {
-      const localMutation = pendingLocalMutationByWorkspace.get(
-        input.workspaceId,
-      );
+    // It can also be ahead of a save whose reply still has to bring the painted
+    // document along, which would load that document again.
+    const localMutation = pendingLocalMutationByWorkspace.get(input.workspaceId);
+    if (latest.data !== started.data || localMutation) {
       if (localMutation) localMutation.deferredRefresh = true;
       else designWorkspaceSnapshotCache.invalidate(input.workspaceId);
       return;
