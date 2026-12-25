@@ -4,6 +4,7 @@ import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
 import type Database from "better-sqlite3";
 import { setChatWorkspaceResolver } from "../db/chats";
+import { workspaceNames } from "../db/workspace-names";
 import { getWorkspaceByPath } from "../git/state";
 import { RemoteHostTransport, type ControllerListener } from "../transport/remote-host";
 import { HostAdapter, type HostAgentEvent, type HostDiagnostic, type HostEnginePort } from "./adapter";
@@ -35,6 +36,7 @@ import { recoverHostWorkspaceCreates } from "./recovery";
 import { HostRepositories } from "./repositories";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile, type OpenHostProfile } from "./start";
+import { watchNames } from "./workspace-names";
 import { HostWorkspaceAdmin } from "./workspace-removal";
 import { removePrivateFile } from "./private-file";
 import { HostUpdate } from "./host-update";
@@ -88,6 +90,8 @@ export interface HostServices {
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
   /** Present only on an enrolled host that takes work agents hand over through Zeros. */
   handoverRequests?: { start(): void; stop(): Promise<void> } | null;
+  /** Tells every device that shows a workspace once a name in it moved. */
+  names?(): void;
 }
 
 export interface HostServeSteps<P extends HostServeProfile, S extends HostServices> {
@@ -135,6 +139,7 @@ export interface RunningHost<P extends HostServeProfile, S extends HostServices>
 
 const DEFAULT_EXPIRY_SWEEP_MS = 15_000;
 const DEFAULT_OWNERSHIP_CHECK_MS = 2_000;
+const NAMES_LOOK_MS = 1_000;
 
 /** At once, closing nothing: another volume can be at the profile's path, and nothing on it may be written or removed. */
 function endWithoutProfile(): void {
@@ -217,6 +222,11 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     };
     const ownership = setInterval(checkOwnership, steps.ownershipCheckMs ?? DEFAULT_OWNERSHIP_CHECK_MS);
     ownership.unref?.();
+    const { names } = services;
+    const naming = names && setInterval(() => {
+      try { names(); } catch { /* Looked at again when the engine database answers. */ }
+    }, NAMES_LOOK_MS);
+    naming?.unref?.();
     let stopped = false;
     let stopping: Promise<void> | null = null;
     return {
@@ -231,6 +241,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
           checkOwnership();
           clearInterval(sweep);
           clearInterval(ownership);
+          clearInterval(naming);
           await unwind();
           stopped = true;
         })().finally(() => {
@@ -494,8 +505,11 @@ export function composeHostServices(
     const renewed = directory.onRenewed;
     directory.onRenewed = () => { renewed(); handoverRequests.askNow(); };
   }
+  const names = port instanceof RealHostEnginePort ? watchNames(() => workspaceNames("id"), native => {
+    for (const { nativeWorkspaceId, workspaceId } of bindings.list(options.hostId, options.profileId)) if (nativeWorkspaceId === native) transport.workspaceChanged(workspaceId);
+  }) : undefined;
   return {
-    adapter, transport, controllers, repositories, port, pairings, update,
+    adapter, transport, controllers, repositories, port, pairings, update, names,
     directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
     handoverRequests: handoverRequests || null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),

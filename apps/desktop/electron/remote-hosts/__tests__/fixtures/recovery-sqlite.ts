@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { ensureHostIdentity, openHostStateDb } from "../../../../src/engine/host/host-db";
 import { hostDeviceSigner } from "../../../../src/engine/host/device-key-store";
 import { protectedHostKeys } from "../../../../src/engine/host/protected-host";
+import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../../../../src/engine/db";
 import { openSqlite } from "../../../../src/engine/db/sqlite";
+import { written } from "../../../../src/engine/db/workspace-names";
 
 const local = openSqlite(":memory:");
 const host = openSqlite(":memory:", { hostLedger: true });
@@ -60,7 +62,21 @@ function identity(mode: "provision" | "resume") {
 }
 try {
   assert.equal(identity("provision"), identity("resume"));
+
+  // A computer looks for new names only after a write, its own or another process's.
+  const engine = join(dir, "zeros.db");
+  setZerosDbPathForTesting(engine);
+  openZerosDb().exec("CREATE TABLE probe (n INTEGER)");
+  const before = written();
+  assert.equal(written(), before);
+  openZerosDb().prepare("INSERT INTO probe VALUES (?)").run(1);
+  const own = written();
+  assert.notEqual(own, before);
+  const other = openSqlite(engine);
+  try { other.prepare("INSERT INTO probe VALUES (?)").run(2); } finally { other.close(); }
+  assert.notEqual(written(), own);
 } finally {
+  closeZerosDb();
   unlock.fill(0);
   rmSync(dir, { recursive: true, force: true });
 }
