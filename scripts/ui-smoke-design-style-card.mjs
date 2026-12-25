@@ -185,7 +185,7 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   await card.getByRole("button", { name: "All properties" }).click();
   await expect(panel).toBeVisible();
   await expect(card).toHaveCount(0);
-  check("its button opens the full panel instead", await panel.getByRole("tab").count() > 0);
+  check("its button opens the full panel instead", await panel.locator("input").count() > 0);
   await canvas.focus();
   await page.keyboard.press("Shift+S");
   await shown();
