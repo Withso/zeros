@@ -338,6 +338,15 @@ describe("design selection workflows", () => {
       expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
     });
 
+    it("restores in a frame that shows only its picture and sends no snapshot", () => {
+      duplicate();
+      const asked = beginDesignHistorySelection("workspace-a");
+      setDesignSelectionSnapshotReader(() => ({ frames: [{ ...FRAME, sourceVersion: BEFORE }] }) as never);
+      settleDesignHistorySelection("workspace-a", FRAME.file, asked);
+      setDesignSelectionSnapshotReader(() => undefined);
+      expect(designWorkspaceView("workspace-a").selectedTargets).toEqual([{ frame: FRAME.file, nodeId: "button" }]);
+    });
+
     it("restores only in the frame the history step changed", () => {
       duplicate();
       const asked = beginDesignHistorySelection("workspace-a");
