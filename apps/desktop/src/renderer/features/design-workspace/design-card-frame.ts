@@ -91,11 +91,15 @@ export function followDesignCardFrame(card: DesignCardState, settled: boolean, c
   };
 }
 
+/** Bubbles from a card that is shown again, for what it now covers. */
+export const DESIGN_CARD_SHOWN = "zeros:design-card-shown";
+
 /** Shows a card after it stepped aside; from a key at once. */
 export function showDesignCard(element: HTMLElement): void {
   if (!element.hasAttribute("data-aside")) return;
   element.toggleAttribute("data-instant", designCardMovesAtOnce());
   element.removeAttribute("data-aside");
+  element.dispatchEvent(new CustomEvent(DESIGN_CARD_SHOWN, { bubbles: true }));
 }
 
 export function hideDesignCard(element: HTMLElement): void {

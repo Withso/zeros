@@ -5,6 +5,7 @@ import { measureDesignCanvasInsets, measureDesignFitInsets } from "./design-canv
 import { DesignCanvasRoom } from "./design-canvas-room";
 import { DesignCanvasTools, DesignDrawingTools, DesignFramePresets } from "./design-canvas-controls";
 import { DesignCanvasBar } from "./design-canvas-bar";
+import { DESIGN_CARD_SHOWN } from "./design-card-frame";
 import { LocalDesignOpening } from "./design-opening-frame";
 import {
   DESIGN_CANVAS_INVERSE_ZOOM,
@@ -7574,14 +7575,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   }, []);
 
   // A card can open under a still pointer. The frame hears no leave when its
-  // document is replaced at the same moment, so what covers it ends the hover.
-  const hoverCovered = useLatestCallback((event: PointerEvent) => {
+  // document is replaced at the same moment, and Chromium may tell nobody that
+  // something else is under the pointer. So what covers it ends the hover.
+  const hoverCovered = useLatestCallback((event: Event) => {
     const last = canvasHoverLastRef.current;
-    if (last && event.target instanceof Node && !viewportRef.current?.contains(event.target)) clearCanvasHover(last.frame);
+    const over = last && event.type === DESIGN_CARD_SHOWN ? document.elementFromPoint(last.clientX, last.clientY) : event.target;
+    if (last && over instanceof Node && !viewportRef.current?.contains(over)) clearCanvasHover(last.frame);
   });
   useEffect(() => {
-    window.addEventListener("pointerover", hoverCovered, true);
-    return () => window.removeEventListener("pointerover", hoverCovered, true);
+    for (const type of ["pointerover", DESIGN_CARD_SHOWN]) window.addEventListener(type, hoverCovered, true);
+    return () => { for (const type of ["pointerover", DESIGN_CARD_SHOWN]) window.removeEventListener(type, hoverCovered, true); };
   }, [hoverCovered]);
 
   // Hand outlines nothing: a hover from before it goes at once, with any
