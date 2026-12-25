@@ -1455,10 +1455,10 @@ export class RemoteHostController {
     this.forgetRecord(hostId);
   }
 
-  /** The name that a computer on this Mac has in its person's account. Nobody names one in the app itself. True: it changed. */
-  nameLocal(alias: string, name: string): boolean {
+  /** The name that Zeros lists a computer under. Nobody names one in the app itself. True: it changed. */
+  nameListed(alias: string, name: string): boolean {
     const host = this.deps.store.list().find(entry => entry.pairingAlias === alias);
-    if (host?.carrier !== "local" || host.label === name) return false;
+    if (!host || !name || host.label === name) return false;
     this.deps.store.rename(host.hostId, name);
     return true;
   }
