@@ -11,6 +11,7 @@ import { designFrameRuntime } from "../../platform/bridge/design-frame-runtime";
 import {
   applyDesignEditCached,
   designWorkspaceSnapshotCache,
+  holdDesignHistory,
   prepareDesignMovementFrame,
   transferDesignNodeCached,
 } from "./state/design-workspace-cache";
@@ -879,6 +880,9 @@ export function startDesignLayoutDrag(input: {
       await restore();
       input.failed(error);
     })).finally(resumeBackground);
+    // The save may still wait for the one before it and measure: an undo
+    // pressed meanwhile takes the move back, not the change before it.
+    holdDesignHistory(workspaceId, settled);
     input.saving?.(save, settled);
   };
   event.preventDefault();

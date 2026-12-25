@@ -62,17 +62,17 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   };
   /** Command keeps the drag from snapping, so its way is exact. */
   let pointer;
-  const drag = async (x, y, { release = true, again = false } = {}) => {
+  const drag = async (x, y, { release = true, again = false, exact = true } = {}) => {
     const box = await layer("home-heading").boundingBox();
     const from = again ? pointer : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     pointer = { x: from.x + x, y: from.y + y };
-    await page.keyboard.down("Meta");
+    if (exact) await page.keyboard.down("Meta");
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(from.x + x / 2, from.y + y / 2, { steps: 3 });
     await page.mouse.move(from.x + x, from.y + y, { steps: 3 });
     if (release) await page.mouse.up();
-    await page.keyboard.up("Meta");
+    if (exact) await page.keyboard.up("Meta");
   };
 
   for (const [name, tab] of [["today's tab", ""], ["the new tab", "&newDesignTab&panelClosed"]]) {
@@ -229,4 +229,21 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   await page.keyboard.press("Meta+z");
   await expect.poll(layers).toBe(start);
   check("Undo of a deletion right after a drag brings the layers back where the drag put them", await both("90px", "80px", "40px") && await toasts() === 0);
+
+  // One layer has a drag of its own. Its save waits and measures as well.
+  const order = () => page.evaluate(() => [...new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html").querySelectorAll('[data-oid^="home-"]')]
+    .map(({ dataset }) => dataset.oid).join());
+  for (const again of [false, true]) {
+    await open("&newDesignTab&panelClosed&measureManipulation", 300);
+    const before = await order();
+    await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setSelection(id, "home.html", "home-heading"), ID);
+    await expect(outline("home-heading")).toBeVisible();
+    await height().fill("90");
+    await drag(260, 0, { exact: false });
+    await page.keyboard.press("Meta+z");
+    if (again) await page.keyboard.press("Meta+Shift+z");
+    await page.waitForTimeout(2_000);
+    check(`Undo ${again ? "and Redo " : ""}right after one layer was dragged is about the drag, not the value before it`,
+      (await saved())[0].startsWith("90px/") && (await order() === before) !== again && await toasts() === 0, `${await saved()} ${await order()}`);
+  }
 }
