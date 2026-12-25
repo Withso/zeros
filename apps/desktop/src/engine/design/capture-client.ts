@@ -7,6 +7,8 @@ import {
   DesignCaptureCleanupUnconfirmedError,
   designCaptureReplySchema,
 } from "@zeros/protocol/design-capture";
+import { DESIGN_MEASURE_REPLY_BYTES, designMeasureReplySchema, type designMeasureRequestSchema, type DesignMeasurement } from "@zeros/design-runtime/agent-measure";
+import type { z } from "zod";
 import { assertDesignCapturePng } from "./capture-service";
 import { prepareFrameRenderSource } from "./render-preparation";
 import { readCanvas } from "./document-storage";
@@ -83,6 +85,27 @@ export interface DesignEvidenceRenderer extends DesignHeadlessRenderer {
   ): ReturnType<DesignHeadlessRenderer["render"]>;
 }
 
+async function readBounded(response: Response, limit: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Design capture returned no evidence.");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > limit)
+        throw new Error("Design capture response exceeds its byte limit.");
+      chunks.push(next.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 function waitForCapacity(ms: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
@@ -96,6 +119,54 @@ function waitForCapacity(ms: number, signal: AbortSignal | undefined): Promise<v
     }, ms);
     signal?.addEventListener("abort", abort, { once: true });
   });
+}
+
+/** The host renders one capture at a time and refuses the rest. A canvas
+ * preview may hold the slot for one render, so an explicit capture waits
+ * for it, bounded by the longest render, instead of failing. */
+async function postWhenFree(post: () => Promise<Response>, signal: AbortSignal | undefined): Promise<Response> {
+  let response = await post();
+  for (
+    let delay = 100, deadline = Date.now() + DESIGN_CAPTURE_TIMEOUT_MS;
+    response.status === 429 && Date.now() + delay < deadline;
+    delay = Math.min(delay * 2, 1_000)
+  ) {
+    await response.body?.cancel();
+    await waitForCapacity(delay, signal);
+    response = await post();
+  }
+  return response;
+}
+
+export class DesignBrowserBusyError extends Error {
+  constructor() { super("The browser is busy."); }
+}
+
+/** Where a composed frame's layers are drawn, with its picture when one is
+ * asked for, from this computer's browser host, or null when it has none. */
+export async function measureDesignFrame(
+  input: Omit<z.input<typeof designMeasureRequestSchema>, "version">,
+  requested?: AbortSignal,
+  config: DesignCaptureConfig | null = resolveDesignCaptureConfig(),
+): Promise<DesignMeasurement | null> {
+  if (!config) return null;
+  const signal = designHostSignal(requested);
+  const body = JSON.stringify({ version: 1, ...input });
+  const response = await postWhenFree(() => fetch(`${config.url}/measure`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json" },
+    redirect: "error",
+    // The host ends the work and frees its page when this connection closes.
+    signal: AbortSignal.any([signal, AbortSignal.timeout(DESIGN_CAPTURE_TIMEOUT_MS + 5_000)]),
+    body,
+  }), signal);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw response.status === 429 ? new DesignBrowserBusyError() : new Error("This frame could not be measured.");
+  }
+  const { version: _version, revision, ...measurement } = designMeasureReplySchema.parse(JSON.parse(await readBounded(response, DESIGN_MEASURE_REPLY_BYTES)));
+  if (revision !== input.revision) throw new Error("Another version of this frame was measured.");
+  return measurement;
 }
 
 export function createDesignCaptureRenderer(
@@ -192,19 +263,7 @@ export function createDesignCaptureRenderer(
       if ("error" in outcome) throw outcome.error;
       return outcome.response;
     };
-    let response = await post();
-    // The host renders one capture at a time and refuses the rest. A canvas
-    // preview may hold the slot for one render, so an explicit capture waits
-    // for it, bounded by the longest render, instead of failing.
-    for (
-      let delay = 100, deadline = Date.now() + DESIGN_CAPTURE_TIMEOUT_MS;
-      response.status === 429 && options.capacityRetry !== false && Date.now() + delay < deadline;
-      delay = Math.min(delay * 2, 1_000)
-    ) {
-      await response.body?.cancel();
-      await waitForCapacity(delay, signal);
-      response = await post();
-    }
+    const response = options.capacityRetry === false ? await post() : await postWhenFree(post, signal);
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error(
@@ -213,27 +272,9 @@ export function createDesignCaptureRenderer(
           : "Design capture host is unavailable or could not render this revision.",
       );
     }
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error("Design capture returned no evidence.");
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      for (;;) {
-        const next = await reader.read();
-        if (next.done) break;
-        size += next.value.byteLength;
-        if (size > Math.ceil((DESIGN_CAPTURE_PNG_BYTES * 4) / 3) + 4096)
-          throw new Error("Design capture response exceeds its byte limit.");
-        chunks.push(next.value);
-      }
-    } finally {
-      await reader.cancel().catch(() => {});
-      reader.releaseLock();
-    }
+    const text = await readBounded(response, Math.ceil((DESIGN_CAPTURE_PNG_BYTES * 4) / 3) + 4096);
     signal.throwIfAborted();
-    const reply = designCaptureReplySchema.parse(
-      JSON.parse(Buffer.concat(chunks).toString("utf8")),
-    );
+    const reply = designCaptureReplySchema.parse(JSON.parse(text));
     if (
       reply.revision !== state.revision ||
       reply.width !== raster.width ||

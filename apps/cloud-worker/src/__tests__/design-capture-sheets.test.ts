@@ -42,13 +42,14 @@ it("keeps the browser while a group is drawn and lets it go when nothing is", as
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+/** The color in the middle of a picture, transparent or not. */
+const color = (bytes: Uint8Array) => {
+  const { width, height, channels, pixels } = decodePng(bytes), at = ((height >> 1) * width + (width >> 1)) * channels;
+  return [...pixels.subarray(at, at + channels), ...(channels === 3 ? [255] : [])];
+};
+
 it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("draws each frame of a group at its own size, with its stylesheet, theme and transparency, and nothing from outside", async () => {
   const host = new ChromiumPreview();
-  /** The color in the middle of a picture, transparent or not. */
-  const color = (bytes: Uint8Array) => {
-    const { width, height, channels, pixels } = decodePng(bytes), at = ((height >> 1) * width + (width >> 1)) * channels;
-    return [...pixels.subarray(at, at + channels), ...(channels === 3 ? [255] : [])];
-  };
   const link = `<link rel="stylesheet" href="${designCaptureSheetUrl(hash)}">`;
   const theme = "<style>body{background:rgb(0,0,255)}@media (prefers-color-scheme:dark){body{background:rgb(0,255,0)}}</style>";
   const frame = { viewport: { width: 640, height: 400 }, maxDimension: 128 };
@@ -82,3 +83,19 @@ it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("draws each frame of a 
     await host.dispose();
   }
 }, 30_000);
+
+it.runIf(process.env.ZEROS_TEST_DESIGN_CHROMIUM === "1")("measures a frame's layers at its own size and scheme, with nothing from outside and no scripts", async () => {
+  const host = new ChromiumPreview();
+  const html = document("<style>body{margin:0}main{height:50px;animation:grow 1s infinite}@keyframes grow{to{height:90px}}@media(prefers-color-scheme:dark){main{height:70px}}</style>",
+    '<main data-oid="root"></main><img data-oid="outside" src="https://example.com/a.png" style="display:none"><script>document.body.textContent = ""</script>');
+  const input = { version: 1 as const, revision: "one", html, width: 3000, height: 200, colorScheme: "light" as const };
+  try {
+    expect(await host.measure({ ...input, styles: "root" }, signal)).toMatchObject({ layers: [["root", 0, 0, 3000, 50]], styles: { display: "block" } });
+    expect((await host.measure({ ...input, colorScheme: "dark" }, signal)).layers).toEqual([["root", 0, 0, 3000, 70]]);
+    const { picture } = await host.measure({ ...input, html: html.replace("main{", "main{background:rgb(1,2,3);width:200px;"), picture: { layer: "root", maxSize: 300 } }, signal);
+    expect(picture).toMatchObject({ width: 300, height: 75, scale: 1.5 });
+    expect(color(Buffer.from(picture!.data, "base64"))).toEqual([1, 2, 3, 255]);
+    const { audit } = await host.measure({ ...input, html: html.replace("<main data-oid=\"root\">", "$&Text").replace("main{", "main{color:white;"), audit: true }, signal);
+    expect(audit).toMatchObject([{ ruleId: "contrast", oid: "root", message: expect.stringContaining("1.00:1") }]);
+  } finally { await host.dispose(); }
+});

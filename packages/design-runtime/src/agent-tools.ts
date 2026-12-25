@@ -265,7 +265,13 @@ export const designPictureAnswerSchema = z.object({
   scale: z.number(),
 });
 
-export const designCheckAnswerSchema = z.object({ errors: z.number().int(), warnings: z.number().int(), ...findings });
+export const designCheckAnswerSchema = z.object({
+  errors: z.number().int(),
+  warnings: z.number().int(),
+  ...findings,
+  /** What could not be checked, and why. */
+  note: z.string().optional(),
+});
 
 /** What is there now, by layer and property, where someone else changed it. */
 const conflicts = z.array(z.object({ target: address, property: z.string(), current: z.string().nullable() }));

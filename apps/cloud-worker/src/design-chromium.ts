@@ -7,7 +7,9 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { DESIGN_LIMITS, DESIGN_LAYER_PROPERTIES, DESIGN_RUNTIME_STYLE_PROPERTIES, type DesignLayers, type DesignLayerBox } from "@zeros/protocol/cloud-design";
 import { DESIGN_SURFACE_STATIC_CSS } from "@zeros/protocol/design-surface";
 import { designCaptureSheetDocument, type DesignCaptureSheet } from "@zeros/design-runtime/capture-sheet";
-import type { DesignBatchCaptureRequest, DesignCaptureRequest } from "@zeros/protocol/design-capture";
+import type { DesignMeasurement, DesignMeasureRequest } from "@zeros/design-runtime/agent-measure";
+import { readDesignPage } from "@zeros/design-runtime/agent-page";
+import { DESIGN_STATIC_RENDER_CSS, type DesignBatchCaptureRequest, type DesignCaptureRequest } from "@zeros/protocol/design-capture";
 import { drawDesignSheets } from "./design-capture-sheets";
 import type { PreviewHost, SheetItem } from "./design-preview";
 
@@ -168,6 +170,17 @@ export class ChromiumPreview implements PreviewHost {
     return { bytes: picture.bytes, renderer };
   }
 
+  /** Where a frame's layers are drawn on this machine, with a picture when one is asked for. */
+  async measure(input: DesignMeasureRequest, signal: AbortSignal): Promise<DesignMeasurement> {
+    const { insertDesignHeadMarkup, sanitizeDesignFrameMarkup } = await import("@zeros/design-runtime/source");
+    const html = insertDesignHeadMarkup(sanitizeDesignFrameMarkup(input.html), `<style>${DESIGN_STATIC_RENDER_CSS}</style>`);
+    return this.withBrowser(signal, browser => this.withPage(browser, html, { width: input.width, height: input.height }, 1, signal, false,
+      async page => {
+        const debug = await page.context().newCDPSession(page);
+        return readDesignPage(input, { evaluate: script => page.evaluate(script), debug: (method, params) => debug.send(method, params as never) });
+      }, input.colorScheme));
+  }
+
   async capture(source: string, viewport: { width: number; height: number }, signal: AbortSignal, maxDimension: number = DESIGN_LIMITS.maxEdge) {
     return this.withBrowser(signal, async browser => {
       const scale = Math.min(1, Math.min(maxDimension, DESIGN_LIMITS.maxEdge) / Math.max(viewport.width, viewport.height), Math.sqrt(2_000_000 / (viewport.width * viewport.height)));
@@ -265,11 +278,11 @@ export class ChromiumPreview implements PreviewHost {
   }
 
   private async withPage<T>(browser: Browser, html: string, viewport: { width: number; height: number },
-    scale: number, signal: AbortSignal, sheet: boolean, read: (page: Page) => Promise<T>) {
+    scale: number, signal: AbortSignal, sheet: boolean, read: (page: Page) => Promise<T>, colorScheme: "light" | "dark" = "light") {
     signal.throwIfAborted();
     const context = await browser.newContext({
       viewport, deviceScaleFactor: scale, javaScriptEnabled: false, serviceWorkers: "block",
-      offline: true, acceptDownloads: false, reducedMotion: "reduce",
+      offline: true, acceptDownloads: false, reducedMotion: "reduce", colorScheme,
     });
     const cancel = () => { void context.close().catch(() => {}); };
     signal.addEventListener("abort", cancel, { once: true });

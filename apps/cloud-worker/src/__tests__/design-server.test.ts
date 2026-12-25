@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DESIGN_PREVIEW_JOB_TIMEOUT_MS, designCaptureRasterSize, type DesignBatchCaptureRequest, type DesignThumbnailsReply } from "@zeros/protocol/design-capture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesignEngine } from "../design-server/engine";
 import { configureDesignHost } from "../design-server/host-state";
+import { DESIGN_TOOL_INPUTS } from "@zeros/design-runtime/agent-tools";
 import type { DesignDirectoryChange, DesignDirectoryChangeReply } from "@zeros/design-runtime/directories";
 import { designPreparedFrameKey } from "@zeros/design-runtime/frame-confirm";
 import type { DesignPictureHost } from "../design-server/pictures";
@@ -164,6 +165,7 @@ describe("the desktop Design engine on a VM checkout", () => {
       renderer: vi.fn(async () => "cloud/chromium-1"),
       draw: vi.fn<DesignPictureHost["draw"]>(async () => { throw new Error("Not a group."); }),
       drawBatch: vi.fn<DesignPictureHost["drawBatch"]>(async input => ({ renderer: "cloud/chromium-1", items: input.items.map(picture) })),
+      measure: vi.fn<DesignPictureHost["measure"]>(async () => { throw new Error("Not measured."); }),
     });
     /** Three frames, and the request the canvas sends for them. */
     const page = async () => {
@@ -197,6 +199,60 @@ describe("the desktop Design engine on a VM checkout", () => {
       await start(updated);
       expect((await engine.handle("design.thumbnails.render", request, admission) as DesignThumbnailsReply).pictures).toHaveLength(3);
       expect(updated.drawBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets an agent look at each repository's frames with their real sizes, and without a browser still lists them", async () => {
+      const host = browser(), request = await page();
+      const { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
+      const file = request.frames[0]!.file, source = join(root, directory, file);
+      await writeFile(source, '<!doctype html><html><body><main data-oid="root"><h1 data-oid="title">One</h1></main></body></html>');
+      const look = (input: object, folder = root) => engine.look(DESIGN_TOOL_INPUTS.design_look.parse(input), folder);
+      const target = `${directory}/${file}`;
+      expect((await look({ target })).split("\n").at(-1)).toMatch(/^No sizes: /);
+
+      host.measure.mockResolvedValue({ layers: [["root", 0, 0, 640, 400], ["title", 20, 30, 100, 24]] });
+      await start(host);
+      expect(await look({ target })).toBe([target, " #root main 0,0 640x400 L1", '  #title h1 20,30 100x24 "One" L1'].join("\n"));
+      expect(host.measure).toHaveBeenCalledWith(expect.objectContaining({ width: 640, height: 400 }), expect.anything());
+      // With several repositories agents start in the folder above them.
+      const below = `${basename(root)}/${target}`;
+      expect((await look({ target: below }, dirname(root))).split("\n")[0]).toBe(below);
+      expect((await look({ depth: 1 }, dirname(root)))).toBe(`${basename(root)}/${directory}/ +4`);
+      expect(host.renderer).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets an agent picture a layer with this VM's browser, and says when there is none", async () => {
+      const host = browser(), request = await page();
+      const { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
+      const file = request.frames[0]!.file;
+      await writeFile(join(root, directory, file), '<!doctype html><html><body><h1 data-oid="title">One</h1></body></html>');
+      const target = `${directory}/${file}#title`;
+      const take = () => engine.picture(DESIGN_TOOL_INPUTS.design_picture.parse({ target }), root);
+      await expect(take()).rejects.toMatchObject({ code: "unavailable", target });
+
+      const { bytes } = picture({ id: "one", html: "", viewport: { width: 200, height: 48 }, maxDimension: 200 });
+      const png = bytes.toString("base64");
+      host.measure.mockResolvedValue({ layers: [["title", 20, 30, 100, 24]], picture: { data: png, width: 200, height: 48, scale: 2 } });
+      await start(host);
+      expect(await take()).toEqual({ answer: { target, theme: null, width: 200, height: 48, scale: 2 }, png });
+      expect(host.measure).toHaveBeenCalledWith(expect.objectContaining({ width: 640, height: 400, picture: { layer: "title", maxSize: 1280 } }), expect.anything());
+    });
+
+    it("lets an agent check a frame with this VM's browser, and its file alone without one", async () => {
+      const host = browser(), request = await page();
+      const { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
+      const target = `${directory}/${request.frames[0]!.file}`;
+      await writeFile(join(root, target), '<!doctype html><html><body><h1 data-oid="title" onclick="go()">One</h1></body></html>');
+      const check = async () => {
+        const { errors, warnings, findings, note } = await engine.check(DESIGN_TOOL_INPUTS.design_check.parse({ target }), root);
+        return { errors, warnings, rules: findings.map(({ target, rule }) => `${target} ${rule}`), note };
+      };
+      expect(await check()).toEqual({ errors: 1, warnings: 0, rules: [`${target}#title no-event-handlers`], note: expect.stringContaining("no browser") });
+
+      host.measure.mockResolvedValue({ layers: [], audit: [{ ruleId: "contrast", oid: "title", message: "Too faint.", fix: "Use a darker color." }] });
+      await start(host);
+      expect(await check()).toEqual({ errors: 1, warnings: 1, rules: [`${target}#title no-event-handlers`, `${target}#title contrast`], note: undefined });
+      expect(host.measure).toHaveBeenCalledWith(expect.objectContaining({ width: 640, height: 400, audit: true }), expect.anything());
     });
 
     it("answers large pictures a few at a time, so an edit's answer never waits long behind them", async () => {
