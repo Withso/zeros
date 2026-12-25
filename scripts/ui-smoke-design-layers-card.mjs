@@ -35,6 +35,24 @@ export async function runDesignLayersCardSmoke({ page, check }) {
   };
   const beside = async () => { const [at, of] = [await box(card), await frame()]; return Math.abs(of.x - at.right - 12) < 1 && Math.abs(at.y - of.y) < 1; };
 
+  // The card opens over the frame beside, where the pointer rests.
+  await open("newDesignTab&panelClosed");
+  const pointed = () => page.evaluate(async (id) => {
+    const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
+    return useDesignRuntimeStore.getState().byWorkspace[id].hoveredFrame;
+  }, WORKSPACE);
+  await surface(page, "view", { zoom: 0.3, panX: 500, panY: 96 });
+  await surface(page, "select", { frame: "pricing.html" });
+  await canvas.focus();
+  const home = await frame(), rest = [home.right - 60, home.y + 40];
+  await page.mouse.move(...rest, { steps: 3 });
+  await expect.poll(pointed).toBe("home.html");
+  await page.keyboard.press("l");
+  await shown();
+  await page.waitForTimeout(400);
+  const covered = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest("[data-design-card]"), rest);
+  check("nothing is pointed at below a card", covered && await pointed() === null, `${covered} ${await pointed()}`);
+
   await open("newDesignTab&panelClosed");
   await surface(page, "select", { frame: "home.html" });
   await canvas.focus();
