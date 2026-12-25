@@ -87,3 +87,28 @@ it("lets a person take back what they sent from another device, and nothing of s
   await act(async () => remove[0]!.click());
   expect(act_).toHaveBeenCalledExactlyOnceWith(chatId, { do: "cancel", operationId: "op-1" });
 });
+
+it("goes through a computer's modes in the order of this Mac, without the one that the chat's model lacks", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const target = { hostId: HOST, workspaceId: WORKSPACE }, listeners = new Set<() => void>(), saved: unknown[] = [];
+  const permissionModes = [["default", "Manual"], ["plan", "Plan"], ["accept-edits", "Accept Edits"], ["auto", "Auto"], ["bypass", "Bypass"]].map(([id, name]) => ({ id, name }));
+  const list = { agents: [{ provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], models: [{ id: "claude-haiku-4-5", name: "Claude Haiku 4.5" }], permissionModes }], checkedAt: 1 };
+  let queue = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null, choice: { modeId: "auto", modelId: "claude-haiku-4-5" } };
+  h.bridge = {
+    host: () => ({ name: "studio", grant: { repositories: { web: ["read", "edit", "terminal", "run-agent"] } } }), connected: () => true,
+    rows: { subscribe: () => () => {}, view: () => [{ ...target, repository: { repositoryId: "web", name: "web" } }] },
+    queues: { drafts: new Map<string, string>(), subscribe: (_chat: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }, view: () => queue,
+      choose: async (_chat: string, change: object) => { saved.push(change); queue = { ...queue, choice: { ...queue.choice, ...change } }; for (const listener of [...listeners]) listener(); } },
+    agentLists: { subscribe: () => () => {}, view: () => list, answered: () => true, refresh: async () => {} },
+  };
+  const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); parent.remove(); });
+  await act(async () => root.render(createElement(RemoteChatDock, { surfaceActive: true, chat: { id: remoteScopedId(target, CHAT), folder: remoteWorkspaceKey(target), agentId: "claude", title: "Menu" } as never })));
+  const button = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(element => element.getAttribute("aria-label")?.startsWith("Permission mode: "))!;
+  const mode = () => button().getAttribute("aria-label")!.slice(17), seen = [mode()];
+  // Saved as Auto: shown as what Haiku makes of it, and saved as nothing else until it's pressed.
+  expect([seen, saved]).toEqual([["Accept Edits"], []]);
+  for (let n = 0; n < 4; n++) { await act(async () => button().click()); seen.push(mode()); }
+  expect([seen, saved]).toEqual([["Accept Edits", "Plan", "Bypass", "Manual", "Accept Edits"], ["plan", "bypass", "default", "accept-edits"].map(modeId => ({ modeId }))]);
+});

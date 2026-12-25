@@ -10,6 +10,7 @@ import type { OfferedAgent } from "../agent/agent-model-menu";
 import { catalogModelId, effectiveEffort, effectiveModelSpeed, EFFORT_LABELS, type ModelOption, resolveModelOption } from "../agent/model-catalog";
 import { type ModelConfiguration, resolveModelConfiguration } from "../agent/model-preferences";
 import { DEFAULT_MODEL } from "./remote-chat-words";
+import { coerceModeIdForModel, permissionMenuItems } from "../agent/model-catalog";
 
 /** What the shared model menu and permission button are given for a chat on another computer. */
 
@@ -41,8 +42,26 @@ export function noAgentReady(agents: readonly RemoteAgentRow[], name: string, ma
   return manages ? `${signIn ? "Sign in" : "Install"} an agent on ${name} first.` : `No agent is ready on ${name}. Ask its administrator.`;
 }
 
-/** A host runs a chat nobody chose a mode for in the first one it offers. */
-export const currentRemoteMode = (agent: RemoteAgentRow, { modeId }: RemoteChatChoice) => modeId ?? agent.permissionModes?.[0]?.id ?? null;
+/** What this app offers for an agent on this Mac: `order` for that model, and what it leaves out because the model lacks it. */
+function modesHere(provider: string, modelId: string | null) {
+  const ids = (model: string | null) => permissionMenuItems(provider, model).map(({ modeId }) => modeId), order = ids(modelId);
+  return { order, lacks: new Set(ids(null).filter(id => !order.includes(id))) };
+}
+
+/** A computer's modes as they are shown here: those that both know in this app's order, the others where the computer has them. */
+export function shownModes({ provider, permissionModes = [] }: RemoteAgentRow, modelId: string | null) {
+  const { order, lacks } = modesHere(provider, modelId), offered = permissionModes.filter(({ id }) => !lacks.has(id));
+  const known = offered.filter(({ id }) => order.includes(id)).sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  return offered.map(mode => order.includes(mode.id) ? known.shift()! : mode);
+}
+
+/** A host runs a chat nobody chose a mode for in the first one it offers. One that the model lacks shows as what it is then; the chat keeps it for the next model. */
+export function currentRemoteMode(agent: RemoteAgentRow, { modeId, modelId }: RemoteChatChoice): string | null {
+  const { provider, permissionModes } = agent, mode = modeId ?? permissionModes?.[0]?.id ?? null;
+  if (!mode || !modesHere(provider, modelId).lacks.has(mode)) return mode;
+  const near = coerceModeIdForModel(provider, modelId, mode);
+  return permissionModes?.some(({ id }) => id === near) ? near : mode;
+}
 
 const isEffort = (name: string): name is ChatEffort => Object.hasOwn(EFFORT_LABELS, name);
 /** Nobody knows which model that is, so there is nothing to set for it. */

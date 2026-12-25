@@ -40,6 +40,7 @@ import { CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, sender
 import { remotePromptFits } from "./remote-create";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useManagesAgents } from "./use-machine-page";
+import { shownModes } from "./offered-agents";
 
 type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
 
@@ -314,7 +315,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     return <>
       <ModelPill offered={offered} agentId={agent.provider} initialize={catalog} value={model} effort={effort} fast={fast} speed={speed} active={surfaceActive} disabled={held}
         onRefreshModels={onAgents} onCloseFocus={onCloseFocus} onChange={onModel} onSelectAgentModel={picked => onAgent(picked.agentId, picked.model)} onConfigure={(_, changed) => onSettings(changed)} />
-      {!!agent.permissionModes?.length && <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={agent.permissionModes} currentModeId={currentRemoteMode(agent, choice)}
+      {!!agent.permissionModes?.length && <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={shownModes(agent, choice.modelId)} currentModeId={currentRemoteMode(agent, choice)}
         disabled={held} onSelectMode={modeId => onChoose({ modeId })} cycleRef={cycle} />}
     </>;
   }, [agent, catalog, choice, held, offered, onAgent, onAgents, onChoose, onCloseFocus, onModel, onSettings, surfaceActive]);

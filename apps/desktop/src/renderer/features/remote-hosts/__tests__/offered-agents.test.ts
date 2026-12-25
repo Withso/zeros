@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RemoteAgentModel, RemoteAgentRow } from "@zeros/protocol/remote-agents";
-import { modelsForAgent, resolveModelOption } from "../../agent/model-catalog";
+import { HOST_SESSION_PROVIDERS } from "../../../../engine/host/operation-params";
+import { hostModes } from "../../../../engine/host/session-modes";
+import { coerceModeIdForModel, modelsForAgent, permissionMenuItems, resolveModelOption } from "../../agent/model-catalog";
 import { getModelPreference, setModelPreference } from "../../agent/model-preferences";
-import { configuredModel, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel } from "../offered-agents";
+import { configuredModel, currentRemoteMode, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, shownModes } from "../offered-agents";
 
 const OPUS = { id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh"], speeds: ["fast"] } satisfies RemoteAgentModel;
 const agent = (provider: RemoteAgentRow["provider"], ...models: RemoteAgentModel[]): RemoteAgentRow =>
@@ -69,4 +71,36 @@ it("tells a message's computer what is off, and an earlier computer nothing new"
   expect(sentChoice(claude, { ...opus, effort: "low", speed: "fast" })).toEqual({ ...opus, effort: "low", speed: "fast" });
   expect(sentChoice(agent("claude", { id: OPUS.id, name: OPUS.name }), opus)).toBe(opus);
   expect([sentChoice(claude, none), sentChoice(null, opus)]).toEqual([none, opus]);
+});
+
+const HAIKU = "claude-haiku-4-5", withModes = (provider: RemoteAgentRow["provider"], free = true): RemoteAgentRow => ({ ...agent(provider), permissionModes: hostModes(provider, free).map(({ id, name }) => ({ id, name })) });
+
+it.each(HOST_SESSION_PROVIDERS)("shows a computer's modes as Local shows them, for every model: %s", provider => {
+  for (const [free, model] of [[true, null], [true, HAIKU], [true, "claude-sonnet-5"], [false, null], [false, HAIKU]] as const) {
+    const there = withModes(provider, free), offers = there.permissionModes!.map(mode => mode.id), local = permissionMenuItems(provider, model).map(item => item.modeId), all = permissionMenuItems(provider).map(item => item.modeId);
+    const shown = shownModes(there, model).map(mode => mode.id);
+    // Side by side: what both know, in one order.
+    expect(shown.filter(id => local.includes(id))).toEqual(local.filter(id => offers.includes(id)));
+    // What Local leaves out for this model is left out. What only a computer has stays, and where it is.
+    expect(offers.filter(id => !shown.includes(id))).toEqual(offers.filter(id => all.includes(id) && !local.includes(id)));
+    for (const id of offers.filter(id => !all.includes(id))) expect(shown.indexOf(id)).toBe(offers.indexOf(id));
+  }
+});
+
+it("names what differs, so that a change there is seen", () => {
+  const ids = (provider: RemoteAgentRow["provider"], model: string | null = null) => shownModes(withModes(provider), model).map(mode => mode.id);
+  expect([ids("claude"), ids("claude", HAIKU), ids("codex"), ids("opencode"), ids("antigravity"), ids("cursor")]).toEqual([
+    ["default", "accept-edits", "plan", "auto", "bypass"], ["default", "accept-edits", "plan", "bypass"], ["ask", "auto-edit", "full-access"], ["build", "plan", "bypass"], ["default", "bypass"], ["ask", "plan", "auto", "agent"],
+  ]);
+  expect(shownModes(agent("claude"), null)).toEqual([]);
+});
+
+it("shows a chat on Auto with Haiku in Accept Edits, as Local does, and keeps its Auto for the next model", () => {
+  const claude = withModes("claude"), on = (modeId: string | null, modelId: string | null, row = claude) => currentRemoteMode(row, { modeId, modelId });
+  expect([on("auto", HAIKU), on("auto", "claude-sonnet-5"), on("auto", null), on("plan", HAIKU)]).toEqual(["accept-edits", "auto", "auto", "plan"]);
+  expect(on("auto", HAIKU)).toBe(coerceModeIdForModel("claude", HAIKU, "auto"));
+  // Nobody chose one: the first that the computer offers, which isn't always Local's first.
+  expect([on(null, null), on(null, null, withModes("cursor")), on(null, null, agent("claude"))]).toEqual(["default", "ask", null]);
+  // One that only a computer has, or that is gone there, stays what it is.
+  expect([on("bypass", null, withModes("opencode")), on("ask", null, withModes("cursor")), on("auto", HAIKU, withModes("claude", false)), on("full-access", null, withModes("codex", false))]).toEqual(["bypass", "ask", "auto", "full-access"]);
 });
