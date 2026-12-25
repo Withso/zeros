@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AgentHandover } from "@zeros/protocol/agent-handover";
 import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
-import { automationAllowing, HostAutomationSchema } from "@zeros/protocol/remote-host-automation";
+import { automationAllowing, HostAutomationSchema, type HandoverWay } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
   CLOUD, HANDOVER_START_MS, HandoverAnswerSchema, HandoverCancelSchema, handoverFrom, HandoverRequestSchema, type AgentHandoverDraft, type HandoverChat, type HandoverComputer, type HandoverRequest, type HandoverResults, type HandoverSent,
@@ -37,6 +37,16 @@ const recorded = z.discriminatedUnion("state", [
   z.object({ state: z.literal("failed"), error: z.object({ code: z.string(), message: z.string() }) }),
 ]);
 const entries = z.object({ entries: z.array(z.object({ seq: z.number(), turnId: z.string(), recordedAt: z.number(), kind: z.string(), text: z.string().optional(), stopReason: z.string().optional() })) });
+
+/** What "Always allow" would keep on that computer for this project, under the project's name. Null where it wouldn't count: a chat
+ * with full access always asks, and a chat that is there already may be in any project. */
+export async function handoverAlways(hosts: Pick<HandoverHosts, "read" | "operate">, { to }: Pick<AgentHandover, "to">, way: HandoverWay): Promise<{ name: string; save(): Promise<void> } | null> {
+  if (to.kind !== "new-chat" || to.at.at !== "computer" || to.mode === "full") return null;
+  const { computerId: hostId } = to.at, place = { kind: "host", hostId } as const, reply = await hosts.read(hostId, "hostAutomation.show", place, { repositoryId: to.projectId }).catch(() => null);
+  const shown = reply?.ok ? HostAutomationSchema.safeParse(reply.result).data : undefined, project = shown?.repository;
+  const setting = project && automationAllowing(shown!, project.projectId, way);
+  return setting ? { name: project.name, save: async () => { await hosts.operate(hostId, "hostAutomation.set", place, { setting }).catch(() => undefined); } } : null;
+}
 
 export class AgentHandoverControl {
   private pending = 0;
@@ -145,22 +155,11 @@ export class AgentHandoverControl {
     if (!handover) return { state: "failed", message: "That work can't be handed over like this." };
     // Before the work: the next piece may follow at once. If it can't be kept, that computer asks again.
     if (agreed && always) {
-      const allowed = await this.allowing(handover);
-      if (allowed) await this.deps.hosts.operate(allowed.hostId, "hostAutomation.set", { kind: "host", hostId: allowed.hostId }, { setting: allowed.setting }).catch(() => undefined);
+      await (await handoverAlways(this.deps.hosts, handover, "app"))?.save();
     }
     const sent = await this.deliver(handover, agreed);
-    const allowed = sent.state === "ask" ? await this.allowing(handover) : null;
+    const allowed = sent.state === "ask" ? await handoverAlways(this.deps.hosts, handover, "app") : null;
     return allowed ? { ...sent, always: allowed.name } as HandoverSent : sent;
-  }
-
-  /** What "Always allow" would keep on that computer for this project. Null where it wouldn't count: a chat with full access
-   * always asks, and a chat that is there already may be in any project. */
-  private async allowing({ to }: AgentHandover) {
-    if (to.kind !== "new-chat" || to.at.at !== "computer" || to.mode === "full") return null;
-    const { computerId: hostId } = to.at, reply = await this.deps.hosts.read(hostId, "hostAutomation.show", { kind: "host", hostId }, { repositoryId: to.projectId }).catch(() => null);
-    const shown = reply?.ok ? HostAutomationSchema.safeParse(reply.result).data : undefined, project = shown?.repository;
-    const setting = project && automationAllowing(shown!, project.projectId, "app");
-    return setting ? { hostId, setting, name: project.name } : null;
   }
 
   async deliver(handover: AgentHandover, agreed: boolean, carried?: { own: boolean }): Promise<HandoverSent> {

@@ -9,30 +9,39 @@ import { LOCAL_MODE_LEVEL_BY_FAMILY, type LocalModeLevel } from "@zeros/protocol
 import { HOST_ASK_MODES, HOST_SESSION_MODES } from "./operation-params";
 
 const HOUR_MS = 60 * 60_000, UNANSWERED_MS = 24 * HOUR_MS;
-type Row = { digest: string; account_id: string; chat_id: string | null; operation_id: string | null; workspace_id: string | null; person_since: number; stopped_at: number | null };
+/** Why work ended that nobody stopped: its person lost access or didn't answer in time, or its turn was cut off otherwise. */
+export type HandoverCutOff = Extract<AgentHandoverRefusal, "no-access" | "unanswered"> | "other";
+/** Where work would begin: in a workspace, or in a new one that this host makes for it. */
+export type HandoverGoal = { repositoryId: string; workspaceId: string | null };
+type Row = { digest: string; account_id: string; chat_id: string | null; operation_id: string | null; workspace_id: string | null; person_since: number; stopped_at: number | null; cut_off: HandoverCutOff | null };
 export type AgentHandoverResult =
   | { state: "ask" }
   | { state: "refused"; reason: AgentHandoverRefusal }
   /** `dropped`: it never started, and won't. */
   | { state: "started" | "queued" | "running" | "dropped"; workspaceId: string; chatId: string };
 /**
- * Where work that came here stands, in the shapes' words, whoever asks. `asking`: it came, and didn't begin. `result`: the last
- * answer of its turn, once that is done or failed. `personSince`: a person wrote in its chat since, so its sender's stop leaves
+ * Where work that came here stands, in the shapes' words, whoever asks. `asking`: it came, and didn't begin. `reason`: why it
+ * was refused in its chat's queue, or why its turn failed, where that is known. `result`: the last answer of its turn, once that
+ * is done, or what it had written until it failed. `personSince`: a person wrote in its chat since, so its sender's stop leaves
  * it alone. `senderStopped`: that stop ended it.
  */
 export type HandoverStanding = {
-  state: "asking" | "queued" | "running" | "needs_answer" | "done" | "failed" | "stopped" | "dropped";
+  state: "asking" | "queued" | "running" | "needs_answer" | "done" | "failed" | "refused" | "stopped" | "dropped";
+  reason: AgentHandoverRefusal | null;
   chat: { workspaceId: string; chatId: string } | null;
   result: { text: string; cut: boolean } | null;
   personSince: boolean;
   senderStopped: boolean;
 };
 
-/** How the turn that carried it ended: its last answer cut to the limit, and said to be cut when it couldn't be read whole. */
-export function handoverEnd({ stopReason, answer, whole }: { stopReason: string; answer: string; whole: boolean }): Pick<HandoverStanding, "state" | "result"> {
-  if (stopReason === "cancelled") return { state: "stopped", result: null };
-  const { text, cut } = agentHandoverResult(answer);
-  return { state: stopReason === "end_turn" ? "done" : "failed", result: { text, cut: cut || !whole } };
+/**
+ * How the turn that carried it ended: its last answer cut to the limit, and said to be cut when it couldn't be read whole. A turn
+ * that ended early is `stopped` only when somebody stopped it.
+ */
+export function handoverEnd({ stopReason, answer, whole }: { stopReason: string; answer: string; whole: boolean }, cutOff: HandoverCutOff | null = null): Pick<HandoverStanding, "state" | "reason" | "result"> {
+  if (stopReason === "cancelled" && !cutOff) return { state: "stopped", reason: null, result: null };
+  const { text, cut } = agentHandoverResult(answer), done = stopReason === "end_turn";
+  return { state: done ? "done" : "failed", reason: done || cutOff === "other" ? null : cutOff, result: { text, cut: cut || !whole } };
 }
 
 /**
@@ -67,7 +76,7 @@ export class HostHandovers {
   constructor(private readonly db: Database.Database) {}
 
   find(handoverId: string): Row | undefined {
-    return this.db.prepare<[string], Row>("SELECT digest, account_id, chat_id, operation_id, workspace_id, person_since, stopped_at FROM host_handovers WHERE handover_id = ?")
+    return this.db.prepare<[string], Row>("SELECT digest, account_id, chat_id, operation_id, workspace_id, person_since, stopped_at, cut_off FROM host_handovers WHERE handover_id = ?")
       .get(handoverId);
   }
 
@@ -81,11 +90,16 @@ export class HostHandovers {
     this.db.prepare("UPDATE host_handovers SET stopped_at = coalesce(stopped_at, ?) WHERE handover_id = ?").run(now, handoverId);
   }
 
+  /** The message that carried it, or its turn, ended without anybody's stop. The first reason stays. */
+  cutOff(operationId: string, why: HandoverCutOff): void {
+    this.db.prepare("UPDATE host_handovers SET cut_off = coalesce(cut_off, ?) WHERE operation_id = ?").run(why, operationId);
+  }
+
   /** It arrived and waits for an answer. A question that nobody answered in a day is forgotten: a later yes asks anew. */
-  arrive(work: AgentHandover, now: number): void {
+  arrive(work: AgentHandover, now: number, goal: HandoverGoal | null = null): void {
     this.db.prepare("DELETE FROM host_handovers WHERE chat_id IS NULL AND arrived_at < ?").run(now - UNANSWERED_MS);
-    this.db.prepare("INSERT OR IGNORE INTO host_handovers (handover_id, digest, account_id, chain_id, arrived_at, sent_from) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(work.handoverId, handoverDigest(work), work.startedBy.accountId, agentChainId(work.startedBy.chat), now, work.from.chat.at === "computer" ? work.from.chat.computerId : null);
+    this.db.prepare("INSERT OR IGNORE INTO host_handovers (handover_id, digest, account_id, chain_id, arrived_at, sent_from, goal) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(work.handoverId, handoverDigest(work), work.startedBy.accountId, agentChainId(work.startedBy.chat), now, work.from.chat.at === "computer" ? work.from.chat.computerId : null, goal && JSON.stringify(goal));
   }
 
   /** Whether this computer sent it for this person. Only then may one of their apps ask here about it for that computer. */
@@ -136,9 +150,14 @@ export class HostHandovers {
     return { depth, handOns: beganIn.success ? work.hand_ons : null, personAt: work.person_at ?? now, beganIn: beganIn.data ?? null };
   }
 
-  /** They don't want such work any more: a question that is still open counts for nothing later. The work it was for. */
-  forgetOpen(accountId?: string): string[] {
-    return this.db.prepare("DELETE FROM host_handovers WHERE chat_id IS NULL AND account_id = coalesce(?, account_id) RETURNING handover_id").pluck().all(accountId ?? null) as string[];
+  /** What waits for an answer: for one person, or for everybody. */
+  open(accountId?: string): { handoverId: string; accountId: string; goal: HandoverGoal | null }[] {
+    const rows = this.db.prepare<[string | null], { handover_id: string; account_id: string; goal: string | null }>("SELECT handover_id, account_id, goal FROM host_handovers WHERE chat_id IS NULL AND account_id = coalesce(?, account_id)").all(accountId ?? null);
+    return rows.map(row => ({ handoverId: row.handover_id, accountId: row.account_id, goal: row.goal === null ? null : JSON.parse(row.goal) as HandoverGoal }));
+  }
+  /** Such a question ended here, so it counts for nothing later. */
+  forget(handoverId: string): void {
+    this.db.prepare("DELETE FROM host_handovers WHERE handover_id = ? AND chat_id IS NULL").run(handoverId);
   }
   /** Whether this message carries work that was handed over: for this person, or for anybody. */
   carries(operationId: string, accountId?: string): boolean {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentHandoverState } from "./agent-handover-server";
 import { LOCAL_MODE_LEVELS, localModeRank, type LocalModeLevel } from "./local-orchestration";
 import { REMOTE_AGENT_PROVIDERS } from "./remote-agents";
 import { canonicalRemoteJson } from "./remote-host";
@@ -130,8 +131,20 @@ export const AGENT_HANDOVER_REFUSALS = {
   "without-person": "Agents have handed work on too often without a person. Say what is open and end your turn. It goes on when the person writes.",
   "too-many": "Agents from elsewhere have sent this person's 300 messages for this hour. Say what is open and end your turn. Try again later.",
   "busy": "8 chats of this work are already working there, the most at once. Do the work here, or wait until one has finished and send it again.",
+  "unanswered": "The person didn't answer in time, so nothing was decided. Say what is open and end your turn.",
 } as const;
 export type AgentHandoverRefusal = keyof typeof AGENT_HANDOVER_REFUSALS;
+/** Why work ended without being done, in the words that its sender hears, whichever way the news came. Null: nothing to say. */
+export function agentHandoverEnded(state: AgentHandoverState, reason: AgentHandoverRefusal | null): string | null {
+  switch (state) {
+    case "refused": return reason && AGENT_HANDOVER_REFUSALS[reason];
+    case "failed": return reason === "no-access" ? "This work was ended before it was done, because the person has no access there any more."
+      : reason ? `This work was ended before it was done. ${AGENT_HANDOVER_REFUSALS[reason]}` : "This work was cut off there before it was done.";
+    case "dropped": return "This work was dropped before it began.";
+    case "stopped": return "This work was stopped before it was done.";
+    default: return null;
+  }
+}
 export type AgentHandoverDecision = { decision: "yes" } | { decision: "ask" } | { decision: "no"; reason: AgentHandoverRefusal };
 
 /** The one decision, for every destination: when it arrives, and again when it starts. A person's yes answers an `ask` and

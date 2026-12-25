@@ -20,6 +20,8 @@ export interface AgentHostPolicy {
    * inside one of them stays reachable.
    */
   sandboxDenied(): readonly string[];
+  /** What such a command may still read in there, but never write, besides the checkout. */
+  sandboxShown?(): readonly string[];
 }
 
 /**

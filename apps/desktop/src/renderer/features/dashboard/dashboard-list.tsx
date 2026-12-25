@@ -338,7 +338,7 @@ export const DashboardListRow = forwardRef<
               </span>
             </span>
           )}
-          <DashboardPlacement workspace={w} active={active} />
+          <DashboardPlacement workspace={w} machine={row.machine} active={active} />
           <DashboardAgentStatusMark status={agentStatus} className="ml-auto" />
         </Button>
       </td>
@@ -430,12 +430,13 @@ export const DashboardListRow = forwardRef<
       {display.lastActive && (
         <td className={OPTION_CELL_CLS}>
           <span className={cn(OPTION_CLS, "text-fg3 text-3xxs tabular-nums")}>
-            <time
+            {/* A computer doesn't always say when. */}
+            {row.lastActiveAt > 0 && <time
               dateTime={new Date(row.lastActiveAt).toISOString()}
               title={new Date(row.lastActiveAt).toLocaleString()}
             >
               {formatCompactAge(row.lastActiveAt)}
-            </time>
+            </time>}
           </span>
         </td>
       )}

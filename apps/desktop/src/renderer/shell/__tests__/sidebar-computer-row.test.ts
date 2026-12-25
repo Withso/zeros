@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
+import { TooltipProvider } from "../../shared/ui/primitives";
+import { SidebarWorkspaceRow, type SidebarWorkspaceRowProps } from "../sidebar-workspace-row";
+import { resetWorkspaceChangeLinesForTests } from "../use-workspace-change-lines";
+
+const git = vi.hoisted(() => ({ gitChangeLineCounts: vi.fn(async () => ({ additions: 3, deletions: 1 })) }));
+const openInNewTab = vi.hoisted(() => vi.fn());
+vi.mock("../../platform/git", async original => ({ ...await original<typeof import("../../platform/git")>(), ...git }));
+vi.mock("../../platform/runtime", async original => ({ ...await original<typeof import("../../platform/runtime")>(), useNativeRuntime: () => ({ ready: true }) }));
+vi.mock("../shell-tabs-store", async original => ({ ...await original<typeof import("../shell-tabs-store")>(), openWorkspaceInNewShellTab: openInNewTab }));
+vi.mock("../sidebar-workspace-hover-card", () => ({ SidebarWorkspaceHoverCard: ({ machine, project, repositoryName, changeLines }: SidebarWorkspaceRowProps & { changeLines: { additions: number; deletions: number } }) =>
+    createElement("div", { "data-card": [machine?.name, project?.name, repositoryName, changeLines.additions, changeLines.deletions].join() }) }));
+vi.mock("../../features/remote-hosts/remote-share-dialog", () => ({
+  RemoteShareDialog: ({ workspaceKey, name, machine }: Record<string, string>) => createElement("div", { "data-share": `${workspaceKey} ${name} ${machine}` }),
+}));
+vi.hoisted(() => {
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+const target = { hostId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", workspaceId: "22222222-2222-4222-8222-222222222222" }, key = remoteWorkspaceKey(target);
+const machine = { hostId: target.hostId, pairing: "a", name: "studio", connected: true };
+const there = { ...remoteWorkspaceRow(target, { title: "boston", branch: "" }), lastActiveAt: null };
+const here = { ...there, id: "w1", path: "/repo/w1", placement: undefined, lastActiveAt: 1 };
+const NONE: string[] = [];
+
+let root: ReturnType<typeof createRoot>;
+beforeEach(() => {
+  vi.useFakeTimers();
+  // jsdom has neither.
+  Element.prototype.getAnimations ??= () => [];
+  window.matchMedia ??= (() => ({ matches: true, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+afterEach(() => { act(() => root.unmount()); document.body.innerHTML = ""; vi.useRealTimers(); vi.clearAllMocks(); });
+
+const show = (props: Partial<SidebarWorkspaceRowProps> = {}) => {
+  const onSelect = vi.fn();
+  act(() => root.render(createElement(TooltipProvider, { children: createElement(SidebarWorkspaceRow, {
+    workspace: there, machine, repositoryLead: true, grouped: true, active: false, project: null, chatIds: NONE, onSelect, onPrefetch() {}, ...props,
+  }) })));
+  return onSelect;
+};
+const row = () => document.querySelector<HTMLElement>("[data-workspace-id]")!;
+const button = () => row().querySelector("button")!;
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const hover = async () => {
+  act(() => { row().dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
+  await wait(1_000);
+};
+const menu = async () => {
+  act(() => { row().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+  await wait(0);
+  return [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
+};
+
+it("shows a computer's workspace in the shared row, with its name, its computer and nothing it can't do yet", async () => {
+  const onSelect = show({ project: { id: "p1", name: "web" } as never, repositoryName: "web" });
+  expect(row().textContent).toContain("bostonstudio");
+  expect(button().getAttribute("aria-label")).toBe("Open workspace boston, studio");
+  await wait(1_000);
+  expect(git.gitChangeLineCounts).not.toHaveBeenCalled();
+  await hover();
+  // No Archive. Its computer is asked for the changed lines once its details are open.
+  expect(row().querySelectorAll("button")).toHaveLength(1);
+  expect(button().getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector("[data-card]")?.getAttribute("data-card")).toBe("studio,web,web,3,1");
+  expect(git.gitChangeLineCounts.mock.calls).toEqual([[key]]);
+  expect(await menu()).toEqual([]);
+  act(() => button().click());
+  act(() => { button().dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true })); });
+  expect(onSelect).toHaveBeenCalledTimes(2);
+  expect(openInNewTab).not.toHaveBeenCalled();
+});
+
+it("asks a computer that is away for nothing, and opens its details all the same", async () => {
+  resetWorkspaceChangeLinesForTests();
+  show({ machine: { ...machine, connected: false } });
+  await hover();
+  expect(document.querySelector("[data-card]")?.getAttribute("data-card")).toBe("studio,,,0,0");
+  expect(git.gitChangeLineCounts).not.toHaveBeenCalled();
+});
+
+it("takes one line in Compact: another computer's mark, and the time or that it is away", async () => {
+  const time = () => row().querySelector("[data-sidebar-row-time]")?.textContent;
+  show({ compact: true, workspace: { ...there, lastActiveAt: Date.now() - 3 * 3_600_000 } });
+  expect([row().textContent, row().querySelector(".lucide-server")?.getAttribute("aria-label"), button().getAttribute("aria-label")]).toEqual(["boston3h", "Another computer", "Open workspace boston, studio"]);
+  show({ compact: true, machine: { ...machine, connected: false } });
+  expect(time()).toBe("Offline");
+  show({ compact: true, machine: { ...machine, connected: false, paused: true } });
+  expect(time()).toBe("Paused by Zeros");
+});
+
+it("keeps all of it for a workspace of this computer", async () => {
+  show({ workspace: here, machine: undefined, onArchive() {} });
+  await hover();
+  expect(button().getAttribute("aria-label")).toContain("Open workspace boston, 3 lines added");
+  expect(row().querySelector('[aria-label="Archive workspace boston"]')).toBeTruthy();
+  expect(document.querySelector("[data-card]")).toBeTruthy();
+  expect((await menu()).map(item => item.textContent)).toEqual(["Open in new tab", "Rename…", "Set status", "Continue on new branch", "Archive"]);
+});
+
+it("offers Share… to the one who may, once its computer can answer", async () => {
+  show();
+  await menu();
+  expect(document.querySelector("[role=menu]")).toBeNull();
+  show({ mayShare: true, machine: { ...machine, connected: false } });
+  const [greyed, ...more] = await menu();
+  expect([greyed?.textContent, greyed?.getAttribute("aria-disabled"), more]).toEqual(["Share…", "true", []]);
+  act(() => greyed!.click());
+  await wait(10);
+  expect(document.querySelector("[data-share]")).toBeNull();
+  show({ mayShare: true });
+  await wait(0);
+  const share = document.querySelector<HTMLElement>("[role=menuitem]")!;
+  expect(share.getAttribute("aria-disabled")).not.toBe("true");
+  act(() => share.click());
+  await wait(10);
+  expect(document.querySelector("[data-share]")?.getAttribute("data-share")).toBe(`${key} boston studio`);
+});
+
+it("says nothing of when, for a computer that doesn't say", () => {
+  show();
+  expect(row().querySelector("[data-sidebar-row-time]")?.textContent).toBe("");
+});

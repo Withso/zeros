@@ -6,14 +6,16 @@ import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host"
 import { resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
 import { RemoteAttention } from "../../features/remote-hosts/remote-attention";
 import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../features/remote-hosts/remote-workspaces-sync";
+import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
 import { type RemoteHostCommands, type RemoteHostsMessage, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { TooltipProvider } from "../../shared/ui/primitives";
 import { publishRemoteProject } from "../../state/remote-workspace-catalog";
 import type { ShellTab } from "../shell-tabs-model";
 import { ShellTabStrip } from "../shell-tab-strip";
-import { SidebarMachineWorkspaceRow } from "../sidebar-workspace-row";
+import { SidebarWorkspaceRow } from "../sidebar-workspace-row";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", WORKSPACE = "22222222-2222-4222-8222-222222222222", CHAT = "44444444-4444-4444-8444-444444444444";
+const NONE: string[] = [];
 const id = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, "0")}`;
 const key = remoteWorkspaceKey({ hostId: HOST, workspaceId: WORKSPACE });
 const tabs = vi.hoisted(() => ({ list: [] as unknown[] }));
@@ -52,10 +54,8 @@ async function open({ tab = true } = {}) {
   const watch = vi.fn(async (_hostIds: string[]) => {});
   const show = (row = true) => act(async () => root.render(createElement(TooltipProvider, { children: [
     createElement(RemoteAttention, { key: "attention", watch }), createElement(ShellTabStrip, { key: "tabs" }),
-    row && createElement(SidebarMachineWorkspaceRow, { key: "row", grouped: false, active: false, surfaceActive: true, onOpen() {}, row: {
-      key, pairing: "a", label: "boston", updatedAt: 0, mayShare: false, github: null, repository: { key: "web", name: "web" }, projectId: null,
-      machine: { hostId: HOST, pairing: "a", name: "studio", connected },
-    } }),
+    row && createElement(SidebarWorkspaceRow, { key: "row", workspace: remoteWorkspaceRow({ hostId: HOST, workspaceId: WORKSPACE }, { title: "boston", branch: "" }),
+      machine: { hostId: HOST, pairing: "a", name: "studio", connected }, repositoryLead: true, grouped: false, active: false, project: null, chatIds: NONE, onSelect() {}, onPrefetch() {} }),
   ] })));
   const connection = async (now: boolean) => {
     connected = now;

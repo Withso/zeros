@@ -39,6 +39,8 @@ export const promptQueueKey = ({ workspaceId, chatId, target }: PromptChat) =>
 type Change = { message: HostPrompt; state: PromptStatus["state"]; turnId: string | null };
 type QueueHooks = {
   allowed(message: HostPrompt): boolean | "waiting";
+  /** Saved together with its drop: it may not start any more, and nobody took it out. */
+  denied?(message: HostPrompt): void;
   start(message: RunningPrompt, dispatch: (record?: () => void) => boolean): Promise<boolean>;
   available?(message: HostPrompt): boolean;
   interrupted(message: RunningPrompt): void;
@@ -262,13 +264,13 @@ export class HostPromptQueue {
           this.recovering.delete(key);
           if (chat.active) this.finishing.add(chat.active.turnId);
         }
-        for (const item of chat.waiting)
-          if (!this.hooks.allowed(item)) this.revoked.add(item.sender.operationId);
+        const denied = chat.waiting.filter(item => !this.hooks.allowed(item));
+        for (const item of denied) this.revoked.add(item.sender.operationId);
         const lost = chat.waiting.filter(item => this.revoked.has(item.sender.operationId));
         const finished = chat.active && this.finishing.has(chat.active.turnId);
         if (finished || lost.length || (!chat.active && !chat.waiting.length)) {
           this.save({ ...chat, active: finished ? undefined : chat.active, waiting: chat.waiting.filter(m => !lost.includes(m)) },
-            lost.map(message => ({ message, state: "dropped", turnId: null })));
+            lost.map(message => ({ message, state: "dropped", turnId: null })), () => { for (const message of denied) this.hooks.denied?.(message); });
           if (finished) this.finishing.delete(chat.active!.turnId);
         }
         const current = this.chats.get(key);

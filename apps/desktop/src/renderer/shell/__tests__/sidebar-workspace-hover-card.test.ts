@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   sessions: {} as Record<string, unknown>,
   activity: null as "running" | "waiting" | null,
   liveTurn: null as "working" | "waiting" | null,
+  remote: { chat: null, messages: [] } as { chat: { title: string; updatedAt: number } | null; messages: unknown[] },
+  remotePreview: vi.fn(),
 }));
 
 vi.mock("../conversation/workspace-branch-label", () => ({
@@ -31,6 +33,8 @@ vi.mock("../../features/agent/sessions-store", () => ({
   useAnyChatWorking: () => false,
   useAnyChatWorkingActivity: () => mocks.activity,
 }));
+vi.mock("../../features/remote-hosts/remote-preview", () => ({ useRemotePreview: (key: string | null) => { mocks.remotePreview(key); return key ? mocks.remote : { chat: null, messages: [] }; } }));
+vi.mock("../pr/remote-git-actions", () => ({ RemoteGitActions: () => null }));
 vi.mock("../sidebar-cloud-live", () => ({ useCloudLiveTurn: () => mocks.liveTurn }));
 vi.mock("../../features/repositories/use-repository-remote", () => ({ useRepositoryRemote: () => ({ remoteUrl: null }) }));
 vi.mock("../../state/local-main-workspace", () => ({ isLocalMainWorkspace: () => false }));
@@ -110,6 +114,8 @@ beforeEach(() => {
   mocks.sessions = {};
   mocks.activity = null;
   mocks.liveTurn = null;
+  mocks.remote = { chat: null, messages: [] };
+  mocks.remotePreview.mockClear();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -258,5 +264,33 @@ describe("sidebar workspace hover activity", () => {
 
     expect(host.textContent).toContain("Running python3 -m unittest discover");
     expect(time()).toBe(new Date(untitledAt).toISOString());
+  });
+});
+
+describe("sidebar workspace hover of another computer", () => {
+  const path = "remote://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/22222222-2222-4222-8222-222222222222";
+  const there = { ...workspace(path, path, "zeros/fix-login", null), title: "boston", placement: "remote", createdAt: 0, lastActiveAt: Date.now() - 3 * 3_600_000 } as Workspace;
+  const open = (machine: { name: string; connected: boolean; paused?: true }) =>
+    act(async () => root.render(createElement(SidebarWorkspaceHoverCard, { ...renderCard(there).props, machine, repositoryName: "web" })));
+
+  it("names the computer, its newest chat and the last of what was said there", async () => {
+    mocks.remote = { chat: { title: "Fix login redirect", updatedAt: Date.now() - 2 * 3_600_000 }, messages: [{ id: "1", kind: "text", role: "agent", text: "Added a test.\nAll pass.", createdAt: 1 }] };
+    await open({ name: "studio", connected: true });
+    expect([...host.querySelectorAll("[data-workspace-preview] > div")].map(row => row.textContent)).toEqual(["studioweb", "Fix login redirect", "Added a test. All pass.", "2h ago"]);
+    expect(host.querySelector(".lucide-server")?.getAttribute("aria-label")).toBe("Another computer");
+    expect([mocks.remotePreview.mock.lastCall, mocks.checkedOutBranch.mock.lastCall]).toEqual([[path], [path, path, true]]);
+  });
+
+  it("falls back to the workspace's name and branch, and says that the computer is away without asking it", async () => {
+    await open({ name: "studio", connected: false });
+    expect([...host.querySelectorAll("[data-workspace-preview] > div")].map(row => row.textContent).slice(0, 3)).toEqual(["studio·Offlineweb", path, "zeros/fix-login"]);
+    expect(mocks.checkedOutBranch.mock.lastCall).toEqual([path, path, false]);
+    await open({ name: "studio", connected: false, paused: true });
+    expect(host.textContent).toContain("studio·Paused by Zeros");
+  });
+
+  it("reads no computer for a workspace here", async () => {
+    await show(workspace("w1", "/fixture/w1", "zeros/w-1", null));
+    expect(mocks.remotePreview.mock.lastCall).toEqual([null]);
   });
 });

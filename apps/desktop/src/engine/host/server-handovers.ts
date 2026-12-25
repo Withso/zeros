@@ -6,7 +6,7 @@ import {
   type AGENT_HANDOVER_ANSWER_REFUSALS, type AgentHandoverAnswer, type AgentHandoverReport,
 } from "@zeros/protocol/agent-handover-server";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
-import type { HostAdapter } from "./adapter";
+import type { HandoversEnd, HostAdapter } from "./adapter";
 import { principalOf, type ControllerAuthority } from "./controllers";
 import { handoverDigest, type HandoverStanding } from "./handovers";
 
@@ -95,10 +95,9 @@ export class ServerHandovers {
     return late.length > 0;
   }
 
-  /** What still waits for a person's answer won't start: for one person, or for everybody. Their apps offer no yes for it then. */
-  end(reason: "disabled" | "administrator", accountId?: string): boolean {
-    const rows = this.db.prepare<[string | null], Row>(`SELECT s.* FROM host_server_handovers s JOIN host_handovers h USING (handover_id)
-      WHERE s.state = 'asking' AND h.chat_id IS NULL AND h.account_id = coalesce(?, h.account_id)`).all(accountId ?? null);
+  /** Questions that ended here before their person answered. Their apps offer no yes for them then. */
+  end(reason: HandoversEnd, handoverIds: readonly string[]): boolean {
+    const rows = handoverIds.flatMap(id => this.row(id) ?? []).filter(row => this.last(row)?.state === "asking");
     for (const row of rows) this.record(row, { state: "refused", reason });
     return rows.length > 0;
   }
@@ -199,9 +198,11 @@ export class ServerHandovers {
   private follow(row: Row, now: HandoverStanding, stop = this.last(row)?.stop ?? null): boolean {
     // Before its chat it is still the question that this host asked.
     if (now.state === "asking" || !now.chat) return false;
-    const change: Change = { state: now.state, chat: now.chat, result: now.result, stop: stop === "person-since" && now.state !== "stopped" ? stop : null };
+    // One that was refused in its chat's queue never began there. Zeros keeps the chat it knows.
+    const chat = now.state === "refused" ? null : now.chat;
+    const change: Change = { state: now.state, reason: now.reason, chat, result: now.result, stop: stop === "person-since" && chat && now.state !== "stopped" ? stop : null };
     const last = this.last(row);
-    if (last && (["state", "chat", "result", "stop"] as const).every(key => JSON.stringify(last[key]) === JSON.stringify(change[key]))) return false;
+    if (last && (["state", "reason", "chat", "result", "stop"] as const).every(key => JSON.stringify(last[key]) === JSON.stringify(change[key]))) return false;
     return this.record(row, change);
   }
 
@@ -221,7 +222,11 @@ export class ServerHandovers {
       case "failed": return this.record(row, { state: "dropped" });
       // Nothing is said: Zeros offers it again, and nothing starts twice.
       case "unavailable": return false;
-      default: return this.record(row, { state: taken.state === "queued" || taken.state === "dropped" ? taken.state : "running", chat: { workspaceId: taken.workspaceId, chatId: taken.chatId } });
+      case "dropped": {
+        const now = this.host.adapter.handoverStanding(row.handover_id);
+        return !!now && this.follow(row, now);
+      }
+      default: return this.record(row, { state: taken.state === "queued" ? "queued" : "running", chat: { workspaceId: taken.workspaceId, chatId: taken.chatId } });
     }
   }
 
