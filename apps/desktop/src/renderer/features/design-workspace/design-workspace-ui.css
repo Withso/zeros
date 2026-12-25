@@ -2000,6 +2000,41 @@
   background: var(--design-selection-stroke);
   z-index: var(--z-panel);
 }
+
+/* A layer in the hand inside a row, a column or a grid: a dashed box where it
+ * will stand, a shadow under the layer itself. Both end at the frame's edge. */
+.zd-design-drag-room {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.zd-design-drag-slot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.zd-design-drag-slot rect {
+  width: 100%;
+  height: 100%;
+  fill: var(--design-selection-soft);
+  stroke: var(--design-selection-stroke);
+  stroke-width: calc(1px * var(--design-canvas-inverse-zoom));
+  stroke-dasharray: calc(4px * var(--design-canvas-inverse-zoom)) calc(3px * var(--design-canvas-inverse-zoom));
+}
+
+/* Drawn at its screen size, so that the shadow is the same at every zoom. */
+.zd-design-drag-shadow {
+  width: calc(100% * var(--design-canvas-zoom));
+  height: calc(100% * var(--design-canvas-zoom));
+  transform-origin: 0 0;
+  scale: var(--design-canvas-inverse-zoom);
+  box-shadow: var(--shadow-dropdown);
+}
+
 /* A dragged layer's picture outside its frame. The layer's own selection
  * rides on it (an axis-aligned edge around a turned layer drew a second,
  * wrong outline), so only the pixels clip. */

@@ -91,6 +91,7 @@ const originalOrder = [
   "design-right-click",
   "design-full-panel",
   "design-arrow-order",
+  "design-drag-room",
   "design-corners",
   "design-bar",
   "design-warnings",

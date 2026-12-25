@@ -21,6 +21,7 @@ import {
   type DesignLayoutDrop,
 } from "./design-layout-drag";
 import { createDesignDragPresentation } from "./design-drag-presentation";
+import { createDesignDragRoom, DESIGN_ROOM_MS, designMoveEase, type DesignDragRoom } from "./design-drag-room";
 import type { DesignOperation } from "@zeros/design-core";
 import { designBackgroundWork } from "./state/design-background-work";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
@@ -39,6 +40,12 @@ import { useDesignRuntimeStore } from "./state/design-runtime-store";
 
 const dragOwners = new WeakMap<object, object>();
 const pendingSaves = new Map<string, Promise<void>>();
+
+/** A window that isn't shown draws no frames, and a save must not wait for one. */
+const nextFrame = () => new Promise<void>((resolve) => {
+  requestAnimationFrame(() => resolve());
+  setTimeout(resolve, 50);
+});
 
 /** A single-flight structural drag. Hit testing uses a frozen geometry set;
  * previews preserve DOM identity and the release is one undoable transaction. */
@@ -65,6 +72,9 @@ export function startDesignLayoutDrag(input: {
   activated?: () => void;
   saving?: (save: Promise<void>) => void;
   copied?: (frame: DesignCanvasFrameWire, nodeId: string) => void;
+  /** Inside a row, a column or a grid the layer stays in the hand and the
+   * others make room, instead of a line that shows where it goes. */
+  makeRoom?: boolean;
   isCurrent?: () => boolean;
   detach?: (
     origin: { x: number; y: number },
@@ -194,11 +204,24 @@ export function startDesignLayoutDrag(input: {
   line.dataset.designLayoutInsertion = "";
   line.className = "zd-design-layout-insertion";
   line.hidden = true;
-  article.appendChild(line);
+  if (!input.makeRoom) article.appendChild(line);
+  let room: DesignDragRoom | null = null;
+  const roomFor = (drop: DesignLayoutDrop | null) => {
+    if (!input.makeRoom || drop?.styles.position !== "relative") return null;
+    return (room ??= createDesignDragRoom({ article,
+      node: { ...input.details, ...details, styles: { ...input.details.styles, ...details.styles } } }));
+  };
+  /** What gives the layers back to layout, for the next preview that leaves. */
+  let givenBack: ReturnType<DesignDragRoom["rest"]>["others"] = [];
+  const leaveRoom = () => {
+    if (!room?.slot) return;
+    const { own, others } = room.rest();
+    givenBack.push(...others, { nodeId: details.oid, styles: own });
+  };
   const origin = () => ({ x: point.x - grab.x, y: point.y - grab.y });
   const movedDetails = () => {
     const moved = origin();
-    return designTranslatedNodeGeometry(
+    return room?.slot ? room.geometry(details, moved) : designTranslatedNodeGeometry(
       details,
       moved.x - details.rect.x,
       moved.y - details.rect.y,
@@ -236,6 +259,7 @@ export function startDesignLayoutDrag(input: {
     paintLine(latest);
     if (!latest) {
       lastKey = "";
+      leaveRoom();
       presentation ??= createDesignDragPresentation(
         workspaceId,
         { ...frame, sourceVersion: runtime.sourceVersion },
@@ -264,7 +288,7 @@ export function startDesignLayoutDrag(input: {
         suppressed = true;
         inFlight = runtime
           .previewLayout({
-            updates: [],
+            updates: givenBack.splice(0),
             nodeIds: [],
             suppressNodeId: details.oid,
           })
@@ -279,10 +303,35 @@ export function startDesignLayoutDrag(input: {
     const drop = latest;
     const paintedSample = sample;
     const key = JSON.stringify([drop.parentId, drop.beforeId, drop.styles]);
+    const taken = roomFor(drop);
+    if (!taken) leaveRoom();
+    const hand = origin();
+    const carried = taken?.carry(drop, hand, targets);
+    if (carried) {
+      for (const { nodeId } of carried.others) previewedIds.add(nodeId);
+      taken!.paint(hand);
+      if (key === lastKey) {
+        inFlight = runtime
+          .previewLayout({
+            updates: [...givenBack.splice(0), { nodeId: details.oid, styles: carried.own }, ...carried.others],
+            nodeIds: [],
+            children: false,
+          })
+          .then(() => {})
+          .finally(() => {
+            inFlight = null;
+          });
+        return inFlight;
+      }
+    }
     if (key === lastKey) return Promise.resolve();
     lastKey = key;
     const parent = targets.find((candidate) => candidate.oid === drop.parentId);
-    const updates = [{ nodeId: details.oid, styles: drop.styles }];
+    const updates = [
+      ...givenBack.splice(0),
+      { nodeId: details.oid, styles: { ...drop.styles, ...carried?.own } },
+      ...(carried?.others ?? []),
+    ];
     if (
       parent &&
       parent.oid !== details.layout?.parentId &&
@@ -331,8 +380,10 @@ export function startDesignLayoutDrag(input: {
           geometries[0]
         ) {
           presentation?.hide();
-          input.paint(geometries[0], parent);
+          if (!taken) input.paint(geometries[0], parent);
         }
+        // The hand may have moved on; layout's place holds for this order.
+        if (!stopped && taken && geometries[0] && taken.settled(geometries[0], hand)) schedule(true);
       })
       .finally(() => {
         inFlight = null;
@@ -350,6 +401,7 @@ export function startDesignLayoutDrag(input: {
           // free: another frame's wait would add a frame of lag to the layer.
           // Until then a flush sends nothing, so it waits for a frame.
           if (dirty) schedule(targets !== null);
+          else if (room?.moving) schedule();
         })
         .catch((error) => {
           if (!released && !stopped) {
@@ -470,7 +522,7 @@ export function startDesignLayoutDrag(input: {
     // reply describes a sample the pointer has already left. A flow slot is
     // only known once layout answers, so it keeps the measured paint.
     const predicted = resolveDrop?.(point, origin());
-    if (!targets || predicted === null || predicted?.styles.position === "absolute")
+    if (!targets || predicted === null || predicted?.styles.position === "absolute" || input.makeRoom)
       input.paint(
         movedDetails(),
         predicted ? targets?.find((target) => target.oid === predicted.parentId) : undefined,
@@ -488,7 +540,46 @@ export function startDesignLayoutDrag(input: {
     line.remove();
     input.finished();
   };
+  /** Let go: the layer glides from the hand into its place, the last of the
+   * others arrive, and layout has them all again before anything is saved. */
+  const land = async (drop: DesignLayoutDrop) => {
+    if (!room?.slot || !targets) return;
+    const from = origin(), start = performance.now();
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (;;) {
+      const now = performance.now();
+      const share = still ? 0 : 1 - designMoveEase((now - start) / DESIGN_ROOM_MS);
+      const { slot } = room;
+      const hand = { x: slot.x + (from.x - slot.x) * share, y: slot.y + (from.y - slot.y) * share };
+      const done = share === 0;
+      const shown = room.geometry(details, hand);
+      room.paint(hand, Math.min(share, 0.999));
+      const { own, others } = done ? room.rest(drop.styles.translate) : room.carry(drop, hand, targets, now);
+      for (const { nodeId } of others) previewedIds.add(nodeId);
+      await runtime.previewLayout({
+        updates: [...givenBack.splice(0), { nodeId: details.oid, styles: own }, ...others],
+        nodeIds: [],
+        children: false,
+      });
+      assertCurrent();
+      if (dragOwners.get(article) === ownership)
+        input.paint(shown, targets.find((target) => target.oid === drop.parentId));
+      if (done) break;
+      await nextFrame();
+    }
+    await clearSlides();
+  };
+  /** The others keep nothing of the drag; the layer's own styles are the drop's. */
+  const clearSlides = async () => {
+    const ids = [...(room?.touched ?? [])];
+    room?.touched.clear();
+    await Promise.all(ids.map((nodeId) => {
+      previewedIds.delete(nodeId);
+      return clearDesignNodeStylePreviewTransient({ workspaceId, frame: frame.file, sourceVersion, nodeId }).catch(() => {});
+    }));
+  };
   const restore = async () => {
+    room?.remove();
     await copyPreview?.catch(() => {});
     await inFlight?.catch(() => {});
     if (
@@ -561,17 +652,29 @@ export function startDesignLayoutDrag(input: {
     cleanup();
     if (!moved) {
       stopped = true;
+      room?.remove();
       resumeBackground();
       input.clicked();
       return;
     }
     const save = (async () => {
       await prepare();
-      await inFlight;
-      await flush();
-      assertCurrent();
-      stopped = true;
-      const drop = latest;
+      const settle = async () => {
+        await inFlight;
+        await flush();
+        assertCurrent();
+        stopped = true;
+        return latest;
+      };
+      // Undo right after letting go waits in line behind this move, so a layer
+      // in the hand takes its place in line before its last sample is drawn.
+      const held = room?.slot ? resolveDrop!(point, origin()) : null;
+      const inHand = held?.styles.position === "relative";
+      const drop = inHand ? held : await settle();
+      if (!room?.slot) {
+        room?.remove();
+        await clearSlides();
+      }
       if (!drop) {
         const transferred = await input.detach?.(
           origin(),
@@ -628,13 +731,14 @@ export function startDesignLayoutDrag(input: {
         presentation?.remove();
         return;
       }
-      publishDesignGestureLivePreview(
+      const publish = () => publishDesignGestureLivePreview(
         workspaceId,
         frame.file,
         details.oid,
         drop.styles,
         { settle: true },
       );
+      if (!inHand) publish();
       const parent = targets?.find(
         (candidate) => candidate.oid === drop.parentId,
       );
@@ -677,13 +781,21 @@ export function startDesignLayoutDrag(input: {
       const result = await applyDesignEditCached(
         workspaceId,
         { ...frame, sourceVersion },
-        {
-          schemaVersion: 1,
-          transactionId,
-          actor: { kind: "human", id: "desktop" },
-          intent: duplicateNodeId ? "Copy and place layer" : "Move layer",
-          createdAt: Date.now(),
-          operations,
+        async () => {
+          if (inHand) {
+            await settle();
+            publish();
+            await land(drop);
+            room?.remove();
+          }
+          return {
+            schemaVersion: 1,
+            transactionId,
+            actor: { kind: "human", id: "desktop" },
+            intent: duplicateNodeId ? "Copy and place layer" : "Move layer",
+            createdAt: Date.now(),
+            operations,
+          };
         },
         { movementGuard: { sourceVersion, geometry }, isCurrent },
         duplicateNodeId ? { structurePreviewId: transactionId } : undefined,
@@ -696,7 +808,7 @@ export function startDesignLayoutDrag(input: {
       // The commit adopts only the styles it saved; the canvas still previews
       // the rest, which the layer computes without them.
       if (
-        Object.keys(drop.styles).some((property) => !(property in sourceStyles)) &&
+        (room || Object.keys(drop.styles).some((property) => !(property in sourceStyles))) &&
         dragOwners.get(article) === ownership
       )
         await clearDesignNodeStylePreviewTransient({
