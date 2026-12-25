@@ -272,6 +272,21 @@ describe("the way from the engine to another computer", () => {
     for (const end of [{ kind: "done", stopReason: "interrupted" }, { kind: "gap", missing: 1 }]) { entries.push({ seq: 6, turnId, recordedAt: at, ...end }); expect((await read(false)).state).toBe("error"); }
   });
 
+  it("reads a real agent's words, which its computer records among its steps", async () => {
+    const { ask, hosts } = setup(), turnId = randomUUID();
+    const says = (messageId: string, text: string, more: object = {}) => ({ sessionUpdate: "agent_message_chunk", messageId, text, ...more });
+    const steps: object[] = [says("a", "I'll "), { sessionUpdate: "agent_thought_chunk", messageId: "t", text: "Which system?" }, says("a", "look."),
+      { sessionUpdate: "tool_call", toolCallId: "tool", title: "Running uname -a", kind: "execute", status: "completed" }, says("s", "From a subagent", { parentToolId: "tool" }), says("b", "It runs "), says("b", "Linux."), says("c", "Nothing is left running.")];
+    const entries: object[] = [{ seq: 1, turnId, recordedAt: 5, kind: "user", text: "Which system runs there?" }, ...steps.map((update, at) => ({ seq: at + 2, turnId, recordedAt: 5, kind: "update", update })), { seq: 10, turnId, recordedAt: 5, kind: "done", stopReason: "end_turn" }];
+    vi.mocked(hosts.read).mockImplementation(async (_host, operation) => ({ ok: true, result: operation === "chats.queue" ? { chatId: CHAT, waiting: [], paused: null } : { entries, hasMore: false } }));
+    const { state, messages } = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: true }))?.data as { state: string; messages: { id: string; role: string; text: string }[] };
+    expect([state, messages.map(({ id, role, text }) => [id, role, text])]).toEqual(["idle", [["1", "user", "Which system runs there?"], ["2", "assistant", "I'll look."], ["7", "assistant", "It runs Linux."], ["9", "assistant", "Nothing is left running."]]]);
+    // What an entry that couldn't be kept held in between is unknown, so the rest never reads as one sentence.
+    entries.splice(1, entries.length, ...[says("a", "It is not "), null, says("a", "ready.")].map((update, at) => ({ seq: at + 2, turnId, recordedAt: 5, ...(update ? { kind: "update", update } : { kind: "gap", missing: 1 }) })));
+    const cut = (await ask({ action: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, messages: true }))?.data as { messages: { text: string }[] };
+    expect(cut.messages.slice(1).map(({ text }) => text)).toEqual(["It is not ", "ready."]);
+  });
+
   it("hands work for Cloud to Zeros' server as this person's, and never what it only carries", async () => {
     const { ask, cloud, hosts, control } = setup(), { to } = draft();
     if (to.kind !== "new-chat") throw new Error("Expected a new chat");

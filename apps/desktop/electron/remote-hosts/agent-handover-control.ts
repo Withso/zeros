@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AgentHandover } from "@zeros/protocol/agent-handover";
-import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { RemoteAgentUpdateSchema, remoteUpdateText, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { automationAllowing, HostAutomationSchema, type HandoverWay } from "@zeros/protocol/remote-host-automation";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
@@ -44,7 +44,7 @@ const recorded = z.discriminatedUnion("state", [
   z.object({ state: z.enum(["unconfirmed", "accepted", "unknown"]) }), z.object({ state: z.literal("succeeded"), result: HandoverAnswerSchema }),
   z.object({ state: z.literal("failed"), error: z.object({ code: z.string(), message: z.string() }) }),
 ]);
-const entries = z.object({ entries: z.array(z.object({ seq: z.number(), turnId: z.string(), recordedAt: z.number(), kind: z.string(), text: z.string().optional(), stopReason: z.string().optional() })) });
+const entries = z.object({ entries: z.array(z.object({ seq: z.number(), turnId: z.string(), recordedAt: z.number(), kind: z.string(), text: z.string().optional(), update: z.unknown().optional(), stopReason: z.string().optional() })) });
 
 /** What "Always allow" would keep on that computer for this project, under the project's name. Null where it wouldn't count: a chat
  * with full access always asks, and a chat that is there already may be in any project. */
@@ -253,13 +253,19 @@ export class AgentHandoverControl {
     const [window, queue, asks] = await Promise.all([hosts.read(hostId, "messages.window", at, { chatId, ...(!whole && { limit: 1 }) }), hosts.read(hostId, "chats.queue", at, { chatId }), hosts.pending(hostId)]);
     if (!window.ok || !queue.ok || !asks.ok) throw new Error("Unavailable");
     const rows = entries.parse(window.result).entries, messages: HandoverChat["messages"] = [];
-    let joins = false;
-    for (const { seq, kind, text = "", recordedAt } of whole ? rows : []) {
-      const role = kind === "user" ? "user" as const : kind === "text" ? "assistant" as const : null;
-      // An agent's text comes in pieces. What stands between two of them, such as a tool, ends the first.
-      if (role === "assistant" && joins) messages.at(-1)!.text += text;
-      else if (role) messages.push({ id: String(seq), role, text, createdAt: recordedAt });
-      joins = role === "assistant";
+    // An agent's words come in pieces, and one message can go on after a tool. Pieces without its number end at whatever stands between them.
+    const known = new Map<string, HandoverChat["messages"][number]>();
+    let open: HandoverChat["messages"][number] | undefined;
+    for (const { seq, turnId, kind, text, update, recordedAt } of whole ? rows : []) {
+      if (kind === "gap") known.clear();
+      const step = kind === "update" ? RemoteAgentUpdateSchema.safeParse(update).data : undefined, said = kind === "user" || kind === "text" ? text ?? "" : step ? remoteUpdateText(step) : null;
+      if (said === null) { open = undefined; continue; }
+      const key = step?.sessionUpdate === "agent_message_chunk" && step.messageId ? `${turnId}/${step.messageId}` : undefined;
+      let message = key ? known.get(key) : kind === "user" ? undefined : open;
+      if (message) message.text += said;
+      else messages.push(message = { id: String(seq), role: kind === "user" ? "user" : "assistant", text: said, createdAt: recordedAt });
+      if (key) known.set(key, message);
+      open = key || kind === "user" ? undefined : message;
     }
     const last = rows.at(-1), sent = (queue.result as { waiting: unknown[]; paused: unknown }), running = !!last && last.kind !== "done" && last.kind !== "gap";
     // One that ended with its computer, or in the middle, isn't done.
