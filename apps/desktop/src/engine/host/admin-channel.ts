@@ -272,6 +272,8 @@ export class HostAdminChannel {
   constructor(private readonly deps: {
     /** `byItself`: nobody asked for this update, so it also waits for a device that is being added. */
     prepareUpdate?: (byItself: boolean) => boolean;
+    /** Whether agents left something running that such an update waits for too. */
+    leftRunning?: () => Promise<boolean>;
     /** The app exposes invitation actions only. Null means access has ended. */
     macProjects?: () => readonly string[] | null;
     profileRoot: string; runtimeDir: string;
@@ -452,6 +454,8 @@ export class HostAdminChannel {
         case "stop":
           return this.deps.requestStop ? { ok: true, stopping: true } : { ok: false, reason: "invalid-request" };
         case "stop-if-idle":
+          // Nobody would start this host again for an updater that gave up meanwhile.
+          if (request.byItself && (await this.deps.leftRunning?.() || socket.destroyed)) return { ok: false, reason: "not-available" };
           // The idle check and admission fence run synchronously on this boot.
           // A replacement host cannot consume another boot's stop request.
           return this.deps.requestStop && this.answering.size === 1 && this.deps.status().bootId === request.bootId &&
