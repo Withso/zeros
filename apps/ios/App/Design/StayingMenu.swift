@@ -37,12 +37,12 @@ struct StayingMenu<Choices: Equatable>: UIViewRepresentable {
 final class StayingMenuButton: UIButton {
     private var isOpen = false
     /// The menu for the next time, made while this one is open.
-    private var next: UIMenu?
+    private var newest: UIMenu?
 
     func show(_ next: UIMenu) {
         guard isOpen else { return menu = next }
         // Given to the button now, it would fold the submenu.
-        self.next = next
+        newest = next
         contextMenuInteraction?.updateVisibleMenu { next.first($0.identifier) ?? $0 }
     }
 
@@ -58,8 +58,8 @@ final class StayingMenuButton: UIButton {
                                          animator: (any UIContextMenuInteractionAnimating)?) {
         super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
         isOpen = false
-        if let next { menu = next }
-        next = nil
+        if let newest { menu = newest }
+        newest = nil
     }
 }
 
