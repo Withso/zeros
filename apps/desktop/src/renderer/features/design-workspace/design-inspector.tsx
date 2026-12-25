@@ -58,6 +58,7 @@ import {
   PanelHeader,
   PanelHeaderActions,
   PanelHeaderTitle,
+  PopoverPages,
   ScrollArea,
   Select,
   SelectContent,
@@ -145,6 +146,7 @@ import {
 } from "./design-style-provenance";
 import {
   DesignCardContext,
+  DesignCardPagesContext,
   DesignCardRow,
   InspectorGlyph,
   InspectorSection,
@@ -1983,6 +1985,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     rememberDesignInspectorSelectionTab(tabPreferencesRef.current, key, tabSimilarityKeyRef.current, value);
     setTabPreference({ key, value });
   }, []);
+  const [cardPages, setCardPages] = useState<HTMLElement | null>(null);
   const inspectorRef = useRef<HTMLElement | null>(null);
   const inspectorId = workspaceId
     ? `design-style-panel-${workspaceId}`
@@ -4251,6 +4254,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
     <DesignCardContext.Provider value={card}>
+    <DesignCardPagesContext.Provider value={card ? cardPages : null}>
     <DesignAddableSections selectionKey={styleOwnerKey} active={card}>
     <aside
       ref={inspectorRef}
@@ -4262,6 +4266,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       data-design-inspector-behind={card && handed ? "" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
+      {card ? <PopoverPages ref={setCardPages} /> : null}
       <Tabs
         value={shownTab ?? "layers"}
         onValueChange={(value) => {
@@ -4514,6 +4519,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       </Tabs>
     </aside>
     </DesignAddableSections>
+    </DesignCardPagesContext.Provider>
     </DesignCardContext.Provider>
   );
 });

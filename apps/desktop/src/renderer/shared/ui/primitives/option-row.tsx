@@ -134,9 +134,14 @@ function useTypedValue(value: string, onCommit: (text: string) => void, onDone?:
 
 interface RangeProps {
   label: string;
+  /** Its accessible name, where the label alone says too little. */
+  name?: string;
   value: number;
   min: number;
   max: number;
+  /** The quiet look only: the ends are the slider's, and typing or stepping
+   * may go past them. */
+  openEnded?: boolean;
   step?: number;
   unit?: string;
   disabled?: boolean;
@@ -180,7 +185,7 @@ export function OptionRangeRow(props: RangeProps) {
 /** The quiet look: pull anywhere on the row and it becomes a slider whose grip
  * stays under the hand; a press alone types. Shift goes in tens, Option ten
  * times as fine, Escape puts the value back. */
-function PulledRangeRow({ label, value, min, max, step, unit, disabled = false, changed, action, onPreview, onCancel, onCommit }: RangeProps) {
+function PulledRangeRow({ label, name = label, value, min, max, openEnded = false, step, unit, disabled = false, changed, action, onPreview, onCancel, onCommit }: RangeProps) {
   const [shown, setShown] = React.useState(value);
   const [editing, setEditing] = React.useState(false);
   const [track, setTrack] = React.useState<PullTrackProps | null>(null);
@@ -194,9 +199,9 @@ function PulledRangeRow({ label, value, min, max, step, unit, disabled = false, 
     cancel.current?.();
   }, []);
   const commit = (next: number) => {
-    const clamped = stepped(next, min, max, step);
-    setShown(clamped);
-    onCommit(clamped);
+    const kept = openEnded ? Number(next.toFixed(3)) : stepped(next, min, max, step);
+    setShown(kept);
+    onCommit(kept);
   };
   const typed = useTypedValue(formatted(value), (text) => {
     const number = typedNumber(text);
@@ -281,7 +286,7 @@ function PulledRangeRow({ label, value, min, max, step, unit, disabled = false, 
         <span className={cn(QUIET_BOX, QUIET_EDITING, "min-w-12")}>
           <input
             autoFocus
-            aria-label={label}
+            aria-label={name}
             inputMode="decimal"
             className={QUIET_INPUT}
             {...typed}
@@ -292,7 +297,7 @@ function PulledRangeRow({ label, value, min, max, step, unit, disabled = false, 
         <span
           role="slider"
           tabIndex={disabled ? -1 : 0}
-          aria-label={label}
+          aria-label={name}
           aria-valuemin={min}
           aria-valuemax={max}
           aria-valuenow={shown}
