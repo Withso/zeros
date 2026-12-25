@@ -9,7 +9,7 @@ import type { RemoteChoiceChange, RemoteQueuedMessage, RemoteQueueView } from ".
 import { workOverWords, type RemotePrompt } from "../../platform/bridge/remote-transcripts";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { ComposerReplacementBar } from "../../shell/composer-replacement-bar";
 import { usePaneComposerCollapsed } from "../../shell/conversation/pane-portal-store";
 import { chooseForNewRemoteChat, isNewRemoteChat, useIsNewRemoteChat, useNewRemotePicks } from "../../state/remote-new-chats";
@@ -37,6 +37,7 @@ import { useHandoutAsks } from "./handout-approval";
 import { configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useOwnModels, useRemoteAgents } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
 import { CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
+import { LETTERS_ONLY } from "./letters-only";
 import { remotePromptFits } from "./remote-create";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 import { useManagesAgents } from "./use-machine-page";
@@ -49,8 +50,6 @@ const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedH
 const NOTHING = () => {};
 /** The Design canvas is for this Mac's chats and Cloud's. */
 const NO_CANVAS = { current: null };
-/** Files, "/" and "@" need its computer's answer, and it has none yet. */
-const LETTERS_ONLY = { onFiles: () => void toast.info(REMOTE_UNSUPPORTED_MESSAGE) };
 const content = (text: string) => ({ json: textToDoc(text), attachments: [] });
 const ONLY_DELETE = (): readonly QueuedRowAction[] => ["delete"];
 

@@ -41,6 +41,7 @@ const originalOrder = [
   "chat-redraws",
   "context-gauge",
   "remote-chat-dock",
+  "remote-going-back",
   "remote-return",
   "review-checks",
   "claude-runtime-ui",
