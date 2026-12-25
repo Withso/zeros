@@ -55,6 +55,12 @@ export interface DesignDocumentRepository {
     expectedRevision: string;
     state: DesignWebDocumentState;
   }): Promise<void>;
+  /** Runs everything one call does with a document. A repository whose reads
+   * and commits take a lane of its own takes that lane here, before the API
+   * takes the document. A caller that already holds the lane and then asks for
+   * the document would otherwise block an edit in progress, and itself, for
+   * ever. The lane has to let `read` and `commit` in again. */
+  exclusively?<T>(run: () => Promise<T>): Promise<T>;
 }
 
 export interface DesignApiAuthorizationContext {
@@ -1011,7 +1017,15 @@ export class DesignApi {
   /** Serialize session reconciliation, mutation, and repository CAS per
    * document. Different documents remain independent; reads can never roll a
    * session back while its durable commit is in flight. */
-  private async withDocumentTurn<T>(
+  private withDocumentTurn<T>(
+    documentId: string,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const turn = () => this.takeDocumentTurn(documentId, work);
+    return this.repository.exclusively?.(turn) ?? turn();
+  }
+
+  private async takeDocumentTurn<T>(
     documentId: string,
     work: () => Promise<T>,
   ): Promise<T> {
