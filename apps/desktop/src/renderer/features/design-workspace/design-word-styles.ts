@@ -4,7 +4,7 @@
 import type { CSSProperties } from "react";
 import { parseDesignColor } from "./design-color-values";
 import {
-  DESIGN_MARKED_TEXT_MAX_MARKS, designHtmlAttribute, designRunsText, joinDesignTextRuns, type DesignTextMark, type DesignTextRun,
+  DESIGN_MARKED_TEXT_MAX_MARKS, designHtmlAttribute, designRunsText, joinDesignTextRuns, type DesignTextLink, type DesignTextMark, type DesignTextRun,
 } from "./design-marked-text";
 import type { DesignTextRange } from "./design-marked-text-field";
 
@@ -102,7 +102,7 @@ function writtenFor(text: DesignStyledText, base: DesignWordBase, marks: readonl
 }
 
 /** The runs cut at both ends of a range, with whether each lies inside. */
-function cutRuns(runs: readonly DesignTextRun[], { start, end }: DesignTextRange): Array<{ run: DesignTextRun; inside: boolean }> {
+export function cutDesignTextRuns(runs: readonly DesignTextRun[], { start, end }: DesignTextRange): Array<{ run: DesignTextRun; inside: boolean }> {
   let at = 0;
   return runs.flatMap((run) => {
     const from = Math.min(run.text.length, Math.max(0, start - at)), to = Math.min(run.text.length, Math.max(from, end - at));
@@ -124,12 +124,17 @@ export interface DesignWordLook {
 
 export const designTokenOf = (value: string | undefined): string | undefined => /^var\(\s*(--[\w-]+)\s*(?:,.*)?\)$/s.exec(value ?? "")?.[1];
 
+/** The runs of a range that can be seen. A line break has no look; it only
+ * counts when nothing else is marked. */
+export function designRunsSeen(runs: readonly DesignTextRun[], range: DesignTextRange): DesignTextRun[] {
+  const inside = cutDesignTextRuns(runs, range).filter((part) => part.inside).map(({ run }) => run);
+  const seen = inside.some((run) => run.text.trim()) ? inside.filter((run) => run.text.trim()) : inside;
+  return seen.length ? seen : [{ text: "", marks: [] }];
+}
+
 /** What the letters of a range look like, by property. */
 export function designWordLook(text: DesignStyledText, base: DesignWordBase, range: DesignTextRange): Record<DesignWordProperty, DesignWordLook> {
-  // A line break has no look; it only counts when nothing else is marked.
-  const inside = cutRuns(text.runs, range).filter((part) => part.inside).map(({ run }) => run);
-  const seen = inside.some((run) => run.text.trim()) ? inside.filter((run) => run.text.trim()) : inside;
-  const looks = (seen.length ? seen : [{ text: "", marks: [] }]).map(({ marks }) => ({ marks, look: lookOf(text, base, marks) }));
+  const looks = designRunsSeen(text.runs, range).map(({ marks }) => ({ marks, look: lookOf(text, base, marks) }));
   return Object.fromEntries(DESIGN_WORD_PROPERTIES.map((property) => {
     const value = looks[0]!.look[property], mixed = looks.some(({ look }) => !sameLook(property, look[property], value));
     const tokens = new Set(looks.map(({ marks }) => designTokenOf(writtenFor(text, base, marks, property))));
@@ -148,10 +153,19 @@ export function designWordToggle(look: Record<DesignWordProperty, DesignWordLook
 
 let made = 0;
 
-function markWith(tag: string, ids: string, attributes: string, css: Record<string, string>): DesignTextMark {
-  const written = Object.entries(css).map(([name, value]) => `${name}: ${value}`).join("; ");
-  const inside = `${attributes}${written ? designHtmlAttribute("style", written) : ""}`;
-  return { tag, ids, attributes, css, open: `<${tag}${ids}${inside}>`, again: `<${tag}${inside}>`, close: `</${tag}>` };
+/** Another element for some words, painted that way. Answers with its name. */
+export function addDesignTextMark(
+  { marks, styles }: { marks: Record<string, DesignTextMark>; styles: Record<string, CSSProperties> },
+  mark: { tag: string; ids: string; attributes: string; css: DesignTextMark["css"]; link?: DesignTextLink },
+  style: CSSProperties,
+): string {
+  const { tag, ids, attributes, css, link } = mark, id = `new-${++made}`;
+  const written = Object.entries(css ?? {}).map(([name, value]) => `${name}: ${value}`).join("; ");
+  const leads = link ? `${link.address ? designHtmlAttribute("href", link.address) : ""}${link.attributes}` : "";
+  const inside = `${leads}${attributes}${written ? designHtmlAttribute("style", written) : ""}`;
+  marks[id] = { ...mark, open: `<${tag}${ids}${inside}>`, again: `<${tag}${inside}>`, close: `</${tag}>` };
+  styles[id] = style;
+  return id;
 }
 
 function withoutProperty(css: Readonly<Record<string, string>>, property: DesignWordProperty): Record<string, string> {
@@ -181,7 +195,13 @@ const elementsOf = (runs: readonly DesignTextRun[]): number => runs.reduce((coun
   return count + run.marks.length - shared;
 }, 0);
 
-/** Words that now carry the same mark as their neighbour share one element. */
+/** The changed text, or the one before when it would get too many elements.
+ * Words that now carry the same mark as their neighbour share one. */
+export function joinDesignTextMarks(before: DesignStyledText, after: DesignStyledText): DesignStyledText {
+  const runs = joinMarks(after.runs, after.marks), elements = elementsOf(runs);
+  return elements > DESIGN_MARKED_TEXT_MAX_MARKS && elements > elementsOf(before.runs) ? before : { ...after, runs };
+}
+
 function joinMarks(runs: readonly DesignTextRun[], marks: DesignStyledText["marks"]): DesignTextRun[] {
   const as = new Map<string, string>();
   const now = (mark: string): string => as.has(mark) ? now(as.get(mark)!) : mark;
@@ -213,25 +233,24 @@ export function styleDesignWords(text: DesignStyledText, base: DesignWordBase, r
   };
   const whole = start === 0 && end === letters && !base.fixed;
   // Words that look so already keep the elements they have.
-  const parts = cutRuns(text.runs, { start, end }).map(({ run, inside }) => ({ run, changes: inside && (whole || !has(text, run)) }));
+  const parts = cutDesignTextRuns(text.runs, { start, end }).map(({ run, inside }) => ({ run, changes: inside && (whole || !has(text, run)) }));
   const kept = new Set(parts.flatMap(({ run, changes }) => changes ? [] : run.marks));
   const add = (from: string | null, tag: string, css: Record<string, string>, change: CSSProperties | null): string => {
-    const old = from === null ? null : marks[from]!, id = `new-${++made}`;
-    // Letters that stay as they are keep the element's name.
-    marks[id] = markWith(tag, old && !kept.has(from!) ? old.ids : "", old?.attributes ?? "", css);
+    const old = from === null ? null : marks[from]!;
     const style: CSSProperties = from === null ? { WebkitTextFillColor: "currentcolor" } : { ...styles[from] };
     if (change) Object.assign(style, change);
     else delete style[PAINTED[property]];
-    styles[id] = style;
-    return id;
+    // Letters that stay as they are keep the element's name.
+    return addDesignTextMark({ marks, styles }, { ...old, tag, ids: old && !kept.has(from!) ? old.ids : "", attributes: old?.attributes ?? "", css }, style);
   };
 
   const without = new Map<string, string | null>();
   const strip = (mark: string): string | null => {
     if (without.has(mark)) return without.get(mark)!;
-    const { css, tag, attributes } = marks[mark]!, named = NAMED[property]?.includes(tag) === true;
+    const { css, tag, attributes, link } = marks[mark]!, named = NAMED[property]?.includes(tag) === true;
     let left: string | null = mark;
-    if (css) {
+    // Some words of a link get their look inside it, so that it stays one link.
+    if (css && css[property] !== "inherit" && !(link && (property === "text-decoration" || to && kept.has(mark)))) {
       const others = withoutProperty(css, property), changed = Object.keys(others).length !== Object.keys(css).length || others["text-decoration"] !== css["text-decoration"];
       if (named || changed) left = !attributes && !Object.keys(others).length && (named || tag === "span") ? null : add(mark, named ? "span" : tag, others, null);
     }
@@ -255,17 +274,23 @@ export function styleDesignWords(text: DesignStyledText, base: DesignWordBase, r
     if (!changes) return before;
     const run = { ...before, marks: before.marks.flatMap((mark) => strip(mark) ?? []) };
     if (!to || has(next, run)) return run;
+    const change = { [PAINTED[property]]: to.painted };
+    // The line under a link has the link's color, and only the link can take it off.
+    const link = property === "color" || property === "text-decoration" ? run.marks.findIndex((mark) => marks[mark]!.link && marks[mark]!.css && !kept.has(mark)) : -1;
+    if (link >= 0 && run.marks.slice(link + 1).every((mark) => styles[mark]?.[PAINTED[property]] === undefined)) {
+      const old = run.marks[link]!;
+      const mark = once(old, () => add(old, "a", { ...withoutProperty(marks[old]!.css!, property), [property]: to.value }, change));
+      return { ...run, marks: run.marks.map((one, index) => index === link ? mark : one) };
+    }
     if (property === "text-decoration") return underlined(to.value) ? { ...run, marks: [...run.marks, once("u", () => add(null, "u", {}, { textDecoration: "underline" }))] } : run;
     if (to.value === "italic") return { ...run, marks: [...run.marks, once("em", () => add(null, "em", {}, { fontStyle: "italic" }))] };
     const around = property === "font-weight" ? weightOf(lookOf(next, base, run.marks)[property], 400) : 0;
     if (to.value === "700" && around >= 350 && around < 550)
       return { ...run, marks: [...run.marks, once("strong", () => add(null, "strong", {}, { fontWeight: 700 }))] };
     const last = run.marks.at(-1), own = last === undefined ? undefined : marks[last];
-    const change = { [PAINTED[property]]: to.painted };
     if (last !== undefined && own?.tag === "span" && !own.attributes && own.css)
       return { ...run, marks: [...run.marks.slice(0, -1), once(last, () => add(last, "span", { ...own.css, [property]: to.value }, change))] };
     return { ...run, marks: [...run.marks, once("span", () => add(null, "span", { [property]: to.value }, change))] };
   });
-  const joined = joinMarks(runs, marks);
-  return elementsOf(joined) > DESIGN_MARKED_TEXT_MAX_MARKS && elementsOf(joined) > elementsOf(text.runs) ? text : { ...next, runs: joined };
+  return joinDesignTextMarks(text, { ...next, runs });
 }

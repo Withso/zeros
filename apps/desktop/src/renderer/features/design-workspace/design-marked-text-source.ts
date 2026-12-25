@@ -13,6 +13,8 @@ import {
 type Element = DefaultTreeAdapterTypes.Element;
 
 const IDS: ReadonlySet<string> = new Set(["data-oid", "id"]);
+/** What only a link has. */
+const LINK: ReadonlySet<string> = new Set(["download", "href", "hreflang", "ping", "referrerpolicy", "rel", "target", "type"]);
 
 const idOf = (element: Element) => element.attrs.find(({ name }) => name === "data-oid")?.value;
 
@@ -78,14 +80,18 @@ export function readDesignMarkedText(source: string, file: string, nodeId: strin
         child.attrs.some(({ name }) => name.startsWith("data-zd-") || name === "slot")) return false;
       const written = (names: (name: string) => boolean) =>
         child.attrs.filter(({ name }) => names(name)).map(({ name, value }) => designHtmlAttribute(name, value)).join("");
+      const css = cssOf(child.attrs.find(({ name }) => name === "style")?.value ?? ""), link = child.tagName === "a";
       marks[id] = {
         open: source.slice(tags.startTag.startOffset, tags.startTag.endOffset),
         again: `<${child.tagName}${written((name) => !IDS.has(name))}>`,
         close: `</${child.tagName}>`,
         tag: child.tagName,
         ids: written((name) => IDS.has(name)),
-        attributes: written((name) => !IDS.has(name) && name !== "style"),
-        css: cssOf(child.attrs.find(({ name }) => name === "style")?.value ?? ""),
+        attributes: written((name) => !IDS.has(name) && !(css && name === "style") && !(link && LINK.has(name))),
+        css,
+        ...(link ? { link: {
+          address: child.attrs.find(({ name }) => name === "href")?.value ?? "", attributes: written((name) => name !== "href" && LINK.has(name)),
+        } } : {}),
       };
       if (!read(child, [...around, id])) return false;
       words = true;

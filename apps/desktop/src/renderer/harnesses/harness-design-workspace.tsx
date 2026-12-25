@@ -36,7 +36,7 @@ import { createComponentTemplateBudget, designComponentSummaryOf, renderComponen
 import { applyDesignPartStyleOverrides, designInstanceRootBody, designPartOfNodeId, designPartStyleAttribute, designPartStyleOverrides, mergeDesignPartStyleOverride }
   from "@zeros/design-web/component-overrides";
 import { designComponentPreviewMessagesForTests } from "../features/design-workspace/state/design-component-options";
-import { mutateDesignNodeAttributeSource, mutateDesignNodeDuplicateSource, mutateDesignNodeDeleteSource, mutateDesignNodeHtmlSource,
+import { healDesignHtmlIdentities, mutateDesignNodeAttributeSource, mutateDesignNodeDuplicateSource, mutateDesignNodeDeleteSource, mutateDesignNodeHtmlSource,
   mutateDesignNodeMoveSource } from "@zeros/design-web/html";
 import { designComponentBodySlots, designSlotOfNodeId } from "@zeros/design-web/component-slots";
 import {
@@ -151,7 +151,9 @@ function withDesignRuntime(authored: string, sourceVersion: string, variant: str
   const runtime =
     `<script>window.__zerosDesignSourceVersion=${JSON.stringify(sourceVersion)};` +
     `${DESIGN_RUNTIME_SOURCE}</script>`;
-  return source.replace(/<\/body>/i, () => `${runtime}</body>`);
+  // It also gives every layer without an id one, which new words need here.
+  const named = styledWordsHarness ? healDesignHtmlIdentities(source, { native: true }).source : source;
+  return named.replace(/<\/body>/i, () => `${runtime}</body>`);
 }
 
 const layoutGestureHarness = new URLSearchParams(window.location.search).has(

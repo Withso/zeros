@@ -66,7 +66,7 @@ describe("styling single words", () => {
     const text = open(`One <span data-oid="s" id="s" style="color: red; opacity: 0.5">two</span> three`, { s: { color: "red", opacity: "0.5" } });
     expect(html(style(text, "two", "color", "navy"))).toBe(`One <span data-oid="s" id="s" style="opacity: 0.5; color: navy">two</span> three`);
     const linked = open(`One <a data-oid="a" href="pricing.html" class="x">two</a> three`, { a: { color: "blue" } });
-    expect(html(style(linked, "two", "color", "tomato"))).toBe(`One <a data-oid="a" href="pricing.html" class="x"><span style="color: tomato">two</span></a> three`);
+    expect(html(style(linked, "two", "color", "tomato"))).toBe(`One <a data-oid="a" href="pricing.html" class="x" style="color: tomato">two</a> three`);
     const bold = open(`One <strong data-oid="b" style="color: red">two</strong> three`, { b: { color: "red", fontWeight: "700" } });
     expect(html(press(bold, "two", "font-weight"))).toBe(`One <span data-oid="b" style="color: red">two</span> three`);
   });

@@ -71,7 +71,7 @@ describe("a text with styled words", () => {
     for (const inside of [
       "One <b></b> two", "One <b> </b> two", "One <!-- note --> <b>two</b>", "One <img src=\"a.png\"> two", "One <b>two</b> {{name}}",
       "One <br class=\"wide\"> two", "One <b>two", "One <b data-zd-if=\"on\">two</b>", "One <b><img src=\"a.png\"></b>",
-      "One <a href=\"https://example.com\">two</a>", "One <b onclick=\"x()\">two</b>", "", " ",
+      "One <a href=\"//example.com\">two</a>", "One <b onclick=\"x()\">two</b>", "", " ",
     ]) expect(read(inside), inside).toBeNull();
     expect(read(`${"long ".repeat(2_001)}<b>text</b>`)).toBeNull();
     expect(readDesignMarkedText(page("One <b>two</b>"), "home.html", "other", designTextKeeps("normal"))).toBeNull();
