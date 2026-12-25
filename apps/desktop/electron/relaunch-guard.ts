@@ -9,9 +9,11 @@ import { appIdentity } from "../src/engine/db/paths";
 // fails with "The application is not open anymore" until it is killed. Only a
 // process that outlives the quitting app can see it. Processes that existed
 // before the restart are never candidates.
+// With `reopen` nothing was installed and nobody else opens the app, so the
+// guard does it once the old process is gone.
 export const RELAUNCH_GUARD_SCRIPT = `
 old_pid=$1 exe=$2 app=$3 log=$4 interval=$5
-exit_ticks=$6 watch_ticks=$7 stuck_ticks=$8 ps_bin=$9 open_bin=\${10}
+exit_ticks=$6 watch_ticks=$7 stuck_ticks=$8 ps_bin=$9 open_bin=\${10} reopen=\${11}
 
 note() {
   [ -n "$log" ] || return 0
@@ -33,6 +35,18 @@ while kill -0 "$old_pid" 2>/dev/null; do
   sleep "$interval"
   tick=$((tick + 1))
 done
+
+if [ -n "$reopen" ]; then
+  tries=1
+  until "$open_bin" "$app" >/dev/null 2>&1; do
+    if [ "$tries" -ge 5 ]; then
+      note "opening the app failed"
+      exit 0
+    fi
+    tries=$((tries + 1))
+    sleep "$interval"
+  done
+fi
 
 tick=0 stuck= seen=0 reopened=0
 while [ "$tick" -lt "$watch_ticks" ]; do
@@ -100,6 +114,8 @@ export function startUpdateRelaunchGuard(
     timing?: Partial<RelaunchGuardTiming>;
     psPath?: string;
     openPath?: string;
+    /** Open the app after it closed: no installer is going to. */
+    reopen?: boolean;
   } = {},
 ): ChildProcess | null {
   if ((options.platform ?? process.platform) !== "darwin") return null;
@@ -127,6 +143,7 @@ export function startUpdateRelaunchGuard(
         String(timing.stuckTicks),
         options.psPath ?? "/bin/ps",
         options.openPath ?? "/usr/bin/open",
+        options.reopen ? "1" : "",
       ],
       {
         detached: true,

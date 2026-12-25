@@ -134,6 +134,18 @@ export const AGENT_HANDOVER_REFUSALS = {
   "unanswered": "The person didn't answer in time, so nothing was decided. Say what is open and end your turn.",
 } as const;
 export type AgentHandoverRefusal = keyof typeof AGENT_HANDOVER_REFUSALS;
+const NAMED_MODELS = 20, MISSING_MODEL_CHARS = 900;
+/** What an agent hears when the place for its work has no model with the ID it named: handed over work never runs on another one.
+ * `where`: "on mac-a", or "in Cloud". `has`: the IDs in that place's own order. A long list is cut, since an app from before reads
+ * at most 1,000 characters. */
+export function agentModelMissing(agent: string, where: string, model: string, has: readonly string[]): string {
+  const say = (ids: readonly string[]) => `${agent} ${where} has no model "${model.length > 100 ? `${model.slice(0, 100)}…` : model}". It has: ${ids.join(", ")}${ids.length < has.length ? " and more" : ""}. ` +
+    "Without a model it takes its default.";
+  let shown = has.slice(0, NAMED_MODELS);
+  while (shown.length > 1 && say(shown).length > MISSING_MODEL_CHARS) shown = shown.slice(0, -1);
+  return say(shown);
+}
+
 /** Why work ended without being done, in the words that its sender hears, whichever way the news came. Null: nothing to say. */
 export function agentHandoverEnded(state: AgentHandoverState, reason: AgentHandoverRefusal | null): string | null {
   switch (state) {

@@ -14,6 +14,8 @@ import { describe, it, expect } from "vitest";
 
 import {
   autoEditCanAutoApprove,
+  codexCommandFacts,
+  codexHostFacts,
   mapApprovalToCanonical,
   mapResponseToCodexDecision,
   defaultMethodResponse,
@@ -81,6 +83,39 @@ describe("mapResponseToCodexDecision — command & file-change (4 options × 2 m
       ).toEqual({ decision: "cancel" });
     });
   }
+});
+
+describe("what a remote host is told of an approval", () => {
+  const facts = (params: object, method: CodexApprovalMethod = EXEC) => codexHostFacts({ method, params: { kind: "command", command: "x", availableDecisions: ["accept", { acceptWithExecpolicyAmendment: {} }, "cancel"], ...params } } as never);
+
+  it("says that a command stays in the sandbox only where nothing asks for more", () => {
+    expect(facts({})).toEqual({ contained: true, outlastsChat: true });
+    // Codex 0.180.0 sends both a step out of its sandbox and a retry without it with a reason, and nothing else.
+    for (const more of [{ reason: "need it" }, { kind: "writeStdin" }, { kind: "humanCommand" }, { networkApprovalContext: { host: "a" } }, { additionalPermissions: { network: { enabled: true } } }])
+      expect(facts(more).contained, JSON.stringify(more)).toBe(false);
+    expect([facts({}, PERMS).contained, facts({ grantRoot: "/" }, FILE).contained, facts({}, FILE).contained]).toEqual([false, false, true]);
+  });
+
+  it("says beside a command when it leaves the sandbox, may leave it, or Codex didn't say, and then never counts it as contained", () => {
+    const told = (leaves: Parameters<typeof codexCommandFacts>[1], params: object = {}, items?: string[]) => {
+      const { host, contextItems } = codexCommandFacts({ method: EXEC, params: { kind: "command", command: "x", ...params } } as never, leaves, items);
+      return [host!.contained, contextItems];
+    };
+    const out = "Runs outside the agent's sandbox.", perhaps = "May run outside the agent's sandbox.", unsaid = "Codex didn't say whether this stays in its sandbox.";
+    expect([told("no"), told("yes"), told("perhaps"), told("unknown")]).toEqual([[true, undefined], [false, [out]], [false, [perhaps]], [false, [unsaid]]]);
+    // A refused command that Codex tries again without its sandbox: its record holds the first, plain call.
+    expect(["no", "unknown", "yes"].map(leaves => told(leaves as "no", { reason: "Try again?" }))).toEqual([[false, [perhaps]], [false, [perhaps]], [false, [out]]]);
+    expect([told("no", { networkApprovalContext: { host: "a" } }, ["Network · a"]), told("yes", {}, ["Write · ../b"])]).toEqual([[false, ["Network · a"]], [false, ["Write · ../b", out]]]);
+  });
+
+  it("says that a command only shows files only where Codex reads all of it so", () => {
+    const of = (...types: string[]) => facts({ commandActions: types.map(type => ({ type, command: "x" })) }).reads;
+    expect([of("read", "search", "listFiles"), of("read", "unknown"), of(), facts({ commandActions: [null] }).reads, facts({ commandActions: "read" }).reads]).toEqual([true, undefined, undefined, undefined, undefined]);
+  });
+
+  it("says whether its own rule would outlast the chat", () => {
+    expect([facts({ availableDecisions: ["accept", "acceptForSession", "decline"] }).outlastsChat, facts({ availableDecisions: undefined }).outlastsChat]).toEqual([undefined, undefined]);
+  });
 });
 
 describe("Codex ordered command approval decisions", () => {

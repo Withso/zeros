@@ -1,0 +1,103 @@
+import { useCallback, useSyncExternalStore } from "react";
+import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
+import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
+import type { RemoteAgentModel, RemoteAgentRow, RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import type { InitializeResponse } from "../../platform/bridge/agent-events";
+import type { RemoteChatChoice, SentChoice } from "../../platform/bridge/remote-chat-queues";
+import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import type { ChatEffort } from "../../state/store";
+import type { OfferedAgent } from "../agent/agent-model-menu";
+import { catalogModelId, effectiveEffort, effectiveModelSpeed, EFFORT_LABELS, type ModelOption, resolveModelOption } from "../agent/model-catalog";
+import { type ModelConfiguration, resolveModelConfiguration } from "../agent/model-preferences";
+import { DEFAULT_MODEL } from "./remote-chat-words";
+
+/** What the shared model menu and permission button are given for a chat on another computer. */
+
+const NOTHING = () => {};
+const NOT_INSTALLED = "Not installed there", NOT_SIGNED_IN = "Not signed in there";
+
+/** The agents of a computer. Undefined: not known, or not asked for. */
+export function useRemoteAgents(hostId: string | null): RemoteAgentsList | undefined {
+  const lists = activeRemoteHostBridge()?.agentLists;
+  return useSyncExternalStore(
+    useCallback(listener => hostId && lists ? lists.subscribe(hostId, listener) : NOTHING, [hostId, lists]),
+    () => hostId ? lists?.view(hostId) : undefined, () => undefined,
+  );
+}
+
+/** Why an agent can't start there now. Undefined: it can. */
+export function agentReason({ allowed, runtime, signIn, unavailable }: RemoteAgentRow): string | undefined {
+  if (!allowed || unavailable.includes("not-allowed")) return "Not allowed there";
+  if (unavailable.includes("unsupported-platform")) return "Not available there";
+  if (unavailable.includes("not-installed") || !runtime) return NOT_INSTALLED;
+  if (signIn !== "signed-in" && signIn !== "configured") return NOT_SIGNED_IN;
+  return runtime.supported && !unavailable.length ? undefined : "Not available there";
+}
+
+/** None of them can start there: what would change it, and who can do that. `manages`: this person may install one there and sign it in. */
+export function noAgentReady(agents: readonly RemoteAgentRow[], name: string, manages: boolean): string {
+  const reasons = agents.map(agentReason), signIn = reasons.includes(NOT_SIGNED_IN);
+  if (!signIn && !reasons.includes(NOT_INSTALLED)) return `No agent can start on ${name} now.`;
+  return manages ? `${signIn ? "Sign in" : "Install"} an agent on ${name} first.` : `No agent is ready on ${name}. Ask its administrator.`;
+}
+
+/** A host runs a chat nobody chose a mode for in the first one it offers. */
+export const currentRemoteMode = (agent: RemoteAgentRow, { modeId }: RemoteChatChoice) => modeId ?? agent.permissionModes?.[0]?.id ?? null;
+
+const isEffort = (name: string): name is ChatEffort => Object.hasOwn(EFFORT_LABELS, name);
+/** Nobody knows which model that is, so there is nothing to set for it. */
+const DEFAULT: ModelOption = { value: "", label: DEFAULT_MODEL, effortLevels: [], supportsFast: false };
+
+function optionOf(provider: string, { id, name, efforts, speeds }: RemoteAgentModel): ModelOption {
+  const defaultEffort = resolveModelOption(provider, catalogModelId(provider, id), null)?.defaultEffort;
+  return {
+    value: id, label: name, effortLevels: (efforts ?? []).filter(isEffort), supportsFast: !!speeds?.includes("fast"), supportsUltrafast: !!speeds?.includes("ultrafast"),
+    ...(defaultEffort && { defaultEffort }),
+  };
+}
+
+/** A computer's agents and models for the model menu. */
+export const offeredAgents = (rows: readonly RemoteAgentRow[]): OfferedAgent[] => rows.map(row => ({
+  id: row.provider, name: AGENT_PROVIDERS[row.provider].name, reason: agentReason(row),
+  models: [DEFAULT, ...(row.models ?? []).map(model => optionOf(row.provider, model))],
+}));
+
+/** The models an agent has there, as the catalog the shared parts read. */
+export const offeredCatalog = (models: readonly ModelOption[]): InitializeResponse => ({ protocolVersion: 1, _meta: { models: [...models], modelsElsewhere: true } });
+
+const listed = (agent: RemoteAgentRow, modelId: string | null) => agent.models?.find(model => model.id === modelId);
+/** An older computer takes neither, and lists neither. */
+const settable = (model: RemoteAgentModel | undefined): model is RemoteAgentModel => !!model?.efforts || !!model?.speeds;
+
+export interface ShownModel { model: string; /** Null: as its agent starts it. */ effort: ChatEffort | null; fast: boolean; speed: ChatSpeed }
+/** What the chat's next message runs with there, as the model button shows it. */
+export function shownModel(agent: RemoteAgentRow, { modelId, effort, speed }: RemoteChatChoice): ShownModel {
+  const model = modelId === null ? undefined : listed(agent, modelId);
+  if (!model) return { model: modelId ?? "", effort: null, fast: false, speed: "off" };
+  const { provider } = agent, option = optionOf(provider, model), catalog = offeredCatalog([option]);
+  // Claude runs the highest one below. Any other agent starts the model as it does without one.
+  const near = effort && isEffort(effort) ? effectiveEffort(provider, model.id, effort, catalog) : null;
+  const runs = near === effort || provider === "claude" ? near : null, fast = effectiveModelSpeed(provider, model.id, catalog, speed);
+  return { model: model.id, effort: option.effortLevels!.length ? runs : null, fast: fast !== "off", speed: fast };
+}
+
+export type ModelChange = Omit<SentChoice, "modeId">;
+/** A model picked there comes with the effort and speed this person last had it with, as in a chat here. */
+export function pickedModel(agent: RemoteAgentRow, modelId: string | null): ModelChange {
+  const model = modelId === null ? undefined : listed(agent, modelId);
+  if (!settable(model)) return { modelId };
+  const { provider } = agent, option = optionOf(provider, model);
+  const { effort, fast, speed } = resolveModelConfiguration(provider, catalogModelId(provider, model.id), offeredCatalog([option]));
+  return { modelId, effort: option.effortLevels!.length ? effort : null, speed: chatSpeed(speed, fast) };
+}
+
+/** Another effort or speed for the model a chat has there. */
+export const configuredModel = ({ modelId, effort, speed }: RemoteChatChoice, changed: Partial<ModelConfiguration>): ModelChange => ({
+  modelId, effort: changed.effort ?? effort ?? null, speed: changed.speed ?? (changed.fast === undefined ? speed ?? "off" : chatSpeed(undefined, changed.fast)),
+});
+
+/** The choice as a message carries it. Its computer fills in what isn't said from the chat, so what is off is said too. */
+export function sentChoice(agent: RemoteAgentRow | null, choice: RemoteChatChoice): SentChoice {
+  const model = choice.modelId === null || !agent ? undefined : listed(agent, choice.modelId);
+  return settable(model) ? { ...choice, effort: choice.effort ?? null, speed: choice.speed ?? "off" } : choice;
+}

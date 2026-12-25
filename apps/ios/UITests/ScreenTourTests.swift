@@ -111,19 +111,17 @@ final class ScreenTourTests: XCTestCase {
         guard app.buttons["Done"].waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         shoot(app, "home-25-reorder-sections")
         app.buttons["Done"].tap()
-        var search: XCUIElement { app.shownButton("menu-search") }
-        search.tap()
+        app.tabBars.buttons["Search"].firstMatch.tap()
         shoot(app, "home-07-search")
-        search.tap()
-        let field = app.textFields["search-field"]
-        guard app.buttons["search-close"].waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
+        let field = app.searchFields.firstMatch
+        guard field.waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
         type("co", into: field)
         shoot(app, "home-08-search-typing")
         field.typeText("zz")
         shoot(app, "home-49-search-nothing-found")
     }
 
-    /// The View menu's cards with something on, and what each choice leaves of the list.
+    /// The View menu's submenus with something on, and what each choice leaves of the list.
     @MainActor func testHomeMenusAndFilters() throws {
         let app = launch(["-fixture-lists"])
         // Words left in a chat, for the filter that shows only those.
@@ -133,9 +131,10 @@ final class ScreenTourTests: XCTestCase {
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         type("Run the parity tests", into: composer)
-        for _ in 0..<3 where !app.shownButton("menu-home").exists {
+        let home = app.tabBars.buttons["Home"].firstMatch
+        for _ in 0..<3 where !home.isShown {
             app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
-            _ = app.buttons["menu-home"].waitForExistence(timeout: 2)
+            _ = home.waitForExistence(timeout: 2)
         }
         for (path, menu, list) in [
             (["Compact view"], "home-06-view-menu-with-changes", nil),
@@ -196,7 +195,7 @@ final class ScreenTourTests: XCTestCase {
         let app = launch(["-fixture-lists", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
         XCTAssertTrue(workspace(app, "70000000-0000-4000-8000-000000000003").waitForExistence(timeout: 10))
         shoot(app, "a11y-02-home-large-text")
-        app.buttons["menu-search"].tap()
+        app.tabBars.buttons["Search"].firstMatch.tap()
         shoot(app, "a11y-02-search-large-text")
         app.terminate()
         let bare = launch(["-fixture-unreachable", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])

@@ -5,7 +5,7 @@ import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { useAdministeredMachines } from "../settings/machine-people-store";
 import { requestMachineSettings } from "../settings/settings-navigation";
-import { useRemoteAgents } from "./remote-chat-controls";
+import { useRemoteAgents } from "./offered-agents";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 
 /** Opens a computer's page in Settings. Undefined for anyone it isn't for: it belongs to its owner, or to an organization's administrators. */

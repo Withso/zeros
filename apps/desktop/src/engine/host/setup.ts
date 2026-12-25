@@ -10,8 +10,9 @@ import { RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { nameForSetup } from "./computer-name";
 import { runCliAccount } from "../../cli-account";
 import { addStartFile, commandHere, installedLauncher } from "../../cli-name";
-import { builtPlace, isPlace, wordsHere } from "../../cli-place";
+import { builtPlace, isPlace, wordsHere, type BuiltPlace } from "../../cli-place";
 import { accountVault, openAccountVault, storedVaultKey } from "../../cli-vault";
+import { appDataDir } from "../db/paths";
 import { inspectProfileOwner } from "../profile-owner";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { agentsFound } from "./agent-cli";
@@ -57,12 +58,12 @@ const EXAMPLE = "for example https://github.com/owner/repository";
 /** A host goes on trying for ever. Somebody who waits here wants to hear that it doesn't work. */
 const CONNECTING_MS = 60_000;
 
-/** Whether the app that keeps its data in this folder runs now. */
-export function appRuns(folder: string): boolean {
-  try { return inspectProfileOwner(folder) !== null; } catch { return false; }
+/** Whether the Zeros app of this channel runs here now. */
+export function appRuns(place: BuiltPlace["place"]): boolean {
+  try { return inspectProfileOwner(appDataDir(place)) !== null; } catch { return false; }
 }
 
-const steps = { app: (home: string) => !!builtPlace && appRuns(join(home, `.zeros-${builtPlace.place}`)), account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
+const steps = { app: () => !!builtPlace && appRuns(builtPlace.place), account: runCliAccount, enroll: runEnrollment, relay: runRelayHost, service: manageHostService, invite: inviteMachine, admin: callHostAdmin,
   init: runInternalHost, repositories: runHostCli, copy: copyRepository, git: gitHere, author: gitAuthorHere, agents: agentsFound, library: fetchClaudeLibrary, fromNpm: claudeFromNpm,
   terminals: async (root: string) => linuxTerminalReadiness((await linuxBubblewrap(root, () => {})).executable, true), alone: withoutSystemd, keep: keepRunning };
 export type SetupSteps = typeof steps;
@@ -379,8 +380,8 @@ class Setup {
   private async devices(): Promise<number> { return (await this.hosts())?.controllers.active ?? 0; }
   /** The Zeros app on this Mac adds a computer that it finds beside it, without a line. */
   private async app() {
-    const { say, platform, home, appMs } = this.at;
-    if (platform !== "darwin" || !this.does.app(home) || await this.devices()) return;
+    const { say, platform, appMs } = this.at;
+    if (platform !== "darwin" || !this.does.app() || await this.devices()) return;
     say("Waiting for the Zeros app on this Mac…");
     for (const from = performance.now(); performance.now() - from < appMs; await sleep(500)) if (await this.devices()) return say("The Zeros app on this Mac has it already.");
   }

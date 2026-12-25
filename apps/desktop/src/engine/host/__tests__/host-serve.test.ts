@@ -98,6 +98,18 @@ function steps(dir: string, log: string[], change: Partial<HostServeSteps<Profil
 }
 
 describe("host serve", () => {
+  itDirectHost("looks for new names while it runs, and no more once it has stopped", async () => {
+    const dir = tempDir(), names = vi.fn(() => { throw new Error("The engine database is busy."); });
+    dirs.push(dir);
+    const { steps: base } = steps(dir, []);
+    const running = await serveHost({ ...base, composeServices: profile => ({ ...base.composeServices(profile), names }) });
+    await vi.waitFor(() => expect(names.mock.calls.length).toBeGreaterThan(1), { timeout: 5_000 });
+    await running.stop();
+    const looked = names.mock.calls.length;
+    await new Promise(done => setTimeout(done, 1_200));
+    expect(names).toHaveBeenCalledTimes(looked);
+  }, 20_000);
+
   itDirectHost("says so before it takes up anything for anybody", async () => {
     const dir = tempDir(), log: string[] = [];
     dirs.push(dir);

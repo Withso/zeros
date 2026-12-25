@@ -112,6 +112,7 @@ describe("prompts this device keeps for a chat on another computer", () => {
     w.finish();
     await expect.poll(w.prompts).toEqual(["prompt 1", "prompt 2"]);
     expect(await w.view()).toEqual({ here: ["prompt 2: waiting", "prompt 3: waiting"], failed: [] });
+    expect(await w.ask({ do: "cancel", operationId: id(3) })).toEqual({ ok: false, reason: "not-connected" });
     await w.connect();
     expect(await w.view()).toEqual({ here: ["prompt 3: waiting"], failed: [] });
   });
@@ -130,6 +131,52 @@ describe("prompts this device keeps for a chat on another computer", () => {
     expect(await w.view()).toEqual({ here: ["prompt 2: waiting"], failed: [] });
     expect(w.sends()).toEqual([id(1), id(2)]);
     expect(w.prompts()).toEqual(["prompt 1"]);
+  });
+
+  it.each([["waits there", true], ["has begun there", false]])("leave their computer too when they are taken back before anybody knows that they arrived (%s)", async (_, waits) => {
+    const w = await world();
+    if (waits) { await w.save(1); await w.view(); }
+    w.lose.on = true;
+    await w.save(2);
+    await expect.poll(() => w.h.db.prepare("SELECT state FROM host_prompt_states WHERE operation_id = ?").pluck().get(id(2))).toBe(waits ? "queued" : "running");
+    await w.offline();
+    expect(await w.view()).toMatchObject({ here: ["prompt 2: uncertain"] });
+    expect(await w.ask({ do: "dismiss", operationId: id(2) })).toMatchObject({ ok: true, result: { prompts: [] } });
+    await w.save(3);
+    w.lose.id = null;
+    w.carrier.release();
+    await w.connect();
+    expect(await w.view()).toEqual({ here: ["prompt 3: waiting"], failed: [] });
+    expect(await w.waiting()).toEqual(["prompt 3"]);
+    w.finish();
+    await expect.poll(w.prompts).toEqual([waits ? "prompt 1" : "prompt 2", "prompt 3"]);
+    expect(w.sends()).toEqual(waits ? [id(1), id(2), id(3)] : [id(2), id(3)]);
+  });
+
+  it("leave their computer too when the app was closed before it could tell it", async () => {
+    const w = await world();
+    await w.save(1); await w.view();
+    w.lose.on = true;
+    await w.save(2);
+    await expect.poll(() => w.h.db.prepare("SELECT state FROM host_prompt_states WHERE operation_id = ?").pluck().get(id(2))).toBe("queued");
+    await w.offline();
+    expect(await w.ask({ do: "dismiss", operationId: id(2) })).toMatchObject({ ok: true });
+    const again = await w.relaunch();
+    w.lose.id = null;
+    w.carrier.release();
+    expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+    await again["prompts"].idle();
+    await expect.poll(() => w.h.db.prepare("SELECT state FROM host_prompt_states WHERE operation_id = ?").pluck().get(id(2))).toBe("dropped");
+    again.disconnect(OWNER, HOST);
+  });
+
+  it("can be taken back when this device no longer knows them", async () => {
+    const w = await world();
+    await w.save(1); await w.view();
+    const sent = await w.service.operate(OWNER, HOST, "AGENT_PROMPT", w.at, { chatId: w.chatId, prompt: "from elsewhere" }) as { operationId: string };
+    expect(await w.waiting()).toEqual(["from elsewhere"]);
+    expect(await w.ask({ do: "cancel", operationId: sent.operationId })).toMatchObject({ ok: true });
+    expect([await w.waiting(), await w.view()]).toEqual([[], { here: [], failed: [] }]);
   });
 
   it("can be taken back while they wait there, and not once they started", async () => {

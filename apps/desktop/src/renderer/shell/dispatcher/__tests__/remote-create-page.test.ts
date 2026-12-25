@@ -121,6 +121,16 @@ it("sends the first message with the mode shown, and keeps it for the chat", asy
   expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan" }]);
 });
 
+it("starts in the mode it shows where nobody picked another", async () => {
+  Object.assign(c.agents[1]!, { startModeId: "plan" });
+  await show();
+  expect([...document.querySelectorAll("button")].some(element => element.getAttribute("aria-label") === "Permission mode: Plan")).toBe(true);
+  await write("Plan it");
+  await click("Create");
+  expect(c.calls.at(-1)).toMatchObject({ operation: "AGENT_SET_MODE", params: { modeId: "plan" } });
+  expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan" }]);
+});
+
 it("follows a lost answer up by its own id, never makes a second workspace, and keeps the text", async () => {
   c.answers["workspace.create"] = () => ({ ok: false, reason: "uncertain", operationId: "op-1" });
   await show();
@@ -301,6 +311,22 @@ it("keeps the repository, model and mode picked when the person comes back to it
   expect([button("Choose repository")!.textContent, !!button("Model: OpenCode, Fast"), prompt().value]).toEqual(["Website", true, "Plan it"]);
   await click("Create");
   expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan", modelId: "fast" }]);
+});
+
+it("creates with a model's effort and Fast as they are on the button", async () => {
+  c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep", efforts: ["low", "high"], speeds: ["fast"] }], permissionModes: [{ id: "auto", name: "Auto" }] }));
+  const leave = await show();
+  await click("Model: OpenCode, Default model");
+  await act(async () => document.querySelector<HTMLElement>('[data-model-key="codex:deep"]')!.click());
+  await click("Model: Codex, Deep High");
+  await act(async () => document.querySelector<HTMLElement>("[data-model-fast-switch]")!.click());
+  await write("Plan it");
+  leave();
+  await show();
+  expect(button("Model: Codex, Deep High Fast")).toBeDefined();
+  await click("Create");
+  expect(c.calls.filter(call => call.operation === "AGENT_SET_MODEL").map(call => call.params)).toEqual([{ chatId: expect.any(String), modelId: "deep", effort: "high", speed: "fast" }]);
+  expect(c.saved).toEqual([{ do: "save", operationId: expect.any(String), text: "Plan it", modelId: "deep", effort: "high", speed: "fast" }]);
 });
 
 it("forgets what one account typed only when that account forgets the computer", () => {

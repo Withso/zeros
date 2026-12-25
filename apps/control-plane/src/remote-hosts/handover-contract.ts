@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ed25519Verified } from "../cloud/local-commands/machines.js";
 
 // The control plane deploys without @zeros/protocol. handover-contract.test.ts keeps this mirror of the document in
-// packages/protocol/src/agent-handover.ts and of all of agent-handover-server.ts aligned.
+// packages/protocol/src/agent-handover.ts, its sentence about a missing model and all of agent-handover-server.ts aligned.
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
 const b64url = (bytes: number) => z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((bytes * 4) / 3)}}$`));
@@ -66,6 +66,14 @@ export const AGENT_HANDOVER_REFUSALS = {
   "unanswered": "The person didn't answer in time, so nothing was decided. Say what is open and end your turn.",
 } as const;
 export type AgentHandoverRefusal = keyof typeof AGENT_HANDOVER_REFUSALS;
+const NAMED_MODELS = 20, MISSING_MODEL_CHARS = 900;
+export function agentModelMissing(agent: string, where: string, model: string, has: readonly string[]): string {
+  const say = (ids: readonly string[]) => `${agent} ${where} has no model "${model.length > 100 ? `${model.slice(0, 100)}…` : model}". It has: ${ids.join(", ")}${ids.length < has.length ? " and more" : ""}. ` +
+    "Without a model it takes its default.";
+  let shown = has.slice(0, NAMED_MODELS);
+  while (shown.length > 1 && say(shown).length > MISSING_MODEL_CHARS) shown = shown.slice(0, -1);
+  return say(shown);
+}
 
 export const AGENT_HANDOVER_SERVER_CONTEXTS = Object.freeze({
   request: "zeros.agent.handover.v1/request",

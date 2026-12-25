@@ -233,6 +233,7 @@ const commandTable: Record<string, CommandHandler> = {
   remote_hosts_pair_abandon: notImpl("remote_hosts_pair_abandon", 1),
   remote_hosts_forget: notImpl("remote_hosts_forget", 1),
   remote_hosts_remove_machine: notImpl("remote_hosts_remove_machine", 1),
+  remote_hosts_github: notImpl("remote_hosts_github", 1),
   remote_hosts_resync: notImpl("remote_hosts_resync", 1),
   remote_hosts_uncertain: notImpl("remote_hosts_uncertain", 1),
   remote_hosts_uncertain_status: notImpl("remote_hosts_uncertain_status", 1),

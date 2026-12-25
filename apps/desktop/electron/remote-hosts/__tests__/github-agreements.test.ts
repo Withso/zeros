@@ -23,3 +23,24 @@ it("requires an explicit answer per host and repository and asks again after eit
   expect(await approvals.allows(request)).toBe(true);
   expect(ask).toHaveBeenCalledTimes(2);
 });
+
+it("keeps a no only to a question that the app asked by itself, and a press on Push still asks", async () => {
+  const root = tempDir();
+  onTestFinished(() => rmSync(root, { force: true, recursive: true }));
+  const request = { hostId: randomUUID(), profileId: randomUUID(), pairingAlias: randomUUID(), repositoryId: "web", project: "me/web" };
+  const answers = [false, false, false, true, false], ask = vi.fn(async () => answers.shift()!), at = () => new GithubAgreements(root);
+  expect(await at().allows(request, ask)).toBe(false);
+  expect(await at().allows(request, ask, true)).toBe(false);
+  expect(await at().allows(request, ask, true)).toBe(false);
+  expect(await at().allows(request)).toBe(false);
+  expect(ask).toHaveBeenCalledTimes(2);
+  // Another no to Push leaves it as it was.
+  expect(await at().allows(request, ask)).toBe(false);
+  expect(await at().allows(request, ask, true)).toBe(false);
+  expect(ask).toHaveBeenCalledTimes(3);
+  expect(await at().allows(request, ask)).toBe(true);
+  expect(await at().allows(request)).toBe(true);
+  // Under another name it is another question.
+  expect(await at().allows({ ...request, project: "me/else" }, ask, true)).toBe(false);
+  expect(ask).toHaveBeenCalledTimes(5);
+});

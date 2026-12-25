@@ -551,7 +551,7 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
 async function baseForCreate(repoRoot: string, base: { ref: string; commit: string; cwd: string }): Promise<string> {
   let ref = base.ref;
   if (ref === "HEAD") {
-    const branch = await gitOut(base.cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    const branch = await gitOut(base.cwd, ["branch", "--show-current"]);
     if (!branch) return base.commit;
     ref = branch;
   }

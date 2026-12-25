@@ -346,12 +346,13 @@ async function runConfirmedSlashCommandSmoke({ page, check, harnessBase }) {
     { agent: "codex", query: "/comp", name: "compact", pick: () => editor.press("Tab") },
     { agent: "cursor", query: "/comp", name: "compact", pick: option => option.click() },
   ];
+  // A provider switch dismisses the menu after React commits; let it settle first.
+  const switchTo = agent => page.evaluate(next => new Promise(done => {
+    window.__setComposerAgent(next);
+    requestAnimationFrame(() => requestAnimationFrame(done));
+  }), agent);
   for (const { agent, query, name, pick } of cases) {
-    // A provider switch dismisses the menu after React commits; let it settle first.
-    await page.evaluate(next => new Promise(done => {
-      window.__setComposerAgent(next);
-      requestAnimationFrame(() => requestAnimationFrame(done));
-    }), agent);
+    await switchTo(agent);
     await reset();
     await editor.fill(query);
     const option = menu.getByRole("option").filter({ has: page.getByText(name, { exact: true }) });
@@ -366,7 +367,7 @@ async function runConfirmedSlashCommandSmoke({ page, check, harnessBase }) {
   }
   check("Picking /clear or /compact inserts the command, and Enter runs it without sending a prompt (Claude, Codex, Cursor)", true);
 
-  await page.evaluate(() => window.__setComposerAgent("claude"));
+  await switchTo("claude");
   for (const name of ["clear", "compact"]) {
     await reset();
     await editor.fill("");

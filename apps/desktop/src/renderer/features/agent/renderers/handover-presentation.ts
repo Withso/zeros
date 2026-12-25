@@ -55,7 +55,7 @@ function handoverWords({ operation, computer, chatId, running, reply }: Handing)
     return { computer, ...chat, label: name => running ? `Stopping work ${where(name)}` : outcome === "stopped" ? `Stopped work ${where(name)}` : outcome === "already-ended" ? `Work ${where(name)} had already ended`
       : outcome === "goes-on-for-a-person" ? `Work ${where(name)} goes on · You wrote there` : `Work ${where(name)} not stopped` };
   }
-  const label = operation === "session.status" ? "Checked" : operation === "session.wait" ? "Waited for" : operation === "message.list" ? "Read chat" : null;
+  const label = operation === "session.status" ? "Checked" : operation === "session.wait" ? running ? "Waiting for" : "Waited for" : operation === "message.list" ? "Read chat" : null;
   return label && { computer, label: name => `${label} ${operation === "message.list" ? where(name) : name}`, ...chat };
 }
 
@@ -71,7 +71,7 @@ export function handoverRow(tool: AgentToolMessage): HandoverRow | null {
 /** The same tools on a connected computer (engine/host/publish-tool.ts), as each agent spells them. */
 const ON_COMPUTER = /^(?:mcp__zeros__|zeros:|MCP |zeros_)(ListWorkspaceTools|CallWorkspaceTool)$/;
 /** The answer names the operation and the computer first, so also one that was cut says them. OpenCode can put a note before it. */
-const HEAD = /\{"version":1,"placement":"local"(?:,"computer":"([0-9a-f-]{36})")?,"ok":(true|false)(?:,"operation":"([a-z.]+)")?/;
+const HEAD = /\{"version":1,"placement":"local"(?:,"computer":"([0-9a-f-]{36}|cloud)")?,"ok":(true|false)(?:,"operation":"([a-z.]+)")?/;
 /** A row from there never holds the call itself: while it runs, nobody can say what it does. */
 function resultRow(tool: AgentToolMessage): HandoverRow | null {
   const name = ON_COMPUTER.exec(tool.title)?.[1];

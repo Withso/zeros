@@ -79,7 +79,7 @@ const built = await build({
   // jsonc-parser's main entry is a UMD build whose internal requires the bundler can't follow, so use its ESM entry.
   alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   external: ["bun:sqlite", "@cursor/sdk"],
-  define: { "import.meta.url": "entryUrl", __ZEROS_HOST_PACKAGE__: "true", __ZEROS_BUILD_NAME__: JSON.stringify(process.env.ZEROS_BUILD_NAME ?? ""), __ZEROS_CLI_PLACE__: JSON.stringify(builtPlace()), __ZEROS_CLAUDE_FROM_NPM__: String(!!builtPlace()), __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CURSOR_SANDBOX__: String(cursorFiles.sandbox in assets), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
+  define: { "import.meta.url": "entryUrl", __ZEROS_HOST_PACKAGE__: "true", __ZEROS_BUILD_NAME__: JSON.stringify(process.env.ZEROS_BUILD_NAME ?? ""), __ZEROS_GITHUB_PROGRAM__: JSON.stringify(readFileSync("apps/desktop/src/engine/host/github-program.cjs", "utf8")), __ZEROS_CLI_PLACE__: JSON.stringify(builtPlace()), __ZEROS_CLAUDE_FROM_NPM__: String(!!builtPlace()), __ZEROS_INTERNAL_CURSOR__: String(cursor), __ZEROS_INTERNAL_CURSOR_SANDBOX__: String(cursorFiles.sandbox in assets), __ZEROS_INTERNAL_CLAUDE__: String(claude), __ZEROS_INTERNAL_CODEX__: String(codex) },
   banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
   plugins: [...(builtPlace() ? [withoutClaudeLibrary] : []), {
     name: "packaged-sqlite",

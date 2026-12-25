@@ -27,7 +27,6 @@ import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBo
 import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
 import { closeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
-import { CanvasComposerPlaceholder, withCanvasComposerSlot } from "./canvas-composer-placeholder";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
 import { presentLeadingPrompt } from "./transcript-leading-prompt";
 import React, {
@@ -68,7 +67,6 @@ import { warmWorkspaceFiles } from "@/renderer/shell/workspace-files-cache";
 import { nativeInvoke, useNativeRuntime } from "@/renderer/platform/runtime";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
-import { listenForComposerFocusRequests, scheduleComposerFocus } from "./composer-focus-handoff";
 import {
   useWorkspaceStore,
   useWorkspaceDispatch,
@@ -103,7 +101,8 @@ import {
   type ComposerSegment,
   type ComposerSerialized,
 } from "./composer-editor";
-import { QueuedMessagesCard } from "./queued-messages-card";
+import { ChatBox } from "./chat-box";
+import { useQueuedEdit, useQueueRows, type QueueActions } from "./use-queued-edit";
 import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
 import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
@@ -113,16 +112,9 @@ import { ChatSelectionPopup, stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
 import { EmbeddedTerminalCommand } from "./embedded-terminal-command";
-import { AddedDirectories } from "./added-directories";
 import { PermissionCard } from "./permission-card";
-import { useComposerCardFocus } from "./use-composer-card-focus";
+import { useComposerKeyboard, useStopTurnKeys } from "./use-composer-keyboard";
 import { askPillAgentName } from "./ask-pill-label";
-import {
-  ComposerAskPill,
-  composerAskCardClasses,
-  composerAskContentClasses,
-  useComposerAskMorph,
-} from "@/renderer/shared/ui/composer-ask";
 import {
   browserConfirmationShouldTakeComposer,
   useBrowserConfirmation,
@@ -145,29 +137,20 @@ import { useProjects } from "../../state/use-projects";
 import { readTurnRow, turnRowCache, turnRowKey } from "../../state/read-caches";
 import { useCachedRead } from "../../state/use-cached-read";
 import { findProjectForFolder } from "../../state/workspace-resolution";
-import { Bot, Square, ArrowLeft, Check, GitBranch } from "lucide-react";
+import { Bot, ArrowLeft, GitBranch } from "lucide-react";
 import {
   encodeAttachments,
   reportSkippedAttachments,
 } from "./encode-attachments";
 import type { ComposerAttachment } from "./composer-attachments";
 import { isSubmittedComposerDocument, sendClearsChatDraft } from "./composer-submission";
-import { composerSubmitState, providerFollowUpPolicy } from "./composer-submit-action";
+import { composerSendButton, composerSubmitState, providerFollowUpPolicy } from "./composer-submit-action";
 import { registerPrActionDraftOwner } from "./pr-action-draft";
 import { useCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
 import {
-  COMPOSER_DRAG_CLS,
-  COMPOSER_FILE_ACCEPT,
-  COMPOSER_SEND_CLS,
-  COMPOSER_SURFACE_CLS,
-  COMPOSER_SURFACE_RADIUS,
-  ComposerDropVeil,
   TRANSCRIPT_STATUS_ROW_CLS,
 } from "./composer-shell";
-import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
-import { ComposerAttachmentMenu } from "./composer-attachment-menu";
 import { useAttachFilesShortcut } from "./use-attach-files-shortcut";
-import { ComposerResizeEdge } from "./composer-resize-edge";
 import { ComposerDesignFramePill, useComposerDesignFrame } from "./composer-design-frame";
 import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
@@ -177,11 +160,6 @@ import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import {
   Conversation,
   ConversationContent,
-  PromptInput,
-  PromptInputBody,
-  PromptInputSubmit,
-  PromptInputToolbar,
-  PromptInputTools,
   toast,
 } from "@/renderer/shared/ui/primitives/elements";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
@@ -204,9 +182,6 @@ import { resolveComposerPlaceholder } from "./composer-placeholder";
 import {
   composerCardDock,
   composerOwnsFocus,
-  nextComposerFocusAction,
-  OPEN_OVERLAY_SELECTOR,
-  shouldReclaimComposerFocus,
 } from "./composer-focus";
 import { costBumpToastShown, markCostBumpToastShown } from "./device-local";
 import {
@@ -235,12 +210,8 @@ import {
   EffortPill,
   ModelPill,
   PermissionToggle,
-  PlanModeFrame,
   PlanModePill,
-  ComposerConcealedContext,
 } from "./composer-pills";
-import { ContextGauge } from "./context-gauge";
-import { ComposerTools } from "./composer-tools";
 import { McpChatToasts } from "./mcp-chat-toasts";
 import { sessionToolQuerySchema } from "@zeros/protocol/agent-extensions";
 import {
@@ -248,7 +219,6 @@ import {
   warmPreparedSessionTools,
 } from "./session-tools-cache";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
-import { BoundaryPortsPill } from "./boundary-ports";
 import { useCloudWorkspaceCanEdit } from "../../state/use-cloud-workspace-can-edit";
 import type { ExecutionBoundaryPortStatus } from "@zeros/protocol/containment";
 import { createBrowserTab } from "@/renderer/shell/workbench/tab-model";
@@ -322,11 +292,6 @@ import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
-import {
-  listenForStopTurnShortcut,
-  STOP_TURN_ARIA_KEYSHORTCUTS,
-  STOP_TURN_SHORTCUT,
-} from "./stop-turn-shortcut";
 import {
   groupMessagesIntoTurns,
   isProviderTurnTail,
@@ -606,7 +571,6 @@ function AgentChatBody({
   // current handlers (which are defined below the editor hook).
   const submitRef = useRef<(recordActivity?: boolean) => void>(() => {});
   const updateLiveDraftRef = useRef<() => void>(() => {});
-  const composerFocusRef = useRef<() => void>(() => {});
   const modelPickerCloseFocusRef = useRef<() => void>(() => {});
   const composerCardRef = useRef<HTMLDivElement>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
@@ -1353,7 +1317,6 @@ function AgentChatBody({
       const currentId =
         session.currentModeId ?? chatThread.lastModeId ?? autoAgentModeId;
       void session.setMode?.(planAgentModeId);
-      rememberPermissionMode(chatAgentId, planAgentModeId);
       updateChatSettings({
         lastModeId: planAgentModeId,
         permissionMode: "plan",
@@ -2181,19 +2144,8 @@ function AgentChatBody({
     [terminalAgentId, terminalCwd, handleSignIn],
   );
 
-  // Mid-turn sends park in the queue card above the composer. Its ↑/↓ selection
-  // is virtual: the composer keeps DOM focus.
-  const [queueCollapsed, setQueueCollapsed] = useState(false);
-  const [queueSelectedId, setQueueSelectedId] = useState<string | null>(null);
-  const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
-  const [copiedQueuedId, setCopiedQueuedId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!copiedQueuedId) return;
-    const timer = window.setTimeout(() => setCopiedQueuedId(null), 1500);
-    return () => window.clearTimeout(timer);
-  }, [copiedQueuedId]);
-  const queueSelectedRef = useRef<string | null>(null);
-  queueSelectedRef.current = queueSelectedId;
+  const queueRows = useQueueRows();
+  const { selectedRef: queueSelectedRef, editingRef: editingQueuedRef, keysRef: queueKeysRef, editingId: editingQueuedId, setSelectedId: setQueueSelectedId } = queueRows;
   const designFrameContext = useComposerDesignFrame({
     cwd: chatThread?.folder ?? session.cwd ?? undefined,
     messageOwner: JSON.stringify([chatId, editingQueuedId]),
@@ -2201,25 +2153,6 @@ function AgentChatBody({
   });
   designFrameCaptureRef.current = designFrameContext.capture;
   cloudFrameCaptureRef.current = designFrameContext.captureCloud;
-  const editingQueuedRef = useRef<string | null>(null);
-  editingQueuedRef.current = editingQueuedId;
-  /** The draft that was in the composer when a queued-message edit began —
-   *  restored on cancel/save/target-vanish so the user's typing survives. */
-  const queueStashRef = useRef<ComposerInitialContent | null>(null);
-  /** Re-entrancy latch for saveQueuedEdit (a second Enter while attachment
-   *  encoding awaits would double-apply the edit). */
-  const queueSaveInFlightRef = useRef(false);
-  const queueEditGenerationRef = useRef(0);
-  const queueKeysRef = useRef({
-    arrowUp: (): boolean => false,
-    arrowDown: (): boolean => false,
-    deleteKey: (): boolean => false,
-    move: (_direction: -1 | 1): boolean => false,
-    copy: (): boolean => false,
-    modEnter: (): boolean => false,
-    escape: (): boolean => false,
-  });
-
   const composer = useComposerEditor({
     agentId: session.agentId ?? chatThread?.agentId ?? null,
     agentName: session.agentName ?? session.agentId ?? null,
@@ -2288,12 +2221,6 @@ function AgentChatBody({
   } = composer;
   const clearComposer = clearComposerEditor;
   const queuedEditHasContent = !composerEmpty || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional);
-  composerFocusRef.current = focusComposer;
-  // Opening Ask agent moves the composer onto the canvas and puts the caret in it.
-  // A card above the composer that holds the keyboard keeps it.
-  useEffect(() => {
-    if (canvasComposerSlot && !cardHoldsKeyboardRef.current) queueMicrotask(() => focusComposer());
-  }, [canvasComposerSlot, focusComposer]);
   // The composer stays editable in every session state, because sending from a
   // failed chat is the retry. Only saved history is read-only.
   useEffect(() => {
@@ -3447,7 +3374,7 @@ function AgentChatBody({
       };
       return true;
     });
-  }, [chatId, serializeComposerState, setComposerContent, readOnly]);
+  }, [chatId, editingQueuedRef, serializeComposerState, setComposerContent, readOnly]);
   const { sent: resetFrameDismissal, capture: capturePrDesignFrame } = designFrameContext;
   useEffect(() => {
     if (readOnly || !chatId) return;
@@ -3468,7 +3395,7 @@ function AgentChatBody({
         return true;
       },
     });
-  }, [chatId, capturePrDesignFrame, resetFrameDismissal, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
+  }, [chatId, editingQueuedRef, capturePrDesignFrame, resetFrameDismissal, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
   useEffect(() => {
     return () => {
       if (readOnly || !chatId) return;
@@ -3786,19 +3713,8 @@ function AgentChatBody({
   modelPickerCloseFocusRef.current = () => {
     if (editingMessageId !== null) return;
     if (!composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard })) return;
-    composerFocusRef.current();
+    focusComposer();
   };
-  // A non-interactive chat's composer is display:none, not unmounted, so the
-  // draft survives. Popovers anchored to it must close, or Radix re-parks them at
-  // the viewport's corner. The refs mirror state for the focus guardian.
-  const composerConcealedRef = useRef(composerConcealed);
-  composerConcealedRef.current = composerConcealed;
-  const cardHoldsKeyboardRef = useRef(cardHoldsKeyboard);
-  cardHoldsKeyboardRef.current = cardHoldsKeyboard;
-  useComposerCardFocus(
-    composerCardRef,
-    cardHoldsKeyboard && interactive && (!chatId || activeChatId === chatId),
-  );
 
   // In an unfocused split pane the composer is its Ask pill. Every card above
   // it stays; pressing the pill, dropping files on it or any click in the pane
@@ -3813,113 +3729,22 @@ function AgentChatBody({
       dispatch({ type: "SET_ACTIVE_CHAT", id: chatId });
     }
   }, [chatId, dispatch]);
-  useComposerAskMorph({
-    cardRef: composerCardRef,
-    columnRef: composerDockRef,
-    labelRef: askLabelRef,
-    pillRef: askPillRef,
-    collapsed: askCollapsed,
-    revealed: surfaceActive,
-    onPillFocusHandoff: () => composerFocusRef.current(),
-    mountKey: canvasComposerSlot,
+  useComposerKeyboard({
+    chatId,
+    activeChatId,
+    surfaceActive,
+    interactive,
+    composerConcealed,
+    cardHoldsKeyboard,
+    askCollapsed,
+    canvasComposerSlot,
+    composerEditor,
+    focusComposer,
+    composerCardRef,
+    composerDockRef,
+    askLabelRef,
+    askPillRef,
   });
-
-  // Focus this chat's composer when it becomes the active chat (new tab, tab or
-  // pane switch, History open, a card resolving). Only the global active chat
-  // pulls focus, and never away from another input, dialog or the workbench
-  // (composer-focus.ts).
-  const acquiredComposerFocusRef = useRef(false);
-  useEffect(() => {
-    const action = nextComposerFocusAction({
-      owns: composerOwnsFocus({
-        chatId,
-        activeChatId,
-        composerConcealed,
-        cardHoldsKeyboard,
-      }),
-      hasAcquired: acquiredComposerFocusRef.current,
-      editorReady: !!composerEditor,
-    });
-    if (action === "release") {
-      // Lost ownership (switched away / a card took the slot) — clear the latch
-      // so returning to this chat focuses again.
-      acquiredComposerFocusRef.current = false;
-      return;
-    }
-    if (action !== "focus") return;
-    acquiredComposerFocusRef.current = true;
-    if (!composerEditor) return;
-    return scheduleComposerFocus(composerEditor.view.dom, () => composerOwnsFocus({
-      chatId,
-      activeChatId: useWorkspaceStore.getState().activeChatId,
-      composerConcealed: composerConcealedRef.current,
-      cardHoldsKeyboard: cardHoldsKeyboardRef.current,
-    }), () => composerFocusRef.current());
-  }, [chatId, activeChatId, composerConcealed, cardHoldsKeyboard, composerEditor]);
-
-  // An explicit request (hiding the side panel that held focus) hands the keyboard to the active
-  // chat's composer under the same rules.
-  useEffect(() => {
-    if (!composerEditor) return;
-    return listenForComposerFocusRequests(composerEditor.view.dom, () => composerOwnsFocus({
-      chatId,
-      activeChatId: useWorkspaceStore.getState().activeChatId,
-      composerConcealed: composerConcealedRef.current,
-      cardHoldsKeyboard: cardHoldsKeyboardRef.current,
-    }), () => composerFocusRef.current());
-  }, [chatId, composerEditor]);
-
-  // A click inside the active window that blurs the composer returns focus to it,
-  // except for the workbench, other panes, text selection and real inputs,
-  // menus or dialogs (shouldReclaimComposerFocus). The re-check is a macrotask:
-  // a microtask would run before the click's own handlers and race Radix
-  // triggers mid-open.
-  useEffect(() => {
-    if (!interactive || !composerEditor) return;
-    const composerDom = composerEditor.view.dom as HTMLElement;
-    const onClick = (e: MouseEvent) => {
-      // Keyboard/programmatic clicks (detail 0) don't yank focus — keyboard
-      // users keep the tab-nav target they deliberately moved to.
-      if (e.detail === 0) return;
-      const target = e.target as Element | null;
-      const paneRoot = composerDom.closest("[data-pane-root]");
-      const interactionInsidePane =
-        !!paneRoot && !!target && paneRoot.contains(target);
-      // Cheap early-out before scheduling: a click outside this window is never
-      // ours (workbench, another pane, the top bar).
-      if (!interactionInsidePane) return;
-      const mayFocus = captureDeferredFocus(composerDom);
-      setTimeout(() => {
-        if (!surfaceActiveRef.current || !mayFocus()) return;
-        const selection = window.getSelection();
-        if (
-          shouldReclaimComposerFocus({
-            owns: composerOwnsFocus({
-              chatId,
-              activeChatId: useWorkspaceStore.getState().activeChatId,
-              composerConcealed: composerConcealedRef.current,
-              cardHoldsKeyboard: cardHoldsKeyboardRef.current,
-            }),
-            interactionInsidePane,
-            composerHasFocus: composerDom.contains(document.activeElement),
-            hasTextSelection:
-              !!selection && selection.rangeCount > 0 && !selection.isCollapsed,
-            // A just-opened popover/menu/dialog mounts synchronously during
-            // the click dispatch, but receives FOCUS only after this
-            // microtask — probe the DOM, not activeElement, or the reclaim
-            // rips focus out of the opening overlay and Radix dismisses it.
-            hasOpenOverlay: !!document.querySelector(OPEN_OVERLAY_SELECTOR),
-            activeElement: document.activeElement,
-            paneRoot,
-          })
-        ) {
-          composerFocusRef.current();
-        }
-      });
-    };
-    document.addEventListener("click", onClick, true);
-    return () => document.removeEventListener("click", onClick, true);
-  }, [interactive, composerEditor, chatId]);
 
   // failed and auth-required do not disable Send: sending is the retry, one
   // rebuild per explicit send. The button keeps its error tint.
@@ -3943,38 +3768,18 @@ function AgentChatBody({
     editingQueuedMessage: Boolean(editingQueuedId),
     followUpPolicy,
   });
-  const composerSendLabel =
-    composerSubmit.primary === "save"
-      ? "Save message"
-      : sendPreparing
-        ? "Submitting"
-        : composerSubmit.primary === "queue"
-          ? "Queue message"
-          : composerSubmit.followUpBehaviorOverride === "steer" ? "Steer agent" : "Send message";
-  const composerSendShortcut = composerSubmit.primary === "queue" || sendPreparing ? undefined : "Enter";
 
   // ⇧⌘⌫ follows the Stop button: attached only while it shows in this chat's
   // visible, expanded composer, and it calls the same cancel (Local and cloud).
   const stopShortcutLive = interactive && !askCollapsed && composerReplacement == null && composerSubmit.stop;
-  const cancelTurnRef = useRef(session.cancel);
-  cancelTurnRef.current = session.cancel;
-  useEffect(() => {
-    if (!stopShortcutLive) return;
-    return listenForStopTurnShortcut({
-      // The dock stays in the pane while Ask agent shows the card on the canvas.
-      owner: () => {
-        const dock = composerDockRef.current ?? composerCardRef.current;
-        return dock?.closest("[data-pane-root]") ?? dock?.closest(".zeros-agent-surface") ?? null;
-      },
-      also: () => canvasComposerSlotRef.current,
-      canStop: () => {
-        if (!chatId) return true;
-        const { activePage, activeChatId } = useWorkspaceStore.getState();
-        return activePage === "workspace" && activeChatId === chatId;
-      },
-      stop: () => void cancelTurnRef.current(),
-    });
-  }, [chatId, stopShortcutLive]);
+  useStopTurnKeys({
+    chatId,
+    live: stopShortcutLive,
+    stop: session.cancel,
+    composerCardRef,
+    composerDockRef,
+    canvasComposerSlotRef,
+  });
 
   // Attach-time staging has normally completed already. Await the final
   // persistence check for every kind before publishing a reference to an agent.
@@ -4629,25 +4434,6 @@ function AgentChatBody({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [switchSendTick, chatId, chatThread?.agentId]);
 
-  /** Leave queued-edit mode. Restores the stashed pre-edit draft, releases
-   *  the provider-side queue hold, and hands focus back to the composer. */
-  const exitQueuedEdit = (releaseQueue = true) => {
-    if (editingQueuedRef.current == null) return;
-    queueEditGenerationRef.current++;
-    editingQueuedRef.current = null;
-    setEditingQueuedId(null);
-    setQueueSelectedId(null);
-    setComposerContent(
-      queueStashRef.current ?? { json: null, attachments: [] },
-    );
-    queueStashRef.current = null;
-    if (releaseQueue) session.releaseQueue?.();
-    // setContent doesn't emit an editor change — re-sync the live draft to
-    // the restored content explicitly.
-    updateLiveDraftRef.current();
-    if (interactive) queueMicrotask(() => focusComposer());
-  };
-
   /** Send the parked rows now, in order (the drain, Send now or Retry). The
    *  first starts the session; each next one goes only once the previous one
    *  is accepted, and queues behind it, so none can reorder or send twice. The
@@ -4700,161 +4486,6 @@ function AgentChatBody({
     if (interactive) queueMicrotask(() => focusComposer());
   };
 
-  /** Load a queued message into the composer for editing. Stash the current
-   *  draft and hold the queue so a settling turn cannot flush the target. */
-  const startQueuedEdit = (id: string) => {
-    const parkedId = parkedRowTurnId(id);
-    if (parkedId !== null) {
-      editParkedTurn(parkedId);
-      return;
-    }
-    const target = queuedMessages.find((m) => m.id === id);
-    if (!target || target.queuedEditable === false || target.queuedDelivery) return;
-    if (editingQueuedRef.current === id) return;
-    if (editingQueuedRef.current == null) {
-      // First entry into edit mode — stash the in-progress draft. Switching
-      // targets mid-edit keeps the ORIGINAL stash (the queued text in the
-      // editor is never worth stashing).
-      const s = serializeComposerState();
-      queueStashRef.current =
-        s && !s.isEmpty ? { json: s.json, attachments: s.attachments } : null;
-      session.holdQueue?.();
-    }
-    queueEditGenerationRef.current++;
-    editingQueuedRef.current = id;
-    setEditingQueuedId(id);
-    setQueueSelectedId(id);
-    setQueueCollapsed(false);
-    setComposerContent(
-      (cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id) : undefined) ?? messageToEditorContent(withoutAutomaticDesignFrames(target)),
-    );
-    queueMicrotask(() => focusComposer());
-  };
-
-  /** Save the composer back onto the queued entry through the same pipeline as a
-   *  send, so nothing degrades through an edit. */
-  const saveQueuedEdit = async (releaseQueue = true): Promise<boolean> => {
-    const id = editingQueuedRef.current;
-    if (!id || queueSaveInFlightRef.current) return false;
-    const generation = queueEditGenerationRef.current;
-    const submittedDesignFrame = isCloudWorkspace(chatThread?.folder ?? session.cwd) ? null : designFrameContext.capture();
-    const cloudSelection = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? designFrameContext.captureCloud?.() : undefined;
-    queueSaveInFlightRef.current = true;
-    try {
-      while (composerAttachmentsReading()) {
-        await waitForComposerAttachmentReads();
-        if (editingQueuedRef.current !== id || queueEditGenerationRef.current !== generation) return false;
-      }
-      const s = serializeComposerState();
-      const displayText = (s?.displayText ?? "").trim();
-      const localAttachments = s?.attachments ?? [];
-      const existing = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id)?.prepareAdditional : undefined;
-      const prepareAdditional = existing && !("automaticDesign" in existing) ? existing : cloudSelection;
-      if (displayText.length === 0 && localAttachments.length === 0 && !prepareAdditional) return false;
-      const wireText = expandMentionsInText(
-        displayText,
-        browserPickerSelection,
-      );
-      if (cloudComputerV2 && chatId && s && isCloudWorkspace(chatThread?.folder)) {
-        const queued = cloudQueuedPrompt({ cwd: chatThread!.folder, chatId, agentId: session.agentId,
-          text: wireText, displayText, snapshot: s, prepareAdditional });
-        session.editQueued?.(id, queued);
-        exitQueuedEdit(releaseQueue); return true;
-      }
-      if (submittedDesignFrame && !capabilitiesBridge) throw new Error("The frame context connection is unavailable.");
-      const designAttachments = submittedDesignFrame
-        ? await prepareDesignFrameAttachments(capabilitiesBridge!, submittedDesignFrame) : [];
-      const { blocks, bubbleAttachments, bubbleAttachmentById, skipped } =
-        await encodeComposerAttachments([...localAttachments, ...designAttachments]);
-      // Upload completion belongs to this edit instance and document only.
-      // Keep newer typing (or a different/reopened edit) intact, including
-      // when this save was initiated by Send now.
-      if (
-        editingQueuedRef.current !== id ||
-        queueEditGenerationRef.current !== generation
-      ) return false;
-      if (!s || !isSubmittedComposerDocument(s.json, serializeComposerState()?.json)) {
-        toast.error("Queued message changed while saving", {
-          description: "Your changes are still in the editor. Save again to include them.",
-        });
-        return false;
-      }
-      // The queued row renders every segment too, and this is the last moment the
-      // user can act on an excluded attachment.
-      reportSkippedAttachments(skipped, toast.warning);
-      if (skipped.length > 0) return false;
-      const segments = toMessageSegments(
-        s?.segments ?? [],
-        localAttachments,
-        bubbleAttachmentById,
-        !isCloudWorkspace(chatThread?.folder ?? session.cwd),
-      );
-      for (const attachment of designAttachments) {
-        segments.push(...toMessageSegments([{ type: "attachment", attachmentId: attachment.id,
-          name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind }], [attachment], bubbleAttachmentById));
-      }
-      session.editQueued?.(id, {
-        text: wireText,
-        displayText,
-        attachments: blocks.length > 0 ? blocks : undefined,
-        bubbleAttachments:
-          bubbleAttachments.length > 0 ? bubbleAttachments : undefined,
-        segments: segments.length > 0 ? segments : undefined,
-      });
-    } catch (error) {
-      if (cloudComputerV2 && isCloudWorkspace(chatThread?.folder)) {
-        notifyAgentSendFailure({ folder: chatThread?.folder, chatId: chatId!, attemptId: id, agentId: session.agentId,
-          model: chatThread?.model, error });
-        return false;
-      }
-      toast.error("Queued message wasn't saved", {
-        description: error instanceof Error ? error.message : String(error),
-      });
-      return false;
-    } finally {
-      queueSaveInFlightRef.current = false;
-    }
-    exitQueuedEdit(releaseQueue);
-    return true;
-  };
-
-  const deleteQueued = (id: string) => {
-    const parkedId = parkedRowTurnId(id);
-    if (parkedId !== null) {
-      if (parkedSendingId === parkedId) return;
-      if (chatId) dispatch({ type: "CLEAR_PARKED_TURN", chatId, id: parkedId });
-      if (queueSelectedRef.current === id) {
-        const idx = dockQueue.findIndex((m) => m.id === id);
-        setQueueSelectedId(dockQueue[idx + 1]?.id ?? dockQueue[idx - 1]?.id ?? null);
-      }
-      return;
-    }
-    const idx = queuedMessages.findIndex((m) => m.id === id);
-    if (queuedMessages[idx]?.queuedDelivery) return;
-    // Remove while the edit hold still owns the queue. Releasing first can
-    // dispatch this very message if the running turn finished during editing.
-    session.removeQueued?.(id);
-    if (editingQueuedRef.current === id) exitQueuedEdit();
-    // Deleting the message withdraws the prompt, not its files from the
-    // append-only context graph (context-graph-staging.ts). Keep the selection on
-    // the neighbouring row so repeated ⌫ walks the list.
-    if (queueSelectedRef.current === id) {
-      const next =
-        queuedMessages[idx + 1]?.id ?? queuedMessages[idx - 1]?.id ?? null;
-      setQueueSelectedId(next === id ? null : next);
-    }
-  };
-
-  /** Copies a queued row's full text, not its one-line preview. */
-  const copyQueued = (id: string) => {
-    const text = dockQueue.find((m) => m.id === id)?.text;
-    if (text === undefined) return;
-    void navigator.clipboard.writeText(text.trimEnd()).then(
-      () => setCopiedQueuedId(id),
-      () => { /* clipboard may be blocked under some sandbox configs */ },
-    );
-  };
-
   /** Messages whose send failed never reached an agent, so they don't hold the agent where it is: an agent switch
    *  moves them, with their attachments, back into the composer and removes them from the queue. Sends nothing. */
   const returnNotSentToComposer = (): boolean => {
@@ -4878,201 +4509,144 @@ function AgentChatBody({
   };
   returnNotSentRef.current = returnNotSentToComposer;
 
-  /** "Send now": steer the running turn, or flush when idle. An edited row is
-   *  saved first, so what is sent is what the composer shows. */
-  const sendNowQueued = async (id: string) => {
-    // Any parked row sends the rows in order, from the first.
-    if (parkedRowTurnId(id) !== null) {
-      await drainParkedTurns();
-      return;
-    }
-    if (optionsBlockSend || (composerStreaming && followUpPolicy === "queue")) return;
-    if (queuedMessages.find((message) => message.id === id)?.queuedDelivery === "sending") return;
-    const submittedDesignFrame = isCloudWorkspace(chatThread?.folder ?? session.cwd) ? null : designFrameContext.capture();
-    const wasEditing = editingQueuedRef.current === id;
-    if (wasEditing && !(await saveQueuedEdit(false))) return;
-    let delivery: Promise<boolean> | undefined;
-    try {
-      // Select the edited message before releasing the hold, otherwise an
-      // idle queue can drain its earlier head (or this row) before Send now.
-      delivery = session.steerQueued?.(id, wasEditing ? undefined : async payload => {
-        if (submittedDesignFrame && !capabilitiesBridge) throw new Error("The frame context connection is unavailable.");
-        const designAttachments = submittedDesignFrame
-          ? await prepareDesignFrameAttachments(capabilitiesBridge!, submittedDesignFrame) : [];
-        const encoded = await encodeComposerAttachments(designAttachments);
-        reportSkippedAttachments(encoded.skipped, toast.warning);
-        if (encoded.skipped.length) throw new Error("The selected frame context could not be prepared.");
-        const segments = designAttachments.flatMap(attachment => toMessageSegments([{
-          type: "attachment", attachmentId: attachment.id, name: attachment.name,
-          mimeType: attachment.mimeType, kind: attachment.kind,
-        }], [attachment], encoded.bubbleAttachmentById));
-        return replaceAutomaticDesignFrameAttachments(payload, { attachments: encoded.blocks,
-          bubbleAttachments: encoded.bubbleAttachments, segments });
-      });
-    } finally {
-      if (wasEditing) session.releaseQueue?.();
-    }
-    const ok = await delivery;
-    if (ok === true) resetFrameDismissal();
-    if (ok === false) {
-      toast.error("Couldn't send now", {
-        description:
-          "The message stays queued. Choose Send now to retry delivery.",
-      });
-    }
-    if (queueSelectedRef.current === id) setQueueSelectedId(null);
+  /** What Local and Cloud do with a waiting message. Parked rows wait in this window, the others at the session. */
+  const queueActions: QueueActions = {
+    rows: dockQueue,
+    messages: queuedMessages,
+    takeBack: (id) => {
+      const parkedId = parkedRowTurnId(id);
+      if (parkedId !== null) editParkedTurn(parkedId);
+      return parkedId !== null;
+    },
+    content: (id) => (cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id) : undefined) ??
+      messageToEditorContent(withoutAutomaticDesignFrames(queuedMessages.find((m) => m.id === id)!)),
+    save: (id) => {
+      const submittedDesignFrame = isCloudWorkspace(chatThread?.folder ?? session.cwd) ? null : designFrameContext.capture();
+      const cloudSelection = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? designFrameContext.captureCloud?.() : undefined;
+      return async (s, same) => {
+        try {
+          const displayText = s.displayText.trim();
+          const localAttachments = s.attachments;
+          const existing = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id)?.prepareAdditional : undefined;
+          const prepareAdditional = existing && !("automaticDesign" in existing) ? existing : cloudSelection;
+          if (displayText.length === 0 && localAttachments.length === 0 && !prepareAdditional) return false;
+          const wireText = expandMentionsInText(
+            displayText,
+            browserPickerSelection,
+          );
+          if (cloudComputerV2 && chatId && isCloudWorkspace(chatThread?.folder)) {
+            const queued = cloudQueuedPrompt({ cwd: chatThread!.folder, chatId, agentId: session.agentId,
+              text: wireText, displayText, snapshot: s, prepareAdditional });
+            session.editQueued?.(id, queued);
+            return true;
+          }
+          if (submittedDesignFrame && !capabilitiesBridge) throw new Error("The frame context connection is unavailable.");
+          const designAttachments = submittedDesignFrame
+            ? await prepareDesignFrameAttachments(capabilitiesBridge!, submittedDesignFrame) : [];
+          const { blocks, bubbleAttachments, bubbleAttachmentById, skipped } =
+            await encodeComposerAttachments([...localAttachments, ...designAttachments]);
+          if (!same()) return false;
+          // The queued row renders every segment too, and this is the last moment the
+          // user can act on an excluded attachment.
+          reportSkippedAttachments(skipped, toast.warning);
+          if (skipped.length > 0) return false;
+          const segments = toMessageSegments(
+            s.segments ?? [],
+            localAttachments,
+            bubbleAttachmentById,
+            !isCloudWorkspace(chatThread?.folder ?? session.cwd),
+          );
+          for (const attachment of designAttachments) {
+            segments.push(...toMessageSegments([{ type: "attachment", attachmentId: attachment.id,
+              name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind }], [attachment], bubbleAttachmentById));
+          }
+          session.editQueued?.(id, {
+            text: wireText,
+            displayText,
+            attachments: blocks.length > 0 ? blocks : undefined,
+            bubbleAttachments:
+              bubbleAttachments.length > 0 ? bubbleAttachments : undefined,
+            segments: segments.length > 0 ? segments : undefined,
+          });
+          return true;
+        } catch (error) {
+          if (cloudComputerV2 && isCloudWorkspace(chatThread?.folder)) {
+            notifyAgentSendFailure({ folder: chatThread?.folder, chatId: chatId!, attemptId: id, agentId: session.agentId,
+              model: chatThread?.model, error });
+            return false;
+          }
+          toast.error("Queued message wasn't saved", {
+            description: error instanceof Error ? error.message : String(error),
+          });
+          return false;
+        }
+      };
+    },
+    remove: (id) => {
+      const parkedId = parkedRowTurnId(id);
+      if (parkedId !== null) {
+        if (parkedSendingId === parkedId) return false;
+        if (chatId) dispatch({ type: "CLEAR_PARKED_TURN", chatId, id: parkedId });
+        return true;
+      }
+      if (queuedMessages.find((m) => m.id === id)?.queuedDelivery) return false;
+      session.removeQueued?.(id);
+      return true;
+    },
+    move: (id, beforeId) => { session.reorderQueued?.(id, beforeId); },
+    sendNow: (id) => {
+      // Any parked row sends the rows in order, from the first.
+      if (parkedRowTurnId(id) !== null) {
+        void drainParkedTurns();
+        return null;
+      }
+      if (optionsBlockSend || (composerStreaming && followUpPolicy === "queue")) return null;
+      if (queuedMessages.find((message) => message.id === id)?.queuedDelivery === "sending") return null;
+      const submittedDesignFrame = isCloudWorkspace(chatThread?.folder ?? session.cwd) ? null : designFrameContext.capture();
+      return async (saved) => {
+        const ok = await session.steerQueued?.(id, saved ? undefined : async payload => {
+          if (submittedDesignFrame && !capabilitiesBridge) throw new Error("The frame context connection is unavailable.");
+          const designAttachments = submittedDesignFrame
+            ? await prepareDesignFrameAttachments(capabilitiesBridge!, submittedDesignFrame) : [];
+          const encoded = await encodeComposerAttachments(designAttachments);
+          reportSkippedAttachments(encoded.skipped, toast.warning);
+          if (encoded.skipped.length) throw new Error("The selected frame context could not be prepared.");
+          const segments = designAttachments.flatMap(attachment => toMessageSegments([{
+            type: "attachment", attachmentId: attachment.id, name: attachment.name,
+            mimeType: attachment.mimeType, kind: attachment.kind,
+          }], [attachment], encoded.bubbleAttachmentById));
+          return replaceAutomaticDesignFrameAttachments(payload, { attachments: encoded.blocks,
+            bubbleAttachments: encoded.bubbleAttachments, segments });
+        });
+        if (ok === true) resetFrameDismissal();
+        if (ok === false) {
+          toast.error("Couldn't send now", {
+            description:
+              "The message stays queued. Choose Send now to retry delivery.",
+          });
+        }
+      };
+    },
+    hold: session.holdQueue,
+    release: readOnly ? undefined : session.releaseQueue,
   };
-
-  // ↑/↓/⌫/⌘↵/Esc from inside the editor — the queued card's virtual
-  // selection. Reassigned every render so the once-built keymap always sees
-  // fresh state through queueKeysRef.
-  queueKeysRef.current = {
-    arrowUp: () => {
-      if (editingQueuedRef.current) return false;
-      if (dockQueue.length === 0) return false;
-      const selected = queueSelectedRef.current;
-      if (selected == null) {
-        // Capture ↑ only when the caret has nowhere further up to go —
-        // multi-line drafts keep native line navigation.
-        const ed = composerEditor;
-        if (!ed) return false;
-        const sel = ed.state.selection;
-        if (!sel.empty || sel.from > 1) return false;
-        setQueueCollapsed(false);
-        setQueueSelectedId(dockQueue[dockQueue.length - 1].id);
-        return true;
-      }
-      const idx = dockQueue.findIndex((m) => m.id === selected);
-      if (idx > 0) setQueueSelectedId(dockQueue[idx - 1].id);
-      return true;
-    },
-    arrowDown: () => {
-      if (editingQueuedRef.current) return false;
-      const selected = queueSelectedRef.current;
-      if (selected == null) return false;
-      const idx = dockQueue.findIndex((m) => m.id === selected);
-      if (idx === -1 || idx === dockQueue.length - 1) {
-        setQueueSelectedId(null);
-      } else {
-        setQueueSelectedId(dockQueue[idx + 1].id);
-      }
-      return true;
-    },
-    deleteKey: () => {
-      if (editingQueuedRef.current) return false;
-      const selected = queueSelectedRef.current;
-      if (selected == null) return false;
-      deleteQueued(selected);
-      return true;
-    },
-    move: (direction) => {
-      if (editingQueuedRef.current) return false;
-      const selected = queueSelectedRef.current;
-      const idx = queuedMessages.findIndex((m) => m.id === selected);
-      if (selected == null || idx === -1) return false;
-      // The selected row has the keyboard: consume the key even at an edge.
-      const neighbour = queuedMessages[idx + direction];
-      if (!queuedMessages[idx]!.queuedDelivery && neighbour && !neighbour.queuedDelivery) {
-        session.reorderQueued?.(selected, direction < 0 ? neighbour.id : queuedMessages[idx + 2]?.id ?? null);
-      }
-      return true;
-    },
-    copy: () => {
-      if (editingQueuedRef.current) return false;
-      const selected = queueSelectedRef.current;
-      // A text selection in the composer keeps the native copy.
-      if (selected == null || composerEditor?.state.selection.empty === false) return false;
-      copyQueued(selected);
-      return true;
-    },
-    modEnter: () => {
-      if (editingQueuedRef.current) return false;
-      const selected = queueSelectedRef.current;
-      if (selected != null) void sendNowQueued(selected);
-      else void submitComposer({
-        followUpBehavior: getFollowUpBehavior() === "queue" ? "steer" : "queue",
-      });
-      return true;
-    },
-    escape: () => {
-      if (editingQueuedRef.current) {
-        exitQueuedEdit();
-        return true;
-      }
-      if (queueSelectedRef.current) {
-        setQueueSelectedId(null);
-        return true;
-      }
-      return false;
-    },
-  };
-
-  // The edit target / selection can vanish underneath the card — Stop
-  // discards the queue, a remote surface removes the message. Exit edit
-  // mode (restoring the stashed draft) and drop the dangling selection.
-  useEffect(() => {
-    if (
-      editingQueuedId &&
-      !queuedMessages.some((m) => m.id === editingQueuedId)
-    ) {
-      exitQueuedEdit();
-    } else if (
-      queueSelectedId &&
-      !dockQueue.some((m) => m.id === queueSelectedId)
-    ) {
-      setQueueSelectedId(null);
-    }
-    // exitQueuedEdit is a per-render closure by design (it reaches current
-    // composer/session state); the ids + list are the real triggers.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queuedMessages, dockQueue, editingQueuedId, queueSelectedId]);
-
-  // A retained chat no longer unmounts on every switch. Leaving its surface
-  // must still exit queued-edit mode and release the provider hold; otherwise
-  // an invisible editor could park that provider queue indefinitely.
-  const releaseQueueRef = useRef<(() => void) | undefined>(undefined);
-  releaseQueueRef.current = readOnly ? undefined : session.releaseQueue;
-  const exitQueuedEditRef = useRef(exitQueuedEdit);
-  exitQueuedEditRef.current = exitQueuedEdit;
-  const wasSurfaceActiveRef = useRef(interactive);
-  useEffect(() => {
-    const wasActive = wasSurfaceActiveRef.current;
-    wasSurfaceActiveRef.current = interactive;
-    // Intent pre-rendering mounts a chat inactive. Only a real visible→parked
-    // transition owns queue release/draft persistence; otherwise a hover would
-    // publish a redundant global store write before the user even selects it.
-    if (interactive || !wasActive) return;
-    if (editingQueuedRef.current != null) exitQueuedEditRef.current();
-    else releaseQueueRef.current?.();
-    // exitQueuedEdit restores the pre-edit stash synchronously; persist only
-    // afterward so a parked chat can never save queued-message text as its
-    // ordinary composer draft.
-    persistComposerDraft();
-  }, [persistComposerDraft, interactive]);
-  // Bounded-deck eviction and application shutdown retain the old unmount
-  // guarantee as a final idempotent safety net.
-  useEffect(() => {
-    const editGeneration = queueEditGenerationRef;
-    return () => {
-      editGeneration.current++;
-      releaseQueueRef.current?.();
-    };
-  }, []);
+  const { exitQueuedEdit, startQueuedEdit, saveQueuedEdit, deleteQueued, copyQueued, sendNowQueued, enter: enterQueued } = useQueuedEdit({
+    state: queueRows,
+    queue: queueActions,
+    editor: composer,
+    interactive,
+    onDraft: updateLiveDraft,
+    onLeave: persistComposerDraft,
+    onOtherSend: () => void submitComposer({
+      followUpBehavior: getFollowUpBehavior() === "queue" ? "steer" : "queue",
+    }),
+  });
 
   // The editor's Enter keymap calls this through a ref (handleSend is defined
   // after the editor hook). Enter routes by mode: save the queued edit →
   // open the selected queued row → send the draft.
   submitRef.current = (recordActivity = true) => {
-    if (editingQueuedRef.current) {
-      void saveQueuedEdit();
-      return;
-    }
-    const selected = queueSelectedRef.current;
-    if (selected) {
-      startQueuedEdit(selected);
-      return;
-    }
-    void submitComposer(undefined, recordActivity);
+    if (!enterQueued()) void submitComposer(undefined, recordActivity);
   };
 
   // InlineEdit, the feedback pill and the empty-state composer send through this
@@ -5744,389 +5318,235 @@ function AgentChatBody({
         />
         {/* The same column as the transcript band above, so they stay in lock-step. */}
         {readOnly || composerReplacement != null ? composerReplacement : (
-        <div ref={composerDockRef} className="relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4">
-          {/* pt-0 puts the column's top on its topmost card, so this one fade
-              sits on the composer alone or on the highest docked card.
-              Portaled pickers carry their own. */}
-          <div aria-hidden="true" data-composer-dock-fade="" className={COMPOSER_DOCK_FADE} />
-          {/* MCP toasts float above the dock, centred in the chat column
-              (B17); clear of Jump to latest while it shows. */}
-          <McpChatToasts
-            chatId={chatId ?? null}
-            active={surfaceActive && interactive && !transcriptReadOnly && !childActive}
-            cloud={isCloudWorkspace(chatThread?.folder ?? session.cwd)}
-            running={isStreaming}
-            folder={chatThread?.folder ?? session.cwd ?? null}
-            messages={session.messages}
-            sessionQuery={mcpToastSessionQuery}
-            openMcpConnection={openMcpConnection}
-            openCustomize={openCustomizeForMcp}
-            className={cn("absolute inset-x-7 bottom-full z-2", isAtBottom ? "mb-2" : "mb-12")}
-          />
-          {/* Docked cards and the composer stand 8px apart; queued messages
-              are a card of their own rather than tucked under the composer. */}
-          {/* Embedded-terminal command (Claude /mcp, /login, …): a banner →
-            inline ephemeral PTY mounted directly above the composer. Only
-            present while a terminal command is active; requires a cwd. */}
-          {terminalCommand && terminalCwd && terminalAgentId && (
-            <EmbeddedTerminalCommand
-              // Key by command so switching to a different command (e.g. /mcp →
-              // /login) remounts fresh — the old instance's unmount effect reaps
-              // its ephemeral PTY rather than stranding it under a stale label.
-              key={terminalCommand}
-              command={terminalCommand}
-              cwd={terminalCwd}
-              agentId={terminalAgentId}
-              onClose={() => setTerminalCommand(null)}
-            />
-          )}
-          {goalsAvailable && <GoalCard
-            goal={session.goal}
-            editing={goalEditorOpen}
-            onEditingChange={setGoalEditorOpen}
-            onSave={saveGoal}
-            onStatus={setGoalStatus}
-            onDelete={deleteGoal}
-          />}
-          <BackgroundTasksCard
-            key={chatId}
-            tasks={session.backgroundTasks}
-            waiting={waitingForBackgroundTasks}
-            cloud={isCloudWorkspace(session.cwd)}
-            active={surfaceActive}
-            onStop={stopBackgroundTask}
-            onOpen={openCommandOutput}
-          />
-          {/* Sends typed mid-turn dock here as a card above the permission or
-              question card. ↑ from the composer walks the list. */}
-          <QueuedMessagesCard
-            messages={dockQueue}
-            selectedId={queueSelectedId}
-            editingId={editingQueuedId}
-            collapsed={queueCollapsed}
-            onToggleCollapsed={() => setQueueCollapsed((c) => !c)}
-            onSelect={setQueueSelectedId}
-            onEdit={startQueuedEdit}
-            onSaveEdit={() => void saveQueuedEdit()}
-            saveDisabled={!queuedEditHasContent}
-            onDelete={deleteQueued}
-            onSendNow={(id) => void sendNowQueued(id)}
-            onCopy={copyQueued}
-            copiedId={copiedQueuedId}
-            onMove={session.reorderQueued && parkedTurnRows.length === 0 ? (id, beforeId) => session.reorderQueued?.(id, beforeId) : undefined}
-            steeringSupported={steeringSupported}
-            streaming={composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null)}
-            mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" &&
-              (!!session.backgroundTasks?.length || queuedMessages.some(message => (message as LocalQueuedPrompt).localBackgroundRestart))}
-            paused={session.queuePaused}
-            pauseReason={session.queuePauseReason}
-            waiting={isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending"))}
-            waitingForWorkspace={!readOnly && pendingAutoSend && workspaceProvisioning}
-            notSent={parkedTurnNotSent || isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}
-            statusMessage={parkedTurnNotSent ? parkedNotSentReason ?? "It didn’t send automatically."
-              : isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"
-              ? session.cloudSendWait.message
-              : session.cloudSendWait?.phase === "starting-workspace" ? "Starting workspace…" : undefined : undefined}
-            statusStartedAt={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace"
-              ? session.cloudSendWait.startedAt : undefined}
-            active={surfaceActive}
-            agentName={steeringAgentName}
-          />
-          {/* The only permission gate: it docks above the still-usable composer.
-              Claude's plan review is not a gate and uses PlanReviewCard. */}
-          {!childActive && permissionCardActive && permissionRequest && (
-            <PermissionCard
-              request={permissionRequest}
-              onRespond={respondToVisiblePermission}
-              onRecordPolicy={recordPolicy}
-              chatId={chatId}
-              cwd={session.cwd ?? chatThread?.folder ?? null}
-            />
-          )}
-          {/* A cloud agent's command for this Mac; main holds the decision. */}
-          <LocalCommandChatApprovals chatId={chatId} active={surfaceActive} />
-          {chatId && isCloudWorkspace(session.cwd) &&
-            <HandoutApproval chatId={chatId} active={surfaceActive && !permissionCardActive && !questionCardActive} />}
-          {/* Shared question card. Blocking asks resolve a parked turn;
-            optional answers follow the ordinary prompt/steering path. */}
-          {!childActive && questionCardActive && pendingQuestion && (
-            <QuestionCard
-              key={pendingQuestion.questionId}
-              request={pendingQuestion.request}
-              onRespond={(response) => session.respondToQuestion(response)}
-            />
-          )}
-          {/* Plan review (Claude's ExitPlanMode): a standalone card above the
-            still-live composer. Approve allows the gate + exits
-            Plan mode; typing a follow-up below refines the plan (see
-            handleSend's plan-review branch). */}
-          {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !asksForComputer && !pendingQuestion &&
-            codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
-              <PlanReviewCard codex planText={codexPlan.text} withNote={!composerEmpty}
-                onReject={() => dismissPlan(codexPlanKey)}
-                onApprove={async () => {
-                  if (planAction.current === codexPlanKey) return;
-                  planAction.current = codexPlanKey;
-                  try {
-                    await implementCodexPlanHere({
-                      exitPlanMode,
-                      stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
-                      // With a note, the composer is the message and the
-                      // instruction leads it on the wire.
-                      send: () => composerEmpty
-                        ? handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) })
-                        : handleSend(undefined, { handoffContext: "Implement the approved plan.\n\n", onCommitted: () => dismissPlan(codexPlanKey) }),
-                      failed: message => toast.error(message),
-                    });
-                  } finally { planAction.current = null; }
-                }}
-                onImplementInNewChat={() => {
-                  if (planAction.current === codexPlanKey) return;
-                  planAction.current = codexPlanKey;
-                  if (handPlanToNewChat(codexPlan.text)) dismissPlan(codexPlanKey);
-                  planAction.current = null;
-                }} />
-            )}
-          {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && !asksForComputer && (
-            <PlanReviewCard
-              planText={claudeReviewPlan}
-              withNote={!composerEmpty}
-              onApprove={approvePlanWithNote}
-              onReject={rejectPlan}
-              onImplementInNewChat={claudeReviewPlan ? () => handPlanToNewChat(claudeReviewPlan) : undefined}
-            />
-          )}
-          {/* Provider (not a DOM wrapper): tells popover-bearing pills inside
-            the card (ModelPill) to close while the composer is concealed —
-            their portaled content would otherwise strand at the viewport
-            origin once this card goes display:none. */}
-          {canvasComposerSlot ? <CanvasComposerPlaceholder onBringBack={() => {
+        <ChatBox
+          composerDockRef={composerDockRef}
+          composerCardRef={composerCardRef}
+          surfaceActive={surfaceActive}
+          interactive={interactive}
+          composerConcealed={composerConcealed}
+          ask={{ collapsed: askCollapsed, agent: askAgentName, onActivate: activateAskPane, buttonRef: askPillRef, labelRef: askLabelRef }}
+          canvasComposerSlot={canvasComposerSlot}
+          onBringBack={() => {
             closeCanvasComposer();
             queueMicrotask(() => focusComposer());
-          }} /> : null}
-          {withCanvasComposerSlot(canvasComposerSlot, <ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>
-            <div
-              ref={composerCardRef}
-              data-composer-ask={askCollapsed ? "pill" : "composer"}
-              className={cn(
-                "relative flex w-full min-w-0 flex-col border px-3.5 py-3",
-                // bg1-raised + composer-border, shared with Create, user
-                // messages and the cards docked above; focusing or typing
-                // changes nothing.
-                COMPOSER_SURFACE_CLS,
-                COMPOSER_SURFACE_RADIUS,
-                composerAskCardClasses(askCollapsed),
-                dragActive && COMPOSER_DRAG_CLS,
-                // Guarded modes (Claude Plan / Codex Ask / Cursor Ask): hide the
-                // solid border; the SVG dotted frame below provides the visible
-                // edge (spaced round dots, --border4). The pill keeps its edge.
-                composerGuarded && !dragActive && !askCollapsed && "!border-transparent",
-                // Hidden only while the chat isn't interactive; cards dock
-                // above it instead. hidden (not unmount) so the typed draft +
-                // attachments survive.
-                composerConcealed && "hidden",
-              )}
-              {...(askCollapsed && dragHandlers
-                ? { ...dragHandlers, onDrop: (event: React.DragEvent) => { dragHandlers.onDrop(event); activateAskPane(); } }
-                : (dragHandlers ?? {}))}
-            >
-              {/* Guarded-mode dotted frame (spaced round dots) — overlays the
-              card edge; anchors to this relative card. */}
-              {composerGuarded && !dragActive && !askCollapsed && <PlanModeFrame />}
-              <ComposerResizeEdge enabled={interactive && !composerConcealed && !askCollapsed} />
-              {/* Slash / @ / # pickers anchor to THIS card (position: relative)
-              so the popover matches the composer width,
-              not the full-width wrapper above. */}
-              {!askCollapsed && composerSuggestionPopup}
-              {dragActive && !askCollapsed && <ComposerDropVeil />}
-              <ComposerAskPill
-                agent={askAgentName}
-                collapsed={askCollapsed}
-                onActivate={activateAskPane}
-                buttonRef={askPillRef}
-                labelRef={askLabelRef}
+          }}
+          composerGuarded={composerGuarded}
+          composerEditorContent={composerEditorContent}
+          composerSuggestionPopup={composerSuggestionPopup}
+          dragActive={dragActive}
+          dragHandlers={dragHandlers}
+          composerSubmit={composerSubmit}
+          submitComposer={submitComposer}
+          edit={editingQueuedId ? { onCancel: () => exitQueuedEdit(), canSave: queuedEditHasContent } : undefined}
+          saveQueuedEdit={saveQueuedEdit}
+          send={composerSendButton(composerSubmit, {
+            preparing: sendPreparing,
+            failed: isErrorState,
+            held: optionsBlockSend,
+            empty: composerEmpty,
+            canSend,
+            canSave: queuedEditHasContent,
+          })}
+          place={{
+            // MCP toasts float above the dock, centred in the chat column
+            // (B17); clear of Jump to latest while it shows.
+            toasts: (
+              <McpChatToasts
+                chatId={chatId ?? null}
+                active={surfaceActive && interactive && !transcriptReadOnly && !childActive}
+                cloud={isCloudWorkspace(chatThread?.folder ?? session.cwd)}
+                running={isStreaming}
+                folder={chatThread?.folder ?? session.cwd ?? null}
+                messages={session.messages}
+                sessionQuery={mcpToastSessionQuery}
+                openMcpConnection={openMcpConnection}
+                openCustomize={openCustomizeForMcp}
+                className={cn("absolute inset-x-7 bottom-full z-2", isAtBottom ? "mb-2" : "mb-12")}
               />
-              <div className={composerAskContentClasses(askCollapsed)} {...(askCollapsed ? { inert: "" } : {})}>
-              <PromptInput
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  // Enter is handled by the editor keymap; this is the visible action.
-                  if (composerSubmit.primary === "save") {
-                    void saveQueuedEdit();
-                    return;
-                  }
-                  void submitComposer(
-                    composerSubmit.followUpBehaviorOverride
-                      ? { followUpBehavior: composerSubmit.followUpBehaviorOverride }
-                      : undefined,
-                  );
-                }}
-              >
-                <PromptInputBody className="items-stretch rounded-none border-0 bg-transparent p-0 shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0">
-                  {session.rejectedConfigOption && modelOption?.id === session.rejectedConfigOption && (
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span role="status" className="text-red-text">Model change failed</span>
-                      <Button type="button" variant="ghost" disabled={sessionOptionsDisabled}
-                        onClick={() => void applySessionOption(modelOption.id, modelOption.currentValue)}>Keep current model</Button>
-                    </div>
+            ),
+            beside: (
+              <>
+                {/* Embedded-terminal command (Claude /mcp, /login, …): a banner →
+                  inline ephemeral PTY mounted directly above the composer. Only
+                  present while a terminal command is active; requires a cwd. */}
+                {terminalCommand && terminalCwd && terminalAgentId && (
+                  <EmbeddedTerminalCommand
+                    // Key by command so switching to a different command (e.g. /mcp →
+                    // /login) remounts fresh — the old instance's unmount effect reaps
+                    // its ephemeral PTY rather than stranding it under a stale label.
+                    key={terminalCommand}
+                    command={terminalCommand}
+                    cwd={terminalCwd}
+                    agentId={terminalAgentId}
+                    onClose={() => setTerminalCommand(null)}
+                  />
+                )}
+                {goalsAvailable && <GoalCard
+                  goal={session.goal}
+                  editing={goalEditorOpen}
+                  onEditingChange={setGoalEditorOpen}
+                  onSave={saveGoal}
+                  onStatus={setGoalStatus}
+                  onDelete={deleteGoal}
+                />}
+                <BackgroundTasksCard
+                  key={chatId}
+                  tasks={session.backgroundTasks}
+                  waiting={waitingForBackgroundTasks}
+                  cloud={isCloudWorkspace(session.cwd)}
+                  active={surfaceActive}
+                  onStop={stopBackgroundTask}
+                  onOpen={openCommandOutput}
+                />
+              </>
+            ),
+            queue: {
+              messages: dockQueue,
+              selectedId: queueRows.selectedId,
+              editingId: editingQueuedId,
+              collapsed: queueRows.collapsed,
+              onToggleCollapsed: () => queueRows.setCollapsed((c) => !c),
+              onSelect: setQueueSelectedId,
+              onEdit: startQueuedEdit,
+              onSaveEdit: () => void saveQueuedEdit(),
+              saveDisabled: !queuedEditHasContent,
+              onDelete: deleteQueued,
+              onSendNow: (id) => void sendNowQueued(id),
+              onCopy: copyQueued,
+              copiedId: queueRows.copiedId,
+              onMove: session.reorderQueued && parkedTurnRows.length === 0
+                ? (id, beforeId) => session.reorderQueued?.(id, beforeId) : undefined,
+              steeringSupported,
+              streaming: composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null),
+              mayReplaceBackgroundProcess: !isCloudWorkspace(session.cwd) && session.status === "ready" &&
+                (!!session.backgroundTasks?.length || queuedMessages.some(message => (message as LocalQueuedPrompt).localBackgroundRestart)),
+              paused: session.queuePaused,
+              pauseReason: session.queuePauseReason,
+              waiting: isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending")),
+              waitingForWorkspace: !readOnly && pendingAutoSend && workspaceProvisioning,
+              notSent: parkedTurnNotSent || isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed",
+              statusMessage: parkedTurnNotSent ? parkedNotSentReason ?? "It didn’t send automatically."
+                : isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"
+                  ? session.cloudSendWait.message
+                  : session.cloudSendWait?.phase === "starting-workspace" ? "Starting workspace…" : undefined : undefined,
+              statusStartedAt: isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace"
+                ? session.cloudSendWait.startedAt : undefined,
+              active: surfaceActive,
+              agentName: steeringAgentName,
+            },
+            asks: (
+              <>
+                {/* The only permission gate: it docks above the still-usable composer.
+                    Claude's plan review is not a gate and uses PlanReviewCard. */}
+                {!childActive && permissionCardActive && permissionRequest && (
+                  <PermissionCard
+                    request={permissionRequest}
+                    onRespond={respondToVisiblePermission}
+                    onRecordPolicy={recordPolicy}
+                    chatId={chatId}
+                    cwd={session.cwd ?? chatThread?.folder ?? null}
+                  />
+                )}
+                {/* A cloud agent's command for this Mac; main holds the decision. */}
+                <LocalCommandChatApprovals chatId={chatId} active={surfaceActive} />
+                {chatId && isCloudWorkspace(session.cwd) &&
+                  <HandoutApproval chatId={chatId} active={surfaceActive && !permissionCardActive && !questionCardActive} />}
+                {/* Shared question card. Blocking asks resolve a parked turn;
+                  optional answers follow the ordinary prompt/steering path. */}
+                {!childActive && questionCardActive && pendingQuestion && (
+                  <QuestionCard
+                    key={pendingQuestion.questionId}
+                    request={pendingQuestion.request}
+                    onRespond={(response) => session.respondToQuestion(response)}
+                  />
+                )}
+                {/* Plan review (Claude's ExitPlanMode): a standalone card above the
+                  still-live composer. Approve allows the gate + exits
+                  Plan mode; typing a follow-up below refines the plan (see
+                  handleSend's plan-review branch). */}
+                {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !asksForComputer && !pendingQuestion &&
+                  codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
+                    <PlanReviewCard codex planText={codexPlan.text} withNote={!composerEmpty}
+                      onReject={() => dismissPlan(codexPlanKey)}
+                      onApprove={async () => {
+                        if (planAction.current === codexPlanKey) return;
+                        planAction.current = codexPlanKey;
+                        try {
+                          await implementCodexPlanHere({
+                            exitPlanMode,
+                            stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
+                            // With a note, the composer is the message and the
+                            // instruction leads it on the wire.
+                            send: () => composerEmpty
+                              ? handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) })
+                              : handleSend(undefined, { handoffContext: "Implement the approved plan.\n\n", onCommitted: () => dismissPlan(codexPlanKey) }),
+                            failed: message => toast.error(message),
+                          });
+                        } finally { planAction.current = null; }
+                      }}
+                      onImplementInNewChat={() => {
+                        if (planAction.current === codexPlanKey) return;
+                        planAction.current = codexPlanKey;
+                        if (handPlanToNewChat(codexPlan.text)) dismissPlan(codexPlanKey);
+                        planAction.current = null;
+                      }} />
                   )}
-                  {/* Queued-edit banner: the composer is temporarily holding a
-                  QUEUED message (see startQueuedEdit). Cancel restores the
-                  stashed draft; Enter / the tick below saves back onto the
-                  queue entry. */}
-                  {/* A 32px row whose text sits on the editor's 14px column. */}
-                  {editingQueuedId && (
-                    <div className="bg-bg1-raised-hover text-fg1 -mx-2 mb-1 flex min-h-8 items-center justify-between gap-2 rounded-lg pr-1 pl-2 text-xs leading-4.5">
-                      <span>Editing queued message</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="compact"
-                        onClick={() => exitQueuedEdit()}
-                        className="shrink-0"
-                      >
-                        Cancel
-                      </Button>
-                    </div>
-                  )}
-                  {/* `/add-dir` context pills — extra directories Claude can access
-                  beyond the cwd. INSIDE the card (bg-bg1 chips); renders
-                  nothing when there are none. */}
-                  {chatThread && (
-                    <AddedDirectories
-                      dirs={chatThread.additionalDirectories ?? []}
-                      onRemove={removeDirectory}
-                    />
-                  )}
-                  {composerEditorContent}
-                  <ComposerDesignFramePill context={designFrameContext} cwd={chatThread?.folder ?? session.cwd} />
-                  <PromptInputToolbar
-                    data-permission-feedback-boundary=""
-                    className="min-w-0 flex-nowrap gap-1.5 pt-1 pr-0 pb-1 pl-0"
-                  >
-                    {/* Primary action is 28px; other actions stay compact. */}
-                    <PromptInputTools className="min-w-0 flex-nowrap gap-1">
-                      {/* The locally stateful menu opens without re-rendering
-                      AgentChat. Modal/file actions remain deferred past Radix
-                      focus restoration inside the island. */}
-                      <ComposerAttachmentMenu
-                        concealed={composerConcealed || askCollapsed}
-                        onAttachFiles={handleAttachFiles}
-                        onAttachTranscript={openTranscriptPicker}
-                        onLinkWorkspace={openWorkspacePicker}
-                        onIntent={warmTranscriptPicker}
-                      />
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept={COMPOSER_FILE_ACCEPT}
-                        multiple
-                        style={{ display: "none" }}
-                        onChange={(e) => void handleFileInput(e.target.files)}
-                      />
-                      {editToolbarPills}
-                      {workspacePreviewAvailable(chatFolder ?? "") && (!isCloudWorkspace(chatFolder) || cloudPreviewsActive) && <BoundaryPortsPill
-                        snapshot={session.boundaryPorts}
-                        onOpenPort={openBoundaryPreview}
-                        onIntent={warmBoundaryPreview}
-                      />}
-                    </PromptInputTools>
-                    <div
-                      data-composer-toolbar-actions=""
-                      className="flex shrink-0 items-center gap-1"
-                    >
-                      {/* Always present: an empty ring before the first turn, and a disabled ring
-                          for Cursor, whose SDK reports no context fill. */}
-                      <ComposerTools
-                        ownerId={chatId}
-                        cloudWorkspace={isCloudWorkspace(chatThread?.folder)}
-                        onManageMcp={manageMcpInCustomize}
-                        agentId={session.agentId ?? chatThread?.agentId ?? null}
-                        sessionId={session.executionId}
-                        workspaceId={session.cwd ?? chatThread?.folder ?? null}
-                        concealed={composerConcealed || askCollapsed || !surfaceActive}
-                        onPrepare={prepareSessionTools}
-                        preparing={
-                          workspaceProvisioning || session.status === "warming"
-                        }
-                        preparationError={
-                          session.status === "auth-required"
-                            ? "Sign in to this agent in Settings, then refresh tools."
-                            : session.status === "failed"
-                              ? "The agent could not start. Refresh tools to retry."
-                              : undefined
-                        }
-                      />
-                      <ContextGauge
-                        usage={session.usage}
-                        planAgentId={
-                          isCloudWorkspace(chatThread?.folder)
-                            ? null
-                            : (session.agentId ?? chatThread?.agentId ?? null)
-                        }
-                        onCompactNow={
-                          supportsCompactNow ? handleCompactNow : undefined
-                        }
-                        compactDisabled={composerStreaming || session.status !== "ready" || !session.sessionId}
-                      />
-                      {/* Queued-edit save tick. Send doubles as Save while editing;
-                    the tick stays for a consistent affordance, left of Stop so
-                    Send keeps the right-most slot. */}
-                      {editingQueuedId && (
-                        <Button
-                          type="button"
-                          onClick={() => void saveQueuedEdit()}
-                          disabled={!queuedEditHasContent}
-                          aria-label="Save queued message"
-                          aria-keyshortcuts="Enter"
-                          className="disabled:bg-bg2-hover disabled:text-fg2 size-8 shrink-0 rounded-sm p-0 disabled:opacity-100"
-                        >
-                          <Check className="size-4" />
-                        </Button>
-                      )}
-                      {composerSubmit.stop && (
-                        <Tooltip label="Stop" shortcut={STOP_TURN_SHORTCUT}>
-                          <IconButton
-                            type="button"
-                            size="compact"
-                            label="Stop agent"
-                            aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
-                            onClick={() => void session.cancel()}
-                          >
-                            <Square className="size-3" />
-                          </IconButton>
-                        </Tooltip>
-                      )}
-                      <Tooltip label={composerSendLabel} shortcut={composerSendShortcut && "↵"}>
-                        <PromptInputSubmit
-                          aria-label={composerSendLabel}
-                          aria-keyshortcuts={composerSendShortcut}
-                          // submitted: parked on a cold read or a rebuild with the text still in the
-                          // composer. Without the spinner the button looked dead and people kept
-                          // pressing Enter.
-                          status={isErrorState ? "error" : sendPreparing ? "submitted" : "ready"}
-                          disabled={
-                            sendPreparing || (composerSubmit.primary !== "save" && optionsBlockSend)
-                              ? true
-                              : composerSubmit.primary === "save"
-                                ? !queuedEditHasContent
-                                : composerSubmit.primary === "queue"
-                                  ? composerEmpty
-                                  : !canSend
-                          }
-                          className={COMPOSER_SEND_CLS}
-                        />
-                      </Tooltip>
-                    </div>
-                  </PromptInputToolbar>
-                </PromptInputBody>
-              </PromptInput>
+                {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && !asksForComputer && (
+                  <PlanReviewCard
+                    planText={claudeReviewPlan}
+                    withNote={!composerEmpty}
+                    onApprove={approvePlanWithNote}
+                    onReject={rejectPlan}
+                    onImplementInNewChat={claudeReviewPlan ? () => handPlanToNewChat(claudeReviewPlan) : undefined}
+                  />
+                )}
+              </>
+            ),
+            notice: session.rejectedConfigOption && modelOption?.id === session.rejectedConfigOption && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span role="status" className="text-red-text">Model change failed</span>
+                <Button type="button" variant="ghost" disabled={sessionOptionsDisabled}
+                  onClick={() => void applySessionOption(modelOption.id, modelOption.currentValue)}>Keep current model</Button>
               </div>
-            </div>
-          </ComposerConcealedContext.Provider>)}
-          {/* Keeps the same height as EmptyComposer's toolbar so the chrome doesn't
-              jump between them. */}
-        </div>
+            ),
+            directories: chatThread ? { dirs: chatThread.additionalDirectories ?? [], onRemove: removeDirectory } : undefined,
+            frame: <ComposerDesignFramePill context={designFrameContext} cwd={chatThread?.folder ?? session.cwd} />,
+            attach: {
+              onAttachFiles: handleAttachFiles,
+              onAttachTranscript: openTranscriptPicker,
+              onLinkWorkspace: openWorkspacePicker,
+              onIntent: warmTranscriptPicker,
+              fileInputRef,
+              onFiles: (files) => void handleFileInput(files),
+            },
+            pills: editToolbarPills,
+            ports: workspacePreviewAvailable(chatFolder ?? "") && (!isCloudWorkspace(chatFolder) || cloudPreviewsActive)
+              ? { snapshot: session.boundaryPorts, onOpenPort: openBoundaryPreview, onIntent: warmBoundaryPreview }
+              : undefined,
+            tools: {
+              ownerId: chatId,
+              cloudWorkspace: isCloudWorkspace(chatThread?.folder),
+              onManageMcp: manageMcpInCustomize,
+              agentId: session.agentId ?? chatThread?.agentId ?? null,
+              sessionId: session.executionId,
+              workspaceId: session.cwd ?? chatThread?.folder ?? null,
+              onPrepare: prepareSessionTools,
+              preparing: workspaceProvisioning || session.status === "warming",
+              preparationError: session.status === "auth-required"
+                ? "Sign in to this agent in Settings, then refresh tools."
+                : session.status === "failed"
+                  ? "The agent could not start. Refresh tools to retry."
+                  : undefined,
+            },
+            context: {
+              usage: session.usage,
+              planAgentId: isCloudWorkspace(chatThread?.folder) ? null : (session.agentId ?? chatThread?.agentId ?? null),
+              onCompactNow: supportsCompactNow ? handleCompactNow : undefined,
+              compactDisabled: composerStreaming || session.status !== "ready" || !session.sessionId,
+            },
+            onStop: () => void session.cancel(),
+          }}
+        />
         )}
       </div>
       {imagePreviewOverlay}

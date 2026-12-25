@@ -1,13 +1,16 @@
 import type Database from "better-sqlite3";
 import { createHmac } from "node:crypto";
 import { REMOTE_PAIRING_TTL_MS } from "@zeros/protocol/remote-pairing";
-import { emptyGrantInvitationId } from "@zeros/protocol/relay/credentials";
+import { type CommittedCode, pairingInvitationId } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { RelayRestoreRefused, type RestoreRefusal } from "../transport/relay-link";
 import { withImmediate } from "./host-db";
 import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
 
 const minute = 60_000;
+
+/** How many codes one invitation gives a device that commits to its number. Each counts when its offer leaves, confirmed or not. */
+export const PAIRING_OFFERS = 3;
 
 /** At most ten restores a second: half the room's control rate (20 a second, bursts of 40), the rest for the host's own commands. */
 export const RECOVERY_RESTORE_INTERVAL_MS = 100;
@@ -92,6 +95,7 @@ type Route = {
   mode: "pair" | "reentry" | null;
   claimed_key: string | null;
   deadline: number | null;
+  offers: number;
 };
 
 /** A route only says which proof to expect. A device registration and its
@@ -117,8 +121,8 @@ export class RelayRoutes {
       .update(["zeros.remote.v4/invitation-secret", this.environment, this.roomId, id].join("\0")).digest("base64url");
   }
 
-  async invite(mode: "pair" | "reentry") {
-    const id = emptyGrantInvitationId();
+  async invite(mode: "pair" | "reentry", code: CommittedCode = "offered") {
+    const id = pairingInvitationId(code);
     const now = this.now();
     const pass = await this.broker.issue("pairing", now + 45 * minute);
     try {
@@ -170,6 +174,13 @@ export class RelayRoutes {
         .run(key, deadline, this.roomId, passId);
       return { ...row, claimed_key: key, deadline };
     });
+  }
+
+  /** Saved before the offer leaves: neither a lost connection nor a restart gives a fourth. */
+  offer(passId: string): boolean {
+    return this.db.prepare(`UPDATE host_relay_routes SET offers = offers + 1
+      WHERE room_id = ? AND pass_id = ? AND scope = 'pairing' AND revoked = 0 AND offers < ?`)
+      .run(this.roomId, passId, PAIRING_OFFERS).changes === 1;
   }
 
   /** Called in the same transaction that inserts a new device and grant. */
