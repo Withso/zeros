@@ -2,7 +2,8 @@ import { z } from "zod";
 import { ed25519Verified } from "../cloud/local-commands/machines.js";
 
 // The control plane deploys without @zeros/protocol. handover-contract.test.ts keeps this mirror of the document in
-// packages/protocol/src/agent-handover.ts, its sentence about a missing model and all of agent-handover-server.ts aligned.
+// packages/protocol/src/agent-handover.ts, its sentence about a missing model, of all of agent-handover-server.ts and of the
+// message in agent-handover-result.ts aligned.
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
 const b64url = (bytes: number) => z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((bytes * 4) / 3)}}$`));
@@ -204,3 +205,8 @@ export const AgentHandoverReportSchema = z.discriminatedUnion("kind", [
 export type AgentHandoverReport = z.infer<typeof AgentHandoverReportSchema>;
 export const AgentHandoverReportRequestSchema = z.strictObject({ version: z.literal(1), hostId: uuid, profileId: uuid, at, report: AgentHandoverReportSchema });
 export type AgentHandoverReportRequest = z.infer<typeof AgentHandoverReportRequestSchema>;
+
+export interface AgentHandoverOver { sessionId: string; ended: "completed" | "failed" }
+export const AGENT_HANDOVER_OVER_ACTION = "handover-result";
+export const agentHandoverOver = (work: readonly AgentHandoverOver[]): string =>
+  ["[Zeros] Work you handed on is over:", ...work.map(({ sessionId, ended }) => `- ${sessionId}: ${ended}`), "", "Read the answer with message.list and its sessionId."].join("\n");
