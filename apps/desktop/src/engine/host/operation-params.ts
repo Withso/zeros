@@ -2,7 +2,8 @@ import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-hos
 import { HANDED_WORK_READS, HANDOUT_READS } from "../../../shared/agent-handout";
 import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS } from "@zeros/protocol/remote-host-approvals";
 import { HOST_AUTOMATION_CHANGES, HOST_AUTOMATION_READS } from "@zeros/protocol/remote-host-automation";
-import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS } from "@zeros/protocol/remote-host-github";
+import { RemoteGithubProjectSchema, RemoteSignedIntentSchema } from "@zeros/protocol/remote-github";
+import { HOST_GITHUB_CHANGES, HOST_GITHUB_READS, RemoteContinuedBranchSchema } from "@zeros/protocol/remote-host-github";
 import { HOST_SPACES_READS } from "@zeros/protocol/remote-host-spaces";
 import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
@@ -108,7 +109,10 @@ export const HOST_OPERATION_PARAMS = {
     baseBranch: branchName.optional(),
     prompt: text(32_000).optional(),
     agentId: HostAgentSchema.optional(),
-  }).strict(),
+    continues: RemoteContinuedBranchSchema.optional(),
+    /** Beside what was asked for, and in no receipt. */
+    github: z.strictObject({ project: RemoteGithubProjectSchema, intent: RemoteSignedIntentSchema }).optional(),
+  }).strict().refine(input => !input.continues || input.baseBranch === undefined),
   "chats.upsert": z.object({
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
@@ -176,6 +180,7 @@ export const HOST_READ_PARAMS = {
   "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].params,
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].params,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].params,
+  "hostGithub.projects": HOST_GITHUB_READS["hostGithub.projects"].params,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].params,
   "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].params,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,

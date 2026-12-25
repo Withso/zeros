@@ -11,7 +11,7 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 /** Valid params for everything a device may name a workspace in: what the host refuses is then the workspace, not the request. */
 export function requests(at: { head: string; chatId: string; terminalId: string }) {
   const { head, chatId, terminalId } = at, digest = sha("x"), turnId = randomUUID();
-  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show" | "hostGithub.show" | "hostApprovals.list" | HandoutRead | HandedWorkRead>, unknown> = {
+  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead | HostSpacesRead | "hostAutomation.show" | "hostGithub.show" | "hostGithub.projects" | "hostApprovals.list" | HandoutRead | HandedWorkRead>, unknown> = {
     "workspace.setupInfo": {}, "workspace.runInfo": {}, "workspace.runLog": { actionId: "run", operationId: randomUUID() },
     "mcp.resolveComposed": {}, "mcp.gateway.status": {},
     AGENT_BACKGROUND_TASK_OUTPUT: { chatId, turnId, taskId: "task" },

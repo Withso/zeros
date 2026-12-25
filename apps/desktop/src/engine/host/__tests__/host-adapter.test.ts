@@ -301,7 +301,7 @@ describe("host adapter", () => {
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.setTarget", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.target", "git.unstage",
       "git.unstageHunk", "handout.answer", "handout.open", "handout.press", "hostAgents.allow", "hostAgents.cancel", "hostAgents.install", "hostAgents.list", "hostAgents.resize", "hostAgents.signIn", "hostAgents.signInCancel", "hostAgents.signInLink",
-      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostApprovals.list", "hostApprovals.remove", "hostAutomation.set", "hostAutomation.show", "hostGithub.allow", "hostGithub.end", "hostGithub.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.archive", "workspace.create",
+      "hostAgents.signInState", "hostAgents.terminal", "hostAgents.write", "hostApprovals.list", "hostApprovals.remove", "hostAutomation.set", "hostAutomation.show", "hostGithub.allow", "hostGithub.end", "hostGithub.projects", "hostGithub.show", "hostSpaces.show", "hostUpdate.cancel", "hostUpdate.show", "hostUpdate.start", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.archive", "workspace.create",
       "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rename", "workspace.rerunSetup", "workspace.restore",
       "workspace.runInfo", "workspace.runLog", "workspace.setStatus", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
@@ -2797,23 +2797,40 @@ describe("shared host turns", () => {
       async function own(platform: NodeJS.Platform = "linux") {
         const real = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
         onTestFinished(() => real.mockRestore());
-        const state = { works: ["test/web"], project: "test/web" as string | null };
-        const lines: string[] = [], github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => undefined, project: () => state.project, ask: async () => { throw new Error("asked"); }, log: line => lines.push(line) });
+        const state = { works: ["test/web"], project: "test/web" as string | null, token: "ghu_standing", remote: "origin" as string | null }, device = generateDeviceKey().signer;
+        const zeros = vi.fn(async (_signed: { payload: string }) => Buffer.from(JSON.stringify({ state: "token", token: "ghu_for_one_fetch", expiresInMs: 60_000 })));
+        const lines: string[] = [], github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => device.publicKey, project: () => state.project, ask: zeros, log: line => lines.push(line) });
         const host = await handing(true, github), order: string[] = [], waiting: ((error?: Error) => void)[] = [];
         Object.assign(host.directory, { machine: { kind: "personal", id: senderId } });
         Object.assign(Reflect.get(host.adapter, "deps"), { standing: { projects: () => state.works, access: async () => ({ state: "token", token: "ghu_standing", expiresAt: Date.now() + 60_000 }) } });
-        const asked = vi.fn(async (_repository: string, base: string | undefined, access: { owner: string; name: string; token: Buffer } | "own", authorized: () => boolean, until: number) => {
-          order.push(`fetch ${base ?? "default"}`);
-          expect([access === "own" ? access : [access.owner, access.name, access.token.toString()], authorized()]).toEqual([state.works.length ? ["test", "web", "ghu_standing"] : "own", true]);
-          expect(until - Date.now()).toBeGreaterThan(29_000);
-          expect(until - Date.now()).toBeLessThanOrEqual(30_000);
+        type Access = Parameters<NonNullable<HostEnginePort["fetchBase"]>>[2];
+        const reaches = async (access: Access, authorized: () => boolean, until: number, limit = 30_000) => {
+          expect([access === "own" ? access : [access.owner, access.name, access.token.toString()], authorized()]).toEqual([state.works.length ? ["test", "web", state.token] : "own", true]);
+          expect(until - Date.now()).toBeGreaterThan(limit - 1_000);
+          expect(until - Date.now()).toBeLessThanOrEqual(limit);
           await new Promise<void>((resolve, reject) => { waiting.push(error => error ? reject(error) : resolve()); });
+        };
+        const asked = vi.fn(async (_repository: string, base: string | undefined, access: Access, authorized: () => boolean, until: number) => {
+          order.push(`fetch ${base ?? "default"}`);
+          await reaches(access, authorized, until);
+        });
+        const picked = vi.fn(async (_repository: string, { branch, target }: { branch: string; target: string }, _project: string, access: Access, authorized: () => boolean, until: number) => {
+          order.push(`fetch ${branch} into ${target}`);
+          await reaches(access, authorized, until, 80_000);
+          return state.remote;
         });
         const make = host.port.createWorkspace.bind(host.port);
-        Object.assign(host.port, { fetchBase: asked, createWorkspace: async (input: Parameters<typeof make>[0]) => { order.push(`create ${input.baseBranch ?? "default"}`); return make(input); } });
+        const made = vi.fn();
+        Object.assign(host.port, { fetchBase: asked, fetchContinued: picked, createWorkspace: async (input: Parameters<typeof make>[0]) => { made(input); order.push(`create ${input.baseBranch ?? "default"}`); return make(input); } });
         const create = (baseBranch?: string) => host.run(request("workspace.create", repo(), baseBranch ? { baseBranch } : {}));
         const go = async (error?: Error) => { await vi.waitFor(() => expect(waiting).not.toHaveLength(0)); waiting.shift()!(error); await flush(); };
-        return { ...host, state, lines, order, asked, waiting, create, go };
+        const goesOn = (continues: object = { branch: "ada/fix", target: "main", pullRequest: 12 }) => host.run(request("workspace.create", repo(), { continues }));
+        /** With this person's word beside it. */
+        const signed = (change: object = {}) => {
+          const { input } = request("workspace.create", repo(), {}), payload = JSON.stringify({ format: 1, hostId: HOST, profileId: PROFILE, operationId: input.operationId, use: "fetch", project: "test/web", at: NOW, ...change });
+          return { input, params: { github: { project: "test/web", intent: { payload, deviceKey: device.publicKey, signature: device.sign(remoteGithubSigned("intent", payload)) } } } };
+        };
+        return { ...host, state, lines, order, asked, picked, made, zeros, waiting, create, goesOn, signed, go };
       }
 
       it("is fetched first, for a person and for an agent's work", async () => {
@@ -2865,6 +2882,82 @@ describe("shared host turns", () => {
         expect(await f.create()).toMatchObject({ ok: true });
         expect(f.order).toEqual(["fetch default", "create default", "create default"]);
         expect(f.lines).toEqual(["GitHub fetch for a new workspace left out: no access"]);
+      });
+
+      it("is fetched on an organization's computer with the word of the person who asks, for this one workspace", async () => {
+        const f = await own();
+        Object.assign(f.directory, { machine: { kind: "organization", id: uuid(10) } });
+        f.state.token = "ghu_for_one_fetch";
+        const { input, params } = f.signed(), created = f.adapter.operate(me, input, params);
+        await f.go();
+        const reply = await created;
+        expect(reply).toMatchObject({ ok: true });
+        expect(JSON.parse(f.zeros.mock.calls[0]![0].payload)).toMatchObject({ intent: params.github.intent });
+        // The word isn't part of what was asked for: the same request without it has the same answer.
+        for (const again of [{}, params]) expect(await f.adapter.operate(me, input, again)).toMatchObject(reply);
+        expect([f.order, f.zeros.mock.calls.length, f.lines]).toEqual([["fetch default", "create default"], 1, []]);
+        // One for another workspace fetches nothing, and this one begins from what is here.
+        const other = f.signed({ operationId: randomUUID() });
+        expect(await f.adapter.operate(me, other.input, other.params)).toMatchObject({ ok: true });
+        expect([f.order.slice(2), f.zeros.mock.calls.length, f.lines]).toEqual([["create default"], 1, ["GitHub fetch for a new workspace stopped at access: fetch-refused after 0 s"]]);
+      });
+
+      it("is the branch that was picked, or nothing is made", async () => {
+        const f = await own(), before = f.port.workspaces.size, created = f.goesOn();
+        await f.go();
+        expect(await created).toMatchObject({ ok: true });
+        expect(f.order).toEqual(["fetch ada/fix into main", "create default"]);
+        expect(f.made.mock.calls[0]![0]).toMatchObject({ uniqueBranch: true, continues: { branch: "ada/fix", target: "main", pullRequest: 12, project: "test/web", remote: "origin" } });
+        const refused = async (error: string, ends?: Error) => {
+          const again = f.goesOn();
+          await f.go(ends);
+          expect(await again).toMatchObject({ ok: false, error: { code: error } });
+        };
+        await refused("github-unreachable", new TransferStopped("github-unreachable", "connect", "timeout"));
+        f.state.remote = null;
+        await refused("branch-gone");
+        f.state.project = null;
+        expect(await f.goesOn()).toMatchObject({ ok: false, error: { code: "github-not-set" } });
+        f.state.project = "test/web"; f.state.remote = "origin";
+        // Its branches don't keep their names on GitHub, and it isn't known whose they are.
+        Object.assign(f.directory, { machine: { kind: "organization", id: uuid(10) } });
+        expect(await f.goesOn()).toMatchObject({ ok: false, error: { code: "github-not-set" } });
+        expect([f.port.workspaces.size - before, f.picked.mock.calls.length]).toEqual([1, 3]);
+        for (const continues of [{ branch: "main", target: "main" }, { branch: "../x", target: "main" }, { branch: "x" }]) expect(await f.goesOn(continues)).toMatchObject({ ok: false, reason: "invalid-params" });
+        expect(await f.run(request("workspace.create", repo(), { baseBranch: "next", continues: { branch: "x", target: "main" } }))).toMatchObject({ ok: false, reason: "invalid-params" });
+      });
+
+      it("shares no fetch with a picked branch, and makes nothing for somebody whose access ended meanwhile", async () => {
+        const f = await own(), first = f.create(), second = f.goesOn();
+        await vi.waitFor(() => expect(f.asked).toHaveBeenCalledOnce());
+        await flush();
+        expect(f.picked).not.toHaveBeenCalled();
+        await f.go();
+        expect(await first).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(f.picked).toHaveBeenCalledOnce());
+        const third = f.create(), before = f.port.workspaces.size, member = f.directory.member;
+        await flush();
+        expect(f.asked).toHaveBeenCalledOnce();
+        f.directory.member = (id, repository) => ({ ...member(id, repository)!, capabilities: COMMAND.filter(name => name !== "create-workspace") });
+        await f.go();
+        expect(await second).toMatchObject({ ok: false, reason: "capability-not-granted" });
+        expect(await third).toMatchObject({ ok: false, reason: "capability-not-granted" });
+        expect([f.port.workspaces.size, f.asked.mock.calls.length]).toEqual([before, 1]);
+      });
+
+      it("waits for somebody's picked branch no longer than for its own, and a picked one ends in time as well", async () => {
+        const f = await own(), first = f.goesOn();
+        await vi.waitFor(() => expect(f.picked).toHaveBeenCalledOnce());
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        onTestFinished(() => { vi.useRealTimers(); });
+        const second = f.create(), third = f.goesOn();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(await second).toMatchObject({ ok: true });
+        await vi.advanceTimersByTimeAsync(50_000);
+        expect(await third).toMatchObject({ ok: false, error: { code: "github-unreachable" } });
+        expect(f.order).toEqual(["fetch ada/fix into main", "create default"]);
+        await f.go();
+        expect(await first).toMatchObject({ ok: true });
       });
 
       it("is fetched once for those that begin at the same moment, and one after the other for different ones", async () => {
@@ -3704,11 +3797,30 @@ describe("shared host turns", () => {
     expect([secret, signature, payload].some(value => shown.includes(value) || saved.includes(value))).toBe(false);
   });
 
+  it("names the branch that a workspace goes on with beside a push, and not beside a Pull, which Zeros would refuse", async () => {
+    const device = generateDeviceKey().signer, project = "test/web";
+    const ask = vi.fn(async (_signed: { payload: string }) => Buffer.from(JSON.stringify({ state: "token", token: randomUUID(), expiresInMs: 60_000 })));
+    const github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => device.publicKey, project: () => project, ask });
+    const host = await sharedChat(undefined, true, github), member = host.directory.member, capabilities: RemoteGrant["repositories"][string] = [...ALL, "push-publish"];
+    host.grants[ME] = grantFor(ME, { web: capabilities });
+    host.directory.member = (id, repository) => ({ ...member(id, repository)!, capabilities });
+    Object.assign(host.directory, { machine: { kind: "personal", id: senderId } });
+    const asked: unknown[] = [];
+    Object.assign(host.port, { continuedBranch: async () => "ada/fix", changeCheckout: async (_: string, __: string, change: { operation: string }) => { asked.push(change.operation); return null; } });
+    for (const [use, input] of [["push", { project, expectedHead: "a".repeat(40), expectedRemote: null }], ["fetch", { project }]] as const) {
+      const { input: sent } = request(`git.${use}`, host.destination, input);
+      const payload = JSON.stringify({ format: 1, hostId: HOST, profileId: PROFILE, operationId: sent.operationId, use, project, at: NOW });
+      await host.adapter.operate(me, sent, { ...input, intent: { payload, deviceKey: device.publicKey, signature: device.sign(remoteGithubSigned("intent", payload)) } });
+    }
+    expect(asked).toEqual(["git.push", "git.fetch"]);
+    expect(ask.mock.calls.map(([signed]) => JSON.parse(signed.payload).branch)).toEqual(["ada/fix", undefined]);
+  });
+
   describe("an agent's pull request", () => {
     const project = "test/web", CAPABILITIES: RemoteGrant["repositories"][string] = [...COMMAND, "commit-local", "push-publish"];
     const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 4, base: "main", added: [] as string[], leftOut: [] as string[] };
     async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean; personal?: boolean; base?: string;
-      mode?: [provider: string, mode: string]; standing?: Partial<HostGithubStanding>; handed?: boolean } = {}) {
+      mode?: [provider: string, mode: string]; standing?: Partial<HostGithubStanding>; handed?: boolean; continues?: string } = {}) {
       const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [], branches: (string | undefined)[] = [];
       const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null, refuses: false,
         throws: null as Error | null };
@@ -3727,12 +3839,14 @@ describe("shared host turns", () => {
       Object.assign(host.directory, { seesNewFiles: change.sees ?? (() => true), ...(change.personal && { machine: { kind: "personal", id: senderId } }) });
       if (change.standing) Object.assign(Reflect.get(host.adapter, "deps"), { standing: { projects: () => [project], access: async () => ({ state: "token", token: "ghu_standing", expiresAt: Date.now() + 60_000 }), ...change.standing },
         handovers: { byOperation: () => change.handed ? "handed" : undefined } });
-      const tokens: string[] = [], [provider, mode] = change.mode ?? ["claude", "default"];
+      const tokens: string[] = [], continues: unknown[] = [], [provider, mode] = change.mode ?? ["claude", "default"];
       Object.assign(host.port, { chatProvider: () => provider, runningMode: () => mode, publishFacts: async () => ({ ...facts, ...change.facts }), publishWaits: () => state.waits, commitEverything: commit,
         publishedBranch: async (_native: string, _repository: string, id: string, publishes: string | null) => publishes ? "fix-login" : "zeros/" + id,
+        ...(change.continues && { continuedBranch: async () => change.continues }),
         endPublish: (_id: string, outcome: unknown) => { ended.push(outcome); return true; },
-        changeCheckout: async (_: string, __: string, { params }: { params: { branch?: string; expectedHead: string; expectedRemote: string | null } }, current: () => boolean, scope: { publishes?: string | null; publishing: { target: { token: Buffer } } }) => {
+        changeCheckout: async (_: string, __: string, { params }: { params: { branch?: string; expectedHead: string; expectedRemote: string | null } }, current: () => boolean, scope: { publishes?: string | null; continues?: string | null; publishing: { target: { token: Buffer } } }) => {
           if (!current()) return null;
+          continues.push(scope.continues);
           tokens.push(scope.publishing.target.token.toString());
           pushes.push(params.expectedRemote);
           branches.push(params.branch, scope.publishes ?? undefined);
@@ -3752,7 +3866,7 @@ describe("shared host turns", () => {
         await flush();
         return result;
       };
-      return { ...host, state, ended, pushes, branches, tokens, commit, ask, fetcher, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
+      return { ...host, state, ended, pushes, branches, tokens, continues, commit, ask, fetcher, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
     }
 
     it("shows its person what would be on GitHub, then commits, pushes and opens it with their word", async () => {
@@ -3776,6 +3890,20 @@ describe("shared host turns", () => {
       expect(JSON.parse(f.ask.mock.calls[1]![0].payload).pullRequest.head).toBe("fix-login");
       const same = await asked({ personal: true, base: "fix-login" });
       expect([same.card, same.ended]).toEqual([undefined, [{ state: "stopped", reason: "on-target" }]]);
+    });
+
+    it.each([[true, "without a card"], [false, "with a card"]] as const)("asks Zeros about the branch of GitHub's that a workspace goes on with, for each push (%s, %s)", async (free, _how) => {
+      const access = vi.fn(async (_project: string, _rejected?: string, branch?: string | null) => branch === "main" ? { state: "refused" as const, reason: "default-branch" as const } : { state: "token" as const, token: "ghu_standing", expiresAt: Date.now() + 60_000 });
+      const f = await asked({ personal: true, ...(free && { standing: { access }, mode: ["claude", "auto"] }), continues: "fix-login" });
+      if (!free) await f.allow();
+      await vi.waitFor(() => expect(f.ended).toMatchObject([{ state: "opened" }]));
+      expect(f.continues).toEqual(["fix-login"]);
+      if (free) expect(access.mock.calls.filter(call => call[2])).toEqual([[project, undefined, "fix-login"]]);
+      else expect(f.ask.mock.calls.map(([signed]) => JSON.parse(signed.payload).branch)).toEqual(["fix-login", undefined]);
+      if (!free) return;
+      const late = await asked({ personal: true, standing: { access }, mode: ["claude", "auto"], continues: "main" });
+      await vi.waitFor(() => expect(late.ended).toHaveLength(1));
+      expect([late.ended, late.pushes]).toEqual([[{ state: "stopped", reason: "default-branch", done: "committed" }], []]);
     });
 
     it.each([["claude", "auto"], ["claude", "bypass"], ["codex", "auto-edit"], ["codex", "full-access"], ["opencode", "bypass"], ["antigravity", "bypass"], ["cursor", "auto"], ["cursor", "agent"]] as const)(

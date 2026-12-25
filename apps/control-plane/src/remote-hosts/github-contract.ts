@@ -88,6 +88,8 @@ export const RemoteGithubRequestSchema = z.strictObject({
   format: z.literal(1), hostId: uuid, profileId: uuid, intent: RemoteSignedIntentSchema,
   /** Beside an intent for one. The control plane compares it with the digest the device signed. */
   pullRequest: RemotePullRequestSchema.optional(),
+  /** Beside one to push, from a workspace that goes on with a branch of GitHub's: that branch. Refused while it is the default one. */
+  branch: RemoteGithubBranchSchema.optional(),
 });
 export type RemoteGithubRequest = z.infer<typeof RemoteGithubRequestSchema>;
 
@@ -106,7 +108,7 @@ export const RemoteGithubReplySchema = z.discriminatedUnion('state', [
   }),
   /** `existing`: this branch already had an open one, which stays as it is. */
   z.strictObject({ state: z.literal('pull-request'), number: z.int().positive(), url: z.url({ protocol: /^https$/ }).max(512), existing: z.boolean() }),
-  z.strictObject({ state: z.literal('refused'), reason: z.enum(['not-a-member', 'not-allowed', 'github-app-required', 'repository-refused', 'device-clock-wrong',
+  z.strictObject({ state: z.literal('refused'), reason: z.enum(['not-a-member', 'not-allowed', 'github-app-required', 'repository-refused', 'device-clock-wrong', 'default-branch',
     'pull-request-empty', 'pull-request-refused']) }),
 ]);
 export type RemoteGithubReply = z.infer<typeof RemoteGithubReplySchema>;
@@ -124,6 +126,8 @@ export type RemoteGithubStanding = z.infer<typeof RemoteGithubStandingSchema>;
 /** Sent as `RemoteSignedText`, signed by the host's key: one access under such a permission. Each `operationId` is answered once. */
 export const RemoteGithubUseSchema = z.strictObject({
   format: z.literal(1), hostId: uuid, profileId: uuid, operationId: uuid, at: z.int().nonnegative(), standing: RemoteSignedIntentSchema,
+  /** For a push, as in RemoteGithubRequestSchema. */
+  branch: RemoteGithubBranchSchema.optional(),
 });
 export type RemoteGithubUse = z.infer<typeof RemoteGithubUseSchema>;
 
@@ -136,7 +140,7 @@ export const RemoteGithubUseReplySchema = z.discriminatedUnion('state', [
     state: z.literal('token'), token: z.string().regex(/^[A-Za-z0-9_.-]{10,2048}$/),
     expiresInMs: z.int().positive().max(REMOTE_GITHUB_TOKEN_MS),
   }),
-  z.strictObject({ state: z.literal('refused'), reason: z.enum(['ended', 'switched-off', 'github-app-required', 'repository-refused', 'device-clock-wrong', 'computer-clock-wrong']) }),
+  z.strictObject({ state: z.literal('refused'), reason: z.enum(['ended', 'switched-off', 'github-app-required', 'repository-refused', 'device-clock-wrong', 'computer-clock-wrong', 'default-branch']) }),
 ]);
 export type RemoteGithubUseReply = z.infer<typeof RemoteGithubUseReplySchema>;
 
@@ -173,6 +177,10 @@ export const RemotePullRequestActionSchema = z.discriminatedUnion('op', [
   z.strictObject({ ...which, op: z.literal('gh.prAutoMerge'), params: z.strictObject({ ...seen, enable: z.boolean(), method: mergeMethod.optional() }) }),
 ]);
 export type RemotePullRequestAction = z.infer<typeof RemotePullRequestActionSchema>;
+
+/** The same for what a new workspace there can go on with. The answer is what Cloud's own menu gets. */
+export const RemoteGithubSourcesLookSchema = z.strictObject({ hostId: uuid, project: RemoteGithubProjectSchema, kind: z.enum(['branches', 'pulls']) });
+export type RemoteGithubSourcesLook = z.infer<typeof RemoteGithubSourcesLookSchema>;
 
 export const remoteGithubSigned = (context: keyof typeof REMOTE_GITHUB_CONTEXTS, payload: string) =>
   new TextEncoder().encode(`${REMOTE_GITHUB_CONTEXTS[context]}\0${payload}`);

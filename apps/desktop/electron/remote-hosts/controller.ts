@@ -581,6 +581,7 @@ const READ_RESULTS = {
   "hostSpaces.show": HOST_SPACES_READS["hostSpaces.show"].result,
   "hostApprovals.list": HOST_APPROVAL_READS["hostApprovals.list"].result,
   "hostAutomation.show": HOST_AUTOMATION_READS["hostAutomation.show"].result,
+  "hostGithub.projects": HOST_GITHUB_READS["hostGithub.projects"].result,
   "hostGithub.show": HOST_GITHUB_READS["hostGithub.show"].result,
   "handout.open": HANDOUT_READS["handout.open"].result,
   "handout.press": HANDOUT_READS["handout.press"].result,
@@ -2976,7 +2977,7 @@ export class RemoteHostSession {
     if (!isOperationName(operation)) return refuse("not-available");
     let frozen = frozenJson(params);
     const transfer = operation === "git.fetch" || operation === "git.push";
-    if (transfer && frozen && typeof frozen === "object" && "intent" in frozen) return refuse("invalid-params");
+    if (frozen && typeof frozen === "object" && ((transfer && "intent" in frozen) || (operation === "workspace.create" && "github" in frozen))) return refuse("invalid-params");
     if (transfer && this.access?.machine && operation === "git.fetch") {
       const asked = unsignedFetch.safeParse(frozen).data;
       if (!asked) return refuse("invalid-params");
@@ -3015,6 +3016,16 @@ export class RemoteHostSession {
     const signer = this.options.signer!, { hostId, profileId } = this.principal;
     const payload = canonicalRemoteJson({ format: 1, hostId, profileId, at: this.controller.clock(), ...asked } satisfies RemoteGithubIntent);
     return { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) };
+  }
+
+  /** This person's word for one fetch, so that a new workspace on an organization's computer begins from what GitHub has now. Only where
+   * they said yes to GitHub there before: nothing asks for it. Their own computer has a word of theirs already. */
+  private async wordToFetch({ operationId, destination }: Readonly<RemoteOperationRequest>) {
+    if (destination.kind !== "repository" || this.access?.machine?.kind !== "organization" || !this.access.account || !this.options.signer) return null;
+    const { hostId, profileId } = this.principal, { repositoryId } = destination, reply = await this.read("hostGithub.projects", { kind: "host", hostId });
+    const project = reply.ok && HOST_GITHUB_READS["hostGithub.projects"].result.parse(reply.result).repositories.find(row => row.repositoryId === repositoryId)?.project;
+    return project && this.controller.github.agreed({ hostId, profileId, pairingAlias: this.host.pairingAlias, repositoryId, project })
+      ? { project, intent: this.signIntent({ operationId, project, use: "fetch" }) } : null;
   }
 
   /** Null once this person agreed to this repository's GitHub project on that host, and nothing changed since. */
@@ -3106,9 +3117,17 @@ export class RemoteHostSession {
       }
       delivery = { ...params as object, intent: this.signIntent({ operationId, project: project.data, use: operation === "git.push" ? "push" : "fetch" }) };
     }
+    if (operation === "workspace.create") {
+      const github = await this.wordToFetch(request), again = this.refusal() ?? this.authorizeLocally(operation, request.destination);
+      if (again) {
+        this.controller.settleSend(operationId);
+        return { ...again, operationId };
+      }
+      if (github) delivery = { ...params as object, github };
+    }
     if (operation === "workspace.archive") this.controller.noteArchived(request.destination);
-    // A computer first asks GitHub what a new workspace begins from, for up to 30 s.
-    const timeout = LONG_OPERATIONS.has(operation) ? GIT_TRANSFER_TIMEOUT_MS
+    // A computer first asks GitHub what a new workspace begins from, for up to 30 s, and for up to 80 s when somebody picked it.
+    const timeout = LONG_OPERATIONS.has(operation) || (operation === "workspace.create" && "continues" in (params as object)) ? GIT_TRANSFER_TIMEOUT_MS
       : request.destination.kind === "repository" ? this.options.timeoutMs * 3 : undefined;
     const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;

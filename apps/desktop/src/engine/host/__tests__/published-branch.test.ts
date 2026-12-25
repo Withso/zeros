@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { setWorkspacePushTarget } from "../../git/push-target";
 import { getWorkspaceById } from "../../git/state";
 import { publishBinding } from "../publish-branch";
-import { publishedBranch } from "../published-branch";
+import { continuedBranch, publishedBranch } from "../published-branch";
 import { checkout } from "./host-checkout-fixture";
 import { git, peopleOnOneHost } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
@@ -43,11 +44,13 @@ it("gives a branch its own name on a person's own computer, wherever the reposit
   c.git(c.repo, "config", `branch.${own}.remote`, "origin");
   c.git(c.repo, "config", `branch.${own}.merge`, "refs/heads/main");
   expect((await named()).name).toBe(own);
+  expect(await continuedBranch(c.path)).toBeNull();
   await setWorkspacePushTarget(c.repo, own, { remote: "origin", branch: "somebodys/work" });
   expect(await named()).toMatchObject({ name: "somebodys/work", tracking: "refs/remotes/origin/somebodys/work" });
+  expect(await continuedBranch(c.path)).toBe("somebodys/work");
   // A branch of that name in somebody's fork isn't the one here.
   await setWorkspacePushTarget(c.repo, own, { remote: "origin", branch: "main", fork: "somebody/web" });
-  expect((await named()).name).toBe(other);
+  expect([(await named()).name, await continuedBranch(c.path)]).toEqual([other, null]);
 });
 
 it("keeps the name under which a workspace is on GitHub already", async () => {
@@ -63,8 +66,8 @@ async function published() {
   const c = await checkout({ publishing: false }), branch = getWorkspaceById(c.nativeWorkspaceId)!.branch, project = "test/published";
   c.git(c.repo, "remote", "add", "origin", "https://github.com/withso/web.git");
   const publishing = publishBinding.parse({ scope: { ...c.scope, repositoryId: "web" }, target: { kind: "loopback", port: server.port } });
-  const change = (operation: string, params: object, publishes: string | null = PROJECT) =>
-    c.port.changeCheckout(c.nativeWorkspaceId, "web", { operation, params } as never, () => true, { ...c.scope, publishing, publishes, enrolled: true }) as Promise<Record<string, unknown> | null>;
+  const change = (operation: string, params: object, publishes: string | null = PROJECT, continues?: string | null, native = c.nativeWorkspaceId) =>
+    c.port.changeCheckout(native, "web", { operation, params } as never, () => true, { ...c.scope, publishing, publishes, continues, enrolled: true }) as Promise<Record<string, unknown> | null>;
   const there = () => server.git("--git-dir", server.bare, "for-each-ref", "--format=%(refname:strip=2)").split("\n").filter(Boolean);
   return { c, server, branch, project, change, there };
 }
@@ -87,6 +90,37 @@ it.skipIf(process.platform !== "linux")("pushes, fetches and merges under the br
   expect(await change("git.merge", { mode: "merge", branch, expectedHead: own, expectedTarget: next })).toMatchObject({ state: "merged" });
   expect(c.git(c.path, "log", "-1", "--format=%B")).toBe(`Merge remote-tracking branch 'origin/${branch}'`);
 });
+
+it.skipIf(process.platform !== "linux")("begins a workspace at a branch of GitHub's and pushes to that one, only after Zeros was asked about it", async () => {
+  const { c, server, project, change, there } = await published();
+  const elsewhere = join(c.folder, "elsewhere");
+  c.git(c.repo, "push", "-q", server.bare, "main");
+  c.git(c.folder, "clone", "-q", "-b", "main", server.bare, elsewhere);
+  c.git(elsewhere, "switch", "-q", "-c", "ada/fix");
+  const theirs = c.commitIn(elsewhere, { "fix.txt": "fix\n" }, "fix");
+  c.git(elsewhere, "push", "-q", "origin", "ada/fix");
+  c.git(c.repo, "fetch", "-q", server.bare, "ada/fix:refs/remotes/origin/ada/fix");
+  const workspaceId = randomUUID(), native = c.port.allocateNativeWorkspaceId("fix");
+  await c.port.createWorkspace({ operationId: randomUUID(), workspaceId, nativeWorkspaceId: native, repositoryId: "web", uniqueBranch: true,
+    continues: { branch: "ada/fix", target: "main", pullRequest: 12, project: "withso/web", remote: "origin" } });
+  const made = getWorkspaceById(native)!;
+  expect(made).toMatchObject({ baseBranch: "main", status: "in-review", prNumber: 12, prUrl: "https://github.com/withso/web/pull/12" });
+  expect([c.git(made.path, "rev-parse", "HEAD"), made.branch === "ada/fix"]).toEqual([theirs, false]);
+  expect(await c.port.publishedBranch(native, "web", workspaceId, PROJECT)).toBe("ada/fix");
+  expect(await c.port.continuedBranch(native, "web")).toBe("ada/fix");
+
+  const mine = c.commitIn(made.path, { "mine.txt": "mine\n" }, "mine"), push = { project, branch: "ada/fix", expectedHead: mine, expectedRemote: theirs };
+  // Zeros was asked about another one, or about none.
+  for (const asked of [null, undefined, "main"]) expect(await change("git.push", push, PROJECT, asked, native)).toBeNull();
+  expect(await change("git.push", { ...push, branch: "main" }, PROJECT, "ada/fix", native)).toBeNull();
+  expect(server.git("--git-dir", server.bare, "rev-parse", "ada/fix")).toBe(theirs);
+  expect(await change("git.push", push, PROJECT, "ada/fix", native)).toEqual({ project, branch: "ada/fix", sha: mine, state: "published" });
+  expect([server.git("--git-dir", server.bare, "rev-parse", "ada/fix"), there()]).toEqual([mine, ["ada/fix", "main"]]);
+  // It goes on with none any more.
+  c.git(c.repo, "config", "--unset", `branch.${made.branch}.zerosPushBranch`);
+  expect(await change("git.push", { ...push, branch: undefined, expectedHead: c.commitIn(made.path, { "b.txt": "b\n" }, "b"), expectedRemote: null }, PROJECT, "ada/fix", native)).toBeNull();
+  expect(there()).toEqual(["ada/fix", "main"]);
+}, 30_000);
 
 it.skipIf(process.platform !== "linux")("sends nothing under another name than the one the app saw, and keeps the earlier one for an earlier app", async () => {
   const { c, server, branch, project, change, there } = await published(), head = c.commitIn(c.path, { "a.txt": "a\n" }, "first");

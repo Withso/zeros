@@ -75,6 +75,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.tagList': 2,
   /** `installs`: whether Zeros can install an agent there, how far it is and how the last one ended. */
   'hostAgents.list': 2,
+  /** `continues`: a branch of GitHub's that the workspace goes on with. `github`: this person's word for one fetch. */
+  'workspace.create': 2,
   /** `intent`, on an enrolled host. */
   'git.fetch': 2,
   'git.push': 2,
