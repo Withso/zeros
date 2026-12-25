@@ -334,6 +334,14 @@ describe("the way from the engine to another computer", () => {
     for (const end of [{ kind: "done", stopReason: "interrupted" }, { kind: "gap", missing: 1 }]) { entries.push({ seq: 6, turnId, recordedAt: at, ...end }); expect((await read(false)).state).toBe("error"); }
   });
 
+  it("lets chats here go on by themselves where there is another place, until Zeros says no", async () => {
+    const said: [boolean, boolean][] = [], { hosts, cloud } = setup();
+    const control = new AgentHandoverControl({ hosts, cloud, entitled: () => true, any: (...now) => { said.push(now); }, person: () => ({ accountId: ACCOUNT, name: null }), computerId: () => THIS, write: () => true });
+    control.results(false); control.results(true);
+    await control.reaches(true); control.results(true); control.results(false); await control.reaches(true); control.results(true); await control.reaches(null);
+    expect(said).toEqual([[false, false], [false, false], [true, true], [true, false], [true, false], [true, true], [false, false]]);
+  });
+
   it("asks a computer whether this work is over once the turn there has ended, and takes its word", async () => {
     const { ask, hosts } = setup(), turnId = randomUUID(), work = randomUUID();
     const entries = [{ seq: 1, turnId, recordedAt: 5, kind: "user", text: "Test it" }, { seq: 2, turnId, recordedAt: 9, kind: "done", stopReason: "end_turn" }];

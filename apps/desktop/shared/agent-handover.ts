@@ -73,8 +73,9 @@ const sent = z.discriminatedUnion("state", [
 ]);
 export type HandoverSent = z.infer<typeof sent>;
 const chat = z.strictObject({
-  /** `waiting`: something was sent there and hasn't begun, with nothing at work in that chat or behind what works there. `more`: there are later messages than these. `endedAt`: when its last turn ended, null while it works. Never sent to a computer: an older one refuses what it doesn't know. `cut`: only the beginning of that one. */
-  state: z.enum(HANDOVER_CHAT_STATES), waiting: z.enum(["first", "behind"]).optional(), revision: z.string(), more: z.boolean().optional(), endedAt: z.number().nullable().optional(),
+  /** `waiting`: something was sent there and hasn't begun, with nothing at work in that chat or behind what works there. `more`: there are later messages than these. `endedAt`: when its last turn ended, null while it works. `results`: Zeros has switched off that
+   * a chat goes on by itself. Neither is ever sent to a computer: an older one refuses what it doesn't know. `cut`: only the beginning of that one. */
+  state: z.enum(HANDOVER_CHAT_STATES), waiting: z.enum(["first", "behind"]).optional(), revision: z.string(), more: z.boolean().optional(), endedAt: z.number().nullable().optional(), results: z.literal(false).optional(),
   messages: z.array(z.strictObject({ id: z.string(), role: z.enum(["user", "assistant"]), text: z.string(), createdAt: z.number(), cut: z.literal(true).optional() })),
 });
 export type HandoverChat = z.infer<typeof chat>;

@@ -206,8 +206,8 @@ export class LocalOrchestrationService {
       const port = this.ports.elsewhere, at = elsewherePlace(sessionId);
       if (!port?.available() || !at) throw new LocalOrchestrationError("UNAVAILABLE", "No app reaches that place now.");
       const work = at.hostId === CLOUD ? undefined : localElsewhere("open", { sessionId }).at(-1);
-      const { state, endedAt } = await port.read({ hostId: at.hostId, workspaceId: at.workspaceId, chatId: at.id }, false, undefined, work && { work: handoverId(work.chatId, work.requestId) });
-      return { state, endedAt: endedAt ?? null };
+      const { state, endedAt, results } = await port.read({ hostId: at.hostId, workspaceId: at.workspaceId, chatId: at.id }, false, undefined, work && { work: handoverId(work.chatId, work.requestId) });
+      return { state, endedAt: endedAt ?? null, off: results === false || !port.resultsCome() };
     },
     ready: chatId => this.readyForResult(chatId),
     tell: (chatId, over) => this.tellResults(chatId, over),

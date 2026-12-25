@@ -9,8 +9,9 @@ const SEEN_MS = 3 * LOOK_MS;
 export const RESULT_ROUNDS = 50;
 
 export interface ResultsDeps {
-  /** How that chat stands now, and when its last turn ended if that place says so. Throws while nobody answers. */
-  look(sessionId: string): Promise<{ state: HandoverChat["state"]; endedAt: number | null }>;
+  /** How that chat stands now, and when its last turn ended if that place says so. `off`: no chat goes on by itself now. Throws while
+   * nobody answers. */
+  look(sessionId: string): Promise<{ state: HandoverChat["state"]; endedAt: number | null; off?: boolean }>;
   /** Whether that chat may go on: `later` while something works in it, `never` once the person stopped it, or it's archived or gone. */
   ready(chatId: string): "now" | "later" | "never";
   /** One row and one turn for all of it. */
@@ -88,7 +89,8 @@ export class ElsewhereResults {
     for (const { chatId, requestId, heardAt } of localElsewhere("open", { sessionId })) if (now - heardAt >= DAY_MS) moveLocalElsewhere({ chatId, requestId }, ["open"], "dropped");
     if (!localElsewhere("open", { sessionId }).length) return;
     const there = await this.deps.look(sessionId).catch(() => null);
-    if (!there || this.closed) return;
+    // Switched off, it stays open: once it's on again within the day, its chat is told.
+    if (!there || there.off || this.closed) return;
     if (there.state === "working" || there.state === "needs_answer") {
       this.seen.set(sessionId, now);
       return heardLocalElsewhere(sessionId, now);
