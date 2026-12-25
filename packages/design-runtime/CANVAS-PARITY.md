@@ -17,7 +17,7 @@ the direct Design socket. Behavior is shared except for these boundaries:
 | Agent edits on the canvas | Adapted | No pushed frame changes: the canvas re-reads on each Git refresh. |
 | Agent verification | Missing | A cloud Send names the selected frames' source paths and IDs. It carries no source snapshot, validate or capture command, or HTTP preview, and no frame pill to jump back from. |
 | Reply size | Limit | One reply is at most 16 MiB. A larger one fails alone with `DESIGN_TOO_LARGE`. |
-| Several repositories | Adapted | The editor works per repository. Send attaches no selection while a workspace holds several. |
+| Several repositories | Adapted | A workspace of several opens the picture preview with its own repository choice, not the shared editor. Send and a component request name the Design folder from the project folder, where the agent runs. The shared editor's requests name it from the repository and need the same before it opens here. |
 
 The rest of this document covers the older picture preview. The Design socket
 still serves its operations, and the editor uses its live page capture.
