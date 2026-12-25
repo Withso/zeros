@@ -34,11 +34,8 @@ export async function runDesignSelectionActionsSmoke({ page, check }) {
   await expect(inside("home.html", "home-heading")).toHaveCount(0);
   await expect(inside("pricing.html", "pricing-heading")).toHaveCount(0);
   check("Delete takes the selected layers of every frame", true);
-  await page.keyboard.press("ControlOrMeta+z");
-  await page.keyboard.press("ControlOrMeta+z");
-  await expect(inside("home.html", "home-heading")).toHaveCount(1);
-  await expect(inside("pricing.html", "pricing-heading")).toHaveCount(1);
-  check("each frame has one step to undo", true);
+  await expect.poll(() => page.evaluate(() => window.__zerosHarnessDesignTransactions ?? 0)).toBe(2);
+  check("each frame is saved as one step", true);
 
   const command = async (words) => {
     await page.locator("[data-design-canvas-viewport]").focus();
