@@ -39,6 +39,8 @@ export type HostGatewayFactory = (input: {
   profileRoot: string;
   /** Folders whose executables a session's PATH never includes: the profile and every repository. */
   privateRoots: () => readonly string[];
+  /** A folder of the host's own programs that comes first on every session's PATH. */
+  pathFront?: () => string | null;
   events: HostSessionEvents;
 }) => HostSessionGateway;
 
@@ -50,11 +52,11 @@ export type HostGatewayFactory = (input: {
  * Provider output on stderr stays on the host.
  */
 export function hostSessionGatewayWith(supervisorScript: string, cursorHost?: CursorHostFiles): HostGatewayFactory {
-  return ({ profileRoot, privateRoots, events }) => new AgentGateway({
+  return ({ profileRoot, privateRoots, pathFront, events }) => new AgentGateway({
     projectRoot: profileRoot,
     events: { ...events, onAgentStderr: () => {} },
     personAnswersPermissions: true,
-    hostPolicy: { privateRoots, sandboxDenied: () => hostSandboxDenied(profileRoot), sandboxShown: () => sessionShellFiles(hostProfileLayout(profileRoot).runtimeDir) },
+    hostPolicy: { privateRoots, pathFront, sandboxDenied: () => hostSandboxDenied(profileRoot), sandboxShown: () => sessionShellFiles(hostProfileLayout(profileRoot).runtimeDir) },
     // Only what the host itself answers. The gateway gives a host's sessions no other server.
     sessionToolFactory: publishTools(() => events.publishing(), (id, ask, signal) => events.onPublishRequest(id, ask, signal),
       { offered: () => events.handing(), call: (id, name, raw, signal) => events.onHandingTool(id, name, raw, signal) }),

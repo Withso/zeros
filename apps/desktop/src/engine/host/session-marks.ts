@@ -11,6 +11,8 @@ export const SESSION_MARK = "ZEROS_AGENT_SESSION";
 const SHELL_FILE = "ZEROS_AGENT_SHELL_FILE", OWN = "ZEROS_AGENT_OWN_";
 /** What a shell reads first, whatever it was started for. zsh looks for `.zshenv` in the first, bash reads the second. */
 const START_FILES = ["ZDOTDIR", "BASH_ENV"] as const;
+/** The first bash of all takes a connection as its input for a remote shell, and reads only `~/.bashrc`. This says that Zeros counted one before it. */
+const FIRST = "ZEROS_AGENT_FIRST_SHELL";
 const MARK = new RegExp(`(?:^|[\\0 ])${SESSION_MARK}=([0-9a-f]{32}\\.[0-9a-f]{32})(?=[\\0 ]|$)`);
 /** Zeros itself, where it runs or manages a host. Not a shell that was only given such a line. */
 const HOST = /^(?:(?! -\w*c ).)*[\\/](?:zeros\.cjs|src[\\/]cli\.ts) (?:host|setup|update|uninstall|engine|serve)(?: |$)/;
@@ -206,9 +208,11 @@ unset ${[SHELL_FILE, ...START_FILES.map(name => OWN + name)].join(" ")}
       renameSync(`${file}.next`, file);
       return file;
     };
+    const first = (then = "") => `if [ -n "$${FIRST}" ]; then unset ${FIRST}; SHLVL=1${then}; fi\n`;
     // The computer's own file came before this one, and may set the folder only where there is none yet.
-    write(".zshenv", "${ZDOTDIR:-$HOME}/.zshenv", `[ -n "$ZDOTDIR" ] || [ ! -r /etc/zshenv ] || case "$(</etc/zshenv)" in *ZDOTDIR*) . /etc/zshenv;; esac\n`);
-    return { ZDOTDIR: this.folder, BASH_ENV: write("bash", "$BASH_ENV"),
+    write(".zshenv", "${ZDOTDIR:-$HOME}/.zshenv", `${first()}[ -n "$ZDOTDIR" ] || [ ! -r /etc/zshenv ] || case "$(</etc/zshenv)" in *ZDOTDIR*) . /etc/zshenv;; esac\n`);
+    const bash = write("bash", "$BASH_ENV", first("; [ ! -S /dev/stdin ] || [ ! -r ~/.bashrc ] || . ~/.bashrc"));
+    return { ZDOTDIR: this.folder, BASH_ENV: bash, ...(!(session.SHLVL ?? process.env.SHLVL) && { SHLVL: "1", [FIRST]: "1" }),
       ...Object.fromEntries(START_FILES.flatMap(name => { const own = session[name] ?? process.env[name]; return own ? [[OWN + name, own]] : []; })) };
   }
 }

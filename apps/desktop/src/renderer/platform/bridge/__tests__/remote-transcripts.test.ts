@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
+import { metaForEvent } from "../../../features/agent/renderers/event-meta";
 import { groupMessagesIntoTurns } from "../../../features/agent/turn-grouping";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { setRemoteRouter } from "../remote-router";
@@ -388,6 +389,17 @@ it("shows an answer under its question, live and when opened again", async () =>
   const expected = [["Fix the build", false, ["tool", "Finished"]], ["And the tests", false, ["Those too"]]];
   expect(turns(await host.show())).toEqual(expected);
   expect(turns(await host.afresh())).toEqual(expected);
+});
+
+it("names the file an agent read as Local does, live and when opened again", async () => {
+  const host = setup();
+  await host.show();
+  host.message(1, "Look at the build", "running");
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read ./src/a.ts", kind: "read", status: "completed", locations: [{ path: "src/a.ts" }] } });
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "t2", title: "Read two files", kind: "read", status: "completed", locations: [{ path: "a.ts" }, { path: "b.ts" }] } });
+  const files = (rows: unknown[]) => (rows as AgentMessage[]).flatMap(row => row.kind === "tool" ? [metaForEvent(row).filePath] : []);
+  expect(files(await host.show())).toEqual(["src/a.ts", undefined]);
+  expect(files(await host.afresh())).toEqual(["src/a.ts", undefined]);
 });
 
 it("keeps a message sent into a running turn in that turn, on every page", async () => {

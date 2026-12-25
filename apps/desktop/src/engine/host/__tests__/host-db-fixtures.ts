@@ -41,11 +41,14 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
   if (passed && db.prepare("SELECT 1 FROM host_server_handovers").get()) throw new Error("A schema 7 host cannot preserve work handed over through Zeros.");
   const sent = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 30").get();
   if (sent && db.prepare("SELECT 1 FROM host_sent_work").get()) throw new Error("A schema 7 host cannot preserve work handed to other computers.");
+  const standing = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 32").get();
+  if (standing && db.prepare("SELECT 1 FROM host_github_standing").get()) throw new Error("A schema 7 host cannot preserve what a person let git and gh use.");
   const people = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 21").get();
   if (people && db.prepare("SELECT 1 FROM host_directory UNION ALL SELECT 1 FROM host_prompt_states UNION ALL SELECT 1 FROM host_device_consents").get())
     throw new Error("A schema 7 host cannot preserve an enrollment, a waiting message or a device's consents.");
   db.exec(`
     BEGIN IMMEDIATE;
+    ${standing ? "DROP TABLE host_github_standing;" : ""}
     ${sent ? "DROP TABLE host_sent_work;" : ""}
     ${passed ? "DROP TABLE host_server_handovers;" : ""}
     ${wrote ? "DROP TABLE host_chat_people;" : ""}

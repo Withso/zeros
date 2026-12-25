@@ -77,7 +77,7 @@ describe("a name used again after its branch was deleted", () => {
     ["they expired", w => { git(w.repo, "reflog", "expire", "--expire=now", "--all"); }],
     ["they expired and her checkout is gone", w => {
       git(w.repo, "reflog", "expire", "--expire=now", "--all");
-      git(w.repo, "worktree", "remove", "--force", w.checkout(w.ids.priya));
+      git(w.repo, "worktree", "remove", "-f", "-f", w.checkout(w.ids.priya));
     }],
     ["they grew past what is read", w => {
       const line = `${"1".repeat(40)} ${"1".repeat(40)} priya <priya@users.noreply.github.com> 1 +0000\tcommit: ${"x".repeat(900)}\n`.repeat(4_800);

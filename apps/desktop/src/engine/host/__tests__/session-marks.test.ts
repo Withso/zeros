@@ -309,7 +309,7 @@ const hiding: MarkSystem = {
 const shells = ["/bin/bash", existsSync("/bin/zsh") ? "/bin/zsh" : "/usr/bin/zsh"].filter(shell => existsSync(shell));
 describe.runIf(here).each(shells)("where programs hide their variables, in %s", shell => {
   const under = () => new SessionMarks(randomUUID(), join(root, "runtime with 'quotes'"), process.platform === "darwin" ? undefined : hiding);
-  beforeEach(() => { for (const name of ["ZDOTDIR", "BASH_ENV"]) vi.stubEnv(name, undefined); });
+  beforeEach(() => { for (const name of ["ZDOTDIR", "BASH_ENV", "SHLVL"]) vi.stubEnv(name, undefined); });
   afterEach(() => { vi.unstubAllEnvs(); });
   /** What a shell started with these variables says. */
   const said = (variables: Record<string, string>, command: string, ...args: string[]) => spawnSync(shell, [...args, "-c", command],
@@ -330,14 +330,35 @@ describe.runIf(here).each(shells)("where programs hide their variables, in %s", 
   it.each([["a command", []], ["a login shell", ["-l"]]])("reads what the person's shell would read, and leaves nothing of its own: %s", (_, args) => {
     const zsh = shell.endsWith("zsh"), folder = join(root, "dot files"), all = under();
     mkdirSync(folder);
-    for (const [at, where] of [[root, "home"], [folder, "folder"]] as const) for (const file of [".zshenv", ".zprofile", ".zshrc", ".bash_profile", "env.sh"]) writeFileSync(join(at, file), `echo "${where} ${file}"\n`);
-    const names = "env | grep -E '^(ZDOTDIR|BASH_ENV|ZEROS_AGENT_)' | grep -v '^ZEROS_AGENT_SESSION=' | sort; echo end";
+    for (const [at, where] of [[root, "home"], [folder, "folder"]] as const) for (const file of [".zshenv", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", "env.sh"]) writeFileSync(join(at, file), `echo "${where} ${file}"\n`);
+    const names = "env | grep -E '^(ZDOTDIR|BASH_ENV|SHLVL|ZEROS_AGENT_)' | grep -v '^ZEROS_AGENT_SESSION=' | sort; echo end";
     for (const own of [{}, { ZDOTDIR: folder, BASH_ENV: join(folder, "env.sh") }] as Record<string, string>[]) {
       for (const [name, value] of Object.entries(own)) vi.stubEnv(name, value);
       const plain = said(own, names, ...args);
       expect(said(all.variables(all.create()), names, ...args)).toEqual(plain);
       if (zsh) expect(plain[0]).toBe("ZDOTDIR" in own ? "folder .zshenv" : "home .zshenv");
     }
+  });
+
+  // bash takes a connection as its input for a remote shell while it is the first one, and then reads this file alone.
+  it.runIf(shell.endsWith("bash"))("is known also when a program gives the shell a connection as its input, and reads what it read before", async () => {
+    writeFileSync(join(root, ".bashrc"), 'echo "home .bashrc"; [ -n "$PS1" ] || return; echo never\n');
+    const all = under(), mark = all.create(), file = join(root, "left");
+    const heard = async (variables: Record<string, string>, command: string) => {
+      const child = spawn(shell, ["-c", command], { env: { PATH: process.env.PATH, HOME: root, ...variables }, stdio: ["pipe", "pipe", "inherit"] });
+      let text = "";
+      child.stdout.on("data", chunk => { text += chunk; });
+      await new Promise(resolve => child.on("close", resolve));
+      return text.trim().split("\n");
+    };
+    const command = `echo "level $SHLVL"; env | grep '^ZEROS_AGENT_' | grep -v '^ZEROS_AGENT_SESSION='; "${shell}" -c 'echo "within $SHLVL"'`;
+    const plain = await heard({}, command);
+    expect(plain[0]).toBe("home .bashrc");
+    expect(await heard(all.variables(mark), command)).toEqual(plain);
+    await heard(all.variables(mark), `env -i sleep 300 >/dev/null 2>&1 & echo $! > "${file}"`);
+    const [left] = await numbers(file);
+    await all.end(mark);
+    expect(await alive(left!)).toEqual([false]);
   });
 
   it("starts an agent for another person without the account's start files", async () => {

@@ -45,6 +45,7 @@ export const sha256 = (input: string) => createHash("sha256").update(input).dige
 /** An engine whose agent the test drives: turns start and wait, and the test emits their activity. */
 export class ScriptedPort implements HostEnginePort {
   terminalIsolation: HostEnginePort["terminalIsolation"];
+  useGithub?: HostEnginePort["useGithub"];
   terminal?: NonNullable<HostEnginePort["terminal"]>;
   emit: (event: HostAgentEvent) => void = () => undefined;
   workspaces = new Map<string, { repositoryId: string }>();
