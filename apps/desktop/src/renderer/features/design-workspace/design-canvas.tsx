@@ -245,7 +245,7 @@ import { designComponentCandidate } from "./design-component-candidate";
 import { DesignCanvasMenu, designMenuTarget, type DesignCanvasMenuLayer } from "./design-canvas-menu";
 import { designSelectionStandsFree, useDesignPalette } from "./design-palette";
 import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
-import { designCanvasStyleToolsBlocked, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, designLayerDisplayName, isDesignComponentPartNodeId } from "./state/design-component-parts";
+import { designCanvasStyleToolsBlocked, DesignComponentPartWriteError, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, designLayerDisplayName, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
 import { resolveDesignSelectionShortcut } from "./design-selection-shortcuts";
 import { captureDesignFrameComponentCopy } from "./state/design-component-variants";
@@ -2864,10 +2864,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     }
   }, [workspaceId, folder, boundDeleteConfirmable, askBoundDelete, deleteSelectedFrame, savedEditingSession]);
 
-  /** What is selected in several frames goes together. False when one frame
-   * has it all, or when a person has to be asked first. */
-  const deleteAcrossFrames = useCallback((): boolean => {
-    if (!workspaceId || !folder) return false;
+  /** What is selected in several frames goes together, or all of it stays.
+   * False when one frame has it all. */
+  const deleteAcrossFrames = useCallback((confirmed?: DesignPendingDeletion): boolean => {
+    if (!newDesignTab || !workspaceId || !folder) return false;
     const { selectedTargets, selectedFrame } = designWorkspaceView(workspaceId);
     const frames = (designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames ?? [])
       .filter((frame) => selectedTargets.some((target) => target.frame === frame.file));
@@ -2877,21 +2877,29 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const whole = frames.filter(isWhole), partly = frames.filter((frame) => !isWhole(frame));
     const runtime = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames;
     const treeOf = (file: string) => runtime?.[file]?.snapshot?.tree;
-    // One of them is still being read. All go, or none.
+    // One of them is still being read.
     if (partly.some((frame) => !treeOf(frame.file))) return true;
-    if (partly.some((frame) => layersOf(frame.file).some(isDesignComponentPartNodeId) ||
-      designDeleteBoundControls(workspaceId, frame as never, treeOf(frame.file)!, layersOf(frame.file)).length)) return false;
-    void selectDesignTargets({ workspaceId, folder, explicit: false,
-      targets: whole.length ? whole.map(({ file }) => ({ frame: file })) : [{ frame: selectedFrame ?? partly[0]!.file }] }).catch(() => {});
+    if (partly.some((frame) => layersOf(frame.file).some(isDesignComponentPartNodeId))) {
+      toast.error("Couldn’t delete everything", { description: errorMessage(new DesignComponentPartWriteError()) });
+      return true;
+    }
+    const controls = [...new Set(partly.flatMap((frame) => designDeleteBoundControls(workspaceId, frame as never, treeOf(frame.file)!, layersOf(frame.file))))];
+    const pending = controls.length && !confirmed ? captureDesignPendingDeletion(workspaceId) : null;
+    if (pending) {
+      askBoundDelete(controls, pending);
+      return true;
+    }
+    if (whole.length) void selectDesignTargets({ workspaceId, folder, explicit: false, targets: whole.map(({ file }) => ({ frame: file })) }).catch(() => {});
+    else void selectDesignFrame(workspaceId, partly.find(({ file }) => file === selectedFrame) ?? partly[0]!, { removed: true }).catch(() => {});
     const save = (async () => {
       for (const { file } of partly) await applyDesignNodeAction({ workspaceId, folder, action: "delete", layers: { frame: file, nodeIds: layersOf(file) } });
       // A main last: by then its instances may be gone, and nobody has to be asked.
-      for (const frame of [...whole.filter(({ component }) => !component), ...whole.filter(({ component }) => component)]) await onDeleteFrame(frame);
+      await onDeleteFrame(...whole.filter(({ component }) => !component), ...whole.filter(({ component }) => component));
     })();
     savedEditingSession?.retain(save);
     void save.catch((error: unknown) => toast.error("Couldn’t delete everything", { description: errorMessage(error) }));
     return true;
-  }, [workspaceId, folder, onDeleteFrame, savedEditingSession]);
+  }, [workspaceId, folder, newDesignTab, askBoundDelete, onDeleteFrame, savedEditingSession]);
 
   const navigateToNode = useCallback(
     (nodeId: string) => {
@@ -6836,14 +6844,20 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const shortcutFrame = workspaceId ? designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(frame => frame.file === shortcutView.selectedFrame) : undefined;
       const selectedNodeIsTarget = Boolean(shortcutFrame && shortcutView.selectedNodeId);
       const selectedFrameIsTarget = Boolean(shortcutFrame && shortcutView.frameSelected);
-      if (designSurfaceFocused && !editableTarget && shortcutFrame && selectedNodeDetails && canEditDesignNodeText(selectedNodeDetails) &&
-        selectedNodeDetails.oid === shortcutView.selectedNodeId && shortcutView.selectedNodeIds.length === 1 &&
-        !designCanvasStyleToolsBlocked(shortcutFrame, [selectedNodeDetails.oid]) &&
-        (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && matchesShortcutLetter(event, "b")) {
+      const boldTarget = designSurfaceFocused && !editableTarget && shortcutFrame && shortcutView.selectedNodeIds.length === 1 &&
+        (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && matchesShortcutLetter(event, "b") ? shortcutFrame : null;
+      if (boldTarget && selectedNodeDetails?.oid !== shortcutView.selectedNodeId) {
+        // The layer was just selected; whether it is a text isn't known yet.
+        event.preventDefault();
+        return;
+      }
+      if (boldTarget && selectedNodeDetails && canEditDesignNodeText(selectedNodeDetails) && !designCanvasStyleToolsBlocked(boldTarget, [selectedNodeDetails.oid])) {
+        // This key comes here before the workspace could refuse it (`claimBold`).
+        if (savedEditingSession && !savedEditingSession.enter()) return;
         event.preventDefault();
         if (!event.repeat) {
           const weight = selectedNodeDetails.styles.fontWeight;
-          void commitInlineSpacing(shortcutFrame, selectedNodeDetails, { "font-weight": weight === "bold" || Number(weight) >= 600 ? "400" : "700" });
+          void commitInlineSpacing(boldTarget, selectedNodeDetails, { "font-weight": weight === "bold" || Number(weight) >= 600 ? "400" : "700" });
         }
         return;
       }
@@ -6976,7 +6990,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             else if (shortcutFrame) void onDeleteFrame(shortcutFrame);
           });
         } else if (selectionShortcut === "delete") {
-          if (newDesignTab && deleteAcrossFrames()) return;
+          if (deleteAcrossFrames()) return;
           if (selectedNodeIsTarget) void deleteSelectedNode();
           else if (shortcutFrame) void deleteSelectedFrame(shortcutFrame);
         } else {
@@ -7319,11 +7333,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const visibility = () => {
       if (document.visibilityState !== "visible") blur();
     };
+    // The window folds the sidebar with the key that makes a text bold, and hears it first.
+    const claimBold = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && matchesShortcutLetter(event, "b")) keyDown(event);
+    };
+    window.addEventListener("keydown", claimBold, true);
     window.addEventListener("keydown", keyDown);
     window.addEventListener("keyup", keyUp);
     window.addEventListener("blur", blur);
     document.addEventListener("visibilitychange", visibility);
     return () => {
+      window.removeEventListener("keydown", claimBold, true);
       window.removeEventListener("keydown", keyDown);
       window.removeEventListener("keyup", keyUp);
       window.removeEventListener("blur", blur);
@@ -10370,7 +10390,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         <DesignBoundDeleteDialog
           controls={boundDelete.controls}
           onCancel={boundDelete.cancel}
-          onDelete={() => boundDelete.confirm((pending) => void deleteSelectedNode(pending))}
+          onDelete={() => boundDelete.confirm((pending) => { if (!deleteAcrossFrames(pending)) void deleteSelectedNode(pending); })}
         />
       </div>
     </div>

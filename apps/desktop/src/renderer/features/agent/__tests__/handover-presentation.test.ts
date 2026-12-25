@@ -121,6 +121,16 @@ describe("an agent's work for another computer in the chat that sent it", () => 
     expect([says(call(stop, "in_progress")), ...["stopped", "already-ended", "goes-on-for-a-person"].map(ended), says(call(stop, "completed", no("UNAVAILABLE", "No answer came.")))])
       .toEqual(["Stopping work in Cloud", "Stopped work in Cloud", "Work in Cloud had already ended", "Work in Cloud goes on · You wrote there", "Work in Cloud not stopped"]);
   });
+
+  it("says what became of a stop, there and in Cloud", () => {
+    const cloud = cloudScopedId({ organizationId: "44444444-4444-4444-8444-444444444444", workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+    for (const [sessionId, where] of [[there, "on Server"], [cloud, "in Cloud"]] as const) {
+      const stop = { operation: "session.cancel", input: { sessionId } }, said = (outcome: string) => says(call(stop, "completed", ok({ sessionId, outcome })));
+      expect([says(call(stop, "in_progress")), said("stopped"), said("already-ended"), said("goes-on-for-a-person"), says(call(stop, "failed", no("UNAVAILABLE", "No answer came.")))]).toEqual([
+        `Stopping work ${where}`, `Stopped work ${where}`, `Work ${where} had already ended`, `Work ${where} goes on · You wrote there`, `Work ${where} not stopped`]);
+      expect(handoverRow(call(stop, "completed", ok({ sessionId, outcome: "stopped" })))).toMatchObject({ chatId: sessionId });
+    }
+  });
 });
 
 describe("the same in a chat on a connected computer, whose rows never hold the call", () => {
@@ -137,6 +147,11 @@ describe("the same in a chat on a connected computer, whose rows never hold the 
     }
     expect(html(row(done))).toMatch(/Handed work to Server.*data-local-link-label[^>]*>Benchmarks</s);
     expect(html(row(done))).not.toMatch(/CallWorkspaceTool/);
+    // The same for work in Cloud, whose chats name their organization.
+    const cloud = cloudScopedId({ organizationId: "44444444-4444-4444-8444-444444444444", workspaceId: "22222222-2222-4222-8222-222222222222" }, CHAT);
+    const begun = row(reply("session.create", { data: { sessionId: cloud, workspaceId: "w", name: "Benchmarks", agent: "claude", link: null } }, "cloud"));
+    expect([says(begun), handoverRow(begun), says(row(reply("session.cancel", { data: { sessionId: cloud, outcome: "stopped" } }, "cloud"))), says(row(reply("session.create", refused("The user didn't agree to this work on Cloud. Do it here, or say what is open and end your turn."), "cloud")))])
+      .toMatchObject(["Handed work to Cloud", { computer: "cloud", chatId: cloud }, "Stopped work in Cloud", "Work not handed to Cloud · You said no"]);
   });
 
   it.each<[string, object, string]>([

@@ -55,7 +55,7 @@ export interface DesignCanvasProps {
   allowPassiveSelection: boolean;
   /** Concrete workspace-owned color, or the resolved --design-canvas-bg default. */
   canvasBackground: string;
-  onDeleteFrame: (frame: DesignCanvasFrameWire) => Promise<void>;
+  onDeleteFrame: (...frames: DesignCanvasFrameWire[]) => Promise<void>;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
   /** The Design toolbar slot for tools whose state the canvas owns. */
   headerActions?: HTMLElement | null;

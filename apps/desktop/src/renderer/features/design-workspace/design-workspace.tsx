@@ -117,8 +117,8 @@ export function DesignWorkspaceColumn({
   const surfaceActive = useDocumentActive(tabActive);
   const deletingFrameFilesRef = useRef(new Set<string>());
   const [frameDeleteConfirmation, setFrameDeleteConfirmation] = useState<{
-    frame: DesignCanvasFrameWire;
-    usage: DesignFrameComponentUsage;
+    frames: readonly DesignCanvasFrameWire[];
+    usage: readonly DesignFrameComponentUsage[];
     owner: ReturnType<typeof captureDesignPageOwner>;
   } | null>(null);
   const zoomActionsRef = useRef<DesignCanvasZoomActions | null>(null);
@@ -359,10 +359,11 @@ export function DesignWorkspaceColumn({
     },
     [setCanvasBackground, workspaceId, pageOwner],
   );
-  const deleteFrame = useCallback(
-    async (candidate: DesignCanvasFrameWire, confirmed?: boolean) => {
+  /** Deletes a frame, or says who still uses it. */
+  const deleteOneFrame = useCallback(
+    async (candidate: DesignCanvasFrameWire, confirmed: boolean): Promise<DesignFrameComponentUsage | null> => {
       if (!workspaceId || deletingFrameFilesRef.current.has(candidate.file)) {
-        return;
+        return null;
       }
       deletingFrameFilesRef.current.add(candidate.file);
       const owner = captureDesignPageOwner(workspaceId);
@@ -370,13 +371,10 @@ export function DesignWorkspaceColumn({
         // The engine keeps a main component other frames still place and
         // reports its usage, so only that delete waits for a confirmation.
         const next = await deleteDesignFrameCached(workspaceId, candidate.file, confirmed ? undefined : { ifUnused: true });
-        if ("inUse" in next) {
-          if (isCurrentDesignPageOwner(owner)) setFrameDeleteConfirmation({ frame: candidate, usage: next.inUse, owner });
-          return;
-        }
+        if ("inUse" in next) return next.inUse;
         // Selection publishes locally before its durable bridge write. Do not
         // make that bookkeeping delay—or misreport—a completed deletion.
-        if (!isCurrentDesignPageOwner(owner)) return;
+        if (!isCurrentDesignPageOwner(owner)) return null;
         const targets = designWorkspaceView(workspaceId).selectedTargets.filter(target => target.frame !== candidate.file);
         if (targets.length) {
           void selectDesignTargets({ workspaceId, folder: folder ?? "", targets, frames: next.frames, owner, explicit: false }).catch(() => {});
@@ -390,9 +388,21 @@ export function DesignWorkspaceColumn({
       } finally {
         deletingFrameFilesRef.current.delete(candidate.file);
       }
+      return null;
     },
     [workspaceId, folder],
   );
+  const deleteFrames = useCallback(async (...candidates: DesignCanvasFrameWire[]) => {
+    if (!workspaceId) return;
+    const owner = captureDesignPageOwner(workspaceId), frames: DesignCanvasFrameWire[] = [], usage: DesignFrameComponentUsage[] = [];
+    for (const candidate of candidates) {
+      const inUse = await deleteOneFrame(candidate, false);
+      if (!inUse) continue;
+      frames.push(candidate);
+      usage.push(inUse);
+    }
+    if (frames.length && isCurrentDesignPageOwner(owner)) setFrameDeleteConfirmation({ frames, usage, owner });
+  }, [deleteOneFrame, workspaceId]);
 
   // A frame revalidating its source keeps its last confirmed generation in the
   // inspector instead of dropping to an empty panel; edits stay engine-checked.
@@ -728,7 +738,9 @@ export function DesignWorkspaceColumn({
           onDelete={() => {
             const pending = frameDeleteConfirmation;
             setFrameDeleteConfirmation(null);
-            if (pending && isCurrentDesignPageOwner(pending.owner)) void deleteFrame(pending.frame, true);
+            if (pending && isCurrentDesignPageOwner(pending.owner)) void (async () => {
+              for (const frame of pending.frames) await deleteOneFrame(frame, true);
+            })();
           }}
         />
       }
@@ -743,7 +755,7 @@ export function DesignWorkspaceColumn({
         active={surfaceActive && !designSystemOpen}
         allowPassiveSelection={allowPassiveSelection}
         canvasBackground={canvasBackground}
-        onDeleteFrame={deleteFrame}
+        onDeleteFrame={deleteFrames}
         zoomActionsRef={zoomActionsRef}
         headerActions={headerActions}
         onOpenFile={onOpenFile}

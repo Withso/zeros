@@ -11,7 +11,7 @@ const ALLOW = "allow", ALWAYS = "always", DENY = "deny";
 
 /** The words that a chat on this Mac has for the same question. */
 function handoutRequest(chatId: string, card: HandoutCard, chat: string | null): RequestPermissionRequest {
-  const { title, text, details, always } = handoverQuestion({ ...card, chat }, id => AGENT_PROVIDERS[id as AgentProviderId]?.name ?? id);
+  const { title, text, details, always } = handoverQuestion({ ...card, mode: card.draft.from.mode, chat }, id => AGENT_PROVIDERS[id as AgentProviderId]?.name ?? id);
   return {
     sessionId: chatId, nativeRequestId: card.askId, allowLocalPolicies: false, requiresExplicitApproval: true, approveOnce: true,
     title, text, contextItems: details, toolCall: { toolCallId: card.askId, title, kind: "other" },

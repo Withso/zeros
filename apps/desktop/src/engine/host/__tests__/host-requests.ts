@@ -51,6 +51,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
     "git.fetch": {}, "git.push": { expectedHead: head, expectedRemote: null, project: "zeros/web" },
     "chats.createChild": { chatId: randomUUID(), parentChatId: chatId },
     AGENT_COMPACT: { chatId, turnId }, AGENT_STOP_BACKGROUND_TASK: { chatId, turnId, taskId: "task" },
+    "workspace.rename": { title: "Renamed" }, "chats.rename": { chatId, title: "Renamed" },
     "chats.upsert": { chat: { chatId } }, "agent.handover": { agreed: false, handover: {
       version: 1, handoverId: randomUUID(), sentBy: "agent", handOns: 1, personAt: 0, text: "go",
       startedBy: { accountId: randomUUID(), name: null, chat: { at: "computer", computerId: randomUUID(), workspaceId: "ws", chatId: "lead" } },

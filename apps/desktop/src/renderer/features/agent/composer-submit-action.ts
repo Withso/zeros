@@ -31,3 +31,32 @@ export function composerSubmitState(input: {
   }
   return { primary: "send", stop };
 }
+
+/** What the Send button says and whether it can be pressed. A chat answers how its message stands; the words and the
+ *  order they win in are the same everywhere. */
+export function composerSendButton(submit: ReturnType<typeof composerSubmitState>, now: {
+  /** The message is on its way: its files are being read, or its chat is. */
+  preparing: boolean;
+  failed: boolean;
+  /** Something chosen for the next message isn't settled yet. An edit can still be saved. */
+  held: boolean;
+  empty: boolean;
+  canSend: boolean;
+  canSave: boolean;
+}): { label: string; shortcut: string | undefined; status: "ready" | "submitted" | "error"; disabled: boolean } {
+  const { primary } = submit;
+  return {
+    label: primary === "save" ? "Save message"
+      : now.preparing ? "Submitting"
+        : primary === "queue" ? "Queue message"
+          : submit.followUpBehaviorOverride === "steer" ? "Steer agent" : "Send message",
+    shortcut: primary === "queue" || now.preparing ? undefined : "Enter",
+    // submitted: parked on a cold read or a rebuild with the text still in the
+    // composer. Without the spinner the button looked dead and people kept
+    // pressing Enter.
+    status: now.failed ? "error" : now.preparing ? "submitted" : "ready",
+    disabled: now.preparing || (primary !== "save" && now.held)
+      ? true
+      : primary === "save" ? !now.canSave : primary === "queue" ? now.empty : !now.canSend,
+  };
+}

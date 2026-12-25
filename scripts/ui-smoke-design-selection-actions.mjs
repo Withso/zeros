@@ -36,6 +36,10 @@ export async function runDesignSelectionActionsSmoke({ page, check }) {
   check("Delete takes the selected layers of every frame", true);
   await expect.poll(() => page.evaluate(() => window.__zerosHarnessDesignTransactions ?? 0)).toBe(2);
   check("each frame is saved as one step", true);
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(300);
+  check("afterwards nothing is selected, and the key takes no frame", (await selected()).length === 0 && await page.locator("[data-design-frame]").count() > 1 &&
+    await page.evaluate(() => window.__zerosHarnessDesignTransactions) === 2, JSON.stringify(await selected()));
 
   const command = async (words) => {
     await page.locator("[data-design-canvas-viewport]").focus();
@@ -51,6 +55,23 @@ export async function runDesignSelectionActionsSmoke({ page, check }) {
   await command("Stop playing");
   await expect(page.locator("[data-design-frame-playing]")).toHaveCount(0);
   check("⌘K plays the frame and stops it", true);
+
+  // A layer that controls drive, beside one in another frame.
+  await open("styleOrigins&componentOptions&newDesignTab");
+  const question = page.locator("[data-design-bound-delete]");
+  for (const [answer, order] of [["Cancel", 1], ["Delete", -1]]) {
+    await select([{ frame: "home.html", nodeId: "home-note" }, { frame: "pricing.html", nodeId: "cc-chips" }].sort(() => order));
+    await page.keyboard.press("Delete");
+    await expect(question).toHaveCount(1);
+    const quiet = await page.evaluate(() => window.__zerosHarnessDesignTransactions ?? 0) === 0;
+    await question.getByRole("button", { name: answer }).click();
+    await expect(question).toHaveCount(0);
+    if (answer === "Cancel") check("where controls drive a layer it asks before anything goes, and Cancel keeps all", quiet && (await selected()).length === 2 &&
+      await inside("home.html", "home-note").count() === 1 && await inside("pricing.html", "cc-chips").count() === 1);
+  }
+  await expect(inside("home.html", "home-note")).toHaveCount(0);
+  await expect(inside("pricing.html", "cc-chips")).toHaveCount(0);
+  check("one answer is for every frame", true);
 
   // Last: these pages leave a directory of their own behind.
   await open("selectionReferences&scopedMutations&measureContinuity&engineDelayMs=0&newDesignTab");
