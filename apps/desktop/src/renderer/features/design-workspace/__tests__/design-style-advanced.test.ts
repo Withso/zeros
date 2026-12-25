@@ -83,6 +83,7 @@ describe("More styles rows", () => {
     expect(listed({ position: "sticky", top: "0px" }, { position: "sticky", top: "0px" })).toEqual(["position: sticky", "top: 0px"]);
     expect(listed({ position: "relative" }, { position: "relative" })).toEqual(["position: relative"]);
     const inFrame = { layout: { parentId: "home", parentDisplay: "block" } };
+    expect(listed({ position: "sticky", top: "0px" }, { position: "sticky", top: "0px" }, inFrame)).toEqual(["position: sticky", "top: 0px"]);
     expect(listed({ position: "absolute", top: "4px", left: "50%" }, { position: "absolute", top: "4px", left: "50%", "z-index": "2" }, inFrame)).toEqual(["left: 50%"]);
     expect(listed({ display: "inline-block" }, { display: "inline-block" })).toEqual(["display: inline-block"]);
     expect(listed({ display: "flex", alignSelf: "center" }, { display: "flex", "align-self": "center" })).toEqual(["align-self: center"]);
@@ -94,6 +95,12 @@ describe("More styles rows", () => {
       "padding: 16px 24px", "border-radius: 999px", "background-image: linear-gradient(red, blue)"]);
     expect(listed({ ...look, display: "flex" }, button, { tag: "div" })).toEqual([]);
     expect(listed({ display: "flex", rowGap: "4px", columnGap: "9px" }, { gap: "4px 9px", "white-space": "nowrap" })).toEqual(["gap: 4px 9px", "white-space: nowrap"]);
+    // Spread evenly, a gap is only the least there is, and no control says it.
+    const spread = { display: "flex", justifyContent: "space-between", rowGap: "16px", columnGap: "16px" };
+    expect(listed(spread, { "justify-content": "space-between", gap: "16px" })).toEqual(["gap: 16px"]);
+    expect(listed({ ...spread, flexWrap: "wrap" }, { "column-gap": "16px", "row-gap": "16px" })).toEqual(["column-gap: 16px"]);
+    expect(listed({ ...spread, flexDirection: "column" }, { "row-gap": "16px" })).toEqual(["row-gap: 16px"]);
+    expect(listed({ ...spread, justifyContent: "center" }, { gap: "16px" })).toEqual([]);
     expect(listed({ display: "grid" }, { gap: "4px", "grid-template-columns": "1fr 2fr" })).toEqual(["grid-template-columns: 1fr 2fr"]);
     expect(listed({ display: "grid" }, { "grid-template-columns": "repeat(3, minmax(0, 1fr))" })).toEqual([]);
     expect(listed({ overflowX: "auto", overflowY: "auto" }, { overflow: "auto" })).toEqual(["overflow: auto"]);

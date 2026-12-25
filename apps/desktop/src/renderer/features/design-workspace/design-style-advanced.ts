@@ -80,7 +80,9 @@ function shownByItsControl(property: string, value: string, layer: LayerFacts): 
   const kind = designRuntimeLayerLabel({ tag: "", ...layer }), text = kind === "Text", container = kind === "Frame";
   const display = read("display"), grid = container && display.includes("grid"), flex = container && display.includes("flex");
   const column = read("flex-direction").startsWith("column"), both = grid || (flex && read("flex-wrap") !== "nowrap" && read("flex-wrap") !== "");
-  const free = !!layer.layout?.parentId && !["", "static", "relative"].includes(read("position"));
+  const free = !!layer.layout?.parentId && ["absolute", "fixed"].includes(read("position"));
+  // Between layers that are spread evenly there is no gap to show.
+  const spread = flex && read("justify-content").startsWith("space-");
   if (TEXT_PROPERTIES.test(property)) return (text || DESIGN_TYPOGRAPHY_PROPERTIES.some(wrote)) && (TEXT_CHOICES[property]?.test(read(property)) ?? true);
   if (property.startsWith("padding")) return grid || flex;
   if (property.startsWith("flex") && !/^flex-(?:direction|wrap|flow)$/.test(property)) {
@@ -93,9 +95,9 @@ function shownByItsControl(property: string, value: string, layer: LayerFacts): 
     case "flex-direction": return flex;
     case "flex-wrap":
     case "flex-flow": return flex && read("flex-wrap") !== "wrap-reverse";
-    case "gap": return both || ((grid || flex) && read("row-gap") === read("column-gap"));
-    case "row-gap": return both || (flex && column);
-    case "column-gap": return both || (flex && !column);
+    case "gap": return !spread && (both || ((grid || flex) && read("row-gap") === read("column-gap")));
+    case "row-gap": return column ? flex && !spread : both;
+    case "column-gap": return column ? both : grid || (flex && !spread);
     case "justify-content": return flex && SPREADS.has(read(property));
     case "align-items": return (grid || flex) && LINE_UPS.has(read(property));
     case "justify-items": return grid && LINE_UPS.has(read(property));

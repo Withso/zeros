@@ -84,7 +84,13 @@ export async function runDesignShowCodeSmoke({ page, check }) {
   await expect(written("width")).toHaveAttribute("aria-invalid", "true");
   await written("width").press("Escape");
   await expect(written("width")).toHaveValue("calc(100% - 48px)");
-  check("a value the browser works out stands below as written", true);
+  await written("width").blur();
+  await page.mouse.move(5, 5);
+  await written("width").hover();
+  await expect(page.locator("[data-design-style-card]")).toBeVisible();
+  await page.locator('[data-design-card-action="code"]').click();
+  await opened(/home\.html width: calc\(100% - 48px\)/);
+  check("a value the browser works out stands below as written, with the way to its line", true);
 
   // The browser reports a value and a selector in its own spelling.
   const lines = await page.evaluate(async () => {
