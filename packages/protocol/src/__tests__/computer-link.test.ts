@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatComputerLink, parseComputerLink } from "../computer-link";
+import { computerLinkOf, formatComputerLink, parseComputerLink } from "../computer-link";
 import { parseCloudWorkspaceLink } from "../cloud-workspace-link";
 import { extractLocalLinks, parseCreateLink, parseLocalLink } from "../local-orchestration";
 import { remoteScopedId, remoteWorkspaceKey } from "../remote-host";
@@ -17,7 +17,11 @@ describe("a link to another computer", () => {
   });
 
   it("makes none of a file there, a Local or Cloud workspace or a made-up chat", () => {
-    for (const value of [`${workspace}/src/a.ts`, "/repo/w1", `cloud://${HOST}/${WS}`, remoteScopedId(target, "not a chat"), ""]) expect(() => formatComputerLink("zeros", value)).toThrow();
+    for (const value of [`${workspace}/src/a.ts`, "/repo/w1", `cloud://${HOST}/${WS}`, remoteScopedId(target, "not a chat"), ""]) {
+      expect(() => formatComputerLink("zeros", value)).toThrow();
+      expect(computerLinkOf("zeros", value)).toBeNull();
+    }
+    expect(computerLinkOf("zeros", workspace)).toBe(LINK);
   });
 
   it.each([

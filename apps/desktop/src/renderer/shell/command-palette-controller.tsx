@@ -70,6 +70,7 @@ import {
 } from "../features/update/update-actions";
 import { openChangelog } from "../features/update/changelog";
 import { copyToClipboardWithFallback } from "../shared/lib/clipboard";
+import { readDesignPalette } from "../features/design-workspace/state/design-palette-source";
 import { setPrefs } from "../shared/theme/store";
 import { toast } from "../shared/ui/primitives/elements";
 import {
@@ -124,6 +125,7 @@ import { MESSAGE_SEARCH_MIN_LENGTH, MESSAGE_SEARCH_REMOTE_WORKSPACES, useCommand
 import {
   actionPaletteEntries,
   chatPaletteEntries,
+  designActionEntries,
   filePaletteEntries,
   messagePaletteEntries,
   openInPaletteEntries,
@@ -231,8 +233,10 @@ function CommandPaletteSession({
   toggleWorkbench,
 }: Props & { identity: string }) {
   const [query, setQuery] = useState("");
+  const [design] = useState(readDesignPalette);
+  const [designEntries] = useState(() => designActionEntries(design.entries));
   const [chosenCategory, setCategory] = useState<PaletteCategory | null>(
-    initialCategory === "files" ? null : "all",
+    () => initialCategory === "files" ? null : design.focused && designEntries.length ? "design" : "all",
   );
   const [workspaceFilter, setWorkspaceFilter] =
     useState<PaletteWorkspaceFilter>("active");
@@ -497,6 +501,7 @@ function CommandPaletteSession({
     [filesEnabled, active.folder, files.files, query, recentFiles],
   );
   const entries = [
+    ...designEntries,
     ...workspaceEntries,
     ...projectEntries,
     ...chatEntries,
@@ -775,6 +780,10 @@ function CommandPaletteSession({
           return setPrefs({ mode: target.mode });
         case "open-in":
           return macFolder && openIn(target.app, macFolder);
+        case "design":
+          // Its keys go to the canvas, which has them again once this dialog is gone.
+          window.setTimeout(target.run);
+          return;
       }
     };
     try {
@@ -838,6 +847,7 @@ function CommandPaletteSession({
           : live.loading || archives.loading || (category === "chats" && messages.loading)
       }
       notice={notice}
+      layersUnread={design.partial && (category === "all" || category === "design")}
       chatsElsewhere={(category === "all" || category === "chats") && query.trim().length >= MESSAGE_SEARCH_MIN_LENGTH &&
         (messages.missed || answering.length > MESSAGE_SEARCH_REMOTE_WORKSPACES || answering.length < (machines?.length ?? 0))}
       onRetry={retry}

@@ -1,10 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSystemTx } from "../db.js";
 import { executionFixture, type ExecutionFixture } from "../cloud/execution/test-fixture.js";
 import { withSystemTx } from "../db.js";
 import { sealHandover } from "./handover-envelope.js";
-import { HandoverResults } from "./handover-results.js";
+import { AgentHandoverDelivery } from "./handover-delivery.js";
+import { chatsThatAsk, HandoverResults } from "./handover-results.js";
 import { handoverUpkeep, type AgentHandoverReceipt } from "./handovers.js";
 
 const id = randomUUID, MINUTE = 60_000;
@@ -179,9 +181,8 @@ const id = randomUUID, MINUTE = 60_000;
     await turnEnds();
     expect(await results.nextDue()).toBe(0);
     await change(handoverId);
-    expect(await results.nextDue()).toBeNull();
     await results.start();
-    expect([await messages(), await told(handoverId)]).toEqual([[], false]);
+    expect([await results.nextDue(), await messages(), await told(handoverId)]).toEqual([null, [], false]);
   });
 
   it("doesn't go on after a stop, also once the person writes again", async () => {
@@ -253,12 +254,95 @@ const id = randomUUID, MINUTE = 60_000;
         FROM agent_handovers,generate_series(1,$2::int) round,generate_series(1,2) WHERE id=$1`, [last, rounds]);
     };
     await before(50);
+    await results.start();
     expect(await results.nextDue()).toBeNull();
+    expect(await withSystemTx(pool, tx => chatsThatAsk(tx, f.viewer.id))).toMatchObject([{ times: 50 }]);
     await before(49);
-    expect(await results.nextDue()).toBe(0);
+    expect([await withSystemTx(pool, tx => chatsThatAsk(tx, f.viewer.id)), await results.nextDue()]).toEqual([[], 0]);
     await before(50);
     await pool.query("UPDATE cloud_v2_prompt_chats SET person_wrote_at=clock_timestamp()-interval '10 minutes' WHERE workspace_id=$1", [f.workspace.id]);
-    expect(await results.nextDue()).toBe(0);
+    await results.start();
+    expect(await messages()).toHaveLength(1);
+  });
+
+  describe("that has gone on too often without the person", () => {
+    let last: string, asks: AgentHandoverDelivery;
+    const waits = () => withSystemTx(pool, tx => chatsThatAsk(tx, f.viewer.id));
+    const says = async (yes: boolean, since?: string) => asks.goOn(f.viewer.id, { workspaceId: f.workspace.id, chatId: "chat", since: since ?? (await waits())[0]!.since, yes });
+    beforeEach(async () => {
+      asks = new AgentHandoverDelivery(pool, f.keys, { open: () => { throw new Error("unused"); } }, { comeBack: true });
+      last = await over();
+      await turnEnds();
+      await pool.query("UPDATE cloud_v2_prompt_chats SET agent_hand_ons=500,person_wrote_at=clock_timestamp()-interval '12 hours' WHERE workspace_id=$1", [f.workspace.id]);
+    });
+
+    it("asks, and goes on after Continue as if they had written", async () => {
+      expect(await waits()).toEqual([{ workspaceId: f.workspace.id, chatId: "chat", times: 500, since: expect.any(String) }]);
+      expect(await withSystemTx(pool, tx => chatsThatAsk(tx, f.creator.id))).toEqual([]);
+      const { since } = (await waits())[0]!;
+      await results.start();
+      expect(await messages()).toEqual([]);
+      await says(true);
+      expect([await waits(), await told(last)]).toEqual([[], false]);
+      expect(await chat()).toMatchObject({ agent_hand_ons: 0 });
+      await results.start();
+      expect(await messages()).toHaveLength(1);
+      // The same press on another of their devices comes too late, and one for an earlier question as well.
+      await expect(says(true, since)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it("brings nothing back after Stop here, not even what still runs, and stops nothing", async () => {
+      await turn(); const runs = await handOn(); await begins(runs, "two"); await turnEnds();
+      await pool.query("UPDATE cloud_v2_prompt_chats SET agent_hand_ons=500 WHERE workspace_id=$1", [f.workspace.id]);
+      await says(false);
+      await ends(runs); await results.start();
+      expect([await waits(), await messages(), await results.nextDue()]).toEqual([[], [], null]);
+      expect((await pool.query("SELECT state,stop_requested_at FROM agent_handovers WHERE id=$1", [runs])).rows).toEqual([{ state: "done", stop_requested_at: null }]);
+      expect(await chat()).toMatchObject({ stopped_by_person: false });
+      await turn();
+      expect(await handOn()).toEqual(expect.any(String));
+    });
+
+    it("asks no more after a stop, while a turn runs, after a day, in an archived workspace and without the person's access", async () => {
+      const { since } = (await waits())[0]!;
+      for (const [change, back] of [
+        ["UPDATE agent_handovers SET ended_at=clock_timestamp()-interval '25 hours' WHERE workspace_id=$1", "UPDATE agent_handovers SET ended_at=clock_timestamp() WHERE workspace_id=$1"],
+        ["UPDATE cloud_v2_workspaces SET archived_at=clock_timestamp() WHERE id=$1", "UPDATE cloud_v2_workspaces SET archived_at=NULL WHERE id=$1"],
+        ["DELETE FROM remote_machine_people WHERE machine_id IN (SELECT machine_id FROM agent_handovers WHERE workspace_id=$1)",
+          "INSERT INTO remote_machine_people(machine_id,user_id) SELECT DISTINCT machine_id,user_id FROM agent_handovers WHERE workspace_id=$1"],
+        ["UPDATE cloud_v2_prompt_chats SET stopped_by_person=true WHERE workspace_id=$1", "UPDATE cloud_v2_prompt_chats SET stopped_by_person=false WHERE workspace_id=$1"],
+      ] as const) {
+        await pool.query(change, [f.workspace.id]);
+        expect([change, await waits()]).toEqual([change, []]);
+        await expect(says(true, since)).rejects.toMatchObject({ status: 404 });
+        await pool.query(back, [f.workspace.id]);
+        expect(await waits()).toHaveLength(1);
+      }
+      await turn();
+      expect(await waits()).toEqual([]);
+    });
+
+    it("tells the person's apps when the question comes and when it goes, once each", async () => {
+      const heard: string[] = [], listener = await pool.connect(), device = id();
+      await pool.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name)
+        VALUES($1,$2,'session',$3,$4,$5,decode(repeat('00',32),'hex'),'Mac')`, [f.viewer.id, device, id(), id(), id()]);
+      const devices = f.cp.routes.localDevices!.devices, listed = () => withSystemTx(pool, tx => devices.alsoWaiting!(tx, f.viewer.id));
+      try {
+        await listener.query("LISTEN zeros_local_commands");
+        listener.on("notification", ({ payload }) => heard.push(payload!));
+        const passed = async () => { await listener.query("SELECT 1"); return heard.splice(0).filter(payload => payload.includes(device)).length; };
+        const open = await listed();
+        expect(await results.nextDue()).toBe(0);
+        await results.start();
+        expect([await passed(), await results.nextDue()]).toEqual([1, null]);
+        await results.start();
+        expect(await passed()).toBe(0);
+        await says(false);
+        expect(await passed()).toBe(1);
+        expect(open).toContain(f.workspace.id);
+        expect(await listed()).toBe("");
+      } finally { listener.release(true); }
+    });
   });
 
   it("is held back as often as agents may hand work on without a person", async () => {

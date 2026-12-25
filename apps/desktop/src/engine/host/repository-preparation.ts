@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { hostGitEnvironment } from "../git/host-git-environment";
 import { cloneSshEnvironment, manageCloneKey, personalHost, selectedCloneKey } from "./clone-key";
 import { withImmediate } from "./host-db";
 import { groupWriteIsTrusted } from "./private-group";
+import { killTree } from "./process-tree";
 import { canonicalHostPath, within } from "./profile";
 import type { HostRepositories } from "./repositories";
 import { allowsSource, originSource, parseAllowedSource, parseRepositorySource, sourceKey, sourceName, type RepositorySource } from "./repository-source";
@@ -426,15 +427,6 @@ function cloneEnvironment(own: { home: string; xdgConfigHome: string; globalConf
     HOME: own.home, XDG_CONFIG_HOME: own.xdgConfigHome, GIT_CONFIG_GLOBAL: own.globalConfig, GIT_CONFIG_NOSYSTEM: "1",
     GIT_ALLOW_PROTOCOL: protocol, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never",
   };
-}
-
-/** Git and every helper it started end together, so nothing writes after the clone is removed. */
-function killTree(child: ChildProcess, signal: "SIGTERM" | "SIGKILL"): void {
-  if (child.pid === undefined) return;
-  try {
-    if (process.platform === "win32") spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill());
-    else process.kill(-child.pid, signal);
-  } catch { /* already gone */ }
 }
 
 async function gitChild(

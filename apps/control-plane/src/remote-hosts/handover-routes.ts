@@ -3,8 +3,8 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import type { ExecutionWorker } from "../cloud/execution/store.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
-import { AGENT_HANDOVER_RESULTS_QUERY, AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverAnswerRequestSchema, AgentHandoverQuestionsRequestSchema } from "./handover-contract.js";
-import type { AgentHandoverDelivery } from "./handover-delivery.js";
+import { AGENT_HANDOVER_GO_ON_QUERY, AGENT_HANDOVER_RESULTS_QUERY, AGENT_HANDOVER_SERVER_LIMITS, AGENT_HANDOVER_SERVER_PATHS, AgentGoOnAnswerSchema, AgentHandoverAnswerRequestSchema, AgentHandoverQuestionsRequestSchema } from "./handover-contract.js";
+import type { AgentHandoverDelivery, AppReads } from "./handover-delivery.js";
 import { AgentHandoverChatSchema, AgentHandoverLookupSchema, AgentHandoverTurnSchema, NewAgentHandoverSchema, type AgentHandovers } from "./handovers.js";
 import { body, id, refused } from "./machine-routes.js";
 import { staffOnly } from "./staff.js";
@@ -56,18 +56,23 @@ export function createHandoverWorkerRoutes(path: string, handovers: AgentHandove
   return app;
 }
 
+const READS: Readonly<Record<string, AppReads>> = { [`?${AGENT_HANDOVER_RESULTS_QUERY}`]: "results", [`?${AGENT_HANDOVER_GO_ON_QUERY}`]: "go-on" };
 /** For a signed-in person: the questions that wait for them, and their app's signed answer to one. */
 export function createHandoverAppRoutes(handovers: AgentHandoverDelivery): Hono {
-  const app = new Hono(), { questions, answer } = AGENT_HANDOVER_SERVER_PATHS;
+  const app = new Hono(), { questions, answer, goOn } = AGENT_HANDOVER_SERVER_PATHS;
   app.onError(refused);
-  for (const path of [questions, answer]) app.use(path, async (c, next) => {
+  for (const path of [questions, answer, goOn]) app.use(path, async (c, next) => {
     c.header("Cache-Control", "no-store");
     await next();
   });
   app.post(questions, rateLimit("agent-handover-questions", 120, 60_000), async c =>
-    c.json(await handovers.questions(c.get("user").id, await body(c, AgentHandoverQuestionsRequestSchema, 8192), new URL(c.req.url).search === `?${AGENT_HANDOVER_RESULTS_QUERY}`)));
+    c.json(await handovers.questions(c.get("user").id, await body(c, AgentHandoverQuestionsRequestSchema, 8192), READS[new URL(c.req.url).search])));
   app.post(answer, rateLimit("agent-handover-answer", 60, 60_000), async c => {
     await handovers.answer(c.get("user").id, await body(c, AgentHandoverAnswerRequestSchema, 4096));
+    return c.body(null, 204);
+  });
+  app.post(goOn, rateLimit("agent-handover-answer", 60, 60_000), async c => {
+    await handovers.goOn(c.get("user").id, await body(c, AgentGoOnAnswerSchema, 4096));
     return c.body(null, 204);
   });
   return staffOnly(handovers.pool, app, []);

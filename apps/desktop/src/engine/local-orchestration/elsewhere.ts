@@ -1,4 +1,5 @@
-import { LocalOrchestrationError, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
+import { computerLinkOf } from "@zeros/protocol/computer-link";
+import { LocalOrchestrationError, type LocalLinkScheme, type LocalModeLevel } from "@zeros/protocol/local-orchestration";
 import { parseRemoteScopedId, remoteScopedId } from "@zeros/protocol/remote-host";
 import { ELSEWHERE_COMES_BACK, ELSEWHERE_QUEUED, ELSEWHERE_WAIT_MS, elsewhereGoesOn, elsewhereStopped, elsewhereWaited, type ElsewhereAction, type WorkspaceMessages, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
 import { cloudSessionId, parseCloudSessionId } from "../../../shared/cloud-session-id";
@@ -28,7 +29,7 @@ const notFound = () => new LocalOrchestrationError("NOT_FOUND", "That session is
 /** Work of a Local chat on another of the person's computers. That computer decides; here is what holds before that, and the question. */
 export class LocalElsewhere {
   /** `results`: what a chat here handed on, and whether its agent has heard of the end. */
-  constructor(private readonly port: LocalElsewherePort, private readonly handOns: LocalHandOns, private readonly results?: Pick<ElsewhereResults, "started" | "heard">) {}
+  constructor(private readonly port: LocalElsewherePort, private readonly handOns: LocalHandOns, private readonly scheme: LocalLinkScheme, private readonly results?: Pick<ElsewhereResults, "started" | "heard">) {}
 
   /** `may`: the sending chat's own turn still runs and may change things. Asked again after everything that takes time. */
   async start(from: Sender, input: Start, requestId: string, may: () => void, signal?: AbortSignal) {
@@ -40,7 +41,7 @@ export class LocalElsewhere {
     if (computer === CLOUD && !begun.organizationId) throw new LocalOrchestrationError("OUTCOME_UNKNOWN", "This work started in Cloud, but Zeros can't name its chat. Tell the user; don't send it again.");
     const sessionId = computer === CLOUD ? cloudSessionId({ organizationId: begun.organizationId!, workspaceId: begun.workspaceId, chatId: begun.chatId })
       : remoteScopedId({ hostId: computer, workspaceId: begun.workspaceId }, begun.chatId);
-    const row = { sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: null };
+    const row = { sessionId, workspaceId: begun.workspaceId, name: name ?? UNNAMED, agent, link: computer === CLOUD ? null : computerLinkOf(this.scheme, sessionId) };
     updateLocalRequest(from.chatId, requestId, { state: "completed", targetChatId: sessionId, result: row });
     this.results?.started(from.chatId, requestId, sessionId);
     const waits = begun.state === "queued" && computer !== CLOUD && await this.settled(from.chatId, sessionId, signal) === "first";

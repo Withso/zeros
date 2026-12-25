@@ -15,6 +15,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { createWorkspaceDelegation, WORKSPACE_CHAIN_LIMITS, WORKSPACE_TASK_TEXT_MAX, WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { goOnQuestion } from "../../../shared/agent-handover";
 import { localPromptState, localTaskDestination, localTaskScope } from "./delegation";
 import { localTools, localPage, workspaceInfo, sessionInfo, sessionMessages, waitForSessionEvent } from "./workspace-tools";
 import { sessionRecord } from "../db/session-records";
@@ -358,7 +359,7 @@ export class LocalOrchestrationService {
   }
 
   private async workspaceTool(ctx: CallContext, raw: unknown, signal?: AbortSignal) {
-    const scope = ctx.scope, port = this.ports.elsewhere, elsewhere = port?.available() ? new LocalElsewhere(port, this.handOns, port.resultsCome() ? this.results : undefined) : undefined;
+    const scope = ctx.scope, port = this.ports.elsewhere, elsewhere = port?.available() ? new LocalElsewhere(port, this.handOns, this.ports.linkScheme(), port.resultsCome() ? this.results : undefined) : undefined;
     const result = await localTools({ chatId: scope.chatId, workspaceId: ctx.owner.id, writable: ctx.callerLevel !== "plan" && this.hasActiveTurn(ctx) },
       raw, async action => {
         const current = this.context({ ...scope, explicitSharesOnly: true });
@@ -2111,7 +2112,7 @@ export class LocalOrchestrationService {
     const ask = { held: new Set([heldChatId]), stop: new AbortController() };
     this.goOns.set(chainId, ask);
     void (async () => {
-      const answer = await this.ports.askToGoOn!(chainId, `Agents passed work on ${passed} without you. Continue?`, ask.stop.signal).catch(() => null);
+      const answer = await this.ports.askToGoOn!(chainId, goOnQuestion(passed), ask.stop.signal).catch(() => null);
       if (this.goOns.get(chainId) !== ask) return;
       // As after a Stop, and as in Cloud: what waits now starts nothing any more, also once they write again.
       if (answer === "no") return ask.held.forEach(chatId => this.results.stopped(chatId));

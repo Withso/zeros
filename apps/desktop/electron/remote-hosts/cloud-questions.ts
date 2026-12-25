@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { agentHandoverMessage, type AgentHandover } from "@zeros/protocol/agent-handover";
 import {
-  AGENT_HANDOVER_RESULTS_QUERY, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverQuestionsReplySchema, type AgentHandoverAnswer, type AgentHandoverAnswerRefusal, type AgentHandoverQuestion,
+  AGENT_HANDOVER_GO_ON_QUERY, AGENT_HANDOVER_SERVER_PATHS, AgentHandoverQuestionsReplySchema, type AgentGoOn, type AgentHandoverAnswer, type AgentHandoverAnswerRefusal, type AgentHandoverQuestion,
   type AgentHandoverQuestionsReply,
 } from "@zeros/protocol/agent-handover-server";
-import { handoutComputer, type HandoutCard, type HandoutElsewhere, type HandoutPressed } from "../../shared/agent-handout";
+import { handoutComputer, type HandoutCard, type HandoutElsewhere, type HandoutGoOn, type HandoutPressed } from "../../shared/agent-handout";
 import { pause, type MachineRequest } from "./device-registration";
 
 /** Whom an answer is signed as, and the computers that this app is paired with, by its own names for them. */
@@ -54,6 +54,8 @@ export class CloudQuestions {
   /** By the handover's number, in the server's order. */
   private open = new Map<string, Asked>();
   private away: HandoutElsewhere[] = [];
+  /** Chats that ask whether they may go on, by the question. */
+  private goOn = new Map<string, AgentGoOn & { askId: string; sending: boolean }>();
   /** Answers that Zeros took, with the last read that began before it did: that one can still list the question. */
   private readonly answered = new Map<string, number>();
   private reads = 0;
@@ -78,12 +80,13 @@ export class CloudQuestions {
     });
   }
   elsewhere(): readonly HandoutElsewhere[] { return this.away; }
-  has(askId: string): boolean { return this.cards().some(card => card.askId === askId); }
+  goesOn(): HandoutGoOn[] { return this.deps.seat() ? [...this.goOn.values()].map(({ askId, workspaceId, chatId, times }) => ({ askId, workspaceId, chatId, times })) : []; }
+  has(askId: string): boolean { return [...this.cards(), ...this.goesOn()].some(card => card.askId === askId); }
 
   /** The app's stream to Zeros said that what waits has changed, or it opened (again): Zeros then says at once if something waits. */
   heard(opened: boolean): void {
     if (!opened) this.told = true;
-    if (!opened || this.open.size || this.away.length) void this.refresh();
+    if (!opened || this.open.size || this.away.length || this.goOn.size) void this.refresh();
   }
 
   /** The window, the sign-in or the paired computers may have changed. */
@@ -102,7 +105,8 @@ export class CloudQuestions {
   /** What the person pressed on the card. `always`: and for this project from now on. */
   async press(askId: string, yes: boolean, always = false): Promise<HandoutPressed> {
     const asked = [...this.open.values()].find(row => row.askId === askId), { signal } = this.stop;
-    if (!asked || !this.has(askId)) return "over";
+    if (!this.has(askId)) return "over";
+    if (!asked) return this.sayGoOn(askId, yes, signal);
     if (asked.sending) return "taken";
     const { handover, challenge } = asked, { handoverId } = handover, decision = yes ? "yes" as const : "no" as const;
     const still = () => !signal.aborted && this.open.get(handoverId) === asked && this.now() < asked.until;
@@ -116,6 +120,21 @@ export class CloudQuestions {
       if (!answer) return "again";
       asked.said = answer;
       return await this.send(asked, answer, signal);
+    } finally { asked.sending = false; }
+  }
+
+  private async sayGoOn(askId: string, yes: boolean, signal: AbortSignal): Promise<HandoutPressed> {
+    const [key, asked] = [...this.goOn].find(([, row]) => row.askId === askId)!, { workspaceId, chatId, since } = asked;
+    if (asked.sending) return "taken";
+    asked.sending = true;
+    try {
+      const reply = await this.deps.request("POST", AGENT_HANDOVER_SERVER_PATHS.goOn, { workspaceId, chatId, since, yes }).catch(() => null);
+      if (signal.aborted) return "over";
+      if (paused(reply)) { this.accept(NOTHING); void this.refresh(); return "paused"; }
+      if (!reply || ![204, 400, 403, 404].includes(reply.status)) { void this.refresh(); return "again"; }
+      this.answered.set(key, this.reads);
+      if (this.goOn.delete(key)) this.deps.changed();
+      return reply.status === 204 ? "taken" : "over";
     } finally { asked.sending = false; }
   }
 
@@ -161,7 +180,7 @@ export class CloudQuestions {
     let waits = RETRY_MS, tried = 0;
     while (this.again && !signal.aborted) {
       this.again = false;
-      const number = ++this.reads, asked = this.deps.request("POST", `${AGENT_HANDOVER_SERVER_PATHS.questions}?${AGENT_HANDOVER_RESULTS_QUERY}`, { deviceKeys: this.keys ? this.keys.split(",") : [] });
+      const number = ++this.reads, asked = this.deps.request("POST", `${AGENT_HANDOVER_SERVER_PATHS.questions}?${AGENT_HANDOVER_GO_ON_QUERY}`, { deviceKeys: this.keys ? this.keys.split(",") : [] });
       const reply = await asked.catch(() => null), listed = reply?.status === 200 ? AgentHandoverQuestionsReplySchema.safeParse(reply.data).data : undefined;
       if (signal.aborted) return;
       if (listed) { this.accept(listed, number); tried = 0; continue; }
@@ -178,7 +197,7 @@ export class CloudQuestions {
     }
   }
 
-  private accept({ questions, elsewhere }: AgentHandoverQuestionsReply, number = 0): void {
+  private accept({ questions, goOn = [], elsewhere }: AgentHandoverQuestionsReply, number = 0): void {
     const account = this.deps.seat()?.account, before = this.shown(), open = new Map<string, Asked>(), listed = new Set<string>();
     for (const { handover, challenge, leftMs, refused, comesBack } of questions) {
       const { handoverId } = handover, key = `${createHash("sha256").update(agentHandoverMessage(handover)).digest("base64url")}.${challenge}`, held = this.open.get(handoverId);
@@ -187,13 +206,20 @@ export class CloudQuestions {
       const same = held?.key === key && (!refused || held.sending || refused === held.refused);
       open.set(handoverId, same ? held : this.asked({ handover, challenge, refused, comesBack, key, until: this.now() + leftMs, always: held?.key === key ? held.always : undefined }));
     }
+    const chats: typeof this.goOn = new Map();
+    for (const chat of goOn) {
+      const key = `${chat.workspaceId}/${chat.chatId}/${chat.since}`;
+      listed.add(key);
+      if ((this.answered.get(key) ?? 0) < number) chats.set(key, this.goOn.get(key) ?? { ...chat, askId: randomUUID(), sending: false });
+    }
     for (const [handoverId, asked] of this.open) if (open.get(handoverId) !== asked) clearTimeout(asked.ends);
     for (const [key, last] of this.answered) if (last < number && !listed.has(key)) this.answered.delete(key);
     this.open = open;
     this.away = [...elsewhere];
+    this.goOn = chats;
     if (this.shown() !== before) this.deps.changed();
   }
-  private shown(): string { return JSON.stringify([[...this.open.values()].map(({ askId }) => askId), this.away]); }
+  private shown(): string { return JSON.stringify([[...this.open.values()].map(({ askId }) => askId), this.away, [...this.goOn.keys()]]); }
 
   private asked(question: Pick<Asked, "handover" | "challenge" | "refused" | "comesBack" | "key" | "until" | "always">): Asked {
     const asked: Asked = { ...question, askId: randomUUID(), sending: false, ends: setTimeout(() => this.drop(asked), question.until - this.now()) };

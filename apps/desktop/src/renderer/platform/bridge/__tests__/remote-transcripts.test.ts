@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL, agentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import { metaForEvent } from "../../../features/agent/renderers/event-meta";
@@ -442,6 +443,19 @@ it("keeps who wrote a message, as it arrives and as the history has it", async (
   for (const rows of [live, read]) {
     expect(rows.at(-1)).toMatchObject({ role: "user", text: "And the tests", sender: { controllerId: id(6, 3) } });
     expect(rows[0]).not.toHaveProperty("sender");
+  }
+});
+
+it("shows a computer's own word that handed over work is over as a row, and hides nothing that somebody wrote", async () => {
+  const host = setup(), over = agentHandoverOver([{ sessionId: chatKey(CHAT), ended: "completed" }]);
+  host.record(1, prompt("Fix the build"));
+  await host.show();
+  host.message(2, over, "running");
+  host.message(3, `${over}\n\nAnd push it.`, "running");
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows[1]).toMatchObject({ role: "user", text: AGENT_HANDOVER_OVER_LABEL, retryText: over, autoAction: AGENT_HANDOVER_OVER_ACTION });
+    expect(rows[2]).toMatchObject({ role: "user", text: `${over}\n\nAnd push it.` });
+    expect(rows[2]).not.toHaveProperty("autoAction");
   }
 });
 

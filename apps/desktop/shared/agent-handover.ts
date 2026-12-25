@@ -99,10 +99,14 @@ export function handoverFrom({ lead, from, ...rest }: AgentHandoverDraft, person
   return whole.success ? whole.data : null;
 }
 
+/** Whether agents may go on without the person, the same question on this Mac and in Cloud. `passed`: "50 times". */
+export const goOnQuestion = (passed: string) => `Agents passed work on ${passed} without you. Continue?`;
+export const GO_ON = "Continue", GO_ON_NOT = "Stop here";
+
 /** `repository`: where a new chat goes. `chat`: the name of one that is there, when it got one. `owner`: the organization in
  * Cloud it belongs to, where that isn't the person themselves. `mode`: the asking chat's. `model`: the name that the place which
  * runs it has for the model. `goesOn`: where the asking chat is, if it goes on by itself once the work is over. */
-export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; owner?: string | undefined; mode?: string | undefined; always?: string | undefined; model?: string | undefined; goesOn?: "here" | "cloud" | undefined; draft: Pick<AgentHandoverDraft, "to" | "text"> }
+export interface HandoverAsk { computer: string; repository: string | null; chat: string | null; owner?: string | undefined; mode?: string | undefined; always?: string | undefined; model?: string | undefined; goesOn?: "here" | "computer" | "cloud" | undefined; draft: Pick<AgentHandoverDraft, "to" | "text"> }
 /** `always`: the name of the choice between the two, where the card offers it. */
 export interface HandoverQuestion { computer: string; title: string; text: string; details: string[]; always?: string }
 /** What the person reads before they say yes: who asks is the chat itself; where, which agent, model and effort, and whose sign-in pays. */
@@ -116,5 +120,5 @@ export function handoverQuestion({ computer, repository, chat, owner, mode, alwa
   return { computer, title: `Let this agent hand work to ${computer}?`, text, details: [...details,
     !cloud ? `Uses the sign-in on ${computer}` : to.kind === "chat" ? "Uses your sign-in in Cloud" : `Uses your ${agentName(to.provider)} sign-in in Cloud`,
     ...(alone ? ["Works on its own machine in Cloud without asking"] : []),
-    ...(goesOn ? [`This chat goes on by itself when the work is done${goesOn === "cloud" ? ", and wakes its machine" : ""}`] : [])], ...(always && { always: `Always allow in ${always}` }) };
+    ...(goesOn ? [`This chat goes on by itself when the work is done${goesOn === "cloud" ? ", and wakes its machine" : goesOn === "computer" ? ", while Zeros is open here" : ""}`] : [])], ...(always && { always: `Always allow in ${always}` }) };
 }

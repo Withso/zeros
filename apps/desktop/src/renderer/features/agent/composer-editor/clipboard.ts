@@ -9,6 +9,7 @@ import {
   ATTACHMENT_CLIPBOARD_MIME,
 } from "@zeros/protocol/attachment-policy";
 import type { ComposerAttachment } from "../composer-attachments";
+import { parseComputerLink } from "@zeros/protocol/computer-link";
 import { isRetiredLocalLink, parseLocalLink } from "@zeros/protocol/local-orchestration";
 import { linkNeedsSpaceBefore, textNeedsSpaceAfterLink } from "./local-link-node";
 import { attachmentOwner, sameAttachmentOwner } from "../attachment-owner";
@@ -229,7 +230,7 @@ export function prepareClipboardPaste(
       const href = node.attrs?.href;
       // A copied link of a retired channel stays readable but inert.
       if (typeof href === "string" && isRetiredLocalLink(href)) return { type: "text", text: href.trim() };
-      if (typeof href !== "string" || !parseLocalLink(href)) throw new Error("Invalid Local link");
+      if (typeof href !== "string" || !(parseLocalLink(href) || parseComputerLink(href))) throw new Error("Invalid Local link");
       return owner.runtime.startsWith("local")
         ? { type: "localLink", attrs: { href } }
         : { type: "text", text: href };
