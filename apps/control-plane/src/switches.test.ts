@@ -5,6 +5,7 @@ describe("the switches a server says at its start", () => {
   it("names each one that is set, sorted, and none that is missing or empty", () => {
     expect(switchesLine({ REMOTE_MACHINES_FOR: "staff", CLOUD_V2_ENABLED: " TRUE ", CLOUD_V2_RETENTION_ENABLED: "false", CLOUD_V2_BOTS_ENABLED: undefined, CLOUD_V2_FILE_LINKS: "" }))
       .toBe("[control-plane] switches: CLOUD_V2_ENABLED=true, CLOUD_V2_RETENTION_ENABLED=false, REMOTE_MACHINES_FOR=staff");
+    expect(switchesLine({ CLOUD_V2_HISTORY_CADENCE: "conductor" })).toBe("[control-plane] switches: CLOUD_V2_HISTORY_CADENCE=conductor");
     expect(switchesLine({})).toBe("[control-plane] switches: none set");
   });
 
