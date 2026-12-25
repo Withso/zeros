@@ -4370,6 +4370,56 @@ describe("shared host turns", () => {
     expect(await change(me, next, "Too late").done).toMatchObject({ ok: true, result: { state: "gone" } });
   });
 
+  describe("a message that its sender changes", () => {
+    async function changing() {
+      const host = await sharedChat(), mine = host.send(me, "Delete the old tests"), theirs = host.send(other, "Later");
+      await host.run(mine); await host.run(theirs);
+      const hold = (session: RemotePrincipal, keep: boolean, sent = mine) => host.run(request("AGENT_UNQUEUE", host.destination, { chatId: host.chatId, operationId: sent.input.operationId, hold: keep }, session));
+      const over = async () => { host.finish(); await flush(); };
+      return { ...host, mine, theirs, hold, over };
+    }
+
+    it("doesn't start, nor what comes after it, until the other words are there", async () => {
+      const w = await changing();
+      // Nobody else may keep it back, not even whoever owns the workspace.
+      for (const session of [other, teammate]) expect(await w.hold(session, true)).toMatchObject({ ok: false });
+      expect(await w.hold(second, true)).toMatchObject({ ok: true, result: { removed: false, held: true } });
+      await w.over();
+      expect([w.prompts(), (await queueOf(w)).waiting.map(row => row.text)]).toEqual([["first"], ["Delete the old tests", "Later"]]);
+      expect(await w.run(request("AGENT_PROMPT", w.destination, { chatId: w.chatId, prompt: "Only rename them", replaces: w.mine.input.operationId }, second))).toMatchObject({ ok: true });
+      await flush();
+      expect(w.prompts()).toEqual(["first", "Only rename them"]);
+      expect(await w.hold(me, true)).toMatchObject({ ok: true, result: { removed: false, held: false } });
+    });
+
+    it("starts as it was once its sender leaves it so, or takes ten minutes", async () => {
+      const left = await changing();
+      await left.hold(me, true); await left.over();
+      expect(await left.hold(me, false)).toMatchObject({ ok: true, result: { removed: false, held: false } });
+      await flush();
+      expect(left.prompts()).toEqual(["first", "Delete the old tests"]);
+      const gone = await changing();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => { vi.useRealTimers(); });
+      await gone.hold(me, true); await gone.over();
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(gone.prompts()).toEqual(["first"]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(gone.prompts()).toEqual(["first", "Delete the old tests"]);
+    });
+
+    it("lets go of the ones after it when it is taken out, and holds nobody up behind an earlier one", async () => {
+      const w = await changing();
+      await w.hold(me, true); await w.over();
+      expect(await w.run(request("AGENT_UNQUEUE", w.destination, { chatId: w.chatId, operationId: w.mine.input.operationId }, me))).toMatchObject({ ok: true, result: { removed: true } });
+      await flush();
+      expect(w.prompts()).toEqual(["first", "Later"]);
+      const last = await changing();
+      await last.hold(other, true, last.theirs); await last.over();
+      expect(last.prompts()).toEqual(["first", "Delete the old tests"]);
+    });
+  });
+
   it("keeps the mode and the model with its effort of the message that it replaces, and a chat that was stopped stays so", async () => {
     const host = await sharedChat(), mine = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "old", modeId: "plan", modelId: "opus", effort: "high", speed: "fast" }, me);
     await host.run(mine); await host.stop(me, host.turnId); await flush();
@@ -4388,6 +4438,7 @@ describe("shared host turns", () => {
     handovers.arrive(work, 1); handovers.begin(work, host.chatId, handed.input.operationId, false);
     for (const [operation, more] of [["AGENT_PROMPT", {}], ["AGENT_STEER", { turnId: host.turnId }]] as const)
       expect(await host.run(request(operation, host.destination, { chatId: host.chatId, prompt: "Mine", replaces: handed.input.operationId, ...more }, me))).toMatchObject({ ok: false });
+    expect(await host.run(request("AGENT_UNQUEUE", host.destination, { chatId: host.chatId, operationId: handed.input.operationId, hold: true }, me))).toMatchObject({ ok: false, error: { code: "turn-not-owned" } });
     expect((await queueOf(host)).waiting.map(row => row.text)).toEqual(["From an agent"]);
   });
 

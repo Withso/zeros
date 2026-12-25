@@ -47,6 +47,8 @@ export const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid
   z.strictObject({ do: z.literal("list") }),
   z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId, effort: PromptParams.effort, speed: PromptParams.speed }),
   z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
+  z.strictObject({ do: z.literal("change"), operationId: uuid, text: PromptParams.prompt }),
+  z.strictObject({ do: z.literal("steer"), operationId: uuid, turnId: uuid }),
   z.strictObject({ do: z.literal("draft") }),
   z.strictObject({ do: z.literal("keep-draft"), text: z.string().max(DRAFT_LENGTH) }),
 ]) });

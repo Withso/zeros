@@ -3689,8 +3689,14 @@ export class HostAdapter {
         this.deps.handovers?.stop(chatId, false);
         return { resumed: this.prompts.resume(chat) };
       }
+      const { operationId: named, hold } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_UNQUEUE"]>;
+      if (hold !== undefined) {
+        const held = this.byAgents(named) ? "denied" : this.prompts.keepBack(chat, named, sender, hold);
+        if (held === "denied") throw new HostFailure("turn-not-owned");
+        return { removed: false, held };
+      }
       const owner = this.ownsWorkspace(session, workspaceId, sender);
-      const removed = this.prompts.remove(chat, (params as { operationId: string }).operationId, sender, owner);
+      const removed = this.prompts.remove(chat, named, sender, owner);
       if (removed === "denied") throw new HostFailure("turn-not-owned");
       return { removed };
     }

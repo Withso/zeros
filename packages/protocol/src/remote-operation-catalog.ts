@@ -57,6 +57,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   AGENT_PROMPT: 5,
   /** `replaces`: the message was waiting, and leaves the queue once the turn has it. */
   AGENT_STEER: 2,
+  /** `hold`: nothing starts from that message on while its sender changes it. */
+  AGENT_UNQUEUE: 2,
   /** `effort` and `speed`. */
   AGENT_SET_MODEL: 2,
   /** `speeds`: how fast each model can answer, which an earlier app can't parse. */

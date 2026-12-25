@@ -37,7 +37,7 @@ import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./ne
 import { useHandoutAsks } from "./handout-approval";
 import { configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useOwnModels, useRemoteAgents } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
-import { CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
+import { AGENT_WROTE, CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { NO_FILES } from "./letters-only";
 import { remotePromptFits } from "./remote-create";
 import { useRemoteMachines } from "./remote-workspaces-sync";
@@ -59,11 +59,14 @@ const row = (operationId: string, text: string, state?: RemoteQueuedMessage["sta
   ...(state === "uncertain" ? { queuedDelivery: "unconfirmed" as const } : {}),
 });
 
-/** Someone else's message is theirs to change. One that this person sent from another device can be taken back here too. */
-function actionsFor({ sender, state, held }: RemoteQueuedMessage, me: string | null): readonly QueuedRowAction[] {
+/** Someone else's message is theirs to change. One that this person sent from another device is theirs here too. How an agent's work
+ * elsewhere ended stands in its own words. */
+function actionsFor({ sender, state, held, text }: RemoteQueuedMessage, me: string | null, { can = [], turnId }: Pick<RemoteQueueView, "can" | "turnId">): readonly QueuedRowAction[] {
   if ((sender && !(me && sender.accountId === me)) || state === "starting") return [];
   if (state === "unsent") return held ? ["delete"] : ["edit", "delete"];
-  return state === "uncertain" ? ["delete", "send"] : ["delete"];
+  if (state === "uncertain") return ["delete", "send"];
+  if (workOverWords(text)) return ["delete"];
+  return [...(can.includes("change") ? ["edit" as const] : []), "delete", ...(can.includes("steer") && turnId ? ["send" as const] : [])];
 }
 
 /**
@@ -109,16 +112,16 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const rowsState = useQueueRows(), { selectedRef, editingRef, keysRef, editingId, setSelectedId, copiedId, setCopiedId } = rowsState;
   const dockRef = useRef<HTMLDivElement>(null), cardRef = useRef<HTMLDivElement>(null), askLabelRef = useRef<HTMLSpanElement>(null), askPillRef = useRef<HTMLButtonElement>(null);
 
-  const { messages, failed, turnId } = view, me = useMyUserId();
+  const { messages, failed, turnId } = view, me = useMyUserId(), waits = useMemo(() => ({ can: view.can, turnId: view.turnId }), [view.can, view.turnId]);
   const rows = useMemo(() => messages.map(message => row(message.operationId, message.text, message.state)), [messages]);
-  const changeable = useMemo(() => rows.filter((_, at) => mayRun && actionsFor(messages[at]!, me).includes("edit")), [mayRun, me, messages, rows]);
+  const changeable = useMemo(() => rows.filter((_, at) => mayRun && actionsFor(messages[at]!, me, waits).includes("edit")), [mayRun, me, messages, rows, waits]);
   const returned = useMemo(() => failed.map(message => row(message.operationId, message.text)), [failed]);
   const named = useCallback((id: string) => messages.find(message => message.operationId === id), [messages]);
   const actionsOf = useCallback((id: string) => {
     const message = named(id);
     // Without the box there is nowhere to change one, and nobody to send it to.
-    return message ? actionsFor(message, me).filter(action => mayRun || action === "delete") : [];
-  }, [mayRun, me, named]);
+    return message ? actionsFor(message, me, waits).filter(action => mayRun || action === "delete") : [];
+  }, [mayRun, me, named, waits]);
   const senderOf = useCallback((id: string) => {
     const message = named(id);
     return message ? senderLabel(message) : "";
@@ -141,12 +144,14 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const choose = useCallback((change: RemoteChoiceChange) => void queues?.choose(chatId, change)
     .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined))), [chatId, queues]);
 
-  const attempt = async (work: () => Promise<unknown> | undefined): Promise<boolean> => {
+  /** `notOwned`: what it means there that this isn't one's own. `silent`: said by somebody else. */
+  const attempt = async (work: () => Promise<unknown> | undefined, { notOwned, silent }: { notOwned?: string; silent?: string } = {}): Promise<boolean> => {
     try {
       await work();
       return true;
     } catch (error) {
-      toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined));
+      const reason = error instanceof RemoteRefusedError ? error.reason : undefined;
+      if (!silent || reason !== silent) toast.error(reason === "turn-not-owned" && notOwned || refusalText(reason));
       return false;
     }
   };
@@ -235,23 +240,53 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     // What was written since then stays.
     if (saved && isSubmittedComposerDocument(typed.json, composer.serialize()?.json)) clear();
   };
+  /** The message that its computer keeps back while it's changed here, with all of its words. */
+  const kept = useRef<{ id: string; text: string } | null>(null);
   const queue: QueueActions = {
     rows, messages: changeable,
-    content: id => content(named(id)?.text ?? ""),
+    takeBack: id => {
+      const message = named(id);
+      if (!queues || message?.state !== "waiting" || kept.current?.id === id) return false;
+      void attempt(async () => {
+        const text = await queues.beginChange(chatId, message);
+        if (text === null) return void toast.info(AGENT_WROTE);
+        if (editingRef.current) return queues.leaveChange(chatId, id);
+        kept.current = { id, text };
+        edit.startQueuedEdit(id);
+        if (editingRef.current !== id) queue.release!();
+      });
+      return true;
+    },
+    content: id => content(kept.current?.id === id ? kept.current.text : named(id)?.text ?? ""),
+    release: () => {
+      if (kept.current) queues?.leaveChange(chatId, kept.current.id);
+      kept.current = null;
+    },
     save: id => async ({ displayText: text, isEmpty }) => {
       if (!queues || isEmpty) return false;
       if (!remotePromptFits(text)) return toast.error(TOO_LONG), false;
       // An edited message keeps the mode and model it was written with.
-      return attempt(() => queues.act(chatId, { do: "save", operationId: id, text }));
+      const saved = await attempt(() => queues.act(chatId, { do: named(id)?.state === "waiting" ? "change" : "save", operationId: id, text }), { silent: "superseded" });
+      if (saved) kept.current = null;
+      return saved;
     },
     remove: id => {
       const message = named(id);
-      if (!queues || !message || !actionsFor(message, me).includes("delete")) return false;
+      if (!queues || !message || !actionsFor(message, me, waits).includes("delete")) return false;
       void attempt(() => queues.act(chatId, { do: message.state === "uncertain" ? "dismiss" : "cancel", operationId: id }));
       return true;
     },
-    sendNow: id => named(id)?.state === "uncertain" ? () => attempt(() => queues?.act(chatId, { do: "retry", operationId: id })) : null,
-    lost: () => void toast.info(refusalText("superseded")),
+    sendNow: id => {
+      const message = named(id);
+      if (!queues || !message || !actionsFor(message, me, waits).includes("send")) return null;
+      if (message.state === "uncertain") return () => attempt(() => queues.act(chatId, { do: "retry", operationId: id }));
+      return () => {
+        // Changed just before, it has another name.
+        const now = queues.view(chatId), row = now?.messages.find(({ operationId, replaces, state }) => state === "waiting" && (operationId === id || replaces === id));
+        return row && now?.turnId ? attempt(() => queues.act(chatId, { do: "steer", operationId: row.operationId, turnId: now.turnId! }), { notOwned: AGENT_WROTE }) : Promise.resolve();
+      };
+    },
+    lost: written => void toast.info(refusalText("superseded"), written ? { description: "Your changes are still in the box." } : undefined),
   };
   const edit = useQueuedEdit({ state: rowsState, queue, editor: composer, interactive: surfaceActive, onDraft: () => draftRef.current(), onLeave: NOTHING, onOtherSend: () => void submit() });
   submitRef.current = () => { if (!edit.enter()) void submit(); };

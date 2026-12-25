@@ -19,8 +19,7 @@ async function open(said: RemoteChatAgent | null, agentId = "claude") {
   let now = said, refusal = "not-available";
   const operate = vi.fn(async (_host: string, _operation: string, _to: unknown, _params: unknown): Promise<object> => { now = { ...now!, compact: null, compacting: true, compaction: "running" }; return { ok: true, result: { chatId: "", turnId: TURN, started: true } }; });
   dock = await openDock({ agentId, commands: {
-    operate, open: async () => ({ ok: true, result: { scope: { placement: "remote", accountId: "acct_me", owner: "personal", ownerId: "acct_me", projectId: "web", repositoryId: "web", workspaceId: "44444444-4444-4444-8444-444444444444", chatId: "44444444-4444-4444-8444-444444444444",
-      hostId: "33333333-3333-4333-8333-333333333333", profileId: "99999999-9999-4999-8999-999999999999", deviceId: "88888888-8888-4888-8888-888888888888", grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" } } }),
+    operate,
     operations: async () => ({ ok: true, result: { operations: now ? [{ operation: "chats.agent", revision: now.compaction === undefined ? 1 : 2, state: "available" }, { operation: "AGENT_COMPACT", revision: 1, state: "available" }] : [] } }),
     read: async (_host: string, operation: string) => operation === "chats.agent" && refusal === "not-available" && now ? { ok: true, result: now } : { ok: false, reason: refusal },
   } });

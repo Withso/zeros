@@ -12,6 +12,9 @@ import { RemoteChatDock } from "../remote-chat-dock";
 const HOST = "33333333-3333-4333-8333-333333333333", WORKSPACE = "44444444-4444-4444-8444-444444444444", CHAT = "55555555-5555-4555-8555-555555555555", STREAM = "66666666-6666-4666-8666-666666666666";
 export const TURN = "77777777-7777-4777-8777-777777777777";
 const target = { hostId: HOST, workspaceId: WORKSPACE };
+/** What its computer answers when the workspace is opened. */
+const SCOPE = { placement: "remote", accountId: "acct_me", owner: "personal", ownerId: "acct_me", projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE,
+  hostId: HOST, profileId: "99999999-9999-4999-8999-999999999999", deviceId: "88888888-8888-4888-8888-888888888888", grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" };
 export const DOCK_CHAT = remoteScopedId(target, CHAT);
 
 /** The message box of a chat on another computer, with the real bridge. `queue` is what waits there. */
@@ -19,9 +22,10 @@ export async function openDock({ agentId = "claude", commands = {}, queue = {} }
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.assign(Element.prototype, { scrollIntoView() {} });
+  for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
   const none = async () => ({ ok: false, reason: "not-available" }), sent = vi.fn(async (_chat: string, _action: object) => {});
   let seq = 0, shown = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null, ...queue } as RemoteQueueView;
-  const bridge = new RemoteHostBridge({ active: () => true, commands: { read: none, open: none, operations: none, prompts: async () => ({ ok: true, result: { prompts: [], failed: [], deviceId: "me" } }), ...commands } as unknown as RemoteHostCommands });
+  const bridge = new RemoteHostBridge({ active: () => true, commands: { read: none, open: async () => ({ ok: true, result: { scope: SCOPE } }), operations: none, operate: none, prompts: async () => ({ ok: true, result: { prompts: [], failed: [], deviceId: "me" } }), ...commands } as unknown as RemoteHostCommands });
   setRemoteRouter(bridge);
   vi.spyOn(bridge.queues, "view").mockImplementation(() => shown);
   vi.spyOn(bridge.queues, "act").mockImplementation(async (chat, action) => { if (action.do !== "list") await sent(chat, action); });

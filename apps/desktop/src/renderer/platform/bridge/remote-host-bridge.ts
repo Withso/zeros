@@ -561,11 +561,22 @@ export class RemoteHostBridge implements RemoteRouter {
     },
     waiting: async chatKey => {
       const { target, chatId } = chatTarget(chatKey);
-      const connection = this.connection(target), takes = async (revision: number) => { const asked = await connection.supports("chats.queue", revision); return "supported" in asked && asked.supported; };
-      const [choice, effort, reason] = await Promise.all([takes(2), takes(3), takes(4)]);
+      const connection = this.connection(target), takes = async (revision: number, operation = "chats.queue") => { const asked = await connection.supports(operation, revision); return "supported" in asked && asked.supported; };
+      const [choice, effort, reason, whole, change, hold, steer] = await Promise.all([takes(2), takes(3), takes(4), takes(5), takes(4, "AGENT_PROMPT"), takes(2, "AGENT_UNQUEUE"), takes(2, "AGENT_STEER")]);
       const queue = (await this.prepareRead("chats.queue", target.hostId, { kind: "workspace", ...target },
         { chatId, ...(choice && { includeChoice: true }), ...(effort && { includeEffort: true }), ...(reason && { includeReason: true }) }))();
-      return queue.chatId === chatId ? queue : null;
+      return queue.chatId === chatId ? { ...queue, can: [...(whole && change && hold ? ["change" as const] : []), ...(steer ? ["steer" as const] : [])] } : null;
+    },
+    whole: async (chatKey, operationId) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const { whole } = (await this.prepareRead("chats.queue", target.hostId, { kind: "workspace", ...target }, { chatId, whole: operationId }))();
+      return whole?.operationId === operationId ? whole.text : null;
+    },
+    keepBack: async (chatKey, operationId, hold) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_UNQUEUE", { chatId, operationId, hold });
+      if (!answer.ok) throw refusedBy(answer);
+      return (answer.result as { held?: unknown }).held === true;
     },
     resume: async chatKey => {
       const { target, chatId } = chatTarget(chatKey);

@@ -203,6 +203,7 @@ describe("remote_hosts_* arguments", () => {
         { do: "save", operationId: CHAT }, { do: "save", operationId: CHAT, text: "" }, { do: "save", operationId: CHAT, text: "go", modeId: "any" }, { do: "save", operationId: CHAT, text: "go", modelId: "opus", speed: "slow" },
         { do: "save", operationId: CHAT, text: "go", modelId: "opus", effort: "very hard" },
         { do: "save", operationId: CHAT, text: "go", sender: { accountId: CHAT } },
+        { do: "change", operationId: CHAT }, { do: "change", operationId: CHAT, text: "go", replaces: CHAT }, { do: "steer", operationId: CHAT }, { do: "steer", operationId: CHAT, turnId: "../x" },
       ].map((action): [typeof remoteHostsRead, unknown] => [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action }]),
       [remoteHostsDisconnect, { hostId: "studio" }],
       [remoteHostsDisconnect, { hostId: HOST, forget: true }],
