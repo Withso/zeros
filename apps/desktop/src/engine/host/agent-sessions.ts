@@ -1014,7 +1014,10 @@ export class HostAgentSessions {
     if (!chatId) return;
     const turn = running ?? this.turns.get(chatId), session = this.sessions.get(chatId);
     if (turn && !turn.finished) turn.exit = { sessionId, code };
-    else if (session?.sessionId === sessionId && this.gateway) void this.letGo(this.gateway, chatId, session);
+    else if (session?.sessionId === sessionId && this.gateway) {
+      session.commands.compactionOver("failed");
+      void this.letGo(this.gateway, chatId, session);
+    }
   }
 
   /**
@@ -1464,7 +1467,7 @@ export class HostAgentSessions {
     if (model === "option" && fresh && bound) this.keepSessionDefault(turn.chatId, bound.resumeId, reported?.current ?? null);
     const current = modes?.currentModeId ?? native;
     const session: OpenSession = {
-      commands: new SessionCommands(), open: unbound,
+      commands: new SessionCommands(lastTurnId => this.emit({ kind: "compaction", turnId: lastTurnId, chatId: turn.chatId })), open: unbound,
       provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor, gitAuthor: input.gitAuthor,
       // What the provider reports it runs on and in; else what it was opened with.
       modelId: reported?.current ?? choice.modelId, settings: choice.settings, exact,
@@ -1786,7 +1789,11 @@ export class HostAgentSessions {
       return;
     }
     if (update.sessionUpdate === "available_commands_update" || update.sessionUpdate === "usage_update") return this.noteAgent(sessionId, update);
-    if (!turn) return;
+    if (!turn) {
+      const route = this.routes.get(sessionId), session = route && this.sessions.get(route.chatId);
+      if (session?.sessionId === sessionId) session.commands.reported(update);
+      return;
+    }
     if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
       this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
@@ -1842,6 +1849,8 @@ export class HostAgentSessions {
     } else said.context = agentContext(said.context, update);
     this.said.delete(route.chatId);
     this.said.set(route.chatId, said);
+    // After a compaction no turn begins or ends by which anybody would ask again.
+    if (update.sessionUpdate === "usage_update" && !this.turns.has(route.chatId)) this.sessions.get(route.chatId)?.commands.filled();
     if (this.said.size > HOST_KNOWN_CHATS) this.said.delete(this.said.keys().next().value!);
     if (this.commandsOf.size > HOST_KNOWN_CHATS) this.commandsOf.delete(this.commandsOf.keys().next().value!);
   }
@@ -1851,7 +1860,7 @@ export class HostAgentSessions {
     const said = this.said.get(chatId), open = this.sessions.get(chatId), session = open?.provider === provider ? open : undefined;
     const turnId = session && this.gateway?.compactContext && !this.turns.has(chatId) ? session.commands.compactable(controllerId) : null;
     return { commands: said?.commands ?? this.commandsOf.get(commandsKey(provider, nativeWorkspaceId)) ?? null, context: said?.context ?? null,
-      compact: turnId ? { turnId } : null, compacting: session?.commands.compacting === true };
+      compact: turnId ? { turnId } : null, compacting: session?.commands.compacting === true, compaction: !this.turns.has(chatId) && session?.commands.compaction || null };
   }
 
   private onText(turn: Turn, kind: TextKind, chunk: string, messageId: string | undefined, mode: "replace" | undefined, parentToolId: string | undefined): void {

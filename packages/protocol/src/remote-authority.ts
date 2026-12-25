@@ -83,9 +83,10 @@ export const RemoteSteerResultSchema = z.discriminatedUnion('state', [
 /** `status` of a saved prompt. `running` stays once it was given to an agent, however that turn ended. */
 export const RemotePromptStatusSchema = z.strictObject({ state: z.enum(['queued', 'running', 'dropped']), turnId: uuid.nullable() })
   .refine(({ state, turnId }) => (state === 'running') === (turnId !== null), 'Only a message given to an agent has a turn');
-/** `operationId` is the waiting prompt's own. */
-export const RemoteUnqueueParamsSchema = z.strictObject({ chatId: uuid, operationId: uuid });
-export const RemoteUnqueueResultSchema = z.strictObject({ removed: z.boolean() });
+/** `operationId` is the waiting prompt's own. With `hold` it stays, and nothing starts from it on while its sender changes it; false lets go. */
+export const RemoteUnqueueParamsSchema = z.strictObject({ chatId: uuid, operationId: uuid, hold: z.boolean().optional() });
+/** `held`: only with `hold`. False: it no longer waits, or it was let go. */
+export const RemoteUnqueueResultSchema = z.strictObject({ removed: z.boolean(), held: z.boolean().optional() });
 
 /** Stop pauses what waits in a chat. Anyone with Run agent there may resume it; sending does too. */
 export const RemoteResumeQueueParamsSchema = z.strictObject({ chatId: uuid });

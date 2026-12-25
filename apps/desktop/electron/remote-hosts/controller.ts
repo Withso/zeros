@@ -2880,10 +2880,10 @@ export class RemoteHostSession {
     return { operation, destination, check };
   }
 
-  private promptRequest(scope: RemoteScope, { operationId, text, modeId, modelId, effort, speed }: DevicePrompt) {
+  private promptRequest(scope: RemoteScope, { operationId, text, modeId, modelId, effort, speed, replaces }: DevicePrompt) {
     const destination = { kind: "workspace" as const, hostId: scope.hostId, workspaceId: scope.workspaceId };
     const params = { chatId: scope.chatId, prompt: text, ...(modeId !== undefined && { modeId }), ...(modelId !== undefined && { modelId }),
-      ...(effort !== undefined && { effort }), ...(speed !== undefined && { speed }) };
+      ...(effort !== undefined && { effort }), ...(speed !== undefined && { speed }), ...(replaces !== undefined && { replaces }) };
     const unsigned = { operationId, principal: { ...this.principal }, destination, operation: "AGENT_PROMPT" };
     return { request: { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) }, params };
   }

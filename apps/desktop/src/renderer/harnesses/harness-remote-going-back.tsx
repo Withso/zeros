@@ -61,6 +61,7 @@ const back = (from: number, who = ME) => {
   deliver({ kind: "rewound", from, to, undone: false });
   return { state: "rewound", rewindId, from, to };
 };
+let compaction: "running" | "done" | null = null;
 const operate = async (_host: string, operation: string, _to: unknown, params: { at?: { from: number }; rewinds?: { from: number }; rewindId?: string; prompt?: string }) => {
   calls.push(`${operation} ${JSON.stringify({ ...params, chatId: undefined })}`);
   if (operation === "chats.rewind") return ok(back(params.at!.from));
@@ -71,6 +72,8 @@ const operate = async (_host: string, operation: string, _to: unknown, params: {
     deliver({ kind: "rewound", from: last!.from, to: last!.to, undone: true });
     return ok({ state: "undone" });
   }
+  // As a real agent does: it only begins, and says later that it is done.
+  if (operation === "AGENT_COMPACT") { compaction = "running"; return ok({ chatId: CHAT, turnId: id(1_000 + turns), started: true }); }
   if (operation !== "AGENT_PROMPT") return { ok: false, reason: "not-available" };
   back(params.rewinds!.from);
   turns += 1;
@@ -87,7 +90,11 @@ const read = async (_host: string, operation: string, _to: unknown, { before = I
     return ok({ workspaceId: WORKSPACE, accessRevision: "r1", github: null, may: { capabilities: ["read", "run-agent"], share: owner === ME, agents: true, terminal: "none", untrackedFiles: false },
       sharing: { projectId: id(11), creator: whose, owner: whose, ownerRevision: 1, visibility: "project", sharedWith: [], revision: 1 } });
   }
-  if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [] });
+  if (operation === "chats.agent") return ok({
+    commands: [{ name: "init", description: "Write a CLAUDE.md for this repository" }, { name: "deploy", description: "Ship a branch to a place", hint: "[place]" }, { name: "house-style", description: "How we write", kind: "skill" }, { name: "mcp", description: "Manage servers" }],
+    context: { used: compaction === "done" ? 21_000 : 131_000, size: 200_000, autoCompactAt: null, categories: [{ name: "Messages", tokens: 118_000 }, { name: "System prompt", tokens: 13_000 }] },
+    compact: compaction ? null : { turnId: id(1_000 + turns) }, compacting: compaction === "running", compaction });
+  if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [], ...(query.has("plan") && { choice: { modeId: "plan", modelId: null } }) });
   if (operation !== "messages.window") return { ok: false, reason: "not-available" };
   const left = entries.filter(entry => entry.seq < before && !taken.some(({ from, to }) => entry.seq >= from && entry.seq <= to)), page = left.slice(-limit);
   return ok({ chatId: CHAT, entries: structuredClone(page), hasOlder: left.length > page.length, ...(taken.length && { rewound: { ranges: taken.map(({ rewindId: _, ...range }) => range) } }) });
@@ -96,12 +103,15 @@ const hosts = (): RemoteHostView[] => [{ hostId: HOST, name: "studio-linux", hos
   connected: true, reconnects: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32) }];
 const refused = async () => ({ ok: false, reason: "not-available" });
 const commands = {
-  list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: refused, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
-  prompts: async () => ok({ prompts: [], failed: [], deviceId: DEVICE }),
+  list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: async (_host: string, _request: unknown, response: object) => { calls.push(`answer ${JSON.stringify(response)}`); return ok(); }, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
+  prompts: async (_chat: unknown, action: { do: string; text?: string; modeId?: string }) => {
+    if (action.do === "save") calls.push(`save ${JSON.stringify({ text: action.text, modeId: action.modeId })}`);
+    return ok({ prompts: [], failed: [], deviceId: DEVICE });
+  },
   open: async () => ok({ scope: { placement: "remote", accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web", workspaceId: WORKSPACE, chatId: WORKSPACE,
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1" } }),
-  operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "workspace.access"].map(operation =>
-    ({ operation, revision: operation === "AGENT_PROMPT" ? 5 : 1, state: "available" })) }),
+  operations: async () => ok({ operations: [...REMOTE_BASE_OPERATIONS, "chats.rewind", "chats.undoRewind", "chats.queue", "chats.agent", "AGENT_COMPACT", "workspace.access"].map(operation =>
+    ({ operation, revision: operation === "AGENT_PROMPT" || operation === "chats.queue" ? 5 : operation === "chats.agent" ? 2 : 1, state: "available" })) }),
 } as unknown as RemoteHostCommands;
 
 window.__ZEROS_NATIVE__ = { on: () => () => {}, invoke: async <T,>() => null as T };
@@ -137,7 +147,7 @@ const actions = {
   hydrateChat: show, ensureSession: async () => {}, holdQueue: () => {}, releaseQueue: () => {},
 } satisfies Partial<SessionsActions>;
 await loadAgents(actions.listAgents);
-Object.assign(window, { goingBack: { calls, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
+Object.assign(window, { goingBack: { calls, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, compacted: () => { compaction = "done"; bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 }, event: { kind: "queue", workspaceId: WORKSPACE, chatId: CHAT, paused: null } } as never); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
 
 function Chat() {
   const chat = useWorkspaceStore(state => state.chats.find(row => row.id === chatId))!;

@@ -22,7 +22,7 @@ import { Toaster } from "../shared/ui/primitives/elements";
 const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
 const [HOST, WORKSPACE, CHAT, DEVICE, TURN, PRIYA] = [1, 2, 3, 4, 5, 6].map(id) as [string, string, string, string, string, string];
 const chat = { hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT };
-type Saved = { operationId: string; text: string; state: "unsent" | "uncertain" | "waiting"; modeId?: string | null; modelId?: string | null };
+type Saved = { operationId: string; text: string; state: "unsent" | "uncertain" | "waiting"; modeId?: string | null; modelId?: string | null; replaces?: string };
 const by = (controllerId: string, name: string | null) => ({ accountId: id(controllerId === PRIYA ? 101 : 100), controllerId, name });
 
 const there = {
@@ -44,11 +44,15 @@ const hosts = (): RemoteHostView[] => [{
 }];
 
 function act(action: RemotePromptAction) {
-  there.calls.push(`${action.do}${"text" in action ? `: ${action.text}${action.modeId === undefined ? "" : ` (${[action.modeId, action.modelId, action.effort, action.speed].filter(value => value !== undefined).map(String).join(", ")})`}` : ""}`);
+  there.calls.push(`${action.do}${"text" in action ? `: ${action.text}${action.do !== "save" || action.modeId === undefined ? "" : ` (${[action.modeId, action.modelId, action.effort, action.speed].filter(value => value !== undefined).map(String).join(", ")})`}` : ""}`);
   if (action.do === "save") {
     const saved = there.mine.find(item => item.operationId === action.operationId);
     if (saved) saved.text = action.text;
     else there.mine.push({ operationId: action.operationId, text: action.text, state: there.connected ? "waiting" : "unsent" });
+  } else if (action.do === "change") {
+    there.mine = there.mine.map(item => item.operationId === action.operationId ? { ...item, operationId: id(40 + there.calls.length), text: action.text, replaces: item.operationId } : item);
+  } else if (action.do === "steer") {
+    there.mine = there.mine.filter(item => item.operationId !== action.operationId);
   } else if (action.do === "dismiss" || action.do === "cancel") {
     there.mine = there.mine.filter(item => item.operationId !== action.operationId);
     there.failed = there.failed.filter(item => item.operationId !== action.operationId);
@@ -59,7 +63,7 @@ function act(action: RemotePromptAction) {
 
 /** `before`: a computer that takes no effort and no speed yet. */
 const query = new URLSearchParams(location.search), isNew = query.has("new"), before = query.has("before");
-const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 4, "agents.list": 3, AGENT_SET_MODEL: 2 };
+const revisions: Record<string, number> = before ? { "chats.queue": 2 } : { "chats.queue": 5, "agents.list": 3, AGENT_SET_MODEL: 2, AGENT_PROMPT: 4, AGENT_STEER: 2, AGENT_UNQUEUE: 2 };
 const codex: RemoteAgentsList["agents"][number] = {
   provider: "codex", installed: { version: "1.4.0", supported: true }, runtime: { source: "installed", version: "1.4.0", supported: true },
   signIn: "signed-in", allowed: true, unavailable: [], models: [{ id: "gpt", name: "GPT 6.1", ...(!before && { efforts: ["low", "high"], speeds: ["fast", "ultrafast"] }) }], permissionModes: [{ id: "auto", name: "Auto" }, { id: "full", name: "Full access" }],
@@ -82,7 +86,7 @@ const commands = {
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1",
   } }),
   operations: async () => ok({
-    operations: ["chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL"].map(operation => ({
+    operations: ["chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", ...(before ? [] : ["AGENT_PROMPT", "AGENT_STEER", "AGENT_UNQUEUE"])].map(operation => ({
       operation, revision: revisions[operation] ?? 1, state: "available",
     })),
   }),
@@ -97,8 +101,9 @@ const commands = {
     ],
   }),
   answer: async (_host: string, _answer: unknown, response: unknown) => { there.calls.push(`answer: ${JSON.stringify(response)}`); return ok(); },
-  operate: async (_host: string, operation: string, _to: unknown, params: Partial<SentChoice> & { chatId?: string; chat?: { chatId: string; agentId: string } }) => {
+  operate: async (_host: string, operation: string, _to: unknown, params: Partial<SentChoice> & { chatId?: string; chat?: { chatId: string; agentId: string }; hold?: boolean }) => {
     const { chatId: _, ...change } = params;
+    if (params.hold !== undefined) { there.calls.push(params.hold ? "hold" : "let go"); return ok({ removed: false, held: params.hold }); }
     if (params.chat) {
       there.calls.push(`${operation}: ${params.chat.agentId} ${params.chat.chatId}`);
       if (there.loseAnswer) return { ok: false, reason: "uncertain", operationId: id(31) };
