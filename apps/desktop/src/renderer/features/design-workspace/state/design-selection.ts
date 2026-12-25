@@ -340,6 +340,21 @@ function treeContainsOid(
   return false;
 }
 
+/** Whether the tree was read to its end. A layer missing from one that was cut
+ * off may still exist. */
+function holdsEveryLayer(snapshot: DesignRuntimeSnapshot): boolean {
+  if (snapshot.warnings.length >= DESIGN_RUNTIME_AUDIT_WARNING_LIMIT || snapshot.warnings.some(warning => warning.ruleId === "layer-tree-limit")) return false;
+  const pending = snapshot.tree.map(node => ({ node, depth: 0 }));
+  let nodeCount = 0;
+  while (pending.length) {
+    const { node, depth } = pending.pop()!;
+    nodeCount++;
+    if (depth >= DESIGN_RUNTIME_TREE_DEPTH_LIMIT || nodeCount + pending.length + node.children.length >= DESIGN_RUNTIME_TREE_NODE_LIMIT) return false;
+    for (const child of node.children) pending.push({ node: child, depth: depth + 1 });
+  }
+  return true;
+}
+
 function selectionIsCurrent(
   workspaceId: string,
   frame: string,
@@ -685,7 +700,7 @@ export function settleDesignHistorySelection(workspaceId: string, frame: string 
   }
   historySelectionByWorkspace.set(workspaceId, { ...historySelectionByWorkspace.get(workspaceId), until: performance.now() + HISTORY_SELECTION_MS, frame });
   const snapshot = designRuntimeFrameState(workspaceId, frame)?.snapshot;
-  const restored = snapshot ? historySelectionFor(workspaceId, frame, snapshot, designWorkspaceView(workspaceId).selectedTargets) : null;
+  const restored = snapshot && holdsEveryLayer(snapshot) ? historySelectionFor(workspaceId, frame, snapshot, designWorkspaceView(workspaceId).selectedTargets) : null;
   if (restored) void selectDesignTargets({ workspaceId, folder: useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.folder ?? "",
     targets: restored, explicit: false }).catch(() => {});
 }
@@ -700,10 +715,12 @@ function historySelectionFor(workspaceId: string, frame: string, snapshot: Desig
     historySelectionByWorkspace.delete(workspaceId);
     return null;
   }
-  const remembered = selectionByGeneration.get(`${workspaceId}\u0000${frame}`)?.get(snapshot.sourceVersion);
-  if (!remembered?.every(target => !target.nodeId || treeContainsOid(snapshot.tree, target.nodeId))) return null;
+  const there = (target: DesignSelectionTarget) => !target.nodeId || treeContainsOid(snapshot.tree, target.nodeId);
   // What is selected in other frames stays as well.
   const here = current.filter((target) => target.frame === frame);
+  // Nothing was selected in that generation: only a layer it doesn't have goes.
+  const remembered = selectionByGeneration.get(`${workspaceId}\u0000${frame}`)?.get(snapshot.sourceVersion) ?? here.filter(there);
+  if (!remembered.every(there)) return null;
   const same = remembered.length === here.length &&
     remembered.every((target, index) => designSelectionTargetKey(target) === designSelectionTargetKey(here[index]!));
   if (same) return null;
@@ -2455,18 +2472,7 @@ export function reconcileDesignRuntimeSnapshot(input: {
     warnings: snapshot.warnings,
   });
   const view = designWorkspaceView(workspaceId);
-  let completeTree = snapshot.warnings.length < DESIGN_RUNTIME_AUDIT_WARNING_LIMIT && !snapshot.warnings.some(warning => warning.ruleId === "layer-tree-limit");
-  const pending = completeTree ? snapshot.tree.map(node => ({ node, depth: 0 })) : [];
-  let nodeCount = 0;
-  while (completeTree && pending.length) {
-    const { node, depth } = pending.pop()!;
-    nodeCount++;
-    if (depth >= DESIGN_RUNTIME_TREE_DEPTH_LIMIT || nodeCount + pending.length + node.children.length >= DESIGN_RUNTIME_TREE_NODE_LIMIT) {
-      completeTree = false;
-      break;
-    }
-    for (const child of node.children) pending.push({ node: child, depth: depth + 1 });
-  }
+  const completeTree = holdsEveryLayer(snapshot);
   const restored = completeTree ? historySelectionFor(workspaceId, frame.file, snapshot, view.selectedTargets) : null;
   if (restored) {
     void selectDesignTargets({ workspaceId, folder, targets: restored, frames: [frame, ...designFrameViews(readSelectionSnapshot(workspaceId))], explicit: false }).catch(() => {});
