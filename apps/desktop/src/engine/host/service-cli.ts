@@ -240,7 +240,8 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
           return 0;
         }
         if (owner && status?.ok && "status" in status && owner.token === serviceSupervisor(root)?.token) {
-          const stopped = await callHostAdmin(root, { op: "stop-if-idle", bootId: status.status.bootId, ...(command.byItself && { byItself: true }) });
+          // By itself it also has the host look through everything that runs there.
+          const stopped = await callHostAdmin(root, { op: "stop-if-idle", bootId: status.status.bootId, ...(command.byItself && { byItself: true }) }, command.byItself ? 30_000 : undefined);
           if (stopped.ok && "stopping" in stopped) {
             await waitForSupervisorExit(root, SERVICE_LOCK_KIND, owner, { what: "host service", wait: deps.wait, alive: deps.alive });
             if (!serviceSupervisor(root)) {
