@@ -248,8 +248,8 @@ export interface HostEnginePort {
   promptScopeAllowed?(scope: RemotePrincipal & { repositoryId: string }): boolean;
   /** `provider`: for a chat that isn't there yet. */
   agentAvailable?(chatId: string, provider?: string): Promise<boolean>;
-  /** Whether the provider has this model here. Yes as well while it hasn't listed any. With an `effort`: only once that is known to be one of the model's. */
-  modelOffered?(provider: string, modelId: string, effort?: string): Promise<boolean>;
+  /** The provider's own ID here for the model that an agent named. Null: it has none. The ID itself while it hasn't listed any. With an `effort`: only once that is known to be one of the model's. */
+  modelThere?(provider: string, modelId: string, effort?: string): Promise<string | null>;
   chatProvider?(chatId: string): string | null;
   /** The mode the chat's open session is in now, whatever the chat has saved. */
   runningMode?(chatId: string): string | null;
@@ -3038,9 +3038,10 @@ export class HostAdapter {
     // What takes time comes first: between the decision and the start of work in a chat that is there, nothing can change.
     const there = await port.chatWorkspace(chatId), own = to.kind === "chat" && place.kind === "workspace" && there === place.nativeWorkspaceId &&
       (!carried || (handover.from.chat.at === "computer" && handovers.workedIn(chatId, handover.from.chat.computerId, sender.accountId ?? "")));
-    const available = (!port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider)) &&
-      // Which model an effort without one would be for, nobody knows here.
-      (to.kind === "chat" || (to.model === null ? to.effort === null : port.modelOffered ? await port.modelOffered(to.provider, to.model, to.effort ?? undefined) : to.effort === null));
+    const ready = !port.agentAvailable || await port.agentAvailable(chatId, to.kind === "chat" ? undefined : to.provider);
+    const model = to.kind === "chat" || to.model === null || !ready ? null : port.modelThere ? await port.modelThere(to.provider, to.model, to.effort ?? undefined) : to.effort === null ? to.model : null;
+    // Which model an effort without one would be for, nobody knows here.
+    const available = ready && (to.kind === "chat" || (to.model === null ? to.effort === null : model !== null));
     this.assertAccess(session, "run-agent", place, destination);
     this.assertAccess(session, "read", place, destination);
     // Its number names the new chat, so it can't be one that somebody made otherwise.
@@ -3066,7 +3067,7 @@ export class HostAdapter {
     if (!available || modeId === undefined || !from.success || fresh?.name != null ||
         (to.kind === "new-chat" && !HostModelIdSchema.nullable().safeParse(to.model).success))
       return { state: "refused", reason: "not-possible" };
-    const choice = { ...(to.kind === "chat" ? saved : undefined), modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : to.model, ...(to.kind === "new-chat" && to.effort && { effort: to.effort }) } as HostPromptChoice;
+    const choice = { ...(to.kind === "chat" ? saved : undefined), modeId, modelId: to.kind === "chat" ? saved?.modelId ?? null : model, ...(to.kind === "new-chat" && to.effort && { effort: to.effort }) } as HostPromptChoice;
     if (!known) handovers.arrive(handover, this.now(), { repositoryId, workspaceId: destination });
     if (answer.decision === "ask" && (!agreed || !known)) return { state: "ask" };
     const start = (workspaceId: string, target: WorkspaceTarget): AgentHandoverResult => {
