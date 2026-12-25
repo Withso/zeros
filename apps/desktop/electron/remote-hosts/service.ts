@@ -319,7 +319,7 @@ export interface RemoteHostsServiceDeps {
   /** For work that chats on this Mac handed on: a turn ended in a chat there, and the line to that computer is up. */
   handedOn?: { ended(hostId: string, workspaceId: string, chatId: string): void; back(hostId: string): void };
   /** What the person's computers ask about work of an agent in Cloud. */
-  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "goesOn" | "has" | "press" | "seated" | "listed">;
+  cloudQuestions?: Pick<CloudQuestions, "cards" | "elsewhere" | "goesOn" | "has" | "press" | "seated" | "listed" | "computerBack">;
   consent?: {
     devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
@@ -1404,6 +1404,7 @@ export class RemoteHostsService {
       },
       takes: async hostId => (await offers(hostId))?.(work, 1) ?? null,
       carries: async hostId => (await offers(hostId))?.(work, 2) ?? null,
+      findsModels: async hostId => (await offers(hostId))?.(work, 3) ?? null,
       asks: async hostId => {
         const has = await offers(hostId);
         return has ? has(["handout.open", "handout.press", "handout.answer"], 1) ? { follows: has(["handout.open"], 2), cloud: has(["handout.open"], 3), ends: has(["handout.open"], 4) } : null : undefined;
@@ -1840,6 +1841,7 @@ export class RemoteHostsService {
     void this.deps.handouts?.connected(hostId).catch(() => {});
     void this.deps.github?.connected(hostId);
     this.deps.handedOn?.back(hostId);
+    this.deps.cloudQuestions?.computerBack();
     return { ok: true };
   }
 

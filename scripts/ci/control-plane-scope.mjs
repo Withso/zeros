@@ -52,6 +52,7 @@ export const CONTROL_PLANE_DATABASE_INPUTS = Object.freeze([
   "apps/desktop/src/engine/host/text-turns.ts",
   "apps/desktop/src/engine/host/operation-params.ts",
   // The remote machines suite runs the host's own directory client against the real routes.
+  "apps/desktop/src/engine/host/adding.ts",
   "apps/desktop/src/engine/host/directory-age.ts",
   "apps/desktop/src/engine/host/directory-requests.ts",
   "apps/desktop/src/engine/host/directory-store.ts",

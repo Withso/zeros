@@ -13,6 +13,7 @@ import {
   readDesignWebDocumentState,
 } from "./document";
 import { designDirectoryNameFor, withDesignDirectoryNameLease } from "./directory-registry";
+import { withDesignWorkspaceMutation } from "./document-write-lock";
 import { designPagesMigrationGeneration } from "./pages-migration";
 import { currentDesignMovementGuard } from "./movement-guard";
 
@@ -56,6 +57,10 @@ export class DesignDraftStore implements DesignDocumentRepository {
     const result = await invoke(this.workspacePath);
     this.options.assertAuthorized?.();
     return result;
+  }
+
+  exclusively<T>(run: () => Promise<T>): Promise<T> {
+    return withDesignWorkspaceMutation(this.workspacePath, run);
   }
 
   async read(documentId: string): Promise<DesignWebDocumentInput> {
