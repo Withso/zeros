@@ -360,6 +360,41 @@ export async function runDesignDragAfterTypingSmoke({ page, check }) {
   check("so does its frame", true);
 }
 
+/** A second text is typed in, or the same one again, while the words of the
+ * first are being saved and the frame loads anew. */
+export async function runDesignTypingOnSmoke({ page, check }) {
+  await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&measureManipulation&engineDelayMs=200`, { waitUntil: "networkidle" });
+  await openLayersDrawer(page);
+  const loaded = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]');
+  const layer = (name) => loaded.contentFrame().locator(`[data-oid="home-${name}"]`);
+  const editor = page.locator('[data-design-inline-text-editor][aria-busy="false"]');
+  const version = () => loaded.getAttribute("data-design-document-source-version");
+  const type = async (name, words) => {
+    await page.locator(`[data-design-sidebar-panel] [data-design-layer-id="home-${name}"]`).click();
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("Enter");
+    await expect(editor).toBeFocused();
+    await page.keyboard.type(words);
+  };
+  await layer("copy").waitFor();
+  const before = await version();
+  await type("copy", " one");
+  await page.keyboard.press("Escape");
+  await type("copy", " two");
+  await page.keyboard.press("Escape");
+  await type("action", " three");
+  await expect.poll(version).not.toBe(before);
+  await expect(layer("copy")).toHaveText("Copy one two");
+  await expect(editor).toBeFocused();
+  await expect(layer("action")).toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  check("a text typed in while the frame loads the words before it is shown once", true);
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await expect(layer("action")).toHaveText("Action three");
+  await expect(layer("action")).not.toHaveCSS("-webkit-text-fill-color", "rgba(0, 0, 0, 0)");
+  check("words typed in the same text again, or in the next one, before the first are saved are kept", true);
+}
+
 export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignCameraHandoffSmoke(context);
   await runDesignAbandonedReplacementSmoke(context);
@@ -368,4 +403,5 @@ export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignFrameFieldUndoSmoke(context);
   await runDesignFieldEscapeSmoke(context);
   await runDesignDragAfterTypingSmoke(context);
+  await runDesignTypingOnSmoke(context);
 }
