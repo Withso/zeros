@@ -2439,6 +2439,24 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     expect(port.chatChoice(chatId)).toEqual(choice);
   });
 
+  it("looks again before it refuses a message, since what kept an agent from starting may be over", async () => {
+    const w = world(), asked: object[] = [];
+    // As the real list does it: what it found counts for a while, unless somebody asks for a newer look.
+    let found = false, there = false;
+    const port = new RealHostEnginePort(w.repositories, () => {}, Date.now, null, undefined, undefined, undefined,
+      { list: async (params: { refresh?: boolean } = {}) => { asked.push(params); if (params.refresh) found = there; return { agents: [], checkedAt: Date.now() }; },
+        runtime: () => found ? {} : undefined } as unknown as HostAgentInventory,
+      { gateway: fakeGateway().factory, tripwire: new CredentialTripwire(() => {}) });
+    // The disk was full when it looked.
+    expect(await port.agentAvailable(randomUUID(), "claude")).toBe(false);
+    there = true;
+    expect([await port.agentAvailable(randomUUID(), "claude"), await port.agentAvailable(randomUUID(), "claude", true)]).toEqual([true, true]);
+    // One that is there needs no second look.
+    asked.length = 0;
+    await port.agentAvailable(randomUUID(), "claude");
+    expect(asked).toEqual([{ forLaunch: true }]);
+  });
+
   it("saves a chat's mode and model for its next turn, keeps them through a rename, and lists what may be chosen", async () => {
     const w = world();
     const fake = fakeGateway();
