@@ -366,7 +366,7 @@ describe("the way from the engine to another computer", () => {
     const carried = { own: false, may: () => false, cloud: { organization: ORGANIZATION } };
     expect((await control.computers(carried)).map(({ computer }) => computer)).toEqual(["cloud"]);
     expect(await control.deliver(work, true, carried)).toMatchObject({ state: "started" });
-    expect([cloud.row.mock.calls, cloud.deliver.mock.calls.at(-1)]).toEqual([[[ORGANIZATION, 10_000]], [work, true, ORGANIZATION]]);
+    expect([cloud.row.mock.calls, cloud.deliver.mock.calls.at(-1)]).toEqual([[[{ organization: ORGANIZATION }, 10_000]], [work, true, { organization: ORGANIZATION }]]);
     expect(control.carriedCloud()).toBe(cloud); expect(hosts.operate).not.toHaveBeenCalled();
   });
 

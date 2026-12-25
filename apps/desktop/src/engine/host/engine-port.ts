@@ -5,6 +5,7 @@ import { accountGitAuthor, hasGitAuthor, missingGitAuthor, writesCommit, type Gi
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { TerminalIsolation } from "./launch-decision";
 import { accountShell } from "./account-shell";
+import type { HostGithubCommands } from "./github-commands";
 import type { HostSpaces } from "./spaces";
 import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
@@ -39,6 +40,7 @@ import {
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace, deleteWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
+import { keepWorktrees } from "../git/worktree-registry";
 import { submodulesWithOwnCommits } from "../git/submodule-commits";
 import { unseenSubmodules } from "../git/submodules";
 import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
@@ -175,6 +177,12 @@ export class RealHostEnginePort implements HostEnginePort {
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
   readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
+  private github: HostGithubCommands | null = null;
+  useGithub(commands: HostGithubCommands | null): void {
+    this.github = commands;
+    if (this.sessions) this.sessions.github = commands;
+  }
+
   /**
    * Nobody untrusted without a closed space. The separated shell runs as the
    * account that runs this host and everyone's agents, with no limit on its
@@ -218,7 +226,7 @@ export class RealHostEnginePort implements HostEnginePort {
     this.scriptDetector = sessions?.tripwire;
     const profile = repositories.profileRoot, { profileId } = repositories;
     this.sessions = agents && sessions && !textTurns
-      ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
+      ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), pathFront: () => this.github?.bin ?? null, events }),
         provider => agents.runtime(provider), emit, undefined, undefined, sessions.tripwire, hostChatBindings, undefined, hostChatChoices, undefined,
         profileId ? SessionMarks.of(profileId, hostProfileLayout(profile).runtimeDir) : undefined)
       : null;
@@ -887,6 +895,15 @@ export class RealHostEnginePort implements HostEnginePort {
 
   async leftRunning(): Promise<boolean> { return await this.sessions?.leftRunning() ?? false; }
 
+  async keepCheckouts(): Promise<void> {
+    const made = listWorkspaces().filter(row => row.archivedAt == null);
+    for (const id of this.repositories.approvedIds()) {
+      const root = this.repositories.recordedRoot(id);
+      // One that Git can't answer for now is tried again at the next start.
+      if (root) await keepWorktrees(root, made.filter(row => row.repoRoot === root).map(row => row.path)).catch(() => undefined);
+    }
+  }
+
   async stopTurns(): Promise<void> {
     await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop(), this.installs?.stop(), this.spaces?.stop()]);
   }
@@ -955,7 +972,7 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!proof || !authorized()) return null;
     const valid = () => this.sameWorktree(proof) && authorized();
     if (command.operation === "PTY_CREATE") return this.terminals.open(scope, proof.path, command.params, valid,
-      scope.space ? { spawn: this.spaces!.shell(native, scope.space), readyMs: 60_000 } : scope.fullTerminal ? { spawn: accountShell } : undefined);
+      scope.space ? { spawn: this.spaces!.shell(native, scope.space), readyMs: 60_000 } : scope.fullTerminal ? { spawn: accountShell(this.github) } : undefined);
     if (command.operation === "PTY_LIST") return this.terminals.list(scope, command.params);
     return this.terminals.control(scope, command);
   }

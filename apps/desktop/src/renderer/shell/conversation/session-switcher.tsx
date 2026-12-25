@@ -244,26 +244,22 @@ export function ParentMenu({ tree, folder, activeId, onSelect, onNewParent }: {
 export function RenameRow({ chat }: { chat: ChatThread }) {
   const dispatch = useWorkspaceDispatch();
   const [draft, setDraft] = useState(chat.title);
-  useEffect(() => setDraft(chat.title), [chat.title]);
-  const cancelled = useRef(false);
-  const pending = useRef<{ draft: string; title: string } | null>(null);
-  const save = (next: string, title: string) => {
-    pending.current = null;
-    const name = next.trim();
-    if (name && name !== title) editChat(dispatch, chat.id, { title: name });
+  // Typed and not saved yet. Not read from `draft`: right after a save that holds the old name until the next render,
+  // and a menu that closes before it would save the old name again.
+  const typed = useRef<string | null>(null);
+  useEffect(() => { typed.current = null; setDraft(chat.title); }, [chat.title]);
+  const save = () => {
+    const name = typed.current?.trim();
+    typed.current = null;
+    if (name && name !== chat.title) editChat(dispatch, chat.id, { title: name });
   };
-  const commit = () => {
-    if (cancelled.current) cancelled.current = false;
-    else save(draft, chat.title);
-    setDraft(chat.title);
-  };
-  pending.current = cancelled.current || draft === chat.title ? null : { draft, title: chat.title };
+  const commit = () => { save(); setDraft(chat.title); };
   useEffect(() => {
     // The menu's own Escape handler (document, capture) closes it before the
-    // field sees the key, so mark the cancel earlier, on window.
+    // field sees the key, so drop what was typed earlier, on window.
     const onEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && event.target instanceof Element && event.target.closest("[data-session-rename]"))
-        cancelled.current = true;
+        typed.current = null;
     };
     window.addEventListener("keydown", onEscape, true);
     return () => window.removeEventListener("keydown", onEscape, true);
@@ -271,10 +267,7 @@ export function RenameRow({ chat }: { chat: ChatThread }) {
   // Dismissing the menu by clicking outside unmounts the field without a blur.
   const saveOnUnmount = useRef(save);
   saveOnUnmount.current = save;
-  useEffect(() => () => {
-    const last = pending.current;
-    if (last && !cancelled.current) saveOnUnmount.current(last.draft, last.title);
-  }, []);
+  useEffect(() => () => saveOnUnmount.current(), []);
   return (
     <>
       <label className="text-fg2 flex items-center gap-2 px-2 py-1.5">
@@ -285,12 +278,12 @@ export function RenameRow({ chat }: { chat: ChatThread }) {
           data-session-rename=""
           value={draft}
           placeholder={sessionName(chat)}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => { typed.current = event.target.value; setDraft(event.target.value); }}
           onBlur={commit}
           onKeyDown={(event) => {
             // Keep typing out of the menu's typeahead and arrow navigation.
             if (event.key === "Escape") {
-              cancelled.current = true;
+              typed.current = null;
               setDraft(chat.title);
               return;
             }

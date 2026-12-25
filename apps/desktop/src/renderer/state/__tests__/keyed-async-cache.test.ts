@@ -371,6 +371,43 @@ describe("KeyedAsyncCache", () => {
     expect(cache.getSnapshot("settings").data).toBe("written");
   });
 
+  it("keeps an owed read owed through changes to the held value, one request at a time", async () => {
+    const cache = new KeyedAsyncCache<string>();
+    cache.setData("workspace", "confirmed");
+    const version = () => cache.peekSnapshot("workspace").invalidationVersion;
+    cache.patchData("workspace", "changed");
+    expect(version()).toBe(0);
+    // Nobody shows the key, so nothing reads it yet.
+    cache.invalidate("workspace");
+    cache.patchData("workspace", "changed while stale");
+    const answers = [deferred<string>(), deferred<string>()];
+    const fetcher = vi.fn(() => answers[fetcher.mock.calls.length - 1]!.promise);
+    const load = () => cache.load("workspace", fetcher, { maxAgeMs: 60_000 });
+    const first = load();
+    await Promise.resolve();
+    expect(fetcher).toHaveBeenCalledOnce();
+    const settled = vi.fn();
+    const settling = cache.settled("workspace").then(settled);
+    const before = version();
+    cache.patchData("workspace", "changed during the read");
+    cache.patchData("workspace", "changed again");
+    expect(version()).toBe(before + 2);
+    expect(cache.peekSnapshot("workspace")).toMatchObject({ data: "changed again", loading: false, refreshing: true });
+    const next = [load(), load()];
+    await Promise.resolve();
+    expect(fetcher).toHaveBeenCalledOnce();
+    answers[0]!.resolve("older");
+    await first;
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+    expect(cache.peekSnapshot("workspace").data).toBe("changed again");
+    expect(settled).not.toHaveBeenCalled();
+    answers[1]!.resolve("everything");
+    await expect(Promise.all(next)).resolves.toEqual(["everything", "everything"]);
+    await settling;
+    expect(cache.peekSnapshot("workspace")).toMatchObject({ data: "everything", refreshing: false });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it("retains a successful snapshot when background refresh fails", async () => {
     const cache = new KeyedAsyncCache<string>();
     cache.setData("settings", "saved");

@@ -261,8 +261,9 @@ function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
     case "tool_call":
     case "tool_call_update": {
       const { todos, content, ...rest } = update;
+      const [file, another] = rest.kind === "read" ? rest.locations ?? [] : [];
       return {
-        ...rest, at, ...(todos && { rawInput: { todos } }),
+        ...rest, at, ...(todos ? { rawInput: { todos } } : file && !another && { rawInput: { file_path: file.path } }),
         ...(content && { content: toolContent(content) }),
       };
     }

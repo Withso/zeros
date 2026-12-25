@@ -3,7 +3,7 @@
  * word of a chat can reach the log. */
 export type HungUp =
   | "bad-frame" | "bad-event" | "bad-grant" | "bad-access" | "bad-result" | "bad-answer" | "unsigned-end" | "access-ended"
-  | "relay-frame" | "too-many-events" | "event-not-taken" | "not-sent" | "no-answer" | "start" | "snapshot-needed"
+  | "relay-frame" | "relay-carrier" | "too-many-events" | "event-not-taken" | "not-sent" | "no-answer" | "start" | "snapshot-needed"
   | "turned-off" | "not-entitled" | "window-ended" | "account-changed";
 
 const CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,47}$/;

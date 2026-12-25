@@ -290,6 +290,34 @@ export class KeyedAsyncCache<T> {
     });
   }
 
+  /** Publish a change to the held value that says nothing about the rest of
+   * it. A read under way or still owed knows more, so it stays owed: one that
+   * is under way keeps its place, and exactly one follows it. */
+  public patchData(key: string, data: T): void {
+    const entry = this.getOrCreate(key);
+    const { loading, refreshing, invalidationVersion } = entry.snapshot;
+    if (!entry.stale && !loading && !refreshing) return this.setData(key, data);
+    entry.stale = true;
+    entry.generation += 1;
+    this.replaceSnapshot(key, entry, {
+      data: this.reconcile?.(entry.snapshot.data, data) ?? data,
+      loading: false,
+      refreshing: loading || refreshing,
+      error: null,
+      updatedAt: Date.now(),
+      invalidationVersion: invalidationVersion + 1,
+    });
+  }
+
+  /** Resolves once no read of this key is under way or queued. */
+  public async settled(key: string): Promise<void> {
+    for (;;) {
+      const read = this.queuedRefreshes.get(key) ?? this.pending.get(key)?.promise;
+      if (!read) return;
+      await read.catch(() => {});
+    }
+  }
+
   /** Surface an unavailable transport without discarding a resolved snapshot. */
   public setError(key: string, error: unknown): void {
     const entry = this.getOrCreate(key);
