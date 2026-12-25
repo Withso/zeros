@@ -466,3 +466,18 @@ it.each<[string, Partial<RemoteHostView>]>([["no longer connects by itself", {}]
       expect(host.bridge.content(HOST)).toBeNull();
     }
   });
+
+it("shows a finished plan as Local does, and keeps it once the person has decided", async () => {
+  const host = setup(), plan = (status: string, text: string, title?: string) => ({ kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "p", ...(title && { title }), kind: "switch_mode", status, content: [{ type: "text", text }] } });
+  host.record(1, prompt("go"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "p", title: "ExitPlanMode", kind: "switch_mode", status: "pending" } });
+  host.say(1, plan("pending", "# Plan\n\nAdd a line", "ExitPlanMode"));
+  host.say(1, plan("completed", "User has approved your plan.", "ExitPlanMode"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "q", title: "Creating plan", kind: "other", status: "completed", content: [{ type: "text", text: "Cursor's plan" }] } });
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "r", title: "Run", kind: "execute", status: "in_progress", content: [{ type: "text", text: "no plan" }] } });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.slice(-2)).toMatchObject([{ rawInput: { plan: "Cursor's plan" } }, { content: [{ content: { text: "no plan" } }] }]);
+    expect(rows.at(-1)).not.toHaveProperty("rawInput.plan");
+    expect(rows.at(-3)).toMatchObject({ kind: "tool", toolKind: "switch_mode", title: "ExitPlanMode", status: "completed", rawInput: { plan: "# Plan\n\nAdd a line" } });
+  }
+});

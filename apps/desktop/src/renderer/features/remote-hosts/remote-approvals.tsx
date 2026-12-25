@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { remoteSomeFilesText, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { RemoteQuestionAnswers } from "@zeros/protocol/remote-questions";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
 import type { RemoteHostPromptView } from "@/renderer/platform/bridge/remote-host-stream";
@@ -9,7 +10,11 @@ import { GithubDeclined, panelFailure } from "@/renderer/platform/bridge/remote-
 import { expectRemotePullRequest } from "../../shell/pr/remote-pull-request";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { PermissionCard } from "../agent/permission-card";
+import { PlanReviewCard } from "../agent/plan-review-card";
 import { QuestionCard } from "../agent/question-card";
+import { readPlan } from "../agent/renderers/plan-body";
+import { useSessionsStore } from "../agent/sessions-store";
+import type { ChatThread } from "../../state/store";
 import { HandoutApproval } from "./handout-approval";
 import { NOT_CONNECTED } from "./remote-chat-words";
 import { useRemoteComputerOffline } from "./remote-computer-expired";
@@ -32,6 +37,27 @@ function pullRequestCard({ project, pullRequest: { base, body, draft, title }, f
       ...(added.count ? [`${added.count} new: ${remoteSomeFilesText(added)}`] : []), ...(leftOut.count ? [`Left out: ${remoteSomeFilesText(leftOut)}`] : []),
     ],
   };
+}
+
+/** The newest plan while nobody has decided about it. An earlier one was answered, or its turn is over. */
+function openPlan(messages: readonly AgentMessage[]): string | null {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    if (message.kind === "text" && message.role === "user" && !message.steeredTurnId) return null;
+    if (message.kind !== "tool" || message.toolKind !== "switch_mode") continue;
+    const plan = readPlan(message.rawInput);
+    if (plan) return message.status === "completed" || message.status === "failed" ? null : plan;
+  }
+  return null;
+}
+
+/** The finished plan that this asks about, as it stands in the chat. Null: it asks for something else, or the plan can't be read
+ * there, and the ordinary card says all that is asked. Only Claude's steps carry their tool's name. With another agent that name can
+ * be the model's own words, and this card would hide the command behind it. An earlier computer sends the tool's whole input here,
+ * and no plan to the chat. */
+export function useAskedPlan({ id, agentId }: Pick<ChatThread, "id" | "agentId">, prompt: RemoteHostPromptView | null | undefined): string | null {
+  const asks = agentId === "claude" && prompt?.kind === "permission" && /^ExitPlanMode: (?!\{)/.test(prompt.title);
+  return useSessionsStore(state => asks ? openPlan(state.sessions[id]?.messages ?? []) : null);
 }
 
 /** The host's text for the action: `<action>: <what>` first, then one line for each detail. */
@@ -106,14 +132,16 @@ export function useRemoteAsk(chatId: string) {
   return useMemo(() => ({ prompt, answer }), [prompt, answer]);
 }
 
-export function RemoteApprovals({ chatId, surfaceActive, ask: { prompt, answer } }: { chatId: string; surfaceActive: boolean; ask: ReturnType<typeof useRemoteAsk> }) {
+export function RemoteApprovals({ chatId, surfaceActive, plan, ask: { prompt, answer } }: { chatId: string; surfaceActive: boolean; plan: string | null; ask: ReturnType<typeof useRemoteAsk> }) {
   const target = useMemo(() => parseRemoteScopedId(chatId), [chatId]);
   const permission = prompt?.kind === "permission" ? prompt : null, question = prompt?.kind === "question" ? prompt : null;
   const permissionRequest = useMemo(() => permission && remotePermissionRequest(chatId, permission), [chatId, permission]);
   const questionCard = useMemo(() => question && questionRequest(chatId, question), [chatId, question]);
   const disabledReason = useRemoteComputerOffline(target && remoteWorkspaceKey(target)) ? NOT_CONNECTED : undefined;
   // A hidden chat's card would still hear the keyboard.
-  const card = !surfaceActive ? null : permission && permissionRequest ? (
+  const card = !surfaceActive ? null : permission && plan !== null ? (
+    <PlanReviewCard key={permission.requestId} planText={plan} onApprove={() => answer(permission, { decision: "allow" })} onReject={() => answer(permission, { decision: "deny" })} />
+  ) : permission && permissionRequest ? (
     <PermissionCard key={permission.requestId} request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) =>
       answer(permission, permission.options && outcome.outcome === "selected" ? { optionId: outcome.optionId } : { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
   ) : question && questionCard ? (

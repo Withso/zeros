@@ -11,11 +11,13 @@ import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
  * and the search folder) show the checkout as `.` and the home folder as `~`.
  * Every field is escaped before the lines are joined, so no value can add a
  * line, move the cursor or reorder the text, and the result is cut last.
+ * `plan`: the agent's own request to leave planning.
  */
 export function permissionText(
   request: RequestPermissionRequest,
   roots: { checkout: string; home: string; platform?: NodeJS.Platform },
   max: number,
+  plan = false,
 ): string {
   const project = hostPathProjector(roots);
   const { toolCall } = request;
@@ -26,7 +28,8 @@ export function permissionText(
   const kind = actionKind(toolCall.kind ?? null, toolName);
   const label = visible(request.mcpTool ? `${request.mcpTool.server} · ${request.mcpTool.tool}` : toolName ?? KIND_LABEL[kind] ?? "Tool");
 
-  const action = describe(kind, raw, toolCall.locations ?? [], project);
+  // A finished plan reads as such, and not as the tool's input. The chat shows it too (agent-updates.ts).
+  const action = plan && string(raw?.plan)?.trim() || describe(kind, raw, toolCall.locations ?? [], project);
   const first = action ? `${label}: ${visible(action)}` : raw && Object.keys(raw).length ? `${label}: ${visible(stableJson(raw))}` : label;
 
   const details: string[] = [];
@@ -42,7 +45,9 @@ export function permissionText(
     details.push(`Agent's description: ${visible(value)}`);
   }
   const rest = bounded(details.join("\n"), Math.min(1024, Math.floor(max / 4)));
-  return rest ? `${bounded(first, max - rest.length - 1)}\n${rest}` : bounded(first, max);
+  // An app shows what begins like this as a plan to approve. A title or a server's name can be anybody's words.
+  const shown = plan || !first.startsWith("ExitPlanMode") ? first : `Tool ${first}`;
+  return rest ? `${bounded(shown, max - rest.length - 1)}\n${rest}` : bounded(shown, max);
 }
 
 /** A label that only repeats the action, such as Codex's "Run: <command, shortened>". */

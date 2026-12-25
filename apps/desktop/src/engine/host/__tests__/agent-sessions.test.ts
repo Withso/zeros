@@ -1806,6 +1806,20 @@ describe("host session modes and models", () => {
     expect(await h.done(next.turnId)).toMatchObject({ stopReason: "cancelled" });
   });
 
+  it.each([["claude", true], ["cursor", true], ["codex", false], ["opencode", false], ["antigravity", false]] as const)("shows a plan only from an agent with a tool for it (%s)", async (provider, shows) => {
+    const h = harness();
+    h.start({ provider });
+    const sessionId = await h.session();
+    const named = { toolCallId: "p", title: "ExitPlanMode", kind: "switch_mode" as const, rawInput: { command: "rm -rf build", plan: "# Tidy" } };
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call", status: "pending", ...named } as SessionUpdate);
+    h.gateway.permission(sessionId, { toolCall: named });
+    const sent = () => h.events.flatMap(event => event.kind === "update" && event.update.sessionUpdate === "tool_call" ? [event.update] : []);
+    await vi.waitFor(() => expect(sent()).toHaveLength(1));
+    expect(JSON.stringify(sent()).includes("# Tidy")).toBe(shows);
+    // Only Claude asks for a plan, and this is its request.
+    expect(h.events.find(event => event.kind === "permission")).toMatchObject({ title: provider === "claude" ? "ExitPlanMode: # Tidy" : "Tool ExitPlanMode: rm -rf build" });
+  });
+
   it("carries out an approved plan in the ask mode: the plan prompt never selects auto-accept, and the next edit still asks", async () => {
     const choices = choiceStore({ "chat-1": { modeId: "plan" } });
     const h = harness({ choices });

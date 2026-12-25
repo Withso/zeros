@@ -7,7 +7,7 @@ import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host"
 const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => void>() }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
-vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useRemoteAsk: () => ({ prompt: null }) }));
+vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useAskedPlan: () => null, useRemoteAsk: () => ({ prompt: null }) }));
 vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
   Tooltip: ({ label, children }: { label?: string; children: ReactElement }) => label ? cloneElement(children, { "data-reason": label } as object) : children }));

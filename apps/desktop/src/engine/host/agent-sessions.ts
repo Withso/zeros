@@ -1662,7 +1662,7 @@ export class HostAgentSessions {
       if (status && (turn.statuses.has(update.toolCallId) || turn.statuses.size < TOOL_STATUSES_MAX)) turn.statuses.set(update.toolCallId, status);
       running = status === "pending" || status === "in_progress";
     }
-    const projected = remoteToolUpdate(update, { checkout: turn.cwd, home: this.home }, { running });
+    const projected = remoteToolUpdate(update, { checkout: turn.cwd, home: this.home }, { running, plans: turn.provider === "claude" || turn.provider === "cursor" });
     if (!projected) return;
     const match = this.matches([projected]);
     if (match) {
@@ -1773,7 +1773,7 @@ export class HostAgentSessions {
     const allow = () => void this.gateway?.answerPermission(permissionId, { outcome: { outcome: "selected", optionId: optionId! } });
     if (optionId && turn.answersItself && !request.requiresExplicitApproval) return allow();
     // What the person approves is the action itself, not the model's account of it.
-    const title = permissionText(request, roots, REMOTE_PROMPT_LIMITS.title);
+    const title = permissionText(request, roots, REMOTE_PROMPT_LIMITS.title, planExit);
     // Checked as the provider gave it, before escaping, and as shown.
     const match = this.matches([request.toolCall.title, request.toolCall.rawInput, request.contextItems, request.title, title]);
     if (match) {
