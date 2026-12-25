@@ -35,7 +35,7 @@ describe("a deletion a person confirms", () => {
     expect(pending).toMatchObject({ frame: "a.html", selected: JSON.stringify([["a.html", "nested", frame.sourceVersion]]) });
     expect(designPendingDeletionCurrent(pending)).toBe(true);
     await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete", expect: pending });
-    expect(mocks.edit).toHaveBeenCalledWith("local", frame, expect.objectContaining({ operations: [expect.objectContaining({ type: "node.delete", nodeId: "nested" })] }), undefined, undefined);
+    expect(mocks.edit).toHaveBeenCalledWith("local", frame, expect.objectContaining({ operations: [expect.objectContaining({ type: "node.delete", nodeId: "nested" })] }), undefined, expect.anything());
   });
 
   it("deletes nothing once the selection, the frame or its generation changed", async () => {
@@ -150,7 +150,7 @@ describe("canvas node commands", () => {
   it("uses the current semantic frame after a transfer, without a rendered-closure fallback", async () => {
     useDesignWorkspaceUiStore.getState().setSelection("local", other.file, "nested");
     await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
-    expect(mocks.edit).toHaveBeenCalledWith("local", other, expect.objectContaining({ operations: [expect.objectContaining({ type: "node.delete", nodeId: "nested" })] }), undefined, undefined);
+    expect(mocks.edit).toHaveBeenCalledWith("local", other, expect.objectContaining({ operations: [expect.objectContaining({ type: "node.delete", nodeId: "nested" })] }), undefined, expect.anything());
   });
 
   it("never substitutes the first frame when the selected frame has disappeared", async () => {
@@ -186,6 +186,11 @@ describe("canvas node commands", () => {
   it("counts as no new selection once it is saved, so an undo asked meanwhile selects the layers again", async () => {
     await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
     expect(mocks.selectFrame).toHaveBeenCalledExactlyOnceWith("local", frame, expect.objectContaining({ removed: true, explicit: false }));
+  });
+
+  it("says which layers were selected, so an undo selects them though the frame never showed them alone", async () => {
+    await applyDesignNodeAction({ workspaceId: "local", folder: "/design", action: "delete" });
+    expect(mocks.edit.mock.calls[0]![4]).toMatchObject({ selected: [{ frame: frame.file, nodeId: "nested" }] });
   });
 
   it.each([false, true])("deletes the pending copy unless the user explicitly reselected the original (%s)", async reselected => {
