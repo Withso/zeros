@@ -314,6 +314,52 @@ export async function runDesignFieldEscapeSmoke({ page, check }) {
   check("Escape gives the keys to the canvas, but never out of a field typed in by then", true);
 }
 
+/** Taking hold of another layer closes the field somebody types in. The words
+ * are saved and drawn anew while the pointer already drags. */
+export async function runDesignDragAfterTypingSmoke({ page, check }) {
+  await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?autoLayout&measureManipulation&engineDelayMs=80`, { waitUntil: "networkidle" });
+  await openLayersDrawer(page);
+  const frame = page.locator('[data-design-frame="home.html"]');
+  const runtime = frame.frameLocator('iframe[data-design-document-buffer="displayed"]');
+  const layer = (name) => runtime.locator(`[data-oid="home-${name}"]`);
+  const editor = page.locator("[data-design-inline-text-editor]");
+  await layer("copy").waitFor();
+  for (const [name, leave] of [["heading", null], ["action", "Escape"]]) {
+    await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-copy"]').click();
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("Enter");
+    await expect(editor).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type(` ${name}`);
+    const before = await layer(name).boundingBox();
+    const x = before.x + before.width / 2, y = before.y + before.height / 2;
+    if (leave) await page.keyboard.press(leave);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 40, { steps: 5 });
+    await page.mouse.up();
+    await expect(layer("copy")).toContainText(name);
+    await expect.poll(async () => Math.round(((await layer(name).boundingBox())?.y ?? 0) - before.y)).toBe(40);
+  }
+  check("a layer dragged right after typing in another one goes along, and the words are saved", true);
+  await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-copy"]').click();
+  await page.locator("[data-design-canvas-viewport]").focus();
+  await page.keyboard.press("Enter");
+  await expect(editor).toBeFocused();
+  await page.keyboard.type("Frame");
+  await page.keyboard.press("Escape");
+  const before = await frame.boundingBox(), label = await frame.locator("[data-design-frame-label]").boundingBox();
+  await page.mouse.move(label.x + 8, label.y + label.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(label.x + 48, label.y + label.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(layer("copy")).toContainText("Frame");
+  await page.waitForTimeout(400);
+  await expect.poll(async () => Math.round((await frame.boundingBox()).x - before.x)).toBe(40);
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+  check("so does its frame", true);
+}
+
 export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignCameraHandoffSmoke(context);
   await runDesignAbandonedReplacementSmoke(context);
@@ -321,4 +367,5 @@ export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignInspectorScrubIntegritySmoke(context);
   await runDesignFrameFieldUndoSmoke(context);
   await runDesignFieldEscapeSmoke(context);
+  await runDesignDragAfterTypingSmoke(context);
 }

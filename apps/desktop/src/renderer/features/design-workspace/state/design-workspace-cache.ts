@@ -86,6 +86,7 @@ import { designSourceVectorCache } from "../design-source-vector";
 import {
   designRuntimeFrameState,
   useDesignRuntimeStore,
+  waitForDesignRuntimeFrame,
 } from "./design-runtime-store";
 import {
   captureDesignRuntimeScreenshot,
@@ -328,6 +329,11 @@ export async function prepareDesignMovementFrame(
     });
     const timer = setTimeout(() => finish(null), 2_000);
   }) : available;
+  // Typed text is drawn by a new document, which takes over a moment after the
+  // save. The one it replaces can't be measured for a move any more.
+  const drawn = designFrameRuntime(workspaceId, frame.file);
+  if (current && drawn && drawn.sourceVersion !== current.sourceVersion)
+    await waitForDesignRuntimeFrame(workspaceId, frame.file, current.sourceVersion, 2_000);
   if (
     !current ||
     current.sourceVersion !==
@@ -2505,6 +2511,13 @@ type DesignEditRecovery = (
 interface DesignMeasuredMovement {
   movementGuard: DesignMovementGuard;
   isCurrent: () => boolean;
+  /** A frame's own place doesn't depend on what the frame holds, so words
+   * typed in it may still be saved before it moves. */
+  placeOnly?: boolean;
+}
+
+function movementSourceVersion(workspaceId: string, frame: string, { movementGuard: { sourceVersion }, placeOnly }: DesignMeasuredMovement): string {
+  return placeOnly ? designFrameVersionSince(workspaceId, frame, sourceVersion) : sourceVersion;
 }
 
 /** Capture an edit's owner/operations immediately, then join its exact document
@@ -2549,7 +2562,7 @@ export function applyDesignEditCached(
     if (!resolved) return null;
     refuseDesignComponentWrite(workspaceId, file, resolved.operations);
     const editSourceVersion = measured
-      ? sourceVersion
+      ? measured.placeOnly ? movementSourceVersion(workspaceId, file, measured) : sourceVersion
       : preparedSourceVersion ?? resolveLocalFrameSourceVersion(workspaceId, file, sourceVersion);
     rememberDesignEditSelection(workspaceId, file, editSourceVersion);
     const key = designFoundationKey(workspaceId, file, editSourceVersion);
@@ -2607,7 +2620,7 @@ async function applyPreparedDesignTransactionCached(
     if (!recover) return;
     const assertCurrent = () => {
       assertOwner();
-      if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== measured.movementGuard.sourceVersion))
+      if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== movementSourceVersion(workspaceId, frame, measured)))
         throw new RetiredDesignMeasurement();
     };
     try {
@@ -2621,7 +2634,7 @@ async function applyPreparedDesignTransactionCached(
   return runLocalDesignMutation(workspaceId, async (assertOwner) => {
     const assertCurrent = () => {
       assertOwner();
-      if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== measured.movementGuard.sourceVersion))
+      if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== movementSourceVersion(workspaceId, frame, measured)))
         throw new RetiredDesignMeasurement();
     };
     const assertPreparedCurrent = () => {
@@ -2661,7 +2674,7 @@ async function applyPreparedDesignTransactionCached(
       const beforeState = historyStateKey(beforeSnapshot);
       assertPreparedCurrent();
       const result = measured
-        ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, measured.movementGuard)
+        ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, { ...measured.movementGuard, sourceVersion: movementSourceVersion(workspaceId, frame, measured) })
         : await designApplyTransaction(workspaceId, frame, rebasedTransaction);
       assertOwner();
       recordLocalGeneration(

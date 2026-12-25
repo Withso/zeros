@@ -107,17 +107,14 @@ export async function runDesignCopySeveralSmoke({ page, check }) {
   await expect.poll(headings).toEqual([1, 1]);
   check("an undo right after a delete brings all of it back, and redo takes all of it again", true);
 
-  // The other frame may be a picture by now, so only this one is looked at.
-  const atHome = () => headings().then(([count]) => count);
-  const settled = () => page.evaluate(async (id) => {
-    const { hasPendingDesignEdits } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
-    return !hasPendingDesignEdits(id);
-  }, ID);
+  // A frame may be a picture by now, so its file is looked at.
+  const lefts = () => page.evaluate(() => [...new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html")
+    .querySelectorAll('[data-oid^="home-heading"]')].map(({ style }) => style.left));
+  const atHome = () => lefts().then(({ length }) => length);
   await expect.poll(selected).toBe(`${HOME}#home-heading,${PRICING}#pricing-heading`);
   await select(HEADINGS[0], [HOME, "home-copy"]);
   await press("Backspace");
   await expect.poll(atHome).toBe(0);
-  await expect.poll(settled).toBe(true);
   await press("ControlOrMeta+z");
   await expect.poll(atHome).toBe(1);
   await expect.poll(selected).toBe(`${HOME}#home-copy,${HOME}#home-heading`);
@@ -129,8 +126,6 @@ export async function runDesignCopySeveralSmoke({ page, check }) {
   check("a redo of a delete leaves nothing selected that is gone", true);
 
   // The copy isn't saved yet when the arrow key comes. It is still about it.
-  const lefts = () => page.evaluate(() => [...new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html")
-    .querySelectorAll('[data-oid^="home-heading"]')].map(({ style }) => style.left));
   await select(HEADINGS[0]);
   await press("ControlOrMeta+d", "ArrowRight");
   await expect.poll(lefts).toEqual(["16px", "17px"]);

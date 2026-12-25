@@ -52,6 +52,7 @@ import {
   selectDesignTargetsInRect,
   clearDesignCanvasSelection,
   selectDesignNodeAtLocation,
+  designPressIsLooking,
   selectDesignFrameBodyAtLocation,
   setDesignNodeVisibility,
   toggleDesignNodeSelection,
@@ -413,6 +414,8 @@ describe("design selection workflows", () => {
     };
     runtime.getElementAtLoc.mockImplementationOnce(async () => {
       runtime.sourceVersion = nextVersion;
+      // The document is ahead of the published save for a moment.
+      setTimeout(() => setDesignSelectionSnapshotReader(() => ({ frames: [{ ...FRAME, sourceVersion: nextVersion }] }) as never), 40);
       return details("clicked", FRAME.sourceVersion);
     });
     mocks.designFrameRuntime.mockReturnValue(runtime);
@@ -427,6 +430,30 @@ describe("design selection workflows", () => {
     expect(selected?.oid).toBe("clicked");
     expect(selected?.sourceVersion).toBe(nextVersion);
     expect(runtime.getElementAtLoc).toHaveBeenCalledTimes(2);
+    setDesignSelectionSnapshotReader(() => undefined);
+  });
+
+  it("keeps a press whose document is replaced by the one with the typed words", async () => {
+    const typed = "3".repeat(24);
+    const loaded = { sourceVersion: typed, getElementAtLoc: vi.fn(async () => details("clicked", typed)), captureScreenshot: vi.fn(async () => null) };
+    const looking: boolean[] = [];
+    setDesignSelectionSnapshotReader(() => ({ frames: [{ ...FRAME, sourceVersion: typed }] }) as never);
+    mocks.designFrameRuntime.mockReturnValue({
+      sourceVersion: FRAME.sourceVersion,
+      getElementAtLoc: vi.fn(async () => {
+        looking.push(designPressIsLooking("workspace-a"));
+        mocks.designFrameRuntime.mockReturnValue(null);
+        setTimeout(() => mocks.designFrameRuntime.mockReturnValue(loaded), 40);
+        throw new Error("The document was replaced.");
+      }),
+    });
+    const selected = await selectDesignFrameBodyAtLocation({
+      workspaceId: "workspace-a", folder: "/design/a", frame: FRAME, x: 10, y: 10, intent: "deepest",
+    });
+    expect(selected).toMatchObject({ oid: "clicked", sourceVersion: typed });
+    expect(looking).toEqual([true]);
+    expect(designPressIsLooking("workspace-a")).toBe(false);
+    setDesignSelectionSnapshotReader(() => undefined);
   });
 
   it("hydrates the pasted group without retiring the next Ungroup command", async () => {

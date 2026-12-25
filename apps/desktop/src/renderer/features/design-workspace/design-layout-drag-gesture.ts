@@ -98,6 +98,8 @@ export function startDesignLayoutDrag(input: {
   )
     return null;
   let runtime = initialRuntime;
+  /** What the press saw. After typing, the frame can be newer than its document. */
+  const pressedVersion = initialRuntime.sourceVersion;
   const duplicateNodeId = event.altKey ? `copy-${crypto.randomUUID()}` : undefined;
   const transactionId = `desktop:${crypto.randomUUID()}`;
   if (duplicateNodeId && (!runtime.previewStructure || !runtime.supports("previewStructure") || !runtime.supports("commitStructure"))) {
@@ -459,6 +461,7 @@ export function startDesignLayoutDrag(input: {
         ]?.snapshot?.revision;
       if (
         frame.sourceVersion === input.frame.sourceVersion &&
+        frame.sourceVersion === pressedVersion &&
         (currentRuntime !== initialRuntime || currentRevision !== revision)
       )
         throw new Error(
