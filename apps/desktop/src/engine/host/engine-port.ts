@@ -887,6 +887,9 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!this.agents || !isHostSessionProvider(provider)) return false;
     await this.agents.list({ forLaunch: true });
     if (this.agents.runtime(provider)) return true;
+    // A look that failed counts for minutes. What was in its way, as a full disk, may be over.
+    await this.agents.list({ refresh: true });
+    if (this.agents.runtime(provider)) return true;
     if (now || !await this.comes(provider)) return false;
     this.installs?.wanted(provider);
     return true;
