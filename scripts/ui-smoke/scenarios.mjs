@@ -331,6 +331,7 @@ export const scenarioRegistry = [
     "runDesignStyleRefinementsSmoke",
   ),
   shared("design-pages", "design-pages", "runDesignPagesSmoke"),
+  shared("design-folders", "design-folders", "runDesignFoldersSmoke"),
   shared(
     "design-workspace-canvas",
     "design-workspace",
