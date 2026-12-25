@@ -24,6 +24,8 @@ export class DesignAgentMemory {
   private readonly frames = new Map<string, DesignFrameSight>();
   private readonly lines = new Map<string, Values>();
   private readonly changes = new Map<string, DesignAgentDone>();
+  /** Text it held on to when it was last trimmed. */
+  size = 0;
 
   frame(folder: DesignAgentFolder, file: string): DesignFrameSight | undefined {
     const key = keyOf(folder, file);
@@ -120,6 +122,7 @@ export class DesignAgentMemory {
       for (const { before, after } of frames) chars += (before?.source.length ?? 0) + (after?.source.length ?? 0);
       if (index && (index >= KEPT_CHANGES || chars > KEPT_CHARS)) this.changes.delete(id);
     }
+    this.size = size + chars;
   }
 }
 

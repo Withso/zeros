@@ -159,7 +159,7 @@ describe("the desktop Design engine on a VM checkout", () => {
       const { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
       const file = request.frames[0]!.file, source = join(root, directory, file);
       await writeFile(source, '<!doctype html><html><body><main data-oid="root"><h1 data-oid="title">One</h1></main></body></html>');
-      const look = (input: object, folder = root) => engine.look(DESIGN_TOOL_INPUTS.design_look.parse(input), folder);
+      const look = (input: object, folder = root) => engine.agents.look(DESIGN_TOOL_INPUTS.design_look.parse(input), { conversation: "one", workingFolder: folder });
       const target = `${directory}/${file}`;
       expect((await look({ target })).split("\n").at(-1)).toMatch(/^No sizes: /);
 
@@ -180,7 +180,7 @@ describe("the desktop Design engine on a VM checkout", () => {
       const file = request.frames[0]!.file;
       await writeFile(join(root, directory, file), '<!doctype html><html><body><h1 data-oid="title">One</h1></body></html>');
       const target = `${directory}/${file}#title`;
-      const take = () => engine.picture(DESIGN_TOOL_INPUTS.design_picture.parse({ target }), root);
+      const take = () => engine.agents.picture(DESIGN_TOOL_INPUTS.design_picture.parse({ target }), { conversation: "one", workingFolder: root });
       await expect(take()).rejects.toMatchObject({ code: "unavailable", target });
 
       const { bytes } = picture({ id: "one", html: "", viewport: { width: 200, height: 48 }, maxDimension: 200 });
@@ -197,7 +197,7 @@ describe("the desktop Design engine on a VM checkout", () => {
       const target = `${directory}/${request.frames[0]!.file}`;
       await writeFile(join(root, target), '<!doctype html><html><body><h1 data-oid="title" onclick="go()">One</h1></body></html>');
       const check = async () => {
-        const { errors, warnings, findings, note } = await engine.check(DESIGN_TOOL_INPUTS.design_check.parse({ target }), root);
+        const { errors, warnings, findings, note } = await engine.agents.check(DESIGN_TOOL_INPUTS.design_check.parse({ target }), { conversation: "one", workingFolder: root });
         return { errors, warnings, rules: findings.map(({ target, rule }) => `${target} ${rule}`), note };
       };
       expect(await check()).toEqual({ errors: 1, warnings: 0, rules: [`${target}#title no-event-handlers`], note: expect.stringContaining("no browser") });
@@ -206,6 +206,36 @@ describe("the desktop Design engine on a VM checkout", () => {
       await start(host);
       expect(await check()).toEqual({ errors: 1, warnings: 1, rules: [`${target}#title no-event-handlers`, `${target}#title contrast`], note: undefined });
       expect(host.measure).toHaveBeenCalledWith(expect.objectContaining({ width: 640, height: 400, audit: true }), expect.anything());
+    });
+
+    it("lets an agent change frames of a repository as one step in the person's Undo, and shows it the result", async () => {
+      const host = browser(), request = await page();
+      const { directory } = (await engine.handle("design.snapshot", { workspaceId: KEY }, admission) as { snapshot: { directory: string } }).snapshot;
+      const [one, two] = request.frames.map(({ file }) => file) as [string, string];
+      for (const file of [one, two]) await writeFile(join(root, directory, file), '<!doctype html><html><body><h1 data-oid="title">Old</h1></body></html>');
+      const { bytes } = picture({ id: "one", html: "", viewport: { width: 640, height: 400 }, maxDimension: 640 });
+      host.measure.mockResolvedValue({ layers: [["title", 20, 30, 100, 24]], audit: [], picture: { data: bytes.toString("base64"), width: 640, height: 400, scale: 1 } });
+      await start(host);
+      // With several repositories agents start in the folder above them.
+      const at = (file: string) => `${basename(root)}/${directory}/${file}`;
+      const agent = { conversation: "one", workingFolder: dirname(root), turn: "turn-1", assertCurrent: () => {} };
+      const input = DESIGN_TOOL_INPUTS.design_change.parse({ edits: [one, two].map(file => ({ target: `${at(file)}#title`, text: "New" })) });
+      const words = async () => (await Promise.all([one, two].map(file => readFile(join(root, directory, file), "utf8")))).map(source => />(Old|New)</.exec(source)?.[1]);
+
+      await expect(engine.agents.change(input, agent)).rejects.toMatchObject({ code: "look_first" });
+      const { answer, pngs } = await engine.agents.change(input, agent);
+      expect(answer).toMatchObject({ turn: "turn-1", skipped: [], findings: [], pictures: [{ target: at(one), width: 640, height: 400 }, { target: at(two) }] });
+      expect(pngs).toEqual([bytes.toString("base64"), bytes.toString("base64")]);
+      expect(await words()).toEqual(["New", "New"]);
+      expect((await engine.agents.change(input, agent)).answer).toMatchObject({ change: answer.change, repeated: true });
+
+      const person = (op: string) => engine.handle(op, { workspaceId: KEY }, admission);
+      await person("design.history.undo");
+      expect(await words()).toEqual(["Old", "Old"]);
+      await person("design.history.redo");
+      expect(await words()).toEqual(["New", "New"]);
+      await engine.agents.change(DESIGN_TOOL_INPUTS.design_change.parse({ undo: answer.change }), agent);
+      expect(await words()).toEqual(["Old", "Old"]);
     });
 
     it("answers large pictures a few at a time, so an edit's answer never waits long behind them", async () => {
