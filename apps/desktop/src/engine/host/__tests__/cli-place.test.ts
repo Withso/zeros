@@ -28,7 +28,7 @@ it("builds a place in only for Alpha and Production, each with its own server an
   expect(builtPlace(env, RELAY)).toEqual({ place: "alpha", title: "Zeros Alpha", api: API, auth: { clientId: "client_desktop", issuer: env.AUTH_ISSUER, jwksUrl: env.AUTH_JWKS_URL, audience: API }, relay: RELAY,
     packages: "https://github.com/Withso/zeros/releases/download/zeros-alpha/" });
   expect(builtPlace(production, OWN)).toEqual({ place: "production", title: "Zeros", api: PRODUCTION, auth: { clientId: "client_desktop", issuer: production.AUTH_ISSUER, jwksUrl: production.AUTH_JWKS_URL, audience: PRODUCTION }, relay: OWN,
-    packages: "https://github.com/Withso/zeros/releases/download/zeros/" });
+    packages: "https://zeros.build/packages/" });
   // Neither takes anything of the other.
   for (const [mixed, relay] of [[{ ...production, VITE_CONTROL_PLANE_URL: API }, OWN], [{ ...production, AUTH_AUDIENCE: API }, OWN], [{ ...production, AUTH_ISSUER: env.AUTH_ISSUER, AUTH_JWKS_URL: env.AUTH_JWKS_URL }, OWN],
     [{ ...env, AUTH_ISSUER: production.AUTH_ISSUER, AUTH_JWKS_URL: production.AUTH_JWKS_URL }, RELAY], [{ ...production, AUTH_ISSUER: production.AUTH_ISSUER.replace("auth-api.", "auth-api-") }, OWN], [production, RELAY], [env, OWN],
