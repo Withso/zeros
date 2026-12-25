@@ -11,7 +11,7 @@ import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
 const toasts = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
 vi.mock("@/renderer/shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: toasts }));
-import { RemoteApprovals, remotePermissionRequest } from "../remote-approvals";
+import { RemoteApprovals, remotePermissionRequest, useRemoteAsk } from "../remote-approvals";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const HOST = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), OTHER_CHAT = randomUUID();
@@ -32,7 +32,9 @@ const sync = (requests: unknown[] = []) => act(async () => {
   bridge.apply({ kind: "sync", hostId: HOST, stream, seq: 0, mode: "resynced", requests, snapshot: { order: order(), workspaces: [], requests, transcripts: [], transcriptsTruncated: false, workspacesTruncated: false } });
 });
 const event = (value: unknown) => act(async () => { seq += 1; bridge.apply({ kind: "event", hostId: HOST, stream, seq, order: order(), event: value }); });
-const show = (chatId = id(), surfaceActive = true) => act(async () => root.render(createElement(TooltipProvider, null, createElement(RemoteApprovals, { chatId, surfaceActive }))));
+/** As the message box draws it. */
+const Asks = ({ chatId, surfaceActive }: { chatId: string; surfaceActive: boolean }) => createElement(RemoteApprovals, { chatId, surfaceActive, ask: useRemoteAsk(chatId) });
+const show = (chatId = id(), surfaceActive = true) => act(async () => root.render(createElement(TooltipProvider, null, createElement(Asks, { chatId, surfaceActive }))));
 const button = (text: string) => [...element.querySelectorAll("button")].find(item => item.textContent?.includes(text));
 const press = (text: string) => act(async () => { button(text)!.click(); });
 
