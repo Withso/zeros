@@ -3,6 +3,7 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { AgentFailureError } from "../agents/types";
 import { JsonRpcClosedError, JsonRpcRequestError } from "../agents/adapters/shared/jsonrpc";
 import { FULL_ACCESS_STAYS_MS, STDERR_TAIL } from "../agents/adapters/shared/constants";
+import { CLAUDE_HOST_ENV } from "../agents/adapters/claude-sdk/host-sandbox";
 import { automaticModel } from "../agents/adapters/shared/exact-model-selection";
 import { gitActorEnvironment } from "../git/host-git-environment";
 import { withoutOwnGitLogin } from "../agents/git-login";
@@ -98,7 +99,7 @@ const PROVIDER_SESSIONS: Record<HostSessionProvider, {
   model: { env: string } | "option"; catalog?: "always" | "until-listed"; planExit?: (request: RequestPermissionRequest) => boolean; errorsEnd?: true; notices?: Readonly<Record<string, "now" | "refusal">>; swaps?: true; shells?: true;
   env?: Readonly<Record<string, string>>;
 }> = {
-  claude: { model: { env: "ANTHROPIC_MODEL" }, catalog: "always", shells: true, planExit: request => request.toolCall?.title === "ExitPlanMode" },
+  claude: { model: { env: "ANTHROPIC_MODEL" }, env: CLAUDE_HOST_ENV, catalog: "always", shells: true, planExit: request => request.toolCall?.title === "ExitPlanMode" },
   codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed", notices: CODEX_REVIEW_NOTICES },
   opencode: { model: "option", env: OPENCODE_HOST_ENV, shells: true },
   antigravity: { model: "option", errorsEnd: true },

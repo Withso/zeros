@@ -108,8 +108,22 @@ export function claudeHostWriteRefusal(toolName: string, input: Record<string, u
   return null;
 }
 
-/** Claude's tools a host session never offers, to the session or its subagents; the hook below refuses them too. */
-export const CLAUDE_HOST_DISALLOWED_TOOLS: readonly string[] = ["EnterWorktree", "ExitWorktree"];
+/** Claude's tools a host session never offers, to the session or its subagents. The hook below refuses the first two as well;
+ * with the others Claude would go on by itself once its turn is over, which reaches nobody here (`CLAUDE_HOST_ENV`). */
+export const CLAUDE_HOST_DISALLOWED_TOOLS: readonly string[] = ["EnterWorktree", "ExitWorktree",
+  "Workflow", "Monitor", "ScheduleWakeup", "CronCreate", "CronDelete", "CronList"];
+
+/**
+ * What Claude leaves to its background starts it again when it ends. On a host nobody's rights stand behind such a turn, so what
+ * it asks for is refused and what it says is dropped: the person waits for a report that never comes. By itself it puts
+ * subagents there, and each command after two minutes. So here all of that ends before its answer, and a command may take long.
+ */
+export const CLAUDE_HOST_ENV = { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", BASH_DEFAULT_TIMEOUT_MS: String(10 * 60_000), BASH_MAX_TIMEOUT_MS: String(12 * 60 * 60_000) } as const;
+
+/** The same, for Claude itself: it says what it can't do instead of promising it. */
+export const CLAUDE_HOST_TURN_RULE = "Your turn on this computer ends with your answer, and nothing starts you again after it. So commands and " +
+  "subagents run to their end before you answer; give a long command a `timeout` that is long enough. Never promise to report later. What has to " +
+  "keep running after your answer, such as a development server, the user starts in the workspace's terminal or with Run.";
 
 /** The `PreToolUse` matcher for Claude's tools that can take a session out of its checkout. */
 export const CLAUDE_CHECKOUT_TOOLS_MATCHER = "^(EnterWorktree|ExitWorktree|Agent)$";

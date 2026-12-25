@@ -17,6 +17,7 @@ import {
   type HostSessionTripwire,
 } from "../agent-sessions";
 import { AgentFailureError, type AgentFailure } from "../../agents/types";
+import { CLAUDE_HOST_ENV } from "../../agents/adapters/claude-sdk/host-sandbox";
 import { JsonRpcClosedError, JsonRpcRequestError } from "../../agents/adapters/shared/jsonrpc";
 import { FULL_ACCESS_STAYS_MS, STDERR_TAIL } from "../../agents/adapters/shared/constants";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
@@ -1665,7 +1666,7 @@ describe("host session modes and models", () => {
     const [organization, unlinked, own] = h.gateway.sessions.map(({ opts }) => opts.env);
     expect(organization).toMatchObject(withoutOwnGitLogin());
     expect(unlinked).toMatchObject(withoutOwnGitLogin());
-    expect(Object.keys(own!)).toEqual(["ZEROS_PERMISSION_MODE"]);
+    expect(Object.keys(own!)).toEqual([...Object.keys(CLAUDE_HOST_ENV), "ZEROS_PERMISSION_MODE"]);
     await h.sessions.stop();
   });
 
@@ -1820,7 +1821,7 @@ describe("host session modes and models", () => {
     const sessionId = await h.session();
     gateway.finish(sessionId);
     await h.done(turnId);
-    expect(gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "earlier" });
+    expect(gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "earlier" });
     expect(choices.get("chat-1")).toEqual({ modeId: null, modelId: "later" });
   });
 
@@ -1854,7 +1855,7 @@ describe("host session modes and models", () => {
     gateway.newBinding = () => binding("native-1");
     const h = harness({ choices, bindings, gateway });
     const one = await turn(h);
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
     // Opened as chosen: nothing is changed again before the prompt, and nothing is said.
     expect(h.gateway.calls.filter(call => call.startsWith("mode:") || call.startsWith("model:"))).toEqual([]);
     expect(h.texts(one.turnId)).toEqual([]);
@@ -1863,7 +1864,7 @@ describe("host session modes and models", () => {
     const again = harness({ choices, bindings, gateway: Object.assign(new FakeGateway(), { modes: opened, advertised: gateway.advertised }) });
     await turn(again);
     expect(again.gateway.calls).toContain("load:native-1");
-    expect(again.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
+    expect(again.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "claude-opus" });
   });
 
   it("replaces it also where each message brings the chat's own choice, and leaves the chat's alone where a message brought another", async () => {
@@ -1887,7 +1888,7 @@ describe("host session modes and models", () => {
     gateway.advertised = [{ value: "claude-opus", label: "Opus" }];
     const h = harness({ choices, gateway });
     const one = await turn(h);
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default" });
     expect(h.texts(one.turnId)).toEqual([HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT]);
     expect(choices.rows.get("chat-1")).toEqual({ modeId: null, modelId: null });
     expect(h.events.filter(event => event.kind === "choice")).toEqual([{ kind: "choice", turnId: one.turnId }, { kind: "choice", turnId: one.turnId }]);
@@ -1910,7 +1911,7 @@ describe("host session modes and models", () => {
     const choices = choiceStore({ "chat-1": { modelId: "claude-haiku" } });
     const h = harness({ choices });
     const one = await turn(h);
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku" });
     h.gateway.advertised = [{ value: "claude-opus", label: "Opus" }, { value: "claude-haiku", label: "Haiku" }];
     const two = await turn(h);
     expect([one, two].flatMap(({ turnId }) => h.texts(turnId))).toEqual([]);
@@ -1993,7 +1994,7 @@ describe("host session modes and models", () => {
     expect(h.gateway.calls).toContain(`end:${sessionId}`);
     expect(back.sessionId).not.toBe(sessionId);
     expect(h.gateway.calls).toContain(`load:native-${sessionId}`);
-    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan" });
 
     // Refused: a mode that acts without asking to somebody who may not, one the host never offers, a model the provider doesn't list or hides.
     expect(await h.sessions.chooseMode("chat-1", "claude", "bypass")).toBe("full-terminal");
@@ -2097,7 +2098,7 @@ describe("host session modes and models", () => {
       const choices = choiceStore({ "chat-1": { modelId: "claude-opus", effort: "max" } }), gateway = new FakeGateway();
       gateway.advertised = [{ value: "claude-opus", label: "Opus", effortLevels: ["low", "medium", "high"] }, { value: "claude-sonnet", label: "Sonnet", effortLevels: ["high"] }];
       const h = harness({ choices, gateway }), capped = await turn(h);
-      expect(gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-opus", ZEROS_THINKING_EFFORT: "high" });
+      expect(gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-opus", ZEROS_THINKING_EFFORT: "high" });
       expect([h.texts(capped.turnId), choices.rows.get("chat-1")?.effort]).toEqual([[], "max"]);
       expect(await h.sessions.chooseModel("chat-1", "claude", "claude-sonnet")).toBe("saved");
       expect(choices.rows.get("chat-1")).toEqual({ modeId: null, modelId: "claude-sonnet", effort: "high" });
@@ -2189,7 +2190,7 @@ describe("host session modes and models", () => {
     const h = harness({ choices });
     const { turnId } = h.start();
     const sessionId = await h.session();
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "plan" });
     const planExit = h.gateway.permission(sessionId, {
       toolCall: { toolCallId: "exit", title: "ExitPlanMode", kind: "other", rawInput: { plan: "1. Edit README" } },
       options: [
@@ -2535,7 +2536,7 @@ describe("host session modes and models", () => {
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-fable-5-2[1m]")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-haiku-5-5")).toBe("saved");
     const one = await turn(h);
-    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku-5-5" });
+    expect(h.gateway.sessions[0]!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-haiku-5-5" });
     expect(h.texts(one.turnId)).toEqual([]);
 
     // Claude's own list adds what the catalog doesn't know, and takes away nothing: an older model runs on, also after it is there.
@@ -2545,10 +2546,10 @@ describe("host session modes and models", () => {
     expect(after.map(model => model.id)).toEqual([...ids, "claude-next"]);
     expect(after).toContainEqual({ id: "claude-haiku-5-5", name: "Claude Haiku 5.5", efforts: ["low"] });
     const two = await turn(h, { chatId: "chat-2" });
-    expect([h.texts(two.turnId), h.gateway.sessions.at(-1)!.opts.env]).toEqual([[], { ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-fable-5-2" }]);
+    expect([h.texts(two.turnId), h.gateway.sessions.at(-1)!.opts.env]).toEqual([[], { ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-fable-5-2" }]);
     expect(await h.sessions.chooseModel("chat-3", "claude", "claude-next")).toBe("saved");
     await turn(h, { chatId: "chat-3" });
-    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-next" });
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ...CLAUDE_HOST_ENV, ZEROS_PERMISSION_MODE: "default", ANTHROPIC_MODEL: "claude-next" });
 
     // Codex's list says what the account may use, so it replaces the catalog's, and what it doesn't have is dropped at the next turn.
     h.gateway.advertised = null;
