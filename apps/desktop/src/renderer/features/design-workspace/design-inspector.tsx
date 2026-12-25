@@ -578,9 +578,7 @@ export function InspectorEditField({
     withinBounds(styleProperty ? clampDesignStyleFieldValue(styleProperty, next) : next);
   /** One pointer pixel or arrow press, in the value's own unit. */
   const scrubStepFor = (start: string, fine: boolean) => {
-    const scrubStep = whole
-      ? { step: 1, fine: null }
-      : designScrubStep(styleProperty, parseDesignStyleNumericParts(start)?.unit ?? "");
+    const scrubStep = designScrubStep(styleProperty, parseDesignStyleNumericParts(start)?.unit ?? "", whole);
     return fine && scrubStep.fine !== null ? scrubStep.fine : scrubStep.step;
   };
   const typedValue = (next: string, baseline: string) => {
