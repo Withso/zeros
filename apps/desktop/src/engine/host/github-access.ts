@@ -10,11 +10,14 @@ import { canonicalRemoteJson } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { nodeRemoteCrypto } from "./device-keys";
+import { openPullRequest, type OpenedPullRequest } from "./github-pull-request";
+import type { HostGithubStanding } from "./github-standing";
 import { TransferStopped, type PublishBinding, type TransferStop } from "./publish-branch";
 
 type Transfer = Extract<CheckoutWrite, { operation: "git.push" | "git.fetch" }>;
 type Github = Extract<PublishBinding["target"], { kind: "github" }>;
 export type AskGithub = (request: RemoteSignedText) => Promise<Buffer>;
+type Standing = Pick<HostGithubStanding, "access" | "projects">;
 type Refusal = RemoteAuthorityRefusal | "capability-not-granted" | TransferStop;
 const MAX_REPLY = 4096;
 
@@ -75,6 +78,7 @@ export class HostGithubAccess {
     deviceKey(controllerId: string): string | undefined;
     project(repositoryId: string): string | null;
     ask: AskGithub;
+    fetcher?: typeof fetch;
     /** One line for each push, fetch or pull request that stops: where, why, and after how long. Never the access, a URL, a name or Git's text. */
     log?: (line: string) => void;
   }) {}
@@ -85,10 +89,46 @@ export class HostGithubAccess {
 
   async transfer<T>(scope: PublishBinding["scope"], operationId: string, change: Transfer, allowed: () => boolean,
     run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
-    const started = Date.now(), use = change.operation === "git.push" ? "push" : "fetch";
+    return this.guarded(change.operation === "git.push" ? "push" : "fetch", refused => this.exchange(scope, operationId, change, allowed, run, refused));
+  }
+
+  /** A push that nobody signs, with the access that this repository has on its person's own computer. */
+  pushStanding<T>(repositoryId: string, standing: Standing, allowed: () => boolean,
+    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: Refusal } | { result: T }> {
+    return this.guarded("push", refused => this.withStanding(repositoryId, standing, allowed, run, refused));
+  }
+
+  /** The same for a pull request. */
+  async openStanding(repositoryId: string, standing: Standing, pull: RemotePullRequest, allowed: () => boolean): Promise<OpenedPullRequest | null> {
+    const started = Date.now();
+    const reply = await this.withStanding(repositoryId, standing, allowed, ({ owner, name, token }) => openPullRequest(token.toString("ascii"), `${owner}/${name}`, pull, this.deps.fetcher), refusal => ({ refusal }));
+    const answer = "result" in reply ? reply.result : null;
+    if (answer?.state !== "pull-request") this.stopped("pull request", started, answer?.reason ?? "pull-request-unavailable", "open");
+    return answer;
+  }
+
+  private async withStanding<T>(repositoryId: string, standing: Standing, allowed: () => boolean, run: (target: Github, current: () => boolean) => Promise<T>,
+    refused: (refusal: Refusal) => { refusal: Refusal }): Promise<{ refusal: Refusal } | { result: T }> {
+    const project = this.deps.project(repositoryId);
+    if (!project) return refused("github-not-set");
+    const given = await standing.access(project);
+    // Asked again, the tool shows its card, or says what is missing.
+    if (given.state !== "token") return refused("github-unavailable");
+    const token = Buffer.from(given.token, "ascii"), [owner, name] = project.split("/");
+    const current = () => Date.now() < given.expiresAt && this.deps.project(repositoryId) === project && standing.projects().includes(project) && allowed();
+    try {
+      return current() ? { result: await run({ kind: "github", owner: owner!, name: name!, token }, current) } : refused("access-changed");
+    } catch (error) {
+      if (error instanceof TransferStopped && error.reason === "github-denied") void standing.access(project, createHash("sha256").update(token).digest("hex")).catch(() => undefined);
+      throw error;
+    } finally { token.fill(0); }
+  }
+
+  private async guarded<T>(use: "push" | "fetch", work: (refused: (refusal: Refusal, step?: string, detail?: string) => { refusal: Refusal }) => Promise<T>): Promise<T | { refusal: Refusal }> {
+    const started = Date.now();
     const refused = (refusal: Refusal, step = "access", detail?: string) => { this.stopped(use, started, refusal, step, detail); return { refusal }; };
     try {
-      return await this.exchange(scope, operationId, change, allowed, run, refused);
+      return await work(refused);
     } catch (error) {
       if (error instanceof CheckoutUncertain) {
         // The push or the record of it began: whatever happened stays to be checked.

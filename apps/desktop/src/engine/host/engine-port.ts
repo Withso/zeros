@@ -28,7 +28,7 @@ import { branchOrigins, sharedGitDir } from "./branch-origins";
 import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { SeenWorkspaces } from "./adapter";
 import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
-import type { PublishOutcome } from "./publish-tool";
+import type { PublishOffer, PublishOutcome } from "./publish-tool";
 import { directoryIdentity, gitFileIdentity, managedGitIdentity, smallFile } from "./checkout-identity";
 import { concludeMerge, mergeIncoming, PSEUDO_REFS } from "./checkout-merge";
 import { finishSequence, startSequence } from "./checkout-sequence";
@@ -1117,7 +1117,7 @@ export class RealHostEnginePort implements HostEnginePort {
   get signInEnabled() { return !!this.signIns?.available; }
 
   /** Whether this host can open pull requests for its people. Its sessions offer the tool only then. */
-  offerPublishing(offered: () => boolean) { if (this.sessions) this.sessions.publishing = offered; }
+  offerPublishing(offered: (native: string) => PublishOffer) { if (this.sessions) this.sessions.publishing = offered; }
   /** Whether this host's agents can hand work to their person's other computers, and what their calls do. */
   offerHanding(handing: NonNullable<HostAgentSessions["handing"]>) { if (this.sessions) this.sessions.handing = handing; }
   publishWaits(id: string) { return this.sessions?.publishWaits(id) ?? false; }

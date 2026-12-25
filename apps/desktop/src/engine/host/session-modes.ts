@@ -33,6 +33,8 @@ const FIRST: Partial<Record<HostSessionProvider, string>> = { claude: "auto", co
 
 export const hostMode = (provider: string | null, modeId: string | null): HostMode | undefined =>
   (MODES as Record<string, readonly HostMode[]>)[provider ?? ""]?.find(mode => mode.id === modeId);
+/** Whether an agent opens a pull request without asking in this mode, as Local's does with `gh`. Accept Edits is about files here. */
+export const publishesUnasked = (provider: string | null, modeId: string | null): boolean => !!hostMode(provider, modeId)?.free && modeId !== "accept-edits";
 /** What somebody may choose, with or without the full terminal. */
 export const hostModes = (provider: HostSessionProvider, free: boolean): readonly HostMode[] => MODES[provider].filter((mode: HostMode) => free || !mode.free);
 /** What the agent itself is told to run in. */

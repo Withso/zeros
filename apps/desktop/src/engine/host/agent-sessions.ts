@@ -47,6 +47,7 @@ import { ANTIGRAVITY_HOST_DIR_ENV } from "../agents/adapters/antigravity/host";
 import { antigravityHostFolder } from "./agent-settings";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
 import { OPENCODE_HOST_QUESTIONS_ENV } from "../agents/adapters/opencode/permission-defaults";
+import type { PublishOffer } from "./publish-tool";
 
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
 
@@ -187,7 +188,7 @@ export interface HostSessionEvents {
   /** Whether Claude's own rules decide what this session asks about where the host has no sandbox for it. */
   ownRules(sessionId: string): boolean;
   /** Whether an agent here may ask for a pull request, and its call, which waits until that ended. */
-  publishing(): boolean;
+  publishing(nativeWorkspaceId?: string): PublishOffer;
   onPublishRequest(sessionId: string, ask: PublishAsk, signal: AbortSignal): Promise<PublishOutcome>;
   /** Whether an agent here may hand work to its person's other computers, and its call. */
   handing(): boolean;
@@ -479,13 +480,13 @@ export class HostAgentSessions {
     onQuestionRequest: (_agentId, questionId, request) => this.onQuestion(questionId, request),
     onAgentExit: (_agentId, code, _signal, sessionId) => { if (sessionId) this.onExit(sessionId, code); },
     ownRules: sessionId => this.keeps(this.activeTurn(sessionId)),
-    publishing: () => this.publishing(),
+    publishing: native => this.publishing(native ?? ""),
     onPublishRequest: (sessionId, ask, signal) => this.onPublish(sessionId, ask, signal),
     handing: () => !!this.handing?.offered(),
     onHandingTool: (sessionId, name, raw, signal) => this.onHandingTool(sessionId, name, raw, signal),
   };
   /** Set by the host that serves this port, once it can publish for a person. */
-  publishing: () => boolean = () => false;
+  publishing: (nativeWorkspaceId: string) => PublishOffer = () => false;
   /** Set by the host that serves this port, once its agents can hand work on: a call of the turn with this id. */
   handing?: { offered(): boolean; call(turnId: string, name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult> };
   private readonly publishes = new Map<string, { turnId: string; end(outcome: PublishOutcome): void }>();
