@@ -13,6 +13,9 @@ export interface DesignSelectionHiding {
   toggle(): Promise<void>;
 }
 
+/** What a toggle still on its way leaves, so that a second press goes back. */
+const underway = new Map<string, { layers: string; hidden: boolean; done: Promise<unknown> }>();
+
 /** Null without a layer that can be hidden: a frame has no eye. */
 export function designSelectionHiding(workspaceId: string): DesignSelectionHiding | null {
   const space = useDesignRuntimeStore.getState().byWorkspace[workspaceId], { selectedTargets } = designWorkspaceView(workspaceId);
@@ -21,13 +24,21 @@ export function designSelectionHiding(workspaceId: string): DesignSelectionHidin
     return details && runtime?.snapshot?.frame.oid !== nodeId ? [{ frame, nodeId: nodeId!, details }] : [];
   });
   if (!space || !layers.length || layers.length !== selectedTargets.length) return null;
-  const hidden = layers.every(({ details }) => details.hiddenBy === "self");
+  const key = layers.map(({ frame, nodeId }) => `${frame}#${nodeId}`).join(), before = underway.get(workspaceId);
+  const hidden = before?.layers === key ? before.hidden : layers.every(({ details }) => details.hiddenBy === "self");
   return {
     hidden,
     async toggle() {
-      const done = await Promise.allSettled(layers.map(({ frame, nodeId, details }) => setDesignNodeVisibility({
-        workspaceId, folder: space.folder, frame, sourceVersion: details.sourceVersion, nodeId, visible: hidden,
-      })));
+      const saves = (async () => {
+        await before?.done;
+        return Promise.allSettled(layers.map(({ frame, nodeId, details }) => setDesignNodeVisibility({
+          workspaceId, folder: space.folder, frame, sourceVersion: details.sourceVersion, nodeId, visible: hidden,
+        })));
+      })();
+      const mine = { layers: key, hidden: !hidden, done: saves };
+      underway.set(workspaceId, mine);
+      const done = await saves;
+      if (underway.get(workspaceId) === mine) underway.delete(workspaceId);
       const failed = done.find((result) => result.status === "rejected");
       if (failed) toast.error(`Couldn’t ${hidden ? "show" : "hide"} the layer`, { description: errorMessage(failed.reason) });
     },

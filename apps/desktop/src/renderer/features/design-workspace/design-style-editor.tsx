@@ -42,6 +42,7 @@ import {
 } from "./design-addable-sections";
 import { DesignAutoLayoutControls } from "./design-auto-layout-controls";
 import { designAutoLayoutFlow } from "./design-auto-layout-values";
+import { designWorkspaceView } from "./state/design-workspace-ui";
 import { useOfferedDesignCommands } from "./state/design-offered-commands";
 import {
   designArrangeCommands,
@@ -369,8 +370,10 @@ export function DesignStyleEditor({
       }),
     );
   };
+  // The panel shows one frame; what is selected in another one stays as it is.
+  const oneFrame = () => !livePreviewOwner || designWorkspaceView(livePreviewOwner.workspaceId).selectedTargets.every(({ frame }) => frame === livePreviewOwner.frame);
   useOfferedDesignCommands(form !== false && active && !disabled && !only, () =>
-    designArrangeCommands({ details, layoutParents, frameSelected }).map(({ label, action }) => ({
+    (oneFrame() ? designArrangeCommands({ details, layoutParents, frameSelected }) : []).map(({ label, action }) => ({
       id: `arrange-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, label, selection: true, keywords: ["arrange", "position"], run: () => layoutAction(action),
     })));
   const layoutProps = {

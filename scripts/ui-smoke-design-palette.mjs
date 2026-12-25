@@ -100,6 +100,14 @@ export async function runDesignPaletteSmoke({ page, check }) {
   await expect.poll(() => page.frameLocator('[data-design-frame="pricing.html"] iframe[data-design-document-buffer="displayed"]')
     .locator('[data-oid="pricing-custom-price"]').evaluate((element) => getComputedStyle(element).transform + getComputedStyle(element).scale)).toMatch(/-1/);
   check("what the panel arranges can be asked for too, also while it is closed", !(await view()).panel);
+  await page.evaluate(async () => {
+    const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
+    await selectDesignTargets({ workspaceId: "ws_design_harness", folder: "/fixture", targets: [{ frame: "home.html" }, { frame: "pricing.html" }] });
+  });
+  await ask("rotate");
+  await expect(dialog.getByText("No results found.")).toBeVisible();
+  check("but not for one of several frames only", true);
+  await close();
 
   await page.evaluate(() => {
     const field = Object.assign(document.createElement("textarea"), { id: "beside" });
