@@ -205,8 +205,49 @@ export async function runDesignMarqueeSelectionRaceSmoke({ page, check }) {
   );
 }
 
+/** An edit made the frame load again, and an undo brought its generation back
+ * before the new document was shown. */
+export async function runDesignAbandonedReplacementSmoke({ page, check }) {
+  await openDesign(page);
+  const painted = () => page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]')
+    .locator('[data-oid="home-heading"]').evaluate((node) => getComputedStyle(node).opacity).catch(() => null);
+  for (const edit of ["shown", "taken over"]) for (const replacement of ["mounted", "connected"]) {
+    const reached = await page.evaluate(async ([edit, replacement]) => {
+      const id = "ws_design_harness", file = "home.html", base = "/apps/desktop/src/renderer/";
+      const { designFrameDocumentCache, designWorkspaceSnapshotCache } = await import(`${base}features/design-workspace/state/design-workspace-cache.ts`);
+      const { designFrameRuntime } = await import(`${base}platform/bridge/design-frame-runtime.ts`);
+      const before = designWorkspaceSnapshotCache.peekSnapshot(id).data;
+      const { sourceVersion } = before.frames.find((frame) => frame.file === file);
+      window.__zerosNextGeneration = (window.__zerosNextGeneration ?? 0) + 1;
+      const next = String(window.__zerosNextGeneration).padStart(24, "c");
+      const key = [...designFrameDocumentCache.keys()].find((entry) => entry.includes(file) && entry.includes(sourceVersion));
+      const authored = designFrameDocumentCache.peekSnapshot(key).data;
+      designFrameDocumentCache.setData(key.replace(sourceVersion, next), { ...authored, sourceVersion: next, srcDoc: authored.srcDoc.replaceAll(sourceVersion, next) });
+      const runtime = designFrameRuntime(id, file);
+      if (edit === "shown") await runtime.previewStyles("home-heading", { opacity: "0.5" });
+      else void runtime.commitStyles([{ nodeId: "home-heading", styles: { opacity: "0.5" } }], next).catch(() => {});
+      designWorkspaceSnapshotCache.setData(id, { ...before, frames: before.frames.map((frame) => frame.file === file ? { ...frame, sourceVersion: next } : frame) });
+      const there = () => replacement === "mounted"
+        ? document.querySelector(`[data-design-frame="${file}"] iframe[data-design-document-buffer="incoming"]`) !== null
+        : designFrameRuntime(id, file) !== runtime;
+      const until = performance.now() + 5_000;
+      while (!there() && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 0));
+      const reached = there();
+      designWorkspaceSnapshotCache.setData(id, before);
+      return reached;
+    }, [edit, replacement]);
+    await expect.poll(painted).toBe("1");
+    await expect.poll(() => page.evaluate(async () => {
+      const { designFrameRuntime } = await import("/apps/desktop/src/renderer/platform/bridge/design-frame-runtime.ts");
+      return designFrameRuntime("ws_design_harness", "home.html")?.sourceVersion;
+    })).toBe("a".repeat(24));
+    check(`an undo that overtakes a ${replacement} replacement also takes back an edit that was ${edit}`, reached);
+  }
+}
+
 export async function runDesignInteractionIntegritySmoke(context) {
   await runDesignCameraHandoffSmoke(context);
+  await runDesignAbandonedReplacementSmoke(context);
   await runDesignMarqueeSelectionRaceSmoke(context);
   await runDesignInspectorScrubIntegritySmoke(context);
 }

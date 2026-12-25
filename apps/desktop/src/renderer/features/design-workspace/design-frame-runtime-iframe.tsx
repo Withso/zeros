@@ -1023,11 +1023,25 @@ function DesignFrameRuntimeSession({
   // is swapped in. When the frame goes back to the generation still displayed
   // first (an undo straight after an edit), the replacement is abandoned and
   // the displayed document takes the frame back, so it is never left dead.
+  const replacedDocumentRef = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (!active || incomingSourceVersion !== null || displayedSourceVersion !== frame.sourceVersion) return;
+    const abandoned = incomingSourceVersion === null && replacedDocumentRef.current === displayedSourceVersion;
+    replacedDocumentRef.current = incomingSourceVersion === null ? null : displayedSourceVersion;
+    if (!active || incomingSourceVersion !== null) return;
     const displayed = connectionsByDocumentRef.current.get(displayedSourceVersion);
-    if (!displayed || designFrameRuntime(workspaceId, frame.file) === displayed || !displayed.reinstate?.()) return;
-    void displayed.getSnapshot().then(handleSnapshot).catch(() => {});
+    if (!displayed || displayedSourceVersion !== frame.sourceVersion && displayed.sourceVersion !== frame.sourceVersion) return;
+    if (designFrameRuntime(workspaceId, frame.file) === displayed ? !abandoned
+      : displayedSourceVersion !== frame.sourceVersion || !displayed.reinstate?.()) return;
+    // The edit that asked for the replacement can still be painted here, and
+    // undo passed this document by while the replacement was loading.
+    const saved = displayed.supports("restoreGeneration") ? displayed.restoreGeneration(frame.sourceVersion, true) : null;
+    void Promise.resolve(saved).then(() => displayed.getSnapshot()).then(handleSnapshot, () => {
+      const latest = latestRef.current;
+      if (designFrameRuntime(workspaceId, frame.file) !== displayed || latest.frame.sourceVersion !== frame.sourceVersion || latest.incomingSourceVersion !== null) return;
+      if (displayedSourceVersion !== frame.sourceVersion) return setReplacementSourceVersion(frame.sourceVersion);
+      setReadySourceVersions([]);
+      setRetryAttempt((current) => current + 1);
+    });
   }, [active, displayedSourceVersion, frame.file, frame.sourceVersion, handleSnapshot, incomingSourceVersion, workspaceId]);
 
   useEffect(
