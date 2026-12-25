@@ -163,6 +163,7 @@ async function runFramesNotOpen({ page, check }) {
 
   await page.evaluate(() => localStorage.clear());
   await page.goto(`${new URL(page.url()).origin}/${HARNESS}?lazyPreparation&sizedFrames&layoutGestures&newDesignTab&panelClosed`, { waitUntil: "networkidle" });
+  await page.waitForFunction(() => window.__zerosHarnessDesignSurface?.lazy);
   await page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.release());
   await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first().waitFor({ timeout: 30_000 });
   await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setViewport(id, { zoom: 0.3, panX: -5940, panY: 200 }), ID);
